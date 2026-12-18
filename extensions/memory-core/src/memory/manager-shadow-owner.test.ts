@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -55,24 +54,6 @@ const replace = (owner: MemoryIndexDatabase) =>
   owner.replaceSource(replacement, assertCurrent, prepare);
 
 describe("private shadow admission", () => {
-  it("does not create a shadow for a cancelled caller and permits a fresh retry", async () => {
-    const filename = path.join(tempDirs.make("memory-shadow-owner-"), "cancelled.sqlite");
-    const controller = new AbortController();
-    const cancelled = new Error("Shadow opening cancelled before admission");
-    controller.abort(cancelled);
-    await expect(MemoryIndexDatabase.openShadow(filename, false, controller.signal)).rejects.toBe(
-      cancelled,
-    );
-    expect(existsSync(filename)).toBe(false);
-    const owner = await MemoryIndexDatabase.openShadow(filename, false);
-    owners.push(owner);
-    await owner.admitSchema({ cacheEnabled: false, ftsEnabled: true });
-    await expect(replace(owner)).resolves.toBe(true);
-    expect(owner.db.prepare("SELECT text FROM memory_index_chunks").all()).toEqual([
-      { text: "retained text" },
-    ]);
-  });
-
   it("joins its retained worker before releasing the read-only shadow handle", async () => {
     const entered = createDeferred<void>();
     const released = createDeferred<void>();

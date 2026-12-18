@@ -382,33 +382,6 @@ describe("llama.cpp provider plugin", () => {
     expect(cacheKeyData.outputDimensionality).toBe(dimensions);
   });
 
-  it.each(["success", "error"] as const)(
-    "skips fresh diagnostics when an embedding call is cancelled before %s settlement",
-    async (outcome) => {
-      const controller = new AbortController();
-      const reason = new Error("embedding stopped");
-      const complete = async () => {
-        controller.abort(reason);
-        if (outcome === "error") {
-          throw reason;
-        }
-        return [0.6, 0.8];
-      };
-      mocks.genericCreate.mockResolvedValueOnce({
-        provider: { embed: complete, embedBatch: async () => [await complete()] },
-      });
-      const result = await createEmbedding(fixture.options);
-      const provider = expectDefined(result.provider, "local embedding provider");
-      const pending = provider.embedBatch(["document"], { signal: controller.signal });
-      if (outcome === "error") {
-        await expect(pending).rejects.toBe(reason);
-      } else {
-        await expect(pending).resolves.toEqual([[0.6, 0.8]]);
-      }
-      expect(mocks.inspectRuntime).not.toHaveBeenCalled();
-    },
-  );
-
   it("rejects local vectors shorter than the requested dimensions", async () => {
     const result = await createEmbedding({ ...fixture.options, dimensions: 3 });
     const provider = expectDefined(result.provider, "local embedding provider");

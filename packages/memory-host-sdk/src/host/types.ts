@@ -92,7 +92,6 @@ export type MemorySessionSyncTarget = {
 export type MemorySyncParams = {
   reason?: string;
   force?: boolean;
-  signal?: AbortSignal;
   sessions?: MemorySessionSyncTarget[];
   archiveFiles?: string[];
   progress?: (update: MemorySyncProgressUpdate) => void;

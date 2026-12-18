@@ -3,12 +3,9 @@ import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { describe, expect, it, vi } from "vitest";
-import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
+import { describe, expect, it } from "vitest";
 import { keepPublishedCacheDuplicates } from "./manager-cache-retention.test-support.js";
-import type { MemoryEmbeddingCacheCandidate } from "./manager-embedding-cache-ops.js";
 import { createManagerIndexFixture } from "./manager-index.test-support.js";
-import type { MemorySemanticProviderGeneration } from "./manager-sync-base.js";
 import type { MemoryIndexManager } from "./manager.js";
 
 function indexReader(manager: MemoryIndexManager) {
@@ -38,60 +35,6 @@ describe("memory source changes during indexing", () => {
     await manager.sync({ reason: "baseline", force: true });
     return manager;
   }
-
-  it("does not publish generated cache rows when cancelled behind the workspace lock", async () => {
-    const original = "Published source before cancellation.";
-    const replacement = "Replacement source awaiting cache publication.";
-    const manager = await baselineIndex(
-      { "queued.md": original },
-      {
-        provider: "batch-test",
-        batchEnabled: true,
-        cacheEnabled: true,
-        vectorEnabled: false,
-        sources: ["memory"],
-      },
-    );
-    const { all, get } = indexReader(manager);
-    const publishedRows = () =>
-      all("SELECT path, text FROM memory_index_chunks ORDER BY path, text");
-    const originalRows = publishedRows();
-    expect(originalRows).toContainEqual({ path: "memory/queued.md", text: original });
-    await fs.writeFile(path.join(fixture.paths.memory, "queued.md"), replacement);
-    const controller = new AbortController();
-    const reason = new Error("cache publication cancelled");
-    const owner = manager as unknown as {
-      persistGeneratedEmbeddings: (
-        candidates: MemoryEmbeddingCacheCandidate[],
-        embeddings: number[][],
-        generation: MemorySemanticProviderGeneration,
-      ) => Promise<void>;
-    };
-    const persist = owner.persistGeneratedEmbeddings.bind(manager);
-    vi.spyOn(owner, "persistGeneratedEmbeddings").mockImplementationOnce(async (...args) => {
-      const gate = createDeferred<void>();
-      const blocker = withMemoryWorkspaceLock(fixture.paths.workspace, () => gate.promise);
-      const pending = persist(...args);
-      void pending.catch(() => undefined);
-      controller.abort(reason);
-      gate.resolve();
-      await blocker;
-      return pending;
-    });
-    await expect(
-      manager.sync({ reason: "cli", force: true, signal: controller.signal }),
-    ).rejects.toBe(reason);
-    expect(publishedRows()).toEqual(originalRows);
-    expect(
-      get("SELECT hash FROM memory_embedding_cache WHERE hash = ?", hashText(replacement)),
-    ).toBeUndefined();
-    await manager.sync({ reason: "cli", force: true });
-    expect(publishedRows()).toEqual(
-      originalRows.map((row) =>
-        row.path === "memory/queued.md" ? Object.assign({}, row, { text: replacement }) : row,
-      ),
-    );
-  });
 
   it.each([
     ...["batch-test", "batch-wide-test"].flatMap((provider) =>

@@ -168,16 +168,11 @@ function isCanonicalSessionsDirForAgent(sessionsDir: string, agentId: string): b
 
 async function loadSessionTranscriptClassificationForSessionsDir(
   sessionsDir: string,
-  signal?: AbortSignal,
 ): Promise<SessionTranscriptClassification> {
   const agentId = extractAgentIdFromSessionsDir(sessionsDir);
   if (agentId && isCanonicalSessionsDirForAgent(sessionsDir, agentId)) {
     return classifySessionTranscriptCorpusEntries(
-      await listSessionTranscriptCorpusEntriesForAgent(
-        agentId,
-        { includeContentRevision: false },
-        signal,
-      ),
+      await listSessionTranscriptCorpusEntriesForAgent(agentId, { includeContentRevision: false }),
     );
   }
   const storePath = path.join(sessionsDir, "sessions.json");
@@ -240,10 +235,7 @@ function classifySessionTranscriptCorpusEntries(
   };
 }
 
-async function classifySessionTranscriptFromSessionStore(
-  absPath: string,
-  signal?: AbortSignal,
-): Promise<{
+async function classifySessionTranscriptFromSessionStore(absPath: string): Promise<{
   generatedByDreamingNarrative: boolean;
   generatedByCronRun: boolean;
 }> {
@@ -254,10 +246,7 @@ async function classifySessionTranscriptFromSessionStore(
     primarySessionId && isSessionArchiveArtifactName(path.basename(absPath))
       ? normalizeComparablePath(path.join(sessionsDir, `${primarySessionId}.jsonl`))
       : null;
-  const classification = await loadSessionTranscriptClassificationForSessionsDir(
-    sessionsDir,
-    signal,
-  );
+  const classification = await loadSessionTranscriptClassificationForSessionsDir(sessionsDir);
   const hasClassifiedPath = (paths: ReadonlySet<string>) =>
     paths.has(normalizedAbsPath) ||
     (normalizedPrimaryPath !== null && paths.has(normalizedPrimaryPath));
@@ -357,26 +346,11 @@ type SessionEntryStreamInput = {
   stream?: SessionEntryStream;
 };
 
-function renderSink(
-  stream: SessionEntryStream | undefined,
-  signal?: AbortSignal,
-): SessionEntryRenderSink {
+function renderSink(stream: SessionEntryStream | undefined): SessionEntryRenderSink {
   return {
     prefixLineCount: stream?.prefixLineCount,
-    page:
-      stream?.onPage || signal
-        ? (page) => {
-            signal?.throwIfAborted();
-            return stream?.onPage?.(page);
-          }
-        : undefined,
-    reset:
-      stream?.onReset || signal
-        ? () => {
-            signal?.throwIfAborted();
-            return stream?.onReset?.();
-          }
-        : undefined,
+    page: stream?.onPage ? (page) => stream.onPage!(page) : undefined,
+    reset: stream?.onReset,
   };
 }
 
@@ -384,17 +358,14 @@ export async function streamSessionEntry(
   absPath: string,
   opts: BuildSessionEntryOptions = {},
   stream?: SessionEntryStream,
-  signal?: AbortSignal,
 ): Promise<SessionEntrySummary | null> {
-  const [summary] = await streamSessionEntries([{ absPath, options: opts, stream }], signal);
+  const [summary] = await streamSessionEntries([{ absPath, options: opts, stream }]);
   return summary ?? null;
 }
 
 export async function streamSessionEntries(
   inputs: readonly SessionEntryStreamInput[],
-  signal?: AbortSignal,
 ): Promise<(SessionEntrySummary | null)[]> {
-  signal?.throwIfAborted();
   const results: (SessionEntrySummary | null)[] = inputs.map(() => null);
   const workerIndexes: number[] = [];
   const otherEntries: Promise<void>[] = [];
@@ -408,13 +379,8 @@ export async function streamSessionEntries(
     }
     otherEntries.push(
       (incognito
-        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream, signal))
-        : buildSessionEntryFromSource(
-            input.absPath,
-            options,
-            renderSink(input.stream, signal),
-            signal,
-          )
+        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream))
+        : buildSessionEntryFromSource(input.absPath, options, renderSink(input.stream))
       ).then((summary) => {
         results[index] = summary;
       }),
@@ -464,7 +430,6 @@ export async function streamSessionEntries(
           await stream?.onPage?.(page);
         }
       },
-      signal,
     );
   };
   const prepareWorkerEntries = async () => {
@@ -482,21 +447,16 @@ export async function streamSessionEntries(
       }
       const input = inputs[index]!;
       const identity = resolveBuildSessionSqliteIdentity(input.absPath, input.options ?? {})!;
-      results[index] = await readRestoredSessionTranscript(
-        identity,
-        async () => {
-          const [restored] = await streamWorkerEntries([index]);
-          if (!restored || "cold" in restored) {
-            throw new SessionTranscriptColdError(identity.sessionId);
-          }
-          return (
-            restored.summary &&
-            attachSessionEntryResetRecallCutoff(restored.summary, restored.resetRecallCutoff)
-          );
-        },
-        undefined,
-        signal,
-      );
+      results[index] = await readRestoredSessionTranscript(identity, async () => {
+        const [restored] = await streamWorkerEntries([index]);
+        if (!restored || "cold" in restored) {
+          throw new SessionTranscriptColdError(identity.sessionId);
+        }
+        return (
+          restored.summary &&
+          attachSessionEntryResetRecallCutoff(restored.summary, restored.resetRecallCutoff)
+        );
+      });
     }
   };
   const pending = [...otherEntries, prepareWorkerEntries()];
@@ -506,7 +466,6 @@ export async function streamSessionEntries(
     await Promise.allSettled(pending);
     throw error;
   }
-  signal?.throwIfAborted();
   return results;
 }
 
@@ -624,13 +583,10 @@ async function buildSessionEntryFromSource(
   absPath: string,
   opts: BuildSessionEntryOptions,
   sink: SessionEntryRenderSink,
-  signal?: AbortSignal,
 ): Promise<SessionEntrySummary | null> {
   let source: Parameters<typeof renderSessionEntry>[2];
   try {
-    signal?.throwIfAborted();
     const regularFile = await statRegularFile(absPath);
-    signal?.throwIfAborted();
     if (regularFile.missing) {
       return null;
     }
@@ -647,18 +603,17 @@ async function buildSessionEntryFromSource(
         sessionKind: opts.sessionKind ?? "unknown",
       };
     }
-    const raw = await retryTransientMemoryRead(async () => {
-      signal?.throwIfAborted();
-      return isUsageCountedSessionArchiveTranscriptPath(absPath) && absPath.endsWith(".zst")
-        ? readSessionArchiveText(absPath)
-        : (await readRegularFile({ filePath: absPath })).buffer.toString("utf-8");
-    }, `read session transcript ${absPath}`);
-    signal?.throwIfAborted();
+    const raw = await retryTransientMemoryRead(
+      async () =>
+        isUsageCountedSessionArchiveTranscriptPath(absPath) && absPath.endsWith(".zst")
+          ? readSessionArchiveText(absPath)
+          : (await readRegularFile({ filePath: absPath })).buffer.toString("utf-8"),
+      `read session transcript ${absPath}`,
+    );
     const classification =
       opts.generatedByDreamingNarrative === undefined || opts.generatedByCronRun === undefined
-        ? await classifySessionTranscriptFromSessionStore(absPath, signal)
+        ? await classifySessionTranscriptFromSessionStore(absPath)
         : null;
-    signal?.throwIfAborted();
     source = {
       kind: "file",
       raw,
@@ -669,7 +624,6 @@ async function buildSessionEntryFromSource(
       size: stat.size,
     };
   } catch (err) {
-    signal?.throwIfAborted();
     createSubsystemLogger("memory").debug(`Failed reading session file ${absPath}: ${String(err)}`);
     return null;
   }

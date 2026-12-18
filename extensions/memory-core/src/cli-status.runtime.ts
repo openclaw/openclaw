@@ -170,17 +170,17 @@ export async function runMemoryStatus(
             if (hasVectorStoreProbe) {
               await manager.probeVectorStoreAvailability?.();
             } else {
-              await manager.probeVectorAvailability({ signal });
+              await manager.probeVectorAvailability();
             }
             signal?.throwIfAborted();
             progress.tick();
             progress.setLabel("Checking embeddings…");
-            embeddingProbe = await manager.probeEmbeddingAvailability({ signal });
+            embeddingProbe = await manager.probeEmbeddingAvailability();
             signal?.throwIfAborted();
             progress.tick();
             if (hasVectorStoreProbe) {
               progress.setLabel("Checking semantic vectors…");
-              await manager.probeVectorAvailability({ signal });
+              await manager.probeVectorAvailability();
               progress.tick();
             }
           },

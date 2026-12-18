@@ -66,7 +66,7 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
   );
   return {
     async run(
-      input: Input | (() => Input),
+      input: Input,
       options: WorkerTaskOptions<Input>,
       databases: {
         storePaths: readonly string[];
@@ -96,12 +96,11 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
                   "unavailable",
                 );
               }
-              const prepared = typeof input === "function" ? input() : input;
               lane.native = true;
               for (const resource of resources) {
                 resource.nativeLanes.add(lane);
               }
-              return prepared;
+              return input;
             }, options),
           databases.families,
         );
@@ -222,28 +221,21 @@ type SessionEntriesStreamResult = Extract<SessionEntriesWorkerUpdate, { value: u
 export async function streamSessionEntriesInWorker(
   entries: SessionEntriesWorkerInput["entries"],
   deliver: (index: number, update: SessionEntriesWorkerUpdate) => Promise<void>,
-  signal?: AbortSignal,
 ): Promise<SessionEntriesStreamResult[]> {
-  signal?.throwIfAborted();
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
-  const admitted = entries.map((entry) => {
-    const receipt = resolveSessionTranscriptReadFence(entry.options);
-    return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
-  });
   const result = unwrapSessionTranscriptWorkerReply<"session-entries" | "session-reset-recall">(
     await sessionEntries.run(
-      () => {
-        signal?.throwIfAborted();
-        return {
-          kind: "session-entries",
-          entries: admitted,
-        };
+      {
+        kind: "session-entries",
+        entries: entries.map((entry) => {
+          const receipt = resolveSessionTranscriptReadFence(entry.options);
+          return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
+        }),
       },
       {
         inputBytes: JSON.stringify(entries).length * 2,
         onRequest: async (progress) => {
-          signal?.throwIfAborted();
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.
           const update = progress as {
             kind: "session-entries";
@@ -270,7 +262,6 @@ export async function streamSessionEntriesInWorker(
                 : { reset: true, ...(update.resetMessages ? { resetMessages: true } : {}) },
             );
           }
-          signal?.throwIfAborted();
           return { input: undefined, timeoutMs: 60_000 };
         },
       },

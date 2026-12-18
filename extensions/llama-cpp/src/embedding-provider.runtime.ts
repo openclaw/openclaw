@@ -146,18 +146,13 @@ export async function createLlamaCppEmbeddingProvider(
       loadError,
     });
   };
-  const withFacts = async <T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+  const withFacts = async <T>(operation: () => Promise<T>): Promise<T> => {
     weights.changed?.throwIfAborted();
     try {
       const value = await operation();
-      if (!signal?.aborted) {
-        await refreshFacts();
-      }
+      await refreshFacts();
       return value;
     } catch (error) {
-      if (signal?.aborted) {
-        throw error;
-      }
       const failure = formatLlamaServerRuntimeError(error);
       await refreshFacts(failure.message);
       throw failure;
@@ -173,15 +168,9 @@ export async function createLlamaCppEmbeddingProvider(
     dimensions,
     maxInputTokens: provider.maxInputTokens ?? DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE - 4,
     embed: (input, callOptions) =>
-      withFacts(
-        async () => normalize(await provider.embed(input, callOptions)),
-        callOptions?.signal,
-      ),
+      withFacts(async () => normalize(await provider.embed(input, callOptions))),
     embedBatch: (inputs, callOptions) =>
-      withFacts(
-        async () => (await provider.embedBatch(inputs, callOptions)).map(normalize),
-        callOptions?.signal,
-      ),
+      withFacts(async () => (await provider.embedBatch(inputs, callOptions)).map(normalize)),
     close: provider.close,
   };
   Object.defineProperty(wrapped, LOCAL_EMBEDDING_RUNTIME_FACTS, {

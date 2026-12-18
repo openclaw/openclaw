@@ -36,9 +36,7 @@ export async function initializePublishedMemory(
   options: Parameters<typeof openOpenClawAgentSqliteWorkerStoreV2>[0],
   schema: MemoryPublicationOperations["schema.admit"]["input"] | undefined,
   assertCurrent: () => void,
-  signal?: AbortSignal,
 ) {
-  signal?.throwIfAborted();
   const worker = await openOpenClawAgentSqliteWorkerStoreV2<MemoryPublicationOperations>(
     options,
     { version: 2, assertCurrent },
@@ -48,11 +46,10 @@ export async function initializePublishedMemory(
     },
   );
   try {
-    await worker.prepare({ signal });
+    await worker.prepare();
     const admitted = schema
       ? await runMemoryPublication({
-          run: () =>
-            worker.execute({ type: "schema.admit", input: schema }, assertCurrent, { signal }),
+          run: () => worker.execute({ type: "schema.admit", input: schema }, assertCurrent),
           prepare: async () => true,
         })
       : undefined;
@@ -136,55 +133,45 @@ async function publishMemorySourceOnce(params: {
   run: <T>(operation: (scope: PublicationScope) => Promise<T>) => Promise<T>;
   publish: PublicationRunner;
   prepare: () => Promise<boolean>;
-  signal?: AbortSignal;
   assertPublished: (() => void) | undefined;
 }) {
-  const { replacement, state, execute, run, publish, prepare, signal, assertPublished } = params;
+  const { replacement, state, execute, run, publish, prepare, assertPublished } = params;
   if (Array.isArray(replacement)) {
     return publish(() => {
       const sources = memoryPublicationGroup(replacement);
       if (!sources) {
         throw new Error("Memory publication group exceeds its bounded transfer");
       }
-      return execute(
-        { type: "source.replace.group", input: { sources, state: state() } },
-        { signal },
-      );
+      return execute({ type: "source.replace.group", input: { sources, state: state() } });
     }, prepare);
   }
   const inline = memoryPublicationInline(replacement);
   if (inline) {
     return publish(
       () =>
-        execute(
-          {
-            type: "source.replace.inline",
-            input: {
-              header: memoryPublicationHeader(replacement),
-              fragments: inline.fragments,
-              state: state(),
-            },
+        execute({
+          type: "source.replace.inline",
+          input: {
+            header: memoryPublicationHeader(replacement),
+            fragments: inline.fragments,
+            state: state(),
           },
-          { signal },
-        ),
+        }),
       prepare,
     );
   }
   return run(async (scope) => {
     const header = memoryPublicationHeader(replacement);
-    await scope.execute({ type: "stage.start", input: { header } }, { signal });
+    await scope.execute({ type: "stage.start", input: { header } });
     for (const fragments of memoryPublicationBatches(replacement)) {
-      await scope.execute({ type: "stage.append", input: { fragments } }, { signal });
+      await scope.execute({ type: "stage.append", input: { fragments } });
     }
     const result = await publish(
       () =>
-        scope.execute(
-          {
-            type: "source.replace",
-            input: { state: state(), verifiedFile: replacement.verifiedFile },
-          },
-          { signal },
-        ),
+        scope.execute({
+          type: "source.replace",
+          input: { state: state(), verifiedFile: replacement.verifiedFile },
+        }),
       prepare,
     );
     assertPublished?.();
@@ -199,43 +186,39 @@ export async function publishMemoryEmbeddingCache(params: {
   scope: PublicationScope;
   mutation: MemoryEmbeddingCacheMutation;
   prepare: () => boolean;
-  signal?: AbortSignal;
   publish: PublicationRunner;
 }): Promise<boolean | undefined> {
-  const { scope, mutation, prepare, signal, publish } = params;
+  const { scope, mutation, prepare, publish } = params;
   const preparePublication = async () => prepare();
   if (mutation.kind === "clear") {
     return await publish(
       () =>
-        scope.execute(
-          { type: "cache.clear", input: { identities: mutation.identities } },
-          { signal },
-        ),
+        scope.execute({
+          type: "cache.clear",
+          input: { identities: mutation.identities },
+        }),
       preparePublication,
     );
   }
   if (memoryEmbeddingCacheFitsInline(mutation.header, mutation.entries)) {
     return await publish(
       () =>
-        scope.execute(
-          {
-            type: "cache.write.inline",
-            input: { header: mutation.header, entries: mutation.entries },
-          },
-          { signal },
-        ),
+        scope.execute({
+          type: "cache.write.inline",
+          input: { header: mutation.header, entries: mutation.entries },
+        }),
       preparePublication,
     );
   }
-  await scope.execute(
-    { type: "cache.stage.start", input: { header: mutation.header } },
-    { signal },
-  );
+  await scope.execute({
+    type: "cache.stage.start",
+    input: { header: mutation.header },
+  });
   for (const fragments of memoryEmbeddingCacheBatches(mutation.entries)) {
-    await scope.execute({ type: "stage.append", input: { fragments } }, { signal });
+    await scope.execute({ type: "stage.append", input: { fragments } });
   }
   const current = await publish(
-    () => scope.execute({ type: "cache.write", input: undefined }, { signal }),
+    () => scope.execute({ type: "cache.write", input: undefined }),
     preparePublication,
   );
   if (current === undefined) {

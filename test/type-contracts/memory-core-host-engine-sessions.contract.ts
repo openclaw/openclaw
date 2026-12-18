@@ -28,7 +28,7 @@ expectTypeOf<BuildSessionEntryOptions["onTranscriptMessage"]>().toEqualTypeOf<
 >();
 expectTypeOf<
   Parameters<MemorySessions["listSessionTranscriptCorpusEntriesForAgent"]>
->().toEqualTypeOf<[string, SessionTranscriptCorpusOptions?, AbortSignal?]>();
+>().toEqualTypeOf<[string, SessionTranscriptCorpusOptions?]>();
 expectTypeOf<
   ReturnType<MemorySessions["listSessionTranscriptCorpusEntriesForAgent"]>
 >().toEqualTypeOf<Promise<SessionTranscriptCorpusEntry[]>>();

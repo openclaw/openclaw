@@ -37,26 +37,18 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
   protected abstract refreshEmbeddingBootstrapFailure(
     failure: MemoryEmbeddingBootstrapDebug,
   ): MemoryEmbeddingBootstrapDebug;
-  protected abstract ensureProviderInitialized(options?: { signal?: AbortSignal }): Promise<void>;
+  protected abstract ensureProviderInitialized(): Promise<void>;
   protected abstract retireProvider(provider: MemoryEmbeddingProvider | null): Promise<void>;
 
-  protected refusalCheckedProviderFactory(
-    recheck?: boolean,
-    signal?: AbortSignal,
-  ): MemoryManagerProviderFactory {
+  protected refusalCheckedProviderFactory(recheck?: boolean): MemoryManagerProviderFactory {
     return async (adapter, create) => {
       const result = await this.createProvider(adapter, create);
-      try {
-        signal?.throwIfAborted();
-        const refusal = await this.recordedEmbeddingRefusal(result.runtime, recheck, signal);
-        if (refusal) {
-          throw new Error(formatMemoryEmbeddingRefusal(refusal));
-        }
-        return result;
-      } catch (err) {
+      const refusal = await this.recordedEmbeddingRefusal(result.runtime, recheck);
+      if (refusal) {
         await this.retireProvider(result.provider);
-        throw err;
+        throw new Error(formatMemoryEmbeddingRefusal(refusal));
       }
+      return result;
     };
   }
 
@@ -68,21 +60,14 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
       : undefined;
   }
 
-  private writeEmbeddingRefusal(
-    refusal: MemoryEmbeddingRefusal | null,
-    signal?: AbortSignal,
-  ): Promise<unknown> {
+  private writeEmbeddingRefusal(refusal: MemoryEmbeddingRefusal | null): Promise<unknown> {
     const published = this.publishedDatabase;
     return published.settlePublication(() =>
-      published.executePublication(
-        { type: "index.writeEmbeddingRefusal", input: refusal },
-        () => {
-          if (!published.isOpen) {
-            throw new Error("Memory database owner closed before writing the embedding refusal");
-          }
-        },
-        { signal },
-      ),
+      published.executePublication({ type: "index.writeEmbeddingRefusal", input: refusal }, () => {
+        if (!published.isOpen) {
+          throw new Error("Memory database owner closed before writing the embedding refusal");
+        }
+      }),
     );
   }
 
@@ -119,7 +104,6 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
   private async recordedEmbeddingRefusal(
     runtime: MemoryEmbeddingProviderRuntime | undefined,
     recheck = false,
-    signal?: AbortSignal,
   ): Promise<MemoryEmbeddingRefusal | undefined> {
     this.checkedEndpoint = this.implicitEmbeddingEndpoint(runtime?.cacheKeyData);
     const endpoint = recheck ? undefined : this.checkedEndpoint;
@@ -127,20 +111,18 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
       return undefined;
     }
     const published = this.publishedDatabase;
-    signal?.throwIfAborted();
     await published.refreshFacts();
-    signal?.throwIfAborted();
     const refusal = published.facts.embeddingRefusal;
     if (refusal && isSameMemoryEmbeddingEndpoint(refusal, endpoint)) {
       return refusal;
     }
     if (refusal && !published.readOnly) {
-      await this.writeEmbeddingRefusal(null, signal);
+      await this.writeEmbeddingRefusal(null);
     }
     return undefined;
   }
 
-  protected async forgetEmbeddingRefusal(signal?: AbortSignal): Promise<void> {
+  protected async forgetEmbeddingRefusal(): Promise<void> {
     const published = this.publishedDatabase;
     const refusal = published.facts.embeddingRefusal;
     const probed = this.implicitEmbeddingEndpoint(this.providerRuntime?.cacheKeyData);
@@ -150,15 +132,14 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
       isSameMemoryEmbeddingEndpoint(refusal, probed) &&
       !published.readOnly
     ) {
-      await this.writeEmbeddingRefusal(null, signal);
+      await this.writeEmbeddingRefusal(null);
     }
   }
 
-  protected async ensureProviderInitializedOrRefused(signal?: AbortSignal): Promise<void> {
+  protected async ensureProviderInitializedOrRefused(): Promise<void> {
     try {
-      await this.ensureProviderInitialized({ signal });
+      await this.ensureProviderInitialized();
     } catch (err) {
-      signal?.throwIfAborted();
       if (this.providerRequirement.mode !== "optional") {
         throw err;
       }

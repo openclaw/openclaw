@@ -173,19 +173,15 @@ export function closeUnclaimedSharedStateSqliteWorkers(databasePath: string): Pr
 
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions & { existingOnly: true },
-  custody?: { signal?: AbortSignal },
 ): Promise<SqliteWorkerStore<Operations> | undefined>;
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions & { existingOnly?: false },
-  custody?: { signal?: AbortSignal },
 ): Promise<SqliteWorkerStore<Operations>>;
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions,
-  custody?: { signal?: AbortSignal },
 ): Promise<SqliteWorkerStore<Operations> | undefined>;
 export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>(
   options: SqliteWorkerStoreOptions,
-  custody?: { signal?: AbortSignal },
 ): Promise<SqliteWorkerStore<Operations> | undefined> {
   if (!isMainThread) {
     return Promise.reject(
@@ -195,7 +191,7 @@ export function openSqliteWorkerStore<Operations extends SqliteWorkerOperations>
       ),
     );
   }
-  return resolveSqliteWorkerBroker().open<Operations>(options, undefined, undefined, custody);
+  return resolveSqliteWorkerBroker().open<Operations>(options);
 }
 
 export function openAgentDatabaseSqliteWorkerStore<Operations extends SqliteWorkerOperations>(

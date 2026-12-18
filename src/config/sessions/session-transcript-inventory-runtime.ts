@@ -89,9 +89,7 @@ export async function readSessionTranscriptCorpusInWorker(
   scope: SessionTranscriptCorpusScope,
   options: SessionTranscriptCorpusOptions,
   prepareArtifacts: () => Promise<readonly SessionTranscriptCorpusArtifact[]>,
-  signal?: AbortSignal,
 ) {
-  signal?.throwIfAborted();
   const input = { agentId: scope.normalizedAgentId, storePath: scope.storePath, env: scope.env };
   const memory = captureMemoryInventory(input);
   if (memory) {
@@ -106,16 +104,11 @@ export async function readSessionTranscriptCorpusInWorker(
     input,
     async ({ reader, database, continuation, assertCurrent }) => {
       const artifacts = await prepareArtifacts();
-      signal?.throwIfAborted();
       assertCurrent();
       if (options.readOnly !== true && !continuation) {
-        await prepareOpenClawAgentDatabaseExecution(database, assertCurrent, signal);
+        await prepareOpenClawAgentDatabaseExecution(database, assertCurrent);
       }
-      const entries = await reader.readCorpusInventory(
-        { scope, options, artifacts, continuation },
-        signal,
-      );
-      signal?.throwIfAborted();
+      const entries = await reader.readCorpusInventory({ scope, options, artifacts, continuation });
       assertCurrent();
       return entries;
     },

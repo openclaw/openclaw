@@ -718,18 +718,15 @@ describe("memory index", () => {
   it("clears retained queued targets when close interrupts a competing sync", async () => {
     const { manager, owner, syncTarget } = await queueFixture("agent:main");
     const fullSyncGate = createDeferred<void>();
-    const retainedError = new Error("controlled retained sync failure");
-    const syncAdmitted = vi.spyOn(owner, "syncAdmitted").mockRejectedValueOnce(retainedError);
+    const syncAdmitted = vi.spyOn(owner, "syncAdmitted");
     const runSyncSpy = vi.spyOn(owner, "runSync").mockReturnValueOnce(fullSyncGate.promise);
     const progress = vi.fn();
+    owner.sessionSyncQueue.sessions.set(
+      "retained",
+      sessionTarget("retained-close", "agent:main:retained-close"),
+    );
 
     try {
-      await expect(
-        owner.sessionSyncQueue.enqueue({
-          sessions: [sessionTarget("retained-close", "agent:main:retained-close")],
-        }),
-      ).rejects.toBe(retainedError);
-      syncAdmitted.mockClear();
       const recovery = syncTarget("trigger-close", {
         reason: "test-close-recovery",
         force: true,
@@ -752,7 +749,9 @@ describe("memory index", () => {
       expect(runSyncSpy).toHaveBeenCalledTimes(1);
       expect(syncAdmitted).toHaveBeenCalledTimes(2);
       expect(owner.closed).toBe(true);
-      expect(owner.sessionSyncQueue.hasPending).toBe(false);
+      expect(owner.sessionSyncQueue.sessions.size).toBe(0);
+      expect(owner.sessionSyncQueue.progressCallbacks.size).toBe(0);
+      expect(owner.sessionSyncQueue.force).toBe(false);
       expect(progress).not.toHaveBeenCalled();
     } finally {
       fullSyncGate.resolve();

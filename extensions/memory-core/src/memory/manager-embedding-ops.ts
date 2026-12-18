@@ -186,16 +186,15 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
 
     const missingChunks = missingCandidates.map((candidate) => candidate.chunk);
-    const signal = this.syncSignal;
     const batchResult = this.batch.enabled
       ? await runMemoryEmbeddingBatchTimeoutRetry({
-          signal,
+          signal: this.cliSignal,
           onRetry: () =>
             log.warn(`memory embeddings: ${provider.id} batch timed out; retrying once`),
           run: () =>
             batchEmbed({
-              signal,
               agentId: this.agentId,
+              ...(this.cliSignal ? { signal: this.cliSignal } : {}),
               chunks: formatMemoryEmbeddingChunks(
                 missingChunks,
                 provider.model,
@@ -211,7 +210,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             }),
         })
       : null;
-    signal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     if (batchResult?.kind === "success") {
       if (this.batchFailure.count > 0) {
         log.debug("memory embeddings: batch recovered; resetting failure count");
@@ -260,11 +259,10 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     const structured = inputs.some((input) => typeof input !== "string");
     const label = structured ? "structured batch" : "batch";
     const backgroundSignal = this.backgroundEmbeddingController?.signal;
-    const signal = this.syncSignal
-      ? backgroundSignal
-        ? AbortSignal.any([this.syncSignal, backgroundSignal])
-        : this.syncSignal
-      : backgroundSignal;
+    const signal =
+      this.cliSignal && backgroundSignal
+        ? AbortSignal.any([this.cliSignal, backgroundSignal])
+        : (this.cliSignal ?? backgroundSignal);
     const requestItems = inputs.map((input, index) => ({
       input,
       cacheCandidate: cacheCandidates?.[index],
@@ -486,8 +484,8 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
   ): Promise<void> {
     const database = this.database;
     const sourceDatabase = generation?.database ?? this.publishedDatabase;
-    const signal = this.syncSignal;
     await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+      this.cliSignal?.throwIfAborted();
       const assertCurrent = () => {
         this.memoryFiles?.assertCurrent();
         if (
@@ -503,16 +501,10 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           throw new Error("Memory source owner changed before replacement");
         }
       };
-      const assertAdmitted = () => {
-        signal?.throwIfAborted();
-        assertCurrent();
-      };
-      assertAdmitted();
       const activeItems = [...items];
       const replacements = activeItems.map((item) => this.sourceReplacement(item, generation));
       const prepare = async (): Promise<boolean> => {
         for (let index = activeItems.length - 1; index >= 0; index--) {
-          signal?.throwIfAborted();
           const { entry, source } = activeItems[index]!.prepared;
           if (
             source === "memory" &&
@@ -532,14 +524,14 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             replacements.splice(index, 1);
           }
         }
-        assertAdmitted();
+        assertCurrent();
         return replacements.length > 0;
       };
       const batch =
         replacements.length > 1 && memoryPublicationGroup(replacements)
           ? replacements
           : expectDefined(replacements[0], "memory source publication");
-      const published = await database.replaceSource(batch, assertCurrent, prepare, signal);
+      const published = await database.replaceSource(batch, assertCurrent, prepare);
       if (!published) {
         return;
       }
@@ -571,8 +563,9 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<PreparedMemoryIndexEntry | null> {
+    const signal = this.cliSignal;
+    signal?.throwIfAborted();
     const kind = entry.kind;
-    const signal = this.syncSignal;
     const prepare = async (): Promise<PreparedMemoryIndexEntry | null> => {
       signal?.throwIfAborted();
       if (kind === "multimodal") {
@@ -593,7 +586,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           workspaceDir: this.workspaceDir,
           readSource: this.memoryFiles ? multimodalChunk : undefined,
         });
-        signal?.throwIfAborted();
         const chunk: IndexedMemoryChunk = {
           ...multimodalChunk.chunk,
           importance: null,
@@ -671,7 +663,6 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
     const database = this.database;
     return await retainIndexedSessionChunks(preparedEntry, database, generation, () => {
-      signal?.throwIfAborted();
       if (this.closed || database.closed || this.database !== database) {
         throw new Error("Memory source owner changed before delta planning");
       }
@@ -789,9 +780,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       }
     }
     const sample = embeddings.find((embedding) => embedding.length > 0);
-    const vectorReady = sample
-      ? await this.ensureVectorReady(sample.length, this.syncSignal)
-      : false;
+    const vectorReady = sample ? await this.ensureVectorReady(sample.length) : false;
     let offset = 0;
     let cursor = 0;
     while (cursor < prepared.length) {
@@ -852,11 +841,12 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<void> {
-    this.syncSignal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     if (generation?.kind !== "semantic" && entry.kind === "multimodal") {
       return;
     }
     const prepared = await this.prepareIndexEntry(entry, source, generation, retain);
+    this.cliSignal?.throwIfAborted();
     if (!prepared) {
       return;
     }
@@ -898,9 +888,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       throw err;
     }
     const sample = embeddings.find((embedding) => embedding.length > 0);
-    const vectorReady = sample
-      ? await this.ensureVectorReady(sample.length, this.syncSignal)
-      : false;
+    const vectorReady = sample ? await this.ensureVectorReady(sample.length) : false;
     await this.writeChunkGroup([{ prepared, embeddings, vectorReady }], generation);
   }
 }

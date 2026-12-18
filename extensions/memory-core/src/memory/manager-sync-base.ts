@@ -221,12 +221,11 @@ export abstract class MemoryManagerSyncBase {
   protected sessionAgentBusy = false;
   protected sessionBackgroundIndexing = false;
   protected syncIsBackground = false;
-  protected syncSignal?: AbortSignal;
+  protected cliSignal?: AbortSignal;
   protected backgroundEmbeddingController?: AbortController;
 
-  protected setSyncBackground(background = false, signal?: AbortSignal): void {
+  protected setSyncBackground(background = false): void {
     this.syncIsBackground = background;
-    this.syncSignal = signal;
     this.backgroundEmbeddingController = background ? new AbortController() : undefined;
   }
 
@@ -244,7 +243,7 @@ export abstract class MemoryManagerSyncBase {
   protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
 
   protected shouldYieldSessionIndexing(): boolean {
-    this.syncSignal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     const interrupted =
       this.syncIsBackground &&
       (this.closed ||
@@ -446,7 +445,7 @@ export abstract class MemoryManagerSyncBase {
     targetArchiveFiles?: string[];
     progress?: MemorySyncProgressState;
   }): Promise<void> {
-    this.syncSignal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     const deferIndex = this.shouldDeferSourceWideBatch();
     const reindexProgress = this.reindexProgress;
     const memoryPlan = params.shouldSyncMemory
@@ -457,10 +456,10 @@ export abstract class MemoryManagerSyncBase {
           ...(deferIndex ? { deferIndex: true } : {}),
         })))
       : undefined;
-    this.syncSignal?.throwIfAborted();
     if (params.shouldSyncMemory && !deferIndex && reindexProgress) {
       reindexProgress.memoryComplete = true;
     }
+    this.cliSignal?.throwIfAborted();
     if (params.shouldSyncSessions) {
       await this.syncArchiveFiles({
         needsFullReindex: params.needsFullSessionReindex ?? params.needsFullReindex,
@@ -477,7 +476,7 @@ export abstract class MemoryManagerSyncBase {
         memoryPlan.indexItems = remaining;
       }
     }
-    this.syncSignal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     if (reindexProgress?.yielded) {
       reindexProgress.memoryPlan = this.dirty ? undefined : memoryPlan;
       return;
@@ -600,8 +599,7 @@ export abstract class MemoryManagerSyncBase {
     this.database.vectorDegradedWriteWarningShown = false;
   }
 
-  protected async ensureVectorReady(dimensions?: number, signal?: AbortSignal): Promise<boolean> {
-    signal?.throwIfAborted();
+  protected async ensureVectorReady(dimensions?: number): Promise<boolean> {
     if (!this.vector.enabled) {
       return false;
     }
@@ -625,10 +623,8 @@ export abstract class MemoryManagerSyncBase {
       this.vector.loadError = message;
       this.database.vectorReady = null;
       log.warn(`sqlite-vec unavailable: ${message}`);
-      signal?.throwIfAborted();
       return false;
     }
-    signal?.throwIfAborted();
     if (
       ready &&
       typeof dimensions === "number" &&
@@ -650,7 +646,6 @@ export abstract class MemoryManagerSyncBase {
           },
         },
         () => this.assertDatabaseMutationCurrent(database),
-        signal,
       );
       database.ensuredVectorDimensions = dimensions;
       this.vector.dims = dimensions;

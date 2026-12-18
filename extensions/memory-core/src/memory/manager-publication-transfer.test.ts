@@ -16,7 +16,6 @@ import {
 } from "../memory-session-tombstones.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
 import { readMemoryDatabaseRevision } from "./manager-db-kernel.js";
-import type { MemoryPublicationResult } from "./manager-publication-task.js";
 import {
   memoryEmbeddingCacheBatches,
   memoryPublicationBatches,
@@ -561,28 +560,10 @@ describe("bounded memory publication transfer", () => {
     }
     const verifiedFile = { mtimeMs: 120.75, size: input.entry.size };
     input.entry.size = 1;
-    const controller = new AbortController();
-    const settle = owner.settlePublication.bind(owner);
-    vi.spyOn(owner, "settlePublication").mockImplementation(
-      async <T>(
-        run: () => Promise<MemoryPublicationResult<T>>,
-        prepare?: () => Promise<boolean>,
-      ) => {
-        const result = await settle(run, prepare);
-        controller.abort(new Error("Cancelled after the source write settled"));
-        return result;
-      },
-    );
-    await owner.replaceSource(
-      input,
-      assertCurrent,
-      async () => {
-        input.verifiedFile = verifiedFile;
-        return true;
-      },
-      controller.signal,
-    );
-    expect(controller.signal.aborted).toBe(true);
+    await owner.replaceSource(input, assertCurrent, async () => {
+      input.verifiedFile = verifiedFile;
+      return true;
+    });
     expectValues(
       owner.db,
       "SELECT path, source, start_line, end_line, hash, model, text, embedding, updated_at FROM memory_index_chunks",

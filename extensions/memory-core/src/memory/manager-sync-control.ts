@@ -1,4 +1,3 @@
-import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
   MemorySessionSyncTarget,
   MemorySyncParams,
@@ -19,18 +18,12 @@ export function hasTargetedSessionSyncParams(params: MemorySyncParams | undefine
   );
 }
 
-type QueuedSessionSyncTargets = {
-  archiveFiles: Set<string>;
-  sessions: Map<string, MemorySessionSyncTarget>;
-  progressCallbacks: Set<NonNullable<MemorySyncParams["progress"]>>;
-  force: boolean;
-  completion: ReturnType<typeof createDeferred<void>>;
-  failed: boolean;
-};
-
 export class MemoryTargetedSessionSyncQueue {
+  readonly archiveFiles = new Set<string>();
+  readonly sessions = new Map<string, MemorySessionSyncTarget>();
+  readonly progressCallbacks = new Set<NonNullable<MemorySyncParams["progress"]>>();
+  force = false;
   pending: Promise<void> | null = null;
-  private readonly queuedTargets = new Map<AbortSignal | undefined, QueuedSessionSyncTargets>();
 
   constructor(
     private readonly owner: {
@@ -41,126 +34,79 @@ export class MemoryTargetedSessionSyncQueue {
   ) {}
 
   get hasPending(): boolean {
-    return this.pending !== null || this.queuedTargets.size > 0;
+    return this.pending !== null || this.archiveFiles.size > 0 || this.sessions.size > 0;
   }
 
   clear(): void {
-    for (const queued of this.queuedTargets.values()) {
-      queued.completion.resolve();
-    }
-    this.queuedTargets.clear();
+    this.archiveFiles.clear();
+    this.sessions.clear();
+    this.force = false;
+    this.progressCallbacks.clear();
   }
 
-  private addTargets(targets?: MemorySyncParams): QueuedSessionSyncTargets | undefined {
-    const signal = targets?.signal;
-    const queued = this.queuedTargets.get(signal) ?? {
-      archiveFiles: new Set<string>(),
-      sessions: new Map<string, MemorySessionSyncTarget>(),
-      progressCallbacks: new Set<NonNullable<MemorySyncParams["progress"]>>(),
-      force: false,
-      completion: createDeferred(),
-      failed: false,
-    };
+  enqueue(
+    targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles" | "force" | "progress">,
+  ): Promise<void> {
     for (const sessionFile of targets?.archiveFiles ?? []) {
       const trimmed = sessionFile.trim();
       if (trimmed) {
-        queued.archiveFiles.add(trimmed);
+        this.archiveFiles.add(trimmed);
       }
     }
     for (const session of targets?.sessions ?? []) {
       const normalized = normalizeQueuedMemorySessionSyncTarget(session);
       if (normalized) {
-        queued.sessions.set(memorySessionSyncTargetKey(normalized), normalized);
+        this.sessions.set(memorySessionSyncTargetKey(normalized), normalized);
       }
     }
-    if (queued.archiveFiles.size === 0 && queued.sessions.size === 0) {
-      return undefined;
+    if (this.archiveFiles.size === 0 && this.sessions.size === 0) {
+      return this.owner.getSyncing() ?? Promise.resolve();
     }
     if (targets?.force) {
-      queued.force = true;
+      this.force = true;
     }
-    if (targets?.progress && (!queued.failed || !this.pending)) {
-      queued.progressCallbacks.add(targets.progress);
-    }
-    this.queuedTargets.set(signal, queued);
-    void queued.completion.promise.catch(() => undefined);
-    return queued;
-  }
-
-  enqueue(
-    targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles" | "force" | "progress" | "signal">,
-  ): Promise<void> {
-    targets?.signal?.throwIfAborted();
-    const queued = this.addTargets(targets);
-    if (this.queuedTargets.size === 0) {
-      return this.waitForCaller(this.owner.getSyncing() ?? Promise.resolve(), targets?.signal);
+    if (targets?.progress) {
+      this.progressCallbacks.add(targets.progress);
     }
     if (!this.pending) {
-      for (const retained of this.queuedTargets.values()) {
-        if (retained.failed) {
-          retained.completion = createDeferred();
-          void retained.completion.promise.catch(() => undefined);
-          retained.failed = false;
-        }
-      }
       this.pending = (async () => {
-        let failure: { error: unknown } | undefined;
         try {
           await this.owner.getSyncing()?.catch(() => undefined);
-          while (!this.owner.isClosed()) {
-            const pendingTargets = Array.from(this.queuedTargets).filter(
-              ([, batch]) => !batch.failed,
-            );
-            if (pendingTargets.length === 0) {
-              break;
-            }
-            for (const [signal] of pendingTargets) {
-              this.queuedTargets.delete(signal);
-            }
-            for (const [signal, batch] of pendingTargets) {
-              if (this.owner.isClosed() || signal?.aborted) {
-                batch.completion.resolve();
-                continue;
-              }
-              const callbacks = Array.from(batch.progressCallbacks);
-              const params: MemorySyncParams = {
-                reason: "queued-sessions",
-                ...(batch.force ? { force: true } : {}),
-                sessions: Array.from(batch.sessions.values()),
-                archiveFiles: Array.from(batch.archiveFiles),
-                ...(signal ? { signal } : {}),
-                ...(callbacks.length > 0
-                  ? {
-                      progress: (update: MemorySyncProgressUpdate) => {
-                        for (const callback of callbacks) {
-                          if (!signal?.aborted) {
-                            callback(update);
-                          }
-                        }
-                      },
+          while (!this.owner.isClosed() && (this.archiveFiles.size > 0 || this.sessions.size > 0)) {
+            const pendingArchiveFiles = Array.from(this.archiveFiles);
+            const pendingSessions = Array.from(this.sessions.values());
+            const pendingForce = this.force;
+            const pendingProgressCallbacks = Array.from(this.progressCallbacks);
+            this.clear();
+            const progress =
+              pendingProgressCallbacks.length > 0
+                ? (update: MemorySyncProgressUpdate) => {
+                    for (const callback of pendingProgressCallbacks) {
+                      callback(update);
                     }
-                  : {}),
-              };
-              try {
-                await this.owner.sync(params);
-                batch.completion.resolve();
-              } catch (err) {
-                batch.completion.reject(err);
-                if (signal?.aborted) {
-                  continue;
-                }
-                failure ??= { error: err };
-                const retained = this.addTargets({ ...params, progress: undefined });
-                if (retained) {
-                  retained.failed = true;
-                  retained.progressCallbacks.clear();
-                  retained.completion.reject(err);
-                }
+                  }
+                : undefined;
+            try {
+              await this.owner.sync({
+                reason: "queued-sessions",
+                ...(pendingForce ? { force: true } : {}),
+                sessions: pendingSessions,
+                archiveFiles: pendingArchiveFiles,
+                ...(progress ? { progress } : {}),
+              });
+            } catch (err) {
+              for (const archiveFile of pendingArchiveFiles) {
+                this.archiveFiles.add(archiveFile);
               }
+              for (const session of pendingSessions) {
+                this.sessions.set(memorySessionSyncTargetKey(session), session);
+              }
+              if (pendingForce) {
+                this.force = true;
+              }
+              this.progressCallbacks.clear();
+              throw err;
             }
-          }
-          if (failure) {
-            throw failure.error;
           }
         } finally {
           if (this.owner.isClosed()) {
@@ -169,16 +115,8 @@ export class MemoryTargetedSessionSyncQueue {
           this.pending = null;
         }
       })();
-      void this.pending.catch(() => undefined);
     }
-    return this.waitForCaller(
-      hasTargetedSessionSyncParams(targets) && queued ? queued.completion.promise : this.pending,
-      targets?.signal,
-    );
-  }
-
-  private waitForCaller(pending: Promise<void>, signal?: AbortSignal): Promise<void> {
-    return signal ? pending.finally(() => signal.throwIfAborted()) : pending;
+    return this.pending ?? Promise.resolve();
   }
 }
 

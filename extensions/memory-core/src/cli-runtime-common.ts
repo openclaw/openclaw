@@ -66,7 +66,6 @@ export async function syncMemoryWithProgress(params: {
         await params.sync({
           reason: "cli",
           force: Boolean(params.options.force),
-          ...(params.signal ? { signal: params.signal } : {}),
           progress: (syncUpdate) => {
             if (syncUpdate.label) {
               lastLabel = terminalText`${syncUpdate.label}`;

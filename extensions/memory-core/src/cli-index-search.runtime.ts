@@ -115,7 +115,7 @@ export async function runMemoryIndex(
           vectorStoreAvailable !== false &&
           typeof manager.probeVectorAvailability === "function"
         ) {
-          semanticVectorAvailable = await manager.probeVectorAvailability({ signal });
+          semanticVectorAvailable = await manager.probeVectorAvailability();
           signal?.throwIfAborted();
           postIndexStatus = await readMemorySearchManagerStatus(manager);
           signal?.throwIfAborted();

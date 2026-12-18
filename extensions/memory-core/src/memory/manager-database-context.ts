@@ -90,7 +90,6 @@ export class MemoryIndexDatabase {
             throw new Error("Memory maintenance source connection changed");
           }
         },
-        params.signal,
       );
     }
     let database: MemoryIndexDatabase | undefined;
@@ -155,19 +154,12 @@ export class MemoryIndexDatabase {
     }
   }
 
-  static async openShadow(
-    filename: string,
-    allowExtension: boolean,
-    signal?: AbortSignal,
-  ): Promise<MemoryIndexDatabase> {
-    const store = await openSqliteWorkerStore<MemoryPublicationOperations>(
-      {
-        moduleUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.publication),
-        databasePath: filename,
-        input: { allowExtension },
-      },
-      { signal },
-    );
+  static async openShadow(filename: string, allowExtension: boolean): Promise<MemoryIndexDatabase> {
+    const store = await openSqliteWorkerStore<MemoryPublicationOperations>({
+      moduleUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.publication),
+      databasePath: filename,
+      input: { allowExtension },
+    });
     let db: DatabaseSync | undefined;
     try {
       const connection = await store.execute({ type: "connection.inspect", input: undefined });
@@ -295,23 +287,16 @@ export class MemoryIndexDatabase {
     );
   }
 
-  async writeMetadata(
-    meta: NonNullable<MemoryDatabaseFacts["meta"]>,
-    signal?: AbortSignal,
-  ): Promise<void> {
+  async writeMetadata(meta: NonNullable<MemoryDatabaseFacts["meta"]>): Promise<void> {
     if (this.facts.serialized === JSON.stringify(meta)) {
       return;
     }
     await this.settlePublication(() =>
-      this.executePublication(
-        { type: "index.writeMetadata", input: meta },
-        () => {
-          if (!this.isOpen) {
-            throw new Error("Memory database owner closed before writing index metadata");
-          }
-        },
-        { signal },
-      ),
+      this.executePublication({ type: "index.writeMetadata", input: meta }, () => {
+        if (!this.isOpen) {
+          throw new Error("Memory database owner closed before writing index metadata");
+        }
+      }),
     );
   }
 
@@ -481,14 +466,11 @@ export class MemoryIndexDatabase {
   private withPublicationWorker<T>(
     operation: (store: PublicationWorker["store"]) => Promise<T>,
     assertCurrent: () => void,
-    signal?: AbortSignal,
   ): Promise<T> {
     const run = async () => {
-      signal?.throwIfAborted();
       assertCurrent();
       try {
         const worker = await this.getPublicationWorker();
-        signal?.throwIfAborted();
         return await operation(worker.store);
       } catch (error) {
         const [cleanup] = await Promise.allSettled([this.retirePublicationWorker()]);
@@ -520,11 +502,12 @@ export class MemoryIndexDatabase {
     assertCurrent: () => void,
     options?: { signal?: AbortSignal },
   ): Promise<MemoryPublicationOperations[Key]["output"]> {
-    options?.signal?.throwIfAborted();
     return this.withPublicationWorker(
-      (store) => store.execute(command, assertCurrent, options),
+      (store) =>
+        options
+          ? store.execute(command, assertCurrent, options)
+          : store.execute(command, assertCurrent),
       assertCurrent,
-      options?.signal,
     );
   }
 
@@ -555,20 +538,13 @@ export class MemoryIndexDatabase {
     return runMemoryIndexRead({ agentId: target.agentId, databasePath: target.path }, command);
   }
 
-  admitSchema(
-    input: MemoryPublicationOperations["schema.admit"]["input"],
-    signal?: AbortSignal,
-  ): Promise<void> {
+  admitSchema(input: MemoryPublicationOperations["schema.admit"]["input"]): Promise<void> {
     this.schemaAdmission ??= this.settlePublication(() =>
-      this.executePublication(
-        { type: "schema.admit", input },
-        () => {
-          if (!this.isOpen) {
-            throw new Error("Memory database owner closed before schema admission");
-          }
-        },
-        { signal },
-      ),
+      this.executePublication({ type: "schema.admit", input }, () => {
+        if (!this.isOpen) {
+          throw new Error("Memory database owner closed before schema admission");
+        }
+      }),
     ).then((result) => {
       if (!result) {
         throw new Error("Memory schema admission did not complete");
@@ -616,21 +592,17 @@ export class MemoryIndexDatabase {
     mutation: MemoryEmbeddingCacheMutation,
     assertCurrent: () => void,
     prepare: () => boolean,
-    signal?: AbortSignal,
   ): Promise<boolean | undefined> {
     const publish = (scope: PublicationScope) =>
       publishMemoryEmbeddingCache({
         scope,
         mutation,
         prepare,
-        signal,
         publish: (run, preparePublication) => this.settlePublication(run, preparePublication),
       });
     return mutation.kind === "clear" ||
       memoryEmbeddingCacheFitsInline(mutation.header, mutation.entries)
-      ? publish({
-          execute: (command, options) => this.executePublication(command, assertCurrent, options),
-        })
+      ? publish({ execute: (command) => this.executePublication(command, assertCurrent) })
       : this.runPublication(publish, assertCurrent);
   }
 
@@ -638,17 +610,15 @@ export class MemoryIndexDatabase {
     replacement: MemorySourceIndexReplacement | MemorySourceIndexReplacement[],
     assertCurrent: () => void,
     prepare: () => Promise<boolean>,
-    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       publishMemorySource({
         replacement,
         state: () => this.publicationState(),
-        execute: (command, options) => this.executePublication(command, assertCurrent, options),
+        execute: (command) => this.executePublication(command, assertCurrent),
         run: (operation) => this.runPublication(operation, assertCurrent),
         publish: (run, preparePublication) => this.settlePublication(run, preparePublication),
         prepare,
-        signal,
         assertPublished: this.isShadow ? assertCurrent : undefined,
       }),
     );
@@ -657,14 +627,12 @@ export class MemoryIndexDatabase {
   async deleteSource(
     input: Omit<MemoryPublicationOperations["source.delete"]["input"], "state">,
     assertCurrent: () => void,
-    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       this.settlePublication(() =>
         this.executePublication(
           { type: "source.delete", input: { ...input, state: this.publicationState() } },
           assertCurrent,
-          { signal },
         ),
       ),
     );
@@ -673,13 +641,10 @@ export class MemoryIndexDatabase {
   restoreFileProvenance(
     input: MemoryPublicationOperations["source.restoreFileProvenance"]["input"],
     assertCurrent: () => void,
-    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       this.settlePublication(() =>
-        this.executePublication({ type: "source.restoreFileProvenance", input }, assertCurrent, {
-          signal,
-        }),
+        this.executePublication({ type: "source.restoreFileProvenance", input }, assertCurrent),
       ),
     );
   }
@@ -687,11 +652,10 @@ export class MemoryIndexDatabase {
   refreshSourceState(
     input: MemoryPublicationOperations["source.refresh"]["input"],
     assertCurrent: () => void,
-    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       this.settlePublication(() =>
-        this.executePublication({ type: "source.refresh", input }, assertCurrent, { signal }),
+        this.executePublication({ type: "source.refresh", input }, assertCurrent),
       ),
     );
   }
@@ -713,10 +677,9 @@ export class MemoryIndexDatabase {
   async updateIndexStructure<Key extends "vector.ensure" | "index.upgradeProviderKey">(
     command: { type: Key; input: MemoryPublicationOperations[Key]["input"] },
     assertCurrent: () => void,
-    signal?: AbortSignal,
   ) {
     return this.settlePublication<boolean | void>(() =>
-      this.executePublication(command, assertCurrent, { signal }),
+      this.executePublication(command, assertCurrent),
     );
   }
 

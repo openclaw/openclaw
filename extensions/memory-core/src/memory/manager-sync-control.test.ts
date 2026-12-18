@@ -29,8 +29,13 @@ const targets = (...ids: string[]) => ({
   archiveFiles: archives(...ids),
 });
 function expectCleared() {
-  expect(queue.hasPending).toBe(false);
-  expect(queue.pending).toBeNull();
+  expect(queue).toMatchObject({
+    archiveFiles: { size: 0 },
+    sessions: { size: 0 },
+    progressCallbacks: { size: 0 },
+    force: false,
+    pending: null,
+  });
 }
 
 describe("memory manager sync control", () => {
@@ -89,9 +94,7 @@ describe("memory manager sync control", () => {
     const queuedSync = createDeferred<void>();
     sync.mockReturnValueOnce(queuedSync.promise).mockResolvedValueOnce(undefined);
 
-    const firstProgress = vi.fn();
-    const concurrentProgress = vi.fn();
-    const first = queue.enqueue({ ...targets("first"), force: true, progress: firstProgress });
+    const first = queue.enqueue({ ...targets("first"), force: true, progress: vi.fn() });
     const firstRejection = expect(first).rejects.toThrow("transient sqlite failure");
 
     active.resolve();
@@ -99,14 +102,15 @@ describe("memory manager sync control", () => {
       expect(sync).toHaveBeenCalledTimes(1);
     });
 
-    const concurrent = queue.enqueue({ ...targets("second"), progress: concurrentProgress });
-    const concurrentRejection = expect(concurrent).rejects.toThrow("transient sqlite failure");
+    const concurrent = queue.enqueue({ ...targets("second"), progress: vi.fn() });
+    expect(concurrent).toBe(first);
 
     queuedSync.reject(new Error("transient sqlite failure"));
-    await Promise.all([firstRejection, concurrentRejection]);
+    await firstRejection;
 
-    expect(queue.hasPending).toBe(true);
-    expect(queue.pending).toBeNull();
+    expect(queue.archiveFiles).toEqual(new Set(["/tmp/second.jsonl", "/tmp/first.jsonl"]));
+    expect(Array.from(queue.sessions.values())).toEqual([session("second"), session("first")]);
+    expect(queue).toMatchObject({ pending: null, progressCallbacks: { size: 0 }, force: true });
 
     await queue.enqueue();
 
@@ -116,168 +120,12 @@ describe("memory manager sync control", () => {
       force: true,
       ...targets("second", "first"),
     });
-    expect(firstProgress).not.toHaveBeenCalled();
-    expect(concurrentProgress).not.toHaveBeenCalled();
     expectCleared();
   });
 
-  it.each(["waiting", "running"] as const)(
-    "keeps live callers separate from a canceled %s caller",
-    async (phase) => {
-      const canceled = new AbortController();
-      const live = new AbortController();
-      const canceledProgress = vi.fn();
-      const liveProgress = vi.fn();
-      const otherLiveProgress = vi.fn();
-      const started = createDeferred<void>();
-      const release = createDeferred<void>();
-      const indexed: MemorySyncParams[] = [];
-      const update = { completed: 1, total: 1, label: "queued" };
-      const reason = new Error("caller canceled");
-      sync.mockImplementation(async (params) => {
-        started.resolve();
-        await release.promise;
-        params?.progress?.(update);
-        params?.signal?.throwIfAborted();
-        indexed.push({
-          sessions: params?.sessions,
-          archiveFiles: params?.archiveFiles,
-          force: params?.force,
-          signal: params?.signal,
-        });
-      });
-
-      const first = queue.enqueue({
-        ...targets("canceled", "shared"),
-        signal: canceled.signal,
-        force: true,
-        progress: canceledProgress,
-      });
-      const firstRejection = expect(first).rejects.toBe(reason);
-      const second = queue.enqueue({
-        ...targets("shared"),
-        signal: live.signal,
-        progress: liveProgress,
-      });
-      const third = queue.enqueue({
-        ...targets("third"),
-        signal: live.signal,
-        progress: otherLiveProgress,
-      });
-
-      if (phase === "waiting") {
-        canceled.abort(reason);
-      }
-      active.resolve();
-      if (phase === "running") {
-        await started.promise;
-        canceled.abort(reason);
-      }
-      release.resolve();
-      await Promise.all([firstRejection, second, third]);
-
-      expect(indexed).toEqual([
-        { ...targets("shared", "third"), force: undefined, signal: live.signal },
-      ]);
-      expect(canceledProgress).not.toHaveBeenCalled();
-      expect(liveProgress).toHaveBeenCalledExactlyOnceWith(update);
-      expect(otherLiveProgress).toHaveBeenCalledExactlyOnceWith(update);
-      expect(queue.hasPending).toBe(false);
-      expectCleared();
-    },
-  );
-
-  it.each(["before", "after"] as const)(
-    "settles an ordinary failure independently %s another caller succeeds",
-    async (order) => {
-      const failed = new AbortController();
-      const live = new AbortController();
-      const failedProgress = vi.fn();
-      const liveProgress = vi.fn();
-      const started = createDeferred<void>();
-      const queuedSync = createDeferred<void>();
-      const failure = new Error("transient sqlite failure");
-      const update = { completed: 1, total: 1, label: "queued" };
-      const indexed: MemorySyncParams[] = [];
-      let fail = true;
-      sync.mockImplementation(async (params) => {
-        if (params?.signal === failed.signal && fail) {
-          fail = false;
-          started.resolve();
-          await queuedSync.promise;
-        }
-        params?.signal?.throwIfAborted();
-        params?.progress?.(update);
-        indexed.push({
-          sessions: params?.sessions,
-          archiveFiles: params?.archiveFiles,
-          force: params?.force,
-          signal: params?.signal,
-        });
-      });
-      const enqueueLive = () =>
-        queue.enqueue({
-          ...targets("shared", "live"),
-          signal: live.signal,
-          progress: liveProgress,
-        });
-      const earlierLive = order === "after" ? enqueueLive() : undefined;
-      const first = queue.enqueue({
-        ...targets("failed", "shared"),
-        signal: failed.signal,
-        force: true,
-        progress: failedProgress,
-      });
-      active.resolve();
-      await started.promise;
-      const second = earlierLive ?? enqueueLive();
-      const outcomes = Promise.allSettled([first, second]);
-      const drain = queue.pending;
-      const drainRejection = expect(drain).rejects.toBe(failure);
-      queuedSync.reject(failure);
-
-      const [settled] = await Promise.all([outcomes, drainRejection]);
-      expect(settled).toEqual([
-        { status: "rejected", reason: failure },
-        { status: "fulfilled", value: undefined },
-      ]);
-      expect(indexed).toEqual([
-        { ...targets("shared", "live"), force: undefined, signal: live.signal },
-      ]);
-      expect(sync).toHaveBeenCalledTimes(2);
-      expect(liveProgress).toHaveBeenCalledExactlyOnceWith(update);
-      expect(queue.hasPending).toBe(true);
-      expect(queue.pending).toBeNull();
-
-      if (order === "after") {
-        failed.abort(new Error("caller canceled before retry"));
-      }
-      await queue.enqueue();
-
-      if (order === "before") {
-        expect(sync).toHaveBeenCalledTimes(3);
-        expect(sync).toHaveBeenLastCalledWith({
-          reason: "queued-sessions",
-          ...targets("failed", "shared"),
-          force: true,
-          signal: failed.signal,
-        });
-      } else {
-        expect(sync).toHaveBeenCalledTimes(2);
-      }
-      expect(failedProgress).not.toHaveBeenCalled();
-      expect(liveProgress).toHaveBeenCalledExactlyOnceWith(update);
-      expectCleared();
-    },
-  );
-
   it("clears queued state when the manager closes while the queue waits", async () => {
-    const queued = queue.enqueue({
-      sessions: [session("close")],
-      archiveFiles: archives("close-retained"),
-      force: true,
-      progress: vi.fn(),
-    });
+    queue.archiveFiles.add("/tmp/close-retained.jsonl");
+    const queued = queue.enqueue({ sessions: [session("close")], force: true, progress: vi.fn() });
 
     closed = true;
     active.resolve();

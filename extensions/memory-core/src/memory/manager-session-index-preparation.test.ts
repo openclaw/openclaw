@@ -5,13 +5,10 @@ import type {
   SessionEntrySummary,
 } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type { MemoryIndexTask, MemoryIndexTaskResult } from "./manager-cpu-worker-runtime.js";
-import {
-  prepareMemoryIndexInWorker,
-  prepareSessionIndexInWorker,
-} from "./manager-cpu-worker-runtime.js";
+import { prepareSessionIndexInWorker } from "./manager-cpu-worker-runtime.js";
 import {
   prepareMemoryIndexChunks,
   type MemoryIndexPreparationInput,
@@ -36,46 +33,6 @@ function input(content: string): MemoryIndexPreparationInput {
 }
 
 const provenance = { originClass: "untrusted", sessionKind: "interactive", observedAt: 7 } as const;
-
-it("refuses Markdown preparation cancelled while waiting for compute dispatch", async () => {
-  const controller = new AbortController();
-  const reason = new Error("Markdown preparation stopped");
-  const entered = createDeferred<void>();
-  const release = createDeferred<void>();
-  // oxlint-disable-next-line typescript/unbound-method -- Invoked with the intercepted worker pool.
-  const run = WorkerTaskPool.prototype.run;
-  using delayed = vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(function (
-    this: WorkerTaskPool<MemoryIndexTask, MemoryIndexTaskResult>,
-    task,
-    options,
-  ) {
-    return run.call(
-      this,
-      async () => {
-        entered.resolve();
-        await release.promise;
-        return typeof task === "function" ? task() : task;
-      },
-      options,
-    );
-  });
-  const preparation = { ...input("Keep the old index."), source: "memory" as const };
-  const pending = prepareMemoryIndexInWorker(preparation, controller.signal);
-  void pending.catch(() => undefined);
-  try {
-    await entered.promise;
-    controller.abort(reason);
-    release.resolve();
-    await expect(pending).rejects.toBe(reason);
-    delayed.mockRestore();
-    expect((await prepareMemoryIndexInWorker(preparation)).chunks[0]?.text).toBe(
-      preparation.content,
-    );
-  } finally {
-    release.resolve();
-    await Promise.allSettled([pending]);
-  }
-});
 const summary = { hash: "fixture" } as SessionEntrySummary;
 
 function pagedExport(count: number, line: (index: number) => string, linesPerPage = 2048) {
@@ -126,6 +83,42 @@ function prepareSession(
     signal,
   );
 }
+
+it.each([false, true])(
+  "stops session pages and permits retry (consumer started: %s)",
+  async (started) => {
+    const controller = new AbortController();
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const source = input("User: retry content");
+    const pending = prepareSession(
+      source,
+      async (stream) => {
+        if (started) {
+          await pagedExport(2, () => "User: interrupted content")(stream);
+        }
+        entered.resolve();
+        await resume.promise;
+        return await exportOf(source)(stream);
+      },
+      controller.signal,
+    );
+    const observed = pending.catch((error: unknown) => error);
+    try {
+      await Promise.race([entered.promise, pending]);
+      controller.abort(new Error("Session pages cancelled"));
+      resume.resolve();
+      await expect(pending).rejects.toThrow("Session pages cancelled");
+      const retried = await prepareSession(source, exportOf(source));
+      expect({ contentHash: undefined, chunks: retried!.chunks }).toEqual(
+        prepareMemoryIndexChunks(source),
+      );
+    } finally {
+      resume.resolve();
+      await observed;
+    }
+  },
+);
 
 it("prepares an oversized high-cardinality transcript through the bounded production worker", async () => {
   const count = 7_000_002;
@@ -297,58 +290,5 @@ it.each(["cancellation", "source failure"] as const)(
       await observed;
       await pool.close();
     }
-  },
-);
-
-it("does not start an indexing consumer for the first page arriving after stop", async () => {
-  const controller = new AbortController();
-  const reason = new Error("export stopped before first page");
-  using worker = vi.spyOn(WorkerTaskPool.prototype, "run");
-  await expect(
-    prepareSession(
-      input(""),
-      async (stream) => {
-        controller.abort(reason);
-        return pagedExport(1, () => "late page")(stream);
-      },
-      controller.signal,
-    ),
-  ).rejects.toBe(reason);
-  expect(worker).not.toHaveBeenCalled();
-});
-
-it.each(["page", "reset"] as const)(
-  "joins the started consumer and refuses a new %s after stop",
-  async (handoff) => {
-    const source = input("User: preserved retry");
-    const controller = new AbortController();
-    const reason = new Error("export stopped between pages");
-    let callbackRejected = false;
-    await expect(
-      prepareSession(
-        source,
-        async (stream) => {
-          await exportOf(source)(stream);
-          controller.abort(reason);
-          await expect(
-            Promise.resolve().then(async () => {
-              if (handoff === "reset") {
-                await stream.onReset?.();
-              } else {
-                await exportOf(source)(stream);
-              }
-            }),
-          ).rejects.toBe(reason);
-          callbackRejected = true;
-          return summary;
-        },
-        controller.signal,
-      ),
-    ).rejects.toBe(reason);
-    expect(callbackRejected).toBe(true);
-    const retried = await prepareSession(source, exportOf(source));
-    expect({ contentHash: undefined, chunks: retried!.chunks }).toEqual(
-      prepareMemoryIndexChunks(source),
-    );
   },
 );

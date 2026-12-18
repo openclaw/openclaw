@@ -139,7 +139,6 @@ export type SessionTranscriptInventoryReaders = {
   ) => Promise<SessionArchiveInventoryEntry[]>;
   readCorpusInventory: (
     input: Omit<SessionCorpusInventoryWorkerInput, "kind" | "database">,
-    signal?: AbortSignal,
   ) => Promise<SessionTranscriptCorpusEntry[]>;
   readArchivePresence: (
     input: Omit<SessionArchivePresenceWorkerInput, "kind" | "database">,

@@ -130,11 +130,9 @@ async function readSessionTranscriptCorpusArtifacts(
 export async function listSessionTranscriptCorpusEntriesForAgent(
   agentId: string,
   options: SessionTranscriptCorpusOptions = {},
-  signal?: AbortSignal,
 ): Promise<SessionTranscriptCorpusEntry[]> {
-  signal?.throwIfAborted();
   const { config, ...capturedOptions } = options;
   const scope = resolveSessionTranscriptCorpusScope(agentId, config ?? getRuntimeConfig());
   const prepareArtifacts = () => readSessionTranscriptCorpusArtifacts(scope, capturedOptions);
-  return readSessionTranscriptCorpusInWorker(scope, capturedOptions, prepareArtifacts, signal);
+  return readSessionTranscriptCorpusInWorker(scope, capturedOptions, prepareArtifacts);
 }

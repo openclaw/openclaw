@@ -1,14 +1,69 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
+import { afterAll, describe, expect, it } from "vitest";
 import { replaceSessionEntry } from "../../../../src/config/sessions/session-accessor.js";
 import { replaceTranscriptEventsSync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { useSessionStoreTempDirs } from "../../../../src/test-utils/session-state-cleanup.js";
-import { buildSessionEntry, streamSessionEntry } from "./session-files.js";
+import { buildSessionEntry, streamSessionEntries, streamSessionEntry } from "./session-files.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "session-entry-yield-");
 
 describe("buildSessionEntry responsiveness", () => {
+  it("drains accepted exports before rejecting a stopped consumer", async () => {
+    const root = sessionDirs.make();
+    const paths = ["held", "stopped"].map((name) => {
+      const file = path.join(root, `${name}.jsonl.deleted.2026-07-01T10-00-00.000Z`);
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ type: "message", message: { role: "user", content: name } }),
+      );
+      return file;
+    });
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<void>();
+    const reason = new Error("Consumer stopped");
+    let settled = false;
+    const outcome = streamSessionEntries(
+      paths.map((absPath, index) => ({
+        absPath,
+        options: { generatedByCronRun: false, generatedByDreamingNarrative: false },
+        stream: {
+          async onPage() {
+            if (index === 0) {
+              started.resolve();
+              await release.promise;
+            } else {
+              await started.promise;
+              stopped.resolve();
+              throw reason;
+            }
+          },
+        },
+      })),
+    ).then(
+      () => {
+        settled = true;
+        return undefined;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
+    try {
+      await stopped.promise;
+      await yieldToEventLoop();
+      expect(settled).toBe(false);
+      release.resolve();
+      expect(await outcome).toBe(reason);
+    } finally {
+      release.resolve();
+      await outcome;
+    }
+  });
+
   it.each(["archive", "sqlite"])(
     "yields at raw ordinals even for excluded %s records",
     async (source) => {
@@ -141,68 +196,3 @@ describe("buildSessionEntry responsiveness", () => {
     },
   );
 });
-
-it.each([
-  ["sqlite", "page"],
-  ["archive", "page"],
-  ["archive", "reset"],
-] as const)(
-  "settles the current %s export page but refuses a later %s after stop",
-  async (source, handoff) => {
-    const root = sessionDirs.make();
-    const scope = {
-      agentId: "main",
-      sessionId: "cancel-export",
-      sessionKey: "agent:main:cancel-export",
-      storePath: path.join(root, "sessions.json"),
-    };
-    const records: unknown[] = Array.from({ length: 3 }, (_, index) => ({
-      type: "message",
-      id: `row-${index}`,
-      message: { role: "user", content: `row${index} `.repeat(200_000) },
-    }));
-    if (handoff === "reset") {
-      records.splice(1, 0, {
-        type: "custom",
-        customType: "openclaw:bootstrap-context:full",
-        data: { runId: "dreaming-narrative-cancel-export" },
-      });
-    }
-    const archivePath = path.join(root, "cancel-export.jsonl.deleted.2026-07-01T10-00-00.000Z");
-    if (source === "sqlite") {
-      await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-      expect(replaceTranscriptEventsSync(scope, records)).toBe(true);
-    } else {
-      fs.writeFileSync(archivePath, records.map((record) => JSON.stringify(record)).join("\n"));
-    }
-    const absPath = source === "sqlite" ? scope.sessionKey : archivePath;
-    const options = source === "sqlite" ? scope : {};
-    const controller = new AbortController();
-    const reason = new Error("session export stopped");
-    let completedPages = 0;
-    const reset = vi.fn();
-    await expect(
-      streamSessionEntry(
-        absPath,
-        options,
-        {
-          async onPage() {
-            controller.abort(reason);
-            await Promise.resolve();
-            completedPages++;
-          },
-          onReset: reset,
-        },
-        controller.signal,
-      ),
-    ).rejects.toBe(reason);
-    expect(completedPages).toBe(1);
-    expect(reset).not.toHaveBeenCalled();
-    const retried = await buildSessionEntry(absPath, options);
-    if (handoff === "reset") {
-      expect(retried).toMatchObject({ generatedByDreamingNarrative: true, content: "" });
-    } else {
-      expect(retried?.content).toContain("row2");
-    }
-  },
-);

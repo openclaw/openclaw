@@ -18,11 +18,10 @@ type LifecycleFields = {
   provider: MemoryEmbeddingProvider | null;
   providerKey: string;
   computeProviderKey: () => string;
-  ensureProviderInitialized: (options?: { signal?: AbortSignal }) => Promise<void>;
-  joinIndexSync: (sync: Promise<void>, background?: boolean) => Promise<void>;
+  ensureProviderInitialized: () => Promise<void>;
   resetProviderInitializationForRetry: () => void;
   markEmbeddingProviderFailure: (error: unknown) => void;
-  activateFallbackProvider: (reason: string, signal?: AbortSignal) => Promise<boolean>;
+  activateFallbackProvider: (reason: string) => Promise<boolean>;
   withTimeout: <T>(promise: Promise<T>, timeoutMs: number, message: string) => Promise<T>;
   indexFile: (entry: MemoryIndexWorkItem["entry"], source: "memory") => Promise<void>;
   ensureVectorReady: (dimensions?: number) => Promise<boolean>;
@@ -219,14 +218,9 @@ describe("memory index", () => {
     });
   });
 
-  it.each([
-    ["degraded fallback", false],
-    ["retry", false],
-    ["degraded fallback", true],
-    ["retry", true],
-  ] as const)(
-    "waits for provider shutdown before %s initialization (cancelled: %s)",
-    async (mode, cancel) => {
+  it.each(["degraded fallback", "retry"])(
+    "waits for provider shutdown before %s initialization",
+    async (mode) => {
       const { manager, fields } = await syncedManager(
         mode === "retry" ? { provider: "openai" } : { fallback: "fallback-provider" },
       );
@@ -240,158 +234,31 @@ describe("memory index", () => {
       }
       await vi.waitFor(() => expect(providerFixture.providerCloseCalls).toBe(1));
       const callsBefore = providerFixture.providerCalls.length;
-      const controller = new AbortController();
-      const cancelled = new Error("Setup cancelled during retirement");
       const initialization =
         mode === "retry"
-          ? manager.probeEmbeddingAvailability({ signal: controller.signal })
-          : fields.activateFallbackProvider("local worker exited", controller.signal);
-      void initialization.catch(() => undefined);
+          ? manager.probeEmbeddingAvailability()
+          : fields.activateFallbackProvider("local worker exited");
       try {
         await Promise.resolve();
         expect(providerFixture.providerCalls).toHaveLength(callsBefore);
-        if (cancel) {
-          controller.abort(cancelled);
-        }
-        releaseProviderClose();
-        if (cancel) {
-          await expect(initialization).rejects.toBe(cancelled);
-        } else {
-          await initialization;
-        }
-        expect(providersSince(callsBefore)).toEqual(
-          cancel ? [] : [mode === "retry" ? "openai" : "fallback-provider"],
-        );
-        if (cancel && mode === "degraded fallback") {
-          expect(manager.getCachedEmbeddingAvailability()).toBeNull();
-          await expect(manager.probeEmbeddingAvailability()).resolves.toEqual({ ok: true });
-        }
       } finally {
         releaseProviderClose();
-        await Promise.allSettled([initialization]);
+        await initialization;
       }
+      expect(providersSince(callsBefore)).toEqual([
+        mode === "retry" ? "openai" : "fallback-provider",
+      ]);
     },
   );
-
-  it.each(["probe", "fallback", "fallback caller"] as const)(
-    "reinitializes for an uncancelled caller sharing a cancelled %s setup",
-    async (mode) => {
-      const { manager, fields } = await syncedManager({
-        provider: mode === "fallback caller" ? "auto" : "openai",
-        fallback: mode === "probe" ? "none" : "fallback-provider",
-      });
-      const providerId = fields.provider?.id;
-      assert.ok(providerId, "Expected the initialized fixture provider");
-      const releaseProviderClose = holdProviderClose();
-      if (mode === "probe") {
-        fields.resetProviderInitializationForRetry();
-      }
-      const joined = createDeferred<void>();
-      const ensure = fields.ensureProviderInitialized.bind(fields);
-      vi.spyOn(fields, "ensureProviderInitialized").mockImplementation((options) => {
-        const pending = ensure(options);
-        if (!options?.signal) {
-          joined.resolve();
-        }
-        return pending;
-      });
-      const controller = new AbortController();
-      const cancelled = new Error("Owner cancelled during shared setup");
-      const setup =
-        mode === "probe"
-          ? manager.probeEmbeddingAvailability({ signal: controller.signal })
-          : fields.activateFallbackProvider("provider failed", controller.signal);
-      const sync =
-        mode === "fallback caller"
-          ? fields.activateFallbackProvider("provider failed for healthy caller")
-          : manager.sync({ reason: "cli" });
-      void setup.catch(() => undefined);
-      void sync.catch(() => undefined);
-      try {
-        if (mode !== "fallback caller") {
-          await joined.promise;
-        }
-        controller.abort(cancelled);
-        releaseProviderClose();
-        await expect(setup).rejects.toBe(cancelled);
-        await expect(sync).resolves.toBe(mode === "fallback caller" ? true : undefined);
-        expect(manager.getCachedEmbeddingAvailability()).toBeNull();
-        expect(await manager.statusAsync()).toMatchObject({
-          provider: mode === "fallback caller" ? "fallback-provider" : providerId,
-          custom: {
-            providerState:
-              mode === "fallback caller"
-                ? { mode: "fallback-active", fallbackFrom: providerId }
-                : { mode: "active" },
-          },
-        });
-        expect(await manager.search("zebra")).toEqual(
-          expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]),
-        );
-      } finally {
-        releaseProviderClose();
-        await Promise.allSettled([setup, sync]);
-      }
-    },
-  );
-
-  it("keeps semantic bootstrap available when a search joins a cancelled public sync", async () => {
-    const manager = await getFreshManager(createCfg({ provider: "auto" }));
-    const fields = fieldsOf(manager);
-    const initialization = createDeferred<void>();
-    const release = createDeferred<void>();
-    const joined = createDeferred<void>();
-    const ensure = fields.ensureProviderInitialized.bind(fields);
-    vi.spyOn(fields, "ensureProviderInitialized").mockImplementationOnce(async (options) => {
-      initialization.resolve();
-      await release.promise;
-      return ensure(options);
-    });
-    const join = fields.joinIndexSync.bind(fields);
-    vi.spyOn(fields, "joinIndexSync").mockImplementation((...args) => {
-      joined.resolve();
-      return join(...args);
-    });
-    const controller = new AbortController();
-    const cancelled = new Error("Public sync cancelled during bootstrap");
-    const sync = manager.sync({ reason: "cli", signal: controller.signal });
-    void sync.catch(() => undefined);
-    await initialization.promise;
-    const onDebug = vi.fn();
-    const search = manager.search("zebra", { onDebug });
-    void search.catch(() => undefined);
-    try {
-      await joined.promise;
-      controller.abort(cancelled);
-      release.resolve();
-      await expect(sync).rejects.toBe(cancelled);
-      expect(await search).toEqual(
-        expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]),
-      );
-      expect(await manager.statusAsync()).toMatchObject({
-        provider: "mock",
-        custom: { providerState: { mode: "active" } },
-      });
-      expect(onDebug).not.toHaveBeenCalledWith(
-        expect.objectContaining({ embeddingBootstrap: expect.anything() }),
-      );
-    } finally {
-      release.resolve();
-      await Promise.allSettled([sync, search]);
-    }
-  });
 
   it("retries failed provider retirement before fallback initialization", async () => {
     const { fields } = await syncedManager({ fallback: "fallback-provider" });
     providerFixture.providerCloseFailuresRemaining = 1;
     const callsBeforeFallback = providerFixture.providerCalls.length;
 
-    const fallback = fields.activateFallbackProvider("provider failed");
-    const joined = fields.activateFallbackProvider("provider failed for healthy caller");
-    await Promise.all([
-      expect(fallback).rejects.toBe(providerFixture.providerCloseFailure),
-      expect(joined).rejects.toBe(providerFixture.providerCloseFailure),
-    ]);
+    await expect(fields.activateFallbackProvider("provider failed")).rejects.toThrow(
+      "provider close failed",
+    );
     expect(providerFixture.providerCalls).toHaveLength(callsBeforeFallback);
 
     await expect(fields.activateFallbackProvider("provider failed")).resolves.toBe(true);

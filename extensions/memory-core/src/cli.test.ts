@@ -735,7 +735,7 @@ it.each([
         postSyncWork.push(phase);
       }
     };
-    getMemorySearchManager.mockResolvedValue({
+    getMemorySearchManager.mockImplementation(async ({ signal }: { signal?: AbortSignal }) => ({
       manager: {
         status: () => {
           visit("status");
@@ -746,7 +746,7 @@ it.each([
           return true;
         },
         probeEmbeddingAvailability: async () => ({ ok: true }),
-        sync: async ({ signal }: { signal?: AbortSignal }) => {
+        sync: async () => {
           controller.abort();
           if (settlement === "rejected") {
             signal?.throwIfAborted();
@@ -754,7 +754,7 @@ it.each([
         },
         close,
       },
-    });
+    }));
     const log = spyRuntimeLogs(defaultRuntime);
     const error = spyRuntimeErrors(defaultRuntime);
     const owner = await import("openclaw/plugin-sdk/cli-state-owner");
@@ -773,119 +773,6 @@ it.each([
     expectNotLogged(error, "Memory index failed");
   },
 );
-
-it.each(["status", "vector store", "embeddings"] as const)(
-  "stops status --index preflight interrupted during %s",
-  async (phase) => {
-    getRuntimeConfig.mockReturnValue(configuredAgents);
-    const controller = new AbortController();
-    const visited: string[] = [];
-    const visit = (step: string) => {
-      visited.push(step);
-      if (step === phase) {
-        controller.abort(new Error("Preflight cancelled"));
-      }
-    };
-    const sync = vi.fn(async () => {});
-    const close = vi.fn(async () => {});
-    getMemorySearchManager.mockResolvedValue({
-      manager: {
-        status: () => {
-          visit("status");
-          return memoryStatus({ backend: "builtin" });
-        },
-        probeVectorStoreAvailability: async () => {
-          visit("vector store");
-          return true;
-        },
-        probeVectorAvailability: async () => {
-          visit("semantic vectors");
-          return true;
-        },
-        probeEmbeddingAvailability: async (options?: { signal?: AbortSignal }) => {
-          visit("embeddings");
-          options?.signal?.throwIfAborted();
-          return { ok: true };
-        },
-        sync,
-        close,
-      },
-    });
-    const log = spyRuntimeLogs(defaultRuntime);
-    const error = spyRuntimeErrors(defaultRuntime);
-    const { runMemoryStatus } = await import("./cli.runtime.js");
-    await runMemoryStatus({ index: true }, undefined, controller.signal);
-    const steps = ["status", "vector store", "embeddings"];
-    expect(visited).toEqual(steps.slice(0, steps.indexOf(phase) + 1));
-    expect(sync).not.toHaveBeenCalled();
-    expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
-    expect(close).toHaveBeenCalledOnce();
-    expectNotLogged(log, "Memory index updated");
-    expectNotLogged(error, "Memory index failed");
-  },
-);
-
-it.each(["index", "status --index"])(
-  "does not start configuration preflight for an already-cancelled %s",
-  async (command) => {
-    const { runMemoryIndex, runMemoryStatus } = await import("./cli.runtime.js");
-    getRuntimeConfig.mockClear();
-    getMemorySearchManager.mockResolvedValue({ manager: null });
-    const signal = AbortSignal.abort(new Error("Command cancelled during runtime loading"));
-    if (command === "index") {
-      await runMemoryIndex({}, undefined, signal);
-    } else {
-      await runMemoryStatus({ index: true }, undefined, signal);
-    }
-    expect(getRuntimeConfig).not.toHaveBeenCalled();
-    expect(getMemorySearchManager).not.toHaveBeenCalled();
-  },
-);
-
-it.each(["configuration", "secrets"] as const)(
-  "stops index preflight after cancellation during %s resolution",
-  async (phase) => {
-    const controller = new AbortController();
-    const cancelled = new Error("Command cancelled during preflight");
-    getMemorySearchManager.mockResolvedValue({ manager: null });
-    getRuntimeConfig.mockImplementation(() => {
-      if (phase === "configuration") {
-        controller.abort(cancelled);
-      }
-      return configuredAgents;
-    });
-    resolveCommandSecretRefsViaGateway.mockImplementation(async ({ config }) => {
-      controller.abort(cancelled);
-      return { resolvedConfig: config, diagnostics: [inactiveMemorySecretDiagnostic] };
-    });
-    const log = spyRuntimeLogs(defaultRuntime);
-    const error = spyRuntimeErrors(defaultRuntime);
-    const { runMemoryIndex } = await import("./cli.runtime.js");
-    await expect(runMemoryIndex({}, undefined, controller.signal)).rejects.toBe(cancelled);
-    if (phase === "configuration") {
-      expect(resolveCommandSecretRefsViaGateway).not.toHaveBeenCalled();
-    }
-    expect(getMemorySearchManager).not.toHaveBeenCalled();
-    expectNotLogged(log, inactiveMemorySecretDiagnostic);
-    expectNotLogged(error, "failed");
-  },
-);
-
-it("does not report disabled memory when manager acquisition is cancelled", async () => {
-  getRuntimeConfig.mockReturnValue(configuredAgents);
-  const controller = new AbortController();
-  getMemorySearchManager.mockImplementation(async () => {
-    controller.abort();
-    return { manager: null };
-  });
-  const log = spyRuntimeLogs(defaultRuntime);
-  const error = spyRuntimeErrors(defaultRuntime);
-  const { runMemoryIndex } = await import("./cli.runtime.js");
-  await runMemoryIndex({}, undefined, controller.signal);
-  expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
-  expectNotLogged(log, "Memory search disabled");
-  expectNotLogged(error, "failed");
-});
 
 it.each(["index", "status --index", "status --index --json"])(
   "reports a recorded sync failure through %s",

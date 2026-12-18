@@ -4,7 +4,6 @@ import { MemoryIndexDatabase } from "./manager-database-context.js";
 export async function withPostgresMemoryReindex<T>(
   published: MemoryIndexDatabase,
   run: (stage: MemoryIndexDatabase) => Promise<T>,
-  signal?: AbortSignal,
 ): Promise<T> {
   const assertCurrent = () => {
     if (!published.isOpen) {
@@ -25,9 +24,7 @@ export async function withPostgresMemoryReindex<T>(
   Object.assign(stage.fts, published.fts);
   try {
     await stage.settlePublication(() =>
-      stage.executePublication({ type: "database.stage.start", input: undefined }, assertCurrent, {
-        signal,
-      }),
+      stage.executePublication({ type: "database.stage.start", input: undefined }, assertCurrent),
     );
     return await run(stage);
   } finally {
@@ -60,7 +57,7 @@ export async function publishPostgresMemoryStage(
         input: { stageId, expectedRevision, vectorIndexComplete },
       },
       assertCurrent,
-      { signal },
+      signal ? { signal } : undefined,
     ),
   );
 }

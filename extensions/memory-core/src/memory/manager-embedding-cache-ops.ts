@@ -104,7 +104,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     candidates: MemoryEmbeddingCacheCandidate[],
     generation: MemorySemanticProviderGeneration,
   ) {
-    const signal = this.syncSignal;
     const hashes = candidates.map((candidate) => candidate.chunk.hash);
     const meta = generation.database.facts.meta;
     const providerIdentities = generation.identities.filter(
@@ -138,7 +137,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     const uniqueHashes = [...published.keys()];
     const cached = new Map<string, number[]>();
     for (let start = 0; start < uniqueHashes.length; start += pageHashes) {
-      signal?.throwIfAborted();
       const page = uniqueHashes.slice(start, start + pageHashes);
       const read = await generation.database.read(
         {
@@ -159,7 +157,6 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           }
         },
       );
-      signal?.throwIfAborted();
       for (const [hash, embedding] of read) {
         if (isValidMemoryEmbedding(embedding, generation.embeddingDimensions)) {
           generation.embeddingDimensions ??= embedding.length;
@@ -219,9 +216,7 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     generation: MemorySemanticProviderGeneration,
     mutation: MemoryEmbeddingCacheMutation,
   ): Promise<void> {
-    const signal = this.syncSignal;
     await this.withPublishedDatabase(async () => {
-      signal?.throwIfAborted();
       if (!this.canWriteEmbeddingCache(generation) || this.database !== generation.database) {
         return;
       }
@@ -235,16 +230,10 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           throw new Error("Memory database owner closed or changed before write admission");
         }
       };
-      await generation.database.mutateEmbeddingCache(
-        mutation,
-        assertCurrent,
-        () => {
-          signal?.throwIfAborted();
-          assertCurrent();
-          return this.canWriteEmbeddingCache(generation);
-        },
-        signal,
-      );
+      await generation.database.mutateEmbeddingCache(mutation, assertCurrent, () => {
+        assertCurrent();
+        return this.canWriteEmbeddingCache(generation);
+      });
     });
   }
 

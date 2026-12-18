@@ -55,11 +55,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected abstract readonly createProvider: MemoryManagerProviderFactory;
-  protected fallbackProviderInit: {
-    promise: Promise<boolean>;
-    signal?: AbortSignal;
-    selection: ReturnType<MemoryManagerSyncOps["resolveConfiguredFallbackProvider"]>;
-  } | null = null;
+  protected fallbackProviderInitPromise: Promise<boolean> | null = null;
   protected providerInitialized = false;
 
   protected abstract beginSyncProviderGeneration(options?: { forceFtsOnly?: boolean }): void;
@@ -98,15 +94,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   protected createConfiguredEmbeddingProvider(
     request = resolveMemoryPrimaryProviderRequest({ settings: this.settings }),
     createProvider = this.createProvider,
-    signal?: AbortSignal,
   ) {
-    signal?.throwIfAborted();
     return createEmbeddingProvider({
-      signal,
-      createProvider: (adapter, create) => {
-        signal?.throwIfAborted();
-        return createProvider(adapter, create);
-      },
+      createProvider,
+      ...(this.cliSignal ? { signal: this.cliSignal } : {}),
       config: this.cfg,
       agentDir: resolveAgentDir(this.cfg, this.agentId),
       ...(this.acquireLocalService ? { acquireLocalService: this.acquireLocalService } : {}),
@@ -179,7 +170,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async runSync(params?: MemorySyncParams): Promise<MemorySyncOutcome> {
-    this.syncSignal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     const hasTargetSessionRequest = hasTargetedSessionSyncParams(params);
     let needsFullReindex = Boolean(params?.force && !hasTargetSessionRequest);
     const isSearchBootstrap = params?.reason === "search-bootstrap";
@@ -206,7 +197,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           cfg: this.cfg,
           agentId: this.agentId,
         });
-        this.syncSignal?.throwIfAborted();
         for (const row of excluded) {
           await this.deleteIndexedFile(row.path, "sessions", row.hash);
         }
@@ -220,11 +210,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           label: "Loading vector extension…",
         });
       }
-      this.syncSignal?.throwIfAborted();
-      const vectorReady = syncProvider
-        ? await this.ensureVectorReady(undefined, this.syncSignal)
-        : false;
-      this.syncSignal?.throwIfAborted();
+      const vectorReady = syncProvider ? await this.ensureVectorReady() : false;
+      this.cliSignal?.throwIfAborted();
       const meta = this.database.facts.meta;
       if (this.database.ensuredVectorDimensions !== meta?.vectorDims) {
         this.database.ensuredVectorDimensions = undefined;
@@ -278,7 +265,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         const upgraded = await database.updateIndexStructure(
           { type: "index.upgradeProviderKey", input: { meta, providerKey: syncProviderKey } },
           () => this.assertDatabaseMutationCurrent(database),
-          this.syncSignal,
         );
         if (!upgraded) {
           return MEMORY_SYNC_DEFERRED;
@@ -400,10 +386,6 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         this.clearFullReindexRetryBackoff();
       }
     } catch (err) {
-      if (syncingSources && this.syncSignal?.aborted) {
-        this.dirty ||= this.sources.has("memory");
-      }
-      this.syncSignal?.throwIfAborted();
       const changed = syncProvider?.weightsChanged;
       if (
         changed?.aborted &&
@@ -426,8 +408,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       if (shouldFallback) {
         this.endSyncProviderGeneration();
       }
-      const activated =
-        shouldFallback && (await this.activateFallbackProvider(reason, this.syncSignal));
+      const activated = shouldFallback && (await this.activateFallbackProvider(reason));
       if (activated) {
         if (
           (needsFullReindex || isSearchBootstrap || params?.reason === "cli") &&
@@ -494,7 +475,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       if (shouldFallback) {
         this.endSyncProviderGeneration();
       }
-      if (!shouldFallback || !(await this.activateFallbackProvider(reason, this.syncSignal))) {
+      if (!shouldFallback || !(await this.activateFallbackProvider(reason))) {
         throw error;
       }
       for (const file of targetArchiveFiles) {
@@ -523,45 +504,28 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     };
   }
 
-  protected async activateFallbackProvider(reason: string, signal?: AbortSignal): Promise<boolean> {
-    let selection = this.resolveConfiguredFallbackProvider();
-    for (;;) {
-      signal?.throwIfAborted();
-      if (this.closed) {
-        return false;
-      }
-      const pending = this.fallbackProviderInit ?? {
-        promise: this.activateFallbackProviderOnce(reason, selection, signal),
-        signal,
-        selection,
-      };
-      this.fallbackProviderInit = pending;
-      try {
-        const activated = await pending.promise;
-        signal?.throwIfAborted();
-        return activated;
-      } catch (err) {
-        signal?.throwIfAborted();
-        if (!pending.signal?.aborted || err !== pending.signal.reason) {
-          throw err;
-        }
-        selection = pending.selection;
-      } finally {
-        if (this.fallbackProviderInit === pending) {
-          this.fallbackProviderInit = null;
-        }
+  protected async activateFallbackProvider(reason: string): Promise<boolean> {
+    this.cliSignal?.throwIfAborted();
+    if (this.closed) {
+      return false;
+    }
+    const pending = this.fallbackProviderInitPromise;
+    if (pending) {
+      return await pending;
+    }
+    const activation = this.activateFallbackProviderOnce(reason);
+    this.fallbackProviderInitPromise = activation;
+    try {
+      return await activation;
+    } finally {
+      if (this.fallbackProviderInitPromise === activation) {
+        this.fallbackProviderInitPromise = null;
       }
     }
   }
 
-  private async activateFallbackProviderOnce(
-    reason: string,
-    {
-      currentProviderId,
-      fallbackRequest,
-    }: ReturnType<MemoryManagerSyncOps["resolveConfiguredFallbackProvider"]>,
-    signal?: AbortSignal,
-  ): Promise<boolean> {
+  private async activateFallbackProviderOnce(reason: string): Promise<boolean> {
+    const { currentProviderId, fallbackRequest } = this.resolveConfiguredFallbackProvider();
     if (!fallbackRequest || !currentProviderId) {
       return false;
     }
@@ -574,29 +538,16 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       providerId: currentProviderId,
       reason,
     };
-    try {
-      await this.retireCurrentProvider();
-      signal?.throwIfAborted();
-    } catch (err) {
-      if (signal?.aborted) {
-        this.resetProviderInitializationForRetry();
-      }
-      throw err;
-    }
+    await this.retireCurrentProvider();
     if (this.closed) {
       return false;
     }
 
     let fallbackResult;
     try {
-      fallbackResult = await this.createConfiguredEmbeddingProvider(
-        fallbackRequest,
-        this.createProvider,
-        signal,
-      );
+      fallbackResult = await this.createConfiguredEmbeddingProvider(fallbackRequest);
     } catch (err) {
       this.resetProviderInitializationForRetry();
-      signal?.throwIfAborted();
       throw err;
     }
     if (!fallbackResult.provider) {

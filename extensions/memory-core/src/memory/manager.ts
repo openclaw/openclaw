@@ -159,7 +159,6 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   readOnly: purpose === "status",
                   allowExtension: effectiveSettings.store.vector.enabled,
                   maintenanceSource: source?.publishedDatabase,
-                  signal: params.signal,
                   schema: {
                     cacheEnabled: effectiveSettings.cache.enabled,
                     ftsEnabled: effectiveSettings.query.hybrid.enabled,
@@ -176,6 +175,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   settings,
                   providerRequirement,
                   purpose,
+                  signal: params.signal,
                   acquireLocalService: params.acquireLocalService,
                   runInBackgroundContext: source?.backgroundRunner ?? params.runInBackgroundContext,
                   maintenanceSource: source,
@@ -186,7 +186,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                 await manager.memoryWatcherReady;
                 params.signal?.throwIfAborted();
                 if (params.inspectSources) {
-                  await manager.inspectDiagnosticSourceState(params.signal);
+                  await manager.inspectDiagnosticSourceState();
                 }
                 params.signal?.throwIfAborted();
                 memoryFiles?.assertCurrent();
@@ -234,6 +234,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     settings: ResolvedMemorySearchConfig;
     providerRequirement: MemoryEmbeddingProviderRequirement;
     purpose: MemoryIndexManagerPurpose;
+    signal?: AbortSignal;
     acquireLocalService?: AcquireConfiguredProviderLocalService;
     runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
     maintenanceSource?: MemoryIndexManager;
@@ -247,6 +248,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.acquireLocalService = params.acquireLocalService;
     this.backgroundRunner = params.runInBackgroundContext;
     this.purpose = params.purpose;
+    this.cliSignal = params.purpose === "cli" ? params.signal : undefined;
     this.cfg = params.cfg;
     this.agentId = params.agentId;
     this.workspaceDir = params.workspaceDir;
@@ -317,7 +319,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }
 
   async sync(params?: MemorySyncParams): Promise<void> {
-    params?.signal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     if (this.purpose === "status") {
       throw new Error("Memory status managers are read-only");
     }
@@ -371,7 +373,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       background?: boolean;
     },
   ): Promise<void> {
-    params?.signal?.throwIfAborted();
+    this.cliSignal?.throwIfAborted();
     if (this.syncing) {
       if (hasTargetedSessionSyncParams(params)) {
         if (options?.queuedSessionOwner) {
@@ -383,14 +385,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
         return this.sessionSyncQueue.enqueue(params);
       }
-      let joinedSignal = this.syncSignal;
       try {
         const joinedWatchGeneration = this.syncingMemoryWatchGeneration;
         await this.joinIndexSync(this.syncing, options?.background);
         if (!this.closing && !this.closed) {
           const nextSync = this.syncing;
           if (nextSync !== null && this.syncingMemoryWatchGeneration > joinedWatchGeneration) {
-            joinedSignal = this.syncSignal;
             return await this.joinIndexSync(nextSync, options?.background);
           }
           if (this.dirty && this.memoryWatchGeneration > joinedWatchGeneration) {
@@ -399,10 +399,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
         return;
       } catch (err) {
-        params?.signal?.throwIfAborted();
-        if (joinedSignal?.aborted && err === joinedSignal.reason && !this.closing && !this.closed) {
-          return await this.syncAdmitted(params, options);
-        }
+        this.cliSignal?.throwIfAborted();
         if (
           options?.allowEmbeddingBootstrapFallback &&
           this.providerRequirement.mode === "optional" &&
@@ -418,7 +415,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
     this.syncingMemoryWatchGeneration = this.memoryWatchGeneration;
     const run = async () => {
-      this.setSyncBackground(options?.background, params?.signal);
+      this.setSyncBackground(options?.background);
       let outcome: MemorySyncOutcome;
       await this.publishedDatabase.withPublicationGeneration(async () => {
         const hadBootstrapFailure = this.embeddingBootstrapFailure !== undefined;
@@ -427,9 +424,9 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           this.getCachedEmbeddingAvailability()?.ok === false;
         if (!forceFtsOnly) {
           try {
-            await this.ensureProviderInitialized({ signal: params?.signal });
+            await this.ensureProviderInitialized();
           } catch (err) {
-            params?.signal?.throwIfAborted();
+            this.cliSignal?.throwIfAborted();
             if (this.providerRequirement.mode !== "optional") {
               throw err;
             }
@@ -443,11 +440,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
 
         const runGeneration = async (keywordOnly: boolean) => {
-          params?.signal?.throwIfAborted();
+          this.cliSignal?.throwIfAborted();
           const dbPath = resolveUserPath(this.settings.store.databasePath);
           const lock = await waitForMemoryReindexLock(dbPath, { waitForActive: true });
           try {
-            params?.signal?.throwIfAborted();
+            this.cliSignal?.throwIfAborted();
             try {
               await this.publishedDatabase.refreshFacts();
             } catch (error) {
@@ -492,7 +489,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         try {
           outcome = await runGeneration(forceFtsOnly);
         } catch (err) {
-          params?.signal?.throwIfAborted();
+          this.cliSignal?.throwIfAborted();
           const canDegrade =
             this.providerRequirement.mode === "optional" && isMemoryEmbeddingOperationError(err);
           if (!canDegrade) {
@@ -713,7 +710,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     await this.awaitManagerIdle();
     this.closed = true;
     const pendingProviderInit = this.providerInitPromise;
-    const pendingFallbackInit = this.fallbackProviderInit?.promise;
+    const pendingFallbackInit = this.fallbackProviderInitPromise;
     const reportPendingWorkError = (err: unknown) => {
       log.warn(`memory close: pending manager work failed: ${formatErrorMessage(err)}`);
     };
