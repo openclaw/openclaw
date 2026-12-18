@@ -334,6 +334,9 @@ suite.define(() => {
           };
           expect(await colors()).toEqual(expected);
           await button.hover();
+          await button.evaluate(async (element) => {
+            await Promise.all(element.getAnimations().map((animation) => animation.finished));
+          });
           await expect.poll(async () => (await colors()).foreground).toBe(expected.foreground);
           if (theme === "custom") {
             await expect.poll(colors).toEqual(expected);

@@ -16,7 +16,6 @@ export async function inlineControlUiDocumentTheme(
     platform: "browser",
     target: "es2022",
     minify: true,
-    pure: ["Intl.Segmenter"],
     define: { "import.meta.env.MODE": '"production"', ...define },
   });
   return html.replace(
