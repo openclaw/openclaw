@@ -35,7 +35,6 @@ it("tracks every formatter invocation, including fallback-only reads and retaine
       minimumFractionDigits: digits,
       maximumFractionDigits: digits,
     });
-  // Each read has its own tracking scope: a valid sibling cannot mask a fallback losing observation.
   const cases: { read: () => string; expected: (locale: string) => string }[] = [
     {
       read: () => format.formatDateTimeMs(first, options),
