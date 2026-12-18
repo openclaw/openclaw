@@ -907,6 +907,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
   }
 
   [sessionManagerReleaseTranscript](): void {
+    this.historyGuardSnapshot = undefined;
     this.fileEntries = [];
     this.opaqueFileEntries = [];
     this.pendingWritableTranscriptEntries.clear();

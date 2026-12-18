@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { PerformanceObserver, type PerformanceNodeEntry } from "node:perf_hooks";
@@ -13,7 +12,7 @@ import type {
   NativeWorkerRequest,
   NativeWorkerRuntime,
 } from "../../src/infra/worker-native-lifecycle.types.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 assert(mode === "timing" || mode === "allocation");
@@ -207,9 +206,6 @@ async function replay(count: number) {
   assert.equal(releases - before, count);
 }
 
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
 const inspector = new Session();
 const collections: { kind: number; ms: number }[] = [];
 const observer = new PerformanceObserver((entries) => {
@@ -249,7 +245,7 @@ try {
         runs,
         iterations: iterations * runs.length,
         terminalMessages: iterations * runs.length * observed.sequence.length,
-        sampledAllocatedBytes: profile ? allocated(profile.profile.head) : undefined,
+        sampledAllocatedBytes: profile ? sumSampledHeapBytes(profile.profile.head) : undefined,
         gc: {
           count: collections.length,
           totalMs: collections.reduce((sum, entry) => sum + entry.ms, 0),

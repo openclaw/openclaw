@@ -203,6 +203,7 @@ export async function sessionsCommand(
       agentId: target.agentId,
       storePath: target.storePath,
       projection: "list",
+      clone: false,
     })
       .filter(({ entry }) => activeSince === undefined || entry.updatedAt >= activeSince)
       .map(({ sessionKey, entry }) => ({ agentId: target.agentId, entry, sessionKey }));
@@ -472,6 +473,10 @@ export async function sessionsCommand(
       sessions: rows.map(({ displayModelRef: modelRef, runtimeLabel, ...row }) => {
         void runtimeLabel;
         return Object.assign(row, {
+          createdActor: row.createdActor && structuredClone(row.createdActor),
+          owner: row.owner && structuredClone(row.owner),
+          participants: row.participants && structuredClone(row.participants),
+          usageReport: row.usageReport && structuredClone(row.usageReport),
           totalTokens: resolveSessionTotalTokens(row) ?? null,
           totalTokensFresh: resolveFreshSessionTotalTokens(row) !== undefined,
           contextTokens: row.contextTokens ?? null,

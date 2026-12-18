@@ -7,7 +7,7 @@ import { constants, PerformanceObserver, type PerformanceNodeEntry } from "node:
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 const { values, positionals } = parseArgs({
@@ -144,8 +144,7 @@ try {
     );
     let sampledBytes: number | undefined;
     if (mode === "allocation") {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     }
     assert.equal(observed, (iterations + 20) * ids.length);
     console.log(
