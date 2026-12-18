@@ -96,12 +96,15 @@ export function createPluginMaintenanceRetry(
 }
 
 function formatUpdateRunDiagnostic(value: string): string {
-  const lines = stripAnsi(value).trim().split(/\r?\n/u);
+  const lines = stripAnsi(value)
+    .trim()
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/^npm (?:error|ERR!)(?: |$)/u, ""));
   const frame = lines.findIndex((line) => /^\s+at /u.test(line));
   if (frame !== -1) {
     lines.splice(frame);
     const error = lines.findIndex((line) => /^\w*Error(?: \[[^\]]+\])?:/u.test(line));
-    if (error !== -1) {
+    if (error !== -1 && !lines[error]?.startsWith("SyntaxError:")) {
       lines.splice(0, error);
     }
   }

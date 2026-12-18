@@ -17,6 +17,7 @@ import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.j
 import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.js";
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
@@ -809,6 +810,104 @@ if (args[0] === 'pack') {
     expect(await fs.readdir(externalDest)).toEqual(["openclaw-2026.11.21.tgz"]);
     expect(await fs.readFile(sentinel, "utf8")).toBe("keep-existing");
   });
+});
+
+it("keeps a real npm lifecycle failure readable without changing its diagnostics", async () => {
+  const pkg = path.join(root, "pkg");
+  const staging = path.join(root, "staging");
+  await Promise.all([pkg, staging].map((dir) => fs.mkdir(dir)));
+  await fs.writeFile(
+    path.join(pkg, "package.json"),
+    JSON.stringify({
+      name: "openclaw",
+      version: "2026.11.21",
+      scripts: { postinstall: "node install.cjs" },
+    }),
+  );
+  await fs.writeFile(
+    path.join(pkg, "install.cjs"),
+    "require('node:fs').readFileSync('missing-install-input.json');",
+  );
+  const result = await preparePackage({
+    spec: pkg,
+    staging,
+    npm: [requireNodeTool("npm")],
+    node,
+    timeoutMs: 10_000,
+    env: {
+      HOME: root,
+      USERPROFILE: root,
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      npm_config_offline: "true",
+      npm_config_cache: path.join(root, "cache"),
+      npm_config_color: "always",
+    },
+  });
+  expect(result).toMatchObject({ ok: false, reason: "package-install-failed" });
+  if (result.ok) {
+    throw new Error("Expected the install script to fail");
+  }
+  const record = {
+    status: "failed" as const,
+    reason: result.reason,
+    steps: [{ step: "outcome", status: "failed" as const, stderrTail: result.stderrTail }],
+  };
+  const original = JSON.stringify(record);
+  expect(result.stderrTail).toMatch(/npm.*(?:error|ERR!).*\s+at /u);
+  expect(result.stderrTail).toContain("missing-install-input.json");
+  expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
+  const summary = renderUpdateRunSummary(record);
+  expect.soft(summary).toContain("ENOENT: no such file or directory");
+  expect.soft(summary).toContain("missing-install-input.json");
+  expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
+  expect.soft(summary).not.toContain("throw err;");
+  expect.soft(summary).not.toContain("node:fs:");
+  expect(JSON.stringify(record)).toBe(original);
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  vi.stubEnv("npm_config_offline", "true");
+  vi.stubEnv("npm_config_cache", path.join(root, "cache"));
+  vi.stubEnv("npm_config_color", "always");
+  const runningRoot = path.join(root, "running");
+  await fs.mkdir(runningRoot);
+  await fs.writeFile(path.join(runningRoot, "package.json"), '{"version":"2026.11.20"}');
+  vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+    kind: "package",
+    version: "2026.11.21",
+    spec: pkg,
+    engines: {},
+  });
+  try {
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await createUpdateRunAsync({ trigger: "cli" });
+    const outcome = await prepareUpdate({
+      runId: run.runId,
+      runningRoot,
+      runningVersion: "2026.11.20",
+      channel: "stable",
+      node: process.execPath,
+    });
+    expect(outcome).toMatchObject({ status: "failed", reason: "package-install-failed" });
+    const saved = await getUpdateRunAsync(run.runId);
+    const detail = saved?.steps.find((step) => step.step === "outcome")?.detail;
+    expect.soft(detail).toContain("ENOENT: no such file or directory");
+    expect.soft(detail).toContain("missing-install-input.json");
+    expect.soft(detail).toMatch(/npm (?:error|ERR!) +at /u);
+    expect.soft(detail?.length).toBeLessThanOrEqual(1024);
+    const preparedSummary = renderUpdateRunSummary(saved!);
+    expect.soft(preparedSummary).toContain("ENOENT: no such file or directory");
+    expect.soft(preparedSummary).toContain("missing-install-input.json");
+    expect.soft(preparedSummary).not.toMatch(/\bat .*:\d+:\d+/u);
+    expect.soft(preparedSummary).not.toMatch(/still running|keeps running/u);
+    expect
+      .soft(preparedSummary)
+      .toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
+    expect(await readTrial()).toBeNull();
+    expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+  } finally {
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+  }
 });
 
 describe("Windows staging rename resilience", () => {

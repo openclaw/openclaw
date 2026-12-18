@@ -170,12 +170,14 @@ export async function prepareUpdate(params: {
   };
   const fail = async (reason: string, message: string, output?: string) => {
     const diagnostic = output ? stripAnsi(output).trim() : undefined;
-    const errorStart = diagnostic?.search(/^\w*Error(?: \[[^\]]+\])?:/mu) ?? -1;
-    const detail = diagnostic
-      ? errorStart === -1
-        ? sliceUtf16Safe(diagnostic, -UPDATE_RUN_TEXT_LIMIT)
-        : sliceUtf16Safe(diagnostic, errorStart, errorStart + UPDATE_RUN_TEXT_LIMIT)
-      : undefined;
+    let detail = diagnostic;
+    if (diagnostic && diagnostic.length > UPDATE_RUN_TEXT_LIMIT) {
+      const errorStart = diagnostic.search(/^(?:npm (?:error|ERR!) )?\w*Error(?: \[[^\]]+\])?:/mu);
+      detail =
+        errorStart === -1
+          ? sliceUtf16Safe(diagnostic, -UPDATE_RUN_TEXT_LIMIT)
+          : sliceUtf16Safe(diagnostic, errorStart, errorStart + UPDATE_RUN_TEXT_LIMIT);
+    }
     const skipped = reason === "cancelled" || reason === "downgrade-confirmation-required";
     const record = await finishRun({
       status: skipped ? "skipped" : "failed",

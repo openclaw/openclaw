@@ -133,18 +133,30 @@ it("removes a published package when staging its service fails", async () => {
   }
 });
 
-it.each(["build", "check"] as const)(
-  "retains the cause of an ordinary %s child error without claiming service health",
-  async (phase) => {
+it.each([
+  ["build", "missing input"],
+  ["check", "missing input"],
+  ["build", "syntax"],
+  ["check", "syntax"],
+] as const)(
+  "retains the cause of an ordinary %s child error (%s) without claiming service health",
+  async (phase, failure) => {
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     const { checkout } = await repository(false, ">=1", true);
+    const entry = phase === "build" ? "build.cjs" : "openclaw.mjs";
     const filename =
-      phase === "build" ? "missing-compiler-input.json" : "missing-runtime-input.mjs";
+      failure === "syntax"
+        ? entry
+        : phase === "build"
+          ? "missing-compiler-input.json"
+          : "missing-runtime-input.mjs";
     await fs.writeFile(
-      path.join(checkout, phase === "build" ? "build.cjs" : "openclaw.mjs"),
-      phase === "build"
-        ? `require('node:fs').readFileSync(${JSON.stringify(filename)});`
-        : `await import(${JSON.stringify("./" + filename)});`,
+      path.join(checkout, entry),
+      failure === "syntax"
+        ? "const broken = ;\n"
+        : phase === "build"
+          ? `require('node:fs').readFileSync(${JSON.stringify(filename)});`
+          : `await import(${JSON.stringify("./" + filename)});`,
     );
     await exec("git", ["-C", checkout, "add", "."]);
     await exec("git", [
@@ -177,7 +189,13 @@ it.each(["build", "check"] as const)(
       const summary = renderUpdateRunSummary(record!);
       expect
         .soft(summary)
-        .toContain(phase === "build" ? "ENOENT: no such file or directory" : "Cannot find module");
+        .toContain(
+          failure === "syntax"
+            ? "SyntaxError"
+            : phase === "build"
+              ? "ENOENT: no such file or directory"
+              : "Cannot find module",
+        );
       expect.soft(summary).toContain(filename);
       expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
       expect.soft(summary).not.toMatch(/still running|keeps running/u);
@@ -185,6 +203,15 @@ it.each(["build", "check"] as const)(
       const diagnostic = record?.steps.find((step) => step.step === "outcome");
       expect.soft(diagnostic?.detail).toContain(filename);
       expect.soft(diagnostic?.detail).toMatch(/\n\s+at /u);
+      if (failure === "syntax") {
+        expect.soft(diagnostic?.detail).toContain(`${filename}:1\nconst broken = ;\n`);
+        expect.soft(diagnostic?.detail).toMatch(/const broken = ;\n\s+\^/u);
+        expect.soft(summary).toContain(`${filename}:1 const broken = ;`);
+        expect.soft(summary).toContain("^");
+      } else {
+        expect.soft(summary).not.toContain("throw err;");
+        expect.soft(summary).not.toContain("node:fs:");
+      }
       expect(await readTrial()).toBeNull();
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
     } finally {
