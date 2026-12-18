@@ -222,6 +222,7 @@ const catalog = {
         "This chat’s model can’t answer side questions. Choose another model in the Side chat model picker, then select Retry.",
       askImageUnsupported:
         "This side chat model can’t read images. Choose a model that supports images, then try again.",
+      askRateLimited: "Side chat reached its question limit. Try again shortly.",
       askTimeout: "Side chat timed out.",
       askStop: "Stop side chat answer",
       askStopped: "Answer stopped.",

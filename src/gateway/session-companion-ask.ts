@@ -207,6 +207,7 @@ export function createSessionCompanionAskRuntime(params: {
         owner: "side-chat",
         concurrentOwner: true,
         readOnly: true,
+        ...(request.model ? { explicitModel: true } : {}),
         prompt: { sideQuestion },
         question: sideQuestion,
         tools: [],

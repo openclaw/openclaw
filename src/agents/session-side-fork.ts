@@ -496,6 +496,7 @@ export async function runSessionSideFork(
           concurrentOwner: _concurrentOwner,
           requester: _requester,
           readOnly: _readOnly,
+          explicitModel: _explicitModel,
           ...hostAttempt
         } = params;
         const toolCalls =
@@ -626,6 +627,17 @@ export async function runSessionSideFork(
       harnessAuthBootstrap: harness.authBootstrap,
       preparedModelRuntime,
     });
+    const nativeModel = selection.nativeOwnership?.modelRef;
+    if (
+      params.explicitModel &&
+      nativeModel &&
+      (nativeModel.provider !== params.provider || nativeModel.model !== params.model)
+    ) {
+      throw new SideQuestionUnavailableError(
+        "runtime-unsupported",
+        "This chat's runtime keeps its own model, so a side question can't switch models. Choose Default in the model picker.",
+      );
+    }
     if (harness.runSideQuestion) {
       return await runHarnessSideFork(harness, selection);
     }

@@ -40,6 +40,7 @@ const COMPANION_FAILURE_HINTS = new Map([
   ["session-missing", "missing"],
   ["model-unavailable", "model-unavailable"],
   ["image-input-unsupported", "image-unsupported"],
+  ["rate-limited", "rate-limited"],
 ]);
 
 export type ChatSessionCompanionTurn = {
@@ -58,6 +59,7 @@ export type ChatSessionCompanionTurn = {
         | "history-unavailable"
         | "missing"
         | "model-unavailable"
+        | "rate-limited"
         | "image-unsupported"
         | "unavailable";
       retryable: boolean;
