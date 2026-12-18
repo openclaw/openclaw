@@ -24,6 +24,7 @@ import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-even
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { toErrorObject } from "../../infra/errors.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
+import { ProjectCloneError } from "../../projects/project-clone-runtime.js";
 import {
   materializeProjectClone,
   prepareProjectCloneDefaultBase,
@@ -64,6 +65,8 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 
 const SESSION_PROJECT_OWNERSHIP_ERROR =
   "Session changed while preparing its project; retry the task.";
+const NO_CHECKOUT_CREDENTIAL_MESSAGE =
+  "GitHub refused checkout without a credential; to clone a private repository, configure gateway.controlUi.github.token or GH_TOKEN/GITHUB_TOKEN, or enable gateway.projects.nativeGitHubSearch to use the Gateway host's GitHub sign-in.";
 const workspacePreparations = new KeyedAsyncQueue();
 
 type RepositorySource = NonNullable<SessionsCreateParams["repository"]>;
@@ -399,6 +402,17 @@ export async function prepareSessionWorkspaceForRun(params: {
             })
           : undefined;
       const projectToken = configuredToken ?? projectIdentity?.token;
+      const explainCheckoutCredential = (error: unknown): never => {
+        if (
+          !projectToken &&
+          cfg.gateway?.projects?.nativeGitHubSearch !== true &&
+          error instanceof ProjectCloneError &&
+          error.failure === "auth_required"
+        ) {
+          throw new ProjectCloneError("auth_required", NO_CHECKOUT_CREDENTIAL_MESSAGE);
+        }
+        throw error;
+      };
       const assertProjectCurrent = () => {
         assertRunOwnership();
         if (metadata) {
@@ -416,7 +430,7 @@ export async function prepareSessionWorkspaceForRun(params: {
         ? await materializeProjectClone(
             { cfg, gitUrl },
             { ...cloneOptions, leaseWaitMs: WORKTREE_CREATE_LEASE_WAIT_MS },
-          )
+          ).catch(explainCheckoutCredential)
         : undefined;
       projectIdentity?.assertSelected();
       assertRunOwnership();
@@ -435,7 +449,9 @@ export async function prepareSessionWorkspaceForRun(params: {
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
       if (!pending.baseCommit && project?.source === "cloned") {
         const prepareDefault = async () => {
-          const base = await prepareProjectCloneDefaultBase(project, cloneOptions);
+          const base = await prepareProjectCloneDefaultBase(project, cloneOptions).catch(
+            explainCheckoutCredential,
+          );
           return { commit: base.baseCommit, gitOperand: base.baseRef, recordRef: base.baseRef };
         };
         const base = pending.baseRef
@@ -459,7 +475,7 @@ export async function prepareSessionWorkspaceForRun(params: {
           resolved.error.code === ErrorCodes.INVALID_REQUEST &&
           project?.source === "cloned"
         ) {
-          await refreshProjectClone(project, cloneOptions);
+          await refreshProjectClone(project, cloneOptions).catch(explainCheckoutCredential);
           projectIdentity?.assertSelected();
           assertRunOwnership();
           resolved = await resolveSessionWorktreeBase(directory, pending.baseRef, signal);
