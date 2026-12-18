@@ -1,4 +1,3 @@
-// Unit coverage for active-job accounting and execution authority.
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {

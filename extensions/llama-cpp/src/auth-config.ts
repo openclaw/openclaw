@@ -15,7 +15,6 @@ export function buildLlamaCppAuthProfileRemovalPatch(
     return {};
   }
   const authPatch: NonNullable<OpenClawConfig["auth"]> = {};
-  // Config patches use undefined map values as deletion markers.
   if (profileExists) {
     Reflect.set(authPatch, "profiles", { [profileId]: undefined });
   }

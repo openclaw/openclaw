@@ -1,4 +1,3 @@
-// Outbound delivery test helpers re-export channel delivery fixtures for plugin tests.
 export {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,

@@ -74,8 +74,6 @@ function resolveBrowserAuthOrigin(
   );
   if (browser.origin && (isGatewayHostBrowserOrigin(browser) || isPublicProxyOrigin)) {
     const url = new URL(browser.origin);
-    // The authenticated browser connection already passed Gateway origin policy.
-    // Only authenticated trusted proxies may use publicOrigin when Host was rewritten.
     if (
       url.protocol === "https:" ||
       (url.protocol === "http:" && browser.isLocalClient && isLoopbackHost(url.hostname))
@@ -91,9 +89,7 @@ export function createProviderBrowserAuthSession(params: {
   openUrl: (url: string) => Promise<void>;
   browserOrigin?: GatewayWsBrowserOrigin;
   authPolicy?: GatewayAuthPolicy;
-  /** Bind account-link callbacks to the browser that initiated them. */
   browserBinding?: { cookieName: string; cookieValue: string };
-  /** A provider refusal keeps the sign-in open; this tells the user why it has not finished. */
   onRefusal?: (failure: ProviderAuthFailure) => void;
 }) {
   const lifetime = new AbortController();
@@ -298,7 +294,6 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
     return true;
   }
   if (denied) {
-    // The attempt stays open: the user can go back to the provider and allow access.
     const failure = providerAuthFailureFromOAuthError(url.searchParams.get("error") ?? "");
     pending.onRefusal?.(failure);
     respond(res, 400, failure.message);

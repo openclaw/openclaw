@@ -172,7 +172,6 @@ describe("session active resource discovery", () => {
           ? Promise.resolve({ ...environment, status: "unavailable" })
           : respond(method, params),
       );
-      // Revalidation discovers retirement without a renderer scheduling another sync.
       f.controller.reconcileObservation();
       await settle();
       flush();
@@ -273,7 +272,6 @@ describe("session active resource discovery", () => {
       } else {
         f.owner.placement = { ...activePlacement, environmentId: "worker-2" };
       }
-      // Rendering precedes the next sync() call; it must not reuse the old target.
       expect(source()).toBeNull();
       await f.sync();
       expect(source()).toBeNull();

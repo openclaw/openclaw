@@ -2,7 +2,6 @@ import { coerceSecretRef, hasLegacySecretRefExtraFields } from "../../config/typ
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import type { AuthProfileCredential } from "./types.js";
 
-/** Public SDK write ingress retains its legacy input contract and publishes canonical refs. */
 export function normalizeAuthProfileSecretRefs(
   credential: AuthProfileCredential,
 ): AuthProfileCredential {
@@ -24,8 +23,6 @@ export function normalizeAuthProfileSecretRefs(
     : { ...credential, tokenRef: ref };
 }
 
-// Upsert paths normalize literal secret strings but preserve SecretRef-backed
-// credentials for the secret resolver.
 export function normalizeAuthProfileCredential(
   input: AuthProfileCredential,
 ): AuthProfileCredential {

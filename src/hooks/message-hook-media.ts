@@ -1,6 +1,5 @@
 import type { MediaFact } from "../media/media-facts.js";
 
-/** Stable media fact exposed to message-hook consumers. */
 export type MessageHookMediaFact = {
   path?: string;
   url?: string;
@@ -8,10 +7,10 @@ export type MessageHookMediaFact = {
   kind?: MediaFact["kind"];
   transcribed?: boolean;
   messageId?: string;
+  source?: MediaFact["source"];
   workspaceDir?: string;
 };
 
-/** Copies runtime media into the public hook shape without internal staging/hydration flags. */
 export function projectMessageHookMediaFacts(
   media: readonly MediaFact[] | null | undefined,
 ): MessageHookMediaFact[] {
@@ -25,6 +24,7 @@ export function projectMessageHookMediaFacts(
       fact.kind !== undefined ? { kind: fact.kind } : {},
       fact.transcribed === true ? { transcribed: true } : {},
       fact.messageId !== undefined ? { messageId: fact.messageId } : {},
+      fact.source !== undefined ? { source: fact.source } : {},
       fact.workspaceDir !== undefined ? { workspaceDir: fact.workspaceDir } : {},
     );
     return projected;

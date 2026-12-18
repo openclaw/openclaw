@@ -40,7 +40,7 @@ it("collects closed harness hosts while tool metadata markers stay reachable", a
 
       host.close();
       const closed = rewrapToolWithBeforeToolCallHook(rebuilt, { runId: "another-turn" });
-      await expect(closed.execute("closed", {})).rejects.toThrow("no longer active");
+      await assert.rejects(closed.execute("closed", {}), /no longer active/u);
       expect(execute).not.toHaveBeenCalled();
     } finally {
       host.close();

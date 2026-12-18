@@ -4,8 +4,8 @@ import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers
 import type { SessionEntryReadScope, SessionEntrySummary } from "./session-accessor.types.js";
 import { captureSessionEntryReadScope } from "./session-entry-read-request.js";
 import { withSessionStoreReaderInWorker } from "./session-entry-read-runtime.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 
-/** Lists direct child rows without cloning or rebuilding the complete session store. */
 export async function listSessionChildEntriesReadOnly(
   scope: SessionEntryReadScope,
   parentSessionKeys: readonly string[] = [scope.sessionKey],
@@ -39,6 +39,6 @@ export async function listSessionChildEntriesReadOnly(
       });
       return result.entries;
     },
-    { backing: true, dataOnly: true },
+    { backing: true, dataOnly: true, lane: sessionStoreLane },
   );
 }

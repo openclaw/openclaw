@@ -219,8 +219,6 @@ export function formatEventLabel(event: WorkboardEvent): string {
 }
 
 export function matchesCardQuery(card: WorkboardCard, search: string): boolean {
-  // Normalize comparison text only; card labels/notes/diagnostics are user/agent-writable
-  // and may be NFD (e.g. from mobile IME), which would fail to match NFC storage text.
   const query = search.trim().toLowerCase().normalize("NFC");
   if (!query) {
     return true;
@@ -323,7 +321,6 @@ export function isWorkboardSessionChoice(
   return !/(^|:)heartbeat(:|$)/.test(raw);
 }
 
-// The roster names sessions the operator can see; the open board names sessions it already shows.
 export function workboardScopeSessionChoices(
   boardSessions: Readonly<WorkboardSessionsBoardRead["sessions"]> | undefined,
   roster: readonly GatewaySessionRow[],

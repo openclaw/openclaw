@@ -104,7 +104,6 @@ describe("People error copy", () => {
 
   it("sanitizes and bounds diagnostics without serializing stacks or arbitrary payloads", () => {
     const redact = vi.fn((text: string) => text.replace(/Bearer \S+/g, "Bearer [redacted]"));
-    // A URL with userinfo, built at runtime so the fixture holds no credential literal.
     const credentialedUrl = Object.assign(
       new URL("https://example.test/path?code=private#secret"),
       {

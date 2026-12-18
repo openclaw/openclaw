@@ -5,7 +5,6 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 
-// Carol is a Gateway admin, the only kind of person who can open an Incognito session.
 const INCOGNITO_ADMIN: Parameters<typeof withInvitedGuestGateway>[2] = {
   carolRole: "administrator",
   invitedScopes: ["operator.admin"],
@@ -47,13 +46,7 @@ async function startIncognitoRun(fixture: Fixture, signal: AbortSignal, runId: s
   return key;
 }
 
-/**
- * Holds the turn's first model call. On release it asks for one exec call; the primary model
- * then fails, so the reply needs the fallback model. Every step after the hold retains the
- * run's authority again (exec spawn, model fallback).
- */
 async function scriptExecThenFallback(fixture: Fixture, runId: string) {
-  // Model fallback is the proof here; retry pacing has its own coverage.
   await fixture.state.writeText(
     "agents/main/agent/settings.json",
     JSON.stringify({ retry: { provider: { maxRetries: 0 } } }),
@@ -112,7 +105,6 @@ it("finishes a started Incognito turn after a role-definition edit and refuses t
       const sessionKey = await startIncognitoRun(fixture, signal, runId);
       await until(() => script.calls.length === 1, "held first model call");
 
-      // A config edit is not a permission writer: it applies to the next request only.
       const { hash } = await fixture.sender.request<{ hash: string }>("config.get", {}, { signal });
       await fixture.sender.request(
         "config.patch",
@@ -161,7 +153,6 @@ it("stops a running Incognito turn when users.setRole removes its starter's acce
       );
       await until(() => script.closed.length === 1, "stopped model stream");
       script.release();
-      // The stopped turn never reaches its exec call or the fallback model.
       expect(script.calls).toHaveLength(1);
     },
     INCOGNITO_ADMIN,

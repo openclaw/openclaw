@@ -6,7 +6,6 @@ import {
 } from "../sessions/session-controller.steer.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 
-/** Prepare the local ingress caller independently of the active turn's authority. */
 export function steerEmbeddedSessionInput(params: {
   operation: ReplyOperation | undefined;
   text: string;
@@ -33,7 +32,6 @@ export function steerEmbeddedSessionInput(params: {
         toolOverrides: sessionEntry?.toolOverrides,
         chatType: sessionEntry?.chatType,
         spawnedBy: sessionEntry?.spawnedBy,
-        // Match agentCommandFromIngress and its prepared embedded tool authority.
         senderIsOwner: false,
         traceAuthorized: false,
         disableTools: false,

@@ -1,6 +1,5 @@
 import type { TextProjection } from "./text-projection.js";
 
-/** Proves tag absence; the canonical transform owns attributes and Markdown after activation. */
 export function createTagNameProbe(names: readonly string[]): (input: TextProjection) => boolean {
   let prefix: string | undefined;
   let active = false;
@@ -12,7 +11,6 @@ export function createTagNameProbe(names: readonly string[]): (input: TextProjec
       if (char === "<") {
         prefix = "";
       } else if (prefix !== undefined) {
-        // Arbitrary spacing stays in state instead of growing the retained prefix.
         if ((prefix === "" || prefix === "/") && /\s/u.test(char)) {
           continue;
         }

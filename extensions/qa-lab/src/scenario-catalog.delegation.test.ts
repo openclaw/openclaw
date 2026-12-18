@@ -99,8 +99,14 @@ describe("system-agent delegation scenario tool policy", () => {
     ["baseline", () => baseline, {}, false, "absent"],
     ["owner only", () => ({ ...baseline, commands: config.commands }), {}, true, "absent"],
     ["authorized and granted", () => config, {}, true, "granted"],
-    ["other sender", () => config, { senderId: "bob" }, false, "I did not run openclaw."],
-    ["other provider", () => config, { provider: "webchat" }, false, "I did not run openclaw."],
+    ["other sender", () => config, { senderId: "bob" }, false, "OpenClaw did not run openclaw."],
+    [
+      "other provider",
+      () => config,
+      { provider: "webchat" },
+      false,
+      "OpenClaw did not run openclaw.",
+    ],
     [
       "conversation deny",
       () => config,

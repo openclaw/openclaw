@@ -21,7 +21,6 @@ import {
   type createPluginsPageState,
 } from "./plugins-page-model.ts";
 
-/** One page-owned intent survives install-policy/capability review, not route or Gateway changes. */
 export function createPluginPromptLaunch(host: {
   context: ApplicationContext;
   gateway: () => GatewayPageBinding;
@@ -181,7 +180,6 @@ export function createPluginPromptLaunch(host: {
         }
         return false;
       });
-      // Confirmation yields; the originating route, agent and write access must still hold.
       if (!confirmed || !intent.isCurrent() || blockedReason()) {
         if (pending === intent) {
           pending = null;
@@ -258,7 +256,6 @@ export function createPluginPromptLaunch(host: {
         return;
       }
       params.delete("tryPrompt");
-      // Replace before dispatch so Back and reload cannot repeat the same launch.
       const search = params.toString();
       const { pathname } = location;
       host.context.replace("plugins", { ...location, search: search ? `?${search}` : "" });
@@ -271,7 +268,6 @@ export function createPluginPromptLaunch(host: {
       ) {
         return;
       }
-      // A newer click can replace a read or an unanswered confirmation, not an approved write.
       pending?.confirmation?.abort();
       pending = null;
       resolving?.abort();
@@ -294,7 +290,6 @@ export function createPluginPromptLaunch(host: {
       host.publish();
       let catalog: PluginDiscoveryDetailResult;
       try {
-        // Resolve current published examples, never the installed manifest or local fallback.
         catalog = await loadPluginDiscoveryDetail(scope.client, catalogId, controller.signal);
       } catch {
         reportLookupFailure();

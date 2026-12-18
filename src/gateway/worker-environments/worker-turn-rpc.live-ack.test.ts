@@ -20,11 +20,11 @@ const resync = (ackedSeq: number) => ({
 });
 const fenced = { ok: false, closeReason: "placement-mismatch" };
 
-async function recoveredTurn(ackedSeq = 5) {
+async function recoveredTurn() {
   const environmentId = "worker-recovered-live-ack";
   const sessionId = "session-recovered-live-ack";
   const previous = await seedClaim(environmentId, sessionId);
-  await previous.store.updateAckCursors({ claim: previous.claim, liveEvent: ackedSeq });
+  await previous.store.updateAckCursors({ claim: previous.claim, liveEvent: 5 });
   const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
   const placementStore = createWorkerSessionPlacementGate(placements, {
     recoveryPlacements: await placements.listAsync(),
@@ -127,7 +127,7 @@ describe("worker ACK ownership and ordering", () => {
   ])(
     "withholds terminal authority for seq=$seq, durable=$ackedSeq, transcriptFirst=$transcriptFirst",
     async ({ ackedSeq, seq, lastAckedSeq, transcriptFirst }) => {
-      const { identity, placements, workerService } = await recoveredTurn(ackedSeq);
+      const { identity, placements, workerService } = await recoveredTurn();
       const rpc = turnRequests(identity, workerService);
       if (transcriptFirst) {
         await expect(rpc.transcript("current")).resolves.toMatchObject({ ok: true });

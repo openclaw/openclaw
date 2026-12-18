@@ -1,4 +1,3 @@
-// QA Lab owns the real child/provider fixture used by the managed service proof.
 import { fileURLToPath } from "node:url";
 import { stopQaGatewayFixture } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it } from "vitest";

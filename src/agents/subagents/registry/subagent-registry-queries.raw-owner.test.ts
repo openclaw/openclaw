@@ -120,3 +120,29 @@ it.each(["none", "running", "pending"] as const)(
     expect(child.delivery?.status).toBe("delivered");
   },
 );
+
+it("scopes pending descendants to the selected child branches", () => {
+  const now = Date.now();
+  const worker = "agent:main:subagent:worker";
+  const settled = makeRun({
+    runId: "settled-own",
+    requesterSessionKey: worker,
+    childSessionKey: "agent:main:subagent:settled-own",
+    endedAt: now - 1_000,
+    delivery: { status: "delivered" },
+  });
+  const followup = makeRun({
+    runId: "followup",
+    requesterSessionKey: worker,
+    childSessionKey: "agent:main:subagent:followup",
+    createdAt: now - 500,
+    startedAt: now - 500,
+    delivery: { status: "pending" },
+  });
+  const index = indexRuns({ runs: toRunMap(settled, followup) });
+  const count = (childSessionKeys?: string[]) =>
+    index.countPendingDescendantRuns(worker, { excludeSettledDelivery: true, childSessionKeys });
+  expect([count(), count([settled.childSessionKey]), count([followup.childSessionKey])]).toEqual([
+    1, 0, 1,
+  ]);
+});

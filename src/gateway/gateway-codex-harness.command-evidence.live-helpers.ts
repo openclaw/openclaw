@@ -1,4 +1,3 @@
-// Live-only command evidence shared by the gateway stress test and its unit coverage.
 import {
   isExpectedNativeCommand,
   requireSuccessfulNativeCommandExecution,
@@ -81,7 +80,6 @@ function isSuccessfulPersistedResult(record: { details?: unknown; isError?: unkn
   );
 }
 
-/** Requires durable history to prove one successful native bash execution and its large output. */
 export function requireSuccessfulPersistedNativeCommandExecution(
   messages: readonly unknown[],
   params: {
@@ -175,7 +173,6 @@ function hasPersistedToolResult(messages: readonly unknown[], toolCallId: string
   );
 }
 
-/** Proves the large command either survived in history or was replaced by later compaction. */
 export function requireSuccessfulNativeCommandCompactionEvidence(params: {
   commandMarker: string;
   events: readonly unknown[];

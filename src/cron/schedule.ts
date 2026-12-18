@@ -1,4 +1,3 @@
-/** Computes at/every/cron schedule timestamps with bounded Croner caching. */
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { Cron, CronDate } from "croner";
 import { parseOffsetlessIsoDateTimeInTimeZone } from "../infra/format-time/parse-offsetless-zoned-datetime.js";
@@ -17,12 +16,10 @@ function resolveCachedCron(expr: string, timezone: string): Cron {
   const key = `${timezone}\u0000${expr}`;
   const cached = cronEvalCache.get(key);
   if (cached) {
-    // Move to the end of Map iteration order so the bounded cache behaves as LRU.
     cronEvalCache.delete(key);
     cronEvalCache.set(key, cached);
     return cached;
   }
-  // Expression parsing is expensive, so retain the most recently promoted entries.
   pruneMapToMaxSize(cronEvalCache, CRON_EVAL_CACHE_MAX - 1);
   const next = new Cron(expr, { timezone, catch: false });
   cronEvalCache.set(key, next);
@@ -125,8 +122,6 @@ function resolveCronRunAtTransitionMs(
   timezone: string,
 ): number | undefined {
   let transition = new Date(transitionMs);
-  // Croner's finite year horizon bounds this search; historical timezone
-  // policies can make many consecutive annual occurrences nonexistent.
   for (;;) {
     const candidate = matchesCronOccurrence(cron, transition)
       ? transition
@@ -157,8 +152,6 @@ function resolveNextCronOccurrenceMs(
   timezone: string,
 ): number | undefined {
   if (!matchesCronOccurrence(cron, new Date(nextMs))) {
-    // Croner invents an instant for a nonexistent local time; bracket the gap,
-    // not the request, so annual schedules crossing several transitions work.
     const transitionMs = findCronTimezoneTransitionMs(nextMs - DAY_MS, nextMs, timezone);
     return transitionMs === undefined
       ? undefined
@@ -183,8 +176,6 @@ function resolveNextCronOccurrenceMs(
     return undefined;
   }
 
-  // Croner folds only a fixed hour. Use the actual offset change so 30-minute
-  // and two-hour repeated clocks run once, at their first occurrence.
   return resolveCronRunAtTransitionMs(cron, transitionMs + overlapMs, timezone);
 }
 
@@ -201,7 +192,6 @@ function resolveValidatedNextCronOccurrenceMs(
   return normalizedMs !== undefined && normalizedMs > nowMs ? normalizedMs : undefined;
 }
 
-/** Computes the next scheduled run timestamp after now for at/every/cron schedules. */
 export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): number | undefined {
   if (asDateTimestampMs(nowMs) === undefined) {
     return undefined;
@@ -237,8 +227,6 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
   }
 
   if (schedule.kind === "on-exit" || schedule.kind === "stream" || schedule.kind === "event") {
-    // Event-driven trigger: never time-due. The gateway watcher calls
-    // enqueueRun when the watched command exits or a stream batch closes.
     return undefined;
   }
 
@@ -260,10 +248,6 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
     return undefined;
   }
 
-  // Workaround for croner year-rollback bug: some timezone/date combinations
-  // (e.g. Asia/Shanghai) cause nextRun to return a timestamp in a past year.
-  // Retry from a later reference point when the returned time is not in the
-  // future.
   const nextSecondMs = Math.floor(nowMs / 1000) * 1000 + 1000;
   const retryMs = cron.nextRun(new Date(nextSecondMs))?.getTime();
   if (retryMs !== undefined) {
@@ -272,7 +256,6 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
       return normalizedRetryMs;
     }
   }
-  // Still in the past — try from start of tomorrow (UTC) as a broader reset.
   const tomorrowMs = new Date(nowMs).setUTCHours(24, 0, 0, 0);
   const retry2Ms = cron.nextRun(new Date(tomorrowMs))?.getTime();
   return retry2Ms !== undefined
@@ -280,7 +263,6 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
     : undefined;
 }
 
-/** Computes the previous cron-expression run timestamp before now. */
 export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): number | undefined {
   if (schedule.kind !== "cron" || asDateTimestampMs(nowMs) === undefined) {
     return undefined;
@@ -314,8 +296,6 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     return undefined;
   }
 
-  // Croner's wall-clock decrement can cross spring gaps; its year horizon
-  // bounds transition walking without dropping valid historical occurrences.
   while (
     !matchesCronOccurrence(cron, new Date(previousMs)) ||
     (resolveFirstCronOccurrenceMs(previousMs, timezone) ?? previousMs) >= nowMs

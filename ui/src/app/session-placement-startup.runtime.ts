@@ -213,7 +213,6 @@ export default function createApplicationPlacementStartupRuntime(
           return;
         }
         if (result.status === "started") {
-          // An ACK owns delivery even if a new hello arrives before this continuation.
           const submission = buildInitialChatSubmission(
             entry.owner.sessionKey,
             {
@@ -283,13 +282,11 @@ export default function createApplicationPlacementStartupRuntime(
               recovery: input.recovery,
             },
       owner,
-      // Status reads must not rescan payloads or mint new attachment identities.
       attachments:
         input.displayAttachments ?? restoreChatApiAttachments(input.recovery.attachments),
       persistRecovery: input.persistRecovery,
       createdAt:
         existing?.owner.messageId === owner.messageId ? existing.createdAt : input.createdAt,
-      // Retry replaces the attempt clock, while the prompt keeps its original timestamp.
       attemptStartedAt:
         input.mode === "retry"
           ? Date.now()
@@ -332,9 +329,6 @@ export default function createApplicationPlacementStartupRuntime(
     if (!snapshot.client?.recoveryScopeReady || !snapshot.client.recoveryScope) {
       return;
     }
-    // Replace lifecycle bindings only after the same credential scope is validated.
-    // Attempted input reuses its key; the Gateway owns duplicate admission.
-    // Unsent incognito starts still belong to their interrupted dispatch's cleanup.
     for (const entry of entries.values()) {
       if (
         entry.work.kind !== "cancelled" &&
@@ -448,7 +442,6 @@ export default function createApplicationPlacementStartupRuntime(
         error,
         entry.persistRecovery,
       );
-      // Replace the owner before Stop leaves the browser; late active dispatch replies lose send authority.
       entry.work = { kind: "paused", recovery };
       retireEntry(entry, false);
       restartEntry(entry, recovery, "recover");
@@ -464,8 +457,6 @@ export default function createApplicationPlacementStartupRuntime(
         phase: "dispatching",
         messageId: reason === "rejected" ? generateUUID() : submission.messageId,
       };
-      // Rotate a known failed attempt atomically with its durable ownership.
-      // Late completion of the old key cannot retire or replace this attempt.
       if (
         entry.persistRecovery &&
         !writeSessionPlacementRecoveryIfAvailable(recovery, submission.messageId)

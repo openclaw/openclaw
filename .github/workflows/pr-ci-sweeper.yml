@@ -37,6 +37,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: /scripts/ci-failure-clusters.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Look for the same failed assertion on independent PRs
         env:
@@ -52,6 +56,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: /scripts/github/pr-ci-sweeper.mjs
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       # No permission-* subset here: requesting a permission the installation
       # does not grant fails token minting outright, and these installations

@@ -5,7 +5,6 @@ import { updateCronRuntimeRow } from "./row-codec.js";
 import type { CronRunQueueOperations } from "./run-queue.types.js";
 import { parseCronScheduledRunId } from "./run-request-id.js";
 
-/** A condition check is the opening phase of a run; at most three runs are in that phase. */
 export function isCheckingCondition(job: CronStoredJob): boolean {
   return (
     job.state.runningAtMs !== undefined &&
@@ -13,16 +12,10 @@ export function isCheckingCondition(job: CronStoredJob): boolean {
   );
 }
 
-/**
- * A timed check holds no run slot: it is short and bounded, and run slots are for payloads.
- * A requested check keeps the slot it was activated with. So does a script payload's check,
- * whose time budget cannot pause while it waits for a slot.
- */
 export function startsWithoutRunSlot(job: CronStoredJob, receiptId: string): boolean {
   return job.payload.kind !== "script" && parseCronScheduledRunId(receiptId) !== undefined;
 }
 
-/** A parked occurrence holds neither a condition-check slot nor a run slot. */
 export function waitsForCronRunSlot(
   job: CronStoredJob | undefined,
   receiptId = job?.state.runningReceiptId,
@@ -50,7 +43,6 @@ function activeRunSlots<T extends { receiptId: string; jobId: string }>(
   });
 }
 
-/** Reconcile and allocate slots from the worker's current receipts in this drain transaction. */
 export function createCronRunSlots(
   params: Pick<
     CronRunQueueOperations["cron.drainQueue"]["input"],
@@ -61,8 +53,6 @@ export function createCronRunSlots(
 ) {
   const active = activeRunSlots(receipts, jobs);
   let activeCount = active.length;
-  // Once every base slot is busy, one more run may start per drain while memory is free, so each
-  // later drain reads memory again with that run counted.
   let extraRunOpen = params.memoryAllowsExtraRun === true;
   const baseSlots = Math.max(1, params.maxConcurrentRuns);
   const extra: typeof active = [];
@@ -74,7 +64,6 @@ export function createCronRunSlots(
       defaultReceiptIds.add(receipt.receiptId);
     }
   }
-  // Fill freed default slots in activation order before applying provider allowances.
   const promotedReceiptIds = new Set<string>();
   for (const { jobId, receiptId } of extra.slice(
     0,
@@ -91,7 +80,6 @@ export function createCronRunSlots(
   );
   for (const { receiptId, provider } of params.providerBackoff?.charges ?? []) {
     if (defaultReceiptIds.has(receiptId)) {
-      // The worker can recover a committed promotion whose reply was lost.
       promotedReceiptIds.add(receiptId);
     } else if (provider !== undefined) {
       const slots = providerSlots.get(provider);

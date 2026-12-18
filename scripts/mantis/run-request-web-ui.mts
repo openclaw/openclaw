@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Host orchestration only: candidate processes never receive host mounts.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,8 +17,6 @@ if (
     "Usage: run-request-web-ui.mts <candidate-sha> <fresh-output> [trusted-podman-image]",
   );
 }
-// The harness owns dependency installation. A candidate with different install
-// inputs needs another scenario; testing it with baseline packages could lie.
 try {
   execFileSync(
     "git",
@@ -48,7 +45,7 @@ assertPodmanProofStorage();
 const output = path.resolve(outputArg);
 mkdirSync(path.dirname(output), { recursive: true });
 mkdirSync(output);
-chmodSync(output, 0o777); // Disposable, secretless artifact directory for container UID 1001.
+chmodSync(output, 0o777);
 const scratch = mkdtempSync(path.join(path.dirname(output), "request-build-"));
 const name = `mantis-candidate-${randomUUID()}`;
 const observer = `mantis-observer-${randomUUID()}`;
@@ -72,14 +69,11 @@ function container(args: string[], options: { input?: Buffer; timeout?: number }
   });
 }
 try {
-  // All source overlays are inside a stopped disposable container. The image
-  // has only trusted dependencies in /candidate, not fallback baseline source.
   container([
     "create",
     "--name",
     name,
     ...restrictions,
-    // Match the canonical mock Gateway build identity, not a live-server claim.
     "--env",
     "OPENCLAW_CONTROL_UI_BUILD_ID=e2e",
     "--env",
@@ -89,8 +83,6 @@ try {
     image,
     "sh",
     "-c",
-    // Re-run candidate install hooks too, but only with the preloaded store and
-    // inside the restricted container. Baseline-generated state is not proof.
     "corepack pnpm install --offline --frozen-lockfile && cd ui && node ../scripts/run-node-package-bin.mts vite build",
   ]);
   const source = execFileSync("git", ["archive", "--format=tar", candidate], {
@@ -112,16 +104,12 @@ try {
   );
   chmodSync(scratch, 0o755);
   chmodSync(bundle, 0o755);
-  // Fresh observer image: no candidate runner, configuration, hooks or writes.
-  // Browser sandbox stays enabled; its process has no external network.
   container(
     [
       "run",
       "--name",
       observer,
       ...restrictions,
-      // Default container seccomp permits chroot with this capability. Chromium
-      // needs it inside its user namespace; never disable the browser sandbox.
       "--cap-add",
       "SYS_CHROOT",
       "--read-only",
@@ -145,7 +133,6 @@ try {
     ],
     { timeout: 120_000 },
   );
-  // A zero exit without complete retained observations is not a proof.
   JSON.parse(readFileSync(path.join(output, "observer.json"), "utf8"));
 } finally {
   for (const owned of [observer, name]) {

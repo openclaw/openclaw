@@ -12,8 +12,6 @@ import { verifyBuiltGatewayHead } from "../../../helpers/gateway-built-fixture.j
 import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { waitForRun } from "./gateway-recovery.test-support.js";
 
-// The provider is scripted; the Gateway, pinned Codex app-server, dynamic message
-// execution and channel transport are real. This proves wire stability, not model compliance.
 it(
   "keeps one native session and static request bytes across alternating Gateway turns",
   { timeout: 240_000 },
@@ -60,8 +58,6 @@ it(
           const cursor = (await readRequests()).at(-1)?.cursor ?? 0;
           const sinceIndex = outboundCount();
           const message = `message delivery decision send qa check: cache turn ${index}`;
-          // Direct RPC has no auto-reply prompt prelude. Its prepared mode must still
-          // reach the native turn, including an omitted mode restoring the default.
           const accepted = (await gateway.call("agent", {
             agentId: "qa",
             sessionKey: "agent:qa:delivery-cache",
@@ -96,7 +92,6 @@ it(
           expect(deliveryRequests).toHaveLength(1);
           const { body } = deliveryRequests[0]!;
           const input = body.input as Array<{ role?: string; content?: unknown }>;
-          // Codex 0.162 prepends base instructions as a developer input item.
           const instructions = input[0];
           expect(instructions).toMatchObject({
             role: "developer",

@@ -1,4 +1,3 @@
-// The initial/hourly maintenance owner needs its own real-time QA budget.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";

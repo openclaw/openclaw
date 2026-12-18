@@ -31,7 +31,6 @@ import { formatGatewayPendingCloseSteps } from "./restart-trace.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createTrackedProvider } from "./test-helpers.tracked-provider.js";
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
-// Keep cold subject imports outside the skill-refresh behavior's timeout.
 import "./server-start.js";
 
 const execFileAsync = promisify(execFile);
@@ -60,7 +59,6 @@ it(
       (clientClose ??= gateway ? disconnectGatewayClient(gateway.client) : Promise.resolve());
     const closeGateway = () =>
       (gatewayClose ??= Promise.resolve().then(async () => {
-        // A rejected acquisition may retain a server whose rollback did not finish.
         const started = gateway ?? (await gatewayStartup);
         try {
           await started?.server.close({ reason: "skill refresh test cleanup" });

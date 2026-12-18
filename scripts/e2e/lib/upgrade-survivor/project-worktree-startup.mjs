@@ -1,4 +1,3 @@
-// The canonical survivor runner owns Doctor, update, Gateway, and shutdown.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -217,7 +216,6 @@ async function prepareSchema(ctx, packageRoot, bindings) {
             env: process.env,
             configuredAgentDatabaseTargets: [{ agentId: "main", path: agentDb }],
           });
-          // The independent published fixture missed update's config repair, but must retain its legacy workspace metadata.
           const configSnapshot = await doctor.api.readConfig();
           const repair = await doctor.api.planConfig(configSnapshot);
           assert(repair, "Expected the independent fixture's legacy roster repair");
@@ -297,7 +295,6 @@ async function inspectDatabase(owner, file, read) {
   } catch (error) {
     errors.push(error);
   }
-  // A failed native close retains the prepared files; never delete beneath it.
   if (db?.isOpen !== true) {
     try {
       const cleaned = owner.baseline ? prepared.cleanup() : await prepared.cleanupAsync();
@@ -345,7 +342,6 @@ async function seed(ctx, packageRoot) {
     GIT_COMMITTER_NAME: "OpenClaw Synthetic Proof",
     GIT_COMMITTER_EMAIL: "proof@example.invalid",
   };
-  // Published worktree Git helpers read the one-shot process environment.
   Object.assign(process.env, gitEnv);
   const owner = await owners(ctx, packageRoot, true);
   const git = (...args) =>
@@ -408,7 +404,6 @@ async function seed(ctx, packageRoot) {
     throw new AggregateError(errors, "Published fixture owners did not settle");
   }
   const spawnedCwd = path.join(worktree.path, "packages/app");
-  // Keep Doctor's title repair separate from workspace preservation.
   const entries = {
     [KEY]: {
       sessionId: SESSION,
@@ -485,7 +480,6 @@ export function assertProjectWorktreeImportReport(report, legacyStore, dryRun, m
   assert.equal(target.sqliteEntries, 2);
   assert.equal(target.importedEntries, 2);
   assert.equal(target.importedTranscriptEvents, 4);
-  // Fresh imports record pre-archive validation in the manifest, not these counters.
   assert.equal(target.validatedEntries, 0);
   assert.equal(target.validatedTranscriptEvents, 0);
   assert.deepEqual(target.issues, []);
@@ -574,7 +568,6 @@ export function assertProjectWorktreeStartupLog(log, start) {
 export function assertProjectWorktreeStartupPreservation(actual, original, expectedWorkspace) {
   const withWorktreeDefaults = (shared) => ({
     ...shared,
-    // The published baseline predates the nullable worktree GC protection column.
     worktrees: shared.worktrees.map((row) => Object.assign({ gc_protection_json: null }, row)),
   });
   assert.deepEqual(withWorktreeDefaults(actual.shared), withWorktreeDefaults(original.shared));

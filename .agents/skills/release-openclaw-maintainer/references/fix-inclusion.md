@@ -25,7 +25,7 @@ extended-stable tracks does not establish publication order.
 Report “verified in” unless the earliest published version was established.
 Distinguish published, candidate-only, main-only, and unverified status. Record
 the conclusion and gaps in the existing release evidence and
-[hotfix assessments](hotfix-ledger-management.md). Code inclusion and runtime
+[backport assessments](backport-ledger.md). Code inclusion and runtime
 qualification remain separate claims.
 
 ## Count cumulative upstream fixes

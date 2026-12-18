@@ -105,7 +105,6 @@ it("separates skipped setup caches while preserving the default identity", () =>
 it("uses the provider disk fingerprint independently of lease and runtime policy", () => {
   const target = { ...input.target, profileKey: "7".repeat(64) };
   const disk = createWorkerPreparationIdentity({ ...input, target });
-  // These digests pin warm-image compatibility across updates.
   expect(disk.key).toBe("aaa07c84ff4a0d870e0f013e52a89470c99b56145d6bd1ab90b5781d69f7db4f");
   expect(disk.cacheKey).toBe("5aa1bd824e0e251412000829f6a7932ef884b12223a29d19611c17a769abc474");
   const changed = createWorkerPreparationIdentity({

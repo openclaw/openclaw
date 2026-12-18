@@ -10,7 +10,6 @@ import { openPicker, pickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { configSnapshot, settingsPageOptions } from "./config-composer-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// Palette tests cover every family; render the default and high-contrast palettes here.
 const themeCases = [
   ["claw", "dark", "light"],
   ["beacon", "beacon", "beacon-light"],
@@ -91,8 +90,6 @@ suite.define(() => {
       const rendered = await page.evaluate(() => {
         const probe = document.createElement("span");
         document.body.append(probe);
-        // Captured from an actual theme transition; its negative Oklab channel
-        // cannot be interpreted as an RGB component.
         probe.style.color = "oklab(0.731043 0.00229835 -0.00707035)";
         const color = getComputedStyle(probe).color;
         probe.remove();
@@ -129,7 +126,6 @@ suite.define(() => {
             );
           for (const { family, resolved, accent } of cases) {
             const label = `${resolved} appearance (accent ${accent ?? "default"})`;
-            // Preference writes reread config; retain the appearance being measured.
             await gateway.setMethodResponse(
               "config.get",
               themeConfigResponse(family, mode, accent),
@@ -245,7 +241,6 @@ suite.define(() => {
                 };
               });
             };
-            // The translucent menu surface composites over content, so measure its opaque base.
             const listboxBackground = await picker
               .locator(".picker-select__menu")
               .evaluate((element) => getComputedStyle(element).getPropertyValue("--popover"));

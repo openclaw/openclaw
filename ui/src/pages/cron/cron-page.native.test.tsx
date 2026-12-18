@@ -2,6 +2,8 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createApplicationRouter } from "../../app-routes.ts";
 import { RouterOutlet } from "../../app/router-outlet.tsx";
+import { i18n } from "../../i18n/index.ts";
+import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import {
   DEFAULT_AUTOMATIONS_FILTER,
@@ -216,6 +218,7 @@ it("retries an initial list failure through the owner", async () => {
 });
 
 it("offers the shared automation filters in the native embedded list", async () => {
+  const restoreLocale = captureI18nStateForTesting();
   vi.stubGlobal("__OPENCLAW_NATIVE_EMBED__", { platform: "ios", formFactor: "pad" });
   const active = createCronViewJob("active", { name: "Active task" });
   const paused = createCronViewJob("paused", { name: "Paused task", enabled: false });
@@ -257,9 +260,24 @@ it("offers the shared automation filters in the native embedded list", async () 
       expect(page.querySelector('a[href*="?job=paused"]')).not.toBeNull();
       expect(document.activeElement).toBe(filter);
     });
+
+    await i18n.setLocale("zh-CN");
+    filter!.click();
+    await waitForSolid(() =>
+      expect(document.querySelector("#sidebar-automations-scheduleKind")).not.toBeNull(),
+    );
+    document.querySelector<HTMLButtonElement>("#sidebar-automations-scheduleKind")!.click();
+    const label = (kind: string) =>
+      document.querySelector(`[role="option"][data-value="${kind}"]`)?.textContent?.trim();
+    await waitForSolid(() => {
+      expect(label("at")).toBe("单次");
+      expect(label("every")).toBe("间隔");
+      expect(label("cron")).toMatch(/每小时.*每天.*每周.*每月.*自定义/);
+    });
   } finally {
     page.remove();
     setAutomationsFilter(DEFAULT_AUTOMATIONS_FILTER);
     vi.unstubAllGlobals();
+    await restoreLocale();
   }
 });

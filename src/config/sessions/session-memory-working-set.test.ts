@@ -11,8 +11,6 @@ import {
 import { streamSessionEntriesInWorker } from "./session-transcript-read-worker-runtime.js";
 
 const body = "synthetic detail ".repeat(262_144);
-// Full validation of all 72 exports took 46s on one CPU with four competing
-// processes. Preserve the workload and worker heap limit, with CI headroom.
 const MEMORY_EXPORT_TEST_TIMEOUT_MS = 75_000;
 
 it(
@@ -40,9 +38,6 @@ it(
           ]),
         ).toBe(true);
       }
-      // The previous worker retained all projected sources plus all rendered results and OOMed.
-      // Verify one transcript before acknowledging its summary, instead of
-      // retaining and tokenizing the whole batch in the test process.
       let lines: string[] = [];
       const results = await streamSessionEntriesInWorker(
         requests.map((request) => ({ ...request, pages: true, messages: false })),
@@ -56,8 +51,6 @@ it(
             if (!("summary" in result) || !result.summary) {
               throw new Error("Synthetic hot source was reported cold");
             }
-            // The renderer normalizes spaces, wraps between these short words,
-            // and prefixes every wrapped line with the role.
             const content = lines
               .map((line) => {
                 if (!line.startsWith("User: ")) {
@@ -75,7 +68,6 @@ it(
       );
       expect(results).toHaveLength(requests.length);
     });
-    // Join the test-owned state after a timeout before the next fixture starts.
     onTestFinished(async () => {
       await Promise.allSettled([proof]);
     });

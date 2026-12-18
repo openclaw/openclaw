@@ -538,7 +538,6 @@ describe("plugins cli install", () => {
     await installAccepted(raw);
 
     if (name === "@openclaw/diffs") {
-      // Official packages retain their core-compatible release selector within ClawHub.
       expect(mockCallArg(installClawHub)).toMatchObject({
         spec: expect.stringMatching(/^clawhub:@openclaw\/diffs@\d/),
       });

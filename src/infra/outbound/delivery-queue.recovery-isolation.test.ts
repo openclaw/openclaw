@@ -84,7 +84,6 @@ describe("outbound recovery account isolation", () => {
         );
         pacingStarted = true;
         expect(wait).toBe(1);
-        // Another domain may reach the pacer while the first prepares its send.
         await awaitGateBeforeSettlement(firstSend.promise, recovery, "first replay did not send");
         expect(deliver).toHaveBeenCalledOnce();
       } finally {

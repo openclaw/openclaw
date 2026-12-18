@@ -153,7 +153,6 @@ async function planTrackedClawHubSkillState(params: {
 export async function applyClawHubSkillUninstall(
   plan: ClawHubSkillUninstallPlan,
   deps: {
-    /** Await remote authority, then retain the synchronous local mutation checks. */
     authorizeMutation?: Parameters<typeof untrackClawHubSkill>[4];
   } & Parameters<WorkspaceSkillLifecycle["applyClawHubSkillUninstall"]>[1] = {},
 ): ReturnType<WorkspaceSkillLifecycle["applyClawHubSkillUninstall"]> {
@@ -194,7 +193,6 @@ export async function applyClawHubSkillUninstall(
   let restoreTracking: (() => Promise<void>) | undefined;
   const sourceIdentity = await fs.lstat(plan.targetDir, { bigint: true });
   const assertRollbackCurrent = () => {
-    // Only this operation's unchanged staging may return to an unclaimed destination.
     const stagedIdentity = lstatSync(stagedDir, { bigint: true });
     if (
       sourceIdentity.dev === 0n ||
@@ -259,9 +257,7 @@ export async function applyClawHubSkillUninstall(
           workspaceDir: plan.workspaceDir,
           before,
         });
-      } catch {
-        // Forwarding is best-effort, like local hooks; removal has already committed.
-      }
+      } catch {}
     }
     return { ok: true };
   } catch (error) {

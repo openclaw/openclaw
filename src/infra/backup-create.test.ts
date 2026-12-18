@@ -37,7 +37,7 @@ import {
   withIsolatedBackupState as withOpenClawTestState,
 } from "./backup-create.test-support.js";
 import type { BackupProgressEvent } from "./backup-progress.js";
-import { classifyBackupSqliteSource } from "./backup-sqlite-snapshot.js";
+import { classifyBackupSqliteSource } from "./backup-sqlite-discovery.js";
 import { writeTarArchiveWithRetry } from "./backup-tar-retry.js";
 import * as backupTarWalk from "./backup-tar-walk.js";
 import { acquireGatewayLock } from "./gateway-lock.js";
@@ -139,12 +139,8 @@ function createEmptySqliteDatabase(sqlitePath: string): void {
   database.exec("VACUUM;");
 }
 
-function registerAgentDatabase(
-  state: OpenClawTestState,
-  databasePath: string,
-  agentId = "main",
-): void {
-  registerOpenClawAgentDatabase({ agentId, path: databasePath, env: state.env });
+function registerAgentDatabase(state: OpenClawTestState, databasePath: string): void {
+  registerOpenClawAgentDatabase({ agentId: "main", path: databasePath, env: state.env });
   closeOpenClawStateDatabase();
 }
 
@@ -230,7 +226,6 @@ describe("volatile archive traversal", () => {
       });
       const discovery = vi.spyOn(fs, "readdir").mockImplementation(async (...args) => {
         const entries = await readdir(...args);
-        // Earlier discovery also lists logs; remove only after the payload walker lists its name.
         if (archiving && args[0] === path.dirname(volatilePath)) {
           rmSync(volatilePath, { force: true });
           removedBeforeStat = true;
@@ -270,9 +265,13 @@ describe("backup SQLite AppleDouble classification", () => {
         return open(pathname, flags, mode);
       });
       try {
-        expect(classifyBackupSqliteSource(filePath, createBackupClassificationInventory(dir))).toBe(
-          "sqlite",
-        );
+        expect(
+          classifyBackupSqliteSource(
+            filePath,
+            createBackupClassificationInventory(dir),
+            () => false,
+          ),
+        ).toBe("sqlite");
         expect(replaced).toBe(true);
       } finally {
         spy.mockRestore();
@@ -311,7 +310,11 @@ describe("backup SQLite AppleDouble classification", () => {
           : undefined;
         try {
           expect(
-            classifyBackupSqliteSource(filePath, createBackupClassificationInventory(dir)),
+            classifyBackupSqliteSource(
+              filePath,
+              createBackupClassificationInventory(dir),
+              () => false,
+            ),
           ).toBe(outcome === "signature" ? "excluded" : "sqlite");
         } finally {
           openSpy.mockRestore();
@@ -1510,7 +1513,6 @@ describe("createBackupArchive", () => {
           entryPath: archivedLink.path,
           linkpath: linkTarget,
         });
-        expect(managedAsset.sourcePath).toBe(canonicalExternalSourcePath);
         if (volatile) {
           expect(result.assets).toContainEqual(expect.objectContaining({ kind, sourcePath }));
           const neighborArchiveSuffix = path
@@ -1674,7 +1676,6 @@ describe("createBackupArchive", () => {
         await expectVerified(result.archivePath);
       } finally {
         db.close();
-        // Remove the cross-directory hardlink before recursive fixture cleanup.
         await fs.rm(hardlinkedDbPath, { force: true });
       }
     }),

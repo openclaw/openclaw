@@ -14,7 +14,6 @@ type RecordedPublication = {
   >;
 };
 
-/** Full-write assistance retains live action authority; ordinary readers require linked identity. */
 export function captureOwnGitHubPullRequestReader(
   profileId: string | undefined,
   getHost: () => string,
@@ -46,7 +45,6 @@ export function captureOwnGitHubPullRequestReader(
   const profile = captureResidentUserProfileAccess(profileId);
   const accountIds = () => {
     const facts = profile.readCurrentFacts();
-    // Enterprise identity comes from the catalog's proof-validated binding; a principal-shaped alias alone never qualifies.
     return host === "github.com"
       ? [...(facts.githubAccountIds ?? [])]
       : (facts.enterpriseGitHubAccounts ?? []).flatMap((account) =>

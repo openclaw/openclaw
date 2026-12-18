@@ -13,7 +13,6 @@ import {
 export type IngressDrainTestPayload = { text: string };
 type QueueOptions = Parameters<typeof createChannelIngressQueue>[0];
 
-/** Observe the real commit, not just invocation of a queue write. */
 export function observeChannelIngressQueueWrite<TCompletedMetadata>(
   queue: Pick<
     ChannelIngressQueue<unknown, unknown, TCompletedMetadata>,

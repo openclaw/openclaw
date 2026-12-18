@@ -52,8 +52,8 @@ function expectResult(
 
 function invokeLifecycle(
   context: Parameters<typeof invokeChatAbortHandler>[0]["context"],
-  request: Parameters<typeof invokeChatAbortHandler>[0]["request"] = { sessionKey: "main" },
-  options: Partial<Parameters<typeof invokeChatAbortHandler>[0]> = {},
+  request: Parameters<typeof invokeChatAbortHandler>[0]["request"],
+  options: Partial<Parameters<typeof invokeChatAbortHandler>[0]>,
 ) {
   return invokeChatAbortHandler({
     handler: handleChatAbortRequestWithLifecycle,
@@ -321,7 +321,6 @@ describe("chat.abort queued-turn contract", () => {
         handler: handleChatAbortRequestWithLifecycle,
         context,
         request: { sessionKey: "global", runId },
-        // Agent routing is under test; the run records no owner, which only an admin may stop.
         client: { connect: { scopes: ["operator.admin"] } },
       });
       if (error) {
@@ -455,9 +454,6 @@ describe("chat.abort original authority and registration", () => {
     if (!createFacade) {
       throw new Error("expected the Gateway agent turn facade");
     }
-    // The facade's own pre-dispatch authorization decides admission; once admitted, the run
-    // records the dispatching client's connection and device as its owner, as the agent turn
-    // service does. Only model execution is left out.
     gateway.createAgentTurnFacade = async (principal) => ({
       ...(await createFacade(principal)),
       dispatch: async <T>(request: AgentRunRequest) => {
@@ -511,7 +507,6 @@ describe("chat.abort original authority and registration", () => {
       throw new Error("expected the agent handler to start the run");
     }
     const context = createChatAbortContext({ sources: [["webhook-run", started]] });
-    // A member who neither created the session nor holds admin is refused; the run keeps going.
     const member = {
       connId: "conn-member",
       connect: { device: { id: "dev-member" }, scopes: ["operator.write"] },

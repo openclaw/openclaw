@@ -37,7 +37,6 @@ import {
 } from "./run-end-lifecycle.js";
 import type { WorktreeRegistryPredicate, WorktreeWorkerAuthority } from "./types.js";
 
-/** Delivery failure does not undo a committed write; native settlement owns its outcome. */
 export async function runWorktreeRegistryCommand<T>(
   context: OpenClawStateWorkerContext,
   execute: (scope: DomainScope) => Promise<T>,
@@ -133,7 +132,6 @@ function commandChanges(
     case "worktrees.reservePending":
     case "worktrees.releasePending":
     case "worktrees.recoverPending":
-      // Pending slots do not publish registry rows.
       return [];
     case "worktrees.insert":
     case "worktrees.delete":
@@ -174,7 +172,6 @@ function commandChanges(
         const binding = predicates.flatMap((predicate) =>
           predicate.kind === "binding" && predicate.record.id === id ? [predicate.record] : [],
         )[0];
-        // The transaction checks this exact binding before applying repository normalization.
         if (binding?.repoRoot !== patch.repositoryIdentity.repoRoot) {
           fields.push("identity");
         }

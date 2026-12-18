@@ -161,12 +161,10 @@ async function expectHeaderCopy(page: Page, active: "plugins" | "skills" | "skil
   }[active];
   const header = page.locator(".plugins-hub-header");
   expect(await header.getByRole("heading", { level: 1 }).textContent()).toBe(expected.title);
-  // The phone's floating header carries the title, leaving it for assistive tech.
   const floatingHeader = (await page.locator(".shell--floating-header").count()) > 0;
   if (floatingHeader) {
     const title = page.locator(".topbar-page-title");
     await title.waitFor();
-    // Plugins is the landing page for the Customize section.
     expect(await title.textContent()).toBe(active === "plugins" ? "Customize" : expected.title);
   }
   const compactWorkshop =
@@ -179,13 +177,11 @@ async function expectHeaderCopy(page: Page, active: "plugins" | "skills" | "skil
     ));
   expect(await header.locator(".page-subtitle").textContent()).toContain(expected.subtitle);
   if (compactWorkshop) {
-    // The compact title is visually clipped, not removed from the accessibility tree.
     expect(
       await header
         .locator(".hub-page-header__title")
         .evaluate((el) => getComputedStyle(el).clipPath),
     ).toBe("inset(50%)");
-    // The learning state replaces the subtitle; its gear contains the docs link.
     await header.getByText("Learning from work, saves on its own", { exact: true }).waitFor();
     const mode = "Skill Workshop learning mode";
     await header.getByRole("button", { name: mode, exact: true }).click();
@@ -238,7 +234,6 @@ async function captureScreenshot(page: Page, name: string) {
   );
 }
 
-// The Customize sidebar lists the hub's pages; a mobile layout keeps it in the drawer.
 function customizeSidebar(page: Page, mobile: boolean) {
   const sidebar = page.locator("openclaw-app-sidebar .sidebar-customize");
   const expand = () =>
@@ -248,7 +243,6 @@ function customizeSidebar(page: Page, mobile: boolean) {
   return {
     sidebar,
     row: (name: string) => sidebar.getByRole("link", { name, exact: true }),
-    // Choosing Customize from the page menu selects its sidebar.
     select: async () => {
       await expand();
       await page.locator("openclaw-app-sidebar [data-rail-more]").click();
@@ -404,7 +398,6 @@ suite.define(() => {
       ["media"],
       ["media"],
     ]);
-    // Gateway wire fixtures; the catalog owners test category derivation and joining.
     const novita = {
       id: "ch_QG9wZW5jbGF3L25vdml0YQ",
       catalog: {
@@ -472,7 +465,6 @@ suite.define(() => {
       },
       local: novita.local,
     } satisfies PluginDiscoveryEntry;
-    // The baseline exposed purpose metadata but no derived Media membership.
     const beforeNovita = { ...novita, catalog: { ...novita.catalog, categories: ["models"] } };
     const beforeZai = { ...zai, catalog: { ...zai.catalog, categories: ["models"] } };
     const catalogPages = {
@@ -530,7 +522,6 @@ suite.define(() => {
         .poll(() => page.locator('[data-catalog-section="media"] .plugin-catalog-card').count())
         .toBe(3);
       if (captureUiProof) {
-        // Keep the current overview cached; only the filtered responses model the old taxonomy.
         await gateway.setMethodResponse("plugins.catalog.browse", catalogPages.beforeModels);
         await chips.getByRole("button", { name: "Models", exact: true }).click();
         await gateway.waitForRequest("plugins.catalog.browse", { match: { category: "models" } });
@@ -573,7 +564,6 @@ suite.define(() => {
         expect(await cards.filter({ hasText: name }).count()).toBe(1);
       }
       await captureScreenshot(page, "media-discovery-after.png");
-      // Installed providers belong in search, not in ordinary browsing or its later pages.
       const search = page.getByRole("searchbox", { name: "Search plugins", exact: true });
       await search.fill("video");
       await gateway.waitForRequest("plugins.catalog.browse", {
@@ -715,7 +705,6 @@ suite.define(() => {
         await captureScreenshot(page, `${label}-01-installed-plugins.png`);
         expect(pluginsHeader.title).toBe("Plugins");
         await expectHeaderCopy(page, "plugins");
-        // The Customize sidebar replaces the hub's tabs.
         expect(await page.getByRole("tab").count()).toBe(0);
         const pluginInstallPresentation = await installButtonPresentation(
           page
@@ -795,9 +784,35 @@ suite.define(() => {
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForControlUiRoute(page, { routeId: "chat" });
+      const rail = page.locator(
+        'openclaw-app-sidebar .sidebar-rail [data-sidebar-entry="route:plugins"]',
+      );
+      const railLink = rail.getByRole("link", { name: "Customize", exact: true });
+      const glyph = railLink.locator("svg");
+      await railLink.hover();
+      await page.getByRole("tooltip", { name: "Customize", exact: true }).waitFor();
+      expect(await glyph.getAttribute("viewBox")).toBe("0 0 24 24");
+      expect(await glyph.locator("rect").count()).toBe(3);
+      expect(await glyph.locator("path").getAttribute("d")).toBe("M17.5 14.5v6M14.5 17.5h6");
+
       const customize = customizeSidebar(page, false);
       await customize.select();
       await waitForControlUiRoute(page, { pathname: "/plugins", routeId: "plugins" });
+      expect(await railLink.getAttribute("aria-current")).toBe("page");
+      expect(await glyph.locator('rect[fill="currentColor"][stroke="none"]').count()).toBe(3);
+      expect(await glyph.locator("path").getAttribute("d")).toBe("M17.5 14v7M14 17.5h7");
+      const dimensions = await railLink.evaluate((button) => {
+        const control = button.getBoundingClientRect();
+        const icon = button.querySelector("svg")!.getBoundingClientRect();
+        return {
+          icon: [icon.width, icon.height],
+          center: [
+            icon.x + icon.width / 2 - control.x - control.width / 2,
+            icon.y + icon.height / 2 - control.y - control.height / 2,
+          ],
+        };
+      });
+      expect(dimensions).toEqual({ icon: [19, 19], center: [0, 0] });
       await customize.row("Templates").waitFor();
       expect(
         await customize.sidebar
@@ -805,7 +820,6 @@ suite.define(() => {
           .evaluateAll((rows) => rows.map((row) => row.textContent)),
       ).toEqual(["Plugins", "Skills", "Skill workshop", "Templates"]);
       expect(await customize.row("Plugins").getAttribute("aria-current")).toBe("page");
-      // Templates follows its experimental flag; selection follows the open page.
       await customize.open("Templates");
       await waitForControlUiRoute(page, { pathname: "/templates", routeId: "templates" });
       expect(await customize.row("Templates").getAttribute("aria-current")).toBe("page");
@@ -861,7 +875,6 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "plugins");
         await expect.poll(() => page.locator("html").getAttribute("dir")).toBe(direction);
         const chips = page.locator(".plugin-catalog-chips");
-        // The loading skeleton also overflows; exercise the actual category strip.
         await chips.getByRole("button", { name: "Channels", exact: true }).waitFor();
         await expect
           .poll(() => chips.evaluate((element) => element.scrollWidth - element.clientWidth))

@@ -48,7 +48,6 @@ const nestedHistory = [
     ],
   },
 ];
-// Claude CLI import: the MCP-prefixed call and its result share one assistant message.
 const claudeImportedHistory = [
   {
     role: "assistant",
@@ -73,7 +72,6 @@ const yieldRequest = (args: Record<string, unknown>, before: unknown[] = []) => 
 const handoffRun = (runId: string, delay: number) =>
   separateHistory.map((message) => ({ ...message, runId, timestamp: message.timestamp + delay }));
 const pendingHandoff = { timestamp: 2_000, runId: "parent-run" };
-// A confirmed handoff leaves one structural item behind and nothing to draw.
 const silentBoundary = expect.objectContaining({ kind: "notice", handoffBoundary: true, text: "" });
 const waitingNotice = expect.objectContaining({ kind: "notice", text: "Waiting for a message" });
 
@@ -247,14 +245,12 @@ describe("sessions_yield transcript projection", () => {
         startedAt: 1_000,
         request,
       });
-      // Search hides rows, not what the run is answering.
       expect(
         status([asked, ...separateHistory], {
           searchOpen: true,
           searchQuery: compileTranscriptSearch("no such text"),
         }),
       ).toMatchObject({ startedAt: 1_000, request });
-      // A second handoff in the same request extends the chain, oldest run first.
       const again = handoffRun("second-run", 500);
       expect(status([asked, ...separateHistory, ...again])).toMatchObject({
         request: { askedAt: 1_000, runIds: ["parent-run", "second-run"] },
@@ -289,14 +285,11 @@ describe("sessions_yield transcript projection", () => {
     });
 
     it("keeps its own status when the turn is not just that chain", () => {
-      // The request is outside the loaded window.
       const unanchored = status(separateHistory);
       expect(unanchored).toMatchObject({ runId: "resumed-run", startedAt: 3_000 });
       expect(unanchored).not.toHaveProperty("request");
-      // A message sent after the handoff starts a request of its own.
       const later = { role: "user", content: "Also check the docs.", timestamp: 2_500 };
       expect(status([asked, ...separateHistory, later])).not.toHaveProperty("request");
-      // Another run already answered before the one that handed off began.
       const earlier = { role: "assistant", runId: "first-run", timestamp: 1_500, content: "Done." };
       expect(status([asked, earlier, ...separateHistory])).not.toHaveProperty("request");
     });
@@ -351,11 +344,9 @@ it.each([
     expect(assistant).not.toContain("resumedAt");
     expect(JSON.stringify(items)).not.toContain("PRIVATE_CONTINUATION");
     const resumed = projectHistory([...messages, { ...resumedReply, runId: "resumed-run" }]);
-    // It stays, and marks how long the run waited before it resumed.
     expect(handoffDisplays(resumed)).toEqual([{ yieldedAt: 2_000, resumedAt: 4_000 }]);
     expect(JSON.stringify(resumed)).toContain(JSON.stringify(acknowledgment));
     expect(resumed.filter((item) => item.kind === "notice" && item.text)).toEqual([]);
-    // A message sent meanwhile starts its own block rather than resuming this one.
     const interrupted = projectHistory([
       ...messages,
       { role: "user", content: "Any news?", timestamp: 3_000 },

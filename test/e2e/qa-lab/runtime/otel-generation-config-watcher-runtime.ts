@@ -437,7 +437,6 @@ function withOtelEndpoint(config: OpenClawConfig, endpoint: string): OpenClawCon
 async function updateWatchedEndpoint(configPath: string, endpoint: string): Promise<void> {
   const parsed = JSON.parse(await fs.readFile(configPath, "utf8")) as OpenClawConfig;
   const next = withOtelEndpoint(parsed, endpoint);
-  // Endpoint changes hot-apply; keep this separate full-restart generation proof explicit.
   next.gateway = {
     ...next.gateway,
     controlUi: { ...next.gateway?.controlUi, basePath: "/otel-restart-proof" },

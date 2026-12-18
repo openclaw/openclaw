@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover query keyword extraction behavior.
 import { describe, expect, it } from "vitest";
 import { extractKeywords } from "./query-expansion.js";
 

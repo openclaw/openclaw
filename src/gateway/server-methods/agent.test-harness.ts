@@ -1,6 +1,3 @@
-// Agent method tests cover run/steer/reset/wait behavior, native subagent state,
-// approval followups, lifecycle hooks, and emitted gateway events.
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   mocks,
@@ -208,7 +205,7 @@ export function buildExistingMainStoreEntry(overrides: Record<string, unknown> =
 export function setupNewYorkTimeConfig(isoDate: string) {
   vi.useFakeTimers({ toFake: ["Date"] });
   setDateOnlyFakeClockActive(true);
-  vi.setSystemTime(new Date(isoDate)); // Wed Jan 28, 8:30 PM EST
+  vi.setSystemTime(new Date(isoDate));
   mocks.loadConfigReturn = {
     agents: {
       defaults: {
@@ -251,17 +248,13 @@ export function primeMainAgentRun(params?: { sessionId?: string; cfg?: Record<st
   mockSuccessfulAgentCommand();
 }
 
+export function mainAgentParams(message: string, idempotencyKey: string) {
+  return { message, agentId: "main", sessionKey: "agent:main:main", idempotencyKey };
+}
+
 export async function runMainAgent(message: string, idempotencyKey: string) {
   const respond = vi.fn();
-  await invokeAgent(
-    {
-      message,
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      idempotencyKey,
-    },
-    { respond, reqId: idempotencyKey },
-  );
+  await invokeAgent(mainAgentParams(message, idempotencyKey), { respond, reqId: idempotencyKey });
   return respond;
 }
 
@@ -321,9 +314,6 @@ export function cronMediaCompletionEvent(): AgentInternalEvent {
   };
 }
 
-// Operator-write client that is NOT the in-process backend ACP spawn caller:
-// a control-UI connection with the same operator.write scope. It can set
-// acpTurnSource without receiving the authority of the in-process backend.
 export function operatorWriteGatewayClient(): AgentHandlerArgs["client"] {
   return {
     connect: {
@@ -358,7 +348,6 @@ export function operatorWriteCliClient(
   };
 }
 
-/** A local owner CLI socket carrying its admitted owner authority; the grant decides. */
 export function localOwnerCliClient(): NonNullable<AgentHandlerArgs["client"]> {
   return {
     ...operatorWriteCliClient(["operator.admin"]),
@@ -427,7 +416,6 @@ export function mockSessionResetSuccess(params: {
   );
 }
 
-/** Observe the real effect request while a fixture holds its lifecycle mutation. */
 export async function observeAgentLifecycleAdmission(runId: string) {
   const requested = createDeferredCore();
   const lifecycle = await import("../../sessions/session-controller.lifecycle.js");
@@ -463,8 +451,6 @@ export async function invokeAgent(
   const context = options?.context ?? makeContext();
   const initialRespondCallCount = respond.mock.calls.length;
   const commandCallCount = mocks.agentCommand.mock.calls.length;
-  // Most cases only need to cross the accepted-ack timer; keep tests that own
-  // timer semantics on their explicit clock while avoiding a real sleep here.
   const ownsDispatchTimers = options?.flushDispatch !== false && !vi.isFakeTimers();
   if (ownsDispatchTimers) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -483,7 +469,6 @@ export async function invokeAgent(
         respond,
         initialRespondCallCount,
         hasDispatched: () => mocks.agentCommand.mock.calls.length > commandCallCount,
-        // Cancellation can settle the accepted invocation without dispatch or another reply.
         hasTerminalResult: () => {
           const idempotencyKey = params.idempotencyKey;
           if (typeof idempotencyKey !== "string") {
@@ -535,7 +520,6 @@ export async function invokeAgentIdentityGet(
 export const describe0AfterEach0 = async () => {
   await disposeTestSources();
   mocks.userTurnStorePath = undefined;
-  // Drain deferred broadcasts before retiring the test-owned row and runtime state.
   await flushPendingSessionsChangedEvents();
   envSnapshot.restore();
   resetDiagnosticEventsForTest();
@@ -570,7 +554,6 @@ export const describe0AfterEach0 = async () => {
 };
 
 async function resetIntegrationState() {
-  // Tests hold mocked commands indefinitely; retire their real selector claims between cases.
   await disposeTestSources();
   await flushPendingSessionsChangedEvents();
   envSnapshot.restore();

@@ -1,18 +1,3 @@
-/**
- * Kernel placement regression, run inside an isolated Delegate=yes,
- * DelegateSubgroup=gateway systemd service on Linux. Requires --device MAJ:MIN
- * and an isolated OPENCLAW_STATE_DIR. Build this entry with the repository's
- * esbuild into each already-built revision's dist directory (packages external).
- * The fixture prepares discoverable kernel policy. This proves placement,
- * not startup delegation admission; production
- * startup is covered separately by team-shape-stress --exec-io-storm.
- * Baseline must fail placement assertions.
- * Add --repo <disposable-synthetic-repository> --samples 5 to measure real
- * managed creation and record each Git child's kernel cgroup before exec.
- * Use distinct state directories for serial AB/BA and A/A runs; --allocation
- * adds a separate 32 KiB inspector sampling pass. CPU covers this host process,
- * allocations cover its main isolate; neither includes native Git or workers.
- */
 import assert from "node:assert/strict";
 import type { ChildProcess } from "node:child_process";
 import { execFileSync } from "node:child_process";
@@ -31,7 +16,7 @@ import { spawnProcess } from "../../src/process/spawn-utils.js";
 import { shutdownProcessSupervisor } from "../../src/process/supervisor/index.js";
 import { createProcessSupervisor } from "../../src/process/supervisor/supervisor.js";
 import { spawnTerminalPty } from "../../src/process/terminal-pty.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -235,8 +220,7 @@ try {
           const used = process.cpuUsage(cpu);
           let allocatedBytes: number | undefined;
           if (values.allocation) {
-            const { profile } = await inspector.post("HeapProfiler.stopSampling");
-            allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+            allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
             inspector.disconnect();
           }
           const groups = fs.readFileSync(trace, "utf8").trim().split("\n");

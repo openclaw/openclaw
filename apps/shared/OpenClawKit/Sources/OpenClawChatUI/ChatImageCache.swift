@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import GRDB
+import OpenClawKit
 
 public enum OpenClawChatImageVariant: Int, Sendable {
     case thumbnail, intermediate, original
@@ -9,6 +10,7 @@ public enum OpenClawChatImageVariant: Int, Sendable {
 public enum OpenClawChatImageUpdate: Sendable {
     case image(CGImage, replacing: Bool = false), removed, unavailable
 
+    @concurrent
     public static func decoded(
         _ media: OpenClawChatMediaData,
         for variant: OpenClawChatImageVariant,
@@ -19,12 +21,45 @@ public enum OpenClawChatImageUpdate: Sendable {
         case .intermediate: ChatMediaImageDecoder.maximumThumbnailPixels
         case .original: ChatImageViewerItem.maximumPixelSize
         }
-        return await Task.detached(priority: .userInitiated) {
-            guard let pixels = ChatMediaImageDecoder.decodePixels(media.data, maxPixelSize: maxPixelSize) else {
-                return Self.unavailable
-            }
-            return Self.image(pixels, replacing: replacing)
-        }.value
+        guard !Task.isCancelled,
+              let pixels = ChatMediaImageDecoder.decodePixels(media.data, maxPixelSize: maxPixelSize)
+        else { return .unavailable }
+        return .image(pixels, replacing: replacing)
+    }
+}
+
+@MainActor
+public final class OpenClawChatImageVisit {
+    @TaskLocal public static var current: OpenClawChatImageVisit?
+    private var work: Task<Void, Never>?
+    private var validation: (gateway: ObjectIdentifier, route: GatewayNodeSessionRoute, key: OpenClawChatMediaCacheKey)?
+
+    func display(_ load: @MainActor () async -> Void) async {
+        await Self.$current.withValue(self) { await load() }
+    }
+
+    public func revalidate(
+        on gateway: GatewayNodeSession,
+        route: GatewayNodeSessionRoute,
+        key: OpenClawChatMediaCacheKey,
+        load: @escaping @Sendable () async -> Bool) async
+    {
+        while let work {
+            await work.value
+        }
+        guard !Task.isCancelled else { return }
+        let owner = ObjectIdentifier(gateway)
+        if let validation, validation.gateway == owner, validation.route == route, validation.key == key { return }
+        let work = Task { @MainActor in
+            if await load(), !Task.isCancelled { self.validation = (owner, route, key) }
+            self.work = nil
+        }
+        self.work = work
+        await work.value
+    }
+
+    func cancel() {
+        self.work?.cancel()
     }
 }
 
@@ -36,7 +71,7 @@ public protocol OpenClawChatImageTransport: Sendable {
         receive: @escaping @MainActor @Sendable (OpenClawChatImageUpdate) async -> Void) async
 }
 
-public struct OpenClawChatMediaCacheKey: Sendable {
+public struct OpenClawChatMediaCacheKey: Sendable, Equatable {
     public let gatewayID: String
     let scope: String
     let artifactID: String
@@ -225,7 +260,7 @@ public final class OpenClawChatMediaCache: @unchecked Sendable {
             }
             try db.execute(sql: """
             INSERT INTO cached_media(gateway_id, scope, artifact_id, variant, bytes, mime, etag, last_used)
-            SELECT ?, ?, ?, ?, ?, ?, ?, COALESCE(MAX(last_used), 0) + 1 FROM cached_media
+            VALUES(?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(last_used), 0) + 1 FROM cached_media))
             """, arguments: key.arguments + [image.data, image.mimeType, image.etag])
         }
     }

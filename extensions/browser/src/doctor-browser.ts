@@ -87,8 +87,6 @@ export async function collectBrowserReadinessFindings(
       "https://docs.openclaw.ai/tools/browser/setup",
     );
   }
-  // General Doctor also runs unattended inside the Gateway. Profile discovery can
-  // block on OS permission prompts, so leave it to explicit browser commands.
   if (fs.existsSync(path.join(CONFIG_DIR, "browser", "chrome-extension"))) {
     report(
       "Chrome extension native bootstrap was not inspected; registration status is unavailable in Doctor.",
@@ -263,7 +261,6 @@ export async function collectBrowserReadinessFindings(
   return findings;
 }
 
-/** Leave discovery-dependent native-host repair to explicit extension setup. */
 export async function maybeRepairOwnedChromeExtensionNativeHosts(): Promise<{
   status: "skipped";
   reason: string;

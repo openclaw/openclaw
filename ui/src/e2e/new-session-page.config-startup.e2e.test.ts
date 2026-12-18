@@ -33,7 +33,6 @@ suite.define(() => {
       });
       await page.goto(`${suite.server.baseUrl}new?agent=main`);
       await gateway.waitForRequest("config.get");
-      // Hold the next request so an accidental render-driven retry cannot hide behind success.
       await gateway.deferNext("config.get");
       await gateway.rejectDeferred("config.get", {
         code: "UNAVAILABLE",

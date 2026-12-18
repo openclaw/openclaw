@@ -125,7 +125,6 @@ function finishBodyPreviewCapture(
   metaJson?: string;
 } {
   const truncated = capture.totalBytes > capture.previewBytes;
-  // write() omits an incomplete trailing code point at the preview boundary.
   const preview = new StringDecoder("utf8").write(
     Buffer.concat(capture.chunks, capture.previewBytes),
   );
@@ -147,8 +146,6 @@ function finishProxyResponseAfterUpstreamError(res: ServerResponse): void {
   if (res.destroyed || res.writableEnded) {
     return;
   }
-  // HTTP status cannot be replaced after forwarding upstream headers. Closing
-  // the downstream prevents a partial 2xx body from looking complete.
   if (res.headersSent) {
     res.destroy();
     return;
@@ -214,7 +211,6 @@ export async function startDebugProxyServer(params: {
         : command.type === "capture.recordEventWithPayload"
           ? command.input.event.sessionId
           : command.input.sessionId;
-    // The ephemeral parent-session capability is checked again after body preparation.
     if (!accepting || target !== childSessionId || req.aborted) {
       respond(res, 403);
       return;
@@ -509,8 +505,6 @@ export async function startDebugProxyServer(params: {
       return;
     }
     const upstreamSocket = net.connect(port, hostname, () => {
-      // This inactivity timeout only protects opening the upstream socket. CONNECT
-      // tunnels are intentionally long-lived and must not inherit it.
       upstreamSocket.setTimeout(0);
       upstreamSocket.off("timeout", onUpstreamConnectTimeout);
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");

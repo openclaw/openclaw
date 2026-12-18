@@ -8,9 +8,7 @@ import type {
 } from "../plugins/document-extractor-types.js";
 import { resolvePluginDocumentExtractors } from "../plugins/document-extractors.runtime.js";
 
-/** Image payload extracted from a PDF page by the document-extract plugin. */
 export type PdfExtractedImage = DocumentExtractedImage;
-/** Text and extracted image payloads returned by PDF extraction callers. */
 export type PdfExtractedContent = DocumentExtractionResult;
 
 const extractionIntegerSchema = z.number().int().max(Number.MAX_SAFE_INTEGER);
@@ -27,7 +25,6 @@ const extractionMetadataSchema = z.object({
   imagesTruncated: z.boolean(),
 });
 
-/** Extracts PDF content through the configured document extractor. */
 export async function extractPdfContent(
   params: Omit<DocumentExtractionRequest, "mimeType"> & { config?: OpenClawConfig },
 ): Promise<PdfExtractedContent> {
@@ -35,7 +32,6 @@ export async function extractPdfContent(
   params.signal?.throwIfAborted();
   const extractors = resolvePluginDocumentExtractors({ config: params.config });
   params.signal?.throwIfAborted();
-  // Keep config and loader-only fields out of plugin calls; extractors receive the SDK request shape.
   const request: DocumentExtractionRequest = {
     buffer: params.buffer,
     mimeType,
@@ -68,8 +64,6 @@ export async function extractPdfContent(
         const requestedPageSet = request.pageNumbers ? new Set(request.pageNumbers) : undefined;
         const hasOmittedPages =
           (pages?.processed.length ?? 0) < (requestedPageSet?.size ?? pages?.total ?? 0);
-        // Automatic page choice belongs to the extractor; maxPages only caps its count.
-        // Validate bounded completeness facts before rendering them as trusted prompt text.
         const trustedMetadata =
           parsedMetadata &&
           (!pages ||

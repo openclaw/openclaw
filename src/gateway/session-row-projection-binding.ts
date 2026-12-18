@@ -8,7 +8,6 @@ type EntryReader = (
   } & ({ key: string; sessionId?: never } | { sessionId: string; key?: never }),
 ) => { entry: SessionEntry | undefined } | undefined;
 
-// Source and built callers must recognize the same opaque context binding.
 export const SessionRowProjectionBinding = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionRowProjectionBinding"),
   () =>

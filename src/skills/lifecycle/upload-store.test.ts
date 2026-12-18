@@ -205,7 +205,6 @@ describe("skill upload store", () => {
     await store.chunk({
       uploadId: begin.uploadId,
       offset: 0,
-      // Uploads trim outer whitespace and accept nonzero pad bits in padded base64.
       dataBase64: " \tYWJ=\n",
     });
     await expectUploadError(

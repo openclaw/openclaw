@@ -1,4 +1,3 @@
-/** Loopback extension relay with connection-bound Browser Relay Authentication v2. */
 import crypto from "node:crypto";
 import http, { type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -68,7 +67,6 @@ export type ExtensionRelayHandle = {
   port: number;
   token: string;
   allowLegacyAuth: boolean;
-  /** Process-only Basic credential for OpenClaw's own CDP client. Never persisted or printed. */
   internalToken: string;
   bridge: ExtensionRelayBridge;
   close: () => Promise<void>;
@@ -176,14 +174,10 @@ function bindSocket(
     if (ws.readyState !== 1) {
       return;
     }
-    // Admit each new command under the connection's original authority. The
-    // authority owner retires every old connection when the host key changes.
     let current = false;
     try {
       current = currentAuthority() === authority;
-    } catch {
-      // A temporarily empty or unreadable secret cannot admit a new command.
-    }
+    } catch {}
     if (!current) {
       closeRotatedRelaySocket(ws);
       return;
@@ -198,7 +192,6 @@ function bindSocket(
   ws.on("error", (err) => log.warn(`relay socket error: ${String(err)}`));
 }
 
-/** Wire an authenticated extension socket to its admitted relay authority. */
 export function attachExtensionWebSocket(
   bridge: ExtensionRelayBridge,
   ws: WebSocket,
@@ -434,7 +427,6 @@ export async function startExtensionRelayServer(params: {
   });
 
   server.on("upgrade", (req, socket, head) => {
-    // HTTP no longer owns socket errors after handing off an upgrade.
     socket.once("error", () => socket.destroy());
     const path = (req.url ?? "/").split("?")[0];
     const source = resolveRequestClientIp(req) ?? "unknown";
@@ -615,8 +607,6 @@ export async function startExtensionRelayServer(params: {
       try {
         await Promise.all([...ownerConnections.values()].map((closeOwner) => closeOwner()));
       } finally {
-        // This process owns physical retirement even when native cleanup fails.
-        // Failed leases get no acknowledgement; the cleanup error still reaches the owner.
         for (const socket of socketAuthorities.keys()) {
           clearSocketState(socket);
           socket.destroy();

@@ -111,6 +111,25 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("detaches without playing or cancelling audio missing a reply ID", async () => {
+    const onStatus = vi.fn();
+    const { client } = await startRelay(createClient(), { onStatus });
+    relayEvent({
+      type: "audio",
+      audioBase64: "AAAA",
+      talkEvent: { type: "output.audio.delta" },
+    });
+
+    expect(createdSources).toHaveLength(0);
+    expect(requestCallsFor(client, "talk.session.cancelOutput")).toHaveLength(0);
+    expectClose(client, "detach");
+    expect(onStatus).toHaveBeenCalledOnce();
+    expect(onStatus).toHaveBeenCalledWith(
+      "error",
+      "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
+    );
+  });
+
   it("detaches when audio playback throws", async () => {
     const client = createConsultClient();
     const onStatus = vi.fn();
@@ -443,7 +462,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     const onInputNotice = vi.fn();
     const { client, respond } = createAudioAppendClient();
     const { transport } = await startRelay(client, { onStatus, onInputNotice });
-    // 4096 samples at 24 kHz is ~171 ms; a 3 s budget admits 17 in-flight frames.
     const samples = new Float32Array(4096);
     for (let index = 0; index < 40; index += 1) {
       pumpMicrophone(samples);
@@ -867,10 +885,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
 
       expect(requestCallsFor(client, "talk.session.submitToolResult")).toHaveLength(1);
       expect(requestCallsFor(client, "talk.session.close")).toHaveLength(0);
-      expect(onStatus).not.toHaveBeenCalledWith(
-        "error",
-        "Realtime output cancellation was not accepted.",
-      );
+      expect(onStatus).not.toHaveBeenCalledWith("error", expect.anything());
       void transport.stop();
     },
   );
@@ -903,7 +918,7 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
       expectClose(client, "detach");
       expect(onStatus).toHaveBeenCalledWith(
         "error",
-        "Realtime output cancellation was not accepted.",
+        "Talk ended because OpenClaw couldn’t confirm that the voice reply had stopped.",
       );
     },
   );

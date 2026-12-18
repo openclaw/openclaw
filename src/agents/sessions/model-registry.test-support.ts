@@ -1,4 +1,3 @@
-/** Shared model registry fixtures with joined agent-database cleanup. */
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach } from "vitest";
@@ -69,8 +68,6 @@ export function pluginOwnerSnapshot(providerId: string, pluginId: string, enable
 export function pluginOwnerSnapshotEntries(
   entries: Array<{ providerId: string; pluginId: string; enabled?: boolean }>,
 ) {
-  // The registry only trusts generated provider catalogs that are still owned by
-  // an enabled plugin in the current metadata snapshot.
   return {
     index: {
       plugins: entries.map((entry) => ({

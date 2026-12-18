@@ -1,4 +1,3 @@
-// Resolves executable paths from PATH and platform-specific install locations.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -65,7 +64,6 @@ const WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS = new Set([".com", ".exe", ".bat", ".
 
 function isWindowsExecutable(filePath: string, env?: NodeJS.ProcessEnv): boolean {
   const ext = normalizeLowercaseStringOrEmpty(path.extname(filePath));
-  // PATHEXT controls suffix probing, not an explicitly named native file.
   return (
     !ext ||
     WINDOWS_NATIVE_EXECUTABLE_EXTENSIONS.has(ext) ||
@@ -91,7 +89,6 @@ export async function isExecutableFileAsync(
   }
 }
 
-/** Checks a supplied path without PATH lookup or lexical normalization. */
 export function isExecutableFile(filePath: string, options?: { env?: NodeJS.ProcessEnv }): boolean {
   if (!isRegularFile(filePath)) {
     return false;
@@ -129,13 +126,10 @@ function cacheExecutablePath(
   pruneMapToMaxSize(cache, EXECUTABLE_PATH_CACHE_MAX_ENTRIES);
 }
 
-/** Clears process-local PATH probe results after the runtime environment changes. */
 export function clearExecutablePathCache(): void {
-  // Retire pending async probes too: they can only populate their original map.
   executablePathCache = new Map();
 }
 
-/** Prepared entries preserve delimiters introduced by caller-owned home expansion. */
 function* executablePathProbes(
   executable: string,
   pathEnv: string | readonly string[],
@@ -151,18 +145,12 @@ function* executablePathProbes(
     "";
   let cacheCwd = "";
   try {
-    // Relative PATH entries resolve against cwd, so changing directories must invalidate them.
     cacheCwd = cwd ?? process.cwd();
-  } catch {
-    // A deleted cwd already makes relative probes fail; keep the cache key stable for that state.
-  }
+  } catch {}
   const cacheKey = `${process.platform}\0${executable}\0${JSON.stringify(pathEnv)}\0${pathExt}\0${options?.includeExtensionless !== false}\0${cacheCwd}\0${cwd !== undefined}`;
   const cached = useCache ? cache.get(cacheKey) : undefined;
   const now = Date.now();
   if (cached && cached.expiresAt > now) {
-    // Hits and misses remain valid while the same PATH/PATHEXT/cwd key is used; config reload clears
-    // the map. Installs/removals under an unchanged key intentionally need reload or a 60s idle gap,
-    // because steady pollers must never fall back into synchronous PATH stat loops.
     cached.expiresAt = now + EXECUTABLE_PATH_CACHE_TTL_MS;
     cache.delete(cacheKey);
     cache.set(cacheKey, cached);
@@ -185,7 +173,6 @@ function* executablePathProbes(
     const rawDirectory =
       cwd !== undefined && !path.isAbsolute(entry) ? `${cwd}${path.sep}${entry}` : entry;
     for (const ext of extensions) {
-      // Folding ".." can replace the filesystem parent of a symlink with a different directory.
       const candidate = hasParentTraversal
         ? `${rawDirectory}${path.sep}${executable}${ext}`
         : path.join(cwd === undefined ? entry : path.resolve(cwd, entry), executable + ext);
@@ -203,8 +190,6 @@ function* executablePathProbes(
   return undefined;
 }
 
-// The synchronous adapter preserves the public node-host SDK contract and CLI callers.
-// Runtime command preparation uses the async adapter over the same search policy.
 export function resolveExecutableFromPathEnv(
   ...args: Parameters<typeof executablePathProbes>
 ): string | undefined {
@@ -270,11 +255,6 @@ export async function resolveExecutablePathAsync(
   return next.value;
 }
 
-/**
- * On Windows, resolves a bare command name to its full .cmd or .exe path by
- * probing PATH/PATHEXT without executing another resolver. On non-Windows this
- * is a no-op.
- */
 export function resolveExecutable(cmd: string): string {
   if (process.platform !== "win32") {
     return cmd;

@@ -35,7 +35,6 @@ export type BuildTelegramInboundContextPayloadParams = {
   senderUsername: string;
   resolvedThreadId?: number;
   dmThreadId?: number;
-  /** The DM thread routes to a session of its own, not a bound or shared one. */
   dmThreadHasOwnSession: boolean;
   threadSpec: TelegramThreadSpec;
   route: ResolvedAgentRoute;

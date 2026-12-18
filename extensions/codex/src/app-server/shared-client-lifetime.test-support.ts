@@ -34,7 +34,6 @@ import {
 } from "./thread-ownership.js";
 import { CODEX_APP_SERVER_VERSION } from "./version.js";
 
-/** Register under the shared-client suite so its auth mocks and cleanup remain authoritative. */
 export function registerSharedClientLifetimeTests(
   redirectNextStartToWebSocket: () => void,
   rejectAuth: (error: Error) => void,
@@ -152,14 +151,12 @@ export function registerSharedClientLifetimeTests(
             id: initialize.id,
             result: { userAgent: `codex-cli/${CODEX_APP_SERVER_VERSION}` },
           });
-          // Catalog identity resolves through real I/O before auth can reject startup.
           await closeStarted;
         } else if (mode === "abort") {
           controller.abort();
         }
         await vi.advanceTimersByTimeAsync(mode === "timeout" ? 50 : 0);
         try {
-          // Catalog identity can await real filesystem I/O outside the fake clock.
           await stdinClosed;
           expect(harness.stdinDestroyed).toBe(true);
           expect(settled).toBe(false);
@@ -199,7 +196,6 @@ export function registerSharedClientLifetimeTests(
       try {
         await entered.promise;
         unsubscribe.resolve();
-        // All fixture release work is promise-based; yield past its microtask continuations.
         await setImmediate();
         expect(settled, "only the caller-held client lease may bypass graceful retirement").toBe(
           callerRetains,
@@ -269,8 +265,6 @@ export function registerSharedClientLifetimeTests(
     });
     expect(harness.process.stdin.destroyed).toBe(false);
 
-    // The ordinary lease is gone, but native completion still explicitly owns
-    // the detached process and repeated cleanup must not close that owner.
     expect(releaseLeasedSharedCodexAppServerClient(client)).toBe(false);
     expect(retireSharedCodexAppServerClientIfCurrent(client)).toEqual({
       activeLeases: 1,
@@ -458,7 +452,6 @@ export function registerSharedClientLifetimeTests(
       },
     );
     try {
-      // The acquisition lease still pins the retired owner, so its exit never arrives.
       await setImmediate();
       expect(outcome).toBe("pending");
       abort.abort(new Error("fixture startup timed out"));

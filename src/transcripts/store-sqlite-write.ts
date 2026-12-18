@@ -73,7 +73,6 @@ export function writeMeetingTranscriptSessionInDatabase(
     throw new TranscriptSessionConflictError();
   }
   if (previous) {
-    // ID origin belongs to admission, including the absence of that fact in legacy rows.
     const admittedMetadata = sessionFromRow(previous).metadata;
     let metadata = parseOptionalJsonRecord(sessionValues.metadata_json);
     if (admittedMetadata && Object.hasOwn(admittedMetadata, "sessionIdOrigin")) {
@@ -117,8 +116,6 @@ export function writeMeetingTranscriptSessionInDatabase(
   if (!written) {
     throw new Error("Transcript session write did not return its stored revision");
   }
-  // SQLite normalizes bound text. Return this write's persisted tuple, not its inputs
-  // or a later reader's observation after another writer can change the row.
   return {
     inserted: previous === undefined,
     inputRevision: transcriptSummaryInputRevisionFromRow(written),
@@ -135,7 +132,6 @@ export function deleteEmptyMeetingTranscriptCandidateInDatabase(
     database,
     meetingTranscriptSessionQuery(database, session).selectAll(),
   );
-  // The retry owner may abandon only its unchanged, unaccepted admission.
   if (
     !stored ||
     stored.stopped_at === null ||
@@ -174,7 +170,6 @@ export function writeMeetingTranscriptSummaryInDatabase(
   guard?: TranscriptSummaryWriteGuard,
 ): void {
   if (guard) {
-    // Recheck both transcript and prior notes under the same writer lock as publication.
     const row = executeSqliteQueryTakeFirstSync(
       database,
       meetingTranscriptSessionQuery(database, session).selectAll(),

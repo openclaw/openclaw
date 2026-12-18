@@ -58,7 +58,6 @@ export function mergeBeforeAgentFinalize(
     const retry = normalizeRetry(next.retry);
     return { action: "revise", reason: next.reason, ...(retry ? { retry } : {}) };
   }
-  // The first producer in priority order wins; revision above discards the candidate.
   const finalPresentation = acc?.finalPresentation ?? next.finalPresentation;
   const result =
     next.action === "continue" ? { action: next.action, reason: next.reason } : (acc ?? next);

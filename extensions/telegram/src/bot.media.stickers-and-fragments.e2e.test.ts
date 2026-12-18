@@ -29,9 +29,6 @@ const fragmentContext = (message: object) => ({
   getFile: async () => ({}),
 });
 
-// Fragment batches flush on the gap timer or a monotonic deadline anchored at the
-// first fragment. Held timers model an in-gap arrival only if that clock is held
-// too; otherwise slow admission reschedules the append with an unheld delay.
 function holdTelegramFragmentTimers(createBuffers: CreateBuffersSpy) {
   vi.useFakeTimers({ toFake: ["performance"] });
   const setTimeoutSpy = holdTelegramMediaTimeouts(TELEGRAM_TEST_TIMINGS.textFragmentGapMs);
@@ -147,8 +144,6 @@ it(
 
     const runtimeError = vi.fn();
     const { handler, replySpy } = await createBotHandlerWithOptions({ runtimeError });
-    // A loaded runner can spend the whole 5x-gap batch window admitting the
-    // second fragment; held flushes must not depend on host monotonic time.
     const hostNow = performance.now.bind(performance);
     let hostDelayMs = 0;
     vi.spyOn(performance, "now").mockImplementation(() => hostNow() + hostDelayMs);

@@ -144,7 +144,6 @@ async function prepareLocalReply(
   context.sessionCtx = { Provider: "webchat", Surface: "webchat" };
   context.opts = { resolveReplyDelivery: dispatch.resolveReplyDelivery };
   context.execution.result = resolved.result;
-  // Source delivery remains distinct from committed local transcript delivery.
   expect(resolved.result.sourceReplyDeliveryState).toBe(facts.source);
   return scope;
 }
@@ -269,7 +268,6 @@ async function prepareCommittedSourceReplies(media: boolean) {
       payload: reply,
       idempotencyKey: reply.idempotencyKey,
       runId: context.runId,
-      // Automatic-mode source sends need not carry channel recovery authority.
       sourceReplyFinal: reply.sourceReplyFinal ? undefined : false,
     });
   }

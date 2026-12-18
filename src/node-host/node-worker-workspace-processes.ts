@@ -84,7 +84,6 @@ async function joinWorkspaceCleanup(operations: Promise<void>[]): Promise<void> 
   throwCollectedErrors(failures, "Workspace process cleanup failed");
 }
 
-/** A workspace owns preview processes across tool calls and joins their trees before retirement. */
 export class NodeWorkerWorkspaceProcesses {
   private readonly supervisor = getProcessSupervisor();
   private readonly owners = new Map<string, ProcessOwner>();
@@ -104,7 +103,6 @@ export class NodeWorkerWorkspaceProcesses {
     );
   }
 
-  /** Capture before workspace lookup can yield; stop revokes this admission, not the directory. */
   captureAdmission(
     input: Pick<NodeWorkerWorkspaceExecInput, "gatewayNamespace" | "environmentId">,
     generation: number,
@@ -167,8 +165,6 @@ export class NodeWorkerWorkspaceProcesses {
         (hasCommandProcessCleanupError(error) ||
           readCommandProcessFailure(error)?.cleanup === "uncertain")
       ) {
-        // Like a supervised process, unconfirmed writes keep their workspace pin
-        // and prevent Stop from reopening admission.
         command.cleanupError = error;
       }
       throw error;
@@ -196,7 +192,6 @@ export class NodeWorkerWorkspaceProcesses {
     retainWorkspace: () => () => void;
   }): Promise<NodeWorkerWorkspaceExecResult> {
     const { input, workspaceDir, signal } = params;
-    // Legacy callers retain their shipped executor, including detached lease helpers.
     if (!input.process && !input.nativeProcessOwner) {
       const filesystem = await prepareNodeWorkerFilesystemCommand({
         ...params,
@@ -384,8 +379,6 @@ export class NodeWorkerWorkspaceProcesses {
               },
             });
             created.run = run;
-            // Spawn admission is run-bound; the accepted process is environment-bound.
-            // Later turn completion must not kill an app the user is still viewing.
             created.settlement = run
               .wait()
               .then(async (result) => {
@@ -398,8 +391,6 @@ export class NodeWorkerWorkspaceProcesses {
                   error instanceof Error ? error : new Error("Workspace process cleanup failed");
               });
           } catch (error) {
-            // A rejected spawn can still own a native child or private input pipe.
-            // Keep the workspace pinned until the supervisor settles that scope.
             try {
               await created.cleanup();
               boundOwner.processes.delete(operation.processId);
@@ -514,7 +505,6 @@ export class NodeWorkerWorkspaceProcesses {
       owner.sessionId === input.sessionId;
     const owners = [...this.owners.values()].filter(matchesStop);
     const native = [...this.nativeCommands].filter(({ owner }) => matchesStop(owner));
-    // Failed cleanup keeps admission closed; retries join the exact earlier stop.
     const stopping = (previous?.settled ?? Promise.resolve())
       .catch(() => undefined)
       .then(() =>
@@ -581,7 +571,6 @@ export class NodeWorkerWorkspaceProcesses {
         this.owners.delete(owner.key);
       }),
     );
-    // Worker cleanup still runs after a workspace cleanup failure.
     await cleanup.catch(() => undefined);
     await joinWorkspaceCleanup([cleanup, ...(stopExecution ? [stopExecution()] : [])]);
   }

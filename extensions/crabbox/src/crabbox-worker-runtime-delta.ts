@@ -1,4 +1,3 @@
-/** Runs inside the credential-stripped native installer, before executing any retained bytes. */
 export const CRABBOX_RUNTIME_DELTA_SOURCE = `
   const acquireWorkerArchive = async (destination, reportPhase) => {
     for (const entry of fs.readdirSync(runtimeRoot, { withFileTypes: true })) {

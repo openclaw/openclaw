@@ -16,6 +16,9 @@ describe("public models.authSetApiKey contract", () => {
         true,
       );
     }
+    expect(validateModelsAuthSetApiKeyParams({ ...request, profileId: "fixture:default" })).toBe(
+      true,
+    );
     expect(ProtocolSchemas.ModelsAuthSetApiKeyParams).toBeDefined();
     expect(ProtocolSchemas.ModelsAuthSetApiKeyResult).toBeDefined();
   });
@@ -28,6 +31,9 @@ describe("public models.authSetApiKey contract", () => {
     { provider: "fixture", apiKey: false },
     { provider: "fixture", apiKey: "\n\t" },
     { provider: "fixture", apiKey: "key", agentId: null },
+    { provider: "fixture", apiKey: "key", profileId: "" },
+    { provider: "fixture", apiKey: "key", profileId: "  " },
+    { provider: "fixture", apiKey: "key", profileId: 42 },
   ])("rejects malformed request %j", (request) => {
     expect(validateModelsAuthSetApiKeyParams(request)).toBe(false);
   });

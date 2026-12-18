@@ -66,9 +66,6 @@ async function installLocalSkillDir(
     throw new Error(`Skill path not found: ${sourceDir}`, { cause: error });
   }
   const diagnostics: LocalSkillLoadDiagnostic[] = [];
-  // Discovery owns the content rules. Install copies source bytes into a new
-  // file, so a hardlinked SKILL.md does not remain a hardlink after install.
-  // Rejecting that source link here would fail a skill the staged copy can load.
   const loaded = loadSingleSkillDirectory({
     skillDir: rootRealPath,
     rootRealPath,
@@ -91,9 +88,7 @@ async function installLocalSkillDir(
     if (frontmatterName) {
       try {
         return validateRequestedSkillSlug(frontmatterName);
-      } catch {
-        // Invalid display names use the source label instead.
-      }
+      } catch {}
     }
     return validateRequestedSkillSlug(fallbackLabel);
   })();

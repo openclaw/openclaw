@@ -44,10 +44,8 @@ import type {
 
 export type { VisibleActiveSessionRunProjector } from "./shared-types.js";
 
-/** Active-run matcher including hidden remote lifecycle projections. */
 type TrackedActiveSessionRun = {
   runId: string;
-  /** The chat this run belongs to: its source's controller entry. */
   owner: SessionControllerEntry;
   terminalPersistence?: boolean;
   progress?: "queued" | "running";
@@ -66,7 +64,6 @@ function collectTrackedActiveSessionRuns(
     if (!matchesGateway(ref.input)) {
       continue;
     }
-    // Hidden and queued sources still correlate native operations in this Gateway.
     trackedRpcSourceRefs?.push(ref);
     const active = ref.adapter;
     const terminalPersistence =
@@ -86,7 +83,6 @@ function collectTrackedActiveSessionRuns(
   return runs;
 }
 
-/** The chat's controller entries; a rewind or reset keeps the chat, so no session id is read. */
 function findChatOwners(params: VisibleActiveSessionRunSelection): SessionControllerEntry[] {
   const agentId =
     params.agentId ??
@@ -104,7 +100,6 @@ function findChatOwners(params: VisibleActiveSessionRunSelection): SessionContro
     );
     return findSessionControllerEntries(chat.sessionKey, chat);
   }
-  // SDK publication callbacks select by logical identity; core rows supply their exact store.
   return [
     ...new Set(
       [params.canonicalKey, params.requestedKey].flatMap((key) =>
@@ -230,7 +225,6 @@ export function resolveVisibleActiveSessionRunState(
     defaultAgentId: defaultAgentId || undefined,
     index: params.projectedAgentRunIndex,
   });
-  // The chat's own active turn, including native attempts without RPC metadata.
   const localOperations = owners.flatMap((entry) =>
     entry.active &&
     matchesGateway(entry.active) &&
@@ -239,22 +233,18 @@ export function resolveVisibleActiveSessionRunState(
       ? [entry.active]
       : [],
   );
-  // RPC metadata is correlation for this very same logical owner, not another
-  // liveness vote. Include hidden/queued refs in representation, not visibility.
   const representedLocally =
     localOperations.length > 0 &&
     (params.trackedRpcSourceRefs ?? listRpcSourceEntries().map(([, ref]) => ref)).some((ref) => {
       const operation = ref.input.claim?.operation;
       return operation !== undefined && localOperations.some((local) => local === operation);
     });
-  // Native attempts without RPC metadata still belong to one captured physical owner.
   const embeddedRunState =
     localOperations.length === 0 || representedLocally
       ? undefined
       : localOperations.every((operation) => operation.phase === "waiting_for_global_lane")
         ? "queued"
         : "running";
-  // Remote lifecycle/subagent facts remain separately attributed projections.
   const running =
     ((hasLiveSubagent || hasQueuedSubagent) && !subagentCapacityWait) ||
     trackedRunning ||
@@ -266,8 +256,6 @@ export function resolveVisibleActiveSessionRunState(
     runIds.length > 0 ||
     embeddedRunState === "queued" ||
     projectedRunState === "queued";
-  // Terminal persistence is history visibility, not operational run identity.
-  // Omit the exact set until the persisted terminal projection releases it.
   const identitiesComplete =
     projectedRunState !== "running" &&
     projectedRunState !== "queued" &&
@@ -288,7 +276,6 @@ export function resolveVisibleActiveSessionRunState(
   };
 }
 
-/** History cuts may retire waiting input; admitted producers and terminal writers still block. */
 export function createSessionMessageCutRunProjector(
   resolveGatewayContext = getPluginRuntimeGatewayRequestScope()?.resolveGatewayContext,
 ) {
@@ -299,7 +286,6 @@ export function createSessionMessageCutRunProjector(
   );
 }
 
-/** Request-scoped index; candidate selection must not rescan all controllers per row. */
 export function createVisibleActiveSessionRunProjector(
   projectedAgentRunIndex = buildProjectedAgentRunIndex(),
   captured?: Iterable<readonly [string, RpcSourceRef]>,
@@ -338,7 +324,6 @@ export function createVisibleActiveSessionRunProjector(
   const project: VisibleActiveSessionRunProjector = (params) => {
     const sessionId = params.sessionId?.trim() ?? "";
     const owners = findChatOwners({ ...params, physicalPaths });
-    // Inventory excludes absent owners; positive matches retain canonical agent policy.
     if (
       !owners.some((owner) => byOwner.has(owner) || owner.active) &&
       !candidateKeys.has(params.canonicalKey) &&

@@ -14,6 +14,10 @@ import {
   sessionTranscriptIndexNeedsReconcile,
 } from "./session-transcript-index.js";
 import {
+  iterateTranscriptPayloadRows,
+  TRANSCRIPT_PAYLOAD_SLICE_BYTES,
+} from "./session-transcript-read-bytes.js";
+import {
   prepareColdTranscriptPayload,
   readTranscriptPayload,
   type TranscriptPayloadRecord,
@@ -21,84 +25,166 @@ import {
 
 type ColdDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
 
-/** Archival keeps the SQL selector's identities and active path while dropping eligible bodies. */
+export type PreparedColdNavigationSlice = {
+  rows: number;
+  lastSeq: number;
+  phaseComplete?: true;
+  hasNavigatedPayloads: boolean;
+  payloads: readonly (TranscriptPayloadRecord & { seq: number })[];
+};
+
+export function prepareSessionColdNavigationSlice(
+  database: ColdDatabase,
+  sessionId: string,
+  afterSeq: number,
+  maxRows: number,
+  assertCurrent?: () => void,
+): PreparedColdNavigationSlice {
+  const rows = [];
+  let bytes = 0;
+  for (const row of iterateTranscriptPayloadRows(
+    database.db,
+    sessionId,
+    (page) =>
+      page
+        .select(["event_utf8_bytes"])
+        .select((eb) => [
+          eb
+            .case()
+            .when("navigation_json", "is not", null)
+            .then(1)
+            .else(0)
+            .end()
+            .as("has_navigation"),
+          eb
+            .case()
+            .when(eb.or([eb("event_json", "is not", null), eb("event_zstd", "is not", null)]))
+            .then(1)
+            .else(0)
+            .end()
+            .as("has_payload"),
+          eb
+            .case()
+            .when("navigation_json", "is", null)
+            .then(eb.ref("event_json"))
+            .end()
+            .as("event_json"),
+          eb
+            .case()
+            .when("navigation_json", "is", null)
+            .then(eb.ref("event_zstd"))
+            .end()
+            .as("event_zstd"),
+        ])
+        .limit(maxRows),
+    { afterSeq },
+  )) {
+    assertCurrent?.();
+    rows.push(row);
+    bytes += row.event_json === null ? (row.payload_bytes ?? 0) : Buffer.byteLength(row.event_json);
+    if (bytes >= TRANSCRIPT_PAYLOAD_SLICE_BYTES || rows.length >= maxRows) {
+      break;
+    }
+  }
+  if (rows.length === 0) {
+    return { rows: 0, lastSeq: afterSeq, hasNavigatedPayloads: false, payloads: [] };
+  }
+  const lastSeq = rows.at(-1)!.seq;
+  let hasNavigatedPayloads = false;
+  const payloads: Array<TranscriptPayloadRecord & { seq: number }> = [];
+  for (const row of rows) {
+    assertCurrent?.();
+    if (row.has_navigation === 1) {
+      if (row.has_payload === 1) {
+        hasNavigatedPayloads = true;
+      }
+      continue;
+    }
+    payloads.push({
+      seq: row.seq,
+      ...prepareColdTranscriptPayload(database.db, readTranscriptPayload(row)),
+    });
+  }
+  return {
+    rows: rows.length,
+    lastSeq,
+    hasNavigatedPayloads,
+    payloads,
+    ...(rows.length < maxRows && bytes < TRANSCRIPT_PAYLOAD_SLICE_BYTES
+      ? { phaseComplete: true as const }
+      : {}),
+  };
+}
+
 export function retainSessionColdNavigationInTransaction(
   database: ColdDatabase,
   sessionId: string,
   afterSeq: number,
   maxRows: number,
-): { rows: number; afterSeq: number } {
-  const db = getNodeSqliteKysely<DB>(database.db);
-  const rows = executeSqliteQuerySync(
-    database.db,
-    db
-      .selectFrom("transcript_events")
-      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes", "navigation_json"])
-      .where("session_id", "=", sessionId)
-      .where("seq", ">", afterSeq)
-      .orderBy("seq")
-      .limit(maxRows),
-  ).rows;
-  if (rows.length === 0) {
+  prepared?: PreparedColdNavigationSlice,
+): { rows: number; afterSeq: number; phaseComplete?: true } {
+  const slice =
+    prepared ?? prepareSessionColdNavigationSlice(database, sessionId, afterSeq, maxRows);
+  if (slice.rows === 0) {
     return { rows: 0, afterSeq };
   }
-  const lastSeq = rows.at(-1)!.seq;
+  const db = getNodeSqliteKysely<DB>(database.db);
   executeSqliteQuerySync(
     database.db,
     db
       .deleteFrom("session_transcript_active_event_facts")
       .where("session_id", "=", sessionId)
       .where("seq", ">", afterSeq)
-      .where("seq", "<=", lastSeq),
+      .where("seq", "<=", slice.lastSeq),
   );
-  executeSqliteQuerySync(
-    database.db,
-    db
-      .updateTable("transcript_events")
-      .set({ event_json: null, event_zstd: null })
-      .where("session_id", "=", sessionId)
-      .where("navigation_json", "is not", null)
-      .where("seq", ">", afterSeq)
-      .where("seq", "<=", lastSeq),
-  );
-  const update = prepareSqliteQuerySync<TranscriptPayloadRecord & { seq: number }>(
-    database.db,
-    (parameter) =>
+  if (slice.hasNavigatedPayloads) {
+    executeSqliteQuerySync(
+      database.db,
       db
         .updateTable("transcript_events")
-        .set({
-          event_json: parameter((row) => row.event_json),
-          event_zstd: parameter((row) => row.event_zstd),
-          event_utf8_bytes: parameter((row) => row.event_utf8_bytes),
-          navigation_json: parameter((row) => row.navigation_json),
-          navigation_type: parameter((row) => row.navigation_type),
-          navigation_custom_type: parameter((row) => row.navigation_custom_type),
-          navigation_display: parameter((row) => row.navigation_display),
-          message_role: parameter((row) => row.message_role),
-          navigation_last_type: parameter((row) => row.navigation_last_type),
-          navigation_last_custom_type: parameter((row) => row.navigation_last_custom_type),
-          navigation_valid: parameter((row) => row.navigation_valid),
-        })
+        .set({ event_json: null, event_zstd: null })
         .where("session_id", "=", sessionId)
-        .where(
-          "seq",
-          "=",
-          parameter((row) => row.seq),
-        ),
-  );
-  for (const row of rows) {
-    if (row.navigation_json !== null) {
-      continue;
-    }
-    update({
-      seq: row.seq,
-      ...prepareColdTranscriptPayload(database.db, readTranscriptPayload(row)),
-    });
+        .where("navigation_json", "is not", null)
+        .where((eb) => eb.or([eb("event_json", "is not", null), eb("event_zstd", "is not", null)]))
+        .where("seq", ">", afterSeq)
+        .where("seq", "<=", slice.lastSeq),
+    );
   }
-  return { rows: rows.length, afterSeq: lastSeq };
+  if (slice.payloads.length > 0) {
+    const update = prepareSqliteQuerySync<TranscriptPayloadRecord & { seq: number }>(
+      database.db,
+      (parameter) =>
+        db
+          .updateTable("transcript_events")
+          .set({
+            event_json: parameter((row) => row.event_json),
+            event_zstd: parameter((row) => row.event_zstd),
+            event_utf8_bytes: parameter((row) => row.event_utf8_bytes),
+            navigation_json: parameter((row) => row.navigation_json),
+            navigation_type: parameter((row) => row.navigation_type),
+            navigation_custom_type: parameter((row) => row.navigation_custom_type),
+            navigation_display: parameter((row) => row.navigation_display),
+            message_role: parameter((row) => row.message_role),
+            navigation_last_type: parameter((row) => row.navigation_last_type),
+            navigation_last_custom_type: parameter((row) => row.navigation_last_custom_type),
+            navigation_valid: parameter((row) => row.navigation_valid),
+          })
+          .where("session_id", "=", sessionId)
+          .where(
+            "seq",
+            "=",
+            parameter((row) => row.seq),
+          ),
+    );
+    for (const payload of slice.payloads) {
+      update(payload);
+    }
+  }
+  return slice.phaseComplete
+    ? { rows: slice.rows, afterSeq: slice.lastSeq, phaseComplete: true }
+    : { rows: slice.rows, afterSeq: slice.lastSeq };
 }
 
-/** Doctor commits each verified archive independently; rollback leaves it eligible for retry. */
 export function backfillSessionColdNavigationInTransaction(
   database: ColdDatabase,
   archive: Omit<SessionColdArchive, "archive_blob">,
@@ -113,7 +199,6 @@ export function backfillSessionColdNavigationInTransaction(
     "navigation",
   );
   if (sessionTranscriptIndexNeedsReconcile(database.db, archive.session_id)) {
-    // Older archives can lack a qualified index. Only that repair needs the canonical bodies.
     const db = getNodeSqliteKysely<DB>(database.db);
     const hydrate = prepareSqliteQuerySync<{ seq: number; event_json: string }>(
       database.db,

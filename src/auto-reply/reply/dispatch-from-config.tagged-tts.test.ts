@@ -1,4 +1,3 @@
-// Register dispatch fixtures before loading the real speech decision owner.
 // oxfmt-ignore
 import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";

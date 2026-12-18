@@ -25,7 +25,6 @@ import type { UpdateStepResult } from "./update-step-result.js";
 
 export const MAX_LOG_CHARS = 8000;
 
-// A run shares its heartbeat callback across steps; weak keys do not retain completed runs.
 const warnedHeartbeats = new WeakSet<() => void>();
 
 function selectCommandFailureMessage(stdout: string, stderr: string): string {
@@ -34,7 +33,6 @@ function selectCommandFailureMessage(stdout: string, stderr: string): string {
   if (!firstLine?.startsWith("$ ")) {
     return stderr;
   }
-  // Package-manager banners can hide the child Error from the one-line fact formatter.
   return (
     [...lines, ...stripAnsi(stdout).split(/[\r\n\u2028\u2029]/u)].find((line) =>
       /^\s*\w*Error(?: \[[A-Z][A-Z0-9_]*\])?:\s/u.test(line),
@@ -56,7 +54,6 @@ export async function reportUpdateStepCompletion(
   }
   if (commandFailure || isFailedUpdateStep(step)) {
     const failure = commandFailure ? commandFailure.cause : createUpdateStepFailureError(step);
-    // Keep the command failure primary without discarding the reporting failure.
     throw new AggregateError(
       [failure, reportingFailure.cause],
       "Update command and completion reporting failed",
@@ -225,7 +222,6 @@ export async function buildUpdateCommandRunner(
               ...options,
               timeoutMs,
               env: options.env ? { ...defaultCommandEnv, ...options.env } : defaultCommandEnv,
-              // Package-manager trees must not outlive a timed-out updater.
               killProcessTree: true,
             }),
         );

@@ -86,7 +86,6 @@ function recordClaim(source: SessionControllerInput, turns: string[], id = sourc
   });
 }
 
-/** Calls public owner operations, never the runtime reducer under test. */
 async function replay(events: readonly PilotEvent[], label: string) {
   let model = initialPilotState();
   let live = true;
@@ -404,8 +403,6 @@ describe("session controller executable pilot", () => {
           await releaseClaim(id);
         };
         let dispatchAvailable = false;
-        // Only the execution endpoint is intercepted. Acceptance, original-source
-        // restoration, startup discovery, row consumption, and transcript writes are real.
         const dispatch = vi
           .spyOn(gatewayDispatch, "dispatchGatewayRequestInProcess")
           .mockImplementation(async (method, params) => {
@@ -439,9 +436,7 @@ describe("session controller executable pilot", () => {
                 expectedExecutions.push(event.id);
                 break;
               case "crash": {
-                // Release test-process resources without changing accepted rows.
-                // No session resume marker or queued-input source map is persisted.
-                const captured = await captureSessionQueuedInputsForRestart(target);
+                const captured = await captureSessionQueuedInputsForRestart(target, [target]);
                 captured.preserve();
                 for (const [id, receipt] of receipts) {
                   await releaseClaim(id);
@@ -472,7 +467,6 @@ describe("session controller executable pilot", () => {
               }
               case "resend": {
                 const receipt = await stage(event.id);
-                // A committed replay receipt retains completion custody, not another admission.
                 await receipt.validateCommittedReplay!();
                 receipt.release();
                 await receipt.settled?.();

@@ -1,15 +1,8 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/mention-target-preparation-measure.ts
-// Add --allocation for a separate sampled-allocation pass, or --promises for work counts.
-// Compare saved source with --owner /absolute/path/mention-inbox-targets.ts.
-// Defaults: 1,000 warm scans, 10,000 mentions, 1,000 targets, 32 agents, 65 profiles.
-// This measures the real target-preparation owner with fixed sharing readers and titles.
-// It excludes storage, authorization implementation, response projection, and transport;
-// reader calls remain counted, so a faster run cannot silently skip authority reads.
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { resolve } from "node:path";
@@ -17,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { StoredMention } from "../../src/gateway/mention-inbox-projection.js";
 import type { SessionSharingTarget } from "../../src/gateway/session-sharing-policy.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -136,9 +129,7 @@ hook.disable();
 let sampledBytes: number | undefined;
 if (values.allocation) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-  sampledBytes = bytes(profile.head);
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 assert.equal(fixture.counts.reads, iterations * items.length);

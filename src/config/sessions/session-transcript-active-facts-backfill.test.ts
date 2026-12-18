@@ -117,9 +117,7 @@ it("fills historical active facts exactly and resumes without rereading covered 
     expect(first.rowsFilled).toBeGreaterThan(0);
     expect(first.rowsFilled).toBeLessThanOrEqual(16);
     expect(first.done).toBe(false);
-    // Losing the process cursor starts an index-only coverage scan, not another payload fill.
     const openStore = workerStores.openOpenClawAgentSqliteWorkerStoreV2;
-    // The first write can wait on worker boot and IO before its reply lands.
     let chargedMs = 27_000;
     const open = vi
       .spyOn(workerStores, "openOpenClawAgentSqliteWorkerStoreV2")
@@ -140,9 +138,7 @@ it("fills historical active facts exactly and resumes without rereading covered 
     });
     try {
       await resume.runBatch();
-      // A contended write yields a bounded pause, not 20x its charge.
       expect((await resume.runBatch()).delayMs).toBe(30_000);
-      // A short native transaction still charges the writer's preparation/reply occupancy.
       expect((await resume.runBatch()).delayMs).toBeGreaterThanOrEqual(2_000);
       while (!(await resume.runBatch()).complete) {
         signal.throwIfAborted();
@@ -178,7 +174,6 @@ it("probes covered windows without a writer and stops at the first uncovered row
           )
           .get(f.scope.sessionId, seq) as { active_position: number }
       ).active_position;
-    // Ordinary writers already filled every fact: one probe retires the session.
     expect(probe(f.db(), cursor)).toMatchObject({ done: true, uncovered: false });
     f.write(({ db }) =>
       db
@@ -190,7 +185,6 @@ it("probes covered windows without a writer and stops at the first uncovered row
     expect(probe(f.db(), cursor)).toEqual(
       expect.objectContaining({ done: false, uncovered: true, afterPosition: position(24) }),
     );
-    // The write batch picks up exactly where the probe stopped.
     const filled = f.drain(position(24));
     expect(filled).toMatchObject({ done: true, rowsFilled: 15 });
     expect(probe(f.db(), cursor)).toMatchObject({ done: true, uncovered: false });
@@ -364,8 +358,6 @@ it("uses current payloads after interleaved rewrites and appends and never resur
       seq: 40,
       serialized_bytes: Buffer.byteLength(JSON.stringify(appended)) + 1,
     });
-    // A later rewrite of an already visited position clears its fact; a fresh pass
-    // must fill the replacement, without trusting the old in-memory cursor.
     const sessionToken = f.sessionToken();
     expect(sessionToken).toBeDefined();
     f.write((database) =>

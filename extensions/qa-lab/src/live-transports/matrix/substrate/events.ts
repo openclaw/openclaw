@@ -177,9 +177,6 @@ export function normalizeMatrixQaObservedEvent(
     relatesTo?.rel_type === "m.replace" && typeof relatesTo.event_id === "string"
       ? relatesTo.event_id
       : undefined;
-  // An edit's outer m.replace relation describes wire delivery, not the
-  // logical relation of the edited message. Matrix ignores relations inside
-  // m.new_content, so the observer must inherit the original event's relation.
   const logicalRelation = replacesEventId ? undefined : normalizeMatrixQaRelation(relatesTo);
   const normalizedMsgtype = readStringField(messageContent, "msgtype") ?? msgtype;
   const normalizedFilename =
