@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   assertUiCpuQuotas,
+  assertUiCpuHierarchy,
   hasUiWorkerRegression,
   readUiWorkerExecution,
   readUiWorkerTiming,
@@ -16,6 +17,12 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const { createTempDir } = createScriptTestHarness();
 
 describe("UI worker-count measurement", () => {
+  it("rejects a separate v1 CPU hierarchy even when v2 is present", () => {
+    expect(() => assertUiCpuHierarchy("0::/job\n")).not.toThrow();
+    expect(() => assertUiCpuHierarchy("0::/job\n2:cpu,cpuacct:/limited\n")).toThrow("unified");
+    expect(() => assertUiCpuHierarchy("0::/job\n2:cpuacct:/accounting\n")).not.toThrow();
+  });
+
   it("requires a valid quota at every non-root cgroup", () => {
     expect(() =>
       assertUiCpuQuotas([{ directory: "/sys/fs/cgroup", counters: { "cpu.max": null } }]),
@@ -26,7 +33,11 @@ describe("UI worker-count measurement", () => {
       ]),
     ).not.toThrow();
     expect(() =>
-      assertUiCpuQuotas([{ directory: "/sys/fs/cgroup/job", counters: { "cpu.max": null } }]),
+      assertUiCpuQuotas([{ directory: "/sys/fs/cgroup/job", counters: { "cpu.max": null } }], {
+        readFileSync() {
+          throw new Error("unreadable");
+        },
+      }),
     ).toThrow("missing");
     expect(() =>
       assertUiCpuQuotas([

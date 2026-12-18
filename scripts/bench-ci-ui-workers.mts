@@ -58,6 +58,12 @@ export function readUiWorkerCases(text: string, root: string): NodeCacheManifest
   );
 }
 
+export function assertUiCpuHierarchy(membership: string) {
+  if (membership.split("\n").some((line) => line.split(":")[1]?.split(",").includes("cpu"))) {
+    throw new Error("UI worker pilot requires a unified CPU hierarchy");
+  }
+}
+
 export function assertUiCpuQuotas(
   groups: Array<{ directory: string; counters: Record<string, string | null> }>,
   fsImpl: { readFileSync(file: string, encoding: "utf8"): string } = fs,
@@ -171,6 +177,7 @@ export function uiWorkerArguments(workers: 2 | 4, report: string) {
 }
 
 function resourceSnapshot() {
+  assertUiCpuHierarchy(fs.readFileSync("/proc/self/cgroup", "utf8"));
   const memory = readProcessMemoryCapacity({});
   const cgroups = readProcessCgroupV2Snapshot(
     {},
