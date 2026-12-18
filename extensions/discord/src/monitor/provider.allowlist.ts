@@ -165,6 +165,31 @@ export async function resolveDiscordAllowlistConfig(params: {
             continue;
           }
           const sourceGuild = sourceGuildEntries[source.guildKey] ?? {};
+          // A missing child must not drop a uniquely identified guild's restrictions.
+          if (entry.guildId && (entry.resolved || source.guildKey !== entry.guildId)) {
+            if (!guildPolicyBindings.has(entry.guildId)) {
+              guildPolicyBindings.set(entry.guildId, source.guildKey);
+            }
+            const existing = nextGuilds[entry.guildId] ?? {};
+            let mergedChannels = {
+              ...sourceGuild.channels,
+              ...existing.channels,
+            };
+            if (entry.resolved && source.channelKey && entry.channelId) {
+              const sourceChannel = sourceGuild.channels?.[source.channelKey];
+              if (sourceChannel) {
+                mergedChannels = {
+                  ...mergedChannels,
+                  [entry.channelId]: { ...sourceChannel, ...mergedChannels[entry.channelId] },
+                };
+              }
+            }
+            nextGuilds[entry.guildId] = {
+              ...sourceGuild,
+              ...existing,
+              channels: mergedChannels,
+            };
+          }
           if (!entry.resolved || !entry.guildId) {
             unresolved.push(
               formatResolutionLogDetails(entry.input, [
@@ -182,9 +207,6 @@ export async function resolveDiscordAllowlistConfig(params: {
               ]),
             );
             continue;
-          }
-          if (!guildPolicyBindings.has(entry.guildId)) {
-            guildPolicyBindings.set(entry.guildId, source.guildKey);
           }
           if (source.channelKey && entry.channelId && source.channelKey !== entry.channelId) {
             channelPolicyBindings.push({
@@ -212,25 +234,6 @@ export async function resolveDiscordAllowlistConfig(params: {
             }
           }
           mappingByTarget.set(target, existingGroup);
-          const existing = nextGuilds[entry.guildId] ?? {};
-          let mergedChannels = {
-            ...sourceGuild.channels,
-            ...existing.channels,
-          };
-          if (source.channelKey && entry.channelId) {
-            const sourceChannel = sourceGuild.channels?.[source.channelKey];
-            if (sourceChannel) {
-              mergedChannels = {
-                ...mergedChannels,
-                [entry.channelId]: { ...sourceChannel, ...mergedChannels[entry.channelId] },
-              };
-            }
-          }
-          nextGuilds[entry.guildId] = {
-            ...sourceGuild,
-            ...existing,
-            channels: mergedChannels,
-          };
         }
         const mapping = [...mappingByTarget.values()].map((group) => {
           const aliases = group.aliases;

@@ -178,3 +178,19 @@ it.each(["general", "246", undefined])(
     expect(toolPolicy({ ...guilds, "145": { tools: allowRead } })).toEqual(allowRead);
   },
 );
+
+it("keeps the resolved guild restrictions over wildcard policy when a channel is missing", async () => {
+  const ops = { users: ["222"], tools: denyExec, channels: { missing: { tools: denyExec } } };
+  vi.mocked(channels.resolveDiscordChannelAllowlist).mockResolvedValueOnce([
+    { input: "ops/missing", resolved: false, guildId: "145", guildName: "Ops" },
+  ]);
+  const { guildEntries } = await resolve({ guildEntries: { ops, "*": { tools: allowExec } } });
+  expect(
+    resolveDiscordGuildEntry({ guild: { id: "145", name: "Ops" }, guildEntries }),
+  ).toMatchObject({
+    ...ops,
+    id: "145",
+  });
+  expect(findDiscordGuildPolicyKey("default", "145")).toBe("ops");
+  expect(getDiscordChannelPolicyBinding("default", "ops", "missing")).toBeUndefined();
+});
