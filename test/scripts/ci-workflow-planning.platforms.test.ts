@@ -297,6 +297,12 @@ describe("ci workflow guards", () => {
           const lintOwner = rows.find(
             (row: Record<string, unknown>) => row.app_lint === "third-party",
           );
+          expect(
+            evaluateWorkflowExpression(readCiWorkflow().jobs.android["timeout-minutes"], {
+              ...context,
+              matrix: lintOwner,
+            }),
+          ).toBe(35);
           expect(runAndroidTask(lintOwner, context, ":app:lintThirdPartyDebug").status).not.toBe(0);
         }
       },

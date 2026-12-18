@@ -3261,6 +3261,32 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
     ).toBe(minutes);
   });
 
+  it.each([
+    [{ task: "test-third-party", app_lint: "third-party" }, 35],
+    [{ task: "test-third-party" }, 20],
+    [{ task: "test-play" }, 20],
+    [{ task: "test-wear", lint: true, app_lint: "third-party" }, 20],
+    [{ task: "ktlint", app_lint: "play" }, 20],
+  ] as const)("bounds Android validation time for %j", (matrix, minutes) => {
+    for (const overrides of [
+      { runnerBackend: "github" },
+      { runnerBackend: "blacksmith" },
+      { runnerBackend: "hybrid", runAttempt: 2 },
+      { eventName: "pull_request", headRepository: "example/openclaw", runAttempt: 2 },
+    ] as const) {
+      expect(
+        ciValue("android", "timeout-minutes", {
+          eventName: "pull_request",
+          repository: "openclaw/openclaw",
+          headRepository: "openclaw/openclaw",
+          runAttempt: 1,
+          matrix,
+          ...overrides,
+        }),
+      ).toBe(minutes);
+    }
+  });
+
   it("gives breaker-routed hosted jobs their hosted timeout budgets", () => {
     const context = {
       eventName: "pull_request",

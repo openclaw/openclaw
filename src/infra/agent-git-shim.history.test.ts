@@ -172,7 +172,7 @@ const skipHistoryLock =
   (process.platform !== "linux" && process.platform !== "darwin") ||
   spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined;
 
-it.skipIf(skipHistoryLock)("paces bundle verification and unbounded all-ref logs per clone", () =>
+it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs per clone", () =>
   withHistoryFixture(async ({ root, env, reader, shim, git, origin }) => {
     const { base, linked, invoke } = await reader();
     const bundle = path.join(base, "-incremental bundle");
@@ -202,6 +202,43 @@ it.skipIf(skipHistoryLock)("paces bundle verification and unbounded all-ref logs
       },
       { args: ["--all", "--source", "--stdin"], locked: false },
       { args: ["--all", "-1"], locked: false },
+      { args: ["--all", "-n-1"], locked: true },
+      { args: ["--all", "-1", "--max-count=-1"], locked: true },
+      { args: ["--all", "-n", "-1"], locked: true },
+      { args: ["--all", "--max-count=-1", "-1"], locked: false },
+      { args: ["--all", "-n", "1", "--grep=history"], locked: true },
+      { args: ["--grep", "history", "-2", "--all"], locked: true },
+      { args: ["--all", "--max-count=2", "--", "folder/history file.txt"], locked: true },
+      { args: ["--all", "--author=Fixture", "-n1"], locked: true },
+      { args: ["--all", "-1", "--merges"], locked: true },
+      { args: ["--all", "-1", "--min-parents=2"], locked: true },
+      { args: ["--all", "-1", "-pShistory"], locked: true },
+      { args: ["--all", "-1", "-wShistory"], locked: true },
+      { args: ["--all", "-1", "-uShistory"], locked: true },
+      { args: ["--all", "-1", "-zShistory"], locked: true },
+      { args: ["--all", "-1", "--min-parents=+0"], locked: false },
+      { args: ["--all", "-1", "--grep=history", "--skip-to", "-0"], locked: true },
+      { args: ["--all", "-1", "--until=2001-01-01"], locked: true },
+      { args: ["--all", "-1", "--since-as-filter=2024-01-01"], locked: true },
+      { args: ["--all", "-1", "--grep=history", "--ignore-matching-lines", "-0"], locked: true },
+      { args: ["--all", "-1", "--max-parents=-2"], locked: false },
+      { args: ["--all", "-1", "--merges", "--no-min-parents"], locked: false },
+      { args: ["--all", "-1", "--no-merges", "--no-max-parents"], locked: false },
+      { args: ["--all", "-1", "--merges", "--no-max-parents"], locked: true },
+      { args: ["--all", "--grep=history", "--decorate-refs-exclude", "-0"], locked: true },
+      { args: ["--all", "-1", "--decorate-refs", "--merges"], locked: false },
+      { args: ["--all", "--no-merges", "-n", "2"], locked: true },
+      { args: ["--all", "-1", "--"], locked: false },
+      { args: ["--all", "--grep=history", "--max-count=0"], locked: false },
+      { args: ["--all", "--grep=history", "--max-count=+0"], locked: false },
+      { args: ["--all", "-n-0", "--", "folder/history file.txt"], locked: false },
+      { args: ["--all", "-n1", "-0", "--grep=history"], locked: false },
+      { args: ["--all", "-1", "-n", "0", "--grep=history"], locked: false },
+      { args: ["--all", "-n0", "--max-count", "1", "--grep=history"], locked: true },
+      { args: ["--all", "-n1", "--grep=history", "--stdin"], locked: false },
+      { args: ["--all", "-1", "--no-walk", "--grep=history"], locked: false },
+      { args: ["--all", "-1", "--grep", "--stdin"], locked: true },
+      { args: ["--grep=history", "-1"], locked: false },
       { args: ["--no-walk", "--all"], locked: false },
       { args: ["--all", "--no-walk=unsorted"], locked: false },
       { args: ["--all", "--no-walk=sorted", "--do-walk"], locked: true },
@@ -502,6 +539,20 @@ it.skipIf(process.platform === "win32")(
       expect(await requests()).toHaveLength(6);
       expect(await invoke(["merge-tree", ...refs])).toMatchObject({ code: 0, stdout: expected });
       expect(await requests()).toHaveLength(6);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "skips blob discovery for a pickaxe search with a final count of zero",
+  () =>
+    withHistoryFixture(async ({ origin, file, git, reader }) => {
+      const args = ["log", "--all", "-1", "--max-count=0", "-Shistory", "--", file];
+      const { invoke, requests, newPacks } = await reader();
+      const result = await invoke(args);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe(git(origin, args));
+      expect(await requests()).toEqual([]);
+      expect(await newPacks()).toEqual([]);
     }),
 );
 
