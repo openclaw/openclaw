@@ -27,6 +27,7 @@ type Restoration = {
   workerPaths: Map<string, Map<string, string>>;
   retired: Map<string, Set<string>>;
   custody: AgentHarnessCompletionCustody;
+  deliveryOnly: boolean;
   attempt: number;
   refresh: boolean;
   writeRevision: number;
@@ -327,7 +328,7 @@ export class CodexNativeSubagentAssignmentInventory {
         state: ParentState,
         assignment: CodexNativeSubagentPendingAssignment,
         recovery: ThreadRecovery,
-        custody: AgentHarnessCompletionCustody,
+        batch: Pick<Restoration, "custody" | "deliveryOnly">,
         worker: readonly Pending[],
         delivered: readonly Pending[],
         existing?: ChildState,
@@ -625,16 +626,21 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!savedSuccessor(assignment, recovery, rows, acknowledged)) {
       return false;
     }
-    void this.restore(state, { completionCustody: child.completionCustody ?? submissionCustody });
+    void this.restore(state, child, submissionCustody);
     return true;
   }
 
-  async restore(state: ParentState, owner: Pick<ParentOwner, "completionCustody">): Promise<void> {
+  async restore(
+    state: ParentState,
+    owner: Pick<ParentOwner, "completionCustody">,
+    deliveryCustody?: AgentHarnessCompletionCustody,
+  ): Promise<void> {
+    const source = owner.completionCustody ?? deliveryCustody;
     if (
       !this.dependencies.isCurrent(state) ||
       !state.assignmentStore ||
       !state.historyOwner ||
-      !owner.completionCustody?.isCurrent()
+      !source?.isCurrent()
     ) {
       return;
     }
@@ -642,7 +648,8 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!batch?.custody.isCurrent()) {
       this.retire(state);
       batch = {
-        custody: owner.completionCustody.retain(),
+        custody: source.retain(),
+        deliveryOnly: !owner.completionCustody,
         attempt: 0,
         refresh: true,
         turnOrder: this.verifiedTurns.get(state) ?? new Map(),
@@ -652,6 +659,12 @@ export class CodexNativeSubagentAssignmentInventory {
       };
       this.verifiedTurns.set(state, batch.turnOrder);
       this.restorations.set(state, batch);
+    } else if (batch.deliveryOnly && owner.completionCustody) {
+      const delivery = batch.custody;
+      batch.custody = source.retain();
+      batch.deliveryOnly = false;
+      batch.resumeExecution = undefined;
+      delivery.release();
     }
     batch.refresh = true;
     batch.cancelRetry?.();
@@ -728,13 +741,12 @@ export class CodexNativeSubagentAssignmentInventory {
   }
 
   private async restorePending(state: ParentState, batch: Restoration): Promise<void> {
-    const { custody } = batch;
     const store = state.assignmentStore;
     const current = state.historyOwner;
     const active = () =>
       this.restorations.get(state) === batch &&
       this.dependencies.isCurrent(state) &&
-      custody.isCurrent() &&
+      batch.custody.isCurrent() &&
       store === state.assignmentStore;
     try {
       if (batch.resumeExecution) {
@@ -1071,7 +1083,7 @@ export class CodexNativeSubagentAssignmentInventory {
                   ? [...retired, ...(recovery.priorInterruptions ?? [])]
                   : recovery.priorInterruptions,
               },
-              custody,
+              batch,
               worker,
               acknowledged.filter((row) => sameWorker(row, surviving)),
               registered.get(surviving.runId),
@@ -1093,7 +1105,7 @@ export class CodexNativeSubagentAssignmentInventory {
         batch.detachedRetries = detachedRetries;
       } while (batch.refresh && active());
       if (active() && this.canRetry(state, batch)) {
-        batch.resumeExecution = custody.pauseExecution?.();
+        batch.resumeExecution = batch.custody.pauseExecution?.();
         if (!active()) {
           return;
         }

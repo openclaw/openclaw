@@ -445,7 +445,7 @@ class Monitor {
         }
         return registered;
       },
-      restore: async (state, assignment, recovery, custody, worker, delivered, existing) => {
+      restore: async (state, assignment, recovery, batch, worker, delivered, existing) => {
         if (existing) {
           const original = this.parentStates.get(existing.parentThreadId);
           if (
@@ -494,11 +494,18 @@ class Monitor {
           ) {
             return;
           }
-          if (existing.settledWithoutCompletion && !recovery.resumable) {
-            existing.completionCustody ??= custody.retain();
-            this.admissionCustody.bindEventSink(existing);
-            this.resumeChild(existing);
-          }
+        }
+        const custody =
+          !batch.deliveryOnly || recovery.resumable || finalRecoveredCompletion(recovery)
+            ? batch.custody
+            : this.submissions.recoverExecution(state, assignment.submission);
+        if (!custody) {
+          return;
+        }
+        if (existing?.settledWithoutCompletion && !recovery.resumable) {
+          existing.completionCustody ??= custody.retain();
+          this.admissionCustody.bindEventSink(existing);
+          this.resumeChild(existing);
         }
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
         const order = state.restoredRunIds ?? [];

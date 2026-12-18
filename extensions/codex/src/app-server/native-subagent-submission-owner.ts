@@ -848,11 +848,26 @@ export class CodexNativeSubagentSubmissionOwner {
     custody.release();
   }
 
-  dropInterrupted(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+  private savedCustody(state: ParentState, receipt: CodexNativeSubagentSubmission) {
     for (const custody of this.pending.get(state)?.values() ?? []) {
       if (isDeepStrictEqual(custody.receipt, receipt)) {
-        this.finishCustody(state, custody);
+        return custody;
       }
+    }
+    return undefined;
+  }
+
+  recoverExecution(state: ParentState, receipt: CodexNativeSubagentSubmission | undefined) {
+    const custody = receipt && this.savedCustody(state, receipt);
+    return custody && this.beginObservation(state, custody) === true
+      ? custody.completionCustody
+      : undefined;
+  }
+
+  dropInterrupted(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
+    const custody = this.savedCustody(state, receipt);
+    if (custody) {
+      this.finishCustody(state, custody);
     }
   }
 
