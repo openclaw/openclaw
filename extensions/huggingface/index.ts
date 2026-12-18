@@ -63,6 +63,7 @@ export default defineSingleProviderPluginEntry({
         maxTokens: base.maxTokens,
         parameterCount: base.parameterCount,
         compat: base.compat,
+        thinkingLevelMap: base.thinkingLevelMap,
       };
     },
     catalog: {

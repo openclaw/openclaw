@@ -391,6 +391,7 @@ src/agents/sandbox/host-paths.ts
 src/agents/sandbox/network-mode.ts
 src/agents/sandbox/state-owner-path.ts
 src/agents/sanitize-for-prompt.ts
+src/agents/self-hosted-provider-defaults.ts
 src/agents/session-dirs.ts
 src/agents/session-slug.ts
 src/agents/core-tool-facts.ts
@@ -408,6 +409,7 @@ src/agents/tools/automations-tool-name.ts
 src/agents/utility-model-setting.ts
 src/agents/utility-model-selection.ts
 src/agents/utils/git.ts
+src/agents/vendor-model-alias.ts
 src/agents/workspace-access.ts
 src/agents/workspace-default-path.ts
 src/agents/workspace-default.ts
