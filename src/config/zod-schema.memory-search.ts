@@ -25,7 +25,9 @@ export const MemorySearchSchema = z
         enabled: z.boolean().optional(),
         allowPartial: z.boolean().optional(),
         modalities: z
-          .array(z.union([z.literal("image"), z.literal("audio"), z.literal("all")]))
+          .array(
+            z.union([z.literal("image"), z.literal("audio"), z.literal("pdf"), z.literal("all")]),
+          )
           .optional(),
         maxFileBytes: z.number().int().positive().optional(),
       })

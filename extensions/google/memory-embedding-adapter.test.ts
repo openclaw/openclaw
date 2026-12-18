@@ -46,8 +46,8 @@ describe("Gemini memory embedding adapter", () => {
   });
 
   it.each([
-    ["gemini-embedding-2", ["image", "audio"]],
-    ["gemini-embedding-2-preview", ["image", "audio"]],
+    ["gemini-embedding-2", ["image", "audio", "pdf"]],
+    ["gemini-embedding-2-preview", ["image", "audio", "pdf"]],
     ["gemini-embedding-001", []],
   ] as const)("resolves media modalities for %s", (model, expected) => {
     expect(geminiMemoryEmbeddingProviderAdapter.mediaModalities?.({ model })).toEqual(expected);
