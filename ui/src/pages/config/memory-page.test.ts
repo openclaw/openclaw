@@ -114,7 +114,7 @@ it("restores Memory Core at the switched revision if any import fails", async ()
           agentId: string;
           hash: string;
           reason: string;
-          rollback: boolean;
+          rollback?: boolean;
         };
         if (p.operation === "prepare") {
           intent ??= {
@@ -481,7 +481,7 @@ it.each(["not-applied", "already-applied"] as const)(
         ],
         settingsRequest: async (method, params) => {
           if (method === "memory.knowledgeImport.state") {
-            const p = params as { operation: string; reason: string; rollback: boolean };
+            const p = params as { operation: string; reason: string; rollback?: boolean };
             if (p.operation === "rollback" && intent) {
               intent = { ...intent, rollback: intent.rollback ?? p.reason };
             } else if (p.operation === "finish") {
