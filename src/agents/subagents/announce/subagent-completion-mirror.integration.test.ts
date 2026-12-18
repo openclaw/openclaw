@@ -12,11 +12,11 @@ import { commitConfirmedVisibleMessage } from "../../../sessions/confirmed-visib
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
+import { createTestGate } from "../../test-helpers/async-gate.js";
 import { deliverCompletionDirect } from "./subagent-announce-completion-delivery.js";
 
 vi.mock("../../../infra/outbound/message.js", async (importOriginal) => ({
@@ -42,11 +42,9 @@ it("settles child delivery and records its result during the requester turn", ({
     };
     const manager = await SessionManager.openAsync(target, state.workspaceDir);
     const wakeId = await manager.appendMessageAsync(wake);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createTestGate();
     const turn = withSessionTurn(target, async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       const requester = await SessionManager.openAsync(target, state.workspaceDir);
       expect(await requester.appendMessageAsync(wake)).toBe(wakeId);
       await requester.appendMessageAsync(
@@ -98,7 +96,7 @@ it("settles child delivery and records its result during the requester turn", ({
       };
     });
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       const onDeliveryResult = vi.fn();
       const deliveryWork = new AsyncWorkScope();
       const deliver = () =>
@@ -125,7 +123,7 @@ it("settles child delivery and records its result during the requester turn", ({
       );
       expect(send).toHaveBeenCalledOnce();
 
-      release.resolve();
+      gate.release();
       await withinTest(turn, signal);
       await withinTest(settleMirrors(), signal);
       const messages = (await loadTranscriptEvents(target)).flatMap((entry) =>
@@ -148,7 +146,7 @@ it("settles child delivery and records its result during the requester turn", ({
         content: [{ type: "text", text: "Synthetic wake reply" }],
       });
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([turn, settleMirrors()]);
       send.mockReset();
     }

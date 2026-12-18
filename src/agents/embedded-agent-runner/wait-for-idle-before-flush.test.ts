@@ -20,6 +20,7 @@ import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import { convertToLlm } from "../sessions/messages.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { transformTransportMessages } from "../transport-message-transform.js";
 import { cleanupEmbeddedAttemptResources } from "./run/attempt-subscription-cleanup.js";
@@ -57,21 +58,17 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
     }
     const before = loadTranscriptEventsSync(target);
     const replacementBefore = loadTranscriptEventsSync(replacement);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createTestGate();
     const idle = createDeferredCore();
     const cancellation = new AbortController();
     const heldWriter = runOpenClawAgentWorkerWrite(
       toDatabaseOptions(resolveSqliteReadScope(target)),
-      async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      gate.handler,
     );
     let flush: Promise<void> | undefined;
     const settled = vi.fn();
     try {
-      await entered.promise;
+      await gate.entered;
       flush = flushPendingToolResultsAfterIdle({
         agent: { waitForIdle: () => idle.promise },
         sessionManager: manager,
@@ -98,7 +95,7 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
       if (scenario === "retargeted") {
         manager.setSessionTarget(replacement);
       }
-      release.resolve();
+      gate.release();
       await heldWriter;
       if (scenario === "retargeted") {
         await expect(flush).rejects.toThrow("Session manager identity changed");
@@ -124,7 +121,7 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
       }
     } finally {
       idle.resolve();
-      release.resolve();
+      gate.release();
       await Promise.allSettled([heldWriter, flush]);
     }
   },

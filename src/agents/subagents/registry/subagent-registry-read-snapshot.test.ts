@@ -1,5 +1,4 @@
 import { aroundEach, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../../state/openclaw-state-db-cache.js";
@@ -11,6 +10,7 @@ import {
   createSubagentRunRecord,
   configureMockSubagentRegistryPersistence,
 } from "../../subagent-test-fixtures.test-helpers.js";
+import { createTestCheckpoint } from "../../test-helpers/async-gate.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import type { PreparedSubagentRunsRead } from "./subagent-registry-read-snapshot.js";
 import {
@@ -113,7 +113,7 @@ it.each(["preparing caller", "consuming caller", "database"] as const)(
 
 it("confines private reads to their exact active snapshot", async () => {
   save(memory);
-  const prepared = createDeferredCore<PreparedSubagentRunsRead>();
+  const prepared = createTestCheckpoint<PreparedSubagentRunsRead>();
   const release = createDeferredCore();
   const privateRead = withOpenClawStateDatabaseReadSnapshot(async () => {
     const read = await prepareRun();
@@ -126,8 +126,7 @@ it("confines private reads to their exact active snapshot", async () => {
     await privateRead;
   });
   const consume = vi.fn();
-  const read = await awaitGateBeforeSettlement(
-    prepared.promise,
+  const read = await prepared.waitBefore(
     privateRead,
     "Private snapshot closed before preparing its read",
   );

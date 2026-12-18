@@ -47,6 +47,7 @@ import { isRecordedModelFallbackStop } from "../../model-fallback-stop.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
+import { createTestGate } from "../../test-helpers/async-gate.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { trackInFlightExecWork } from "../../tool-search-scheduling.js";
 
@@ -787,8 +788,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         await waitForSessionTranscriptProjection(replacement);
         const replacementBefore = await loadTranscriptEvents(replacement);
         const replacementMessages = replacementManager.buildSessionContext().messages;
-        const committed = createDeferredCore();
-        const release = createDeferredCore();
+        const committedGate = createTestGate();
         const cancellation = new Error("image note owner cancelled before commit");
         let noteInFlight = false;
         let interceptedNotes = 0;
@@ -832,8 +832,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
                           );
                         }
                         if (transition === "retarget after commit") {
-                          committed.resolve();
-                          await release.promise;
+                          await committedGate.hold();
                         }
                         return result;
                       } finally {
@@ -854,7 +853,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         try {
           if (transition === "retarget after commit") {
             await Promise.race([
-              committed.promise,
+              committedGate.entered,
               outcome.then(() => {
                 throw new Error("Attempt settled before the real image note commit boundary");
               }),
@@ -863,7 +862,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
             expect(mocks.completeResult).not.toHaveBeenCalled();
             manager.setSessionTarget(replacement);
             activeSession.agent.state.messages = [...replacementMessages];
-            release.resolve();
+            committedGate.release();
           }
           const error = await outcome;
           expect(interceptedNotes).toBe(1);
@@ -914,7 +913,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
             }
           }
         } finally {
-          release.resolve();
+          committedGate.release();
           try {
             await outcome;
           } finally {

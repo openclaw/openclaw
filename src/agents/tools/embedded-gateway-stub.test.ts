@@ -7,7 +7,7 @@ import {
 } from "../../gateway/chat-history-page-cursor.js";
 import { prepareChatHistoryResponsePage } from "../../gateway/chat-history-response-page.js";
 import type { SessionRowProjection } from "../../gateway/session-row-projection.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   bindEmbeddedSessionRowProjection,
   createEmbeddedCallGateway,
@@ -144,24 +144,22 @@ it.each([
 });
 
 it("rejects a host replacement while session resolution prepares rows", async () => {
-  const preparing = createDeferredCore();
-  const release = createDeferredCore();
-  const prepare = vi.spyOn(projection, "ensureMaterialized").mockImplementationOnce(async () => {
-    preparing.resolve();
-    await release.promise;
-  });
+  const preparingGate = createTestGate();
+  const prepare = vi
+    .spyOn(projection, "ensureMaterialized")
+    .mockImplementationOnce(preparingGate.handler);
   runtime.resolveSessionKeyFromResolveParams.mockReturnValue(resolved);
   const pending = request("sessions.resolve", { sessionId: "sess-main" });
   const settled = Promise.allSettled([pending]);
   let unbindReplacement: (() => void) | undefined;
   try {
-    await Promise.race([preparing.promise, pending]);
+    await Promise.race([preparingGate.entered, pending]);
     unbindReplacement = bindEmbeddedSessionRowProjection(Promise.resolve(projection));
-    release.resolve();
+    preparingGate.release();
     await expect(pending).rejects.toThrow("Session projection changed while resolving the session");
     expect(runtime.resolveSessionKeyFromResolveParams).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    preparingGate.release();
     await settled;
     prepare.mockRestore();
     unbindReplacement?.();

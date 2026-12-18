@@ -6,6 +6,7 @@ import { createDeferredCore } from "../../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { createTestGate } from "../../test-helpers/async-gate.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
@@ -40,14 +41,10 @@ it.each([false, true])(
       content: [{ type: "text", text: "bounded result" }],
     });
     input.prepared.sessionRuntime.toolResultPromptProjectionState = projection;
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createTestGate();
     const requested = createDeferredCore();
-    const worker = runOpenClawAgentWorkerWrite({ agentId: scope.agentId }, async () => {
-      entered.resolve();
-      await release.promise;
-    });
-    await entered.promise;
+    const worker = runOpenClawAgentWorkerWrite({ agentId: scope.agentId }, gate.handler);
+    await gate.entered;
     let dispatched = false;
     mocks.submitPrompt.mockImplementation(async (submission: PromptSubmissionCall) => {
       requested.resolve();
@@ -64,7 +61,7 @@ it.each([false, true])(
       if (abort) {
         input.runAbortController.abort(reason);
       }
-      release.resolve();
+      gate.release();
       await Promise.all([worker, phase]);
       expect(dispatched).toBe(!abort);
       expect(markers()).toMatchObject(abort ? [] : [{ customType: "openclaw.cache-ttl" }]);
@@ -76,7 +73,7 @@ it.each([false, true])(
         expect(mocks.handlePromptError).not.toHaveBeenCalled();
       }
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([worker, phase]);
     }
   },

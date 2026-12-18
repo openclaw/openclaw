@@ -27,6 +27,7 @@ import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-run
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { readFollowupRequest } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupCompletionOwner } from "../subagents/completion/session-followup-completion.types.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 
@@ -162,8 +163,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
         if (!source || !origin) {
           throw new Error("Expected parent operator authority");
         }
-        const childStarted = createDeferredCore();
-        const releaseChild = createDeferredCore();
+        const childGate = createTestGate();
         const finished = createDeferredCore();
         const admissions: string[] = [];
         let completion: FollowupCompletionOwner | undefined;
@@ -178,8 +178,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
               throw new Error("ACP follow-up has no production completion custody");
             }
             completion.signal.addEventListener("abort", () => finished.resolve(), { once: true });
-            childStarted.resolve();
-            await releaseChild.promise;
+            await childGate.hold();
           } else {
             expect(options.sessionKey).toBe(parentKey);
             admissions.push(options.message ?? "");
@@ -231,7 +230,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
             status: "accepted",
             delivery: { status: "pending" },
           });
-          await childStarted.promise;
+          await childGate.entered;
           invocationOpen = false;
           source.release();
           device.release();
@@ -243,7 +242,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
               { ...parent, lifecycleRevision: "parent-v2" },
             );
           }
-          releaseChild.resolve();
+          childGate.release();
           await finished.promise;
           await work.drain();
           if (boundary !== "replaced") {
@@ -252,7 +251,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
             expect(admissions).toEqual([]);
           }
         } finally {
-          releaseChild.resolve();
+          childGate.release();
           completion?.close();
           await work.drain();
           source.release();

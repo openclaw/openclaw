@@ -7,6 +7,7 @@ import {
 } from "../../../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { agentProcessTestEntrypoints } from "../../process-runtime.test-support.js";
+import { createTestGate } from "../../test-helpers/async-gate.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 
 describe("createEmbeddedAttemptTranscriptLifecycle", () => {
@@ -14,12 +15,10 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
   it("preserves reentrant writes across attempts and isolates their cleanup", async () => {
     const first = createEmbeddedAttemptTranscriptLifecycle({});
     const second = createEmbeddedAttemptTranscriptLifecycle({});
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createTestGate();
     const order: string[] = [];
     const write = first.withTranscriptWrite(async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       await second.withTranscriptWrite(async () => {
         await first.withTranscriptWrite(() => order.push("nested"));
         await expect(first.dispose()).rejects.toThrow("inside a transcript write callback");
@@ -35,9 +34,9 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
         order.push("unawaited");
       });
     });
-    await entered.promise;
+    await gate.entered;
     const queued = first.withTranscriptWrite(() => order.push("queued"));
-    release.resolve();
+    gate.release();
     await Promise.all([write, queued]);
     await first.dispose();
     expect(order).toEqual(["nested", "after second", "unawaited", "queued"]);

@@ -15,6 +15,7 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/index.js";
+import { createTestGate } from "../../test-helpers/async-gate.js";
 import { serializeCacheTtlToolResultProjections } from "../cache-ttl-checkpoint.js";
 import { readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
@@ -225,20 +226,16 @@ describe("settleEmbeddedAttemptStream liveness", () => {
                 .spyOn(sessionManager, "appendCustomEntryAsync")
                 .mockRejectedValue(new Error("synthetic storage failure"))
             : undefined;
-        const entered = createDeferredCore();
-        const release = createDeferredCore();
+        const gate = createTestGate();
         let heldWriter: Promise<void> | undefined;
         let settlement: ReturnType<typeof settleEmbeddedAttemptStream> | undefined;
         try {
           if (scenario === "aborted during admission") {
             heldWriter = runOpenClawAgentWorkerWrite(
               { agentId: target.agentId, path: target.storePath },
-              async () => {
-                entered.resolve();
-                await release.promise;
-              },
+              gate.handler,
             );
-            await entered.promise;
+            await gate.entered;
           }
           let settled = false;
           settlement = settleEmbeddedAttemptStream(input).then((result) => {
@@ -249,7 +246,7 @@ describe("settleEmbeddedAttemptStream liveness", () => {
             await setImmediate();
             expect(settled).toBe(false);
             controller.abort(new Error("synthetic cancellation"));
-            release.resolve();
+            gate.release();
             await heldWriter;
           }
           const result = await settlement;
@@ -279,7 +276,7 @@ describe("settleEmbeddedAttemptStream liveness", () => {
             expect(warn).not.toHaveBeenCalled();
           }
         } finally {
-          release.resolve();
+          gate.release();
           await Promise.allSettled([heldWriter, settlement]);
           await prepared.transcriptLifecycle.dispose();
           append?.mockRestore();

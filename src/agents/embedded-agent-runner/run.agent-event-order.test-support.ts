@@ -3,8 +3,8 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import {
   mockedRunEmbeddedAttempt,
@@ -23,8 +23,7 @@ it.each(["completion", "abort"] as const)(
     resetSharedRunIntegrationHarnessMocks();
     const session = await createSharedRunIntegrationSession();
     onTestFinished(() => session.cleanup());
-    const firstWaitEntered = createDeferredCore();
-    const releaseFirstWait = createDeferredCore();
+    const firstWaitGate = createTestGate();
     const delivered: string[] = [];
     mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
       const firstSource = createAssistantMessageEventStream();
@@ -50,7 +49,7 @@ it.each(["completion", "abort"] as const)(
       });
       const first = await stream(model, { messages: [] });
       expectDefined(source.mock.calls[0], "first model call")[2]?.onProviderWait?.("response");
-      await firstWaitEntered.promise;
+      await firstWaitGate.entered;
       firstSource.end(makeAssistantMessageFixture());
       await first.result();
       const abort = new AbortController();
@@ -63,7 +62,7 @@ it.each(["completion", "abort"] as const)(
       try {
         expect(delivered).toEqual(["waiting_for_model:response"]);
       } finally {
-        releaseFirstWait.resolve();
+        firstWaitGate.release();
       }
       await toolStarted;
       if (termination === "abort") {
@@ -88,8 +87,7 @@ it.each(["completion", "abort"] as const)(
         const reason = typeof event.data.reason === "string" ? event.data.reason : "";
         delivered.push(`${event.data.phase}${reason ? `:${reason}` : ""}`);
         if (event.data.reason === "response") {
-          firstWaitEntered.resolve();
-          await releaseFirstWait.promise;
+          await firstWaitGate.hold();
         }
       },
     });

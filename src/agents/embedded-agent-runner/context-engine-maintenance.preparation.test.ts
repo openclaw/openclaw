@@ -11,6 +11,7 @@ import {
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   createBackgroundMaintenanceEngine,
   createMaintenanceGate as gate,
@@ -143,16 +144,14 @@ it("reserves one tracked owner before synchronous queue reentry", async () => {
 it("releases generation leases inside closing cleanup after abort descendants settle", async () => {
   const f = fixture();
   const parent = new AsyncWorkScope();
-  const aborted = createDeferred();
-  const finishAbort = createDeferred();
+  const abortGate = createTestGate();
   const abortCompleted = vi.fn();
   let released = false;
   f.dispose.mockImplementation(async () => {
     f.disposal.entered.resolve();
     getAsyncWorkSignal()!.addEventListener("abort", () => {
       void trackAsyncWork(async () => {
-        aborted.resolve();
-        await finishAbort.promise;
+        await abortGate.hold();
         expect(released).toBe(false);
         abortCompleted();
       });
@@ -172,13 +171,13 @@ it("releases generation leases inside closing cleanup after abort descendants se
     await f.disposal.entered.promise;
     f.disposal.release.resolve();
     f.factory.resolve();
-    await aborted.promise;
+    await abortGate.entered;
     expect(released).toBe(false);
-    finishAbort.resolve();
+    abortGate.release();
     await Promise.all(f.deferred);
     expect(released).toBe(true);
   } finally {
-    finishAbort.resolve();
+    abortGate.release();
     await f[Symbol.asyncDispose]();
     await parent.drain();
   }
