@@ -38,6 +38,7 @@ import {
   talkRealtimeConfigProjectionCases,
   type TalkConfigProjectionResponse,
 } from "./config-realtime.test-support.js";
+import { defineSpeechConfigProjectionTests } from "./config-speech.test-support.js";
 import { createTalkHandlerCaller } from "./handler-invocation.test-support.js";
 import { talkHandlers } from "./index.js";
 import {
@@ -790,73 +791,10 @@ describe("talk.config handler", () => {
     expect(mocks.listRealtimeVoiceProviders).not.toHaveBeenCalledWith(sourceConfig);
   });
 
-  it("passes runtime-resolved tts provider secrets to strict provider resolvers", async () => {
-    const configWithTts = (apiKey: SecretInput, timeoutMs: number): OpenClawConfig => ({
-      talk: {
-        provider: "acme",
-        providers: {
-          acme: {
-            speakerVoice: "talk-speaker",
-            speakerVoiceId: "talk-speaker-id",
-            voice: "explicit-talk-voice",
-            voiceId: "explicit-talk-voice-id",
-          },
-        },
-      },
-      tts: { provider: "acme", timeoutMs, providers: { acme: { apiKey } } },
-    });
-    const sourceConfig = configWithTts(
-      { source: "env", provider: "default", id: "ACME_SPEECH_API_KEY" },
-      12_345,
-    );
-    const runtimeConfig = configWithTts("env-acme-key", 54_321);
-
-    setSourceConfig(sourceConfig);
-    mocks.getSpeechProvider.mockReturnValue({
-      id: "acme",
-      label: "Acme Strict Speech",
-      resolveTalkConfig: ({
-        baseTtsConfig,
-        talkProviderConfig,
-        timeoutMs,
-      }: {
-        baseTtsConfig: Record<string, unknown>;
-        talkProviderConfig: Record<string, unknown>;
-        timeoutMs: number;
-      }) => {
-        const providers = (baseTtsConfig.providers ?? {}) as Record<string, unknown>;
-        const providerConfig = (providers.acme ?? {}) as Record<string, unknown>;
-        const apiKey = normalizeResolvedSecretInputString({
-          value: providerConfig.apiKey,
-          path: "tts.providers.acme.apiKey",
-        });
-        expect(apiKey).toBe("env-acme-key");
-        expect(timeoutMs).toBe(54_321);
-        expectRecordFields(talkProviderConfig, {
-          speakerVoice: "talk-speaker",
-          voice: "explicit-talk-voice",
-          voiceName: "talk-speaker",
-          speakerVoiceId: "talk-speaker-id",
-          voiceId: "explicit-talk-voice-id",
-        });
-        return {
-          ...talkProviderConfig,
-          ...(apiKey === undefined ? {} : { apiKey }),
-        };
-      },
-    });
-
-    const respond = await invokeTalkHandler("talk.config", {
-      client: readClient(),
-      config: runtimeConfig,
-    });
-
-    const response = expectRespondOk(respond) as { config?: { talk?: Record<string, unknown> } };
-    const talkConfig = response.config?.talk;
-    expectRecordFields(talkConfig, { provider: "acme" });
-    const resolved = talkConfig?.resolved as Record<string, unknown> | undefined;
-    expectRecordFields(resolved, { provider: "acme" });
-    expectRecordFields(resolved?.config, { apiKey: "__OPENCLAW_REDACTED__" });
+  defineSpeechConfigProjectionTests({
+    setSourceConfig,
+    setProvider: (provider) => mocks.getSpeechProvider.mockReturnValue(provider),
+    readConfig: (config) => invokeTalkHandler("talk.config", { client: readClient(), config }),
   });
 
   it.each(["refs", "raw", "resolver"])("projects Talk credentials safely from %s", async (kind) => {
