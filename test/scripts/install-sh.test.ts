@@ -755,7 +755,7 @@ NODE
         "error:Alpine apk repositories did not provide Node.js with WAL-reset-safe SQLite",
       );
       expect(result.stdout).toContain(
-        "Use an official node:26.12.1-alpine container or a glibc-based host",
+        "Use an official node:26.15.1-alpine container or a glibc-based host",
       );
     }
   });
@@ -2378,7 +2378,7 @@ EOF
     ["24.21.0", ">=24.16.0 <25 || >=26.1.0", false],
     ["24.21.0", "", false],
     ["26.12.0", "", false],
-    ["26.12.1", "", false],
+    ["26.15.1", "", false],
   ])(
     "selects a package-compatible runtime for Node %s and engines %s",
     (version, engine, upgrade) => {
@@ -2396,7 +2396,7 @@ EOF
         [[ -n "$fixture_engine" ]] || return 1
         printf '%s\\n' "$fixture_engine"
       }
-      install_node() { echo 'runtime upgraded'; fixture_version=26.12.1; }
+      install_node() { echo 'runtime upgraded'; fixture_version=26.15.1; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
       install_openclaw() { check_node; echo 'package install reached'; exit 0; }
@@ -2408,11 +2408,13 @@ EOF
       expect(result.stdout).toContain("package install reached");
       expect(result.stdout.includes("runtime upgraded")).toBe(upgrade);
       const warnings = result.stderr.match(/SECURITY WARNING:/g) ?? [];
-      expect(warnings).toHaveLength(!upgrade && ["24.21.0", "26.12.0"].includes(version) ? 1 : 0);
+      expect(warnings).toHaveLength(
+        !upgrade && ["24.21.0", "24.22.1", "26.12.0"].includes(version) ? 1 : 0,
+      );
       expect(result.stdout).not.toContain("SECURITY WARNING:");
       if (warnings.length) {
-        expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
-        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+        expect(result.stderr).toContain("JSON.parse memory corruption (CVE-2026-143945)");
+        expect(result.stderr).toContain("Node 24.24.0+ on the 24.x line or Node 26.15.1+");
       }
     },
   );

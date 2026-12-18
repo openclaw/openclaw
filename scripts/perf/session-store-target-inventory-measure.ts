@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { freemem, loadavg, totalmem } from "node:os";
 import path from "node:path";
@@ -9,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -101,9 +100,7 @@ try {
     values.mode === "allocation"
       ? (await inspector.post("HeapProfiler.stopSampling")).profile
       : undefined;
-  const sampledBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
-  const allocationBytes = profile ? sampledBytes(profile.head) : undefined;
+  const allocationBytes = profile ? sumSampledHeapBytes(profile.head) : undefined;
   assert.equal(checksum, Math.ceil(iterations / 2) * 42 + Math.floor(iterations / 2) * 44);
   const report = {
     scope: "Full store-target inventory preparation, published config, 40 synthetic agents",
