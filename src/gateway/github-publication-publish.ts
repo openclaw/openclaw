@@ -194,7 +194,6 @@ export async function publishGitHubWorktree(params: {
     return result.stdout.split(/\s/u, 1)[0] ?? "";
   };
   const verifyRecoveredPullRequest = async (url: string, headCommit: string) => {
-    await params.assertPullRequestReuse?.(url);
     if ((await remoteHead(true)) !== headCommit) {
       throw new GitHubPublicationKnownFailure(
         "The pull request branch moved during publication recovery. Review the current head before retrying",
@@ -206,6 +205,7 @@ export async function publishGitHubWorktree(params: {
 
   const findOpenPullRequest = async (expectedHead?: string) => {
     const headFilter = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
+    let url: string;
     try {
       const found = await api(
         `repos/${target.repository}/pulls?head=${headFilter}&state=open&per_page=1`,
@@ -236,8 +236,22 @@ export async function publishGitHubWorktree(params: {
             { code: "push_rejected" },
           );
         }
+        if (
+          first.state === "open" &&
+          typeof first.number === "number" &&
+          Number.isSafeInteger(first.number) &&
+          first.number > 0 &&
+          first.html_url ===
+            `https://${target.githubHost}/${base.repo.full_name}/pull/${first.number}` &&
+          isRecord(first.user) &&
+          first.user.id === identity.account.accountId &&
+          typeof first.body === "string" &&
+          first.body.includes(`<!-- openclaw-publication:${row.request_id} -->`)
+        ) {
+          return first.html_url;
+        }
       }
-      return first.html_url;
+      url = first.html_url;
     } catch (error) {
       if (
         !expectedHead ||
@@ -249,14 +263,13 @@ export async function publishGitHubWorktree(params: {
       }
       throw new GitHubPublicationUnconfirmedError("GitHub pull request lookup is unavailable.");
     }
+    await params.assertPullRequestReuse?.(url);
+    return url;
   };
   let existing = target.pullRequestUrl;
   if (params.updateTargetDigest !== undefined) {
     if (!existing) {
       existing = await findOpenPullRequest();
-      if (existing) {
-        await params.assertPullRequestReuse?.(existing);
-      }
     }
     if (!gitHubPublicationUpdateTargetMatches(params.updateTargetDigest, existing)) {
       throw new GitHubPublicationKnownFailure(
@@ -463,9 +476,6 @@ export async function publishGitHubWorktree(params: {
 
   if (!existing) {
     existing = await findOpenPullRequest();
-    if (existing) {
-      await params.assertPullRequestReuse?.(existing);
-    }
   }
 
   params.assertCurrent?.();
