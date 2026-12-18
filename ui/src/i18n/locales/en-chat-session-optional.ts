@@ -218,10 +218,7 @@ const catalog = {
       askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
       askMissing: "This session is no longer available.",
       askModelUnavailable:
-        "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
-      askImageUnsupported:
-        "This side chat model can’t read images. Choose a model that supports images, then try again.",
-      askRateLimited: "Side chat reached its question limit. Try again shortly.",
+        "This chat’s model can’t answer side questions. Choose another model in the Side chat model picker, then select Retry.",
       askTimeout: "Side chat timed out.",
       askStop: "Stop side chat answer",
       askStopped: "Answer stopped.",

@@ -147,7 +147,6 @@ const suite = createControlUiE2eSuite({
             ownership: "explicit",
             defaults: {
               model: "echo-fixture/echo",
-              utilityModel: "echo-fixture/echo",
               modelPolicy: { allow: ["echo-fixture/*"] },
             },
             entries: { main: { identity: { name: "Echo Fixture" } } },

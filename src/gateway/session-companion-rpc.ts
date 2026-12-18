@@ -7,6 +7,10 @@ import {
   validateSessionsCompanionStateParams,
 } from "../../packages/gateway-protocol/src/index.js";
 import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
+import { resolveAllowedModelRefCore } from "../agents/model-selection-resolve.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   releaseSessionSourceAuthorities,
@@ -22,7 +26,6 @@ import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js"
 import type { GatewayRequestHandlers } from "./server-methods/types.js";
 import { defineValidatedGatewayHandler } from "./server-methods/validation.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
-import { resolveSessionCompanionAskSelection } from "./session-companion-policy.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import { captureSessionSharingMemoryFacts } from "./session-sharing-incognito.js";
 import {
@@ -130,19 +133,26 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         return;
       }
       const sourceCfg = context.getRuntimeConfig();
-      const resolvedSelection = await resolveSessionCompanionAskSelection({
-        cfg: sourceCfg,
-        agentId: target.agentId,
-        model,
-        thinkingLevel: params.thinkingLevel,
-        fastMode: params.fastMode,
-        loadModelCatalog: () => context.loadGatewayModelCatalog({ agentId: target.agentId }),
-      });
-      if (!resolvedSelection.ok) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, resolvedSelection.error));
-        return;
+      let selectedModel: { provider: string; model: string } | undefined;
+      if (model !== undefined) {
+        const { model: raw, profile } = splitTrailingAuthProfile(model.trim());
+        const fallback = resolveDefaultModelForAgent({ cfg: sourceCfg, agentId: target.agentId });
+        const resolved = profile
+          ? { error: "Side chat cannot pin a model account." }
+          : resolveAllowedModelRefCore({
+              cfg: sourceCfg,
+              agentId: target.agentId,
+              catalog: await context.loadGatewayModelCatalog({ agentId: target.agentId }),
+              defaultProvider: fallback?.provider ?? DEFAULT_PROVIDER,
+              defaultModel: fallback,
+              raw,
+            });
+        if ("error" in resolved) {
+          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, resolved.error));
+          return;
+        }
+        selectedModel = { provider: resolved.ref.provider, model: resolved.ref.model };
       }
-      const selection = resolvedSelection.selection;
       const sourceTargetScope = {
         agentId: target.agentId,
         sessionKey: target.sessionKey,
@@ -180,7 +190,6 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
       try {
         const profiles = await prepareSessionSharingProfiles(client);
         let readSharingFacts: () => PreparedSessionMutationFacts;
-        let followRegistration: Parameters<typeof companion.ask>[0]["followRegistration"];
         if (actorFacts) {
           readSharingFacts = actorFacts.readCurrent;
         } else {
@@ -190,7 +199,6 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
             allowMissing: true,
           });
           releaseSharing = preparedFacts.release;
-          followRegistration = preparedFacts.followRegistration;
           readSharingFacts = () => preparedFacts.readCurrent(context.getRuntimeConfig());
         }
         const initialSharingFacts = readSharingFacts();
@@ -286,9 +294,9 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         });
         assertSourceCurrent();
         assertInputCurrent?.();
-        if (selection?.model && capturedOperator) {
+        if (selectedModel && capturedOperator) {
           try {
-            assertOperatorModelAllowed(capturedOperator.authority, selection.model);
+            assertOperatorModelAllowed(capturedOperator.authority, selectedModel);
           } catch (error) {
             if (error instanceof SessionMutationAuthorizationChangedError) {
               throw error;
@@ -307,16 +315,15 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         const result = await companion.ask({
           sessionKey: target.sessionKey,
           agentId: target.agentId,
+          storePath: sourceTarget.storePath,
           entry: initialSharingTarget?.entry,
           question,
-          askId: params.askId,
+          ...(params.askId ? { askId: params.askId } : {}),
           ...(selectionContext ? { selectionContext } : {}),
           ...(originalAttachments ? { attachments: originalAttachments } : {}),
-          ...(selection ? { selection } : {}),
-          connId,
+          ...(selectedModel ? { model: selectedModel } : {}),
           ownerId: resolveSessionCompanionOwnerId(client),
           assertSourceCurrent,
-          followRegistration,
           ...(assertInputCurrent ? { assertInputCurrent } : {}),
           ...(capturedOperator ? { operatorAuthority: capturedOperator.authority } : {}),
           ...(signal ? { signal } : {}),
@@ -351,11 +358,9 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
               : {
                   details: { reason: error.reason },
                   retryable:
-                    error.reason === "rate-limited" ||
                     error.reason === "context-unavailable" ||
                     error.reason === "timeout" ||
                     error.reason === "stopped",
-                  ...(error.retryAfterMs ? { retryAfterMs: error.retryAfterMs } : {}),
                 },
           ),
         );

@@ -347,11 +347,12 @@ Omit `channel` and `target` to reply to the current conversation. ClawHub suppli
 
 Side chat answers questions about the selected session and its project without entering or interrupting the main run. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side` (optionally followed by a question) in the main composer.
 
-- It uses read-only access to the session's history, search, and agent workspace, loading a bounded snapshot on the first question. It never enters `chat.history`.
+- Each question is a read-only fork of the session, like [`/btw`](/tools/btw): the session's model, system prompt, tools, and full history, so it reuses the session's prompt cache. Earlier questions in the thread ride along as reference text. It never enters `chat.history`.
+- Read-only tools (file reads, session history, web reads) run when your access to the session allows changes; viewers of a read-only session get answers from the conversation alone.
 - Each person has a private thread per session; connections without a personal identity (such as a shared Gateway token) share one. Threads live in Gateway memory and are cleared by **Clear side chat**, closing the desktop tab, a Gateway restart, idle expiry, or resetting or deleting the session.
 - The Control UI keeps the latest 24 turns. Answers fit a 48 KiB text budget per thread. After a minute, it shows **Still waiting for an answer**; each question has a five-minute limit. **Stop side chat answer** stops just that question.
-- Its toolbar attaches images (image-capable model required), suggests emoji, dictates, and picks the model, effort, and speed for Side chat only. **Default** follows the utility chain.
-- When the session's primary model runs on a CLI runtime such as `claude-cli`, no utility model is set, and direct provider auth is unavailable, Side chat answers through that CLI runtime as a tool-free one-shot question without image support.
+- Its toolbar attaches images, suggests emoji, dictates, and picks a model for Side chat only. **Default** is the session's model; another model answers without the session's cached prefix, so the first question costs more. Effort and speed follow the session.
+- Runtimes that cannot fork a chat (CLI backends without fork support) refuse with a message that points at the model picker.
 
 ### Session headline
 

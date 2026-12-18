@@ -156,7 +156,6 @@ it("carries the authenticated model policy", async () => {
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       captured = request.operatorAuthority;
       expect(request.signal).toBe(controller.signal);
-      expect(request.connId).toBe("policy-connection");
       expect(captured?.profileId).toBe(client.authenticatedUserProfile?.profileId);
       expect(captured?.modelPolicy?.models).toEqual([
         { provider: "test-provider", model: "allowed" },
@@ -215,7 +214,6 @@ it.each(["params", "connection"] as const)(
             expect.objectContaining({
               sessionKey: "agent:main:original",
               question: "Original question",
-              connId: "original-connection",
               attachments: [{ mimeType: "image/png", content: "b3JpZ2luYWw=" }],
             }),
           );
