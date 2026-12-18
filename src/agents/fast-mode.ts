@@ -123,7 +123,10 @@ export function resolveFastModeState(params: {
 
 const fastModeLog = createSubsystemLogger("fast-mode");
 
-/** Turns a CLI-reported Fast refusal into the session record, logging it once per turn. */
+/**
+ * Turns a CLI-reported Fast refusal into the session record, logging it once per turn.
+ * The warning states only the observed refusal; the caller may still skip saving it (e.g. replaced session).
+ */
 export function recordFastModeDeclined(params: {
   agentMeta: { fastModeDeclined?: { runtime: string; reason: string } } | undefined;
   provider: string | undefined;
@@ -137,7 +140,7 @@ export function recordFastModeDeclined(params: {
   }
   const { reason, runtime } = declined;
   fastModeLog.warn(
-    `${formatFastModeDeclined({ provider: params.provider, reason })} (${reason}). ${params.provider}/${params.model} ran at standard speed on ${runtime}; session ${params.session ?? "unknown"} stops requesting Fast there until its speed or model changes.`,
+    `${formatFastModeDeclined({ provider: params.provider, reason })} (${reason}). ${params.provider}/${params.model} ran at standard speed on ${runtime} in session ${params.session ?? "unknown"}.`,
   );
   return { provider: params.provider, model: params.model, runtime, reason };
 }
