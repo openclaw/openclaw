@@ -165,6 +165,7 @@ import("node:readline").then(({ createInterface }) => {
       "packaged-pi-errors",
       async ({ runtime }) => {
         const handle = await runtime.ensureSession({
+          agentId: "main",
           sessionKey: "pi-provider-errors",
           agent: "pi",
           agentCommand: launch.argv,

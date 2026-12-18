@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { inspect } from "node:util";
-import { createAgentRegistry } from "acpx/runtime";
+import { createAgentRegistry, type AcpSessionRecord } from "acpx/runtime";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -9,7 +9,7 @@ import { resolveStorePath, upsertSessionEntry } from "openclaw/plugin-sdk/sessio
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { renderAgentCommand } from "./command-line.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import { harnessSessionKey } from "./harness-session-key.js";
@@ -321,6 +321,9 @@ it("replays missed turns after migrating the saved Pi launcher", async () => {
   streamMock.consume.mockImplementation(consumeAcpTurnStream);
   const runtimes: AcpxRuntime[] = [];
   let nativeHistoryPath = "";
+  const migration: {
+    firstSave?: { actual: AcpSessionRecord | undefined; expected: Partial<AcpSessionRecord> };
+  } = {};
   try {
     await resumeAfterInterruptedRequest(
       [
@@ -373,10 +376,28 @@ it("replays missed turns after migrating the saved Pi launcher", async () => {
           agentCommand: renderAgentCommand([previousCommand]),
           agentArgv: [previousCommand],
         });
+        const save = options.sessionStore.save.bind(options.sessionStore);
+        vi.spyOn(options.sessionStore, "save").mockImplementation(async (next) => {
+          await save(next);
+          if (!migration.firstSave && next.agentCommand === renderAgentCommand(command)) {
+            migration.firstSave = {
+              actual: await options.sessionStore.load(next.acpxRecordId),
+              expected: {
+                acpxRecordId: record.acpxRecordId,
+                acpSessionId: record.acpSessionId,
+                agentCommand: renderAgentCommand(command),
+                agentArgv: command,
+                lastRequestId: request,
+              },
+            };
+          }
+        });
         nativeHistoryPath = path.join(directory, `${handle.backendSessionId}.json`);
         return { runtime: create(), agent: "pi", command, modelId: "selected" };
       },
     );
+    assert(migration.firstSave);
+    expect(migration.firstSave.actual).toMatchObject(migration.firstSave.expected);
     const received = JSON.parse(await fs.readFile(nativeHistoryPath, "utf8"));
     expect(received.currentModelId).toBe("selected");
     expect(received.history).toHaveLength(2);

@@ -99,6 +99,10 @@ export type GenerationHandle = OpenClawRuntimeHandle & { [acpxGenerationKey]?: A
 export const acpxOperationScope = new AsyncLocalStorage<{
   generation: AcpxGeneration;
   closeRecord?: AcpLoadedSessionRecord;
+  piLauncherMigration?: {
+    backendSessionId: string;
+    lastRequestId: string;
+  };
   onRecordSaved?: (record: AcpSessionRecord) => void;
 }>();
 
@@ -258,6 +262,20 @@ export function createResetAwareSessionStore(
     },
     async save(record: AcpSessionRecord): Promise<void> {
       const scope = acpxOperationScope.getStore();
+      const migration = scope?.piLauncherMigration;
+      if (
+        scope &&
+        migration &&
+        !scope.generation.retired &&
+        !record.closed &&
+        record.acpx?.reset_on_next_ensure !== true &&
+        record.acpxRecordId === scope.generation.resource &&
+        recordBelongsToBackendSession(record, migration.backendSessionId) &&
+        record.lastRequestId === undefined
+      ) {
+        record.lastRequestId = migration.lastRequestId;
+        delete scope.piLauncherMigration;
+      }
       if (scope) {
         captureGenerationRecord(scope.generation, record);
       }
