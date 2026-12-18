@@ -404,9 +404,9 @@ node scripts/ci-adaptive-evaluate.mjs \
   --output comparison.json
 ```
 
-| Flag         | Type | Default | Meaning                                    |
-| ------------ | ---- | ------- | ------------------------------------------ |
-| `--baseline` | Path | Unset   | Earlier capture to compare with the input. |
+| Flag         | Type | Default | Meaning                                      |
+| ------------ | ---- | ------- | -------------------------------------------- |
+| `--baseline` | Path | Unset   | Reference capture to compare with the input. |
 
 The additional `graphComparison` reports context and graph-input hash matches,
 shared file identities, and changed or unavailable dependency graphs. Shared

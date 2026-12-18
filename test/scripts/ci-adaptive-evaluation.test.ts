@@ -97,6 +97,14 @@ function comparisonCapture(dependencyReason?: string) {
   };
 }
 
+function compareCaptures(...captures: Parameters<typeof evaluateAdaptiveCapture>) {
+  const comparison = evaluateAdaptiveCapture(...captures).graphComparison;
+  if (!comparison) {
+    throw new Error("Missing paired-capture comparison");
+  }
+  return comparison;
+}
+
 describe("recorded adaptive evaluation", () => {
   it("compares shared identities without treating matching profiles as exact context", () => {
     const baseline = comparisonCapture();
@@ -106,7 +114,7 @@ describe("recorded adaptive evaluation", () => {
     current.observations.context.configDigest = "3".repeat(64);
     current.preExecution.observations.context.configDigest = "3".repeat(64);
     const originals = structuredClone([baseline, current]);
-    const comparison = evaluateAdaptiveCapture(current, baseline).graphComparison;
+    const comparison = compareCaptures(current, baseline);
     expect(comparison.files).toEqual({
       baseline: 2,
       current: 2,
@@ -135,7 +143,7 @@ describe("recorded adaptive evaluation", () => {
       "src/a.ts",
       "src/a.ts",
     ];
-    expect(evaluateAdaptiveCapture(current, baseline).graphComparison.graphs).toEqual({
+    expect(compareCaptures(current, baseline).graphs).toEqual({
       compared: 1,
       unchanged: 1,
       changed: 0,
@@ -143,13 +151,13 @@ describe("recorded adaptive evaluation", () => {
       agreement: 1,
     });
     current.observations.invocations[0]!.files[0]!.dependencies = ["src/c.ts"];
-    expect(evaluateAdaptiveCapture(current, baseline).graphComparison.graphs).toMatchObject({
+    expect(compareCaptures(current, baseline).graphs).toMatchObject({
       compared: 1,
       changed: 1,
       agreement: 0,
     });
     current.observations.invocations[0]!.files[0]!.complete = false;
-    expect(evaluateAdaptiveCapture(current, baseline).graphComparison.graphs).toMatchObject({
+    expect(compareCaptures(current, baseline).graphs).toMatchObject({
       compared: 0,
       unavailable: 2,
       agreement: null,
@@ -176,7 +184,7 @@ describe("recorded adaptive evaluation", () => {
           }
         }
       }
-      const comparison = evaluateAdaptiveCapture(current, baseline).graphComparison;
+      const comparison = compareCaptures(current, baseline);
       expect(comparison.files.shared).toBe(0);
       expect(comparison.graphs.compared).toBe(0);
       expect(comparison.graphs.agreement).toBeNull();
@@ -187,16 +195,12 @@ describe("recorded adaptive evaluation", () => {
     const baseline = comparisonCapture();
     const current = comparisonCapture();
     current.preExecution.graphInputs.configDigest = "invalid";
-    expect(
-      evaluateAdaptiveCapture(current, baseline).graphComparison.matches.graphInputs,
-    ).toBeNull();
+    expect(compareCaptures(current, baseline).matches.graphInputs).toBeNull();
     const missing = {
       ...current,
       preExecution: { ...current.preExecution, graphInputs: undefined },
     };
-    expect(
-      evaluateAdaptiveCapture(missing, baseline).graphComparison.matches.graphInputs,
-    ).toBeNull();
+    expect(compareCaptures(missing, baseline).matches.graphInputs).toBeNull();
     expect(() => evaluateAdaptiveCapture(current, { ...baseline, version: 99 })).toThrow(
       "Missing observation export",
     );
