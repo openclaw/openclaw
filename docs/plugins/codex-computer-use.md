@@ -114,7 +114,7 @@ Computer Use in and lets OpenClaw install or re-enable it before the turn:
 
 With this config, OpenClaw checks Codex app-server before each Codex-mode
 turn that has the native Codex tool surface. Turns without it, such as turns in an
-active [OpenClaw sandbox](/plugins/codex-harness-reference/approval-and-sandbox#approval-and-sandbox-modes),
+active [OpenClaw sandbox](/plugins/codex-harness/approval-and-sandbox#approval-and-sandbox-modes),
 skip this readiness check and auto-install, so Computer Use setup cannot block them.
 Skipping the check does not disable a Computer Use plugin already installed in the
 Codex home. If Computer Use is missing but Codex app-server has already discovered

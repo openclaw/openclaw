@@ -400,7 +400,7 @@ in each Knowledge store's own `state.sqlite`, outside the selected Gateway engin
 PostgreSQL schema: state, agent, Workboard, Logbook and Team Reports. Doctor
 reports configured and observed engines and warns about mismatches and missing
 capabilities. Local safety stores remain SQLite by design.
-See [Database engines](https://docs.openclaw.ai/reference/database-engines) for SecretRef
+See [PostgreSQL operator guide](https://docs.openclaw.ai/gateway/postgresql) for SecretRef
 configuration, isolation and durability, matched anchor/schema backups,
 limitations, and engine-boundary observation. Missing secrets, connection failures,
 and admission errors never fall back to SQLite. Existing SQLite workboard data
@@ -2886,7 +2886,7 @@ reconstructs its connection-owned schedules from the existing database owners.
 Keep SQLite FTS5/BM25, vector tables, JSON table-valued queries, attached shadow
 databases, WAL maintenance, integrity checks, and backup implementations behind
 the memory or database lifecycle owner. PostgreSQL supplies its own search and
-matched-backup behavior; see [database engines](https://docs.openclaw.ai/reference/database-engines).
+matched-backup behavior; see [PostgreSQL operator guide](https://docs.openclaw.ai/gateway/postgresql).
 Schema, retention, migration, and multi-host changes still use the review
 checkpoint below.
 

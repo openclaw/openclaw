@@ -10,6 +10,7 @@ import {
   assignOtelContentAttr,
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
+import { CONTROL_UI_TELEMETRY_EXPORT_METHOD } from "./service-control-ui-relay.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
@@ -151,10 +152,12 @@ export function createOperationsRecorders(
         return;
       }
       const attrs = { "openclaw.gateway.rpc.method": evt.method };
+      // Relayed browser telemetry keeps its metrics but adds no Gateway spans for exported batches.
+      const traced = runtime.tracesEnabled && evt.method !== CONTROL_UI_TELEMETRY_EXPORT_METHOD;
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
         const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
-        if (runtime.tracesEnabled && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
+        if (traced && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
           dispatchSpans.start(
             traceContext,
             runtime.spanWithDuration("openclaw.gateway.rpc.dispatch", attrs, undefined, {
@@ -193,7 +196,7 @@ export function createOperationsRecorders(
           }
           break;
       }
-      if (!runtime.tracesEnabled) {
+      if (!traced) {
         return;
       }
       const spanAttrs = {
