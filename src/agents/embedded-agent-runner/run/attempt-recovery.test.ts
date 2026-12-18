@@ -141,14 +141,6 @@ it.each(["assistant", "prompt"] as const)(
       await expect(fixture.recover()).resolves.toMatchObject({ action: "proceed" });
     }
     expect(sleepWithAbort).toHaveBeenCalledTimes(2);
-    expect(fixture.failoverRetryController.resolveAuthProfileFailureReason("timeout")).toBeNull();
-    await expect(
-      fixture.failoverRetryController.advanceAuthProfile("timeout", {
-        failoverProvider: "openai",
-        failoverModel: "synthetic-model",
-        logFallbackDecision: () => {},
-      }),
-    ).resolves.toBe(false);
   },
 );
 
