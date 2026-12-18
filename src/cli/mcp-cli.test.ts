@@ -219,6 +219,24 @@ it("escapes mutation acknowledgements and unknown-server errors without rewritin
   expect(lastErrorLine()).not.toMatch(/\p{Cc}/u);
 });
 
+it.each(["constructor", "toString", "valueOf"])(
+  "rejects unconfigured Object.prototype server name %s in show, doctor, and probe",
+  async (name) => {
+    for (const command of ["show", "doctor", "probe"] as const) {
+      mockLog.mockClear();
+      mockError.mockClear();
+      expect(await readJsonFailure(command, name)).toMatchObject({
+        ok: false,
+        error: {
+          type: "cli_error",
+          message: expect.stringContaining(`No MCP server named "${name}"`),
+        },
+      });
+      expect(mockError).not.toHaveBeenCalled();
+    }
+  },
+);
+
 it("adds a configured MCP server from flags without replacing operator knobs", async () => {
   await addServer("docs", {
     "--url": "https://mcp.example.com/mcp",
