@@ -102,7 +102,6 @@ export async function agentExecCommand(
   });
   let commandResult: AgentExecCommandResult;
   const runtimeCleanup = createAgentCleanupScope({ ownsOfflineState: !opts.stateDir });
-  let processCleanupUncertain = false;
   let temporaryStateDir: string | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
@@ -333,10 +332,7 @@ export async function agentExecCommand(
     commandResult = resultForEnvelope(envelope);
   } catch (error) {
     if (temporaryDatabaseScope && hasCommandProcessCleanupError(error)) {
-      // Close retries now, but drain already admitted siblings. A cleanup
-      // timeout reported by the scope itself may still hold a root.
-      runtimeCleanup.stopBackgroundAdmission();
-      processCleanupUncertain = true;
+      runtimeCleanup.recordFailure("rejected");
     }
     const status = isStructuredTimeoutError(error) ? "timeout" : "error";
     commandResult = resultForEnvelope({
@@ -354,12 +350,12 @@ export async function agentExecCommand(
     });
   }
 
-  if (temporaryDatabaseScope && runtimeCleanup.outcome !== "uncertain") {
+  if (temporaryDatabaseScope && !runtimeCleanup.mayHavePendingCleanup) {
     const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
     await waitForLocalBackgroundWork(abortSignal, runtimeCleanup.stopBackgroundAdmission);
   }
   let cleanupError: unknown =
-    processCleanupUncertain || runtimeCleanup.outcome === "uncertain"
+    runtimeCleanup.outcome === "uncertain"
       ? new Error(
           "Agent runtime cleanup did not settle; state ownership retained until this process exits",
         )

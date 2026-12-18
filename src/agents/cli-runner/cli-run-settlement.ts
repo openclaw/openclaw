@@ -270,9 +270,11 @@ export async function settlePreparedCliRun(params: {
   }
   let cleanupError: Error | undefined;
   let requiredBackendCleanupFailed = false;
+  const asCleanupError = (error: unknown) =>
+    error instanceof Error ? error : new Error(formatErrorMessage(error));
   const recordCleanupError = (error: unknown) => {
     recordAgentCleanupFailure();
-    cleanupError ??= error instanceof Error ? error : new Error(formatErrorMessage(error));
+    cleanupError ??= asCleanupError(error);
   };
   try {
     await runCliCleanup(
@@ -284,8 +286,10 @@ export async function settlePreparedCliRun(params: {
       "required",
     );
   } catch (error) {
+    // runCliCleanup already recorded whether the release rejected or timed
+    // out. Reporting it again as unknown would skip draining live siblings.
     requiredBackendCleanupFailed = true;
-    recordCleanupError(error);
+    cleanupError = asCleanupError(error);
   }
   const preserveRequiredCleanupStop = (error: unknown) =>
     requiredBackendCleanupFailed ? preserveCliRequiredCleanupStop(error) : error;

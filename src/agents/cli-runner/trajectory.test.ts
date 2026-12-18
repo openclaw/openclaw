@@ -12,6 +12,7 @@ import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { runCliAgent as runCliAgentImpl } from "../cli-runner.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { FailoverError } from "../failover-error.js";
+import { createAgentCleanupScope } from "../run-cleanup-timeout.js";
 import type { RunCliAgentParams } from "./types.js";
 
 const { prepareContext } = vi.hoisted(() => ({ prepareContext: vi.fn() }));
@@ -290,7 +291,12 @@ it("records cleanup failure as the final outcome after successful CLI output", a
   context.preparedBackend.cleanup = async () => {
     throw new Error("fixture cleanup failed");
   };
-  await expect(runCliAgent(context.params)).rejects.toThrow("fixture cleanup failed");
+  const scope = createAgentCleanupScope();
+  await expect(scope.run(() => runCliAgent(context.params))).rejects.toThrow(
+    "fixture cleanup failed",
+  );
+  expect(scope.outcome).toBe("uncertain");
+  expect(scope.mayHavePendingCleanup).toBe(false);
   const recorded = await events();
   expect(recorded.find((event) => event.type === "model.completed")?.data).toMatchObject({
     assistantTexts: ["fixture reply"],

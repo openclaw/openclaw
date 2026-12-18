@@ -10,9 +10,11 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
+type CleanupFailure = "rejected" | "unknown";
+
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
-  () => new AsyncLocalStorage<{ fail: () => void; background: AbortSignal }>(),
+  () => new AsyncLocalStorage<{ fail: (kind: CleanupFailure) => void; background: AbortSignal }>(),
 );
 
 export function getAgentBackgroundAdmissionSignal(): AbortSignal | undefined {
@@ -20,7 +22,7 @@ export function getAgentBackgroundAdmissionSignal(): AbortSignal | undefined {
 }
 
 export function recordAgentCleanupFailure(): void {
-  oneShotCleanup.getStore()?.fail();
+  oneShotCleanup.getStore()?.fail("unknown");
 }
 
 export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
@@ -29,10 +31,14 @@ export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
 }
 
 export function createAgentCleanupScope(options?: { ownsOfflineState: boolean }) {
-  let uncertain = false;
+  let failure: CleanupFailure | undefined;
   const admission = new AbortController();
-  const recordFailure = () => {
-    uncertain = true;
+  const recordFailure = (kind: CleanupFailure = "unknown") => {
+    // A timeout can keep its own root alive. A later rejection must not
+    // turn that uncertainty into permission to wait for all roots.
+    if (failure !== "unknown") {
+      failure = kind;
+    }
     if (options?.ownsOfflineState) {
       admission.abort();
     }
@@ -41,16 +47,19 @@ export function createAgentCleanupScope(options?: { ownsOfflineState: boolean })
     recordFailure,
     stopBackgroundAdmission: () => admission.abort(),
     get outcome(): "closed" | "uncertain" {
-      return uncertain ? "uncertain" : "closed";
+      return failure ? "uncertain" : "closed";
+    },
+    get mayHavePendingCleanup(): boolean {
+      return failure === "unknown";
     },
     async run<T>(operation: () => Promise<T>): Promise<T> {
       const parent = oneShotCleanup.getStore();
       const background = parent
         ? AbortSignal.any([parent.background, admission.signal])
         : admission.signal;
-      const fail = () => {
-        parent?.fail();
-        recordFailure();
+      const fail = (kind: CleanupFailure) => {
+        parent?.fail(kind);
+        recordFailure(kind);
       };
       return await oneShotCleanup.run({ fail, background }, operation);
     },
@@ -89,7 +98,7 @@ export async function runOwnedAgentCleanup(params: {
     try {
       await params.cleanup();
     } catch (error) {
-      recordAgentCleanupFailure();
+      oneShotCleanup.getStore()?.fail("rejected");
       throw error;
     }
     return;
@@ -154,7 +163,7 @@ async function settleAgentCleanupStep(
       return "done" as const;
     })
     .catch((error: unknown) => {
-      recordAgentCleanupFailure();
+      oneShotCleanup.getStore()?.fail("rejected");
       finishCleanupStep(ticket, timedOut ? "rejection" : undefined);
       const phase = timedOut ? "rejected after timeout" : "failed";
       params.log.warn(

@@ -13,6 +13,7 @@ import {
   recordAgentCleanupFailure,
   createAgentCleanupScope,
   runAgentCleanupStep,
+  runOwnedAgentCleanup,
 } from "../agents/run-cleanup-timeout.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import {
@@ -131,9 +132,15 @@ describe("agent exec retained-state ownership", () => {
     { retained: false, late: false, thrown: unrelatedError },
     { retained: true, late: false, thrown: unrelatedError },
     { retained: false, late: false, thrown: cleanupError, interrupt: true },
+    { retained: false, late: false, thrown: cleanupError, rejected: "oneShot" },
+    { retained: false, late: false, thrown: cleanupError, rejected: "normal" },
+    { retained: false, late: false, thrown: cleanupError, rejected: "nested" },
+    { retained: true, late: false, thrown: cleanupError, rejected: "oneShot" },
+    { retained: false, late: false, thrown: cleanupError, rejected: "timeout" },
+    { retained: false, late: false, thrown: cleanupError, rejected: "mixed" },
   ])(
-    "preserves state only for uncertain cleanup (retained: $retained, late: $late, thrown: $thrown, interrupt: $interrupt)",
-    async ({ retained, late, thrown, interrupt }) => {
+    "preserves state only for uncertain cleanup (retained: $retained, late: $late, thrown: $thrown, interrupt: $interrupt, rejected=$rejected)",
+    async ({ retained, late, thrown, interrupt, rejected }) => {
       const signals = interrupt ? captureNativeSignalBridge(createSignalBridge) : undefined;
       if (signals) {
         signalCaptures.push(signals);
@@ -150,7 +157,8 @@ describe("agent exec retained-state ownership", () => {
       let resume: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
       let reportFailure: (() => void) | undefined;
       let stateDir = "";
-      const waiting = createDeferred<void>();
+      const waiting = createDeferred();
+      const held = createDeferred();
       const waitForIdle = admission.waitForGatewayRootWorkIdle;
       vi.spyOn(admission, "waitForGatewayRootWorkIdle").mockImplementationOnce((params) => {
         const drain = waitForIdle(params);
@@ -179,6 +187,33 @@ describe("agent exec retained-state ownership", () => {
             } finally {
               root.release();
             }
+            if (rejected && thrown) {
+              const info = {
+                runId: "test",
+                sessionId: "test",
+                step: "cleanup",
+                log: { warn: vi.fn() },
+              };
+              const reject = () =>
+                runOwnedAgentCleanup({
+                  ...info,
+                  oneShotCliRun: rejected !== "normal",
+                  cleanup: async () => {
+                    throw thrown;
+                  },
+                });
+              if (rejected === "timeout") {
+                await runAgentCleanupStep({ ...info, timeoutMs: 1, cleanup: () => held.promise });
+              }
+              if (rejected === "mixed") {
+                recordAgentCleanupFailure();
+              }
+              if (rejected === "nested") {
+                await createAgentCleanupScope().run(reject);
+              } else {
+                await reject();
+              }
+            }
             if (thrown) {
               throw thrown;
             }
@@ -194,7 +229,8 @@ describe("agent exec retained-state ownership", () => {
           waiting.promise.then(() => "waiting"),
           command.then(() => "returned"),
         ]);
-        const reportedEarly = !retained && !late && !thrown;
+        const reportedEarly =
+          !retained && !late && (!thrown || rejected === "timeout" || rejected === "mixed");
         expect.soft(first).toBe(reportedEarly ? "returned" : "waiting");
         expect(process.env.OPENCLAW_STATE_DIR).toBe(reportedEarly ? previousStateDir : stateDir);
         if (late) {
@@ -245,6 +281,7 @@ describe("agent exec retained-state ownership", () => {
           );
         }
       } finally {
+        held.resolve();
         sibling.release();
         custody?.release();
         if (stateDir) {
