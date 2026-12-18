@@ -44,7 +44,12 @@ they can give a sender more or fewer tools than the fallback policy.
 Reply buttons created by the agent follow the same checks as a Slack
 message from you. For other buttons, shortcuts, and modals that queue an
 agent turn, OpenClaw rechecks access and refreshes your Slack profile
-before the turn starts. If Slack can't load your profile, rules that match
+before the turn starts. OpenClaw stops the request if Slack reports that your
+account is deactivated or if the conversation moves to another agent or
+session. It never redirects a queued interaction to the new destination.
+For modals, the channel and workspace must agree with the session.
+
+If Slack can't load your profile, rules that match
 your user ID can still apply. If OpenClaw can't confirm your tool permissions,
 including [elevated access](/tools/elevated), it stops the request.
 Try again when Slack can load your profile.
@@ -54,8 +59,10 @@ can't start it, OpenClaw can use the button's private response to let you
 know. Send your request as a message if the button is gone.
 
 OpenClaw acknowledges shortcuts and modal submissions to Slack before it
-checks whether it can queue the request. Only the registered Slack channel
-can start an agent turn from these interactions.
+checks whether it can queue the request. If a message shortcut fails before
+the agent starts, OpenClaw can use Slack's private response to let you know
+while you still have access. Only the registered Slack channel can start an
+agent turn from these interactions.
 
 ## Huddles
 

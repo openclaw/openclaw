@@ -198,7 +198,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
   type ShortcutProfile = {
     senderId: string;
     initialName?: string;
-    profileFailure?: "once" | "ongoing" | "nameless";
+    profileFailure?: "once" | "ongoing" | "nameless" | "deactivated";
     global?: boolean;
   };
   const { createSlackShortcut } = await loadBundledPluginFacade<{
@@ -535,7 +535,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       await expect(addChannelAllowFromStoreEntry(pairing)).resolves.toMatchObject({
         changed: true,
       });
-      const scenarios: (ShortcutProfile & { retire?: "stop" | "replace"; refuse?: boolean })[] = [
+      const scenarios: (ShortcutProfile & {
+        retire?: "stop" | "replace" | "reassign";
+        refuse?: boolean;
+      })[] = [
         { senderId: "U12345678", initialName: "Ada" },
         { senderId: "U87654321", initialName: "Ada" },
         { senderId: "U22222222", profileFailure: "nameless" },
@@ -544,6 +547,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         { senderId: "U5", initialName: "Grace" },
         { senderId: "U5", initialName: "Grace", retire: "stop" },
         { senderId: "U5", initialName: "Grace", retire: "replace" },
+        { senderId: "U5", initialName: "Ada", retire: "reassign" },
+        { senderId: "U1", initialName: "Ada", profileFailure: "deactivated", refuse: true },
         { senderId: "U1", initialName: "Ada", profileFailure: "ongoing" },
         { senderId: "U5", initialName: "Ada", profileFailure: "once" },
         { senderId: "U5", initialName: "Ada", profileFailure: "ongoing", refuse: true },
@@ -577,6 +582,23 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 expect(revoked).toMatchObject({ changed: true, allowFrom: [] });
               }
             };
+          } else if (retire === "reassign") {
+            const reassigned: OpenClawConfig = {
+              ...config,
+              agents: {
+                ...config.agents,
+                ownership: "explicit",
+                entries: { ...config.agents?.entries, reception: {} },
+              },
+              bindings: [
+                {
+                  agentId: "reception",
+                  match: { channel, accountId, peer: { kind: "channel", id: "C1" } },
+                },
+                { agentId: "main", match: { channel, accountId } },
+              ],
+            };
+            beforeShortcutStart = async () => setRuntimeConfigSnapshot(reassigned);
           } else if (retire) {
             beforeShortcutStart = shortcut[retire];
           }
@@ -588,7 +610,13 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           }
           if (retire || refuse) {
             const outcome = await receipt.value.settled;
-            expect.soft(outcome).toMatchObject(retire || profile.global ? retired : stopped);
+            expect
+              .soft(outcome, `${profile.senderId} ${retire ?? profile.profileFailure ?? "revoked"}`)
+              .toMatchObject(
+                retire || profile.global || profile.profileFailure === "deactivated"
+                  ? retired
+                  : stopped,
+              );
           } else {
             await expectCompleted(
               receipt.value,
@@ -600,6 +628,9 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           }
         } finally {
           beforeShortcutStart = undefined;
+          if (retire === "reassign") {
+            setRuntimeConfigSnapshot(config);
+          }
           await shortcut.close();
         }
       }

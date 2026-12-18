@@ -12,6 +12,7 @@ import { parseSlackModalPrivateMetadata } from "../../modal-metadata.js";
 import { parseSlackTarget } from "../../target-parsing.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { authorizeSlackSystemEventSender } from "../auth.js";
+import { parseSlackChannelType } from "../channel-type.js";
 import type { SlackMonitorContext } from "../context.js";
 import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
@@ -42,21 +43,29 @@ type SlackModalEventHandlerArgs = { ack: () => Promise<void>; body: unknown } & 
 
 const OPENCLAW_MODAL_CALLBACK_PREFIX = "openclaw:";
 
-function resolveSlackModalSessionChannel(sessionKey: string, teamId: string) {
-  const { baseSessionKey } = parseThreadSessionSuffix(sessionKey);
+function resolveSlackModalSession(sessionKey: string, teamId: string) {
+  const { baseSessionKey, threadId } = parseThreadSessionSuffix(sessionKey);
   const route = parseAgentSessionKey(baseSessionKey)?.rest;
   const peer = route && /^slack:(?:channel|group):(.+)$/i.exec(route)?.[1];
   if (!peer) {
-    return undefined;
+    return { threadId };
   }
   try {
     const target = parseSlackTarget(peer);
-    if (target?.teamId && target.teamId.toUpperCase() !== teamId) {
+    if (
+      target?.kind !== "channel" ||
+      !/^[CG][A-Z0-9]+$/i.test(target.id) ||
+      (target.teamId && target.teamId.toUpperCase() !== teamId)
+    ) {
       return null;
     }
-    return target?.kind === "channel" && /^[CG][A-Z0-9]+$/i.test(target.id)
-      ? target.id.toUpperCase()
-      : undefined;
+    return {
+      channelId: target.id.toUpperCase(),
+      threadId,
+      workspaceKey: sessionKey
+        .toLowerCase()
+        .replace(`:${peer.toLowerCase()}`, `:${target.id.toLowerCase()}`),
+    };
   } catch {
     return null;
   }
@@ -111,6 +120,18 @@ export function registerModalLifecycleHandler(params: {
       const callbackId = typedBody.view?.callback_id ?? "unknown";
       const userId = typedBody.user?.id ?? "unknown";
       const viewId = typedBody.view?.id;
+      const session = metadata.sessionKey
+        ? resolveSlackModalSession(metadata.sessionKey, eventScope?.teamId ?? runtimeCtx.teamId)
+        : undefined;
+      if (
+        session === null ||
+        (session?.channelId &&
+          ((metadata.channelId && metadata.channelId.toUpperCase() !== session.channelId) ||
+            parseSlackChannelType(metadata.channelType) === "im"))
+      ) {
+        runtimeCtx.runtime.log?.("slack:interaction drop modal reason=invalid-session-room");
+        return;
+      }
       const inputs = summarizeSlackViewState(typedBody.view?.state?.values);
       const resolveModalSessionRouting = async (): Promise<{
         agentId: string;
@@ -275,21 +296,17 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      const sessionChannelId =
-        !sessionRouting.channelId && !eventScope && metadata.sessionKey
-          ? resolveSlackModalSessionChannel(metadata.sessionKey, runtimeCtx.teamId)
-          : undefined;
-      if (sessionChannelId === null) {
-        runtimeCtx.runtime.log?.("slack:interaction drop modal reason=invalid-session-room");
-        return;
-      }
-      const channelId = sessionRouting.channelId ?? sessionChannelId;
+      const channelId = sessionRouting.channelId ?? (eventScope ? undefined : session?.channelId);
       const auth = await authorizeSlackSystemEventSender({
         ctx: runtimeCtx,
         eventScope,
         senderId: userId,
         channelId,
-        channelType: sessionChannelId ? undefined : channelId ? sessionRouting.channelType : "im",
+        channelType: sessionRouting.channelId
+          ? sessionRouting.channelType
+          : channelId
+            ? undefined
+            : "im",
         expectedSenderId: metadata.userId,
         interactiveEvent: true,
       });
@@ -310,6 +327,7 @@ export function registerModalLifecycleHandler(params: {
         channelName: auth.channelName,
         senderName: auth.senderName,
         sessionOnly: !sessionRouting.channelId && sessionRouting.channelType !== "im",
+        modalSession: metadata.sessionKey === sessionRouting.sessionKey ? session : undefined,
       });
       if (!runtimeCtx.isRuntimePolicyCurrent()) {
         return;

@@ -5,6 +5,7 @@ import { createSlackTokenCacheKey } from "./client.js";
 import { readLruMapEntry, writeLruMapEntry } from "./monitor/lru-map-cache.js";
 
 export type SlackUserProfile = {
+  inactive?: true;
   displayName?: string;
   realName?: string;
   handle?: string;
@@ -56,6 +57,9 @@ export async function resolveSlackUserProfile(
     ...(params.token ? { token: params.token } : {}),
     user: params.userId,
   });
+  if (params.refresh && user?.deleted === true) {
+    return { inactive: true };
+  }
   const profile = user?.profile;
   const entry: SlackUserProfile = {
     displayName: normalizeOptionalString(profile?.display_name),

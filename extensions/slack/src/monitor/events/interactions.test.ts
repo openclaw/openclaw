@@ -1,3 +1,5 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { encodeSlackApprovalAction } from "../../approval-actions.js";
@@ -184,6 +186,26 @@ function shortcutBody() {
     action_ts: "100.200",
   };
 }
+function messageShortcutBody() {
+  return {
+    ...shortcutBody(),
+    type: "message_action" as const,
+    callback_id: "summarize-message",
+    trigger_id: "456.trigger",
+    response_url: "https://hooks.slack.test/response",
+    message_ts: "200.300",
+    message: {
+      type: "message" as const,
+      user: "U456",
+      ts: "200.300",
+      text: "Selected message",
+      thread_ts: "200.100",
+    },
+    user: { id: "U123", name: "ada", team_id: "T9" },
+    channel: { id: "C1", name: "ops" },
+    action_ts: "200.400",
+  };
+}
 function confirmation(text: string) {
   return { type: "context", elements: [{ type: "mrkdwn", text }] };
 }
@@ -304,24 +326,7 @@ describe("registerSlackInteractionEvents", () => {
     await getShortcutHandler()({
       ack,
       context: { teamId: "T9" },
-      body: {
-        ...shortcutBody(),
-        type: "message_action",
-        callback_id: "summarize-message",
-        trigger_id: "456.trigger",
-        response_url: "https://hooks.slack.test/response",
-        message_ts: "200.300",
-        message: {
-          type: "message",
-          user: "U456",
-          ts: "200.300",
-          text: "Selected message",
-          thread_ts: "200.100",
-        },
-        user: { id: "U123", name: "ada", team_id: "T9" },
-        channel: { id: "C1", name: "ops" },
-        action_ts: "200.400",
-      },
+      body: messageShortcutBody(),
     });
     expectSessionEvent("ops", "agent:ops:slack:channel:C1", "U123");
     expect(captureInteraction.mock.calls[0]?.[2]?.context.SenderName).toBe("Ada Lovelace");
@@ -391,6 +396,48 @@ describe("registerSlackInteractionEvents", () => {
       expect(dispatchPlugin).not.toHaveBeenCalled();
     }
   });
+
+  it.each(["unstarted", "started", "committed", "delivered", "retired", "revoked", "reassigned"])(
+    "limits private shortcut feedback to unstarted failures with current access (%s)",
+    async (phase) => {
+      const settled = createDeferred<Awaited<ReturnType<typeof enqueueEvent>["settled"]>>();
+      enqueueEvent.mockReturnValueOnce({
+        id: "shortcut",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: settled.promise,
+      });
+      let allowed = true;
+      const { ctx, getShortcutHandler, resolveSessionKey } = setupInteractions({
+        isChannelAllowed: () => allowed,
+      });
+      await getShortcutHandler()({ ack, body: messageShortcutBody(), respond });
+      expect(ack).toHaveBeenCalledOnce();
+      expect(enqueueEvent).toHaveBeenCalledOnce();
+      expect(respond).not.toHaveBeenCalled();
+      allowed = phase !== "revoked";
+      ctx.isInstallationCurrent = () => phase !== "retired";
+      if (phase === "reassigned") {
+        resolveSessionKey.mockResolvedValue({ agentId: "main", sessionKey: "agent:main:main" });
+      }
+      settled.resolve({
+        status: "failed",
+        executionStarted: phase === "started",
+        delivered: phase === "delivered",
+        previouslyCommitted: phase === "committed" ? true : undefined,
+        error: "Profile unavailable",
+      });
+      await nextTurn();
+      if (phase === "unstarted") {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          ...PRIVATE_REPLY,
+          text: "This shortcut didn't reach the agent. Send your request as a message.",
+        });
+      } else {
+        expect(respond).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("acknowledges mismatched shortcuts before dropping them", async () => {
     const order: string[] = [];
@@ -1401,34 +1448,81 @@ describe("registerSlackInteractionEvents", () => {
     });
   });
 
-  it("keeps a workspace-qualified modal in its session room when DMs are disabled", async () => {
+  it.each([false, true])(
+    "keeps a workspace-qualified modal in its session room with DMs disabled (explicit channel: %s)",
+    async (explicit) => {
+      const teamId = "T11111111";
+      const userId = "U12345678";
+      const sessionKey =
+        "agent:main:slack:channel:team:t11111111:channel:c01234567:thread:1712345678.123456";
+      let allowed = true;
+      const { ctx, submit, resolveSessionKey } = setupInteractions({
+        installationIdentity: { kind: "workspace", teamId },
+        dmEnabled: false,
+        isChannelAllowed: (room) =>
+          allowed && room.teamId === teamId && room.channelId === "C01234567",
+      });
+      Object.assign(ctx, { teamId });
+      resolveSessionKey.mockResolvedValue({
+        agentId: "main",
+        sessionKey: "agent:main:slack:channel:c01234567:thread:1712345678.123456",
+      });
+      await submit(
+        modalView(
+          { callback_id: "openclaw:routing_form" },
+          {
+            sessionKey,
+            userId,
+            channelId: explicit ? "C01234567" : undefined,
+          },
+        ),
+        userId,
+      );
+      expectSessionEvent("main", sessionKey, userId);
+      const source = captureInteraction.mock.calls[0]?.[2];
+      expect(source?.context).toMatchObject({
+        ChatType: "channel",
+        ChatId: "C01234567",
+        GroupSpace: teamId,
+      });
+      if (explicit) {
+        expect(eventOptions().deliveryContext).toHaveProperty("to", "channel:C01234567");
+      } else {
+        expect(eventOptions().deliveryContext).not.toHaveProperty("to", expect.any(String));
+      }
+      await expect(source?.reauthorize()).resolves.toEqual({ senderName: undefined });
+      expect(resolveSessionKey).toHaveBeenCalledWith(
+        expect.objectContaining({ threadTs: "1712345678.123456" }),
+      );
+      allowed = false;
+      await expect(source?.reauthorize()).resolves.toBe(false);
+    },
+  );
+
+  it.each([
+    ["T11111111", "C87654321"],
+    ["T22222222", "C01234567"],
+  ])("drops a modal whose explicit room disagrees with session %s/%s", async (team, room) => {
     const teamId = "T11111111";
     const userId = "U12345678";
-    const sessionKey =
-      "agent:main:slack:channel:team:t11111111:channel:c01234567:thread:1712345678.123456";
-    let allowed = true;
     const { ctx, submit } = setupInteractions({
       installationIdentity: { kind: "workspace", teamId },
-      dmEnabled: false,
-      isChannelAllowed: (room) =>
-        allowed && room.teamId === teamId && room.channelId === "C01234567",
     });
     Object.assign(ctx, { teamId });
     await submit(
-      modalView({ callback_id: "openclaw:routing_form" }, { sessionKey, userId }),
+      modalView(
+        { callback_id: "openclaw:routing_form" },
+        {
+          sessionKey: `agent:main:slack:channel:team:${team}:channel:${room}:thread:1712345678.123456`,
+          channelId: "C01234567",
+          channelType: "channel",
+          userId,
+        },
+      ),
       userId,
     );
-    expectSessionEvent("main", sessionKey, userId);
-    const source = captureInteraction.mock.calls[0]?.[2];
-    expect(source?.context).toMatchObject({
-      ChatType: "channel",
-      ChatId: "C01234567",
-      GroupSpace: teamId,
-    });
-    expect(eventOptions().deliveryContext).not.toHaveProperty("to", expect.any(String));
-    await expect(source?.reauthorize()).resolves.toEqual({ senderName: undefined });
-    allowed = false;
-    await expect(source?.reauthorize()).resolves.toBe(false);
+    expect(ack).toHaveBeenCalledOnce();
+    expectNotCalled(dispatchPlugin, captureInteraction, enqueueEvent);
   });
 
   it("does not route a modal for another workspace as a direct message", async () => {

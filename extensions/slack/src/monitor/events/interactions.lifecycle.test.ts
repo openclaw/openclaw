@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
+import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   clearRuntimeConfigSnapshot,
@@ -199,6 +200,66 @@ describe("Slack interaction lifecycle", () => {
       }
     },
   );
+
+  it.each([
+    ["200.100", "agent:main:main"],
+    ["C1", "agent:ops:other"],
+  ])(
+    "checks binding %s without renewing it and refuses a new destination",
+    async (id, replacement) => {
+      const service = getSessionBindingService();
+      let targetSessionKey = "agent:ops:main";
+      using inspected = vi
+        .spyOn(service, "inspectByConversationAsync")
+        .mockImplementation(async (conversation) => ({
+          status: "available",
+          binding:
+            conversation.conversationId === id
+              ? {
+                  bindingId: "current",
+                  targetSessionKey,
+                  targetKind: "session",
+                  conversation,
+                  status: "active",
+                  boundAt: 1,
+                }
+              : null,
+        }));
+      using touched = vi.spyOn(service, "touchAsync").mockResolvedValue(undefined);
+      const { getHandler, resolveSessionKey } = setupInteractions();
+      resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
+      await getHandler()({ ...interaction(), body: actionBody({}, { threadTs: "200.100" }) });
+      expect(captureInteraction).toHaveBeenCalledWith("ops", targetSessionKey, expect.anything());
+      expect(touched).toHaveBeenCalledOnce();
+      const source = captureInteraction.mock.calls[0]?.[2];
+      await expect(source?.reauthorize()).resolves.toBeTruthy();
+      targetSessionKey = replacement;
+      await expect(source?.reauthorize()).resolves.toBe(false);
+      expect(inspected).toHaveBeenLastCalledWith(expect.objectContaining({ conversationId: id }));
+      inspected.mockResolvedValueOnce({ status: "unavailable" });
+      await expect(source?.reauthorize()).rejects.toThrow("current conversation binding");
+      expect(touched).toHaveBeenCalledOnce();
+      expect(enqueueSessionEventMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("refuses a deactivated sender even when the fresh Slack profile still has a name", async () => {
+    const monitor = createMonitorTestContext();
+    const user = { id: "U123", name: "Ada" };
+    const info = vi
+      .fn()
+      .mockResolvedValueOnce({ user })
+      .mockResolvedValue({
+        user: { ...user, deleted: true },
+      });
+    Object.assign(monitor.app.client, { users: { info } });
+    const { getHandler } = setupInteractions({ resolveUserName: monitor.resolveUserName });
+    await getHandler()(interaction());
+    const source = captureInteraction.mock.calls[0]?.[2];
+    expect(source?.context).toMatchObject({ SenderId: user.id, SenderName: user.name });
+    await expect(source?.reauthorize()).resolves.toBe(false);
+    expect(info).toHaveBeenCalledTimes(2);
+  });
 
   it("rechecks channel access for the original actor when a queued interaction starts", async () => {
     let allowed = true;

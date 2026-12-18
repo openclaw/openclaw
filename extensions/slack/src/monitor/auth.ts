@@ -358,6 +358,9 @@ export async function authorizeSlackSystemEventSender(params: {
   if (params.refreshSender && senderInfo?.error && isTransientSlackApiError(senderInfo.error)) {
     senderInfo = await params.ctx.resolveUserName(senderId, params.eventScope, "fresh");
   }
+  if (params.refreshSender && senderInfo?.inactive) {
+    return { allowed: false, reason: "inactive-sender", channelType, channelName };
+  }
   const ingressChannelType = channelType ?? "channel";
 
   if (ingressChannelType === "im") {

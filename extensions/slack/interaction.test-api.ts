@@ -18,7 +18,7 @@ export function createSlackShortcut(params: {
   actionTs: string;
   senderId: string;
   initialName?: string;
-  profileFailure?: "once" | "ongoing" | "nameless";
+  profileFailure?: "once" | "ongoing" | "nameless" | "deactivated";
   global?: boolean;
 }) {
   const queue = createChannelIngressQueueForTests<Parameters<SlackIngressQueue["enqueue"]>[1]>({
@@ -59,7 +59,12 @@ export function createSlackShortcut(params: {
   } else {
     lookup.mockRejectedValueOnce(new Error("Profile unavailable"));
   }
-  if (params.profileFailure === "nameless") {
+  if (params.profileFailure === "deactivated") {
+    lookup.mockResolvedValue({
+      ok: true,
+      user: { id: params.senderId, name: "Ada", deleted: true },
+    });
+  } else if (params.profileFailure === "nameless") {
     lookup.mockResolvedValue({ ok: true, user: { id: params.senderId } });
   } else if (params.profileFailure) {
     const outage = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");

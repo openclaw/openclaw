@@ -25,6 +25,7 @@ export function createSlackSystemEventRouteResolver(params: {
     senderId?: string | null;
     threadTs?: string | null;
     eventScope?: SlackEventScope;
+    revalidate?: true;
   }) => {
     const channelId = normalizeOptionalString(event.channelId) ?? "";
     const senderId = normalizeOptionalString(event.senderId) ?? "";
@@ -62,10 +63,12 @@ export function createSlackSystemEventRouteResolver(params: {
       isDirectMessage ? `user:${senderId}` : channelId,
       event.eventScope,
     );
+    const touchBinding = !event.revalidate;
     const threadBindingRoute =
       !event.eventScope && threadTs
         ? await resolveRuntimeConversationBindingRouteAsync({
             route,
+            touchBinding,
             conversation: {
               channel: "slack",
               accountId: params.accountId,
@@ -75,17 +78,25 @@ export function createSlackSystemEventRouteResolver(params: {
           })
         : null;
     const runtimeRoute = event.eventScope
-      ? { route, bindingRecord: null, boundSessionKey: undefined }
+      ? { route, bindingRecord: null, boundSessionKey: undefined, bindingOwnerAvailable: true }
       : threadBindingRoute?.boundSessionKey || threadBindingRoute?.bindingRecord
         ? threadBindingRoute
         : await resolveRuntimeConversationBindingRouteAsync({
             route,
+            touchBinding,
             conversation: {
               channel: "slack",
               accountId: params.accountId,
               conversationId: baseConversationId,
             },
           });
+    if (
+      event.revalidate &&
+      (threadBindingRoute?.bindingOwnerAvailable === false ||
+        runtimeRoute.bindingOwnerAvailable === false)
+    ) {
+      throw new Error("Slack could not confirm the current conversation binding");
+    }
     if (runtimeRoute.boundSessionKey) {
       return runtimeRoute.route;
     }

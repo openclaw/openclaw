@@ -21,7 +21,7 @@ export function registerSlackInteractionEvents(params: {
   const captureRoute = bindSlackInteractionCapture(ctx);
   registerSlackBlockActionHandler({ ...params, captureRoute });
   params.ctx.app.shortcut(/.+/, async (args: SlackShortcutHandlerArgs) => {
-    const { ack, body } = args;
+    const { ack, body, respond } = args;
     await ack();
     const runtimeContext = await params.ctx.readRuntimeContext();
     const eventScope = resolveSlackInteractionEventScope(runtimeContext, args, "shortcut");
@@ -118,7 +118,23 @@ export function registerSlackInteractionEvents(params: {
     runtimeContext.runtime.log?.(
       `slack:interaction ${interactionType} callback=${callbackId} user=${userId} channel=${channelId ?? "direct"}`,
     );
-    await enqueueSlackInteractionEvent(eventPayload, route, contextKey, runtimeContext.runtime.log);
+    await enqueueSlackInteractionEvent(
+      eventPayload,
+      route,
+      contextKey,
+      runtimeContext.runtime.log,
+      messageBody?.response_url && respond
+        ? async () => {
+            if (await route.canRespond()) {
+              await respond({
+                text: "This shortcut didn't reach the agent. Send your request as a message.",
+                response_type: "ephemeral",
+                replace_original: false,
+              });
+            }
+          }
+        : undefined,
+    );
   });
 
   for (const interactionType of ["view_submission", "view_closed"] as const) {

@@ -142,7 +142,7 @@ type SlackSessionTitleParams = Omit<SlackSessionStatusParams, "status"> & {
   title: string;
 };
 
-type SlackUserInfo = { name?: string; imageUrl?: string; error?: unknown };
+type SlackUserInfo = { name?: string; imageUrl?: string; error?: unknown; inactive?: true };
 
 const SLACK_CHANNEL_CACHE_MAX_ENTRIES = 1024;
 const SLACK_AVATAR_CACHE_MAX_ENTRIES = 128;
@@ -450,6 +450,9 @@ function createSlackMonitorContextFields(
             });
       if (!profile) {
         return {};
+      }
+      if (profile.inactive) {
+        return { inactive: true };
       }
       const name = profile.displayName || profile.realName || profile.handle;
       return { name, imageUrl: profile.imageUrl };

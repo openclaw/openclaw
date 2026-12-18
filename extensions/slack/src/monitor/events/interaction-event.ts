@@ -167,8 +167,11 @@ function formatSlackInteractionSystemEvent(payload: Record<string, unknown>): st
 }
 
 type SessionEventOptions = Parameters<PluginRuntime["system"]["enqueueSessionEvent"]>[1];
-export type SlackInteractionEventRoute = Pick<SessionEventOptions, "agentId" | "sessionKey"> &
-  Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
+export type SlackInteractionEventRoute = {
+  target: Pick<SessionEventOptions, "agentId" | "sessionKey"> &
+    Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
+  canRespond: () => Promise<boolean>;
+};
 
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
   return captureSlackInteractionEventRoute.bind(
@@ -218,6 +221,7 @@ async function captureSlackInteractionEventRoute(
     senderAuthentication: "verified" | "asserted";
     senderName?: string;
     sessionOnly?: boolean;
+    modalSession?: { threadId?: string; workspaceKey?: string };
     channelId?: string;
     channelType?: SlackMessageEvent["channel_type"];
     channelName?: string;
@@ -280,7 +284,9 @@ async function captureSlackInteractionEventRoute(
       reply: { to: to ?? "" },
       message: { rawBody: "" },
     });
-    const expectedTarget = await system.captureChannelInteractionTargetV1(agentId, sessionKey, {
+    const interaction: Parameters<
+      ChannelInteractionBindingV1["captureChannelInteractionTargetV1"]
+    >[2] = {
       context,
       reauthorize: async () => {
         const current = await readCurrent();
@@ -300,7 +306,22 @@ async function captureSlackInteractionEventRoute(
         if (
           !auth.allowed ||
           auth.channelType !== channelType ||
-          (current.allowNameMatching && auth.channelName !== channelName) ||
+          (current.allowNameMatching && auth.channelName !== channelName)
+        ) {
+          return false;
+        }
+        const destination = await current.resolveSlackSystemEventRoute({
+          channelId,
+          channelType,
+          senderId,
+          threadTs: threadTs ?? source.modalSession?.threadId,
+          eventScope,
+          revalidate: true,
+        });
+        if (
+          destination.agentId !== agentId ||
+          (destination.sessionKey !== sessionKey &&
+            (eventScope || destination.sessionKey !== source.modalSession?.workspaceKey)) ||
           !ctx.isInstallationCurrent() ||
           !current.isRuntimePolicyCurrent()
         ) {
@@ -324,12 +345,20 @@ async function captureSlackInteractionEventRoute(
         }
         return { senderName: auth.senderName };
       },
-    });
-    return {
+    };
+    const expectedTarget = await system.captureChannelInteractionTargetV1(
       agentId,
       sessionKey,
-      expectedTarget,
-      deliveryContext: { channel: "slack", accountId, to, threadId: threadTs },
+      interaction,
+    );
+    return {
+      target: {
+        agentId,
+        sessionKey,
+        expectedTarget,
+        deliveryContext: { channel: "slack", accountId, to, threadId: threadTs },
+      },
+      canRespond: async () => Boolean(await interaction.reauthorize()),
     };
   } catch (error) {
     ctx.runtime.log?.(`slack:interaction follow-up capture refused: ${String(error)}`);
@@ -350,7 +379,7 @@ export async function enqueueSlackInteractionEvent(
       {
         contextKey,
         createIfMissing: true,
-        ...route,
+        ...route.target,
       },
     );
     const accepted = await receipt.accepted;
