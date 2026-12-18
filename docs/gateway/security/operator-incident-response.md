@@ -25,7 +25,7 @@ sidebarTitle: "Incident response"
 
 ### Audit
 
-1. Check Gateway logs with `openclaw logs` (or `openclaw --profile <profile> logs` for a named profile). Default files are under the selected state directory's `logs/` directory, unless `logging.file` overrides it; see [log locations](/logging#where-logs-live).
+1. Check Gateway logs with `openclaw logs` (or `openclaw --profile <profile> logs` for a named profile). Default files are under the selected state directory's `logs/` directory, unless `logging.file` overrides it; see [log locations](/gateway/logging#where-logs-live).
 2. With the Gateway stopped, use the [local trajectory export](/cli/sessions#export-a-trajectory-bundle) on the Gateway host to review the affected session from its agent database.
    Keep the bundle private and check it for sensitive data before sharing.
 3. Review recent config changes that could have widened access: `gateway.bind`, `gateway.auth`, DM/group policies, `tools.elevated`, plugin changes.

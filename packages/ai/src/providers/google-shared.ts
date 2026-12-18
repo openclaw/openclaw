@@ -7,7 +7,7 @@ import {
   type ThinkingConfig,
   ThinkingLevel,
 } from "@google/genai";
-import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
+import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
 import { googleFlashSupportsMinimalThinking } from "../transports/google-thinking-level.js";
@@ -170,7 +170,7 @@ export function buildGoogleGenerateContentParams<T extends GoogleApiType>(
 }
 
 export function buildGoogleGenerationConfig(
-  model: Pick<Model, "id" | "reasoning" | "maxTokens">,
+  model: Pick<Model, "id" | "reasoning" | "maxTokens" | "thinkingLevelMap">,
   thinking: GoogleThinkingOptions | undefined,
   maxTokens: number | undefined,
 ): Pick<GenerateContentConfig, "maxOutputTokens" | "thinkingConfig"> {
@@ -192,7 +192,7 @@ export function buildGoogleGenerationConfig(
           ? getGoogleThinkingLevel(level, model)
           : ThinkingLevel.THINKING_LEVEL_UNSPECIFIED;
       } else if (thinking.budgetTokens !== undefined) {
-        if (isGoogleGemini3ThinkingLevelModel(model.id) && thinking.budgetTokens >= 0) {
+        if (isGoogleThinkingLevelModel(model) && thinking.budgetTokens >= 0) {
           const budget = thinking.budgetTokens;
           thinkingConfig.thinkingLevel = getGoogleThinkingLevel(
             budget === 0 ? "minimal" : budget <= 2048 ? "low" : budget <= 8192 ? "medium" : "high",
@@ -262,7 +262,7 @@ function buildGoogleThinking(
     if (isGemma4Model(model)) {
       return { enabled: true, level: ThinkingLevel.HIGH };
     }
-    return isGoogleGemini3ThinkingLevelModel(model.id)
+    return isGoogleThinkingLevelModel(model)
       ? { enabled: true }
       : { enabled: true, budgetTokens: -1 };
   }
@@ -275,10 +275,10 @@ function buildGoogleThinking(
     return { enabled: true, level: "XHIGH" };
   }
   const effort = (
-    clampedReasoning === "max" ? "high" : clampedReasoning
+    clampedReasoning === "max" || clampedReasoning === "xhigh" ? "high" : clampedReasoning
   ) as ClampedGoogleThinkingLevel;
 
-  if (interactions || isGoogleGemini3ThinkingLevelModel(model.id) || isGemma4Model(model)) {
+  if (interactions || isGoogleThinkingLevelModel(model) || isGemma4Model(model)) {
     return {
       enabled: true,
       level: getGoogleThinkingLevel(effort, model),
@@ -318,8 +318,10 @@ export function buildGoogleInteractionsSimpleThinking<T extends GoogleApiType>(
   return buildGoogleThinking(model, options, true);
 }
 
-function getDisabledGoogleThinkingConfig(model: Pick<Model, "id">): ThinkingConfig {
-  if (isGoogleGemini3ThinkingLevelModel(model.id)) {
+function getDisabledGoogleThinkingConfig(
+  model: Pick<Model, "id" | "thinkingLevelMap">,
+): ThinkingConfig {
+  if (isGoogleThinkingLevelModel(model)) {
     return {
       thinkingLevel: googleFlashSupportsMinimalThinking(model.id)
         ? ThinkingLevel.MINIMAL
