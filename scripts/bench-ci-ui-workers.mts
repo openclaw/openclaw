@@ -344,9 +344,10 @@ export async function main() {
           id,
           workers,
           overlap,
-          intervals: intervals.map((interval) => ({
-            ...interval,
-            file: path.relative(root, interval.file).split(path.sep).join("/"),
+          intervals: intervals.map(({ file, startTime, endTime }) => ({
+            file: path.relative(root, file).split(path.sep).join("/"),
+            startTime,
+            endTime,
           })),
           cases: expected,
           execution,
