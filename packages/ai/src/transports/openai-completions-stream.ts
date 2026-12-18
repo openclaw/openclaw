@@ -77,24 +77,33 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
   } | null;
 };
 
-function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
-  const tc = toolCall as Record<string, unknown> | undefined;
-  if (!tc) {
-    return undefined;
+function extractToolCallThoughtSignature(toolCall: ChatCompletionChunk.Choice.Delta.ToolCall) {
+  const tc = asOptionalRecord(toolCall);
+  const google = asOptionalRecord(asOptionalRecord(tc?.extra_content)?.google);
+  const signature = readNonEmptyStringPreservingWhitespace(google?.thought_signature);
+  if (signature) {
+    return { thoughtSignature: signature, thoughtSignatureFormat: "google" } as const;
   }
-  const extra = (tc.extra_content as Record<string, unknown> | undefined)?.google as
-    | Record<string, unknown>
-    | undefined;
-  return (
-    readNonEmptyStringPreservingWhitespace(extra?.thought_signature) ??
-    readNonEmptyStringPreservingWhitespace(
-      (tc.function as { thought_signature?: unknown } | undefined)?.thought_signature,
-    ) ??
-    readNonEmptyStringPreservingWhitespace(tc.thought_signature) ??
-    readNonEmptyStringPreservingWhitespace(
-      asOptionalRecord(tc.provider_specific_fields)?.thought_signature,
-    )
+  const fn = readNonEmptyStringPreservingWhitespace(
+    asOptionalRecord(tc?.function)?.thought_signature,
   );
+  if (fn) {
+    return { thoughtSignature: fn, thoughtSignatureFormat: "function" } as const;
+  }
+  const direct = readNonEmptyStringPreservingWhitespace(tc?.thought_signature);
+  if (direct) {
+    return { thoughtSignature: direct, thoughtSignatureFormat: "tool_call" } as const;
+  }
+  const provider = readNonEmptyStringPreservingWhitespace(
+    asOptionalRecord(tc?.provider_specific_fields)?.thought_signature,
+  );
+  if (provider) {
+    return {
+      thoughtSignature: provider,
+      thoughtSignatureFormat: "provider_specific_fields",
+    } as const;
+  }
+  return undefined;
 }
 
 function usageCounters(usage: ChatCompletionChunk["usage"]) {
@@ -550,7 +559,7 @@ export async function processCompletionsStream(
               name: toolCall.function?.name || "",
               arguments: {},
               partialJson: "",
-              ...(deltaSig ? { thoughtSignature: deltaSig } : {}),
+              ...deltaSig,
             };
             encryptedReasoning.rememberToolCall(block.id, block);
             toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
@@ -573,7 +582,7 @@ export async function processCompletionsStream(
             block.name = toolCall.function.name;
           }
           if (deltaSig && !conflictingId) {
-            block.thoughtSignature = deltaSig;
+            Object.assign(block, deltaSig);
           }
           const toolArgumentsDelta = toolCall.function?.arguments;
           if (toolArgumentsDelta) {

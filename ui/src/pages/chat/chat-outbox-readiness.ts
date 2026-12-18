@@ -3,15 +3,21 @@ import {
   GatewayProtocolRequestTimeoutError,
 } from "@openclaw/gateway-client/browser";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
+import {
+  hasValidQueuedRoutingSessionKey,
+  sameQueuedDeliveryVersion,
+} from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import {
   scopedAgentListParamsForRefreshTarget,
+  visibleStoredSessionMatches,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import {
+  areStoredUiSessionKeysEquivalent,
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
@@ -24,6 +30,7 @@ import {
 } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import {
+  storedChatSendHoldReason,
   chatSendHoldReason,
   chatOfflineQueueStorageError,
   surfaceChatDeliveryFailure,
@@ -31,24 +38,63 @@ import {
 import { formatConnectError } from "./connect-error.ts";
 import { isChatBusy, reconcileChatRunFromSessionRow } from "./run-lifecycle.ts";
 
+export type StoredChatOutboxReadiness =
+  | "stop"
+  | "blocked"
+  | "continue"
+  | { status: "send"; item: ChatQueueItem };
+
 export async function reconcileStoredChatOutboxHead(
   host: ChatHost,
   outbox: StoredChatOutbox,
   item: ChatQueueItem,
   client: NonNullable<ChatHost["client"]>,
-  connectionEpoch: number | undefined,
+  ownerIsCurrent: () => boolean,
   scheduleRetry: (delayMs: number) => void,
   reconcileActiveRun = false,
-): Promise<"blocked" | "continue" | "send"> {
+): Promise<StoredChatOutboxReadiness> {
+  const storageFailed = (): "stop" => {
+    if (ownerIsCurrent()) {
+      surfaceChatDeliveryFailure(
+        host,
+        outbox.sessionKey,
+        outbox.agentId,
+        chatOfflineQueueStorageError(),
+        { routingSessionKey: item.routingSessionKey },
+      );
+    }
+    return "stop";
+  };
+  if (!ownerIsCurrent()) {
+    return "stop";
+  }
+  if (!hasValidQueuedRoutingSessionKey(item, outbox)) {
+    const held = updateQueuedMessage(host, item.id, (entry) => ({
+      ...entry,
+      sendState: "held",
+      sendError: t("chat.queue.destinationMismatch"),
+    }));
+    return !ownerIsCurrent() ? "stop" : held ? "blocked" : storageFailed();
+  }
+  const route = item.routingSessionKey ?? outbox.sessionKey;
+  const matches =
+    item.routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  const keysMatch =
+    item.routingSessionKey === undefined
+      ? areStoredUiSessionKeysEquivalent
+      : areUiSessionKeysEquivalent;
+  const holdReason =
+    item.routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
+  if (holdReason(host, route, false, outbox.agentId)) {
+    return "blocked";
+  }
   if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined || item.queueMode) {
-    return "send";
+    return { status: "send", item };
   }
   if (!reconcileActiveRun) {
     const row =
       !isUiGlobalSessionKey(outbox.sessionKey) || host.sessions.state.agentId === outbox.agentId
-        ? host.sessions.state.result?.sessions.find((session) =>
-            areUiSessionKeysEquivalent(session.key, outbox.sessionKey),
-          )
+        ? host.sessions.state.result?.sessions.find((session) => keysMatch(session.key, route))
         : undefined;
     if (row && isSessionRunStateActive(row)) {
       return "blocked";
@@ -58,44 +104,39 @@ export async function reconcileStoredChatOutboxHead(
   const runGeneration = host.chatRunLifecycleGeneration;
   const sessionId = host.currentSessionId;
   const sessions = host.sessions;
-  const visible = visibleSessionMatches(host, outbox.sessionKey, outbox.agentId);
+  const visible = matches(host, route, outbox.agentId);
   const readRecoveryAgentId = () => {
     if (outbox.agentId || isUiGlobalSessionKey(outbox.sessionKey)) {
       return outbox.agentId;
     }
     const held = sessionId
       ? host.sessionsResult?.sessions.find(
-          (row) =>
-            row.sessionId === sessionId && areUiSessionKeysEquivalent(row.key, outbox.sessionKey),
+          (row) => row.sessionId === sessionId && keysMatch(row.key, route),
         )
       : undefined;
     return scopedAgentListParamsForRefreshTarget(host, {
-      sessionKey: outbox.sessionKey,
+      sessionKey: route,
       agentId: held?.agentId ?? (held ? (host.sessionsResultAgentId ?? undefined) : undefined),
     }).agentId;
   };
   const recoveryAgentId = readRecoveryAgentId();
   const observation =
     visible && runId && sessionId && recoveryAgentId
-      ? sessions.observeRow({ key: outbox.sessionKey, agentId: recoveryAgentId }, () => {})
+      ? sessions.observeRow({ key: route, agentId: recoveryAgentId }, () => {})
       : undefined;
   const reconcile = observation?.captureReconcile();
-  const isCurrent = () =>
-    host.client === client &&
-    host.connectionEpoch === connectionEpoch &&
-    host.connected &&
-    !chatSendHoldReason(host, outbox.sessionKey, false, outbox.agentId);
+  const isCurrent = () => ownerIsCurrent() && !holdReason(host, route, false, outbox.agentId);
   const ownsRecovery = () =>
     isCurrent() &&
     host.sessions === sessions &&
     host.currentSessionId === sessionId &&
     readRecoveryAgentId() === recoveryAgentId &&
-    visibleSessionMatches(host, outbox.sessionKey, outbox.agentId);
+    matches(host, route, outbox.agentId);
   try {
     const history = await client.request<ChatHistoryResult>(
       "chat.history",
       {
-        sessionKey: outbox.sessionKey,
+        sessionKey: route,
         ...(isUiGlobalSessionKey(outbox.sessionKey) && outbox.agentId
           ? { agentId: outbox.agentId }
           : {}),
@@ -103,6 +144,9 @@ export async function reconcileStoredChatOutboxHead(
       },
       { timeoutMs: DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS },
     );
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
     if (!isCurrent()) {
       return "blocked";
     }
@@ -113,30 +157,40 @@ export async function reconcileStoredChatOutboxHead(
     const row = history.sessionInfo;
     if (item.sessionId && item.sessionId !== (row?.sessionId ?? history.sessionId)) {
       const error = "The conversation changed. Review this message before retrying.";
-      updateQueuedMessage(host, item.id, (entry) => ({
+      const retained = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,
         sendState: "failed",
         sendError: error,
       }));
-      surfaceChatDeliveryFailure(host, outbox.sessionKey, outbox.agentId, error);
+      if (!retained) {
+        return storageFailed();
+      }
+      if (!ownerIsCurrent()) {
+        return "stop";
+      }
+      surfaceChatDeliveryFailure(host, outbox.sessionKey, outbox.agentId, error, {
+        routingSessionKey: item.routingSessionKey,
+      });
       return "blocked";
     }
     if (!row || row.hasActiveRun === true || isSessionRunStateActive(row)) {
       return "blocked";
     }
     const targetSessionId = row.sessionId ?? history.sessionId;
-    if (
-      !item.sessionId &&
-      targetSessionId &&
-      !updateQueuedMessage(host, item.id, (entry) => ({ ...entry, sessionId: targetSessionId }))
-    ) {
-      surfaceChatDeliveryFailure(
-        host,
-        outbox.sessionKey,
-        outbox.agentId,
-        chatOfflineQueueStorageError(),
-      );
-      return "blocked";
+    // Carry our accepted binding into the drain's version fence; unrelated writes still invalidate it.
+    let accepted = current;
+    if (!item.sessionId && targetSessionId) {
+      const bound = updateQueuedMessage(host, item.id, (entry) => ({
+        ...entry,
+        sessionId: targetSessionId,
+      }));
+      if (!bound) {
+        return storageFailed();
+      }
+      accepted = bound;
+    }
+    if (!ownerIsCurrent()) {
+      return "stop";
     }
     if (
       reconcile &&
@@ -146,9 +200,12 @@ export async function reconcileStoredChatOutboxHead(
       ownsRecovery() &&
       host.chatRunId === runId &&
       host.chatRunLifecycleGeneration === runGeneration &&
-      visibleSessionMatches(host, outbox.sessionKey, outbox.agentId)
+      matches(host, route, outbox.agentId)
     ) {
       const result = reconcile(row);
+      if (!ownerIsCurrent()) {
+        return "stop";
+      }
       if (
         !ownsRecovery() ||
         result.status !== "current" ||
@@ -167,15 +224,21 @@ export async function reconcileStoredChatOutboxHead(
       ) {
         return "blocked";
       }
+      if (!ownerIsCurrent()) {
+        return "stop";
+      }
       if (!ownsRecovery()) {
         return "blocked";
       }
       clearPendingQueueItemsForRun(host, runId);
     }
-    return visibleSessionMatches(host, outbox.sessionKey, outbox.agentId) && isChatBusy(host)
+    return matches(host, route, outbox.agentId) && isChatBusy(host)
       ? "blocked"
-      : "send";
+      : { status: "send", item: accepted };
   } catch (error) {
+    if (!ownerIsCurrent()) {
+      return "stop";
+    }
     if (!isCurrent()) {
       return "blocked";
     }
@@ -196,13 +259,16 @@ export async function reconcileStoredChatOutboxHead(
         sendState: "failed",
         sendError: message,
       }));
-      surfaceChatDeliveryFailure(
-        host,
-        outbox.sessionKey,
-        outbox.agentId,
-        retained ? message : chatOfflineQueueStorageError(),
-      );
-      return retained ? "continue" : "blocked";
+      if (!retained) {
+        return storageFailed();
+      }
+      if (!ownerIsCurrent()) {
+        return "stop";
+      }
+      surfaceChatDeliveryFailure(host, outbox.sessionKey, outbox.agentId, message, {
+        routingSessionKey: item.routingSessionKey,
+      });
+      return "continue";
     }
     return "blocked";
   } finally {
