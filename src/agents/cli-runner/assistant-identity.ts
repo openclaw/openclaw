@@ -74,7 +74,8 @@ export function resolveCliAssistantRows(params: {
   sourceReplyWasDelivered: boolean;
 }): {
   text: string;
-  commentary?: boolean;
+  phase?: CliNativeReply["phase"];
+  aborted?: true;
   nativeIdentity?: Pick<CliNativeReply, "cliSessionId" | "externalId">;
   nativeReplies: (CliNativeReply | CliPreToolText)[];
   sourceReplyCheckpointKey?: string;
@@ -86,27 +87,25 @@ export function resolveCliAssistantRows(params: {
     replies = replies.filter((reply) => !mirrored.has(reply.text.trim()));
   }
   const receipt = params.sourceReplyWasDelivered ? output.sourceReplyCheckpoint : undefined;
-  const checkpointId = receipt?.resultId ?? output.resumeCheckpointId;
+  const finalNativeReply = output.finalNativeReplyId
+    ? replies.find((reply) => reply.externalId === output.finalNativeReplyId)
+    : undefined;
   const terminal =
-    !output.yielded &&
-    !output.terminalInterruption &&
-    checkpointId &&
-    params.cliSessionId &&
-    (params.finalMessageText || receipt)
+    !output.yielded && !output.terminalInterruption && receipt && params.cliSessionId
       ? {
-          text: params.finalMessageText ?? "",
-          commentary: false,
+          text: "",
           cliSessionId: params.cliSessionId,
-          externalId: checkpointId,
+          externalId: receipt.resultId,
         }
       : !params.sourceReplyWasDelivered && !output.pendingNativeText
-        ? replies.at(-1)
+        ? (finalNativeReply ?? replies.at(-1))
         : undefined;
   return {
     text: params.sourceReplyWasDelivered
       ? ""
       : (terminal?.text ?? (replies.length ? (output.pendingNativeText ?? "") : output.text)),
-    commentary: terminal?.commentary,
+    ...(terminal && "phase" in terminal ? { phase: terminal.phase } : {}),
+    ...(terminal && "aborted" in terminal ? { aborted: terminal.aborted } : {}),
     ...(terminal
       ? { nativeIdentity: { cliSessionId: terminal.cliSessionId, externalId: terminal.externalId } }
       : {}),

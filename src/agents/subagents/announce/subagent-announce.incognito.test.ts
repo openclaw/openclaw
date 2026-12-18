@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import {
   appendTranscriptMessage,
@@ -24,7 +23,6 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../../../sessions/session-controller.operation.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import {
@@ -33,6 +31,7 @@ import {
   type AgentHarnessCompletionCustody,
 } from "../../agent-harness-completion-custody.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { loadRequesterSessionEntry } from "./subagent-announce-delivery.runtime.js";
@@ -141,8 +140,7 @@ describe("selected incognito announcement requester", () => {
         sessionId,
         ...(closed ? { lifecycleRevision: "original" } : {}),
       });
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
+      const gate = createEnteredGate();
       const injected: string[] = [];
       const target = captureSessionTarget({
         storeScope: actor.path,
@@ -175,8 +173,7 @@ describe("selected incognito announcement requester", () => {
           isAvailable: () => true,
           queueMessage: async (text, _options, assertCurrent) => {
             if (closed) {
-              entered.resolve();
-              await resume.promise;
+              await gate.hold();
             }
             assertCurrent();
             injected.push(text);
@@ -210,13 +207,9 @@ describe("selected incognito announcement requester", () => {
       );
       try {
         if (closed) {
-          await awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "Wake settled before injection preparation",
-          );
+          await gate.waitForEntry(pending, "Wake settled before injection preparation");
           actor.closeSession(sessionKey);
-          resume.resolve();
+          gate.release();
         }
         await expect(pending).resolves.toMatchObject(
           closed
@@ -233,7 +226,7 @@ describe("selected incognito announcement requester", () => {
           );
         }
       } finally {
-        resume.resolve();
+        gate.release();
         try {
           await pending;
         } finally {

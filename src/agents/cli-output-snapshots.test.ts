@@ -308,3 +308,33 @@ describe("Claude CLI assistant snapshots", () => {
     expect(deltas).toEqual([]);
   });
 });
+
+it("consumes distinct native text blocks once even when their words match", () => {
+  const live: string[] = [];
+  const parser = createClaudeParser({ onAssistantDelta: ({ text }) => live.push(text) });
+  const snapshot = (uuid: string) => ({
+    ...claudePartialSnapshot("provider-message", [{ type: "text", text: "Again.\n" }]),
+    session_id: "native-session",
+    parent_tool_use_id: null,
+    uuid,
+  });
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native-session" },
+      claudeTextDelta("Again.\n"),
+      snapshot("block-one"),
+      snapshot("block-one"),
+      snapshot("block-two"),
+      "",
+    ),
+  );
+  expect(live).toEqual(["Again.\n", "Again.\nAgain.\n"]);
+  parser.push(
+    joinJsonlFrames(
+      { type: "result", subtype: "success", is_error: false, result: "Again.\n" },
+      "",
+    ),
+  );
+  parser.finish();
+  expect(parser.getOutput()?.text).toBe("Again.\nAgain.");
+});

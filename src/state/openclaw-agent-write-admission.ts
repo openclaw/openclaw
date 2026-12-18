@@ -47,6 +47,8 @@ type ReservationTiming = AgentDatabaseWriteTiming & {
 
 const MAX_BACKGROUND_DEFERRAL_MS = 5_000;
 
+export type AgentBackgroundWriteBudget = { deferredMs: number };
+
 function acquireAgentDatabaseWriter<T, Prepared>(
   prepared: Prepared | undefined,
   prepare: () => Promise<Prepared>,
@@ -80,6 +82,18 @@ function acquireAgentDatabaseWriter<T, Prepared>(
 
 function currentHolder(storePath: string) {
   return admission.queues.get(storePath)?.holders?.at(-1)?.timing;
+}
+
+export function hasActiveOpenClawAgentWriteReservation(
+  options: OpenClawAgentDatabaseOptions,
+): boolean {
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  const canonicalPath = getSqliteDatabaseAdmissionSourceForPath(pathname)?.canonicalPath;
+  return (
+    admission.acquisition !== undefined ||
+    admission.queues.has(pathname) ||
+    (canonicalPath !== undefined && admission.queues.has(canonicalPath))
+  );
 }
 
 function observeBlockingWriter(storePath: string, observed: ReservationTiming): void {
@@ -427,23 +441,28 @@ export async function runOpenClawAgentWorkerWrite<T>(
   run: () => Promise<T>,
   timing?: AgentDatabaseWriteTiming,
   signal?: AbortSignal,
-  priority?: "background",
+  priority?: "background" | AgentBackgroundWriteBudget,
   caller?: WorkerReservationCaller,
   concurrentBoardReads?: "transcript-only",
 ): Promise<T> {
-  if (priority === "background") {
+  const budget = priority === "background" ? { deferredMs: 0 } : priority;
+  if (budget && budget.deferredMs < MAX_BACKGROUND_DEFERRAL_MS) {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
-    const deadline = performance.now() + MAX_BACKGROUND_DEFERRAL_MS;
     let queue = admission.queues.get(storePath);
     while (queue?.drainPromise) {
-      const remaining = deadline - performance.now();
+      const remaining = MAX_BACKGROUND_DEFERRAL_MS - budget.deferredMs;
       if (
         remaining <= 0 ||
         (!currentHolder(storePath)?.worker && isActiveStoreWriter(admission.queues, storePath))
       ) {
         break;
       }
-      await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
+      const waitingAt = performance.now();
+      try {
+        await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
+      } finally {
+        budget.deferredMs += performance.now() - waitingAt;
+      }
       queue = admission.queues.get(storePath);
     }
   }

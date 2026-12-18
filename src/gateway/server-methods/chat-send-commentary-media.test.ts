@@ -92,7 +92,6 @@ it.for([
   "completion",
   "mixed-text",
   "mixed-media",
-  "mixed-display",
   "unrelated-rewrite",
   "target-rewrite",
   "gc-during-preparation",
@@ -163,10 +162,8 @@ it.for([
       : revoked || aborted || gcDuringPreparation
         ? [mediaUrl, `${mediaUrl}/second`]
         : [mediaUrl];
-    const mixedDisplay = scenario === "mixed-display";
-    const mixed = scenario === "mixed-text" || scenario === "mixed-media" || mixedDisplay;
-    const finalMediaUrl =
-      scenario === "mixed-media" || mixedDisplay ? `${mediaUrl}/final` : undefined;
+    const mixed = scenario === "mixed-text" || scenario === "mixed-media";
+    const finalMediaUrl = scenario === "mixed-media" ? `${mediaUrl}/final` : undefined;
     const authoredUrls = [...mediaUrls, ...(finalMediaUrl ? [finalMediaUrl] : [])];
     const finalText = "Final result";
     const saveRemoteMedia = wrapStoreSaveRemoteMedia(mediaFetch.saveRemoteMedia);
@@ -371,21 +368,13 @@ it.for([
           message: attachSessionTranscriptRunId(
             buildAssistantMessage({
               model: { api: "openai-responses", provider: "openai", id: "gpt-5.6-luna" },
-              content: mixedDisplay
-                ? [textBlock(`${progressText}${finalText}\nMEDIA:${finalMediaUrl}`)]
-                : content,
+              content,
               stopReason: "toolUse",
               usage: buildUsageWithNoCost({}),
             }),
             runId,
           ),
-          prepareAssistantTranscriptMessage: (written, sourceText) =>
-            dispatch.prepareAssistantTranscriptMessage(
-              mixedDisplay
-                ? Object.assign({}, written, { openclawDisplayContent: content })
-                : written,
-              sourceText,
-            ),
+          prepareAssistantTranscriptMessage: dispatch.prepareAssistantTranscriptMessage,
         });
         if (message?.role !== "assistant") {
           throw new Error("Expected prepared assistant");
@@ -583,17 +572,6 @@ it.for([
           finalContent.filter((block) => block?.type === "text").map((block) => block?.text),
         ).toEqual(["Before", "After", finalText]);
         expect(fetchedUrls).toEqual(authoredUrls);
-        if (mixedDisplay) {
-          const finalOnly = displayBlocks(
-            readDisplayed().filter(
-              (row) => asOptionalRecord(row.openclawStreamFallback)?.source !== "segment",
-            ),
-          );
-          expect(
-            finalOnly.filter((block) => block?.type === "text").map((block) => block?.text),
-          ).toEqual([finalText]);
-          expect(finalOnly.filter((block) => block?.type === "image")).toHaveLength(1);
-        }
       }
       if (scenario === "completion" || scenario === "cache-miss") {
         expect(cleanupSettled).toBe(true);

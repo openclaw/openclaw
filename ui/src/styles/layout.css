@@ -1030,6 +1030,11 @@ div.shell.shell--onboarding {
   margin-top: var(--sidebar-session-link-padding-block);
 }
 
+.sidebar-recent-session--nest {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .sidebar-session-root-drop {
   position: absolute;
   z-index: 2;

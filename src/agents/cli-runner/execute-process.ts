@@ -102,6 +102,7 @@ export async function executeCliProcess(params: {
   logOutputText: boolean;
   cliTurnStartedAt: number;
   observeForkSuccessor: (sessionId: string) => void;
+  onNativeReplySession?: (sessionId: string) => void;
   options?: ExecuteCliProcessOptions;
 }): Promise<CliOutput> {
   const context = params.context;
@@ -286,26 +287,23 @@ export async function executeCliProcess(params: {
           params.events.assistantSource.nativeReplies?.delete(externalId);
           params.options?.onNativeReplyRejected?.(externalId);
         },
+        onNativeReplyPhase: params.options?.onNativeReplyPhase,
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
+            // The native model already replied even if delivery is buffered or suppressed.
+            params.onNativeReplySession?.(reply.cliSessionId);
             rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
           }
-          if (!params.toolTracking.shouldSuppressAssistantOutput()) {
-            const answerRange =
-              reply.answerStart === undefined
-                ? []
-                : [{ start: reply.answerStart, end: reply.text.length }];
+          if (
+            params.options?.onNativeReply &&
+            !params.toolTracking.shouldSuppressAssistantOutput()
+          ) {
             const text = applyPluginTextReplacements(
               reply.text,
               context.backendResolved.textTransforms?.output,
-              answerRange,
             );
-            params.options?.onNativeReply?.({
-              ...reply,
-              text,
-              ...(reply.answerStart !== undefined && { answerStart: answerRange[0]?.start }),
-            });
+            params.options.onNativeReply(text === reply.text ? reply : { ...reply, text });
           }
         },
         onObservedModel: observeBackendModel,

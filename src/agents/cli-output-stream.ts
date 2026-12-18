@@ -66,6 +66,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   let pendingClaudeText = "";
   let currentClaudeMessageId: string | undefined;
   let currentClaudeMessageText = "";
+  let nativeSnapshotStart = 0;
+  let nativeSnapshotEnd = 0;
   let pendingNativeText: string | undefined;
   const nativeReplies = createClaudeNativeReplies(
     params,
@@ -146,12 +148,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     flushPendingClaudeText("commentary");
   };
 
-  const emitClaudeVisibleText = (delta: string, nativeId?: string) => {
+  const emitClaudeVisibleText = (delta: string) => {
     if (!delta) {
       return;
-    }
-    if (delta.trim()) {
-      nativeReplies.observeVisibleText(nativeId);
     }
     if (classifyClaudeCommentary) {
       pendingClaudeText += delta;
@@ -173,7 +172,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   const routeTaggedReasoningDeltas = (
     deltas: Parameters<typeof projectCliTaggedReasoning>[0]["deltas"],
     currentText = currentTaggedReasoningText,
-    nativeId?: string,
   ) => {
     currentTaggedReasoningText = projectCliTaggedReasoning({
       deltas,
@@ -181,7 +179,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       hasNativeThinking: Boolean(thinkingTracker.emittedText),
       onThinkingDelta: params.onThinkingDelta,
       onVisibleText: emitClaudeVisibleText,
-      nativeId,
     });
   };
 
@@ -201,6 +198,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     currentMessageHadToolUse = false;
     currentClaudeMessageId = messageId;
     currentClaudeMessageText = "";
+    nativeSnapshotStart = 0;
+    nativeSnapshotEnd = 0;
   };
 
   const finalStreamedMessageText = () =>
@@ -322,11 +321,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     return true;
   };
 
-  const resetReplySegment = (preserveNativeReplies = false) => {
-    if (preserveNativeReplies) {
-      nativeReplies.startSegment();
-    } else {
+  const resetReplySegment = (completed = false) => {
+    if (completed) {
       nativeReplies.reset();
+    } else {
+      nativeReplies.startSegment();
     }
     segmentStart = assistantText.length;
     currentMessageStart = segmentStart;
@@ -365,6 +364,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     }
     let nativeSource: string | false = false;
     let nativeId: string | undefined;
+    let nativeTextBlock = false;
     observeSessionId(parsed);
     usage = usageObserver.observe(parsed, usage);
     const assistant =
@@ -384,6 +384,22 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         currentClaudeMessageId ??= messageId;
       }
       nativeId = pickCliResumeCheckpointId({ backend, providerId, parsed });
+      const content = assistant.content;
+      nativeTextBlock = Boolean(
+        nativeId &&
+        typeof assistant.id === "string" &&
+        assistant.id &&
+        assistant.stop_reason === null &&
+        Array.isArray(content) &&
+        content.length === 1 &&
+        isRecord(content[0]) &&
+        content[0].type === "text" &&
+        typeof content[0].text === "string" &&
+        !isClaudeSyntheticNoResponse(parsed),
+      );
+      if (nativeTextBlock && nativeId !== resumeCheckpointId) {
+        nativeSnapshotStart = nativeSnapshotEnd;
+      }
       resumeCheckpointId = nativeId ?? resumeCheckpointId;
       nativeSource = nativeReplies.record(
         parsed,
@@ -434,16 +450,28 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       pendingNativeText = "";
     }
     if (stopHook) {
-      resetReplySegment(stopHook === "boundary");
+      resetReplySegment();
     }
 
     const result = parseClaudeCliJsonlResult({ backend, providerId, parsed, sessionId, usage });
     if (result) {
+      const completedResponse = claudeStreamJson
+        ? nativeReplies.complete(parsed, !result.errorText && !result.terminalFailure)
+        : undefined;
+      if (
+        completedResponse?.messageId &&
+        completedResponse.messageId === currentClaudeMessageId &&
+        nativeSnapshotEnd > 0 &&
+        nativeSnapshotEnd === currentClaudeMessageText.length
+      ) {
+        result.text = currentClaudeMessageText.trimEnd();
+      }
+      const finalNativeReplyId = completedResponse?.finalNativeReplyId;
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
       const nativeAbort =
         result.terminalFailure?.reason === "turn_stopped" &&
-        (result.terminalFailure.terminalReason === "aborted_tools" ||
-          result.terminalFailure.terminalReason === "aborted_streaming");
+        (result.terminalFailure?.terminalReason === "aborted_tools" ||
+          result.terminalFailure?.terminalReason === "aborted_streaming");
       if (!nativeAbort) {
         pendingNativeText &&= "";
       }
@@ -497,18 +525,12 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       preToolText = undefined;
       const finalMessageText = result.text || finalStreamedMessageText();
       const completedInterim = interim && completedText;
-      const visibleInterim =
-        interim &&
-        prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply.disposition ===
-          "visible";
-      if (visibleInterim) {
-        nativeReplies.acceptHeldAnswer(finalMessageText);
-      }
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
         ...(accepted?.length ? { preToolText: accepted } : {}),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
+        ...(finalNativeReplyId ? { finalNativeReplyId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };
       if (!stoppedTurn || nextText) {
@@ -523,7 +545,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (textParts.length > 1 || output?.textParts || interim) {
           settled.textParts = textParts;
           const answers = output?.answerTextParts ?? [];
-          if (completedInterim && visibleInterim) {
+          if (
+            completedInterim &&
+            prepareAgentRunTerminalReply({ rawText: finalMessageText }).terminalReply
+              .disposition === "visible"
+          ) {
             settled.answerTextParts = [...answers, partIndex];
           } else if (answers.length) {
             settled.answerTextParts = answers;
@@ -545,7 +571,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       if (completedInterim) {
         params.onCompletedReply?.(completedInterim, partIndex);
       }
-      resetReplySegment();
+      resetReplySegment(true);
       return;
     }
 
@@ -586,7 +612,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       backend,
       providerId,
       parsed,
-      previousText: currentClaudeMessageText,
+      previousText: nativeTextBlock
+        ? currentClaudeMessageText.slice(nativeSnapshotStart)
+        : currentClaudeMessageText,
     });
     if (delta) {
       currentClaudeMessageText += delta;
@@ -594,17 +622,17 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (streamEvent) {
           pendingNativeText = pendingNativeText?.concat(delta);
         }
-        routeTaggedReasoningDeltas(
-          taggedReasoningRouter.push(delta),
-          undefined,
-          nativeSource ? nativeId : undefined,
-        );
+        routeTaggedReasoningDeltas(taggedReasoningRouter.push(delta));
         if (streamEvent) {
           return;
         }
       } else {
         emitClaudeVisibleText(delta);
       }
+    }
+
+    if (nativeTextBlock) {
+      nativeSnapshotEnd = currentClaudeMessageText.length;
     }
 
     if (trackMissingText && nativeSource && currentClaudeMessageText) {
@@ -620,22 +648,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       // The native row can arrive before its stop reason, including before a tool call.
       if (nativeId && sessionId && coveredThrough > previousEnd) {
         params.onNativeReplyStreamed?.(nativeId, sessionId, coveredThrough);
-      }
-    }
-
-    if (claudeStreamJson && assistant) {
-      const content = Array.isArray(assistant.content) ? assistant.content : [];
-      for (const block of content) {
-        if (!isRecord(block) || !isClaudeToolUseBlockType(block.type)) {
-          continue;
-        }
-        const toolCallId = typeof block.id === "string" ? block.id.trim() : "";
-        const name = typeof block.name === "string" ? block.name.trim() : "";
-        if (toolCallId && name) {
-          nativeReplies.markCommentary(
-            claudeSnapshotEndsAtTool(content, toolCallId) ? undefined : nativeId,
-          );
-        }
       }
     }
 
@@ -657,9 +669,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         const atToolBoundary =
           claudeStreamJson &&
           (!assistant || claudeSnapshotEndsAtTool(assistant.content, tool.toolCallId));
-        if (claudeStreamJson && !assistant) {
-          nativeReplies.markCommentary();
-        }
         if (atToolBoundary) {
           const offset = Math.max(coveredThrough, currentMessageStart);
           if (trackMissingText && offset < assistantText.length) {

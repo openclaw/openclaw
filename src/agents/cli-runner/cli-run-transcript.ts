@@ -38,10 +38,9 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
-import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
 import {
   extractAssistantTranscriptSourceText,
-  parseAssistantTextSignature,
+  type AssistantPhase,
 } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
@@ -68,7 +67,12 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { cacheCoverageFields, unmeasuredCacheInput, USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  cacheCoverageFields,
+  mergeCacheTelemetry,
+  unmeasuredCacheInput,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import {
   cliAssistantItemId,
   cliInterimAssistantItemId,
@@ -104,14 +108,17 @@ export function collectCliNativeReplies(
         const report = formatReport?.(reply.text);
         const earlier = reply.line !== undefined && replies.get(reply.externalId);
         const retained = earlier ? { ...reply, line: earlier.line ?? 0 } : reply;
-        replies.set(
-          reply.externalId,
-          report && report !== reply.text
-            ? { ...retained, text: report, answerStart: undefined }
-            : retained,
-        );
+        replies.set(reply.externalId, report ? { ...retained, text: report } : retained);
       },
       onNativeReplyRejected: (externalId: string) => replies.delete(externalId),
+      onNativeReplyPhase: (externalIds: readonly string[], phase: AssistantPhase) => {
+        for (const id of externalIds) {
+          const reply = replies.get(id);
+          if (reply && !reply.aborted) {
+            reply.phase = phase;
+          }
+        }
+      },
     },
     persistFailed: (error: unknown) =>
       persistCliAssistantTranscript({
@@ -207,6 +214,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
     counters.contextUsage ??= { state: "unavailable" };
     let unmeasured = unmeasuredCacheInput(counters);
     for (const { model, usage } of params.childUsage.calls) {
+      counters.cacheTelemetry = mergeCacheTelemetry(counters, usage);
       unmeasured += unmeasuredCacheInput(usage);
       const rates = ratesFor(model);
       const cost = rates && estimateTranscriptUsageCost(usage, rates);
@@ -255,8 +263,8 @@ export async function persistCliAssistantTranscript(params: {
   nativeIdentity?: { cliSessionId: string; externalId: string };
   sourceReplyCheckpointKey?: string;
   interim?: true;
-  commentary?: boolean;
-  answerStart?: number;
+  phase?: AssistantPhase;
+  aborted?: true;
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
   /** The switch view this run's reseed was served; the final reply records it. */
@@ -269,6 +277,7 @@ export async function persistCliAssistantTranscript(params: {
   terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
 }> {
   const { runParams } = params;
+  const stopReason = params.aborted ? "aborted" : params.stopReason;
   const writeTarget = {
     agentId: runParams.agentId,
     storePath: runParams.storePath ?? runParams.sessionTarget?.storePath,
@@ -318,8 +327,8 @@ export async function persistCliAssistantTranscript(params: {
           : {
               nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
               interim: true as const,
-              commentary: reply.commentary,
-              answerStart: reply.answerStart,
+              phase: reply.phase,
+              aborted: reply.aborted,
             }),
         stopReason: params.stopReason,
         timestamp: reply.timestamp,
@@ -351,7 +360,7 @@ export async function persistCliAssistantTranscript(params: {
         : cliAssistantItemId(runParams.runId);
   const narration =
     params.narrationOffset === undefined ? undefined : { endTurn: false, excludeFromContext: true };
-  const commentary = !usageOnly && (narration || params.commentary) && params.stopReason === "stop";
+  const phase = narration ? "commentary" : params.phase;
   const receipt = usageOnly
     ? { ...noReply, cliUsageWrite: "recorded" as const }
     : { owned: true, idempotencyKey };
@@ -377,57 +386,13 @@ export async function persistCliAssistantTranscript(params: {
             inputProvenance: runParams.inputProvenance,
             message: write.message,
           }),
-          prepareAssistantTranscriptMessage: (written, sourceText) => {
-            let prepared = written;
-            const answerStart = params.answerStart;
-            if (
-              !commentary &&
-              params.stopReason === "stop" &&
-              answerStart !== undefined &&
-              answerStart > 0 &&
-              answerStart < params.text.length &&
-              Reflect.get(written, "phase") === undefined &&
-              !Array.isArray(Reflect.get(written, ASSISTANT_DISPLAY_CONTENT_FIELD))
-            ) {
-              const textBlocks = written.content.filter((block) => block.type === "text");
-              const block = textBlocks.length === 1 ? textBlocks[0] : undefined;
-              if (block?.text === params.text && !parseAssistantTextSignature(block)?.phase) {
-                prepared = Object.assign({}, written, {
-                  [ASSISTANT_DISPLAY_CONTENT_FIELD]: written.content.flatMap<unknown>((entry) =>
-                    entry === block
-                      ? [
-                          {
-                            ...block,
-                            text: block.text.slice(0, answerStart),
-                            textSignature: JSON.stringify({
-                              v: 1,
-                              id: idempotencyKey,
-                              phase: "commentary",
-                            }),
-                          },
-                          {
-                            ...block,
-                            text: block.text.slice(answerStart),
-                            textSignature: JSON.stringify({ v: 1, phase: "final_answer" }),
-                          },
-                        ]
-                      : [entry],
-                  ),
-                });
-              }
-            }
-            return runParams.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
-          },
+          prepareAssistantTranscriptMessage: runParams.prepareAssistantTranscriptMessage,
         });
-        if (message && (narration || commentary)) {
+        if (message && narration) {
           const replacementText = extractAssistantTranscriptSourceText(message);
           const fallback =
-            commentary || (replacementText && replacementText !== params.text)
-              ? {
-                  source: "segment",
-                  itemId: idempotencyKey,
-                  ...(replacementText !== undefined && { replacementText }),
-                }
+            replacementText && replacementText !== params.text
+              ? { source: "segment", itemId: idempotencyKey, replacementText }
               : undefined;
           message = Object.assign(
             {},
@@ -441,6 +406,10 @@ export async function persistCliAssistantTranscript(params: {
               runId: runParams.runId,
               hidden,
               inputProvenance: runParams.inputProvenance,
+              assistantPhase:
+                !usageOnly && stopReason === "stop" && phase === "commentary"
+                  ? { phase, itemId: idempotencyKey }
+                  : undefined,
               message,
             })
           : null;
@@ -462,7 +431,7 @@ export async function persistCliAssistantTranscript(params: {
             id: params.modelId,
           },
           content: usageOnly ? [] : [{ type: "text", text: params.text }],
-          stopReason: params.stopReason,
+          stopReason,
           usage: params.usage ?? buildUsageWithNoCost({}),
           timestamp: params.timestamp,
         }),

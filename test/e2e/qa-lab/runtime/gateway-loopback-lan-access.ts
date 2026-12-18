@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { WebSocket, type RawData } from "ws";
 import { PROTOCOL_VERSION } from "../../../../packages/gateway-protocol/src/index.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { clearSessionStoreCacheForTest } from "../../../../src/config/sessions/store-writer-state.js";
 import { pickPrimaryLanIPv4 } from "../../../../src/gateway/net.js";
 import { startGatewayServer, type GatewayServer } from "../../../../src/gateway/server.js";
@@ -114,7 +114,6 @@ export function assertGatewayLoopbackLanProof(proof: GatewayLoopbackLanProof): v
 function resetGatewayTestState(): void {
   resetAgentEventsForTest({ preserveListeners: true });
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
 }
 
