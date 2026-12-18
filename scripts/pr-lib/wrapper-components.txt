@@ -2768,6 +2768,7 @@ packages/ai/src/session-resources.ts
 packages/ai/src/stream.ts
 packages/ai/src/tool-arguments-replay.ts
 packages/ai/src/transcript-transform.ts
+packages/ai/src/transports/anthropic-prewarm.ts
 packages/ai/src/transports/host-policy.ts
 packages/ai/src/transports/json-unsafe-integers.ts
 packages/ai/src/transports/model-request-body.ts

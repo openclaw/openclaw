@@ -242,7 +242,12 @@ describe("adaptive CI prior restore", () => {
 
   it.each([
     { status: "in_progress", conclusion: null },
+    ...["pending", "queued", "requested", "waiting"].map((status) => ({
+      status,
+      conclusion: null,
+    })),
     { status: "completed", conclusion: "failure" },
+    { status: "in_progress", conclusion: null, freshStatus: "pending" },
     {
       status: "in_progress",
       conclusion: null,
@@ -356,6 +361,7 @@ describe("adaptive CI prior restore", () => {
   it("retains the workflow-completion cutoff for legacy artifact names", async () => {
     for (const state of [
       { status: "in_progress", conclusion: null },
+      { status: "pending", conclusion: null },
       { status: "completed", conclusion: "success", updatedAt: later },
     ]) {
       const f = fixture(state);

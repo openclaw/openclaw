@@ -376,7 +376,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_M3",
     "extensions/minimax/model-profiles/m3.yml",
-    { provider: "minimax", canonicalModelId: "MiniMax-M3", defaultThinkingLevels: ["adaptive"] },
+    {
+      provider: "minimax",
+      canonicalModelId: "MiniMax-M3",
+      defaultThinkingLevels: ["adaptive"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "KIMI_K3",

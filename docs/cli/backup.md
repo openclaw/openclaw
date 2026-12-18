@@ -30,6 +30,8 @@ Quoted archive paths and restore targets preserve leading and trailing whitespac
 directory names. Required paths must not be blank; `~/` expands from the effective
 OpenClaw home.
 
+`backup create --dry-run` reads shared-state metadata in place to build its plan.
+
 ```bash
 openclaw backup create
 openclaw backup create --output ~/Backups
