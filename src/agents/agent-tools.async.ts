@@ -68,5 +68,6 @@ export function createOpenClawCodingToolsAsync(
     ...options,
     unverifiedExecutionPolicy: true,
     readDelegationConfig: undefined,
+    goalWaitBinding: undefined,
   });
 }

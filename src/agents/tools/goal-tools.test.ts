@@ -1,4 +1,5 @@
 import path from "node:path";
+import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -13,6 +14,7 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "../../config/se
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { sqliteSchedulerClock } from "../../infra/sqlite-maintenance-fixture.test-support.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { resolveGoalWaitBinding } from "../goal-wait-invocation.js";
 import {
   createCreateGoalTool,
   createGetGoalTool,
@@ -66,6 +68,32 @@ async function createStoreConfig(runSessionKey = "global", entry: Partial<Sessio
   };
 }
 
+function propertiesOf(schema: unknown) {
+  if (!Type.IsObject(schema)) {
+    throw new Error("expected an object schema");
+  }
+  return schema.properties;
+}
+
+function withGoalWait<
+  T extends { runSessionKey: string; sessionAgentId: string; config: OpenClawConfig },
+>(options: T) {
+  const config: OpenClawConfig = {
+    ...options.config,
+    agents: { defaults: { experimental: { goalWait: true } } },
+  };
+  return {
+    ...options,
+    config,
+    goalWaitBinding: resolveGoalWaitBinding({
+      trigger: "user",
+      sessionKey: options.runSessionKey,
+      agentId: options.sessionAgentId,
+      config,
+    }),
+  };
+}
+
 function makeGoal(overrides: Partial<NonNullable<SessionEntry["goal"]>>) {
   return {
     schemaVersion: 1 as const,
@@ -89,7 +117,7 @@ describe("goal tools", () => {
     // gate on, the parameter is offered and the schema is reused per variant.
     const off = createCreateGoalTool({ agentSessionKey: "agent:one:main", config: {} });
     const offAgain = createCreateGoalTool({ agentSessionKey: "agent:two:main", config: {} });
-    expect(Object.keys(off.parameters.properties ?? {})).toEqual(["objective", "token_budget"]);
+    expect(Object.keys(propertiesOf(off.parameters))).toEqual(["objective", "token_budget"]);
     expect(offAgain.parameters).toBe(off.parameters);
     const on = createCreateGoalTool({
       agentSessionKey: "agent:one:main",
@@ -97,7 +125,7 @@ describe("goal tools", () => {
         agents: { defaults: { experimental: { goalCompletionVerification: true } } },
       } as OpenClawConfig,
     });
-    expect(Object.keys(on.parameters.properties ?? {})).toEqual([
+    expect(Object.keys(propertiesOf(on.parameters))).toEqual([
       "objective",
       "token_budget",
       "verify_completion",
@@ -236,15 +264,7 @@ describe("goal tools", () => {
 
   it("stores an explicit wait for an active goal and reports the stored budget", async () => {
     const { options, readGoal } = await createStoreConfig("global", { goal: makeGoal({}) });
-    const tool = createGoalWaitTool({
-      ...options,
-      // The host classification of an ordinary conversation turn.
-      goalWaitInvocation: "conversation",
-      config: {
-        ...options.config,
-        agents: { defaults: { experimental: { goalWait: true } } },
-      } as OpenClawConfig,
-    });
+    const tool = createGoalWaitTool(withGoalWait(options));
     const result = await tool.execute("call-wait", {
       seconds: 900,
       reason: "waiting for CI",
@@ -265,14 +285,7 @@ describe("goal tools", () => {
 
   it("refuses a second wait while one is stored and changes nothing", async () => {
     const { options, readGoal } = await createStoreConfig("global", { goal: makeGoal({}) });
-    const tool = createGoalWaitTool({
-      ...options,
-      goalWaitInvocation: "conversation",
-      config: {
-        ...options.config,
-        agents: { defaults: { experimental: { goalWait: true } } },
-      } as OpenClawConfig,
-    });
+    const tool = createGoalWaitTool(withGoalWait(options));
     const armed = await tool.execute("call-wait-1", { seconds: 900, reason: "waiting for CI" });
     expect(armed.details).toMatchObject({ status: "waiting" });
     const stored = readGoal()?.wait;
@@ -298,9 +311,6 @@ describe("goal tools", () => {
   });
 
   it("fails loudly without storing a wait when the switch is off or the goal is missing", async () => {
-    const enabled = {
-      agents: { defaults: { experimental: { goalWait: true } } },
-    } as OpenClawConfig;
     const withGoal = await createStoreConfig("global", { goal: makeGoal({}) });
     const disabled = await createGoalWaitTool({ ...withGoal.options }).execute("call-off", {
       seconds: 60,
@@ -310,24 +320,16 @@ describe("goal tools", () => {
     expect((disabled.details as { error: string }).error).toContain("goal_wait is disabled");
     expect(withGoal.readGoal()?.wait).toBeUndefined();
     const withoutGoal = await createStoreConfig("global");
-    const missing = await createGoalWaitTool({
-      ...withoutGoal.options,
-      goalWaitInvocation: "conversation",
-      config: { ...withoutGoal.options.config, ...enabled },
-    }).execute("call-missing", { seconds: 60, reason: "waiting for CI" });
+    const missing = await createGoalWaitTool(withGoalWait(withoutGoal.options)).execute(
+      "call-missing",
+      { seconds: 60, reason: "waiting for CI" },
+    );
     expect(missing.details).toMatchObject({ status: "error", error: "goal not found" });
   });
 
   it("refuses the wait once the count budget is spent and marks the goal", async () => {
     const { options, storePath } = await createStoreConfig("global", { goal: makeGoal({}) });
-    const tool = createGoalWaitTool({
-      ...options,
-      goalWaitInvocation: "conversation",
-      config: {
-        ...options.config,
-        agents: { defaults: { experimental: { goalWait: true } } },
-      } as OpenClawConfig,
-    });
+    const tool = createGoalWaitTool(withGoalWait(options));
     for (const [index, reason] of ["CI", "deploy", "review"].entries()) {
       const armed = await tool.execute(`call-${index}`, { seconds: 60, reason });
       expect(armed.details).toMatchObject({ status: "waiting" });

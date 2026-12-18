@@ -28,7 +28,7 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
-import { isGoalWaitInvocationEligible, type GoalWaitInvocation } from "../goal-wait-invocation.js";
+import type { GoalWaitBinding } from "../goal-wait-invocation.js";
 import { stringEnum } from "../schema/typebox.js";
 import { isSubagentEnvelopeSession } from "../subagents/spawn/subagent-capabilities.js";
 import {
@@ -45,12 +45,7 @@ type GoalToolOptions = {
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
-  /**
-   * Host classification of the run that assembled this tool surface. Absent
-   * means the adapter supplied no trustworthy invocation facts, which is
-   * refused exactly like a run the host classified as ineligible.
-   */
-  goalWaitInvocation?: GoalWaitInvocation;
+  goalWaitBinding?: GoalWaitBinding;
 };
 
 const GetGoalToolSchema = Type.Object({});
@@ -211,40 +206,11 @@ const GoalWaitToolSchema = Type.Object({
   ),
 });
 
-/**
- * A wait belongs to an eligible invocation on the session that owns the goal: the
- * host classification says the run is a top-level conversation turn, and the
- * session key plus stored entry say it is neither a cron run nor a subagent
- * envelope. Both facts are required and both are checked before any state
- * change (no wait, no timer, no budget), so a caller never stores a wait that
- * its own run cannot serve.
- *
- * The classification is the primary gate: an in-session automation runs under
- * its conversation's own key, so key shape alone cannot decide eligibility. The
- * key-shape check stays as an independent second gate so a misclassified or
- * unclassified adapter cannot widen the tool by omitting the classification.
- */
 export const GOAL_WAIT_UNWAKEABLE_RUN_REFUSAL =
-  "goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
+  "goal_wait requires an eligible invocation: only a top-level turn on the session that owns the goal may wait. Isolated cron runs and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.";
 
-/**
- * Whether this session can take the wake that a stored wait would arm.
- *
- * The rule is the dispatcher's own classification, not a second notion of
- * "session": refused are cron runs and *every* subagent-envelope session -
- * hidden, nested, incognito, a visible spawn and a child with an active binding
- * alike. Today the classification is key-shaped: an in-session automation that
- * runs under its conversation's own key is not yet distinguished here, which is
- * a known gap recorded in the ADR. Only a top-level session that owns the goal
- * may wait.
- */
-async function canTakeGoalWaitWake(params: {
-  sessionKey: string;
-  agentId: string;
-  storePath: string;
-  cfg: OpenClawConfig;
-}): Promise<boolean> {
-  const { sessionKey, cfg } = params;
+async function canTakeGoalWaitWake(params: GoalWaitBinding): Promise<boolean> {
+  const { sessionKey, config: cfg } = params;
   if (isCronRunSessionKey(sessionKey)) {
     return false;
   }
@@ -277,7 +243,8 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
     execute: async (_toolCallId, args) => {
       const params = args as Record<string, unknown>;
       const scope = resolveGoalSessionScope(options);
-      const settings = resolveGoalWaitSettings(options.config ?? {});
+      const binding = options.goalWaitBinding;
+      const settings = resolveGoalWaitSettings(binding?.config ?? options.config ?? {});
       if (!settings.enabled) {
         // Fails loudly instead of silently no-oping: with the switch off the tool
         // is not on the agent-facing surface, so reaching this is a caller error.
@@ -292,15 +259,7 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       // session must be able to take the wake. Both checks run before any state
       // change, so a refused run neither stores a wait nor arms a timer nor
       // spends wait budget.
-      if (
-        !isGoalWaitInvocationEligible(options.goalWaitInvocation) ||
-        !(await canTakeGoalWaitWake({
-          sessionKey: scope.sessionKey,
-          agentId: scope.agentId,
-          storePath: scope.storePath,
-          cfg: options.config ?? {},
-        }))
-      ) {
+      if (binding?.sessionKey !== scope.sessionKey || !(await canTakeGoalWaitWake(binding))) {
         return jsonResult({
           status: "error",
           code: "goal-wait-unwakeable-run",
@@ -324,9 +283,12 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       if (!request.ok) {
         return jsonResult({ status: "error", error: request.error });
       }
+      const { sessionKey, agentId, storePath } = binding;
       const result = await setSessionGoalWait({
-        ...scope,
-        actor: { type: "agent", id: scope.sessionKey },
+        sessionKey,
+        agentId,
+        storePath,
+        actor: { type: "agent", id: sessionKey },
         untilMs: request.untilMs,
         kind: request.kind,
         reason: texts.reason,
@@ -356,9 +318,9 @@ export function createGoalWaitTool(options: GoalToolOptions): AnyAgentTool {
       }
       const until = result.goal.wait?.untilMs ?? request.untilMs;
       armGoalWaitForSession({
-        sessionKey: scope.sessionKey,
-        storePath: scope.storePath,
-        agentId: scope.agentId,
+        sessionKey,
+        storePath,
+        agentId,
         untilMs: until,
         ...(result.goal.wait ? { setAtMs: result.goal.wait.setAtMs } : {}),
       });

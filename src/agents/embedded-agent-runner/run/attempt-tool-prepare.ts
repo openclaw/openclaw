@@ -5,7 +5,6 @@ import {
 import type { SessionPermissionMode } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { messageToolOwnsVisibleReply } from "../../../auto-reply/source-reply-delivery-mode.js";
 import { captureRuntimeConfig } from "../../../config/runtime-source-projection.js";
-import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import type { DiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isEmbeddedMode } from "../../../infra/embedded-mode.js";
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
@@ -31,7 +30,7 @@ import { loadPairedComputerUseAvailabilityForSurface } from "../../computer-use-
 import { prepareConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../conversation-tool-policy-pipeline.js";
 import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
-import { classifyGoalWaitInvocation } from "../../goal-wait-invocation.js";
+import { resolveGoalWaitBinding } from "../../goal-wait-invocation.js";
 import { gateBoundTool } from "../../harness/host-bound-tool.js";
 import { isWorkspaceTool } from "../../harness/host-capability-workspace.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
@@ -115,20 +114,6 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   let getRunAbortDeadlineAtMs: (() => number | undefined) | undefined;
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(attempt.admittedRunContext);
   const participationCeiling = pluginExecutionAuthority?.participationCeiling;
-  // Host classification for `goal_wait`. It is resolved once per attempt from
-  // host-authored facts: the scheduler's ingress authority, the embedded run
-  // trigger, a spawn provenance, the operator start grant and the run registry's
-  // scheduled-origin flag. The tool refuses anything but an eligible
-  // conversation turn, so a scheduler admission, a scheduled-origin successor, a
-  // cron envelope and every spawned subagent run never store a wait here.
-  const goalWaitInvocation = classifyGoalWaitInvocation({
-    admissionSource: attempt.admittedRunContext.admissionSource,
-    trigger: attempt.trigger,
-    spawnedBy: attempt.spawnedBy ?? null,
-    operatorOriginStartGrant: pluginExecutionAuthority?.originStartGrant,
-    sessionEventScheduledOrigin:
-      getAgentRunContext(attempt.runId)?.sessionEventScheduledOrigin === true,
-  });
   const pluginExecutionSkillsSnapshot = attempt.skillsSnapshot;
   const workspaceReadiness = captureAgentWorkspaceReadiness(attempt.sessionKey);
   const captureBaseline = attempt.awaitSessionDiffBaseline;
@@ -285,6 +270,14 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         });
   // Tool construction binds these; the catalog reuses those bindings only when they match.
   const toolConfig = toolSearchRuntimeConfig && captureRuntimeConfig(toolSearchRuntimeConfig);
+  const goalWaitBinding = resolveGoalWaitBinding({
+    trigger: attempt.trigger,
+    spawnedBy: attempt.spawnedBy,
+    admissionSource: attempt.admittedRunContext.admissionSource,
+    sessionKey: attempt.sessionKey,
+    agentId: params.setup.sessionAgentId,
+    config: toolConfig,
+  });
   const runSessionKey = attempt.sessionKey?.trim() || attempt.sessionId;
   // Rebuild at each call: permission refresh observes the current attempt fields.
   const buildConversationContext = () => ({
@@ -418,7 +411,7 @@ export async function prepareEmbeddedAttemptToolBase(params: {
         abortSignal,
       );
       const codingToolOptions: OpenClawCodingToolsOptions = {
-        goalWaitInvocation,
+        goalWaitBinding,
         awaitSessionDiffBaseline,
         getRunAbortDeadlineAtMs: toolHookContext.getRunAbortDeadlineAtMs,
         watchdogAttempt: toolHookContext.watchdogAttempt,

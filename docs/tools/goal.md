@@ -397,24 +397,28 @@ goal_wait(seconds: 900, reason: "waiting for the deploy to finish", expect: "dep
 A wait belongs to an _eligible invocation_ on the session that owns the goal. At
 call time, before it writes any state, the tool requires both facts to agree:
 
-- the host classification of this run is a top-level conversation turn - resolved
-  from the scheduler's ingress admission, the run trigger, spawn provenance, the
-  operator start grant and the run registry's scheduled-origin flag, and
-  deliberately fail-closed (a run the host cannot classify is refused); and
+- the host classification of this run is a top-level turn - resolved from spawn
+  provenance, the run trigger, the scheduler's ingress admission and the run's
+  session, and deliberately fail-closed (a run the host cannot classify is
+  refused); and
 - the session key plus the stored entry say the session is neither a cron run nor a
   subagent-envelope session.
 
-| Run that calls `goal_wait`                                                                                                                         | Result                                                                                                                                               |
-| -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Top-level conversation turn with its own active goal                                                                                               | Allowed.                                                                                                                                             |
-| A scheduler admission, a scheduled-origin successor, a cron envelope (a cron run **or** an in-session automation under its conversation's own key) | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent. The key shape alone cannot decide this. |
-| Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, child with an active binding)                                    | Refused, same no-op. A binding changes nothing: the rule never consults session bindings.                                                            |
-| A run the host cannot classify (an adapter without trustworthy invocation facts)                                                                   | Refused, same no-op.                                                                                                                                 |
+The embedded runner, native harnesses such as Codex and CLI backends through the
+Gateway loopback all resolve this classification from the same host facts; a
+plugin cannot supply its own.
+
+| Run that calls `goal_wait`                                                                                                                                                           | Result                                                                                                       |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| Top-level turn on the session that owns the goal: a user turn, a goal continuation, a session-event wake, a heartbeat or another in-session automation, a scheduled-origin successor | Allowed.                                                                                                     |
+| An isolated cron run (its own `cron:` session)                                                                                                                                       | Refused (`code: "goal-wait-unwakeable-run"`). No wait is stored, no timer is armed, no wait budget is spent. |
+| Any spawned run (hidden child, nested grandchild, incognito child, visible spawn, scheduled spawn, child with an active binding)                                                     | Refused, same no-op. A binding changes nothing: the rule never consults session bindings.                    |
+| A run without trustworthy invocation facts (a scheduler trigger without its admission, a memory flush, a compaction or other internal run)                                           | Refused, same no-op.                                                                                         |
 
 The refusal is deliberately actionable, because the work is still real:
 
 ```text
-goal_wait requires an eligible invocation: only a top-level conversation turn on the session that owns the goal may wait. Scheduler admissions, cron runs, scheduled-origin successors and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
+goal_wait requires an eligible invocation: only a top-level turn on the session that owns the goal may wait. Isolated cron runs and every spawned subagent run are not eligible, and neither is a run the host cannot classify. Do not wait here - report the external condition to the session that owns the goal; that session can wait.
 ```
 
 Reachability needs three facts to agree: the opt-in switch (unchanged from the base),

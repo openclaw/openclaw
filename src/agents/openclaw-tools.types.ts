@@ -40,12 +40,6 @@ export type OpenClawSharedToolsOptions = {
   listingClientCaps?: string[];
   /** Creator policy retained by the scheduled session owner. */
   scheduledToolPolicy?: import("./scheduled-tool-policy.js").ScheduledToolPolicyContext;
-  /**
-   * Host classification of this run for `goal_wait` eligibility. Absent means the
-   * caller supplied no trustworthy invocation facts; the tool refuses then
-   * instead of assuming an eligible conversation turn.
-   */
-  goalWaitInvocation?: import("./goal-wait-invocation.js").GoalWaitInvocation;
   /** Complete model-discoverable catalog, prepared by the current host. */
   installedSkills?: readonly InstalledSkill[];
   /** Host-only opt-in hash facts for exact native instruction-read exposure receipts. */
@@ -148,6 +142,8 @@ export type OpenClawToolsWithListing = OpenClawToolsOptions & {
 export type OpenClawToolsOptions = {
   /** Host-owned admission policy, separate from model and tool-listing config. */
   readDelegationConfig?: () => OpenClawConfig;
+  /** The only session, store and wait limits `goal_wait` may use, bound by the host from admitted run facts. */
+  goalWaitBinding?: import("./goal-wait-invocation.js").GoalWaitBinding;
   /** Internal listing owner pins discovery changes or renders a read-only inventory. */
   githubPublicationConfigurationAware?: true;
   /** Internal inventory projection; the resulting GitHub tool cannot execute. */

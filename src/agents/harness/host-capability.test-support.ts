@@ -24,6 +24,7 @@ export async function createAdmittedHostCapabilityTestFixture(
     toolCalls?: "deny";
     gatewayContext?: true;
     operatorAuthority?: AdmittedRunOperatorAuthority;
+    admissionSource?: AdmittedRunContext["admissionSource"];
   } = {},
 ) {
   let resolveGatewayContext: GatewayContextResolver | undefined;
@@ -51,6 +52,7 @@ export async function createAdmittedHostCapabilityTestFixture(
   }
   const admission = prepareAgentRunAdmission({
     cfg: attempt.config ?? {},
+    admissionSource: options.admissionSource,
     facts: {
       runId: attempt.runId,
       agentId: attempt.agentId ?? "main",
