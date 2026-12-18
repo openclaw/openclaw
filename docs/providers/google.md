@@ -183,9 +183,16 @@ Gemini API-key rate-limit handling is unchanged.
 See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for setup, supported models, and troubleshooting.
 Google's guide is at [ai.dev/connect](https://ai.dev/connect).
 
-<a id="gemini-4-argon"></a>
+## Gemini models
 
-## Gemini 4 Carbon
+Google names current models without the generation number, for example
+Gemini Carbon and Gemini Helium. Existing model ids such as
+`google/gemini-4-carbon` do not change.
+
+<a id="gemini-4-argon"></a>
+<a id="gemini-4-carbon"></a>
+
+### Gemini Carbon
 
 Gemini API key setup selects `google/gemini-4-carbon`. The built-in `gemini` alias
 and `google/gemini-4` shorthand also select Carbon. On Vertex AI, use
@@ -197,7 +204,20 @@ existing projects' Argon requests to Carbon at Carbon rates. If you pinned
 `google/gemini-4-argon`, select Carbon explicitly to match the model serving
 your requests.
 
-## Gemini 4 Hydrogen
+### Gemini Helium
+
+Select `google/gemini-helium` with an API key or the Google AI Ultra plan.
+`google/gemini-4-helium` resolves to the same model. Helium has a 1,048,576-token
+context window and up to 65,536 output tokens. It supports implicit caching only.
+The catalog lists $1.50 input, $7.50 output, and $0.075 cached input per million tokens.
+
+Helium supports `minimal`, `low`, `medium`, `high` (Google's default), and `xhigh`.
+`off` sends `minimal`. Interactions sends `xhigh` directly; GenerateContent and
+Vertex AI send `high` for `xhigh`.
+
+<a id="gemini-4-hydrogen"></a>
+
+### Gemini Hydrogen
 
 `google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
 and output, and up to 65,536 output tokens by default. Google accepts text,
@@ -318,13 +338,13 @@ Gemini web search reuses `models.providers.google.baseUrl`. See
 [Gemini search](/tools/gemini-search) for the provider-specific tool behavior.
 
 <Tip>
-Gemini 3 and Gemini 4 models use `thinkingLevel` rather than `thinkingBudget`.
+Gemini 3, Gemini 4, and Gemini Helium models use `thinkingLevel` rather than `thinkingBudget`.
 OpenClaw maps these models and `gemini-*-latest` alias reasoning controls to
 `thinkingLevel` so default/low-latency runs do not send disabled
 `thinkingBudget` values.
 
 `/think adaptive` keeps Google's dynamic thinking semantics instead of choosing
-a fixed OpenClaw level. Gemini 3 and Gemini 4 omit a fixed `thinkingLevel` so
+a fixed OpenClaw level. Gemini 3, Gemini 4, and Gemini Helium omit a fixed `thinkingLevel` so
 Google can choose the level; Gemini 2.5 sends Google's dynamic sentinel
 `thinkingBudget: -1`.
 

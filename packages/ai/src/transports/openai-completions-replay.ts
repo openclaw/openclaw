@@ -1,6 +1,6 @@
 import type { Model } from "@openclaw/llm-core";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
-import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
+import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
 import type { ProviderContext } from "../provider-types.js";
 import {
   detectOpenAICompletionsCompat,
@@ -40,7 +40,7 @@ function injectToolCallThoughtSignatures(
   const google = isGoogleOpenAICompatModel(model);
   const sigById = new Map<string, string>();
   const fallbackSig =
-    google && isGoogleGemini3ThinkingLevelModel(model.id)
+    google && isGoogleThinkingLevelModel(model)
       ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
       : undefined;
   for (const msg of context.messages ?? []) {
