@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
@@ -212,18 +213,12 @@ it("admits the first waiter before the next purge and shares the scan across ind
   inventory.pendingCount = 1;
   inventory.live.add("left-source");
   inventory.live.add("right-source");
-  const scanned = createDeferred();
-  const release = createDeferred();
-  inventory.beforeScan = async () => {
-    scanned.resolve();
-    await release.promise;
-  };
-  const secondEviction = createDeferred();
-  const releaseSecond = createDeferred();
+  const scannedGate = createEnteredGate();
+  inventory.beforeScan = scannedGate.wait;
+  const secondGate = createEnteredGate();
   inventory.beforeEvict = async (id) => {
     if (id === "second-idle") {
-      secondEviction.resolve();
-      await releaseSecond.promise;
+      await secondGate.hold();
     }
   };
   const cancel = new AbortController();
@@ -259,22 +254,22 @@ it("admits the first waiter before the next purge and shares the scan across ind
   };
   try {
     void allocate("left");
-    await withinTest(scanned.promise, signal);
+    await withinTest(scannedGate.entered, signal);
     await withinTest(allocate("right"), signal);
     await withinTest(allocate("canceled", AbortSignal.any([signal, cancel.signal])), signal);
     const failure = expect(jobs[2]).rejects.toThrow("request canceled");
     cancel.abort(new Error("request canceled"));
     await withinTest(failure, signal);
     expect(inventory.evictions).toEqual([]);
-    release.resolve();
-    await withinTest(secondEviction.promise, signal);
+    scannedGate.release();
+    await withinTest(secondGate.entered, signal);
     expect(inventory.records.filter((r) => r.id === "left" || r.id === "right")).toHaveLength(1);
     expect(inventory.evictions).toEqual(["first-idle:idle-age"]);
-    releaseSecond.resolve();
+    secondGate.release();
     await withinTest(Promise.all(jobs.slice(0, 2)), signal);
   } finally {
-    release.resolve();
-    releaseSecond.resolve();
+    scannedGate.release();
+    secondGate.release();
     await Promise.allSettled(jobs);
   }
   expect(inventory.evictions).toEqual(["first-idle:idle-age", "second-idle:idle-age"]);

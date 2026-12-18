@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { installAgentGitShim } from "./agent-git-shim-install.js";
@@ -164,8 +164,91 @@ async function historyFixture(
     };
     return { base, linked, invoke, newPacks, requests };
   };
-  return { root, origin: oracle, file, git, reader };
+  return { root, origin: oracle, file, git, reader, shim, env };
 }
+
+const historyLock = process.platform === "darwin" ? "lockf" : "flock";
+
+it.skipIf(
+  (process.platform !== "linux" && process.platform !== "darwin") ||
+    spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined,
+)("holds a shared history lock only for unbounded all-ref log walks", () =>
+  withHistoryFixture(async ({ root, env, reader, shim }) => {
+    const { base, linked, invoke } = await reader();
+    const script = await fs.readFile(shim, "utf8");
+    await fs.writeFile(shim, script.replace("log_wait=30", "log_wait=1"));
+    const probe = async () => {
+      const directory = await fs.open(path.join(base, ".git"), "r");
+      try {
+        return spawnSync(
+          historyLock,
+          process.platform === "darwin" ? ["-s", "-t", "0", "3"] : ["-xn", "3"],
+          { stdio: ["ignore", "ignore", "ignore", directory.fd] },
+        ).status;
+      } finally {
+        await directory.close();
+      }
+    };
+    const cases = [
+      { args: ["--all"], locked: true, checkSibling: true },
+      { args: ["--all", "--stat"], locked: true },
+      { args: ["--all"], locked: true, offline: true },
+      { args: ["--source", "--all"], locked: true },
+      { args: ["--all", "--source", "--stdin"], locked: false },
+      { args: ["--all", "-1"], locked: false },
+      { args: ["--no-walk", "--all"], locked: false },
+      { args: ["--all", "--no-walk=unsorted"], locked: false },
+      { args: ["--all", "--no-walk=sorted", "--do-walk"], locked: true },
+      { args: ["--", "--all"], locked: false },
+      { args: ["--all", "--stdin"], locked: false },
+      { args: ["--grep", "--all"], locked: false },
+    ];
+    for (const [index, { args, locked, offline, checkSibling }] of cases.entries()) {
+      const trace = path.join(root, `log-${index}.json`);
+      const fifo = path.join(root, `out-${index}`);
+      expect(spawnSync("mkfifo", [fifo]).status).toBe(0);
+      const child = spawn(shim, ["-C", linked, "log", "--oneline", `--output=${fifo}`, ...args], {
+        env: { ...env, GIT_TRACE2_EVENT: trace, GIT_NO_LAZY_FETCH: offline ? "1" : undefined },
+      });
+      const finished = new Promise<number | null>((resolve, reject) => {
+        child.on("close", resolve);
+        child.on("error", reject);
+      });
+      try {
+        await vi.waitFor(
+          async () => {
+            const events = await fs.readFile(trace, "utf8");
+            expect(events).toMatch(/"event":"cmd_name".*"name":"log"/);
+          },
+          { timeout: 4_000 },
+        );
+        const status = await probe();
+        expect(status).not.toBeNull();
+        expect(status !== 0).toBe(locked);
+        if (checkSibling) {
+          const started = performance.now();
+          let outcome: number | null | undefined;
+          const sibling = invoke(["log", "--all", "--stat"], base).then(({ code }) => {
+            outcome = code;
+          });
+          await vi.waitFor(() => expect(outcome).toBe(0), { timeout: 5_000 });
+          await sibling;
+          expect(performance.now() - started).toBeGreaterThanOrEqual(900);
+          expect(await probe()).not.toBe(0);
+        }
+      } finally {
+        child.stdin.end();
+        const output = await fs.open(fifo, "r+");
+        try {
+          expect(await finished).toBe(0);
+        } finally {
+          await output.close();
+        }
+      }
+      expect(await probe()).toBe(0);
+    }
+  }),
+);
 
 const fixtureAuthor = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"];
 

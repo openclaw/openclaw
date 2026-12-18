@@ -296,6 +296,39 @@ describe("google-interactions provider", () => {
     );
   });
 
+  it.each([
+    { stream: true, tools: "auto", enabled: true },
+    { stream: false, tools: "auto", enabled: false },
+    { stream: true, tools: "absent", enabled: false },
+    { stream: true, tools: "none", enabled: false },
+  ] as const)(
+    "sets argument streaming to $enabled when requested=$stream with tools=$tools",
+    async ({ stream, tools, enabled }) => {
+      mockSse(completedSse());
+      const context: Context = {
+        ...basicContext,
+        tools:
+          tools === "absent"
+            ? []
+            : [{ name: "write", description: "Write a file", parameters: { type: "object" } }],
+      };
+      const options = {
+        apiKey: "test-token",
+        perUserQuota: true,
+        streamFunctionCallArguments: stream,
+        ...(tools === "none" ? { toolChoice: "none" } : {}),
+      };
+      await streamSimpleGoogleInteractions(makeInteractionsModel(), context, options).result();
+      const body = requestJson(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body);
+      const flag = "generation_config.stream_function_call_arguments";
+      if (enabled) {
+        expect(body).toHaveProperty(flag, true);
+      } else {
+        expect(body).not.toHaveProperty(flag);
+      }
+    },
+  );
+
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);
