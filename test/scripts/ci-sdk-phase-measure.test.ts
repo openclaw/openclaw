@@ -49,7 +49,14 @@ it.skipIf(process.platform === "win32")(
       writeFileSync(
         path.join(root, "scripts/lib/managed-child-process.mts"),
         `
+import { EventEmitter } from 'node:events';
 export async function runManagedCommand(options) {
+  if (process.env.SDK_FIXTURE_OUTCOME === 'timing-missing') {
+    const child = Object.assign(new EventEmitter(), {pid: process.pid, stdout: new EventEmitter(), stderr: new EventEmitter()});
+    options.onReady(child);
+    child.emit('exit', 137);
+    return 137;
+  }
   if (process.env.SDK_FIXTURE_OUTCOME === 'expired-consumer') {
     throw new Error('expired consumer must not spawn a native command');
   }
@@ -72,7 +79,7 @@ export async function runManagedCommand(options) {
         `
 export function readProcessCgroupV2Snapshot() {
   if (process.env.SDK_FIXTURE_OUTCOME === 'missing-cgroup') return null;
-  return [{ directory: '/fixture', counters: { 'memory.stat': process.env.SDK_FIXTURE_OUTCOME === 'large-receipt' ? 'x'.repeat(100_000) : '' } }];
+  return [{ directory: '/fixture', counters: { 'cpu.stat': 'usage_usec 10', 'memory.events': 'oom 0\\noom_kill 0', 'memory.stat': process.env.SDK_FIXTURE_OUTCOME === 'large-receipt' ? 'x'.repeat(100_000) : '' } }];
 }
 export function readProcessMemoryCapacity() { return { unresolved: true }; }
 `,
@@ -105,6 +112,8 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
         ["diagnostic", "core", 125, 1],
         ["missing-cgroup", "core", 137, 137],
         ["large-receipt", "core", 137, 137],
+        ["hidden-host-cpu", "core", 137, 137],
+        ["timing-missing", "core", 137, 137],
       ] as const) {
         const sample = outcome === "expired-consumer" ? "sdk-consumer-central-exact" : outcome;
         if (outcome === "expired-consumer") {
@@ -122,7 +131,13 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
 Object.defineProperty(process, 'platform', { value: 'linux' });
 const fs = (await import('node:fs')).default;
 const originalRead = fs.readFileSync;
-fs.readFileSync = (file, ...args) => file === '/proc/stat' ? 'cpu 1 2 3 4 5 6 7 8\\n' : originalRead.call(fs, file, ...args);
+fs.readFileSync = (file, ...args) => {
+  if (file === '/proc/stat') {
+    if (process.env.SDK_FIXTURE_OUTCOME === 'hidden-host-cpu') throw new Error('host CPU hidden');
+    return 'cpu 1 2 3 4 5 6 7 8\\n';
+  }
+  return originalRead.call(fs, file, ...args);
+};
 const { measureSdkPhase } = await import(${JSON.stringify(moduleUrl)});
 const status = await measureSdkPhase([${JSON.stringify(phase)}, '${outcome === "expired-consumer" ? "6" : "1"}', ${JSON.stringify(sample)}]);
 if (process.env.SDK_FIXTURE_OUTCOME === 'large-receipt') process.exit(status);
@@ -159,9 +174,13 @@ process.exitCode = status;
         );
         expect(report.status).toBe(status);
         expect(report.captureComplete).toBe(false);
-        expect(report.resourceCaptureComplete).toBe(false);
+        expect(report.resourceCaptureComplete).toBe(outcome === "timing-missing");
         expect(report.wallSeconds).toBeNull();
-        expect(report.startedAt).toBeNull();
+        if (outcome === "timing-missing") {
+          expect(report.startedAt).not.toBeNull();
+        } else {
+          expect(report.startedAt).toBeNull();
+        }
         expect(report.nativeStatus).toBe(nativeStatus);
         if (outcome === "large-receipt") {
           const line = result.stdout

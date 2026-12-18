@@ -63,6 +63,9 @@ GNU time interval. `resourceCaptureComplete` requires readable CPU and OOM
 counters at both ends. Missing cgroup visibility does not prevent standalone
 phase execution, but cannot support a qualified resource comparison. The
 comparison must also check hierarchy coverage, stable limits and counter deltas.
+Resource completeness is independent of native timing completeness, so failed
+phases can retain usable resource evidence. Optional probe failures are reported
+in `resourceFailure` without changing the native phase's outcome.
 
 This mode measures one native phase. It does not restore or publish an Actions
 cache itself, create checkouts, or qualify a complete CI workflow. A complete

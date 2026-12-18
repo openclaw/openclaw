@@ -213,6 +213,28 @@ export async function measureSdkPhase(args) {
   let clockTicks;
   let resourceStartedAt;
   let resourceFinishedAt;
+  let resourceFailure;
+  const observeResources = () => {
+    let cpu;
+    let groups;
+    try {
+      cpu = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
+    } catch (error) {
+      resourceFailure ??= String(error);
+    }
+    try {
+      groups = readProcessCgroupV2Snapshot(
+        {},
+        { includeMemoryDetails: true, requireFullHierarchy: true },
+      );
+      if (!groups?.length) {
+        resourceFailure ??= "Full cgroup hierarchy unavailable";
+      }
+    } catch (error) {
+      resourceFailure ??= String(error);
+    }
+    return { cpu, groups };
+  };
   // A large stdout receipt can span pipe chunks while stderr emits telemetry.
   // Preserve each stream's complete lines rather than splicing those chunks.
   const capture = createSdkLogCapture((chunk) => {
@@ -230,18 +252,22 @@ export async function measureSdkPhase(args) {
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
     }
-    clockTicks = Number(
-      execFileSync("getconf", ["CLK_TCK"], {
-        encoding: "utf8",
-        timeout: Math.min(5_000, remaining),
-      }).trim(),
-    );
-    if (!Number.isSafeInteger(clockTicks) || clockTicks <= 0) {
-      throw new Error("Invalid host clock ticks");
+    try {
+      clockTicks = Number(
+        execFileSync("getconf", ["CLK_TCK"], {
+          encoding: "utf8",
+          timeout: Math.min(5_000, remaining),
+        }).trim(),
+      );
+      if (!Number.isSafeInteger(clockTicks) || clockTicks <= 0) {
+        throw new Error("Invalid host clock ticks");
+      }
+    } catch (error) {
+      clockTicks = undefined;
+      resourceFailure ??= String(error);
     }
     resourceStartedAt = new Date().toISOString();
-    hostBefore = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
-    cgroupsBefore = readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true });
+    ({ cpu: hostBefore, groups: cgroupsBefore } = observeResources());
     remaining = deadline === undefined ? command.timeoutMs : deadline - Date.now();
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
@@ -265,13 +291,8 @@ export async function measureSdkPhase(args) {
         startedAt = new Date().toISOString();
         child.once("exit", () => {
           finishedAt = new Date().toISOString();
-          try {
-            hostAfter = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
-            cgroupsAfter = readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true });
-            resourceFinishedAt = new Date().toISOString();
-          } catch (error) {
-            monitorError = error;
-          }
+          ({ cpu: hostAfter, groups: cgroupsAfter } = observeResources());
+          resourceFinishedAt = new Date().toISOString();
         });
         const sampleMemory = () => {
           try {
@@ -351,8 +372,16 @@ export async function measureSdkPhase(args) {
     timeBytes,
     timeSha256,
     captureComplete,
-    resourceCaptureComplete:
-      captureComplete && hasLeafCounters(cgroupsBefore) && hasLeafCounters(cgroupsAfter),
+    resourceCaptureComplete: Boolean(
+      clockTicks &&
+      hostBefore &&
+      hostAfter &&
+      resourceStartedAt &&
+      resourceFinishedAt &&
+      hasLeafCounters(cgroupsBefore) &&
+      hasLeafCounters(cgroupsAfter),
+    ),
+    resourceFailure: resourceFailure ?? null,
     failure: captureError
       ? captureError instanceof Error
         ? captureError.message
