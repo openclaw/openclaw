@@ -425,6 +425,7 @@ export function createAgentDatabaseNativeGeneration(
             assertCurrent();
             source.assertCurrent();
             assertCallerCurrent?.();
+            signal?.throwIfAborted();
           };
           openedStore = await openAgentDatabaseSqliteWorkerStore<AgentDatabaseOperations>(
             {

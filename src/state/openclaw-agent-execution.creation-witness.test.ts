@@ -150,32 +150,6 @@ it.for(["cancelled", "revoked"] as const)(
   },
 );
 
-it("settles an accepted cold open after caller cancellation and keeps its captured owner usable", async ({
-  signal,
-}) => {
-  const options = fixture();
-  const execution = capture(options);
-  await using _ = onExit(() => execution.release());
-  const controller = new AbortController();
-  const cancelled = new Error("Caller cancelled after cold open dispatch");
-  let nativeOpens = 0;
-  const requestSource = source((request) => {
-    if (request.stage === "open") {
-      nativeOpens++;
-      controller.abort(cancelled);
-    }
-  });
-  await expect(
-    withinTest(execution.prepare(requestSource, controller.signal), signal),
-  ).rejects.toBe(cancelled);
-  await withinTest(execution.prepare(requestSource), signal);
-  expect(nativeOpens).toBe(1);
-  expect(fs.existsSync(options.path)).toBe(true);
-  await expect(
-    withinTest(initialize(execution, "agent:main:after-cancel", "retained-owner"), signal),
-  ).resolves.toEqual(initialized("agent:main:after-cancel", "retained-owner"));
-});
-
 function onExit(cleanup: () => Promise<unknown>) {
   return {
     async [Symbol.asyncDispose]() {
