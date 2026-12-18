@@ -51,8 +51,9 @@ export async function preparePackage(params: {
     }
     return result.stdout;
   };
+  const npmFlags = ["--dry-run=false", "--heading=npm"];
   const runNpm = (args: string[], cwd: string, commandEnv = env) =>
-    retryAsync(() => run([...params.npm, ...args, "--heading=npm"], cwd, commandEnv), {
+    retryAsync(() => run([...params.npm, ...args, ...npmFlags], cwd, commandEnv), {
       attempts: 2,
       minDelayMs: 0,
       shouldRetry: (err) => {
@@ -69,7 +70,10 @@ export async function preparePackage(params: {
     await params.onStep?.("pack", "in_progress");
     let archivePath = params.archivePath;
     if (!archivePath) {
-      await runNpm(["pack", params.spec, "--ignore-scripts", "--quiet"], params.staging);
+      await runNpm(
+        ["pack", params.spec, "--ignore-scripts", "--quiet", "--pack-destination=."],
+        params.staging,
+      );
       const [archive, extra] = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
         (entry) => entry.isFile() && entry.name.endsWith(".tgz"),
       );
@@ -182,6 +186,7 @@ export async function preparePackage(params: {
           "--workspaces=false",
           "--install-strategy=shallow",
           "--package-lock",
+          "--package-lock-only=false",
           "--omit=dev",
           "--no-fund",
           "--no-audit",
