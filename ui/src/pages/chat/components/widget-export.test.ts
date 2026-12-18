@@ -146,7 +146,6 @@ it.each(["snapshot", "clipboard"] as const)(
     expect(write).toHaveBeenCalledOnce();
     reply(failure === "snapshot" ? { error: "snapshot failed" } : undefined);
     await rejection;
-    // A failed write must still consume a later PNG preparation rejection.
     if (failure === "clipboard") {
       png.reject(new Error("PNG read failed"));
     }

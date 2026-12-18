@@ -1,7 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { downloadHref } from "../../../lib/download.ts";
+import { copyImageToClipboard } from "../../../lib/image-clipboard.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
-import { copyImageToClipboard } from "./chat-image-actions.tsx";
 
 const WIDGET_SNAPSHOT_REQUEST_TYPE = "openclaw:widget-snapshot-request";
 const WIDGET_SNAPSHOT_REPLY_TYPE = "openclaw:widget-snapshot";
