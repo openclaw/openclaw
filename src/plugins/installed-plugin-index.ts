@@ -107,11 +107,11 @@ function buildInstalledPluginIndex(
       : baseDiscovery;
   const config = params.config;
   const canCache = !params.candidates && !params.discovery && !params.refreshReason;
-  const scopedCache = canCache ? derivedIndexCache : undefined;
   const configCache =
-    !scopedCache && canCache && config && getRuntimeConfigCapture(config)
+    canCache && config && getRuntimeConfigCapture(config)
       ? getPluginCache().metadata.derivedIndexes
       : undefined;
+  const scopedCache = canCache && !configCache ? derivedIndexCache : undefined;
   const registryPath = resolveInstalledPluginIndexStorePath({
     env,
     stateDir: params.stateDir,
