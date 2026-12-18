@@ -119,7 +119,7 @@ class PersonalInstructionsState {
     const previousAgentId = this.agentId;
     const agentChanged = nextAgentId !== previousAgentId;
     if (agentChanged) {
-      if (this.dirty && this.file) {
+      if ((this.dirty || this.detachedSaves.has(this.agentId)) && this.file) {
         this.drafts.set(this.agentId, { file: this.file, content: this.draft });
       } else {
         this.drafts.delete(this.agentId);
@@ -140,7 +140,8 @@ class PersonalInstructionsState {
       this.error = null;
       this.saved = false;
     }
-    if (this.available && this.agentId && !this.dirty && (sourceChanged || agentChanged)) {
+    const canAutoLoad = !this.dirty && !this.detachedSaves.has(this.agentId);
+    if (this.available && this.agentId && canAutoLoad && (sourceChanged || agentChanged)) {
       this.load();
     }
     this.publish();
@@ -192,6 +193,18 @@ class PersonalInstructionsState {
     try {
       const result = await request();
       if (!isCurrent()) {
+        // Reconcile a detached save into its cached draft without touching the foreground view.
+        const cached =
+          this.detachedSaves.get(target.agentId) === receipt &&
+          result.agentId === target.agentId &&
+          result.profileId === target.profileId
+            ? this.drafts.get(target.agentId)
+            : undefined;
+        if (cached?.content === draft || cached?.content === result.content) {
+          this.drafts.delete(target.agentId);
+        } else if (cached) {
+          this.drafts.set(target.agentId, { file: result, content: cached.content });
+        }
         return;
       }
       if (result.agentId !== target.agentId || result.profileId !== target.profileId) {

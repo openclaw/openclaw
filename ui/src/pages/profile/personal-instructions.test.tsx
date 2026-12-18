@@ -439,6 +439,38 @@ it.each(["success", "failure"])(
   },
 );
 
+it.each(["unchanged", "reverted", "mismatched"])("reconciles detached save: %s", async (mode) => {
+  const saving = createDeferred<typeof file>();
+  const other = { agentId: "other", content: "Other" };
+  const saved = { ...file, content: "First edit", hash: "hash-2" };
+  const next = mode === "unchanged" ? "Next" : mode === "reverted" ? file.content : "First edit";
+  const tail = mode === "unchanged" ? [saved] : mode === "reverted" ? [other, other] : [];
+  const request = replies({}, saving.promise, other, ...tail, { content: next, hash: "h" });
+  const { element, selection } = await loaded(request);
+  const go = (id: string, text: string) => {
+    selection.set(id);
+    return waitForValue(element, text);
+  };
+  await input(element, "First edit");
+  button(element, "Save").click();
+  await pendingSave(element, request);
+  await go("other", "Other");
+  if (mode === "reverted") {
+    await go("main", "First edit");
+    await input(element, file.content);
+    await go("other", "Other");
+    await go("main", file.content);
+    await go("other", "Other");
+  }
+  saving.resolve(mode === "mismatched" ? { ...saved, profileId: "other-profile" } : saved);
+  await saving.promise.then(() => undefined).then(flush);
+  expect([value(element), element.textContent?.includes("Saved")]).toEqual(["Other", false]);
+  await go("main", mode === "reverted" ? file.content : "First edit");
+  expect(element.textContent?.includes("Unsaved changes")).toBe(mode !== "unchanged");
+  await save(element, next);
+  expectSave(request, next, mode === "mismatched" ? file.hash : "hash-2");
+});
+
 it("keeps the replacement read pending when the prior same-agent read settles", async () => {
   const first = createDeferred<PersonalFile>();
   const replacement = createDeferred<PersonalFile>();
