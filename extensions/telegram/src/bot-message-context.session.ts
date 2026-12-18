@@ -15,6 +15,7 @@ import { timestampMsToIsoString } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { telegramPrivateTopicOwnerId } from "./api-root.js";
 import { normalizeAllowFrom } from "./bot-access.js";
 import type { BuildTelegramInboundContextPayloadParams } from "./bot-message-context.session.types.js";
 import type {
@@ -650,7 +651,9 @@ export async function buildTelegramInboundContextPayload(
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       ConversationRouteThreadOwnerId:
-        params.dmTopicId != null ? params.botUserId?.toString() : undefined,
+        params.dmTopicId != null && params.botApiEndpointId !== undefined
+          ? telegramPrivateTopicOwnerId(params.botUserId, params.botApiEndpointId)
+          : undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey

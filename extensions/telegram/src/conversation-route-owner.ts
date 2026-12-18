@@ -10,6 +10,7 @@ import { hasTelegramAccountConfig, mergeTelegramAccountConfig } from "./account-
 import { isAgentSelectionRequired } from "./account-owner.js";
 import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
+import { telegramApiEndpointId, telegramPrivateTopicOwnerId } from "./api-root.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
 import { prepareTelegramConversationRouteInspection } from "./conversation-route.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
@@ -82,7 +83,9 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       // searches must enforce the same ownership as thread listings.
       if (
         (isDmTopic && conversation.fromRegistry && !conversation.threadOwnerId) ||
-        (conversation.threadOwnerId && conversation.threadOwnerId !== botId?.toString())
+        (conversation.threadOwnerId &&
+          conversation.threadOwnerId !==
+            telegramPrivateTopicOwnerId(botId, telegramApiEndpointId(accountConfig.apiRoot)))
       ) {
         return null;
       }

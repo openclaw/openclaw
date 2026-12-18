@@ -8,6 +8,7 @@ import {
 import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
+import { telegramApiEndpointId, telegramPrivateTopicOwnerId } from "./api-root.js";
 import { resolveTelegramBotHasTopicsEnabled } from "./bot-info.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { getOptionalTelegramRuntime } from "./runtime.js";
@@ -90,12 +91,12 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
   if (!chatId || chatId.startsWith("-")) {
     return listPeers(params);
   }
-  const ids = configuredTopicIds(
-    resolveTelegramDirectoryConfig(params.cfg, params.accountId),
-    chatId,
+  const config = resolveTelegramDirectoryConfig(params.cfg, params.accountId);
+  const visible = await visibleTopics(params, chatId, configuredTopicIds(config, chatId));
+  const threadOwnerId = telegramPrivateTopicOwnerId(
+    visible.botUserId,
+    telegramApiEndpointId(config.apiRoot),
   );
-  const visible = await visibleTopics(params, chatId, ids);
-  const threadOwnerId = visible.botUserId?.toString();
   return visible.ids.slice(0, params.limit ?? undefined).map((id) => ({
     kind: "user" as const,
     threadOwnerId,
@@ -132,7 +133,10 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
 }
 
 export async function resolveTelegramThreadParent(
-  params: Pick<DirectoryConfigParams, "cfg" | "accountId"> & { expectedBotUserId?: number },
+  params: Pick<DirectoryConfigParams, "cfg" | "accountId"> & {
+    expectedBotUserId?: number;
+    expectedApiEndpointId?: string;
+  },
   chatId: string,
   ownerAgentId?: string,
 ) {
@@ -145,6 +149,7 @@ export async function resolveTelegramThreadParent(
       cfg: params.cfg,
       accountId: params.accountId ?? undefined,
       expectedBotUserId: params.expectedBotUserId,
+      expectedApiEndpointId: params.expectedApiEndpointId,
     },
     async ({ api, botUserId }) => {
       const chat = await runTelegramDirectoryRead(() => api.getChat(chatId));

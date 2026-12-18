@@ -4,6 +4,7 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
+import { telegramPrivateTopicOwnerId } from "./api-root.js";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
@@ -163,7 +164,9 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   }
   return {
     parent: chatId,
-    ...(direct && scope.botUserId ? { threadOwnerId: String(scope.botUserId) } : {}),
+    ...(direct && scope.botUserId
+      ? { threadOwnerId: telegramPrivateTopicOwnerId(scope.botUserId, scope.topicEndpoint) }
+      : {}),
     entries: entryIds.map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
@@ -176,7 +179,12 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
           (!scope.botUserId ||
             (
               await resolveTelegramThreadParent(
-                { cfg, accountId, expectedBotUserId: scope.botUserId },
+                {
+                  cfg,
+                  accountId,
+                  expectedBotUserId: scope.botUserId,
+                  expectedApiEndpointId: scope.topicEndpoint,
+                },
                 chatId,
                 ownerAgentId,
               )

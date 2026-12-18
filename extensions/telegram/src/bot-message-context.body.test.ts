@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
@@ -276,7 +277,10 @@ it.each([
     expect(input?.MessageThreadId).toBe(77);
     expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
     expect(input?.ChannelContext?.chat?.botUserId).toBe(native ? bot.botInfo.id : undefined);
-    expect(input?.ConversationRouteThreadOwnerId).toBe(native ? String(bot.botInfo.id) : undefined);
+    const api = new URL("/", cfg.channels!.telegram!.apiRoot);
+    const endpoint = createHash("sha256").update(api.href).digest("hex").slice(0, 32);
+    const owner = `${bot.botInfo.id}.${endpoint}`;
+    expect(input?.ConversationRouteThreadOwnerId).toBe(native ? owner : undefined);
     expect(input?.SessionKey).toBe(
       enabled || native ? "agent:support:main:thread:42001:77" : "agent:support:main",
     );

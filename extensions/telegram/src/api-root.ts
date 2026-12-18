@@ -33,6 +33,15 @@ export function telegramApiEndpointId(apiRoot?: string): string {
   return prefix === DEFAULT_TELEGRAM_API_ROOT + "/" ? "telegram" : sha256Hex(prefix).slice(0, 32);
 }
 
+// Persist this same opaque owner on inbound, directory and imported rows so
+// the Gateway never joins a private name to another Bot API's topic.
+export function telegramPrivateTopicOwnerId(botUserId: number | undefined, endpoint: string) {
+  if (!botUserId) {
+    return undefined;
+  }
+  return endpoint === "telegram" ? String(botUserId) : `${botUserId}.${endpoint}`;
+}
+
 export function isTelegramCloudApiRoot(apiRoot?: string): boolean {
   return new URL(normalizeTelegramApiRoot(apiRoot)).hostname === "api.telegram.org";
 }

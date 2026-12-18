@@ -4,6 +4,7 @@ import {
   registerSessionBindingAdapter,
   testing,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   createTestRegistry,
@@ -672,6 +673,27 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(
       await inspectTelegramConversationRouteOwners([saved("123456"), saved("654321")]),
     ).toEqual([mainOwner, null]);
+  });
+
+  it("separates saved private routes by API endpoint even when the bot ID matches", async () => {
+    const owner = "123456." + sha256Hex("https://proxy.example/api/").slice(0, 32);
+    const saved = (apiRoot: string) => {
+      const route = privateRoute(
+        config({ botToken: "123456:renewed", threadBindings: unbound, apiRoot }),
+      );
+      return {
+        ...route,
+        conversation: { ...route.conversation, fromRegistry: true as const, threadOwnerId: owner },
+      };
+    };
+    expect(
+      await inspectTelegramConversationRouteOwners([
+        saved("https://PROXY.example:443/api/"),
+        saved("https://proxy.example/test"),
+        saved("https://proxy.example:8443/api"),
+        saved("https://proxy.example/api"),
+      ]),
+    ).toEqual([mainOwner, null, null, mainOwner]);
   });
 
   it("distinguishes private topic receipts on different API paths for the same bot", async () => {

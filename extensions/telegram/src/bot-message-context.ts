@@ -475,6 +475,7 @@ export const buildTelegramMessageContext = async ({
     dmThreadId,
     dmTopicId,
     botUserId,
+    botApiEndpointId,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,

@@ -488,7 +488,7 @@ describe("Telegram registered action authority and input contracts", () => {
           query: "topics:456",
           limit: 1,
         }),
-      ).toEqual([{ kind: "user", id: "456:topic:79", threadOwnerId: "123456" }]);
+      ).toEqual([{ kind: "user", id: "456:topic:79", threadOwnerId: "123456." + endpointId() }]);
       expect(history.queries).toEqual([[key(77), key(78), key(79)]]);
     } finally {
       history.restore();
@@ -2721,9 +2721,9 @@ describe("Telegram registered action authority and input contracts", () => {
       listTelegramDirectoryPeersFromConfig({ cfg, accountId: "default", query: "topics:456" });
     const entry = { kind: "user", id: "456:topic:77" };
     telegram.botToken = "123456:original";
-    expect(await peers()).toEqual([{ ...entry, threadOwnerId: "123456" }]);
+    expect(await peers()).toEqual([{ ...entry, threadOwnerId: "123456." + endpointId() }]);
     telegram.botToken = "654321:replacement";
-    expect(await peers()).toEqual([{ ...entry, threadOwnerId: "654321" }]);
+    expect(await peers()).toEqual([{ ...entry, threadOwnerId: "654321." + endpointId() }]);
     expect(requests).toEqual([]);
   });
 
@@ -2769,7 +2769,7 @@ describe("Telegram registered action authority and input contracts", () => {
       const listing = await prepareTelegramThreadListing(input);
       await current();
       expect.soft(listing.entries).toEqual([]);
-      expect(listing.threadOwnerId).toBe("654321");
+      expect(listing.threadOwnerId).toBe("654321." + endpointId());
       expect(await listing.resolveImport?.([{ id: "77", name: "Orders" }])).toEqual([
         { kind: "user", id: "456:topic:77", name: "Orders" },
       ]);
@@ -2794,9 +2794,23 @@ describe("Telegram registered action authority and input contracts", () => {
       });
       return listing.threadOwnerId;
     };
-    expect(await owner("123456:original")).toBe("123456");
-    expect(await owner("123456:rotated")).toBe("123456");
-    expect(await owner("654321:replacement")).toBe("654321");
+    const first = "123456." + endpointId();
+    expect(await owner("123456:original")).toBe(first);
+    telegram.apiRoot += "/";
+    expect(await owner("123456:rotated")).toBe(first);
+    expect(await owner("654321:replacement")).toBe("654321." + endpointId());
+    telegram.apiRoot += "test";
+    const other = "123456." + endpointId();
+    expect(other).not.toBe(first);
+    expect(await owner("123456:original")).toBe(other);
+    telegram.direct = { "456": { topics: { "77": {} } } };
+    expect(
+      await listTelegramDirectoryPeersFromConfig({
+        cfg,
+        accountId: "default",
+        query: "topics:456",
+      }),
+    ).toMatchObject([{ threadOwnerId: other }]);
   });
 
   it.each([
