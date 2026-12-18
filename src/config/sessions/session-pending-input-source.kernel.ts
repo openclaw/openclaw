@@ -212,8 +212,8 @@ export function readPendingInputSourceInDatabase(
         identities
           .select(transcriptEventReadBytesSql("event").as("bytes"))
           .select("active.message_position")
-          .$if(input.requesterSettleOnly === true, (query) =>
-            query.select((eb) =>
+          .$if(input.requesterSettleOnly === true, (selection) =>
+            selection.select((eb) =>
               eb
                 .case()
                 .when(
