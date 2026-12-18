@@ -77,6 +77,7 @@ import {
   fetchLoadedOllamaModelNames,
   hasOllamaChatModelShowInfo,
   isOllamaCloudModel,
+  ollamaRequestScope,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
   toDynamicOllamaModel,
@@ -403,6 +404,19 @@ async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderC
   };
 }
 
+function ollamaShowAuth(provider: ModelProviderConfig, apiKey?: string) {
+  return {
+    ...(apiKey ? { apiKey } : {}),
+    ...(provider.headers
+      ? {
+          headers: omitNullRequestHeaders(
+            sanitizeConfiguredModelProviderRequest({ headers: provider.headers })?.headers,
+          ),
+        }
+      : {}),
+  };
+}
+
 async function resolveRequestedDynamicOllamaModel(params: {
   provider: string;
   providerConfig: ModelProviderConfig;
@@ -413,17 +427,11 @@ async function resolveRequestedDynamicOllamaModel(params: {
   capContextTokens?: boolean;
 }): Promise<ProviderRuntimeModel | undefined> {
   const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
-  const showInfo = await queryOllamaModelShowInfo(showBaseUrl, params.modelId, {
-    ...(params.showApiKey ? { apiKey: params.showApiKey } : {}),
-    ...(params.providerConfig.headers
-      ? {
-          headers: omitNullRequestHeaders(
-            sanitizeConfiguredModelProviderRequest({ headers: params.providerConfig.headers })
-              ?.headers,
-          ),
-        }
-      : {}),
-  });
+  const showInfo = await queryOllamaModelShowInfo(
+    showBaseUrl,
+    params.modelId,
+    ollamaShowAuth(params.providerConfig, params.showApiKey),
+  );
   // A count alone cannot reverse a task exclusion from the same server.
   // A fresh explicit completion capability can.
   if (
@@ -461,6 +469,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   provider: string;
   entries: ProviderAugmentModelCatalogContext["entries"];
   resolveProviderApiKey: ProviderAugmentModelCatalogContext["resolveProviderApiKey"];
+  modelIdCatalog?: ProviderAugmentModelCatalogContext["modelIdCatalog"];
   capContextTokens?: boolean;
 }): Promise<ProviderAugmentModelCatalogContext["entries"]> {
   const providerPrefix = `${params.provider.toLowerCase()}/`;
@@ -565,16 +574,33 @@ async function augmentConfiguredOllamaCatalogModels(params: {
     api: configuredProvider?.api ?? "ollama",
   };
   const entries: ProviderAugmentModelCatalogContext["entries"] = [];
+  const listing = params.modelIdCatalog;
+  // Discovery and configured probes can use different credentials even on
+  // the same server. Only reuse exclusions for the same request scope.
+  const exclusions =
+    listing?.chatExclusions &&
+    listing.baseUrl === apiBase &&
+    listing.chatExclusions.requestScope ===
+      ollamaRequestScope(apiBase, ollamaShowAuth(providerConfig, showApiKey))
+      ? new Set(listing.chatExclusions.modelIds)
+      : undefined;
   const modelsToProbe = models.slice(0, OLLAMA_CONFIGURED_SHOW_MAX_MODELS);
   for (let index = 0; index < modelsToProbe.length; index += OLLAMA_CONFIGURED_SHOW_CONCURRENCY) {
     const batch = modelsToProbe.slice(index, index + OLLAMA_CONFIGURED_SHOW_CONCURRENCY);
     const rows = await Promise.all(
       batch.map(async (model) => {
+        const listed =
+          exclusions && listing
+            ? listing.modelIds.includes(model.id)
+              ? model.id
+              : findAvailableOllamaModelName(model.id, listing.modelIds)
+            : undefined;
         const requested = await resolveRequestedDynamicOllamaModel({
           provider: params.provider,
           providerConfig,
           modelId: model.id,
           showApiKey,
+          excludedFromChat: listed !== undefined && exclusions?.has(listed),
           capContextTokens: params.capContextTokens,
         });
         return requested
@@ -928,6 +954,7 @@ export default definePluginEntry({
           provider: OLLAMA_PROVIDER_ID,
           entries: ctx.entries,
           resolveProviderApiKey: ctx.resolveProviderApiKey,
+          modelIdCatalog: ctx.modelIdCatalog,
           capContextTokens: true,
         }),
       resolveSyntheticAuth: ollamaProviderDiscovery.resolveSyntheticAuth,
