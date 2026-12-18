@@ -136,7 +136,7 @@ export function prepareSessionRowPublicationView(
           return;
         }
         retained.revision = undefined;
-        retained.lists.invalidateSelections();
+        retained.lists.invalidateSelections(false, true);
       });
       projection.onFactsChange((change) => {
         retained.factsRevision++;

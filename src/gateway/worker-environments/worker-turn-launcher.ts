@@ -94,7 +94,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
         assertCurrent,
       });
     },
-    async executeTurn(claim, inputTurn, runLocal, onAdmitted, assertRunCurrent) {
+    async executeTurn(claim, inputTurn, executeLocal, onAdmitted, assertRunCurrent) {
       const sessionlessModelRun = inputTurn.modelRun === true && !claim.sessionKey?.trim();
       if (!inputTurn.replyOperation && !sessionlessModelRun) {
         return await admitWorkerTurn(
@@ -102,7 +102,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             placements: options.placements,
             claim,
             turn: inputTurn,
-            runLocal,
+            runLocal: executeLocal,
             onAdmitted,
             assertCurrent: assertRunCurrent,
           },
@@ -112,6 +112,11 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
       const previous = activeWorkerTurns.get(claim.sessionId);
       const reply = await workerTurnOwner.prepareWorkerTurnReplyDelivery(previous, inputTurn);
       const releaseExecution = inputTurn.replyOperation?.retainExecution();
+      let releaseUnstartedProbe = inputTurn.releaseUnstartedProbe;
+      const runLocal = () => {
+        releaseUnstartedProbe = undefined;
+        return executeLocal();
+      };
       const execution = withRequiredSessionPlacement(
         claim,
         {
@@ -442,6 +447,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 environments: options.environments,
                 onHandoff: (custody?: { requiresTerminalReceipt: true }) => {
                   handedOff = true;
+                  if (!remoteExec) {
+                    releaseUnstartedProbe = undefined;
+                  }
                   terminalReceiptRequired = custody?.requiresTerminalReceipt === true;
                   activeWorkerTurn?.beginExecution();
                   if (!admissionReported) {
@@ -453,6 +461,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   terminalAtMs = Date.now();
                 },
                 onReply: reply.deliver,
+                ...(activeWorkerTurn
+                  ? { bindToolAuthorityRoute: activeWorkerTurn.bindToolAuthorityRoute }
+                  : {}),
                 placement,
                 placements: options.placements,
                 workspace,
@@ -474,6 +485,9 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 () => execute(executionOptions),
               );
             } catch (error) {
+              if (!handedOff && error instanceof WorkerRunnerUnavailableError) {
+                error.providerDispatchStarted = false;
+              }
               if (
                 workspaceResolutionFailed ||
                 error instanceof AcceptedWorkspacePublicationIndeterminateError
@@ -510,16 +524,19 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   if (!recoveredAdmission) {
                     const waitTimeoutMs = Math.min(WORKER_ADMISSION_DEADLINE_MS, turn.timeoutMs);
                     if (waitTimeoutMs <= 0) {
-                      throw new WorkerRunnerUnavailableError();
+                      const unavailable = new WorkerRunnerUnavailableError();
+                      unavailable.providerDispatchStarted = false;
+                      throw unavailable;
                     }
                     const reconnect = new AbortController();
                     const reconnectSignal = turn.abortSignal
                       ? AbortSignal.any([turn.abortSignal, reconnect.signal])
                       : reconnect.signal;
-                    const timeout = setTimeout(
-                      () => reconnect.abort(new WorkerRunnerUnavailableError()),
-                      waitTimeoutMs,
-                    ).unref();
+                    const timeout = setTimeout(() => {
+                      const unavailable = new WorkerRunnerUnavailableError();
+                      unavailable.providerDispatchStarted = false;
+                      reconnect.abort(unavailable);
+                    }, waitTimeoutMs).unref();
                     try {
                       const admissionFacts = await options.placements.prepareRuntimeRefresh(
                         placement.sessionId,
@@ -669,7 +686,12 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             }
           }
         },
-      ).finally(() => releaseExecution?.());
+      )
+        .catch((error: unknown) => {
+          releaseUnstartedProbe?.();
+          throw error;
+        })
+        .finally(() => releaseExecution?.());
       return await reply.wait(execution);
     },
   };

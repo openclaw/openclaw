@@ -376,7 +376,11 @@ export function registerCronAddCommand(cron: Command) {
             const deliveryMode = hasWebhook
               ? "webhook"
               : supportsChatDelivery &&
-                  (sessionTarget !== "main" || hasAnnounce || hasNoDeliver || hasChatDeliveryTarget)
+                  (sessionTarget !== "main" ||
+                    hasAnnounce ||
+                    hasNoDeliver ||
+                    hasChatDeliveryTarget ||
+                    opts.bestEffortDeliver)
                 ? hasNoDeliver
                   ? "none"
                   : "announce"

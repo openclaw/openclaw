@@ -1,4 +1,3 @@
-
 .settings-section__actions:has(> .model-providers__catalog-feedback:empty) {
   display: none;
 }

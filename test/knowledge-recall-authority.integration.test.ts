@@ -5,8 +5,6 @@ import { resetDecisionTestRuntime } from "../src/agents/decision-inference.test-
 import { withRerank } from "../src/decisions/rerank.test-support.js";
 import { evaluateDecisionV2InRegistry } from "../src/decisions/runtime.js";
 
-// The Knowledge recall hook's own grant, carried through the real Decision
-// runtime and bundled rerank provider to a recorded /rerank server.
 const tempDirs = useTestTempDirs();
 afterEach(() => resetDecisionTestRuntime());
 

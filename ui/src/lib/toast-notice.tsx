@@ -22,7 +22,6 @@ const SEVERITY_ICONS = {
   progress: "loaderCircle",
 } as const satisfies Record<ToastSeverity, IconName>;
 
-/** Shared presentation; transient and persistent owners keep their own lifetimes. */
 export function ToastNotice(props: {
   toast: ToastOptions;
   class?: string;
@@ -56,8 +55,6 @@ export function ToastNotice(props: {
     const measure = () => {
       const action = hasAction() ? actionElement : undefined;
       const titleHeight = messageElement.offsetHeight;
-      // Measure the contents, not the card: padding must not feed back into the
-      // decision, and collapsed stack cards borrow the newest card's height.
       setSingleRow(
         titleHeight > 0 &&
           titleHeight <= Number.parseFloat(getComputedStyle(messageElement).lineHeight) + 1 &&
@@ -70,7 +67,6 @@ export function ToastNotice(props: {
     measure();
     return () => observer.disconnect();
   });
-  // Two-sentence copy reads as a title and a muted description, without rewording.
   const copy = createMemo(() => {
     const value = content();
     const text = typeof value === "string" ? formatUiExternalText(value) : "";
@@ -84,7 +80,6 @@ export function ToastNotice(props: {
     if (typeof value === "string") {
       return copy().title;
     }
-    // Snapshot only on message changes: inserting a fragment consumes its children.
     return value instanceof DocumentFragment ? Array.from(value.childNodes) : value;
   });
   return (
@@ -139,8 +134,6 @@ export function ToastNotice(props: {
           ) {
             return;
           }
-          // Persistent notices use display: contents on the body; the actual
-          // scrollable surface can be an expanded diagnostic farther inside it.
           for (
             let element: Element | null = event.target;
             element && element !== event.currentTarget;

@@ -63,7 +63,6 @@ const storedSnapshot = {
   parsed: storedConfig,
   raw: JSON.stringify(storedConfig),
 };
-// What the Gateway sends when the file holds "Bearer ${TOKEN}": redacted like plaintext, no text.
 const templateSnapshot = { ...storedSnapshot, raw: null };
 
 async function openChannels(page: Page, current: Record<string, unknown> = snapshot) {
@@ -96,7 +95,6 @@ async function openChannels(page: Page, current: Record<string, unknown> = snaps
   return { gateway, detail, token };
 }
 
-/** Answers the unsaved-changes prompt; the dialog behind it has its own Discard and Save. */
 async function choose(page: Page, name: "Keep editing" | "Discard" | "Save") {
   await answerConfirmModal(page, /^Save changes to /u, name);
 }
@@ -210,7 +208,7 @@ suite.define(() => {
         const { gateway, detail, token } = await openChannels(page);
         const limit = detail.getByRole("spinbutton");
         await token.fill(PARTIAL);
-        await limit.fill("1.5"); // Invalid integer: the native control, not the config draft, owns it.
+        await limit.fill("1.5");
         const original = await limit.elementHandle();
         const add = detail.locator(".cfg-array button[aria-controls]");
         await add.click();
@@ -316,7 +314,6 @@ suite.define(() => {
       const { gateway, detail, token } = await openChannels(page);
       await token.fill(PARTIAL);
       await detail.getByRole("button", { name: "Close", exact: true }).click();
-      // Starting a different channel's setup must still protect the parked Telegram draft.
       const runSetup = page.getByRole("button", { name: /^Set up Slack$/iu });
       await runSetup.click();
       await choose(page, "Keep editing");
@@ -432,7 +429,6 @@ suite.define(() => {
       expect(await detail.getByRole("status").textContent()).toBe("Unsaved changes");
       expect(await gateway.getRequests("config.set")).toHaveLength(0);
 
-      // Discard in the footer drops the edit and what its rejected Save reported, in place.
       await detail.getByRole("button", { name: "Discard", exact: true }).click();
       await expect.poll(() => detail.getByRole("alert").count()).toBe(0);
       expect(await detail.isVisible()).toBe(true);

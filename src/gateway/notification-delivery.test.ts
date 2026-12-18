@@ -76,6 +76,13 @@ describe("notification intents", () => {
     const delivery = createNotificationDelivery([first.destination, second.destination]);
 
     delivery.handleEvent("chat", { state: "delta" });
+    delivery.handleEvent("cron", {
+      action: "finished",
+      status: "ok",
+      completionStatus: "failed",
+      deliveryStatus: "not-delivered",
+      jobId: "delivery-only",
+    });
     delivery.handleEvent(
       "cron",
       {
@@ -99,12 +106,12 @@ describe("notification intents", () => {
       requiredScopes: ["operator.read"],
     });
     expect(renderNotificationCopy(first.intents[0]!, "private")).toEqual({
-      title: "Scheduled task failed",
-      body: "A scheduled task needs attention.",
+      title: "Automation failed",
+      body: "Check Automations in OpenClaw.",
     });
     expect(renderNotificationCopy(first.intents[0]!, "detailed", { agentName: "Ops" })).toEqual({
       title: "Ops",
-      body: "Nightly failed and needs attention.",
+      body: "Nightly failed. Check Automations in OpenClaw.",
     });
     delivery.handleEvent("cron", {
       action: "finished",
@@ -114,7 +121,7 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(first.intents[1]!, "identified")).toEqual({
       title: "Nightly",
-      body: "Failed and needs attention.",
+      body: "An automation run failed. Check Automations in OpenClaw.",
     });
   });
 
@@ -178,9 +185,12 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(approval, "identified", labels)).toEqual({
       title: "Launch",
-      body: "Needs your approval.",
+      body: "Review this request in OpenClaw.",
     });
-    expect(renderNotificationCopy(approval, "private", labels).title).toBe("Approval requested");
+    expect(renderNotificationCopy(approval, "private", labels)).toEqual({
+      title: "Approval requested",
+      body: "Review this request in OpenClaw.",
+    });
     expect(
       renderNotificationCopy(
         approvalNotificationIntent({ approvalId: "a/1", terminal: true, canReceive: () => true }),
@@ -488,20 +498,36 @@ describe("detailed notification content", () => {
     );
   });
 
-  it("uses a short question as its own gist and summarizes long ones", () => {
+  it("describes an ordinary pending question without exposing its details by default", () => {
     const question = (text: string) =>
-      resolveEventNotificationIntent("question.requested", {
-        id: "q1",
-        sessionKey: "agent:research:main",
-        questions: [{ questionId: "target", header: "Target", question: text, options: [] }],
-      })!;
+      resolveEventNotificationIntent(
+        "question.requested",
+        {
+          id: "q1",
+          sessionKey: "agent:research:main",
+          questions: [{ questionId: "target", header: "Target", question: text, options: [] }],
+        },
+        { ordinaryQuestionNotice: true },
+      )!;
     const short = question("Deploy to staging or production?");
-    expect(short.detail).toBe("Deploy to staging or production?");
+    const labels = { sessionLabel: "Launch" };
+    const body = "Waiting for your answer.";
+    expect(renderNotificationCopy(short, "private", labels)).toEqual({
+      title: "Agent question",
+      body,
+    });
+    expect(renderNotificationCopy(short, "identified", labels)).toEqual({ title: "Launch", body });
+    expect(renderNotificationCopy(short, "detailed", labels).body).toBe(
+      `${body}\nDeploy to staging or production?`,
+    );
     expect(short.summarySource).toBeUndefined();
 
     const long = question(`Which of these should I do first? ${"context ".repeat(40)}`);
     expect(long.summarySource).toMatchObject({ kind: "agent-question" });
     expect(long.detail?.endsWith("…")).toBe(true);
+    expect(renderNotificationCopy(long, "detailed", labels, "Choose the rollout order.").body).toBe(
+      "Choose the rollout order.",
+    );
   });
 
   it("shows an approval's request text at the detailed level only", () => {
@@ -513,9 +539,11 @@ describe("detailed notification content", () => {
       canReceive: () => true,
       ...(detail ? { detail } : {}),
     });
-    expect(renderNotificationCopy(intent, "identified").body).toBe("Needs your approval.");
+    expect(renderNotificationCopy(intent, "identified").body).toBe(
+      "Review this request in OpenClaw.",
+    );
     expect(renderNotificationCopy(intent, "detailed").body).toBe(
-      "Needs your approval.\nCommand: pnpm test --filter gateway",
+      "Review this request in OpenClaw.\nCommand: pnpm test --filter gateway",
     );
     expect(approvalRequestDetail({ command: "echo `date` *.log" })).toBe(
       "Command: echo `date` *.log",

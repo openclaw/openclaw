@@ -42,11 +42,15 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
   const gradientId = `chat-effort-gradient-${createUniqueId()}`;
   const view = createMemo(() => {
     const sliderStops = props.thinking.options;
-    const showReasoning = sliderStops.length > 0;
+    const showReasoning =
+      sliderStops.length > 0 || props.thinking.modes.length > 0 || props.thinking.defaultOnly;
     const selection = props.thinking.selection;
     const effortIsOff = selection.value === "off";
-    const effortFraction =
-      effortIsOff || selection.kind === "unanchored"
+    const effortIsUltra =
+      selection.value === "ultra" && props.thinking.modes.some((mode) => mode.value === "ultra");
+    const effortFraction = effortIsUltra
+      ? 1
+      : effortIsOff || selection.kind === "unanchored"
         ? 0
         : sliderStops.length > 1
           ? selection.index / (sliderStops.length - 1)
@@ -56,9 +60,10 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
     const sliderUnanchored = selection.kind === "unanchored";
     const defaultLevelLabel = formatEffortLabel(props.thinking.inherited.displayLabel);
     const reasoningValueText = formatEffortLabel(selection.displayLabel);
-    const reasoningValueLabel = hasThinkingOverride
-      ? reasoningValueText
-      : t("chat.modelControls.defaultWithLevel", { level: defaultLevelLabel });
+    const reasoningValueLabel =
+      hasThinkingOverride || !props.thinking.inherited.named
+        ? reasoningValueText
+        : t("chat.modelControls.defaultWithLevel", { level: defaultLevelLabel });
     const ultrafast = props.fastMode.currentOverride === "ultrafast";
     const speedLabel = ultrafast
       ? t("chat.modelControls.ultrafast")
@@ -87,11 +92,12 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       sliderStops,
       showReasoning,
       effortIsOff,
-      effortIsUltra: selection.kind === "anchored" && selection.value === "ultra",
+      effortIsUltra,
       effortFraction,
       effortAngle: -120 + effortFraction * 240,
       hasThinkingOverride,
       selectedThinkingValue: hasThinkingOverride ? selection.value : "",
+      effectiveThinkingValue: selection.value,
       sliderIndex,
       sliderUnanchored,
       reasoningValueText,
@@ -102,6 +108,8 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       triggerAriaLabel,
       onlyStop: sliderStops.length === 1 ? sliderStops[0] : undefined,
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
+      modes: props.thinking.modes,
+      defaultOnly: props.thinking.defaultOnly,
     };
   });
   const visible = () =>

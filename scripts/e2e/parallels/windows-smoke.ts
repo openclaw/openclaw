@@ -347,7 +347,6 @@ class WindowsSmoke extends SmokeRunController<WindowsOptions> {
   }
 
   private restoreSnapshot(): void {
-    // A restored baseline must resolve public packages, not the previous candidate registry.
     this.guestEnv = {};
     if (shouldSkipSnapshotRestore()) {
       say(`Skip snapshot restore; using current running VM ${this.options.vmName}`);
@@ -564,7 +563,6 @@ Invoke-WithScopedEnv @{ OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS = '1'${d
 if ($script:OpenClawUpdateExit -ne 0) { throw "openclaw update failed with exit code $script:OpenClawUpdateExit" }
 `,
       this.updatePhaseTimeoutMs,
-      // Leave the script's environment/config preparation outside the CLI deadline.
       this.updateTimeoutSeconds * 1000 + 60_000,
     );
   }

@@ -4,6 +4,7 @@ import path from "node:path";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
 import { MAX_IMAGE_BYTES } from "@openclaw/media-core/constants";
 import {
+  buildPromptImageFailureNotice,
   detectAndLoadPromptImages,
   hydratePromptMediaMessages,
 } from "../../agents/embedded-agent-runner/run/images.js";
@@ -23,6 +24,7 @@ import { readLocalMediaFile } from "../../media/local-media-access.js";
 import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import {
   applyRunHydrationSuppression,
+  isImageMediaFact,
   readPersistedMediaFacts,
   type MediaFact,
 } from "../../media/media-facts.js";
@@ -105,6 +107,15 @@ export async function prepareWorkerTurnMedia(params: {
         ...(localWorkspace ? [localWorkspace] : []),
       ];
   const modelHasVision = turn.modelHasVision === true;
+  if (
+    deviceFolder &&
+    (media.some(
+      (fact) => resolveMediaFactLocalRef(fact) && !(modelHasVision && isImageMediaFact(fact)),
+    ) ||
+      (!modelHasVision && (turn.images?.length ?? 0) > 0))
+  ) {
+    throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
+  }
   const mediaOptions = {
     workspaceDir: localWorkspace ?? params.remoteWorkspaceDir,
     model: { input: modelHasVision ? ["text", "image"] : ["text"] },
@@ -114,14 +125,19 @@ export async function prepareWorkerTurnMedia(params: {
   };
   const currentImages = await detectAndLoadPromptImages({
     ...mediaOptions,
-    prompt: turn.prompt,
+    prompt: deviceFolder ? "" : turn.prompt,
     existingImages: turn.images,
     imageOrder: turn.imageOrder,
     media,
     mediaImageLayout: recorded ? readPersistedMediaImageLayout(recorded) : undefined,
   });
   assertCurrent();
-  if (currentImages.failedMediaCount) {
+  const undecodableImages =
+    currentImages.failedMediaReasons?.length &&
+    currentImages.failedMediaReasons.every((reason) => reason === "image processing failed")
+      ? currentImages.failedMediaCount
+      : 0;
+  if (currentImages.failedMediaCount && !undecodableImages) {
     throw new Error(
       `Cloud worker could not load ${currentImages.failedMediaCount} image attachment(s); resend the attachment and retry.`,
     );
@@ -130,7 +146,13 @@ export async function prepareWorkerTurnMedia(params: {
   assertCurrent();
 
   const current = prepareInput(
-    [{ type: "text", text: turn.prompt }, ...currentImages.images],
+    [
+      { type: "text", text: turn.prompt },
+      ...currentImages.images,
+      ...(undecodableImages
+        ? [{ type: "text" as const, text: buildPromptImageFailureNotice(undecodableImages) }]
+        : []),
+    ],
     media,
     modelHasVision,
     currentImages.imageFactIndexes,
@@ -186,7 +208,7 @@ export async function prepareWorkerTurnMedia(params: {
       stagedPaths.add(remotePath);
       return remotePath;
     };
-    for (const input of deviceFolder ? [current] : inputs) {
+    for (const input of deviceFolder ? [] : inputs) {
       for (const fact of input.media) {
         const ref = resolveMediaFactLocalRef(fact);
         if (!ref) {
@@ -234,9 +256,6 @@ export async function prepareWorkerTurnMedia(params: {
         const identity = createHash("sha256").update(data).digest("hex");
         input.files.add(await stageFile(data, identity, "image"));
       }
-    }
-    if (staging && deviceFolder) {
-      throw new Error(DEVICE_FOLDER_ATTACHMENTS_UNSUPPORTED);
     }
     if (staging) {
       if (!params.tunnel.stageAttachments) {

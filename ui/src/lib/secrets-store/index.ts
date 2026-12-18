@@ -155,7 +155,6 @@ async function mutateAndReload(
       state.error = mutationError ? formatUiError(mutationError) : null;
     }
   }
-  // A later inventory failure does not undo acknowledged writes.
   return bulk ? (saved === mutation.entries.length ? { saved, warningCount } : null) : result;
 }
 
@@ -182,8 +181,6 @@ export function updateSecretsStoreAllowedHosts(
   params: Omit<SecretsStoreAllowedHostsParams, "allowedHosts"> & { allowedHosts: string },
 ): Promise<SecretsStoreMutationResult | null> {
   return mutateAndReload(state, (client) => {
-    // Even a rejected request may have committed. Require a fresh inventory
-    // before another hosts write, and never retry the mutation automatically.
     state.ownerId = undefined;
     return client.request<SecretsStoreMutationResult>(
       "secrets.store.allowedHosts",

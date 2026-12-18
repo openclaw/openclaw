@@ -5,6 +5,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
 import { getHostExecMemoryBudget } from "./child-memory.js";
 import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
+import { readSmallKernelFile } from "./small-kernel-file.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
 
@@ -154,6 +155,12 @@ function enqueueCgroupCleanup(
 ): Promise<void> {
   execCgroupCleanup = execCgroupCleanup.then(async () => {
     const counts = { reclaimed: 0, removed: 0, skippedPopulated: 0, errors: 0 };
+    const buffer = Buffer.allocUnsafe(4096);
+    const read = async (directory: string, file: string) =>
+      (await readSmallKernelFile(path.join(directory, file), buffer)).toString("utf8");
+    const isIdle = async (directory: string) =>
+      /^populated 0$/mu.test(await read(directory, "cgroup.events")) &&
+      !(await read(directory, "cgroup.procs")).trim();
     for (const directory of directories) {
       if (cleanupLifetime?.signal.aborted) {
         break;
@@ -167,21 +174,25 @@ function enqueueCgroupCleanup(
             process.emitWarning(`Agent exec cgroup watcher unavailable: ${String(error)}`);
           }
         }
-        const events = await fs.promises.readFile(path.join(directory, "cgroup.events"), "utf8");
-        if (
-          !/^populated 0$/mu.test(events) ||
-          (await fs.promises.readFile(path.join(directory, "cgroup.procs"), "utf8")).trim()
-        ) {
-          counts.skippedPopulated++;
-          continue;
-        }
+        let idle = false;
         const deadline = performance.now() + 250;
         let reclaimed = false;
-        do {
-          const current = (
-            await fs.promises.readFile(path.join(directory, "memory.current"), "utf8")
-          ).trim();
-          if (Number(current) <= 1024 ** 2) {
+        while (!cleanupLifetime?.signal.aborted) {
+          const current =
+            performance.now() < deadline
+              ? (await read(directory, "memory.current")).trim()
+              : undefined;
+          if (cleanupLifetime?.signal.aborted) {
+            break;
+          }
+          idle = await isIdle(directory);
+          if (
+            !idle ||
+            current === undefined ||
+            Number(current) <= 1024 ** 2 ||
+            cleanupLifetime?.signal.aborted ||
+            performance.now() >= deadline
+          ) {
             break;
           }
           try {
@@ -201,12 +212,16 @@ function enqueueCgroupCleanup(
             }
           }
           await sleep(50);
-        } while (!cleanupLifetime?.signal.aborted && performance.now() < deadline);
+        }
         if (reclaimed) {
           counts.reclaimed++;
         }
         if (cleanupLifetime?.signal.aborted) {
           break;
+        }
+        if (!idle) {
+          counts.skippedPopulated++;
+          continue;
         }
         await fs.promises.rmdir(directory);
         counts.removed++;
@@ -377,11 +392,10 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
     const directory = path.join(root, "agent-exec");
     fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
     fs.accessSync(path.join(directory, "cgroup.procs"), fs.constants.W_OK);
-    const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
+    // Startup publishes cpu.weight=10 last; io.max stays empty without a state block device.
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
     if (
       EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
-      ioPolicy &&
       cpuWeight === "10"
     ) {
       const delegated = new Set(

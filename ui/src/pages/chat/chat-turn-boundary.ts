@@ -1,4 +1,5 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { isOpenClawAutomationResultMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import type { ChatItem, MessageGroup, NormalizedMessage } from "../../lib/chat/chat-types.ts";
 import {
   normalizeMessage,
@@ -56,6 +57,14 @@ export function assistantMessageIsAutomationResult(message: unknown): boolean {
     typeof automation.runId === "string" &&
     Boolean(automation.runId.trim())
   );
+}
+
+export function assistantMessageIsDeliveredSend(message: unknown): boolean {
+  if (!isOpenClawAutomationResultMessage(message)) {
+    return false;
+  }
+  const automation = asRecord(asRecord(message)?.openclawAutomation);
+  return !automation || automation.kind === "session";
 }
 
 export function assistantGroupIsIndependentBoundary(group: MessageGroup): boolean {

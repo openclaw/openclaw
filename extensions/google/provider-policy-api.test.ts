@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import {
   normalizeConfig,
   resolveFastModeSupport,
@@ -93,6 +94,28 @@ describe("google provider policy public artifact", () => {
       baseUrl,
       models: [createModel("google/gemini-3.1-pro-preview", "Gemini CLI 3 Pro")],
     });
+  });
+
+  it("offers each thinking level a catalog row maps, minimal and xhigh included", () => {
+    const row = buildGoogleStaticCatalogProvider().models.find(
+      (model) => model.id === "gemini-helium",
+    );
+    expect(
+      resolveThinkingProfile({
+        provider: "google",
+        modelId: "gemini-helium",
+        reasoning: true,
+        thinkingLevelMap: row?.thinkingLevelMap,
+      })?.levels.map(({ id }) => id),
+    ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
+    expect(
+      resolveThinkingProfile({
+        provider: "google",
+        modelId: "gemini-4-carbon",
+        reasoning: true,
+        thinkingLevelMap: { minimal: null, xhigh: null },
+      })?.levels.map(({ id }) => id),
+    ).not.toContain("xhigh");
   });
 
   it("preserves Gemini 3 thinking levels when catalog reasoning metadata is stale", () => {
@@ -193,6 +216,7 @@ describe("Google AI Ultra plan routes", () => {
   };
 
   it.each([
+    "gemini-helium",
     "gemini-4-hydrogen",
     "gemini-4-neon",
     "gemini-4-carbon",

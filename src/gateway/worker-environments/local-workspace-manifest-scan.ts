@@ -52,10 +52,13 @@ import type {
 } from "./local-workspace-store.types.js";
 import { scanActualWorkspaceManifest } from "./workspace-actual-manifest.js";
 import { workspaceCtimeIsReusable, workspaceStatIdentity } from "./workspace-hash-memo.js";
-import { sameEntry } from "./workspace-manifest-comparison.js";
+import { MAX_WORKSPACE_RESULT_CHANGED_PATHS } from "./workspace-inventory-limits.js";
+import { hasPathAncestor, sameEntry } from "./workspace-manifest-comparison.js";
 import {
+  manifestPath,
   MAX_RECONCILIATION_FILE_BYTES,
   parseWorkerWorkspaceManifest,
+  type WorkerWorkspaceManifest,
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
@@ -80,7 +83,11 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
         ? "canonical"
         : undefined;
   const needsSourcePaths =
-    target !== undefined || input.action.kind === "convert" || input.action.kind === "repair";
+    target !== undefined ||
+    input.action.kind === "convert" ||
+    input.action.kind === "repair" ||
+    input.action.kind === "expire";
+  const needsBothFingerprints = input.action.kind === "scan" && !input.action.prehash;
   const row = executeSqliteQueryTakeFirstSync(
     db,
     query
@@ -97,11 +104,11 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
       ])
       .select((eb) => [
         (needsSourcePaths ? eb.ref("source_paths_json") : eb.val("[]")).as("source_paths_json"),
-        (target === "projection" || input.action.kind === "scan"
+        (target === "projection" || needsBothFingerprints
           ? eb.ref("canonical_fingerprints")
           : eb.val(null)
         ).as("canonical_fingerprints"),
-        (target === "canonical" || input.action.kind === "scan"
+        (target === "canonical" || needsBothFingerprints
           ? eb.ref("projection_fingerprints")
           : eb.val(null)
         ).as("projection_fingerprints"),
@@ -152,6 +159,50 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
   return { row, records, ...(knownPacks ? { knownPacks } : {}) };
 }
 
+function prepareBaselineReplacement(
+  row: Pick<
+    ReturnType<typeof readLocalWorkspaceManifestRows>["row"],
+    "revision" | "baseline_ref" | "tree_root_digest"
+  >,
+  manifest: WorkerWorkspaceManifest,
+  patch: Extract<LocalWorkspaceMutation, { kind: "update" }>["patch"],
+  knownPacks: ReadonlySet<string>,
+  options?: Pick<
+    Extract<LocalWorkspaceManifestAction, { kind: "replace" }>,
+    "preparedDirectories" | "clonedDevice" | "manifestRef"
+  >,
+) {
+  const records = createLocalWorkspaceBaselineTree(manifest, options?.preparedDirectories);
+  const treeRoot = records.get("")!.treeRef;
+  if (options?.clonedDevice !== undefined) {
+    patch.projection_fingerprints = rebindClonedWorkspaceFingerprints(
+      patch.projection_fingerprints,
+      options.manifestRef,
+      treeRoot,
+      options.clonedDevice,
+    );
+  }
+  return prepareLocalWorkspaceUpdate(
+    {
+      kind: "update",
+      revision: row.revision,
+      patch,
+      manifest: {
+        previousRoot: row.baseline_ref,
+        resultingRoot: localWorkspaceManifestRootReference(records, manifest.baseCommit),
+        records: [],
+        removed: [],
+        treeRoot,
+        previousTreeRoot: row.tree_root_digest
+          ? localWorkspaceDigestReference(row.tree_root_digest)
+          : null,
+        replace: true,
+      },
+    },
+    prepareLocalWorkspaceTreePacks(records, undefined, knownPacks),
+  );
+}
+
 export async function executeLocalWorkspaceManifestRead(
   snapshot: ReturnType<typeof readLocalWorkspaceManifestRows>,
   action: LocalWorkspaceManifestAction,
@@ -164,6 +215,35 @@ export async function executeLocalWorkspaceManifestRead(
   const baselineRecords =
     preparedRecords ?? decodeLocalWorkspaceTree(snapshot.records!, !row.tree_root_digest);
   snapshot.records = [];
+  if (action.kind === "expire") {
+    if (row.baseline_ref && !row.baseline_json && baselineRecords.size === 0) {
+      throw new Error("Local workspace baseline nodes are missing");
+    }
+    const { checkLocalWorkspaceExpiry } = await import("./local-workspace-expiry.js");
+    const checked = await checkLocalWorkspaceExpiry(row, action, baselineRecords);
+    if (checked.kind === "replace" || !checked.accepted) {
+      return checked.kind === "replace" ? checked : { kind: "expire" };
+    }
+    const knownPacks = new Set<string>();
+    if (row.tree_root_digest) {
+      knownPacks.add(localWorkspaceDigestReference(row.tree_root_digest));
+      for (const { children } of baselineRecords.values()) {
+        const child = children === null ? undefined : baselineRecords.get(children);
+        if (child) {
+          knownPacks.add(child.treeRef);
+        }
+      }
+    }
+    return {
+      kind: "expire",
+      accepted: prepareBaselineReplacement(
+        row,
+        checked.accepted,
+        { pending_target: null, checkpoint_json: null },
+        knownPacks,
+      ),
+    };
+  }
   if (action.kind === "repair") {
     if (!row.baseline_ref) {
       throw new Error("Local workspace repair requires its saved baseline reference");
@@ -337,37 +417,14 @@ export async function executeLocalWorkspaceManifestRead(
       action.manifestRef,
       action.buildCacheInputs,
     );
-    const records = createLocalWorkspaceBaselineTree(manifest, action.preparedDirectories);
-    if (action.clonedDevice !== undefined) {
-      action.patch.projection_fingerprints = rebindClonedWorkspaceFingerprints(
-        action.patch.projection_fingerprints,
-        action.manifestRef,
-        records.get("")!.treeRef,
-        action.clonedDevice,
-      );
-    }
-    const resultingRoot = localWorkspaceManifestRootReference(records, manifest.baseCommit);
-    const mutation: LocalWorkspaceMutation = {
-      kind: "update",
-      revision: row.revision,
-      patch: action.patch,
-      manifest: {
-        previousRoot: row.baseline_ref,
-        resultingRoot,
-        records: [],
-        removed: [],
-        treeRoot: records.get("")!.treeRef,
-        previousTreeRoot: row.tree_root_digest
-          ? localWorkspaceDigestReference(row.tree_root_digest)
-          : null,
-        replace: true,
-      },
-    };
     return {
       kind: "replace",
-      update: prepareLocalWorkspaceUpdate(
-        mutation,
-        prepareLocalWorkspaceTreePacks(records, undefined, new Set(snapshot.knownPacks)),
+      update: prepareBaselineReplacement(
+        row,
+        manifest,
+        action.patch,
+        new Set(snapshot.knownPacks),
+        action,
       ),
     };
   }
@@ -504,7 +561,10 @@ export async function executeLocalWorkspaceManifestRead(
   const previousFingerprints =
     fingerprintTarget === "canonical" ? row.canonical_fingerprints : row.projection_fingerprints;
   const seen = new Set<string>();
-  const changes: LocalWorkspaceManifestChange[] = [];
+  let changes: LocalWorkspaceManifestChange[] = [];
+  const omitOversizedFiles = action.kind !== "archive" && action.omitOversizedFiles;
+  let omittedBySize = 0;
+  const oversizedFiles: NonNullable<LocalWorkspaceManifestScan["oversizedFiles"]> = [];
   const previousTreeRoot = row.tree_root_digest
     ? localWorkspaceDigestReference(row.tree_root_digest)
     : null;
@@ -531,6 +591,25 @@ export async function executeLocalWorkspaceManifestRead(
       preserveDirectories,
       buildCacheInputs: new Set(retained),
       reuseFile: (entryPath, stats) => {
+        if (stats.size > MAX_RECONCILIATION_FILE_BYTES && target === "canonical") {
+          const previous = records.get(entryPath)?.node;
+          if (previous?.type !== "file" || previous.size !== Number(stats.size)) {
+            if (omitOversizedFiles) {
+              manifestPath(entryPath);
+              seen.add(entryPath);
+              oversizedFiles.push([
+                entryPath,
+                canonicalPaths.has(entryPath) || previous !== undefined,
+                String(stats.ctimeNs),
+              ]);
+              omittedBySize++;
+              return "omit";
+            }
+            if (action.kind === "probe") {
+              throw changedDuringProbe;
+            }
+          }
+        }
         const file = prepared.get(entryPath);
         if (
           file?.entry.type === "file" &&
@@ -548,10 +627,23 @@ export async function executeLocalWorkspaceManifestRead(
         seen.add(node.path);
         const previous = records.get(node.path);
         if (!sameEntry(previous?.node, node)) {
-          if (action.kind === "probe") {
+          const oversized =
+            target === "canonical" &&
+            node.type === "file" &&
+            node.size > MAX_RECONCILIATION_FILE_BYTES;
+          const parentOfOmission = node.type === "directory" && oversizedFiles.length > 0;
+          if (action.kind === "probe" && !parentOfOmission && !(omitOversizedFiles && oversized)) {
             throw changedDuringProbe;
           }
           changes.push({ path: node.path, node });
+          if (oversized) {
+            oversizedFiles.push([
+              node.path,
+              canonicalPaths.has(node.path) || records.has(node.path),
+              identity?.split(":").at(-1) ?? node.sha256,
+            ]);
+            return;
+          }
           if (node.type !== "directory") {
             if (action.kind === "scan" && action.prehash) {
               preparedEntries.push({ entry: node, identity: reusable ? identity : undefined });
@@ -575,7 +667,7 @@ export async function executeLocalWorkspaceManifestRead(
   }
   for (const entryPath of records.keys()) {
     if (entryPath !== "" && !seen.has(entryPath)) {
-      if (action.kind === "probe") {
+      if (action.kind === "probe" && !oversizedFiles.length) {
         return { kind: "rescan", entryCount: records.size };
       }
       changes.push({ path: entryPath });
@@ -594,19 +686,42 @@ export async function executeLocalWorkspaceManifestRead(
     });
   }
 
-  const inspected = new Set<string>();
-  const oversizedFiles: NonNullable<LocalWorkspaceManifestScan["oversizedFiles"]> = [];
-  for (const change of changes) {
-    if (
-      target === "canonical" &&
-      change.node?.type === "file" &&
-      change.node.size > MAX_RECONCILIATION_FILE_BYTES
-    ) {
-      oversizedFiles.push([
-        change.path,
-        canonicalPaths.has(change.path) || records.has(change.path),
-      ]);
+  if (omitOversizedFiles && oversizedFiles.length) {
+    if (changes.length + omittedBySize > MAX_WORKSPACE_RESULT_CHANGED_PATHS) {
+      if (action.kind === "probe") {
+        return { kind: "rescan", entryCount: records.size };
+      }
+      return executeLocalWorkspaceManifestRead(
+        snapshot,
+        { ...action, omitOversizedFiles: undefined },
+        records,
+      );
     }
+    const preserved = new Set<string>();
+    for (const [entryPath] of oversizedFiles) {
+      preserved.add(entryPath);
+      for (const ancestor of workspacePathAncestors(entryPath)) {
+        if (records.get(ancestor)?.node.type !== "directory") {
+          preserved.add(ancestor);
+        }
+      }
+    }
+    for (const entryPath of seen) {
+      if (!preserved.has(entryPath)) {
+        for (const ancestor of workspacePathAncestors(entryPath)) {
+          preserved.delete(ancestor);
+        }
+      }
+    }
+    changes = changes.filter(
+      ({ path }) => !preserved.has(path) && !hasPathAncestor(preserved, path),
+    );
+  }
+  if (action.kind === "probe" && changes.length) {
+    return { kind: "rescan", entryCount: records.size };
+  }
+  const inspected = new Set<string>();
+  for (const change of changes) {
     inspected.add(change.path);
     for (const ancestor of workspacePathAncestors(change.path)) {
       inspected.add(ancestor);
@@ -626,8 +741,9 @@ export async function executeLocalWorkspaceManifestRead(
       previousNodes.push(previous.node);
     }
   }
+  const prehash = action.kind === "scan" && action.prehash;
   const oppositeFingerprints =
-    changes.length && previousTreeRoot
+    !prehash && changes.length && previousTreeRoot
       ? prepareLocalWorkspaceFingerprints(
           records,
           previousTreeRoot,
@@ -637,12 +753,13 @@ export async function executeLocalWorkspaceManifestRead(
           scanStartedAtMs,
         )
       : undefined;
-  const preparations = prepareLocalWorkspaceTreeUpdate(
-    records,
-    changes,
-    inspected,
-    previousTreeRoot,
-  );
+  let preparations: Uint8Array[] | undefined;
+  if (prehash && changes.length) {
+    records = new Map(records);
+    updateLocalWorkspaceManifestTree(records, changes);
+  } else {
+    preparations = prepareLocalWorkspaceTreeUpdate(records, changes, inspected, previousTreeRoot);
+  }
   const currentNodes: LocalWorkspaceManifestNode[] = [];
   for (const entryPath of inspected) {
     const current = records.get(entryPath);
@@ -655,7 +772,7 @@ export async function executeLocalWorkspaceManifestRead(
   const replace = row.tree_root_digest === null;
   const treeRoot = records.get("")!.treeRef;
   const resultingRoot = localWorkspaceManifestRootReference(records, row.base_commit);
-  const blob = fingerprintScan.encode(records, treeRoot);
+  const blob = prehash && changes.length ? null : fingerprintScan.encode(records, treeRoot);
   const changedFingerprint =
     blob !== null &&
     blob !== previousFingerprints &&
@@ -698,7 +815,7 @@ export async function executeLocalWorkspaceManifestRead(
   return {
     version: 1,
     kind: "scan",
-    ...(action.kind === "scan" && action.prehash ? { preparedEntries } : {}),
+    ...(prehash ? { preparedEntries } : {}),
     ...(existingObjects.length ? { existingObjects } : {}),
     ...(oversizedFiles.length ? { oversizedFiles } : {}),
     previousRoot: row.baseline_ref,

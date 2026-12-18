@@ -372,6 +372,7 @@ export function createChannelNotificationDestination(params: {
       ? await intent.readSummary?.()
       : undefined;
     if (
+      intent.questionPending?.() === false ||
       (intent.recipient && !intent.recipient.isCurrent()) ||
       (approval && !approval.isCurrent())
     ) {

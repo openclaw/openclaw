@@ -1,4 +1,3 @@
-// Control UI tests cover page actions joining the floating phone header against a mocked Gateway.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";

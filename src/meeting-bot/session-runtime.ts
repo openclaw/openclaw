@@ -51,7 +51,6 @@ export type {
 
 const nowIso = () => new Date().toISOString();
 
-/** Shared lifecycle owner; platform strategies perform transport-specific I/O only. */
 export class MeetingSessionRuntime<
   TSession extends MeetingSessionRecord<TTransport, TMode>,
   TRequest,
@@ -253,8 +252,6 @@ export class MeetingSessionRuntime<
 
   async join(request: TRequest): Promise<{ session: TSession; spoken?: boolean }> {
     const resolved = this.options.resolveJoin(request);
-    // Session publication follows async transport setup. Serialize every transport so
-    // concurrent identical joins cannot both create an external participant.
     return await this.#meetingLock.enqueue(
       this.#meetingKey(resolved.transport, resolved.url),
       async () => await this.#joinUnlocked(request, resolved),
@@ -270,14 +267,12 @@ export class MeetingSessionRuntime<
       return { found: false };
     }
     this.#participation?.close(sessionId);
-    // Joins and leaves share one queue through terminal transcript work and cleanup.
     return await this.#meetingLock.enqueue(
       this.#meetingKey(session.transport, session.url),
       async () => await this.#leaveUnlocked(sessionId, options),
     );
   }
 
-  /** Release the tracked participant for explicit leave or failed-join cleanup. */
   protected async releaseTrackedBrowserTab(
     session: TSession,
     release: MeetingBrowserTabRelease<TTab>,
@@ -474,7 +469,6 @@ export class MeetingSessionRuntime<
     const browser = this.options.getBrowser(session);
     const targetId = browser?.tab?.targetId;
     const nodeId = browser?.nodeId;
-    // Transcript finalization can capture an ended session; preserve the state at capture.
     const { url, transport, state } = session;
     return (sessionId) => {
       const latest = this.options.getBrowser(session);
@@ -511,8 +505,6 @@ export class MeetingSessionRuntime<
     );
     const retained: Array<{ session: TSession; tab: TTab }> = [];
     if (this.options.isBrowserTransport(resolved.transport)) {
-      // A reused browser tab has one lifecycle owner. End every incompatible record
-      // before adoption so leaving an older session cannot tear down the new one.
       for (const session of activeSessions) {
         if (this.isReusableSession(session, resolved)) {
           continue;
@@ -542,8 +534,6 @@ export class MeetingSessionRuntime<
     if (reusable) {
       const refreshResult = await this.options.refreshReusableSession(reusable, request, resolved);
       if (reusable.state !== "active") {
-        // The refresh hook runs inside the join lock, so it marks stale sessions
-        // ended and lets this owner perform cleanup without recursive lock entry.
         await this.#leaveSession(reusable, {
           keepBrowserTab: refreshResult?.keepBrowserTab ?? true,
         });
@@ -564,8 +554,6 @@ export class MeetingSessionRuntime<
     }
 
     const session = this.options.createSession({ request, resolved, createdAt: nowIso() });
-    // Bind only newly created sessions. A different room can fail while this one
-    // is still unpublished, and a reused meeting keeps its original requester.
     const requester = this.options.getRequesterSessionKey?.(request);
     if (requester) {
       this.#requesterSessionKeys.set(session, requester);
@@ -594,7 +582,6 @@ export class MeetingSessionRuntime<
         throw new Error(this.options.messages.replacementBrowserLeaveFailed);
       }
     } catch (error) {
-      // Attempt cleanup once; retain unfinished work for an explicit leave retry.
       try {
         await this.#leaveSession(session);
       } catch (cleanupError) {
@@ -653,7 +640,6 @@ export class MeetingSessionRuntime<
   ): Promise<MeetingSessionLeaveResult<TSession>> {
     this.#participation?.close(session.id);
     const firstAttempt = this.#sessionCleanup.begin(session.id, session.browserLeft);
-    // Ending fences new live reads; the capture queue drains already admitted reads.
     session.state = "ended";
     session.updatedAt = nowIso();
     this.#dropRuntimeHandles(session);

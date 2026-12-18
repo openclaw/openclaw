@@ -132,7 +132,6 @@ describe("chat.abort native transcript settlement", () => {
           trackExecution: <T>(run: () => T | Promise<T>) => execution.track(run),
         };
         const context = createChatAbortContext(dispatchContext);
-        // Failed warning delivery must release the superseded producer too.
         if (superseded && warningDeliveryFails) {
           vi.mocked(context.broadcast).mockImplementation((event, payload) => {
             if (event === "chat" && isRecord(payload) && payload.state === "error") {
@@ -180,7 +179,6 @@ describe("chat.abort native transcript settlement", () => {
             claimAgentRunDelegatedAuthority(operationalRunInstance),
           );
           expect(registration.markExecutionStarted()).toBe(true);
-          // The dispatch arms the stopped-reply fallback when its producer starts.
           options.onExecutionStarted?.();
           executionStarted.resolve();
           await nativeCompletion;
@@ -242,7 +240,6 @@ describe("chat.abort native transcript settlement", () => {
         operation?.setPhase("running");
         if (operation) {
           markReplyOperationExecutionStarted(operation);
-          // chat.send arms the same fallback when its agent run starts.
           armAbortedPartialFallback({
             context: { ...context, trackExecution: dispatchContext.trackExecution } as never,
             runId,
@@ -262,7 +259,6 @@ describe("chat.abort native transcript settlement", () => {
             nativeRelease.resolve();
             await readyForDelivery.promise;
           }
-          // A native hook may await this response before its terminal writer can finish.
           const respond = await invokeChatAbortHandler({
             handler: handleChatAbortRequest,
             context,

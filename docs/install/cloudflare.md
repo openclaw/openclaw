@@ -10,7 +10,7 @@ read_when:
 Run one OpenClaw installation behind a Cloudflare Worker and a named Durable Object, with the official OpenClaw image and Litestream replication to R2.
 
 <Warning>
-  This deployment target is experimental. Litestream protects SQLite databases, not the complete OpenClaw state directory. Read [Limits and recovery](#limits-and-recovery) before using production credentials.
+  This deployment target is experimental. Automatic recovery restores SQLite only, not file-backed trajectories or cold transcripts. Use [complete backups](/install/backups) to preserve that history. Read [Limits and recovery](#limits-and-recovery) before using production credentials.
 </Warning>
 
 ## What you need
@@ -248,12 +248,29 @@ Set `OPENCLAW_WEBHOOK_ONLY` to `true` only when every enabled channel receives t
 ## Limits and recovery
 
 - **Single writer:** every request resolves the same Durable Object name, and Cloudflare runs one live Durable Object instance for that name. Do not increase `max_instances` or introduce alternate routing around this fence. A brief old/new Container overlap during a platform replacement or rollout is an accepted experimental tradeoff.
-- **Recovery point:** the one-second Litestream sync interval normally produces a seconds-scale RPO. It is not synchronous replication, and abrupt termination can lose writes that have not reached R2.
-- **Ephemeral disk:** every sleep, replacement, or host restart starts from the image plus the restored SQLite databases. Use [full OpenClaw archives](/install/backups#full-archives) for config, credential files, plugin files, and workspaces.
+- **Recovery point:** the one-second Litestream sync interval normally gives seconds-fresh database recovery. It does not capture trajectory logs or cold transcript files. Abrupt termination can also lose database writes that have not reached R2.
+- **Ephemeral disk:** every sleep, replacement, or host restart starts from the image plus restored SQLite databases. File-backed trajectories and cold transcripts are lost unless captured separately. [Full OpenClaw archives](/install/backups#full-archives) include them, config, credential files, and workspaces. Archive recovery requires the [separate restore procedure](/install/backups#restore-a-full-archive); this template does not activate those archives automatically.
 - **Rollback:** older database bytes are time travel. Ratcheting channel credentials, especially WhatsApp, can desynchronize; approvals and delivery/dedupe state also roll back. Relink affected channels and review pending approvals before resuming. See [Restore](/install/backups#restore).
 - **WebSockets:** Worker and Container proxying supports WebSockets. Cloudflare limits each received WebSocket message to 32 MiB.
 - **Egress:** outbound requests use shared Cloudflare IP space. This target does not provide a fixed egress address.
 - **Provider boundary:** this is a deployment template, not an OpenClaw `cloudWorkers` provider. Its operator SSH access does not implement that provider's SSH execution contract.
+
+### Take a complete backup
+
+[Configure and initialize an R2 storage location](/plugins/cloudflare), then run
+this inside the configured Container before replacing it:
+
+```bash
+openclaw backup create --to offsite --namespace cloudflare-complete
+```
+
+This verifies and uploads a full archive, including file-backed trajectories
+and cold transcripts. Confirm the command succeeds. A backup left only on the
+Container's disk disappears with that disk.
+
+Automatic startup still restores only the Litestream replicas. To recover the
+complete archive, follow [Restore a full archive](/install/backups#restore-a-full-archive)
+instead. Do not overwrite its restored databases with newer Litestream replicas.
 
 ## Update
 

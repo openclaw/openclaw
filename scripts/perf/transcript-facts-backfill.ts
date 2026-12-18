@@ -1,17 +1,3 @@
-/**
- * Synthetic schema-41 backfill proof. Usage and fixture commands are in
- * transcript-facts-backfill.md. Runs the production batch and hydration owners;
- * this is owner proof, not a Gateway admission, shutdown, or transport benchmark.
- * --start-position selects an inclusive active position for offline tail seeding.
- * --duty-ratio 20 models owner pacing from measured BEGIN-through-COMMIT wall;
- * actual host-returned delays and contention require the foreground probe.
- * Uses agent-worker NORMAL durability and explicit checkpoints (no auto-checkpoint).
- * The isolated probe uses busy_timeout=0, mmap=0 and a 2MiB SQLite cache.
- * --compare-hydration --baseline-tail-rows 512 retains the recent active-path facts
- * in baseline arms; the default zero compares empty versus complete coverage.
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-facts-backfill.ts \
- *   --output .local/facts-backfill --name ten-million --label paced --pause-ms 250
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";

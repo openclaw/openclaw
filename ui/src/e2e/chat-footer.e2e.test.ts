@@ -157,8 +157,6 @@ async function verifyFooter(page: Page, width: number, height: number, touch: bo
     .poll(() => chatThreadDistanceFromBottom(page))
     .toBeLessThanOrEqual(CHAT_TRANSCRIPT_END_THRESHOLD_PX);
   await waitForChatScrollIdle(page);
-  // The transcript runs under the composer's rounded top corners instead of
-  // stopping above them, while the latest turn still ends above the composer.
   const boundary = await thread.evaluate((element) => {
     const shell = document.querySelector(".chat-footer .agent-chat__composer-shell")!;
     const input = shell.querySelector(".agent-chat__input")!;

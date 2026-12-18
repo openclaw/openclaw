@@ -46,7 +46,7 @@ export type SessionPlacementPresentation = (request: {
   cancel: () => void;
 }) => () => void;
 
-export type SessionPlacementTargetOptions = {
+type SessionPlacementTargetOptions = {
   mode: "dispatch" | "move" | "restart";
   sessionLabel: string;
   activeRun: boolean;

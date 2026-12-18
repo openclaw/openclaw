@@ -16,6 +16,8 @@ const KEPT_REASONS: Record<string, string> = {
   "incomplete-recovery-operation": "its Doctor backup was never confirmed complete",
   "archive-consumed-by-restore": "a restore used it",
   "retained-recovery-dependency": "another kept backup depends on it",
+  "destination-replaced":
+    "its database file is not the one the migration wrote; kept for manual verification",
 };
 
 const UNVERIFIED_REASONS: ReadonlySet<string> = new Set([

@@ -1,7 +1,4 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { renderWikiMarkdown } from "./markdown.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
@@ -17,16 +14,14 @@ async function createSegmentedVault() {
     config: { search: { backend: "local", corpus: "wiki" } },
   });
   for (let index = 0; index < PAGE_COUNT; index += 1) {
-    await fs.writeFile(
-      path.join(vault.rootDir, pagePath(index)),
-      renderWikiMarkdown({
-        frontmatter: {
-          pageType: "source",
-          id: `source.page-${index}`,
-          title: isBoosted(index) ? "Cobalt lantern ledger" : "Archive",
-        },
-        body: "# Archive\n\ncobalt lantern ledger\n",
-      }),
+    await vault.page(
+      pagePath(index),
+      {
+        pageType: "source",
+        id: `source.page-${index}`,
+        title: isBoosted(index) ? "Cobalt lantern ledger" : "Archive",
+      },
+      "# Archive\n\ncobalt lantern ledger\n",
     );
   }
   return vault;

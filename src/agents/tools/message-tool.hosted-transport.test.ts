@@ -94,7 +94,6 @@ it("dispatches a hosted message action without connecting to either Gateway endp
     ...run,
     sessionKey,
     assertDashboardReadCurrent,
-    expiresWithRun: true,
   });
   try {
     const openListener = async () => {

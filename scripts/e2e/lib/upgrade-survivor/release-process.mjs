@@ -15,7 +15,6 @@ export function killFixtureProcessGroup(pid, signal = "SIGKILL") {
   }
 }
 
-// A release launcher may respawn: own the entire detached process group, not just Node.
 export function startNodeFixture(args, env) {
   let tail = Buffer.alloc(0);
   let spawnError;
@@ -33,7 +32,6 @@ export function startNodeFixture(args, env) {
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
   const done = new Promise((resolve) => {
-    // A detached child can keep these pipes open after the launcher itself exits.
     child.once("close", (code, signal) => resolve({ code, signal }));
   });
   for (const stream of [child.stdout, child.stderr]) {
@@ -57,7 +55,6 @@ export function startNodeFixture(args, env) {
         let inspectionError;
         if (child.pid && child.exitCode === null && child.signalCode === null && !spawnError) {
           try {
-            // Snapshot before signaling: detached children are reparented when the resident exits.
             const listing = execFileSync("ps", ["-axo", "ppid=,pgid="], {
               encoding: "utf8",
               timeout: 2000,
@@ -87,7 +84,6 @@ export function startNodeFixture(args, env) {
             clearTimeout(timer);
           }
         }
-        // Reap the owned group, but leave detached children alone after a graceful close.
         killFixtureProcessGroup(child.pid);
         if (hardShutdown) {
           for (const group of childGroups) {

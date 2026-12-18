@@ -25,6 +25,15 @@
 - Check whole JSON/JSON5 configs with `pnpm docs:check-config-examples`. Mark partial or legacy examples `validate=false`.
 - Generate plugin references and inventory with `pnpm plugins:inventory:gen`. Commit only the `docs/docs_map.md` stub. Publishing and packaging expand `pnpm docs:list --headings`.
 
+## Page Size and Content
+
+- Describe current behavior. When behavior changes, rewrite the sentence that describes it. Fix history belongs in the PR and release notes.
+- Put source paths, owners, locks, workers and invariants in the scoped `AGENTS.md` next to the code. User pages say what to do and what to expect.
+- Give each topic one canonical page. Link to it instead of restating it.
+- List config keys and flags in a table: key, type, default, one line.
+- Remove retired features and add a `docs/docs.json` redirect.
+- Add sections before `## Related`.
+
 ## Internal Docs
 
 Keep durable operator docs private. Use ignored `docs/internal/` for scratch copies and private references, never secret values. Exclude it from public links and `docs/docs.json`. Sync excludes internal docs and instructions but publishes `docs/reference/templates/**`.

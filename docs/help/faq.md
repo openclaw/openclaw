@@ -67,7 +67,7 @@ topic. The triage ladder stays on this page; open the page that matches your que
     # Named profile example:
     tail -f "${OPENCLAW_STATE_DIR:-$HOME/.openclaw-dev}/logs/openclaw-dev-$(date +%F).log"
     ```
-    File logs are separate from service logs; see [Logging](/logging) and [Troubleshooting](/gateway/troubleshooting).
+    File logs are separate from service logs; see [Logging](/gateway/logging) and [Troubleshooting](/gateway/troubleshooting).
   </Step>
   <Step title="Run the doctor (repairs)">
     ```bash

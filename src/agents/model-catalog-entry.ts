@@ -28,8 +28,10 @@ export function copyContextWindowOption(option: ModelCatalogContextWindowOption)
 export function modelCatalogRowToEntry(
   row: Omit<ModelCatalogEntry, "api"> & {
     api?: string;
+    catalogInput?: ModelCatalogEntry["input"];
   },
 ): ModelCatalogEntry {
+  const input = row.catalogInput ?? row.input;
   const contextWindow = row.contextWindow ?? row.contextTokens;
   const servingWindow = effectiveModelServingContextWindow(row);
   const contextTokens = servingWindow ?? row.contextTokens;
@@ -53,7 +55,8 @@ export function modelCatalogRowToEntry(
     ...(row.family ? { family: row.family } : {}),
     reasoning: row.reasoning,
     ...(row.thinkingLevelMap ? { thinkingLevelMap: { ...row.thinkingLevelMap } } : {}),
-    ...(row.input ? { input: [...row.input] } : {}),
+    ...(row.catalogReasoningEfforts ? { catalogReasoningEfforts: true } : {}),
+    ...(input ? { input: [...input] } : {}),
     ...(row.params ? { params: { ...row.params } } : {}),
     ...(row.compat ? { compat: row.compat } : {}),
     ...(row.mediaInput ? { mediaInput: row.mediaInput } : {}),

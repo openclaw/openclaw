@@ -16,7 +16,6 @@ export function installDistArtifactScripts(
   { compiler = true, dependencies = ["tsx", "@openclaw/fs-safe"] } = {},
 ) {
   const sourceRoot = process.cwd();
-  // Keep the checkpoint launcher when installCompiler already owns this toolchain.
   if (compiler && !fs.existsSync(path.join(root, "node_modules/typescript/package.json"))) {
     materializeNativeCompiler(root);
   }

@@ -1,5 +1,3 @@
-// Optional preload for the isolated restart-lane harness; never load in an operator Gateway.
-// OPENCLAW_PERF_RESTART_METRICS_DIR must name an existing private evidence directory.
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -72,7 +70,6 @@ if (isMainThread) {
       process.exitCode = 1;
     });
   };
-  // This headless fixture owns SIGWINCH; Gateway restart signals retain their owners.
   process.once("SIGWINCH", capture);
   process.once("beforeExit", capture);
 }

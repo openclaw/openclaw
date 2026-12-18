@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createAgentIdentityCapability } from "../../lib/agents/identity.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { invalidateChatAvatarCache, refreshSenderAgentAvatars } from "./chat-avatar.ts";
@@ -7,14 +7,9 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
 import { mountChatThread } from "./components/chat-thread.test-support.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./components/chat-transcript.test-support.ts";
+import { threadProps, useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each(["append", "reorder", "identity invalidation"])(
   "keeps settled rows idle after %s and publishes revised avatars",

@@ -13,10 +13,8 @@ export function resolveSpeechTextLimit(config: unknown): number {
   return typeof limit === "number" ? limit : DEFAULT_MAX_TEXT_LENGTH;
 }
 
-/** A streamed speech segment; aborting its signal withdraws it if it has not started playing. */
 export type SpeechSegment = { text: string; signal: AbortSignal };
 
-/** Browser playback only; the Gateway owns provider selection and synthesis. */
 export class GatewaySpeechPlayback {
   private generation = 0;
   private finish: (() => void) | undefined;
@@ -41,7 +39,6 @@ export class GatewaySpeechPlayback {
     if (this.audio) {
       return this.audio;
     }
-    // Safari grants playback to an element during a gesture, before synthesis awaits.
     const audio = new Audio(
       "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAIlYAAESsAAACABAAZGF0YQIAAAAAAA==",
     );
@@ -51,7 +48,6 @@ export class GatewaySpeechPlayback {
       let expired = false;
       const timeout = setTimeout(() => {
         expired = true;
-        // Retire the primer before a reply reuses this element.
         audio.pause();
         audio.removeAttribute("src");
         audio.load();
@@ -107,7 +103,6 @@ export class GatewaySpeechPlayback {
       };
     });
     try {
-      // Lazy so the synthesis loop stays out of the boot bundle; this class is imported at boot.
       const { synthesizeAndPlay } = await retryControlUiImport(
         () => import("./speech-playback-queue.ts"),
       );

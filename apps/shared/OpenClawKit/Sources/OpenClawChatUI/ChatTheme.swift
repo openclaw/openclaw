@@ -229,6 +229,10 @@ public enum OpenClawChatTheme {
             dark: UIColor(red: 215 / 255.0, green: 160 / 255.0, blue: 156 / 255.0, alpha: 1))
     }
 
+    static var resourceAccentSurface: Color {
+        self.adaptiveColor(light: .white, dark: IOSPalette.darkRaisedSurface)
+    }
+
     static var placeholder: Color {
         Color(uiColor: OpenClawIOSBrand.tertiaryText)
     }

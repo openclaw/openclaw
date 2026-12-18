@@ -163,7 +163,6 @@ suite.define(() => {
             { message: label },
           )
           .toBe(messageWidth);
-        // Every value is restored by a fresh Chat document; only Settings stays warm.
         await chat.bringToFront();
         await chat.goto(controlUiSessionUrl(suite.server.baseUrl, mainSession));
         const transcript = chat.locator(".chat-thread-inner");
@@ -262,8 +261,6 @@ suite.define(() => {
               expect(bounds.width, columnLabel).toBeCloseTo(frame.width, 0);
             }
           };
-          // Hold each renderer state while checking the viewport matrix. The send
-          // lifecycle needs one run per identity mode, not one run per width.
           await pane
             .locator(".agent-chat__composer-combobox textarea")
             .fill("Read the example file.");
@@ -357,7 +354,6 @@ suite.define(() => {
               transcript.getByText("The example file is readable."),
               label,
             ).toBeVisible();
-            // Fixture delivery does not wait for the new row's presentation.
             await expect(
               transcript.getByText("Riley joined this conversation."),
               label,
@@ -371,8 +367,6 @@ suite.define(() => {
             }
             const thread = pane.locator(".chat-thread");
             if (height === 430) {
-              // The first message can leave the virtual window after new turns.
-              // Return to it before checking its attributed identity.
               await scrollChatThreadToTop(page);
               await waitForChatScrollIdle(page);
               expect(await thread.evaluate((element) => element.scrollTop), label).toBe(0);
@@ -500,7 +494,6 @@ suite.define(() => {
       });
       for (const width of [320, 390, 430]) {
         await page.setViewportSize({ height: 760, width });
-        // The prior native rewind/cancel interaction can leave fine-pointer hover/focus behind.
         await page.mouse.move(0, 0);
         await page.getByRole("textbox", { name: "Chat composer" }).focus();
         const restingTouchGeometry = await readFooterGeometry(longNamePeerGroup);
@@ -509,7 +502,6 @@ suite.define(() => {
         await expect(longNamePeerGroup).toHaveClass(/\bchat-group--meta-revealed\b/u);
         const revealed = await readFooterGeometry(longNamePeerGroup);
         expectStableFooter(revealed, restingTouchGeometry);
-        // Wrapped metadata and 44px touch controls still share one row.
         const { actions, identity, footer } = revealed;
         expect(actions.top).toBeLessThan(identity.bottom);
         expect(actions.bottom).toBeGreaterThan(identity.top);
@@ -539,8 +531,6 @@ suite.define(() => {
         await expect(longNamePeerGroup).not.toHaveClass(/\bchat-group--meta-revealed\b/u);
       }
 
-      // Leave the mobile editor before measuring metadata-only interactions.
-      // Otherwise focus transfer also collapses the composer and changes the scroll range.
       await page.locator(".chat-thread").focus();
       await expect(page.locator(".agent-chat__composer-shell")).toHaveAttribute(
         "data-composer-editing",
@@ -585,7 +575,6 @@ suite.define(() => {
         hoveredNameBox?.x ?? 0,
       );
 
-      // Own, peer and assistant renderers must align timestamps with 44px actions.
       for (const width of [320, 390, 430]) {
         await page.setViewportSize({ height: 760, width });
         await waitForChatScrollIdle(page);
@@ -932,7 +921,6 @@ suite.define(() => {
       expect(avatarRequests).toHaveLength(1);
       await expect(userGroup.locator("img.chat-avatar.user[src]")).toHaveCount(0);
       await expect(image).toBeHidden();
-      // A settled miss may retain its first frame, but rerenders must not create more images.
       expect(
         await image.evaluateAll(
           (images, original) => images.every((candidate) => candidate === original),

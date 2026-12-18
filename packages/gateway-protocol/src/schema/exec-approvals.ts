@@ -21,6 +21,7 @@ const ExecApprovalsPolicyFields = {
   ask: Type.Optional(Type.String()),
   askFallback: Type.Optional(Type.String()),
   autoAllowSkills: Type.Optional(Type.Boolean()),
+  allowAlways: Type.Optional(Type.Boolean()),
 };
 
 const ExecSecuritySchema = stringLiteralUnion(["deny", "allowlist", "full"]);
@@ -31,6 +32,7 @@ const ExecApprovalsResolvedDefaultsSchema = closedObject({
   ask: ExecAskSchema,
   askFallback: ExecSecuritySchema,
   autoAllowSkills: Type.Boolean(),
+  allowAlways: Type.Optional(Type.Boolean()),
 });
 
 const ExecApprovalsDefaultsSchema = closedObject(ExecApprovalsPolicyFields);
@@ -284,6 +286,7 @@ export const ExecApprovalRequestParamsSchema = closedObject({
   host: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   security: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   ask: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  acceptsNote: Type.Optional(Type.Boolean()),
   warningText: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   scope: Type.Optional(ApprovalScopeSchema),
   unavailableDecisions: Type.Optional(

@@ -56,7 +56,6 @@ async function expectComposerFocus(page: Page): Promise<void> {
 }
 
 async function expectSafeArea(page: Page): Promise<void> {
-  // Keep the composer above the injected safe area without fixing its visual gap.
   await expect
     .poll(() =>
       page
@@ -160,9 +159,6 @@ async function installPointerTrace(button: Locator): Promise<void> {
     for (const type of ["pointerdown", "pointerup", "click"]) {
       target.addEventListener(type, record);
     }
-    // Android dismisses the software-keyboard focus as an action button is
-    // activated. Model that transition explicitly because desktop Chromium
-    // normally keeps a textarea focused for a synthetic touch tap.
     target.addEventListener(
       "pointerdown",
       (event) => {
@@ -224,8 +220,6 @@ suite.define(() => {
       const touch = await page.context().newCDPSession(page);
       await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
       await expectComposerFocus(page);
-      // Desktop Chromium has no software keyboard. Supply its viewport change,
-      // but let Chromium hit-test and dispatch the rest of the real tap.
       await page.evaluate(() => {
         Object.defineProperty(visualViewport!, "height", { configurable: true, value: 480 });
         visualViewport!.dispatchEvent(new Event("resize"));

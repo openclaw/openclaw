@@ -12,7 +12,6 @@ const activityMediaKey = "agent:main:activity-media-pilot";
 export const activityMediaTrigger = "openclaw-activity-session-media .chat-message-image-button";
 export const activityLightboxImage = "openclaw-image-lightbox img.image";
 const labels = ["Alpha", "Beta"];
-// Deterministic solid-color PNGs, generated locally with no user or remote image data.
 const pngs = [
   "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAABXUlEQVR4nO3RUQnDAAAD0VMzFZVSFVM0FdVXEV1ICQfvOwSOz/nTMOoPFEX9gaKoP1AU9QeKov5AUdQfKIr6A0VRf6Ao6g8URf2Boqg/UBT1B4qi/kBR1B8oivoDRVF/oCjqDxRF/YGiqD9QFPUHiqL+QFHUHyiK+gNFUX+gKOoPFMV/547vpecMPM7A4ww8zsDjDDzOwOMMPM7A4ww8zsDjDDzOwOMMPM7A4ww8zsDjDDzOwOMMPM7A4ww8zsDjDDzOwOMMPM7A4ww8zsDjDDzOwOMMPM7A4ww8zsDjDDzOwOMMPM7A4ww8zsDjDDzOwOMMPM7A4ww8zsDjDDzOwOPeG1hvQ/2Boqg/UBT1B4qi/kBR1B8oivoDRVF/oCjqDxRF/YGiqD9QFPUHiqL+QFHUHyiK+gNFUX+gKOoPFEX9gaKoP1AU9QeKov5AUdQfKIr6A0VRf6Ao6g8UdQOwLTJv+4sYWQAAAABJRU5ErkJggg==",
   "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAABDUlEQVR4nO3RAQmAMAAAwaUxhRFMYUZTmGohVBzPwQV4+HEdG2Hj9wI+ZXCcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkcZ3CcwXEGxxkc9/Lg+9x5zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4zuA4g+MMjjM4bt3BrMbgOIPjDI4zOM7gOIPjDI4zOM7gOIPjDI4zOM7gOIPjDI4zOM7gOIPjDI4zOM7gOIPjDI4zOG4C3GksfrDW+10AAAAASUVORK5CYII=",

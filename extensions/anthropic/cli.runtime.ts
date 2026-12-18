@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
+import { CliBackendWorktreeRefusalError } from "openclaw/plugin-sdk/cli-backend";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendInputImage,
   CliBackendLiveSessionCapability,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "openclaw/plugin-sdk/cli-backend";
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
@@ -24,7 +26,7 @@ import { createClaudeCliUserInputAuthorizer } from "./cli-user-input.js";
 
 const IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
-export type ClaudeCliExecuteContext = CliBackendExecuteContext & {
+export type ClaudeCliExecuteContext = CliBackendExecuteContextV2 & {
   prepareCredentialUse?: () => Promise<void>;
 };
 type ClaudeCliTurn = {
@@ -46,11 +48,12 @@ type ClaudeCliTurn = {
   foregroundBashToolUseIds: Set<string>;
   pendingBackgroundTaskIds: Set<string>;
   taskNotifications: Map<string, "queued" | "replayed">;
+  replayedTaskId?: string;
   injectedInputs: Map<
     string,
     {
       text: string;
-      promptContext?: CliBackendExecuteContext["promptContext"];
+      promptContext?: CliBackendExecuteContextV2["promptContext"];
       started: ReturnType<typeof createDeferred<void>>;
     }
   >;
@@ -162,6 +165,36 @@ async function handleRequest(
   }
   const input = request.input;
   const turn = activeTurn(session);
+  if (request.callback_id === "WorktreeCreate" && input.hook_event_name === "WorktreeCreate") {
+    if (
+      !turn ||
+      signal.aborted ||
+      typeof input.name !== "string" ||
+      typeof input.cwd !== "string"
+    ) {
+      throw new CliBackendWorktreeRefusalError(
+        !turn || signal.aborted ? "inactive-run" : "invalid-request",
+      );
+    }
+    const created = await turn.context.worktrees.create({
+      name: input.name,
+      repository: input.cwd,
+      signal: AbortSignal.any([signal, turn.controller.signal]),
+    });
+    return { hookSpecificOutput: { hookEventName: "WorktreeCreate", worktreePath: created.path } };
+  }
+  if (request.callback_id === "WorktreeRemove" && input.hook_event_name === "WorktreeRemove") {
+    if (!turn || signal.aborted || typeof input.worktree_path !== "string") {
+      throw new CliBackendWorktreeRefusalError(
+        !turn || signal.aborted ? "inactive-run" : "invalid-request",
+      );
+    }
+    await turn.context.worktrees.remove({
+      path: input.worktree_path,
+      signal: AbortSignal.any([signal, turn.controller.signal]),
+    });
+    return {};
+  }
   const slot = promptHooks.promptContextHookSlot(request.callback_id);
   if (slot >= 0 && input.hook_event_name === "UserPromptSubmit") {
     if (!turn || signal.aborted) {
@@ -191,7 +224,31 @@ async function handleRequest(
       typeof input.tool_name === "string" &&
       input.tool_name.startsWith("mcp__openclaw__")
     ) {
-      return { continue: true };
+      try {
+        if (typeof input.cwd !== "string" || !isRecord(input.tool_input)) {
+          throw new Error("MCP tool call needs its native working directory and input.");
+        }
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            updatedInput: await turn.context.worktrees.bindMcpToolCall({
+              cwd: input.cwd,
+              input: input.tool_input,
+            }),
+          },
+        };
+      } catch (error) {
+        return {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              error instanceof CliBackendWorktreeRefusalError
+                ? error.message
+                : "OpenClaw couldn’t bind this tool call to the task’s workspace. Start a new turn.",
+          },
+        };
+      }
     }
     const decision = await authorizeTool(
       session,
@@ -243,7 +300,7 @@ async function injectInput(
   turn: ClaudeCliTurn,
   text: string,
   withCurrent: (submit: () => void) => Promise<void>,
-  options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
+  options?: Pick<CliBackendExecuteContextV2, "promptOrigin" | "promptContext"> & {
     images?: readonly CliBackendInputImage[];
   },
 ) {
@@ -288,6 +345,7 @@ function closeSession(session: ClaudeCliSession, error?: unknown) {
   }
   session.closed = true;
   clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
   session.capability?.remove(session.handle);
   const turn = session.currentTurn;
   session.currentTurn = undefined;
@@ -314,7 +372,9 @@ function completeTurn(session: ClaudeCliSession, turn: ClaudeCliTurn, failed = f
   if (!session.capability || holdsBackgroundTasks || orphanedInput || failed) {
     session.handle.close(holdsBackgroundTasks || orphanedInput ? "abort" : "idle");
   } else {
-    session.idleTimer = setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS);
+    session.idleTimer = runInDetachedAsyncContext(() =>
+      setTimeout(() => session.handle.close("idle"), IDLE_TIMEOUT_MS),
+    );
     session.idleTimer.unref();
   }
 }
@@ -471,6 +531,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   }
   const replayedTaskId = tasks.readReplayedTaskId(message, turn.submittedInputUuids);
   const replay = message.type === "user" && message.isReplay === true ? message.message : undefined;
+  if (replay && !parentRuns) {
+    turn.replayedTaskId = replayedTaskId;
+  }
   if (isRecord(replay) && Array.isArray(replay.content)) {
     replay.content = replay.content.filter(
       (block: unknown) => !isRecord(block) || block.type !== "image",
@@ -499,22 +562,51 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
   let completesTurn = false;
   let holdsForInput = false;
   let priorInputResult = false;
+  const replayOrigin = isRecord(message.origin) ? message.origin : undefined;
+  const submittedReplay =
+    message.type === "user" &&
+    message.isReplay === true &&
+    typeof message.uuid === "string" &&
+    turn.submittedInputUuids.has(message.uuid);
+  const notificationReplay =
+    message.type === "user" &&
+    message.isReplay === true &&
+    (replayedTaskId !== undefined || replayOrigin?.kind === "task-notification");
+  let projectedMessage =
+    submittedReplay || notificationReplay
+      ? {
+          ...message,
+          openclaw_current_input_task:
+            submittedReplay ||
+            (replayedTaskId !== undefined &&
+              session.taskOwners.get(replayedTaskId) === turn.inputUuid),
+        }
+      : message;
   let failed = false;
   if (message.type === "result") {
     failed = isFailedClaudeResult(message);
     const origin = isRecord(message.origin) ? message.origin : undefined;
-    const taskNotification = origin?.kind === "task-notification" && origin.subkind === undefined;
-    const runTaskId =
-      taskNotification && typeof origin?.runId === "string"
-        ? session.taskRuns.get(origin.runId)
+    const taskNotification = origin?.kind === "task-notification";
+    const answersSubmittedInput = [
+      message.user_message_uuid,
+      ...(Array.isArray(message.user_message_uuids) ? message.user_message_uuids : []),
+    ].some((uuid) => typeof uuid === "string" && turn.submittedInputUuids.has(uuid));
+    const notifiedTaskId =
+      taskNotification && origin.subkind === undefined
+        ? typeof origin.runId === "string"
+          ? session.taskRuns.get(origin.runId)
+          : (turn.replayedTaskId ?? turn.taskNotifications.keys().next().value)
         : undefined;
-    const notifiedTaskId = taskNotification
-      ? (runTaskId ?? turn.taskNotifications.keys().next().value)
-      : undefined;
-    priorInputResult =
-      notifiedTaskId !== undefined &&
-      session.taskOwners.get(notifiedTaskId) !== turn.inputUuid &&
-      (!failed || runTaskId !== undefined);
+    if (!parentRuns) {
+      turn.replayedTaskId = undefined;
+    }
+    const currentInputTask =
+      answersSubmittedInput ||
+      (notifiedTaskId !== undefined && session.taskOwners.get(notifiedTaskId) === turn.inputUuid);
+    if (taskNotification) {
+      projectedMessage = { ...message, openclaw_current_input_task: currentInputTask };
+    }
+    priorInputResult = taskNotification && !currentInputTask;
     if (taskNotification && message.subtype === "success" && !failed && notifiedTaskId) {
       turn.taskNotifications.delete(notifiedTaskId);
       turn.pendingBackgroundTaskIds.delete(notifiedTaskId);
@@ -540,17 +632,17 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
     }
   }
   if (holdsForInput) {
-    turn.heldResult = message;
+    turn.heldResult = projectedMessage;
     return;
   }
   const outputMessage =
     message.type === "result" && !completesTurn
       ? {
-          ...message,
+          ...projectedMessage,
           openclaw_interim_result: true,
           usage: priorInputResult ? undefined : message.usage,
         }
-      : message;
+      : projectedMessage;
   if (!turn.events.write(outputMessage)) {
     await once(turn.events, "drain", { signal: turn.controller.signal });
   }
@@ -585,6 +677,75 @@ function createSession(capability?: CliBackendLiveSessionCapability): ClaudeCliS
   return session;
 }
 
+function sessionTransportHandlers(
+  session: ClaudeCliSession,
+): Pick<
+  Parameters<typeof createClaudeCliTransport>[0],
+  "currentContext" | "onMessage" | "onRequest" | "onError"
+> {
+  return {
+    currentContext: () => session.currentTurn?.context,
+    onMessage: (message) => acceptMessage(session, message),
+    onRequest: async (request, signal) => {
+      if (request.subtype === "elicitation") {
+        return () => ({ action: "decline" });
+      }
+      const admittedTurn = activeTurn(session);
+      const response = await handleRequest(session, request, signal);
+      return () => {
+        if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
+          return response;
+        }
+        const message = "The OpenClaw run is no longer active.";
+        if (request.callback_id === "WorktreeCreate" || request.callback_id === "WorktreeRemove") {
+          throw new CliBackendWorktreeRefusalError("inactive-run");
+        }
+        if (request.subtype === "can_use_tool") {
+          return { behavior: "deny", message, toolUseID: request.tool_use_id };
+        }
+        return request.callback_id === "PreToolUse"
+          ? {
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: message,
+              },
+            }
+          : {};
+      };
+    },
+    onError: (error) => session.handle.close("abort", error),
+  };
+}
+
+function startSessionTransport(
+  session: ClaudeCliSession,
+  context: ClaudeCliExecuteContext,
+  secretInput?: ClaudeCliSecretInput,
+) {
+  const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
+  const handlers = sessionTransportHandlers(session);
+  return runInDetachedAsyncContext(() =>
+    createClaudeCliTransport({
+      ...handlers,
+      context,
+      args,
+      secretInput,
+      initialize: {
+        systemPrompt: context.systemPrompt,
+        systemPromptSnapshot: false,
+        excludeDynamicSections,
+        hooks: {
+          UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
+          PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+          WorktreeCreate: [{ hookCallbackIds: ["WorktreeCreate"] }],
+          WorktreeRemove: [{ hookCallbackIds: ["WorktreeRemove"] }],
+        },
+      },
+    }),
+  );
+}
+
 export async function* executeClaudeCli(
   context: ClaudeCliExecuteContext,
   secretInput?: ClaudeCliSecretInput,
@@ -607,6 +768,7 @@ export async function* executeClaudeCli(
     throw new Error("Claude CLI live session is closed or already handling another turn.");
   }
   clearTimeout(session.idleTimer);
+  session.idleTimer = undefined;
   const inputUuid = randomUUID();
   const turn: ClaudeCliTurn = {
     context,
@@ -639,57 +801,12 @@ export async function* executeClaudeCli(
       capability?.activate(session.handle);
       let transport = session.transport;
       if (!transport) {
-        const { args, excludeDynamicSections } = prepareClaudeCliTransportArgs(context);
-        session.transportStartup = createClaudeCliTransport({
-          context,
-          args,
-          secretInput,
-          currentContext: () => session.currentTurn?.context,
-          initialize: {
-            systemPrompt: context.systemPrompt,
-            systemPromptSnapshot: false,
-            excludeDynamicSections,
-            hooks: {
-              UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
-              PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
-            },
-          },
-          onMessage: (message) => acceptMessage(session, message),
-          onRequest: async (request, signal) => {
-            if (request.subtype === "elicitation") {
-              return () => ({ action: "decline" });
-            }
-            const admittedTurn = activeTurn(session);
-            const response = await handleRequest(session, request, signal);
-            return () => {
-              if (admittedTurn && activeTurn(session) === admittedTurn && !signal.aborted) {
-                return response;
-              }
-              const message = "The OpenClaw run is no longer active.";
-              if (request.subtype === "can_use_tool") {
-                return { behavior: "deny", message, toolUseID: request.tool_use_id };
-              }
-              return request.callback_id === "PreToolUse"
-                ? {
-                    hookSpecificOutput: {
-                      hookEventName: "PreToolUse",
-                      permissionDecision: "deny",
-                      permissionDecisionReason: message,
-                    },
-                  }
-                : {};
-            };
-          },
-          onError: (error) => session.handle.close("abort", error),
-        }).then((created) => {
-          session.transport = created;
-          if (session.closed) {
-            created.close();
-          }
-          return created;
-        });
+        session.transportStartup = startSessionTransport(session, context, secretInput);
         transport = await session.transportStartup;
+        session.transportStartup = undefined;
+        session.transport = transport;
         if (session.closed) {
+          transport.close();
           throw turn.error ?? new Error("Claude CLI closed during startup.");
         }
         await transport.initialize();

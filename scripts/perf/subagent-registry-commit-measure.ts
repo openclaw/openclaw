@@ -1,16 +1,3 @@
-/**
- * Synthetic registry owner proof: 5,000 runs, 500 active, 1,000 requester sessions.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/subagent-registry-commit-measure.ts \
- *   --output .local/lane2602/a1.json [--source-file .local/lane2602/persistence.base.ts]
- * Repeat A/A/B serially, at least five timing samples per arm; --allocation separates
- * collected-object sampling from timing. --cpu-profile records the measured owner flow.
- * Acceptance: identical persisted/reloaded rows and read digests; lower commit allocation
- * outside A/A spread, with no consistent CPU or read regression. Real registry worker persistence
- * and the resident session-list index are exercised, not Gateway RPC/transport latency.
- * For binding reuse: --mixed --working-set 64 --iterations 2048. The mixed workload
- * alternates metadata writes, no-ops, nested completion writes and equal nested replacements.
- * Both source arms receive identical synchronous-preparation timing instrumentation.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -58,7 +45,6 @@ const preparation: { wallMs: number; cpuUs: number }[] = [];
 process.on("subagent-commit-measure", (wallMs: number, cpuUs: number) => {
   preparation.push({ wallMs, cpuUs });
 });
-// Measure the synchronous owner boundary separately from worker and publication latency.
 const measuredSource = source
   .replace(
     "  const postimages = new Map(",
@@ -225,7 +211,6 @@ await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
       if (flow === "read") {
         assert.equal(digest(subagentRuns), before, "Reads changed registry rows");
       }
-      // WeakRef targets remain live until the current job ends, even with forced GC.
       await nextTurn();
       gc();
       measurements.push({

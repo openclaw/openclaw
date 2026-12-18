@@ -26,9 +26,7 @@ import {
   getAgentScopedMediaLocalRootsForSources,
 } from "./local-roots.js";
 
-/** Internal host access; native descriptors are not part of the plugin SDK. */
 export type HostOutboundMediaAccess = OutboundMediaAccess & {
-  /** A native descriptor, or undefined when a transport reader owns this path. */
   openFile?: (filePath: string, options: { maxBytes: number }) => Promise<OpenResult | undefined>;
 };
 
@@ -84,25 +82,20 @@ type AgentScopedOutboundMediaAccessParams = {
   workspaceDir?: string;
   sessionWorkspaceDir?: string;
   workspaceOnly?: boolean;
-  /** False when local execution paths belong to another host. */
   allowHostWorkspace?: boolean;
   mediaAccess?: OutboundMediaAccess;
   localRoots?: readonly string[];
-  /** Workspace-bounded transport reader; sender policy remains owned by this resolver. */
   workspaceMediaAccess?: OutboundMediaAccess;
   mediaReadFile?: OutboundMediaReadFile;
-  /** Native reads must also stay in this source's admitted workspace. */
   sourceRoot?: string;
 } & OutboundHostMediaPolicyContext;
 
-/** Resolves roots and optional host read capability for outbound media in an agent context. */
 export function resolveAgentScopedOutboundMediaAccess(
   params: AgentScopedOutboundMediaAccessParams,
 ): OutboundMediaAccess {
   return resolveAgentScopedMediaAccess(params, false);
 }
 
-/** Adds a bounded native opener for host-owned media staging. */
 export function resolveAgentScopedHostOutboundMediaAccess(
   params: AgentScopedOutboundMediaAccessParams,
 ): HostOutboundMediaAccess {
@@ -157,6 +150,7 @@ function resolveAgentScopedMediaAccess(
     sessionKey: requester.sessionKey,
     messageProvider: requester.messageProvider ?? undefined,
     senderId: requester.senderId,
+    senderAliases: params.requesterOrigin?.senderAliases,
     senderName: requester.senderName,
     senderUsername: requester.senderUsername,
     senderE164: requester.senderE164,
@@ -166,8 +160,6 @@ function resolveAgentScopedMediaAccess(
     agentId: params.agentId,
     sessionKey: params.sessionKey,
   });
-  // Denied readers must lose workspace roots as well as callbacks: loaders can
-  // otherwise fall back to native reads from those roots.
   const mediaReadAllowed = isToolAllowedByPolicies("read", [
     globalPolicy,
     agentPolicy,
@@ -189,8 +181,6 @@ function resolveAgentScopedMediaAccess(
           sessionWorkspaceDir: params.sessionWorkspaceDir,
           workspaceOnly: params.workspaceOnly,
         }));
-  // The remote reader intercepts these namespaces. Native host reads also exclude
-  // their opened real paths, so granted ancestor roots can still serve sibling files.
   const registeredRoots =
     registeredMedia && resolvedWorkspaceDir
       ? [path.resolve(resolvedWorkspaceDir), ...registeredMedia.localRoots]
@@ -263,8 +253,6 @@ function resolveAgentScopedMediaAccess(
           hostReadFile,
         )
       : hostReadFile;
-  // An explicit sandbox capability owns its declared roots for this turn, even
-  // when an rw sandbox uses the same host path as the registered agent workspace.
   const readFile = mediaReadAllowed
     ? createWorkspaceAwareMediaReadFile(params.workspaceMediaAccess, registeredReadFile)
     : undefined;
@@ -278,8 +266,6 @@ function resolveAgentScopedMediaAccess(
     return mediaAccess;
   }
   const openFile: HostOutboundMediaAccess["openFile"] = async (filePath, options) => {
-    // Paths owned by a transport or caller reader stay on that buffered reader: a native
-    // copy must never read a stale local mirror of a sandbox or remotely owned workspace.
     if (
       (mediaReadAllowed &&
         (workspaceOwnsMediaPath(params.workspaceMediaAccess, filePath) || params.mediaReadFile)) ||

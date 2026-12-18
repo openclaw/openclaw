@@ -73,6 +73,7 @@ struct ChatSwarmProgressTests {
         #expect(groups.count == 1)
         #expect(groups.single?.id == activeGroup)
         #expect(groups.single?.running == 1)
+        #expect(groups.single?.queued == 1)
         #expect(groups.single?.done == 1)
         #expect(groups.single?.failed == 1)
         #expect(groups.single?.phases.single?.dots.map(\.status) == [.queued, .running, .done, .failed])
@@ -282,22 +283,7 @@ struct ChatSwarmProgressTests {
             key: key,
             kind: "direct",
             displayName: key,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
             updatedAt: 1,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil,
             parentSessionKey: "agent:main:parent",
             status: status,
             hasActiveRun: hasActiveRun,

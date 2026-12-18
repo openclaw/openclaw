@@ -165,6 +165,7 @@ describe("Ollama onboarding model selection", () => {
   it.each([
     ["local-only", "completion"],
     ["cloud-local", "embedding"],
+    ["cloud-local", "decision"],
   ] as const)(
     "respects %s mode with %s remote rows before inspecting and configuring mixed inventory",
     async (mode, remoteCapability) => {

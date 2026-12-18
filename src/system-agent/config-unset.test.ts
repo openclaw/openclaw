@@ -24,8 +24,6 @@ vi.mock("./audit.js", () => ({ appendSystemAgentAuditEntry: audit }));
 
 const { withConfigFileHarness } = useConfigCliIntegrationHarness();
 
-// Exercise the model-facing action, host approval handoff, and real config writer.
-// Only audit storage is replaced; the file read, validation, and deletion are real.
 describe("setup config unset", () => {
   it.each([false, true])(
     "removes only the approved field unless authority expires during preparation=%s",
@@ -72,7 +70,6 @@ describe("setup config unset", () => {
         const runConfigUnset = configCli.runConfigUnset;
         vi.spyOn(configCli, "runConfigUnset").mockImplementation((params) => {
           const result = runConfigUnset(params);
-          // Revoke after CLI preparation starts, before its persistence guard runs.
           if (expireAuthority) {
             active = false;
           }
@@ -113,10 +110,6 @@ describe("setup config unset", () => {
   );
 });
 
-// End-to-end coverage for key-only env.vars paths: the parsed user command
-// reaches the host approval handoff and the real config writer, sibling
-// entries survive each approved removal, and an assignment-bearing key never
-// becomes an operation at all. Only audit storage is replaced.
 describe("setup config unset env.vars end to end", () => {
   let metadata: SystemAgentPluginMetadataTestSnapshot;
   beforeAll(() => {
@@ -142,7 +135,6 @@ describe("setup config unset env.vars end to end", () => {
       await withConfigFileHarness("openclaw-unset-env-vars-", raw, async ({ configPath }) => {
         audit.mockClear();
 
-        // Assignment-bearing keys never parse into operations (no approval, no execution).
         expect(
           metadata.run(() =>
             parseSystemAgentOperation('config unset env.vars["EXAMPLE_NAME=secret"]'),
@@ -162,7 +154,6 @@ describe("setup config unset env.vars end to end", () => {
         );
         expect(proposalRef.operation).toEqual(operation);
         expect(directiveRef.current).toBeUndefined();
-        // No write before approval.
         expect(fs.readFileSync(configPath, "utf8")).toBe(raw);
         expect(audit).not.toHaveBeenCalled();
 

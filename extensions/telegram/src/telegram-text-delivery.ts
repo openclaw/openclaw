@@ -16,6 +16,7 @@ import {
 } from "./rich-message.js";
 import {
   splitTelegramPlainTextChunks,
+  splitTelegramPlainTextDeliveryChunks,
   withTelegramPlainFallback,
   warnTelegramRichBlocksDegradations,
 } from "./rich-plain-fallback.js";
@@ -119,10 +120,7 @@ export function planTelegramTextDeliveryPages(
     return pages;
   }
   if (params.textMode === "plain") {
-    return splitTelegramPlainTextChunks(params.text, maxChars)
-      .map((text, index) => (index === 0 ? text.trimEnd() : text.trim()))
-      .filter(Boolean)
-      .map(plainPage);
+    return splitTelegramPlainTextDeliveryChunks(params.text, maxChars).map(plainPage);
   }
   if (params.textMode === "html") {
     const plainText = telegramHtmlToPlainTextFallback(params.text);

@@ -1,17 +1,3 @@
-/**
- * Real settled-publication owner, real Git, synthetic workspace; no Gateway or GitHub traffic.
- * node --import ./scripts/tsx.mjs scripts/perf/github-publication-snapshot-measure.ts --fixture /proof/workspace --create
- * Freeze the baseline next to its owner so relative imports retain the same dependency graph:
- * git show HEAD:src/gateway/github-publication-git-transport.ts > src/gateway/github-publication-git-transport.baseline.ts
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/github-publication-snapshot-measure.ts --fixture /proof/workspace --base-module src/gateway/github-publication-git-transport.baseline.ts --samples 5
- * Add --allocations for a separate sampled-allocation campaign, or --control for A/A.
- * --balanced alternates AB/BA order across pairs to check order effects.
- * Acceptance: identical snapshot and unchanged source index, lower sampled allocation,
- * no >=20% increase in median/p95 CPU or wall time. First captures and warm captures
- * are reported separately. Five paired samples are the minimum; p95 is their maximum.
- * Reads of PR-panel/options metadata do not invoke this owner. This measures capture,
- * not a fabricated polling rate. The owner does not access agent databases.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -72,7 +58,6 @@ if (values.create) {
     "-m",
     "synthetic publication workspace",
   ]);
-  // These host-only files must never be enrolled by publication's temporary staging.
   for (const name of ["excluded.txt", "excluded\tline\n.txt", "excluded-é.txt"]) {
     fs.writeFileSync(path.join(root, name), "synthetic unadmitted bytes\n");
   }
@@ -147,7 +132,6 @@ if (values.create) {
             0,
           )
         : undefined;
-      // Older modules also return a since-removed index tree; compare the shared contract.
       assert.deepEqual(
         { sourceHeadCommit: actual.sourceHeadCommit, workspaceTree: actual.workspaceTree },
         expected,

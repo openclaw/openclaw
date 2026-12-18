@@ -26,7 +26,7 @@ import type {
 } from "../../../plugins/control-ui-actions.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
 import "../../../styles/chat/composer-context-strip.css";
-import { hasVisibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
+import { visibleChatActivityPills } from "./chat-activity-pills-visibility.ts";
 import { createChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
 import { ChatAttachmentInputs } from "./chat-attachment-inputs.tsx";
 import { AttachmentPreview, AttachmentReadStatus } from "./chat-attachments.tsx";
@@ -442,15 +442,7 @@ export function renderChatComposerView(
             }}
           </Show>
         </div>
-        <Show
-          when={
-            props.mobileComposer &&
-            props.mobileActivityPills &&
-            hasVisibleChatActivityPills(props.mobileActivityPills)
-              ? props.mobileActivityPills
-              : undefined
-          }
-        >
+        <Show when={visibleChatActivityPills(props.mobileActivityPills)}>
           {(activities) => (
             <ChatLazyBoundary>
               <ChatActivityPills {...activities()} onLayout={props.onActivityPillsLayout} />

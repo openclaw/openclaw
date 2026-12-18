@@ -2,6 +2,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  activateSecretsRuntimeSnapshot,
+  getActiveSecretsRuntimeSnapshot,
+  refreshActiveProviderAuthRuntimeSnapshot,
+  refreshActiveSecretsRuntimeSnapshotForConfig,
+} from "./runtime.js";
 import { asConfig, setupSecretsRuntimeSnapshotTestHooks } from "./runtime.test-support.js";
 
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();
@@ -101,3 +107,53 @@ it("fans out shared outages while retaining every provider and reference failure
   );
   expect((await fs.readFile(callLogPath, "utf8")).trim().split("\n")).toHaveLength(1);
 });
+
+it.skipIf(process.platform === "win32")(
+  "refreshes model credentials without calling the web search secret provider",
+  async () => {
+    const root = tempDirs.make("openclaw-provider-refresh-");
+    const calls = path.join(root, "web-calls");
+    const vault = await writeProvider(
+      root,
+      "web",
+      `printf x >> ${JSON.stringify(calls)}\nprintf '%s\\n' '{"protocolVersion":1,"values":{"web/gemini":"fixture-web-key"}}'\n`,
+    );
+    const file = path.join(root, "model.json");
+    const writeModel = (key: string) =>
+      fs.writeFile(file, JSON.stringify({ key }), { mode: 0o600 });
+    await writeModel("initial");
+    const config = asConfig({
+      secrets: { providers: { vault, model: { source: "file", path: file, mode: "json" } } },
+      models: {
+        providers: {
+          example: {
+            baseUrl: "https://example.test/v1",
+            models: [],
+            apiKey: { source: "file", provider: "model", id: "/key" },
+          },
+        },
+      },
+      tools: { web: { search: { provider: "gemini" } } },
+      plugins: {
+        entries: { google: { config: { webSearch: { apiKey: execRef("vault", "web/gemini") } } } },
+      },
+    });
+    const initial = await prepareSecretsRuntimeSnapshot({
+      config,
+      includeAuthStoreRefs: false,
+      loadablePluginOrigins: new Map(),
+    });
+    activateSecretsRuntimeSnapshot(initial);
+    expect(await fs.readFile(calls, "utf8")).toBe("x");
+    await writeModel("rotated");
+    await expect(refreshActiveProviderAuthRuntimeSnapshot()).resolves.toBe(true);
+    const active = getActiveSecretsRuntimeSnapshot();
+    expect(active?.config.models?.providers?.example?.apiKey).toBe("rotated");
+    expect(active?.webTools).toEqual(initial.webTools);
+    expect(await fs.readFile(calls, "utf8")).toBe("x");
+    await expect(
+      refreshActiveSecretsRuntimeSnapshotForConfig({ sourceConfig: config }),
+    ).resolves.toBe(true);
+    expect(await fs.readFile(calls, "utf8")).toBe("xx");
+  },
+);

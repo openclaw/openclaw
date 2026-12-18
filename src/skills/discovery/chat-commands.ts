@@ -65,8 +65,6 @@ function resolveWorkspaceSkillCommandOptions(
     nodeSkills,
     remote: getRemoteSkillEligibility({ advertiseExecNode: nodeSkills.canExec }),
   };
-  // Invocation consumers receive only the session entry; resolve its execution skill
-  // root exactly as the runtime catalog does so listed commands are also invocable.
   const execution =
     params.executionWorkspaceDir !== undefined
       ? {
@@ -90,8 +88,6 @@ function resolveWorkspaceSkillCommandOptions(
   };
 }
 
-// Native menus use Gateway-owned Skills only when a workspace is remote. A stopped
-// binding still denotes a remote workspace; it must not expose a stale local copy.
 function hasRemoteWorkspace(workspaceDir: string): boolean {
   try {
     return Boolean(getAgentWorkspaceAccess(workspaceDir, "loadSkills")?.loadSkills);
@@ -140,7 +136,6 @@ export async function prepareSkillCommandsForWorkspace(
   return commands;
 }
 
-/** Resolve Gateway-bundled commands with the active Harness eligibility checks. */
 export async function prepareBundledSkillCommandForWorkspace(
   params: WorkspaceSkillCommandParams & { skillName: string },
 ): Promise<SkillCommandSpec | undefined> {
@@ -193,7 +188,6 @@ type AgentSkillCommandParams = {
   sessionEntry?: WorkspaceSkillCommandParams["sessionEntry"];
   sessionKey?: string;
   execOverrides?: ExecPolicyOverrides;
-  /** Admitted project root for a single-agent catalog; callers own its authorization. */
   executionWorkspaceDir?: string;
   executionWorkspaceFileHost?: "gateway";
 };

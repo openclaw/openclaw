@@ -162,8 +162,6 @@ suite.define(() => {
           await gateway.resolveDeferred("sessions.dispatch");
         }
         await page.waitForURL((url) => url.pathname === controlUiSessionPath(sessionKey));
-        // The URL can publish while the Chat module is still loading. Deliver
-        // the synthetic terminal event only after its route and startup consumer exist.
         await waitForCommittedChatRoute(page);
         await gateway.waitForRequest("sessions.messages.subscribe");
         await transcript.waitFor();

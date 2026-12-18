@@ -48,16 +48,25 @@ it("uses process env banner suppression when startup env is omitted", () => {
   expect(resolvePolicy("status", { env: {} }).hideBanner).toBe(false);
 });
 
-it("reserves stdout for the node worker protocol", () => {
-  expect(resolvePolicy("node worker")).toMatchObject({
-    hideBanner: true,
-    loadPlugins: false,
-    suppressDoctorStdout: true,
-    validateConfigOnly: true,
-    skipConfigGuard: false,
-  });
-  expect(resolvePolicy("node run").validateConfigOnly).toBeUndefined();
-});
+it.each(["node worker", "approvals native", "exec-approvals native"])(
+  "validates config without startup maintenance and reserves stdout for %s",
+  (command) => {
+    expect(resolvePolicy(command)).toMatchObject({
+      hideBanner: true,
+      loadPlugins: false,
+      suppressDoctorStdout: true,
+      validateConfigOnly: true,
+      skipConfigGuard: false,
+    });
+  },
+);
+
+it.each(["node run", "approvals get", "approvals set"])(
+  "keeps normal startup for %s",
+  (command) => {
+    expect(resolvePolicy(command).validateConfigOnly).toBeUndefined();
+  },
+);
 
 it.each([
   ["mcp serve", true],

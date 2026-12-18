@@ -1,9 +1,15 @@
-import { calculateUsageCost, type ModelCostConfig } from "@openclaw/llm-core";
+import type { ModelCostConfig } from "@openclaw/llm-core";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { calculateUsageCost } from "../../packages/llm-core/src/usage-cost.js";
 import type { NormalizedUsage, UsageLike } from "../agents/usage.js";
-import { hasRecordedUsageCost, normalizeUsage } from "../agents/usage.js";
+import {
+  COMPACTION_ATTEMPT_CUSTOM_TYPE,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  unmeasuredCacheInput,
+} from "../agents/usage.js";
 import { isToolCallContentType } from "../chat/tool-content.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../sessions/nested-tool-activity.js";
 import { scanJsonObjectFields } from "../state/json-predicate-fields.js";
@@ -41,8 +47,10 @@ const isCodeModeControlCall = (name: string, args: unknown): boolean => {
   );
 };
 
-const parseTimestamp = (entry: Record<string, unknown>): Date | undefined => {
-  const message = entry.message as Record<string, unknown> | undefined;
+const parseTimestamp = (
+  entry: Record<string, unknown>,
+  message = entry.message as Record<string, unknown> | undefined,
+): Date | undefined => {
   const messageTimestamp = asFiniteNumber(message?.timestamp);
   if (messageTimestamp !== undefined) {
     const parsed = new Date(messageTimestamp);
@@ -151,7 +159,8 @@ export const parseUsageCostTranscriptRecord = (
   entry: Record<string, unknown>,
   visitContent?: (visit: (block: unknown) => void) => void,
 ): ParsedTranscriptEntry | null => {
-  const message = entry.message as Record<string, unknown> | undefined;
+  const receipt = entry.type === "custom" && entry.customType === COMPACTION_ATTEMPT_CUSTOM_TYPE;
+  const message = (receipt ? entry.data : entry.message) as Record<string, unknown> | undefined;
   if (!message || typeof message !== "object") {
     return null;
   }
@@ -169,7 +178,7 @@ export const parseUsageCostTranscriptRecord = (
   }
   const role = roleRaw === "user" || roleRaw === "assistant" ? roleRaw : undefined;
   const isStandaloneToolResult = roleRaw === "tool" || roleRaw === "toolResult";
-  if (!role && !isStandaloneToolResult) {
+  if (!role && !isStandaloneToolResult && !receipt) {
     return null;
   }
 
@@ -227,7 +236,7 @@ export const parseUsageCostTranscriptRecord = (
 
   return {
     role,
-    timestamp: parseTimestamp(entry),
+    timestamp: parseTimestamp(entry, message),
     durationMs,
     usage,
     costTotal: costBreakdown?.total,
@@ -251,6 +260,7 @@ export const computeUsageTokenTotals = (usage: NormalizedUsage) => {
     output,
     cacheRead,
     cacheWrite,
+    cacheUnmeasuredInput: unmeasuredCacheInput(usage),
     totalTokens: usage.total ?? componentTotal,
   };
 };

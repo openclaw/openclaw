@@ -140,6 +140,7 @@ export type SessionStopOutcome = Readonly<{
   childrenStopped: number;
   childFailures: number;
   childCommandsCancelled: boolean;
+  continuationRetired?: true;
   settled: Promise<void>;
   failures: SessionControllerStopResult["failures"];
 }>;
@@ -489,6 +490,7 @@ function resolveStopOutcome(
     childrenStopped: children.stopped,
     childFailures: children.failed,
     childCommandsCancelled: children.execAborted === true,
+    ...(children.continuationRetired ? { continuationRetired: true as const } : {}),
     settled: result.settled,
     failures: result.failures,
   });

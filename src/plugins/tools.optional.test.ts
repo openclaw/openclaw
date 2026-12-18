@@ -5,7 +5,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { finalizeAgentTools } from "../agents/agent-tools.finalize.js";
-import { bindToolPolicyNames } from "../agents/tool-operation-identity.js";
+import {
+  bindToolOperationResolver,
+  bindToolPolicyNames,
+  readToolOperationResolver,
+} from "../agents/tool-operation-identity.js";
 import { isToolOperationAdmitted } from "../agents/tool-operation-scope.js";
 import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "../agents/tool-policy.js";
 import { createInvalidConfigError, throwInvalidConfig } from "../config/io.invalid-config.js";
@@ -1193,6 +1197,32 @@ describe("resolvePluginTools optional tools", () => {
       details: { list: false, detail: true },
     });
   });
+
+  it.each([
+    ["bundled", true],
+    ["global", false],
+  ] as const)(
+    "keeps a grouped tool's pre-approval operation resolver only for a %s plugin",
+    (origin, kept) => {
+      const name = "example_list";
+      const factory = () =>
+        bindToolOperationResolver(
+          bindToolPolicyNames(makeTool(name), [name, "example_detail"]),
+          () => name,
+        );
+      setRegistry([createNamedToolEntry("example", name, { factory })]);
+      installToolManifestSnapshot({
+        config: createContext().config,
+        plugin: createToolManifest("example", [name], {
+          origin,
+          toolMetadata: { [name]: { policyOperations: ["detail"] } },
+        }),
+      });
+      const [tool] = resolvePluginTools(createResolveToolsParams());
+      expect(tool?.name).toBe(name);
+      expect(readToolOperationResolver(tool!) !== undefined).toBe(kept);
+    },
+  );
 
   it("does not invoke named optional tool factories without a matching allowlist", () => {
     const factory = vi.fn(() => makeTool("optional_tool"));

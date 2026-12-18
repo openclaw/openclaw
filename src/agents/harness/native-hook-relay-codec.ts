@@ -1,7 +1,10 @@
 import { stableStringify } from "@openclaw/normalization-core";
 import { isPluginJsonValue } from "../../plugins/host-hook-json.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
-import { NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD } from "./native-hook-relay-constants.js";
+import {
+  NATIVE_HOOK_INEXACT_NUMBER_PATHS_FIELD,
+  NATIVE_HOOK_INEXACT_NUMBER_SOURCES_FIELD,
+} from "./native-hook-relay-constants.js";
 import type { NativeHookRelayRegistration } from "./native-hook-relay-contexts.js";
 import type {
   JsonValue,
@@ -212,6 +215,35 @@ function readJsonPath(root: unknown, path: readonly string[]): unknown {
     current = Reflect.get(current, key);
   }
   return current;
+}
+
+const JSON_NUMBER_SOURCE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
+/** Exact source digits of tool-input numbers that JSON.parse rounded, keyed by path. */
+export function readCodexInexactNumberSources(
+  rawPayload: JsonValue,
+): Array<[path: string[], source: string]> {
+  const payload = isJsonObject(rawPayload) ? rawPayload : {};
+  const serialized = payload[NATIVE_HOOK_INEXACT_NUMBER_SOURCES_FIELD];
+  if (typeof serialized !== "string") {
+    return [];
+  }
+  let entries: unknown;
+  try {
+    entries = JSON.parse(serialized);
+  } catch {
+    return [];
+  }
+  return Array.isArray(entries)
+    ? entries.filter(
+        (entry: unknown): entry is [string[], string] =>
+          Array.isArray(entry) &&
+          isJsonKeyPathList([entry[0]]) &&
+          entry[0].length > 0 &&
+          typeof entry[1] === "string" &&
+          JSON_NUMBER_SOURCE.test(entry[1]),
+      )
+    : [];
 }
 
 export function readCodexToolResponse(rawPayload: JsonValue): unknown {

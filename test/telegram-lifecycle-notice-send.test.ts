@@ -107,7 +107,6 @@ function createLifecycle(kind: "notice" | "typing", cfg: OpenClawConfig, plugin 
     },
     isDispatchAvailable: () => true,
   });
-  // This fixture stands in for the listening Gateway, which owns the process lifecycle runtime.
   const releaseLifecycleRuntime = registerGatewayLifecycleRuntime(runtime.lifecycle);
   const restore = () => {
     releaseLifecycleRuntime();
@@ -125,8 +124,6 @@ function beforeCompletion<T>(signal: Promise<T>, operation: Promise<unknown>, me
   ]);
 }
 
-// External HTTP and rate delays are substituted; Gateway ownership, Telegram's client, and the
-// serialized account queue remain real.
 it.each(["allowed", "gateway closed", "policy revoked"] as const)(
   "checks %s after a real serialized account queue wait",
   async (mode) => {
@@ -173,7 +170,6 @@ it.each(["allowed", "gateway closed", "policy revoked"] as const)(
           notice,
           "Notice did not reach its pre-dispatch check",
         );
-        // Finish the synchronous pre-dispatch continuation before changing its owner.
         await nextTurn();
         expect(api.texts()).toEqual([blockerText]);
         if (mode === "gateway closed") {
@@ -280,8 +276,6 @@ it.each([
       await predecessor;
       await finished.promise;
       stop?.();
-      // An independent allowed topic request drains the same FIFO action queue.
-      // Cancellation must not merely resolve early and leave a stale post behind.
       await originalTyping({ cfg, to: "-100123", accountId: "default", threadId: 177 });
       expect(typingAt(-1)).toEqual(["typing", "-100123", 177]);
       expect(requests).toHaveLength(mode === "allowed" ? 3 : 2);
@@ -301,7 +295,6 @@ it.each([
   });
 });
 
-// A lost Bot API response must not replay the answer or add a separate warning message.
 it.each([false, true])(
   "sends nothing more when recovery stops a final (proven unsent: %s)",
   async (provenUnsent) => {

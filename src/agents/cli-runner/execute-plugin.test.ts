@@ -3,8 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resolveReplyFailureSummary } from "../../auto-reply/reply/agent-runner-failure-reply.js";
 import type {
-  CliBackendExecute,
-  CliBackendExecuteContext,
+  CliBackendExecuteV2,
+  CliBackendExecuteContextV2,
   CliBackendLiveSessionHandle,
   CliBackendToolPermissionResult,
 } from "../../plugins/cli-backend.types.js";
@@ -39,7 +39,7 @@ const activeSessions = new Set<CliBackendLiveSessionHandle>();
 
 async function runTurn<T>(
   context: PreparedCliRunContext,
-  action: (execution: CliBackendExecuteContext) => T,
+  action: (execution: CliBackendExecuteContextV2) => T,
   options: Parameters<typeof runPlugin>[2] = {},
 ) {
   let value: Awaited<T> | undefined;
@@ -150,8 +150,8 @@ describe("plugin-owned CLI execution host boundary", () => {
       appendContext: "private red suffix",
     };
     const output: string[] = [];
-    let observedExecution: CliBackendExecuteContext | undefined;
-    const execute: CliBackendExecute = async function* (execution) {
+    let observedExecution: CliBackendExecuteContextV2 | undefined;
+    const execute: CliBackendExecuteV2 = async function* (execution) {
       observedExecution = execution;
       yield { type: "system", subtype: "init", session_id: "sdk-session" };
       yield SUCCESS_RESULT;
@@ -181,8 +181,8 @@ describe("plugin-owned CLI execution host boundary", () => {
     async (provenance, origin) => {
       const { context } = await createExecution();
       context.params.inputProvenance = provenance;
-      let observedExecution: CliBackendExecuteContext | undefined;
-      const execute: CliBackendExecute = async function* (execution) {
+      let observedExecution: CliBackendExecuteContextV2 | undefined;
+      const execute: CliBackendExecuteV2 = async function* (execution) {
         observedExecution = execution;
         yield { type: "system", subtype: "init", session_id: "sdk-session" };
         yield SUCCESS_RESULT;
@@ -277,6 +277,44 @@ describe("plugin-owned CLI execution host boundary", () => {
     },
   );
 
+  it("starts at the configured CLI memory floor without evicting an idle process", async () => {
+    const owner = await createExecution();
+    owner.context.params.sessionId = "other-owner";
+    owner.context.params.sessionKey = "agent:main:other-owner";
+    const idle = registerOwnerSession(owner.context, "idle");
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMinFreeMiB: 512 } } },
+    });
+    hostMemory.freeBytes.mockReturnValue(LOW_MEMORY);
+
+    await expect(
+      runTurn(context, (execution) => Boolean(execution.liveSession), { liveSession: true }),
+    ).resolves.toBe(true);
+    expect(idle.close).not.toHaveBeenCalled();
+  });
+
+  it("allows a first session with the CLI memory floor disabled", async () => {
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMinFreeMiB: 0 } } },
+    });
+    hostMemory.freeBytes.mockReturnValue(0);
+
+    await expect(
+      runTurn(context, (execution) => Boolean(execution.liveSession), { liveSession: true }),
+    ).resolves.toBe(true);
+  });
+
+  it("refuses a new process below a raised CLI memory floor", async () => {
+    const { context } = await createExecution({
+      config: { agents: { defaults: { cliLiveSessionMinFreeMiB: 2048 } } },
+    });
+    hostMemory.freeBytes.mockReturnValue(2048 * 1024 ** 2 - 1);
+
+    await expect(runTurn(context, () => {}, { liveSession: true })).rejects.toMatchObject({
+      code: "cli_live_session_host_memory",
+    });
+  });
+
   it("closes the least recently used idle process before low memory starts another", async () => {
     const owner = async (name: string) => {
       const { context } = await createExecution({ runId: `memory-${name}` });
@@ -347,7 +385,7 @@ describe("plugin-owned CLI execution host boundary", () => {
   it("rejects missing or replaced required generations but permits a deliberate cold recovery", async () => {
     const { context } = await createExecution({ runId: "plugin-required-generation" });
     context.requiredClaudeLiveSessionGeneration = "original-generation";
-    const requireCurrentSession: CliBackendExecute = async function* (execution) {
+    const requireCurrentSession: CliBackendExecuteV2 = async function* (execution) {
       execution.liveSession?.current();
       yield SUCCESS_RESULT;
     };
@@ -414,7 +452,7 @@ describe("plugin-owned CLI execution host boundary", () => {
       return { status: "cancelled" };
     });
     const streamError = new Error("SDK stream failed during operator input");
-    let pending: ReturnType<CliBackendExecuteContext["requestUserInput"]> | undefined;
+    let pending: ReturnType<CliBackendExecuteContextV2["requestUserInput"]> | undefined;
 
     const run = runPlugin(
       context,

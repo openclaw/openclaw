@@ -474,7 +474,6 @@ suite.define(() => {
       expect(requestParams(addRequest)).toMatchObject({
         payload: agentPayload("Continue until the new task finishes"),
       });
-      // The Gateway names a new automation from its prompt.
       expect(requestParams(addRequest)).not.toHaveProperty("name");
 
       await openAutomation(page, existingJob.id);

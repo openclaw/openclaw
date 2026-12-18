@@ -780,6 +780,7 @@ describe("monitorTlonProvider shutdown", () => {
     const firstAck = Promise.withResolvers<number>();
     const ackedEventIds: number[] = [];
     const subscriptionsByApp = new Map<string, number>();
+    const pokeAcknowledgements = new Map<string, number>();
     let stream: ServerResponse | undefined;
     const streamOpened = Promise.withResolvers<ServerResponse>();
     const runtime = { error: vi.fn(), exit: vi.fn(), log: vi.fn() } satisfies RuntimeEnv;
@@ -814,6 +815,9 @@ describe("monitorTlonProvider shutdown", () => {
             "event-id"?: number;
           }>;
           for (const item of actions) {
+            if (item.action === "poke" && item.app !== "hood" && typeof item.id === "number") {
+              pokeAcknowledgements.set(pathname, item.id);
+            }
             if (item.action === "subscribe" && item.app && typeof item.id === "number") {
               subscriptionsByApp.set(item.app, item.id);
             }
@@ -828,6 +832,17 @@ describe("monitorTlonProvider shutdown", () => {
         return;
       }
       if (req.method === "GET" && pathname.startsWith("/~/channel/")) {
+        if (pokeAcknowledgements.has(pathname)) {
+          res.writeHead(200, { "Content-Type": "text/event-stream" });
+          res.end(
+            `data: ${JSON.stringify({
+              id: pokeAcknowledgements.get(pathname),
+              response: "poke",
+              ok: "ok",
+            })}\n\n`,
+          );
+          return;
+        }
         res.writeHead(200, {
           "Cache-Control": "no-cache",
           "Content-Type": "text/event-stream",

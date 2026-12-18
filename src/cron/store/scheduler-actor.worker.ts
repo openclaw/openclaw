@@ -17,10 +17,8 @@ import {
   needsCronTimerMaintenance,
   recomputeJobNextRunAtMs,
   resolveJobErrorBackoffUntilMs,
-  resolveJobLastRunStatus,
   resolveNextRunAtMsOrDisable,
 } from "../service/jobs-scheduling.js";
-import { pendingOneShotFollowUpAtMs } from "../service/one-shot-schedule.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import {
   cronTimerWakeAtMs,
@@ -384,7 +382,7 @@ function boundedCatchup(
         });
         if (
           wakeAtMs !== undefined &&
-          pendingOneShotFollowUpAtMs(job, resolveJobLastRunStatus(job)) !== undefined
+          (job.state.restartRetryConsumed || job.schedule.kind === "at")
         ) {
           job.state.admissionDeferred = {
             reason: "Waiting after restart",
@@ -446,25 +444,30 @@ export function runCronSchedulerInWorker(
   const key = JSON.stringify([database.path, input.storeKey]);
   let actor = actors.get(key);
   const starting = !actor && command.type === "cron.schedulerStart";
-  if (!actor && command.type !== "cron.schedulerStart") {
+  const channelName =
+    command.type === "cron.schedulerStart" ||
+    (command.type === "cron.schedulerRefresh" && command.input.subscribe && input.snapshot)
+      ? input.channelName
+      : undefined;
+  if (!actor && !channelName) {
     return emptyResult();
   }
   if (!actor) {
     actor = { storeKey: input.storeKey, databasePath: database.path, channels: new Map() };
     actors.set(key, actor);
   }
-  if (command.type === "cron.schedulerStart" && !actor.channels.has(command.input.channelName)) {
-    const channel = new BroadcastChannel(command.input.channelName);
+  if (channelName && !actor.channels.has(channelName)) {
+    const channel = new BroadcastChannel(channelName);
     channel.unref();
-    actor.channels.set(command.input.channelName, {
-      channel,
-      paused: command.input.paused ?? false,
-    });
-  }
-  if (command.type !== "cron.schedulerStart" && command.input.channelName) {
-    const subscriber = actor.channels.get(command.input.channelName);
-    if (subscriber && command.input.paused !== undefined) {
-      subscriber.paused = command.input.paused;
+    actor.channels.set(channelName, { channel, paused: input.paused ?? false });
+  } else if (
+    command.type !== "cron.schedulerStart" &&
+    input.channelName &&
+    input.paused !== undefined
+  ) {
+    const subscriber = actor.channels.get(input.channelName);
+    if (subscriber) {
+      subscriber.paused = input.paused;
     }
   }
   const snapshot = input.snapshot
@@ -655,6 +658,15 @@ export function runCronSchedulerInWorker(
   }
   result.jobs = [...new Map(result.jobs.map((job) => [job.id, job])).values()];
   result.nextWakeAtMs = armActor(input.storeKey, actor, snapshot, currentJobs(), nowMs);
+  if (
+    jobs.size === 0 &&
+    !actor.startupBatch &&
+    !input.requests?.length &&
+    ![...actor.channels.values()].some(({ paused }) => paused) &&
+    listActiveCronRunReceiptJobIdsInDatabase(database.db, input.storeKey).size === 0
+  ) {
+    result.canReleaseLease = true;
+  }
   if (command.type !== "cron.schedulerRefresh") {
     actor.catchupNeeded = false;
     actor.lastWallMs = nowMs;

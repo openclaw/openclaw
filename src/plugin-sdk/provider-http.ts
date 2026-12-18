@@ -89,6 +89,7 @@ export {
   sanitizeConfiguredModelProviderRequest,
   waitProviderOperationPollInterval,
 } from "../media-understanding/shared.js";
+export { transcribeOpenAiCompatibleAudio } from "../media-understanding/openai-compatible-audio.js";
 export { postJsonResponse } from "../media-understanding/provider-json-post.js";
 export { openProviderWebSocket } from "../infra/net/provider-websocket.js";
 export {
@@ -128,6 +129,7 @@ export type {
   ProviderRequestTlsOverride,
   ProviderRequestTransportOverrides,
 } from "../agents/provider-request-config.types.js";
+export { resolveGoogleVertexOrigin } from "../../packages/ai/src/providers/google-vertex-endpoint.js";
 export { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 export { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
 export { fetchWithProviderHttpGuard } from "../agents/provider-transport-dispatcher-pool.js";

@@ -79,6 +79,7 @@ type WhatsAppMessageDeliveryOptions = {
   socketSession: WhatsAppAttachedSocketSession;
   groupMetadata: WhatsAppGroupMetadataCacheOwner;
   onMessage: (msg: WebInboundCallbackMessage) => Promise<void>;
+  receiveGroupRevokes?: boolean;
   mediaMaxMb?: number;
   sendReadReceipts?: boolean;
   debounceMs?: number;
@@ -105,6 +106,13 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     sendTrackedMessage,
     socketOperations,
   } = socketSession;
+  // Baileys resends whatever getMessage returns for a retry receipt, as this account.
+  // Only this account's own messages may be resent; other senders' messages stay out.
+  const rememberOwnBaileysMessage = (msg: WAMessage) => {
+    if (msg.key?.fromMe) {
+      rememberBaileysMessage(msg.key.remoteJid, msg.key.id, msg.message);
+    }
+  };
   const durableInboundQueue =
     options.durableInboundQueue ?? createWhatsAppDurableInboundQueue(options.accountId);
   const pendingMessageHandlers = new Set<Promise<void>>();
@@ -177,7 +185,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         channel: "whatsapp",
         overrideMs: options.debounceMs,
       }),
-    onMessage: options.onMessage,
+    onMessage: async (msg) => {
+      if (msg.event.revision !== "revoke" || options.receiveGroupRevokes) {
+        await options.onMessage(msg);
+      }
+    },
     shouldDebounce: options.shouldDebounce,
     markRead: maybeMarkInboundAsRead,
     onPendingWorkChanged: publishPendingWorkState,
@@ -249,7 +261,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     lifecycle: WhatsAppIngressLifecycle,
   ): Promise<"completed" | "deferred"> => {
     const { message: msg, ...context } = admission;
-    rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
+    rememberOwnBaileysMessage(msg);
     const remoteJid = msg.key?.remoteJid;
     const id = msg.key?.id;
     const durableId =
@@ -285,9 +297,11 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     }
 
     const enriched = await enrichWhatsAppInboundMessage({
-      msg: inbound.groupEdit ? { ...msg, message: inbound.groupEdit.message } : msg,
+      msg: inbound.revision ? { ...msg, message: inbound.revision.message } : msg,
       sock,
+      revoke: inbound.revision?.message === null,
       mediaMaxMb: options.mediaMaxMb,
+      authDir: options.authDir,
     });
     if (!enriched) {
       await maybeMarkNonSelfChatReadReceipt(inbound, deliveryReadReceipt);
@@ -371,11 +385,17 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     ).flatMap(([label, type, payload]) =>
       payload ? [{ label, source: "whatsapp", type, payload }] : [],
     );
+    const revision = inbound.revision
+      ? inbound.revision.message === null
+        ? "revoke"
+        : "edit"
+      : undefined;
     const inboundMessage: WhatsAppQueuedInboundMessage = {
       admission: inbound.access.admission,
       event: {
-        id: inbound.groupEdit?.id ?? inbound.id,
-        ...(inbound.groupEdit ? { isEdit: true } : {}),
+        id: inbound.revision?.id ?? inbound.id,
+        revision,
+        ...(revision === "edit" ? { isEdit: true } : {}),
         timestamp,
       },
       payload: {
@@ -390,11 +410,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
         chatJid: inbound.remoteJid,
         recipientJid: self.e164 ?? "me",
         pushName: senderName,
-        sender: resolveComparableIdentity({
-          jid: inbound.participantJid,
-          e164: inbound.senderE164 ?? undefined,
-          name: senderName,
-        }),
+        sender: resolveComparableIdentity({ ...inbound.sender, name: senderName }),
         senderJid: inbound.participantJid,
         senderE164: inbound.senderE164 ?? undefined,
         senderName,
@@ -425,7 +441,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       readReceipt: deliveryReadReceipt,
       receiveOrder: context.receiveOrder ?? context.receivedAt,
     };
-    if (inbound.groupEdit) {
+    if (inbound.revision) {
       inboundMessage.wasMentioned =
         mentionedJids?.some((jid) => identitiesOverlap({ jid }, self, options.authDir)) ?? false;
     } else if (inbound.id) {
@@ -473,7 +489,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
         continue;
       }
-      rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
+      rememberOwnBaileysMessage(msg);
 
       const receiveOrder = nextReceiveOrder++;
       const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);

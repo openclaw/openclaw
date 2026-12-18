@@ -1,17 +1,3 @@
-// Synthetic worker proof: node --import ./scripts/tsx.mjs scripts/perf/session-transcript-code-measure.mjs --output <new-directory> --baseline-ref <commit> --samples 5 --snapshots
-// Alternate baseline/candidate order; each task kind gets a fresh isolate in each prewarm mode.
-// Timings finish before forced GC. Snapshots use the committed aggregate-only code analyzer.
-// Warm allocation/CPU proof (Node 26.12+): add --messages 1024 --payload-bytes 2048
-// --iterations 2000 --warmup 20 --prewarm false --task-kind transcript-hydration.
-// Add --sessions 16 to rotate long transcripts; repeat --task-kind for compaction-context,
-// recent-active-events, model-context, history-page, history-range, export-snapshot,
-// transcript-search, cold-metadata or cold-storage-inventory (hot-fixture lookups, not restore).
-// V8 allocation counters and natural GC reclamation are measured inside the real worker;
-// first/last replies are compared across arms outside measured work. No Gateway claims.
-// Accept reduced allocation/CPU with byte/order-identical replies and no material adverse
-// matched timing/GC result; run --control before treating noisy tails as regressions.
-// Separate GC diagnosis: add --gc-details to save per-collection heap-space snapshots;
-// launch Node with --trace-gc --trace-incremental-marking to record collection reasons.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -114,7 +100,6 @@ if (values["baseline-ref"]) {
     .trim()
     .split("\n")
     .filter(Boolean);
-  // New candidate modules have no baseline bytes and are unreachable from the old import edges.
   const baselinePaths = new Set(
     git("ls-tree", "-r", "--name-only", baselineRef, "--", ...baselineFiles)
       .trim()
@@ -149,7 +134,6 @@ async function prepareSources(sourceRoot, side, files) {
       if (error.code !== "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX") {
         throw error;
       }
-      // Parameter properties need the repository's compiler. Keep it outside measured isolates.
       compiler ??= await import("esbuild");
       source = compiler.transformSync(input, {
         loader: "ts",
@@ -181,7 +165,6 @@ const env = {
   OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
 };
 Object.assign(process.env, env);
-// Setup uses the writable production owners, outside all worker timing/retention windows.
 const { runOpenClawAgentWriteTransaction, closeOpenClawAgentDatabasesAsync } =
   await import("../../src/state/openclaw-agent-db.js");
 const { writeSessionEntry } =
@@ -465,7 +448,6 @@ for (let sample = 0; sample < samples; sample++) {
             taskReady.resolve();
           } else if (message.status === "request") {
             assert.equal(message.value, "transcript-index-status");
-            // Fixture projection settled before worker startup; no writer runs during measurement.
             tasks.port1.postMessage({
               taskId: message.taskId,
               responseId: message.id,
@@ -581,7 +563,6 @@ for (let sample = 0; sample < samples; sample++) {
           const firstReply = await requestTask(0);
           const firstTaskMs = performance.now() - taskStarted;
           verifyReply(firstReply, 0);
-          // Establish each session's byte/order contract before measuring round-robin work.
           for (let sessionIndex = 1; sessionIndex < sessionCount; sessionIndex++) {
             verifyReply(await requestTask(sessionIndex), sessionIndex);
           }
@@ -625,7 +606,6 @@ for (let sample = 0; sample < samples; sample++) {
           await worker.terminate();
           let codeAnalysis;
           if (retained.snapshot) {
-            // No snapshot-derived names are approved for output; aggregate labels stay redacted.
             codeAnalysis = JSON.parse(
               execFileSync(
                 process.execPath,

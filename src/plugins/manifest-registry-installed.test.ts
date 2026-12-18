@@ -11,18 +11,11 @@ import {
 } from "./manifest-registry-installed.js";
 import { createIndex } from "./manifest-registry-installed.test-helpers.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-installed-manifest-registry", () => {
   clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
 });
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-installed-manifest-registry", tempDirs);
-}
 
 function writePlugin(rootDir: string, pluginId: string, modelPrefix: string) {
   fs.writeFileSync(
@@ -187,28 +180,30 @@ describe("loadPluginManifestRegistryForInstalledIndex", () => {
     },
   );
 
-  it("loadPluginManifestRegistryForInstalledIndex preserves account-key policy after index persistence", async () => {
-    const rootDir = makeTempDir();
-    const stateDir = makeTempDir();
-    const policy = { canonicalAliasesRequireOwnField: "account" };
-    writePlugin(rootDir, "installed", "installed-");
-    fs.writeFileSync(
-      path.join(rootDir, "openclaw.plugin.json"),
-      JSON.stringify({
-        id: "installed",
-        configSchema: { type: "object" },
-        channels: ["selected"],
-        channelAccountKeyPolicies: { selected: policy, foreign: policy },
-      }),
-    );
-    await writePersistedInstalledPluginIndex(createIndex(rootDir), { stateDir });
-    const index = expectDefined(
-      await readPersistedInstalledPluginIndex({ stateDir }),
-      "persisted installed plugin index",
-    );
-    const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({ index });
-    expect(manifestRegistry.plugins[0]?.channelAccountKeyPolicies).toEqual({ selected: policy });
-  });
+  it.each([{ canonicalAliasesRequireOwnField: "account" }, { canonicalAliases: "always" }])(
+    "preserves declared channel account-key policy %j after index persistence",
+    async (policy) => {
+      const rootDir = makeTempDir();
+      const stateDir = makeTempDir();
+      writePlugin(rootDir, "installed", "installed-");
+      fs.writeFileSync(
+        path.join(rootDir, "openclaw.plugin.json"),
+        JSON.stringify({
+          id: "installed",
+          configSchema: { type: "object" },
+          channels: ["selected"],
+          channelAccountKeyPolicies: { selected: policy, foreign: policy },
+        }),
+      );
+      await writePersistedInstalledPluginIndex(createIndex(rootDir), { stateDir });
+      const index = expectDefined(
+        await readPersistedInstalledPluginIndex({ stateDir }),
+        "persisted installed plugin index",
+      );
+      const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({ index });
+      expect(manifestRegistry.plugins[0]?.channelAccountKeyPolicies).toEqual({ selected: policy });
+    },
+  );
 
   const loadRegistry = (index: InstalledPluginIndex) =>
     loadPluginManifestRegistryForInstalledIndex({

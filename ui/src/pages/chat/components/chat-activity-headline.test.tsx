@@ -479,7 +479,7 @@ it.each(["failed", "blocked"] as const)(
     expect(label()).toBe("Write index.html");
     const summary = query("summary")?.textContent;
     if (status === "blocked") {
-      expect(summary).toContain("Blocked");
+      expect(summary).toContain("Has blocked activity");
     } else {
       expect(summary).toContain("failed");
     }
@@ -581,7 +581,7 @@ it("coalesces fast completed calls without replaying a queue or delaying their o
   items.push(prepared("blocked", "blocked"));
   draw();
   expect(label()).toBe("Read blocked.ts");
-  expect(query("summary")?.textContent).toContain("Blocked");
+  expect(query("summary")?.textContent).toContain("Has blocked activity");
 });
 
 it("keeps an expanded execution's disclosure and live label between child commands", () => {

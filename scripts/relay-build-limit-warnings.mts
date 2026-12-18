@@ -22,7 +22,6 @@ function decodeCommand(value: string) {
 const input = process.argv[2] ? createReadStream(process.argv[2]) : process.stdin;
 const seen = new Set<string>();
 for await (const line of createInterface({ input, crlfDelay: Infinity })) {
-  // BuildKit prefixes process output and can repeat it in a failed-step excerpt.
   const match =
     /^(?:#\d+ (?:\d+(?:\.\d+)? )?)?::warning file=([^,]*),line=(\d+),col=0,title=(.*?)::(.*)$/u.exec(
       line,

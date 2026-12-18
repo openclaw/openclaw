@@ -49,7 +49,6 @@ export function bindSqliteWorkerBackend(
       if (input && command.input.sessionKey !== input.sessionKey) {
         throw new BoardValidationError("invalid_operation", "board session changed; retry");
       }
-      // Nested actor publication scopes flush after this receipt has returned.
       const { result: value, changes } = captureSessionRowChanges(database.db, () =>
         withSqlitePostCommitPublications(database.db, () =>
           runSqliteWorkerTransactionSync(

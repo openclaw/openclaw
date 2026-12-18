@@ -31,12 +31,18 @@ const MAX_SSE_PAYLOAD_BYTES = 16 * 1024 * 1024;
 const MAX_RECONNECT_ATTEMPTS = 10;
 const SSE_STALL_TIMEOUT_MS = 60_000;
 
-function parseUrbitSsePayload(data: string): { id?: number; json?: unknown; response?: string } {
+function parseUrbitSsePayload(data: string): {
+  id?: number;
+  json?: unknown;
+  response?: string;
+  ok?: string;
+  err?: unknown;
+} {
   if (Buffer.byteLength(data, "utf8") > MAX_SSE_PAYLOAD_BYTES) {
     throw new Error("Tlon Urbit SSE payload exceeds 16 MiB limit");
   }
   try {
-    return JSON.parse(data) as { id?: number; json?: unknown; response?: string };
+    return JSON.parse(data) as ReturnType<typeof parseUrbitSsePayload>;
   } catch (cause) {
     throw new Error("Tlon Urbit SSE event was malformed JSON", { cause });
   }
@@ -80,6 +86,7 @@ export class UrbitSSEClient {
   private lastAcknowledgedEventId = -1;
   private readonly ackThreshold = 20;
   private readonly reconnectAbortController = new AbortController();
+  private pendingPoke?: { id: number; resolve: () => void; reject: (error: Error) => void };
 
   constructor(url: string, cookie: string, options: UrbitSseOptions = {}) {
     const ctx = getUrbitContext(url, options.ship);
@@ -330,7 +337,9 @@ export class UrbitSSEClient {
         await release();
       }
       this.streamController = null;
-      if (!this.aborted) {
+      if (this.pendingPoke) {
+        this.pendingPoke.reject(new Error("Tlon poke stream ended before confirmation"));
+      } else if (!this.aborted) {
         this.isConnected = false;
         this.logger.log?.("[SSE] Stream ended, attempting reconnection...");
         await this.attemptReconnect();
@@ -367,7 +376,21 @@ export class UrbitSSEClient {
       return;
     }
 
-    if (parsed.response === "quit") {
+    if (parsed.response === "poke") {
+      const pending = this.pendingPoke;
+      if (pending && pending.id === parsed.id) {
+        if (parsed.err !== undefined) {
+          const detail = typeof parsed.err === "string" ? parsed.err : JSON.stringify(parsed.err);
+          pending.reject(
+            new Error(`Tlon poke failed: ${redactUrbitErrorText(detail.slice(0, 16 * 1024))}`),
+          );
+        } else if (parsed.ok === "ok") {
+          pending.resolve();
+        } else {
+          pending.reject(new Error("Tlon poke returned an unrecognized confirmation"));
+        }
+      }
+    } else if (parsed.response === "quit") {
       if (parsed.id) {
         const handlers = this.eventHandlers.get(parsed.id);
         if (handlers?.quit) {
@@ -400,12 +423,39 @@ export class UrbitSSEClient {
     await this.ack(this.lastHeardEventId);
   }
 
-  async poke(params: { app: string; mark: string; json: unknown }) {
-    return await pokeUrbitChannel(this.channelRequestContext(), {
-      ...params,
-      auditContext: "tlon-urbit-poke",
-      timeoutMs: 30_000,
+  async poke(params: { app: string; mark: string; json: unknown; beforeRequest?: () => void }) {
+    const action = new UrbitSSEClient(this.url, this.cookie, {
+      ship: this.ship,
+      ssrfPolicy: this.ssrfPolicy,
+      logger: this.logger,
     });
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    let dispatched = false;
+    try {
+      const id = await pokeUrbitChannel(action.channelRequestContext(), {
+        ...params,
+        beforeRequest: () => {
+          params.beforeRequest?.();
+          dispatched = true;
+        },
+        auditContext: "tlon-urbit-poke",
+        timeoutMs: 30_000,
+      });
+      const result = new Promise<void>((resolve, reject) => {
+        action.pendingPoke = { id, resolve, reject };
+        timeout = setTimeout(
+          () => reject(new Error("Tlon poke timed out waiting for confirmation")),
+          30_000,
+        );
+      });
+      await Promise.all([result, action.openStream()]);
+      return id;
+    } finally {
+      clearTimeout(timeout);
+      if (dispatched) {
+        await action.close();
+      }
+    }
   }
 
   async scry(path: string, beforeRequest?: () => void) {
@@ -501,6 +551,7 @@ export class UrbitSSEClient {
   }
 
   stopReceiving(): void {
+    this.pendingPoke?.reject(new Error("Tlon poke stopped before confirmation"));
     this.aborted = true;
     this.isConnected = false;
     this.reconnectAbortController.abort();

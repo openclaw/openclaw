@@ -25,6 +25,19 @@ vi.mock("../../node-version.mjs", async (importOriginal) => {
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs/promises")>()),
   readdir: procfs.readdir,
+  open: async (file: string) => {
+    const text = await procfs.readFile(file);
+    const content = Buffer.from(file.endsWith("/status") ? `Name:\tfixture\n${text}` : text);
+    let position = 0;
+    return {
+      async read(buffer: Buffer, offset: number, length: number) {
+        const bytesRead = content.copy(buffer, offset, position, position + length);
+        position += bytesRead;
+        return { bytesRead };
+      },
+      async close() {},
+    };
+  },
 }));
 vi.mock("node:fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:fs")>()),
@@ -419,6 +432,47 @@ it.each(["half the budget", "new descendants"])(
     expect(onLimit).toHaveBeenCalledOnce();
   },
 );
+
+it("shares a single timer across a burst of new watches and their quiet samples", async () => {
+  const readUsage = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try {
+    for (let i = 0; i < 32; i++) {
+      stops.push(watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() }));
+    }
+    expect(timer).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(readUsage).toHaveBeenCalledTimes(32);
+    expect(timer).toHaveBeenCalledTimes(2);
+    stops.splice(0).forEach((stop) => stop());
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+it("advances a quiet timer for a new watch and restores it when that watch stops", async () => {
+  const quiet = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const peer = vi.fn(async () => ({ memoryBytes: 1, swapBytes: 0 }));
+  const add = (readUsage: typeof quiet) => {
+    const stop = watchHostExecMemory({ readUsage, onDiagnostic: vi.fn(), onLimit: vi.fn() });
+    stops.push(stop);
+    return stop;
+  };
+  add(quiet);
+  await vi.advanceTimersByTimeAsync(1000);
+  add(peer);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(peer).toHaveBeenCalledOnce();
+  expect(quiet).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(2500);
+  add(peer)();
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(quiet).toHaveBeenCalledOnce();
+  expect(peer).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(quiet).toHaveBeenCalledTimes(2);
+});
 
 it("retries failed samples and cancels pending reads without retaining callbacks", async () => {
   const blocked = createDeferred<string>();

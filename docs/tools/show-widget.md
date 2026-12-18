@@ -22,45 +22,36 @@ non-code visualizations that belong together.
 
 ## How widgets work
 
-For HTML widgets, OpenClaw core validates `widget_code` by parsing every inline JavaScript `<script>` (classic and module), skipping scripts with `src` or a non-JavaScript `type`, then wraps it once in the standard HTML document. Core rejects the call with the line and column of the first syntax error, so a widget with a broken script is never hosted. For an inline client, core stores that document as a Canvas document and returns a preview handle. The Control UI reads the document over its authenticated Gateway connection and renders it through the dedicated-origin, double-iframe sandbox used by dashboard widgets and MCP Apps. In the Control UI, conversation readers, including guests, can view its saved inline widgets. [Public conversation links](/web/urls#public-session-transcripts) show the same saved inline widgets read-only in a sandboxed frame, without prompts or host APIs. New widgets appear automatically when their result is saved; conversation access is checked again when loading them. The widget frame does not need its own login session. iOS, Android, macOS, and Linux Quick Chat use isolated web views. Full chat clients restore the widget after history reload. Quick Chat keeps the widget for its active reply.
+For HTML widgets, OpenClaw parses every inline JavaScript `<script>` (classic and module; scripts with `src` or a non-JavaScript `type` are skipped) and wraps the code in a standard HTML document. A syntax error rejects the call with the line and column of the first error, so a broken script is never hosted.
 
-In the Control UI, an inline HTML or SVG widget can start drawing while the model is still writing it. This works for `show_widget` calls made directly or through tool search when the embedded agent runtime streams tool arguments. Backends that send only the finished call show the widget once it is saved.
+The Control UI renders the document in a sandboxed, dedicated-origin iframe. Conversation readers, including guests, can view saved inline widgets, and [public conversation links](/web/urls#public-session-transcripts) show them read-only without prompts or host APIs. iOS, Android, macOS, and Linux Quick Chat use isolated web views. Full chat clients restore widgets after history reload; Quick Chat keeps the widget for its active reply.
 
-The preview updates in place as markup arrives. It cannot run scripts, respond to controls, follow links, load network resources, or reach host APIs. When the call succeeds, the saved widget replaces the preview. If the call is canceled, fails validation, or turns out not to be an inline HTML widget, the preview disappears. Previews are not saved or restored on reload. Large inputs can stop updating until the call finishes; the saved widget keeps the normal size limit.
+In the Control UI, an inline HTML or SVG widget starts drawing while the model is still writing it, when the agent runtime streams tool arguments. The preview cannot run scripts, respond to controls, follow links, or load network resources. The saved widget replaces it on success; on cancel or validation failure the preview disappears. Previews are not restored on reload.
 
-The Control UI hides routine widget activity but still shows failures and permission requests.
+In a Discord session with Activities configured, the Discord presenter stores the document and posts an **Open widget** button in the current channel. The model still makes one `show_widget` call.
 
-Unchanged scripts reuse their syntax validation even when the surrounding markup changes. Large scripts are validated in a background worker. Syntax-error snippets and parser messages preserve complete Unicode code points when clipped to their existing UTF-16 limits.
+In Control UI sessions, set `pin: true` or use **Pin to dashboard** on a transcript widget to place it on the session dashboard. The dashboard copy gets its own identity and capability grants; the inline preview never inherits them.
 
-Channel plugins can register a contextual presenter behind the same core tool. In a configured Discord session, core hands the composed document to the Discord presenter, which stores it and posts the Activity button in the current channel. The model still makes one `show_widget` call. There is no transport-specific widget tool or content kind.
+The wrapper document adds host bridges for the widget:
 
-In Control UI sessions, a Canvas widget can also be pinned to the session dashboard. Set `pin: true` in the tool call, or use **Pin to dashboard** on an existing transcript widget. Pinning gives the dashboard copy its own identity and capability grants. The inline preview never inherits those grants. The browser never resolves a widget data binding inside the untrusted frame.
+- **Size:** reports content height; the chat fits the iframe between 48 and 8000 pixels.
+- **Host APIs:** the global `sendPrompt(text)` helper plus `openclaw.prompt`, `openclaw.state`, `openclaw.data`, and `openclaw.cron`. See [Interactive widgets](#interactive-widgets) and [Dashboard capabilities](#dashboard-capabilities).
+- **Errors:** uncaught exceptions and unhandled rejections (at most three per document load, messages capped at 500 UTF-16 units) show a notice in the Control UI. For widgets rendered within ten minutes of their message, one report per document is sent to the agent as a session wake event (shared limit: 10 reports per key per 60 seconds), so it can reply with corrected code. If a run is active, the event waits for the next available turn. Forwarding requires `operator.write`; session write scopes alone are not enough. The wake turn cannot render inline widgets, so inline `show_widget` calls there are refused with guidance to retry from the open Control UI. Native apps do not report runtime errors.
+- **Theme:** applies the Control UI design tokens as CSS variables on load and on every theme change.
+- **Snapshot:** renders the widget as a PNG for export.
+- **Scrollbars:** hides embedded scrollbar chrome inline while keeping scrolling.
 
-For browser embedding, the wrapper document injects six small host bridges around the widget code:
+Widget scripts cannot reach the Control UI or Gateway directly. The document runs in an opaque origin with a restrictive Content Security Policy.
 
-- A size reporter posts the rendered content height, including child margins and floats, to the embedding chat. The chat clamps that height and fits the iframe (48 to 8000 pixels).
-- A host bridge defines a global `sendPrompt(text)` helper plus the structured `openclaw.prompt`, `openclaw.state`, `openclaw.data`, and `openclaw.cron` APIs. `sendPrompt(text)` is the fire-and-forget form of `openclaw.prompt.send`. Inline chat prompts retain their private message channel. Dashboard APIs use a view-ticket-bound request channel. See [Interactive widgets](#interactive-widgets) and [Dashboard capabilities](#dashboard-capabilities).
-- An error reporter captures uncaught script and event-handler exceptions and unhandled promise rejections. It sends at most three distinct messages per document load, with messages capped at 500 UTF-16 units, source basenames at 200, and optional integer line and column numbers. The Control UI shows a notice and forwards one report per document and chat session per page load to the Gateway as a session wake event, with an additional shared limit of 10 reports per key per 60 seconds (up to 100 tracked keys). Reports are forwarded to the agent only for widgets rendered within ten minutes of their message. Older restored history shows the notice without waking the agent. If the session already has an active run, the event stays queued and the immediate wake retries until the session lane is free, so the model sees it on its next available turn. The wake turn retains the session's tool listing, but has no originating inline renderer, so inline `show_widget` calls are refused with guidance to retry from the open Control UI. The report asks the model to reply with the corrected code and show it on the next turn. Native apps do not report runtime errors yet.
-- A theme bridge listens for the Control UI's current design tokens and applies them as CSS variables. It does this on load and again on every theme change.
-- A snapshot bridge renders the current widget document as a PNG when the embedding chat requests an export.
-- A chat-host bridge hides embedded scrollbar chrome when the widget runs inline while preserving scrolling behavior.
+OpenClaw exposes `show_widget` only when the originating Gateway client declares the `inline-widgets` capability, or exactly one current-channel presenter (such as Discord with Activities configured) matches the run. The Control UI and supported native apps declare the capability automatically. Linux Quick Chat stays text-only for Gateway connections that require a custom TLS leaf pin. Other channel runs do not receive the tool.
 
-Everything else stays inside the frame. The document runs in an opaque origin with a restrictive Content Security Policy. Widget scripts cannot directly reach the Control UI or Gateway. Public CDN assets are allowed as described below; API connections remain separate from static-resource loading.
+An agent-turn automation bound to a persistent session with an explicit scheduled tool policy may allow `show_widget` without an inline client. Every call there requires `pin: true`, writes to the bound session dashboard, and cannot set `presentation.target`. Detached cron-run sessions and scheduled jobs without an explicit tool cap cannot use the tool.
 
-OpenClaw exposes `show_widget` only when the originating Gateway client declares the `inline-widgets` capability or exactly one registered current-channel presenter synchronously matches trusted run context. The Control UI and supported native apps declare the inline capability automatically. Linux Quick Chat stays text-only for Gateway connections that require a custom TLS leaf pin because its platform WebView cannot bind that pin. Discord matches only when Activities are configured for the current account and a concrete channel is available. Other channel runs without an inline client or matching presenter do not receive the tool.
+A session that keeps its recorded widget capability can create or update pinned widgets after a restart without reconnecting a browser. Inline previews still require a connected client with `inline-widgets`.
 
-An agent-turn automation bound to a persistent session and carrying a server-authored scheduled tool policy may explicitly allow `show_widget` without an inline client. That scheduled surface is pinned-only: every call requires `pin: true`, writes to the bound session dashboard, and cannot set `presentation.target`. Detached cron-run sessions, ordinary capless channel runs, and scheduled jobs without an explicit tool cap remain excluded. The originating-client capability remains mandatory for inline presentation.
+A `status: "pinned"` result means the widget is on the session dashboard. Open that dashboard tab, or use `dashboard` with `action: "focus_tab"` and the widget's `tabId`. Do not open widget hosting URLs in the Browser panel.
 
-A post-restart input uses the session's current authority and tool policy. It does
-not inherit an old browser connection or device presentation rights. Inline
-previews still require a connected client with `inline-widgets`. A session that
-retains its recorded widget capability can continue creating or updating pinned
-widgets without reconnecting a browser, subject to the current tool policy and
-board-write authority.
-
-A `status: "pinned"` tool result means the widget is on the session dashboard. Open that dashboard tab in the Control UI, or use `dashboard` with `action: "focus_tab"` and the saved widget's `tabId` when the tool is available. Widget hosting URLs are internal rendering resources and should not be opened in the Browser panel to substitute for widget presentation.
-
-Capability transport covers embedded, Codex app-server, and CLI-backed model backends. Grant-authenticated MCP callers without `inline-widgets` are rejected unless their trusted run context matches a presenter. Authenticated direct HTTP `tools/invoke` requests cannot request inline rendering, but a request carrying eligible current-channel context can use the matching presenter. Authentication never bypasses presenter or route eligibility.
+This works with embedded, Codex app-server, and CLI-backed model backends. Authenticated direct HTTP `tools/invoke` requests and MCP callers without `inline-widgets` cannot request inline rendering, but can use a presenter that matches their current-channel context.
 
 ## Design system
 
@@ -97,7 +88,7 @@ Bare headings, paragraphs, links, buttons, inputs, selects, textareas, tables, a
 - `.row` for a wrapping horizontal layout
 - `button.primary` for the primary action
 
-The Control UI posts an `openclaw:widget-theme` message with the active theme values when a widget loads. It posts again whenever the theme changes. Widgets therefore track every theme family, including Claw, Knot, Dash, and custom themes, without reloading. Outside the Control UI, including native apps and direct opens, widgets use the baked light or dark palette selected by `prefers-color-scheme`.
+In the Control UI, widgets follow the active theme (including custom themes) without reloading. Elsewhere, widgets use the built-in light or dark palette selected by `prefers-color-scheme`.
 
 Author widgets with four rules:
 
@@ -106,7 +97,7 @@ Author widgets with four rules:
 3. Reserve `--accent-fill` for at most one primary action.
 4. Fit the iframe width at every viewport. Avoid fixed page or card widths. Use fluid sizing and wrap or stack multi-column layouts when narrow. Use horizontal scrolling only when exact geometry must remain.
 
-**Export:** In web chat, open the widget card menu. From there, copy the rendered widget to the clipboard or download it as a PNG. Older widget documents without the snapshot bridge fall back to an HTML file download. The fallback notice confirms the browser handoff, not a completed save; check browser downloads for the file. The PNG exporter does not inline external stylesheets or fonts; check the export when using them.
+**Export:** In web chat, open the widget card menu to copy the rendered widget or download it as a PNG. The PNG exporter does not inline external stylesheets or fonts; check the export when using them.
 
 ## Libraries and fonts
 
@@ -143,21 +134,14 @@ Use version-pinned libraries and load them before the code that uses them:
 ```
 
 Transitive imports, stylesheet URLs, font files, and redirects must also use
-allowed origins. No library is preloaded. Inline JavaScript syntax is validated
-before hosting; external library loading and runtime behavior require rendered
-verification. Strict embed mode continues to disable scripts.
+allowed origins. No library is preloaded. Strict embed mode disables scripts.
 
-This allowlist permits public resource requests without a dashboard grant. It
-does not enable `fetch`, WebSocket, arbitrary remote images, nested frames, or
-`unsafe-eval`. Fetching data from a CDN still requires the ordinary connection
-permission. Keep private data and credentials out of asset URLs. External code
-runs inside the widget and can see its content and use its granted capabilities;
-choose libraries accordingly. CDN requests reveal the client's IP and requested
-asset to the CDN; widget documents use a no-referrer policy.
-
-Existing stored inline documents retain their original document policy. Recreate
-an older widget to use external libraries or HTTPS media; changing the host policy does not
-rewrite chat history.
+This allowlist does not enable `fetch`, WebSocket, arbitrary remote images,
+nested frames, or `unsafe-eval`; fetching data needs a granted
+`capabilities.netOrigins` entry. External code runs inside the widget with its
+content and granted capabilities, so choose libraries accordingly. CDN requests
+reveal the client's IP and requested asset to the CDN. Keep private data and
+credentials out of asset URLs.
 
 ## Use the tool
 
@@ -175,9 +159,9 @@ The core tool requires `title` and one content input: `widget_code` for HTML or 
   Structured native report with a `blocks` array. Requires `pin: true`. Omit `widget_code`, `kind`, and `capabilities`. Device presentation is unavailable. Maximum 8KB of UTF-8 JSON. See [Native dashboard reports](#native-dashboard-reports).
 </ParamField>
 
-Discord also accepts optional `button_label` text for the Activity launch button. The Canvas schema intentionally omits this Discord-only field.
+Discord also accepts optional `button_label` text for the Activity launch button.
 
-The core `show_widget` tool also accepts these optional dashboard placement fields, including when Discord is the presentation destination:
+Optional dashboard placement fields:
 
 - `kind`: `html` (the default). Applies to `widget_code`. Omit with `report`.
 - `pin`: also place an HTML widget on the session dashboard. Required for reports and on the pinned-only scheduled surface.
@@ -188,24 +172,17 @@ The core `show_widget` tool also accepts these optional dashboard placement fiel
 - `after`: sibling widget name after which to place the widget.
 - `capabilities`: access requested by a pinned widget. `netOrigins` contains exact HTTPS origins. `tools` contains `prompt`, an allowlisted read binding, or an exact `cron.trigger:<jobId>` action. `queries` contains up to eight complete named GitHub Actions queries for live sharing with session readers.
 
-An inline result includes a Canvas preview handle, so the Control UI and supported native apps render the widget directly from the tool call and restore it after history reload. A successful current-channel presentation returns a generic message receipt describing what became visible. Pinned results retain the board widget name so the Control UI does not offer a duplicate pin after transcript reload.
-
 Pinned results also report `capabilityState`: `none`, `pending`, `rejected`, or
 `granted`. A saved widget is not necessarily authorized to read data. For
 `pending`, ask the operator to review the dashboard permission card. For
 `rejected`, review the requested access and session permission policy with the
 operator before retrying. The inline preview does not inherit dashboard grants.
 
-If current-channel presentation fails, core falls back inline only when the originating client actually supports inline widgets. Otherwise the tool fails visibly. When `pin: true` succeeded before presentation failed, the result is explicitly partial and names the durable board widget. Presentation failure never rolls back that unrelated board state.
+If current-channel presentation fails, the widget falls back inline when the originating client supports inline widgets; otherwise the tool fails. When `pin: true` succeeded first, the result is partial and names the saved dashboard widget.
 
 ## Native dashboard reports
 
-Use a report for a pinned summary made of text, metrics, tables, simple charts, and links. Provide the report object directly in `report`:
-
-For saved results from an authenticated service, have an authorized agent select
-the results and publish a report. Session readers then consume saved session data
-without receiving live query authority. Existing HTML widgets are not converted
-automatically.
+Use a report for a pinned summary made of text, metrics, tables, simple charts, and links. Reports suit saved results from an authenticated service: session readers see the saved data without live query authority.
 
 ```json
 {
@@ -232,7 +209,7 @@ automatically.
 }
 ```
 
-The result names the pinned board widget. It creates no inline preview, native device panel, or Discord Activity. Do not combine `report` with `widget_code`, `kind`, `capabilities`, or device presentation.
+The result names the pinned dashboard widget. Reports create no inline preview, device panel, or Discord Activity.
 
 Each block has a required `type`:
 
@@ -256,33 +233,23 @@ If no eligible Mac is connected or the node command fails, the widget still appe
 
 ## Audio and video
 
-HTML widgets can play direct HTTPS audio and video URLs in `<audio>` or `<video>`
-elements. This works in inline previews, pinned dashboards, and native panels.
-Small embedded `data:` clips and generated `blob:` media are also supported.
-Include playback controls so the user can start playback when the browser blocks
-autoplay. The format must be supported by the browser or native web view.
-In Control UI chat and pinned dashboards, the native video controls support fullscreen.
+HTML widgets can play direct HTTPS audio and video URLs, embedded `data:` clips,
+and generated `blob:` media in `<audio>` or `<video>` elements, in inline
+previews, pinned dashboards, and native panels. Include playback controls so the
+user can start playback when the browser blocks autoplay.
 
 ```html
 <video controls playsinline preload="auto" src="https://example.com/video.mp4"></video>
 ```
 
-In chat, scrolling over a video or other widget content continues through the
-conversation. A scrollable region inside the widget consumes the gesture until
-it reaches its edge, then passes the remaining movement to chat.
+The authoring default `preload="auto"` loads a first frame without autoplaying,
+which can download media before the user presses Play. Use `metadata` or `none`
+to save bandwidth. For a cover image, set `poster` to an embedded `data:` image;
+HTTPS poster images are blocked.
 
-The tool's authoring default is `preload="auto"`, which lets the browser load a
-first frame before playback without autoplaying. This can download media before
-the user presses Play; choose `metadata` or `none` explicitly when conserving
-bandwidth is more important than an initial frame. Browsers may limit preloading.
-Existing saved widgets keep their authored preload attributes.
-
-For a chosen cover image, supply a `poster` containing an embedded `data:` image.
-Widgets do not generate thumbnails automatically, and HTTPS poster images are
-blocked by the image policy. With `preload="none"` and no poster, browsers may
-show a black player until playback starts. YouTube page URLs are not direct video
-files, and YouTube iframes remain blocked inside widgets. In the Control UI, use a
-dedicated [YouTube card](/web/control-ui/chat#youtube-videos) instead:
+YouTube page URLs are not video files, and YouTube iframes are blocked inside
+widgets. In the Control UI and on iOS, use a
+[YouTube card](/web/control-ui/chat#youtube-videos) instead:
 
 ```text
 [embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Trailer" /]
@@ -291,18 +258,13 @@ dedicated [YouTube card](/web/control-ui/chat#youtube-videos) instead:
 Put this shortcode in the assistant reply, not in `widget_code`. It needs no
 `show_widget` call. On other surfaces, use a regular YouTube link.
 
-Media playback has its own content policy. It does not grant `fetch`, WebSocket,
-remote images, external scripts, or nested frames. API connections, including
-script-driven streaming that fetches media segments, still need the existing
-pinned-widget `capabilities.netOrigins` declaration and grant. Ordinary HTTP
-media URLs are not allowed; use HTTPS, including across redirects. Media hosts
-receive the client's request; keep private data and credentials out of media
-URLs. Widget documents use a no-referrer policy.
+Media URLs must use HTTPS, including across redirects. Script-driven streaming
+that fetches media segments needs a pinned widget with a granted
+`capabilities.netOrigins` entry. Media hosts see the client's request; keep
+private data and credentials out of media URLs.
 
-Embedded media counts toward the 10 MiB UTF-8 HTML limit, including base64
-encoding, the surrounding HTML, and OpenClaw's wrapper. The same document limit
-applies to inline widgets and pinned dashboards. For larger clips, use a direct
-HTTPS URL or a normal media attachment instead of base64.
+Embedded media counts toward the 10 MiB document limit, including base64
+overhead. For larger clips, use an HTTPS URL or a normal media attachment.
 
 ## Comment on a widget element
 
@@ -312,8 +274,7 @@ Hover a live element to see its outline, then select it to open the same
 add the comment to your existing draft without sending it or activating the
 widget element. On touch devices, tap the pen and then the element.
 
-Strict embeds do not support element comments. If the saved widget predates
-this feature, ask the agent to re-render it.
+Strict embeds do not support element comments.
 
 ## Interactive widgets
 
@@ -325,14 +286,14 @@ In the Control UI, widget scripts can drive the conversation. The wrapper docume
 
 Every prompt is validated on both sides of the frame boundary:
 
-- `sendPrompt` requires [transient user activation](https://developer.mozilla.org/en-US/docs/Web/Security/User_activation) inside the widget: it only works in the few seconds after the user clicks or presses a key in the widget, so wire it to buttons and other click targets — calling it automatically on load does nothing. The bridge keeps the sending endpoint private to itself and rejects prompts in browsers that do not expose user activation, so widget code cannot bypass the check.
-- Prompt authority belongs to the original widget document only. The trusted bridge offers its channel endpoint to the chat before widget code can run or navigate the frame, the chat adopts only that first offer, and the channel dies with the document on navigation. Externally allowed embed URLs are never adopted.
-- The widget frame must be visible in the chat transcript and hold focus. That is an additional host-observed signal that the user is actually interacting with this widget.
+- `sendPrompt` requires [transient user activation](https://developer.mozilla.org/en-US/docs/Web/Security/User_activation): it works only shortly after the user clicks or presses a key in the widget, so calling it on load does nothing. Browsers that do not expose user activation reject prompts.
+- Only the original widget document can send prompts; navigating the frame away ends that ability.
+- The widget frame must be visible in the transcript and hold focus.
 - The text must be non-empty after trimming and at most 4,000 characters.
 - Prompts starting with `/` are rejected, so widget code cannot trigger chat commands such as `/approve` or `/stop`.
 - Each widget document may send at most 10 prompts per rolling minute. Excess prompts are dropped silently.
 
-Accepted prompts appear in the transcript as regular user messages and start a normal agent turn in the session that owns the widget. There is no feedback channel into the widget: a dropped prompt fails silently, and the widget cannot read the agent's reply.
+Accepted prompts appear as regular user messages and start a normal agent turn in the widget's session. The widget cannot read the agent's reply.
 
 ## Dashboard capabilities
 
@@ -342,7 +303,7 @@ To inspect a widget's approved network origins, host tools, and named queries, h
 **Granted** badge or reach the badge with **Tab**. **Escape** dismisses the
 capabilities tooltip; **Enter** reopens it without changing the grant.
 
-- `openclaw.host.controlUiBaseUrl` exposes the Control UI origin plus its configured base path after the dashboard host initializes. It is `null` before initialization and outside the dashboard, so read it in the link's click handler rather than when the widget script first runs.
+- `openclaw.host.controlUiBaseUrl` is the Control UI origin plus base path. It is `null` before the dashboard host initializes and outside the dashboard, so read it in a click handler, not at script start.
 - `openclaw.prompt.send(text)` requires transient user activation and posts a visible composer message. Declaring and receiving the `prompt` tool grant skips the extra per-click confirmation. Validation, focus checks, and rate limits still apply.
 - `openclaw.state.emit(payload)` adds a session notice. Payloads are capped at 8 KiB, and identical client emissions within five seconds are coalesced.
 - `openclaw.data.read(bindingId, params?)` resolves only at the Gateway. Core bindings are `sessions.list`, `usage.status`, `usage.cost`, `cron.list`, `cron.status`, `agents.list`, `health`, and the repository-scoped `github.actions.runs` binding below.
@@ -350,16 +311,13 @@ capabilities tooltip; **Enter** reopens it without changing the grant.
 - `openclaw.action.run(actionId, params?)` invokes an operator-granted plugin dashboard action verb through its write-scoped Gateway method.
 - `openclaw.cron.trigger(jobId)` runs an existing job now only when the exact `cron.trigger:<jobId>` capability was granted.
 
-OpenClaw forwards user-clicked links to `http` or `https` destinations to the Control UI host. The host opens a new tab with `noopener` and `noreferrer`. Forwarding covers a primary click on a `target="_blank"` link and a middle-button click on any link, matching how links behave elsewhere in the Control UI. A widget's own `preventDefault` still cancels the click. The widget sandbox never grants popup permission, and script-initiated `window.open` does not work. In the macOS app, the native external-link handler opens the default browser instead. Native refusal is not retried as a browser popup. If an admitted link-opening request fails validation, authorization, or posting, the widget shows a failure notice and remains usable. Disconnects and widget retirement use the existing connection and lifecycle presentation. Sending a request to macOS does not confirm that the browser launched.
+User-clicked `http` and `https` links open in a new tab (`noopener`, `noreferrer`) for a primary click on a `target="_blank"` link or a middle click on any link. A widget's own `preventDefault` still cancels the click. Script-initiated `window.open` does not work. The macOS app opens links in the default browser. A failed link request shows a notice in the widget.
 
-Popup blocking comes from the iframe sandbox permissions. Widgets can define their own `open` function, such as a dialog helper, without colliding with an OpenClaw global. Host APIs remain under `window.openclaw`, with `sendPrompt` retained as a legacy helper.
+Host APIs live under `window.openclaw`, so widgets can define their own `open` function.
 
 Network access is separate from host tools. Put exact HTTPS origins in `capabilities.netOrigins`. Once the session policy grants them, only those origins enter the widget's `connect-src`. Wildcards, credentials, paths, query strings, and undeclared origins remain blocked. A literal port is allowed only when it is part of the declared origin.
 
-The tool schema describes currently active plugin read bindings and action
-verbs, including action parameter schemas when provided. This discovery text is
-bounded: it includes complete entries and reports when entries were omitted.
-Disabled plugins are not advertised.
+The tool schema lists active plugin read bindings and action verbs, with action parameter schemas when provided. Disabled plugins are not listed.
 
 ### Read GitHub Actions runs
 
@@ -396,51 +354,33 @@ refresh is required. For example, give `show_widget` this input, replacing
 
 The read runs in the pinned dashboard after approval, not the inline preview.
 No `netOrigins` declaration or token is needed. Repository names are
-case-insensitive and normalized to lowercase. The approval covers the complete
-stored query: repository, workflow, branch, filters, result limit, pull-request
-handling, and returned fields. All parameters are required; `null` explicitly
-means all workflows or branches, or no status/date filter. Changing any query
-definition requires renewed approval under the existing session policy, even
-when the HTML is unchanged or the query is narrower.
+case-insensitive. All parameters are required; `null` means all workflows or
+branches, or no status/date filter. Approval covers the complete stored query,
+including returned fields, so changing any part of it requires renewed approval.
+Session readers send only the query name and cannot override parameters.
+Existing `github.actions.runs:owner/repo` tool grants do not approve named
+queries, and network-origin grants authorize neither form. Pinning does not
+query Actions or verify repository permission; those checks happen on read.
 
-Session readers send only the view ticket and query name. The Gateway resolves
-the approved definition and rejects runtime overrides. Existing
-`github.actions.runs:owner/repo` tool grants authorize flexible reads only for
-callers with general Gateway read access; they do not approve named queries or
-allow session readers to call `openclaw.data.read`. Network-origin grants do not
-authorize either form.
-
-Direct browser fetches to `api.github.com` do not inherit the agent's login and
-share GitHub's anonymous IP quota. Existing widgets using `fetch` should replace
-that call with a named query and replace their GitHub `netOrigins` declaration
-with the complete query declaration. Check the effective account in **Agent settings
-→ Tools → GitHub account**. Administrators can also reach it from **Settings →
-Profile → GitHub accounts**.
-
-For refreshable widgets, keep the last successful data and a separate error
-element. Clear the error after a successful read, and keep result containers in
-the document so later refreshes can recover. Show a **Refresh** control for an
-immediate retry.
+Direct browser fetches to `api.github.com` do not use the agent's login and share
+GitHub's anonymous IP quota; use a named query instead. Check the effective
+account in **Agent settings → Tools → GitHub account** (administrators: **Settings
+→ Profile → GitHub accounts**).
 
 **Approval shares the selected Actions fields with the widget and its session
 audience, including future matching results and metadata from private
-repositories accessible to the selected agent identity.** It does not require
-each reader to have GitHub access. The host selects the agent override, then the configured System
-identity, then native GitHub authentication. It never uses the Control UI
-preview credential or a human's publication-only **My GitHub** connection.
-A configured but unavailable identity blocks the request with reconnect guidance.
-It does not retry anonymously or fall through to another account.
+repositories accessible to the selected agent identity.** Readers do not need
+their own GitHub access. The identity is the agent override, then the configured
+System identity, then native GitHub authentication. An unavailable identity
+blocks the request (and saving the widget) with reconnect guidance; it never
+retries anonymously or uses another account.
 
-Before saving an HTML widget declaring a named query or this binding, the Gateway
-verifies the selected identity. An unavailable identity or retired caller fails
-without replacing an existing widget, creating a pending grant, or broadcasting
-a change. Reconnect the agent's GitHub identity in Settings and retry. Pinning
-does not query Actions or verify repository permission. Those checks happen on
-read. Ordinary widgets and MCP App tool names do not trigger this identity check.
+For refreshable widgets, keep the last successful data and a separate error
+element, and show a **Refresh** control.
 
-The flexible `openclaw.data.read('github.actions.runs', params)` API remains
-available with general Gateway read access and the exact repository tool grant.
-Its parameter contract is:
+The flexible `openclaw.data.read('github.actions.runs', params)` API requires
+general Gateway read access and an exact `github.actions.runs:owner/repo` tool
+grant. Session readers cannot use it. Parameters:
 
 | Parameter             | Contract                                                                                                                                                                               |
 | --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -452,44 +392,30 @@ Its parameter contract is:
 | `created`             | Optional ISO day (`2026-09-01`), comparison (`>=2026-09-01`), or inclusive day range (`2026-08-01..2026-09-01`).                                                                       |
 | `excludePullRequests` | Boolean; default `true`. GitHub omits embedded pull-request objects, not pull-request-triggered runs.                                                                                  |
 
-Other fields, including identity overrides, URLs, headers, and methods, are
-rejected. The flexible result keeps GitHub's `{ total_count, workflow_runs }` fields.
-Each run contains only `id`, `name`, `display_title`, `head_branch`, `status`,
-`conclusion`, `html_url`, `run_started_at`, `created_at`, `updated_at`, `event`,
-`workflow_id`, and `run_attempt`. No credentials or raw repository objects are
-returned. Named queries return only their approved `fields` from this list;
-`total_count` is also available as an explicit field selection. The
-`workflow_runs` array remains present, with unselected run fields omitted.
-Selecting only `total_count` leaves empty objects in that array. The cache's
-`stale` flag remains lifecycle metadata outside the field selection.
-The upstream response is capped at 1 MiB and the projected run list
-at 30 entries. Successful reads are cached for about 30 seconds within the
-current Gateway, credential, repository, and filter scope. Each named query
-applies its approved field selection before delivery.
-After that, a read returns the last successful result with `stale: true` while
-one background request refreshes it. Display a refreshing indicator when this
-flag is present. The next read uses the replacement result once it is ready.
-First reads and changes to the credential or filters still wait for GitHub.
-Every delivery, including a cached result, rechecks current session visibility,
-the view ticket, widget revision, approved query definition, and grant revocation.
+Other fields are rejected. The result keeps GitHub's `{ total_count, workflow_runs }`
+shape. Each run contains only `id`, `name`, `display_title`, `head_branch`,
+`status`, `conclusion`, `html_url`, `run_started_at`, `created_at`, `updated_at`,
+`event`, `workflow_id`, and `run_attempt`. Named queries return only their
+approved `fields` from this list (`total_count` is also selectable).
 
-Rate limits, access denial, unavailable identity, and upstream failure return
-sanitized guidance. A failed background refresh logs that guidance and removes
-the cached result, so the next read retries GitHub instead of reusing it.
-Redirects are refused. For a renamed repository, verify its
-new name and update both the read and grant. Each caller revalidates its widget,
-Gateway, and identity before receiving data, including shared reads and cache
-hits. Removing one widget does not fail another authorized widget's shared read.
+The upstream response is capped at 1 MiB and results at 30 runs. Successful reads are cached for about 30 seconds;
+after that, a read returns the last result with `stale: true` while a refresh
+runs in the background, so show a refreshing indicator when the flag is present.
+A failed background refresh drops the cached result, so the next read retries
+GitHub. Every delivery, including a cached result, rechecks session visibility,
+the view ticket, widget revision, approved query, and grant revocation.
+Rate limits, access denial, and upstream failures return guidance. Redirects are
+refused; for a renamed repository, update both the read and the grant.
 
 ## Security and storage
 
 Widget documents use restrictive Content Security Policies. Inline style and script and the listed public CDN scripts, stylesheets, and fonts are allowed; other external resource loads remain blocked. Inline transcript widgets cannot make API connections. A pinned dashboard widget can fetch only exact HTTPS origins that the agent declared and the session policy granted.
 
-The Control UI's widget content iframe always omits `allow-same-origin`, even when the global embed mode is `trusted`, so widget scripts cannot read the parent application origin. With scripts enabled, the outer proxy runs on a dedicated origin and relays messages across the frame boundary. In `strict` mode, the Control UI still reads the document through its authenticated Gateway connection, but renders it without scripts or scripted interactions. Native clients use isolated, nonpersistent web views and block navigation away from the hosted widget. The core document host also serves sandbox-marked widgets with the resource policy and `sandbox allow-scripts` in the response header, so direct rendering still runs the widget in an opaque origin instead of an application origin. Only render widget code you are willing to execute in that isolated frame.
+The widget iframe always omits `allow-same-origin`, even when the embed mode is `trusted`, so widget scripts cannot read the parent application origin. In `strict` mode, widgets render without scripts. Native clients use isolated, nonpersistent web views and block navigation away from the widget. Opening a widget URL directly still runs it in an opaque origin. Only render widget code you are willing to execute in that isolated frame.
 
 The iframe also follows [`gateway.controlUi.embedSandbox`](/web/control-ui/chat#hosted-embeds). The default `scripts` tier supports interactive widgets while preserving origin isolation.
 
-The accepted WebRTC data-channel egress residual is documented in [Dashboard Architecture](/web/dashboard-architecture#modeled-residual-webrtc-data-channels).
+The accepted WebRTC data-channel egress residual is documented in [Dashboard Architecture](https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md#modeled-residual-webrtc-data-channels).
 
 Canvas retains at most 32 widgets per session (or per agent when no session is available). Creating another widget removes the oldest document in that scope.
 

@@ -17,12 +17,16 @@ import {
   hasCommandProcessCleanupError,
   readCommandProcessFailure,
 } from "../process/exec-result.js";
+import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
+import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { withGitProcessOperation, type GitProcessOperation } from "../process/spawn-diagnostics.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
 import { withContentGitSlot } from "./git-content-budget.js";
+import { runWorkspaceGitCommand } from "./git-exec.js";
 import { startGitOperationTiming } from "./git-operation-timing.js";
+import { isLocalOnlyGit, withLocalOnlyGit } from "./git-transport-policy.js";
 import { restoreGitWorkerFailure, serializeGitWorkerFailure } from "./git-worker-context.js";
 import type {
   GitWorkerCommand,
@@ -31,9 +35,10 @@ import type {
   GitWorkerReply,
   GitWorkerResult,
 } from "./git-worker-contract.js";
-import { GIT_WORKER_HOST_BATCH_LIMIT } from "./git-worker-contract.js";
+import { GIT_WORKER_HOST_BATCH_LIMIT, WORKSPACE_GIT_INPUT_REFUSED } from "./git-worker-contract.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
+import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import { createWorkerMutationAuthority } from "./worker-mutation-authority.js";
 import {
   WorkerTaskError,
@@ -50,6 +55,7 @@ const POOL_OWNERS = [
   "summary",
   "content",
   "workspace",
+  "workspaceReconciliationOutput",
   "worktrees",
   "worktreeMaintenance",
   "worktreeAdmissionEviction",
@@ -60,6 +66,7 @@ type GitWorkerRuntime = Partial<Record<(typeof POOL_OWNERS)[number], GitPool>> &
 };
 const MAX_PENDING_OPERATIONS = 128;
 const WORKER_PHASE_TIMEOUT_MS = 30 * 60_000;
+let reportedMissingWorkspaceGitBroker = false;
 const log = createSubsystemLogger("git/worker");
 const operationDiagnostics = channel("openclaw.git.operation");
 const SPAWN_OPERATIONS = {
@@ -113,7 +120,6 @@ const SPAWN_OPERATIONS = {
   "workspace.manifest.remote-capture": "workspace.manifest",
   "workspace.reconcile.preflight": "workspace.manifest",
   "workspace.reconcile.patch": "workspace.manifest",
-  "workspace.reconcile.diff": "workspace.manifest",
   "workspace.reconcile.ownership": "workspace.manifest",
   "workspace.reconcile.apply": "workspace.manifest",
   "workspace.reconcile.recover": "workspace.manifest",
@@ -162,11 +168,13 @@ function poolFor(
             command.type === "github.profile-stage" ||
             command.type === "github.profile-refresh"
           ? "worktrees"
-          : command.type.startsWith("workspace.")
-            ? "workspace"
-            : contentRead
-              ? "content"
-              : "reads";
+          : command.type === "workspace.reconcile.patch"
+            ? "workspaceReconciliationOutput"
+            : command.type.startsWith("workspace.")
+              ? "workspace"
+              : contentRead
+                ? "content"
+                : "reads";
   return (state[owner] ??= createOwnedWorkerTaskPool(
     {
       workerUrl: resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.gitOperations),
@@ -179,13 +187,15 @@ function poolFor(
               ? "compute"
               : "writer",
       workerOptions:
-        owner === "summary" || owner === "workspace"
+        owner === "summary" || owner === "workspace" || owner === "workspaceReconciliationOutput"
           ? { resourceLimits: { maxOldGenerationSizeMb: owner === "summary" ? 512 : 1024 } }
           : undefined,
       idleTimeoutMs: owner === "reads" ? 120_000 : undefined,
       sharedCompute: owner === "workspace",
     },
-    owner === "content" || owner === "workspace" ? { retainOneIdleWorker: true } : undefined,
+    owner === "content" || owner === "workspace" || owner === "workspaceReconciliationOutput"
+      ? { retainOneIdleWorker: true }
+      : undefined,
   ));
 }
 
@@ -271,6 +281,28 @@ async function executeOperation(
   baseEnv: NodeJS.ProcessEnv,
   options: GitWorkerOperationOptions,
 ): Promise<GitWorkerResult> {
+  const brokerEligible =
+    process.platform === "linux" &&
+    baseEnv.OPENCLAW_GATEWAY_HOST_LIFELINE?.trim() !== "stdin" &&
+    (command.type === "workspace.reconcile.patch" ||
+      command.type === "workspace.reconcile.apply" ||
+      command.type === "workspace.reconcile.recover");
+  const brokerCandidate =
+    brokerEligible && supportsSpawnBrokerCommandTransport() ? getSpawnBroker() : undefined;
+  const workspaceBroker =
+    brokerCandidate &&
+    (await brokerCandidate.ready().then(
+      () => true,
+      () => false,
+    ))
+      ? brokerCandidate
+      : undefined;
+  command.workspaceGitBroker = workspaceBroker ? true : undefined;
+  if (brokerEligible && !workspaceBroker && !reportedMissingWorkspaceGitBroker) {
+    reportedMissingWorkspaceGitBroker = true;
+    log.warn("Workspace Git spawn broker unavailable. Using the Git worker.");
+  }
+  const localOnlyGit = isLocalOnlyGit();
   const observedAt = operationDiagnostics.hasSubscribers ? performance.now() : undefined;
   const contentRoot =
     command.type === "checkout.diff" || command.type === "checkout.baseline"
@@ -336,6 +368,11 @@ async function executeOperation(
   const hostErrors = new Map<number, unknown>();
   let cleanupFailure: Error | undefined;
   let errorSequence = 0;
+  const inputCancellation =
+    workspaceBroker &&
+    (command.type === "workspace.reconcile.apply" || command.type === "workspace.reconcile.recover")
+      ? new AbortController()
+      : undefined;
   const request = async (value: unknown, signal: AbortSignal): Promise<WorkerTaskResponse> => {
     try {
       signal.throwIfAborted();
@@ -343,7 +380,21 @@ async function executeOperation(
       const effect = value as GitWorkerHostRequest;
       let result: unknown;
       const transferList: Transferable[] = [];
-      if (effect.type === "git.text" || effect.type === "git.buffer") {
+      if (effect.type === "git.workspace") {
+        if (!workspaceBroker) {
+          throw new Error("Workspace Git operation has no admitted spawn broker");
+        }
+        result = await runWithSpawnBroker(workspaceBroker, () =>
+          withGitProcessOperation(SPAWN_OPERATIONS[command.type], () =>
+            runWorkspaceGitCommand(
+              effect.input,
+              baseEnv,
+              inputCancellation ? AbortSignal.any([signal, inputCancellation.signal]) : signal,
+              temporaryDirectories,
+            ),
+          ),
+        );
+      } else if (effect.type === "git.text" || effect.type === "git.buffer") {
         const queuedAt = measure ? performance.now() : 0;
         const execute = async () => {
           const startedAt = measure ? performance.now() : 0;
@@ -447,7 +498,15 @@ async function executeOperation(
         result = { ...output, stdout, stderr };
         transferList.push(stdout.buffer, stderr.buffer);
       } else if (effect.type === "git.temporary-directory") {
-        const directory = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-git-operation-"));
+        const workspace = effect.input.workspace;
+        const directory = await fs.mkdtemp(
+          workspace
+            ? path.join(
+                resolvePreferredOpenClawTmpDir(),
+                workspace === "apply" ? "openclaw-no-git-" : `openclaw-workspace-${workspace}-`,
+              )
+            : path.join(os.tmpdir(), "openclaw-git-operation-"),
+        );
         temporaryDirectories.add(directory);
         result = directory;
       } else if (effect.type === "workspace.inventory.write") {
@@ -496,6 +555,7 @@ async function executeOperation(
       ? createWorkerMutationAuthority(() => options.assertCurrent?.(), options.signal)
       : undefined;
   command.mutationAuthority = authority?.buffer;
+  const onNotification = authority?.onNotification ?? options.onNotification;
   try {
     const enqueuedAt = measure ? performance.now() : 0;
     const input = measure
@@ -519,7 +579,15 @@ async function executeOperation(
       transferList: options.transferList,
       signal: options.signal,
       timeoutMs: WORKER_PHASE_TIMEOUT_MS,
-      onNotification: authority?.onNotification ?? options.onNotification,
+      onNotification: inputCancellation
+        ? (value) => {
+            if (value === WORKSPACE_GIT_INPUT_REFUSED) {
+              inputCancellation.abort();
+            } else {
+              onNotification?.();
+            }
+          }
+        : onNotification,
       onRequest: (value, context) => {
         if (firstHostRequest) {
           firstHostRequest = false;
@@ -536,7 +604,11 @@ async function executeOperation(
           throw new Error("Invalid Git worker request batch");
         }
         const pending = Promise.all(
-          value.input.requests.map((item) => request(item, context.signal)),
+          value.input.requests.map((item) =>
+            localOnlyGit
+              ? withLocalOnlyGit(() => request(item, context.signal))
+              : request(item, context.signal),
+          ),
         ).then((replies): WorkerTaskResponse => ({
           input: replies.map((response) => response.input),
           transferList: [...new Set(replies.flatMap((response) => response.transferList ?? []))],

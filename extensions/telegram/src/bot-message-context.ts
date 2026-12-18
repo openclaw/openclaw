@@ -226,7 +226,8 @@ export const buildTelegramMessageContext = async ({
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   const senderUsername = msg.from?.username ?? "";
   const commandAuthorizedByConfig = await resolveTelegramNativeCommandAdmission({
-    msg,
+    // A joined forward burst drops forward_origin; its originals still carry it.
+    msg: options?.bufferedMessages?.find((m) => m.forward_origin) ?? msg,
     nativeCommandNames,
     botUsername: primaryCtx.me?.username,
     cfg,

@@ -90,6 +90,7 @@ describe("PaletteSessionDraft", () => {
     host.draft.adoptAttachmentFiles([
       new File(["cold attachment"], "cold.txt", { type: "text/plain" }),
     ]);
+    await import("../chat/components/chat-attachment-preview-strip.tsx");
     await waitForSolid(() => {
       expect(
         host.querySelector('.chat-attachment-thumb[aria-busy="false"]')?.textContent,

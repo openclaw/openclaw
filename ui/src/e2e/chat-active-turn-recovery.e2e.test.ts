@@ -152,7 +152,6 @@ async function hasWorkingClockFrom(page: Page, startedAt: number) {
           (sum, match) => sum + Number(match[1]) * (match[2] === "m" ? 60_000 : 1_000),
           0,
         );
-        // Allow one polling tick plus the compact label's second rounding.
         return Math.abs(Date.now() - start - displayedMs) <= 2_000;
       }),
     startedAt,
@@ -302,7 +301,6 @@ suite.define(() => {
     async (active) => {
       const { page, gateway } = await openActiveTurn({
         deferredMethods: ["chat.send"],
-        // Keep terminal-triggered history behind the held startup recovery.
         heldMethods: ["chat.history"],
       });
       const pane = page.locator("openclaw-chat-pane");
@@ -327,7 +325,6 @@ suite.define(() => {
       const prompt = "Keep my reconnect prompt before its answer.";
       const reply = "This durable answer arrived before history recovery.";
       const runId = await sendPrompt(page, gateway, prompt);
-      // This scenario commits the user below while disconnected, after acceptance.
       await gateway.resolveDeferred("chat.send", { runId, status: "started" });
       await expect.poll(readPane).toMatchObject({
         runId,
@@ -357,8 +354,6 @@ suite.define(() => {
         pendingInputs: { items: [], total: 0 },
         inFlightRun: { runId, text: "", events: [] },
       };
-      // Contract fixture: the user is saved and published while disconnected.
-      // Reconnect subscriptions do not replay it; startup must restore its history.
       await gateway.setHistoryMessages([user]);
       await gateway.emitGatewayEvent("session.message", {
         sessionKey: selectedSessionKey,

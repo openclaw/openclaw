@@ -111,7 +111,6 @@
   color: var(--warn);
 }
 
-
 .exec-approval-card--command {
   gap: 10px;
   padding: 14px 16px;
@@ -190,6 +189,24 @@
     align-items: center;
     gap: 8px 12px;
     min-width: 0;
+  }
+
+  .exec-approval-note {
+    flex: 1 1 18rem;
+    min-width: 0;
+    align-items: center;
+
+    input {
+      grid-area: 1 / 1;
+      min-width: 0;
+      padding-inline-end: 36px;
+    }
+
+    .oc-icon-button {
+      grid-area: 1 / 1;
+      justify-self: end;
+      margin-inline-end: 3px;
+    }
   }
 
   .exec-approval-actions {
@@ -417,7 +434,6 @@
   inset: 0;
   margin: auto;
 }
-
 
 .exec-approval-card.exec-approval-card--mobile {
   min-height: 36px;

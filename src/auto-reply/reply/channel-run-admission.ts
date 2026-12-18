@@ -5,6 +5,7 @@ import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
+  type ExecutionGrant,
   type PreparedAgentRunAdmission,
 } from "../../agents/admitted-run-context.js";
 import type { ExecutionIdentityAdmissionFacts } from "../../audit/execution-identity-admission.js";
@@ -86,6 +87,7 @@ export function prepareChannelRunAdmission(params: {
   gatewayLocalUserIngress?: GatewayLocalUserIngress;
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  executionGrant?: ExecutionGrant;
   onAdmitted?: (context: AdmittedRunContext) => void;
 }): PreparedAgentRunAdmission {
   const operationalRunInstance = createOperationalRunInstanceRef(params.runId);
@@ -100,6 +102,7 @@ export function prepareChannelRunAdmission(params: {
   };
   return Object.freeze({
     operationalRunInstance,
+    executionGrant: params.executionGrant,
     assertSourceCurrent,
     assertCurrent: () => {
       if (closed) {
@@ -128,6 +131,7 @@ export function prepareChannelRunAdmission(params: {
           assertSourceCurrent: params.assertSourceCurrent,
           operationalRunInstance,
           operatorAuthority: params.operatorAuthority,
+          executionGrant: params.executionGrant,
           facts: {
             runId: params.runId,
             agentId: params.agentId,

@@ -182,7 +182,6 @@ suite.define(() => {
 
         await toggle.click();
         await expectBrowser(toggle).toHaveAttribute("aria-expanded", "false");
-        // Let the real observer see the layout change before counting roster reads.
         await page.evaluate(
           () =>
             new Promise((done) => {
@@ -207,13 +206,14 @@ suite.define(() => {
     );
   });
 
-  it.each([false, true])("gets past hidden-only pages (retry=%s)", async (retry) => {
+  it.each(["filtered", "legacy", "retry"])("gets past hidden-only pages (%s)", async (mode) => {
+    const retry = mode === "retry";
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const limit = SIDEBAR_SESSION_ROSTER_LIMIT;
       const rows = Array.from({ length: limit * 2 + 1 }, (_, index) =>
         sessionRow(
           index >= 22 && index < limit * 2
-            ? "agent:main:cron:hidden-" + index
+            ? (index % 2 ? "agent:main:cron:hidden-" : "agent:main:subagent:hidden-") + index
             : "agent:main:thread-" + index,
           "Conversation " + index,
           1000 - index,
@@ -224,22 +224,23 @@ suite.define(() => {
         row.category = "Design";
       }
       rows.push(sessionRow("agent:main:older-inbox", "Older Inbox chat", 1, { category: "Inbox" }));
-      const response = (offset: number) =>
-        sessionsListResponse(rows.slice(offset, offset + limit), {
-          offset,
-          totalCount: rows.length,
-          hasMore: offset + limit < rows.length,
-          nextOffset: offset + limit < rows.length ? offset + limit : null,
-        });
+      const visible = [...rows.slice(0, 22), ...rows.slice(limit * 2)];
       const gateway = await installMockGateway(page, {
+        featureCapabilities: mode === "filtered" ? ["session-list-exclude-subagent-keys"] : [],
         sessions: rows,
         sessionKey: rows[0]!.key,
         methodResponses: {
           "sessions.list": {
             cases: [
-              { match: { offset: limit * 2 }, response: response(limit * 2) },
-              { match: { offset: limit }, response: response(limit) },
-              { response: response(0) },
+              {
+                match: { excludeSubagentKeys: true, excludeCronKeys: true },
+                response: sessionPage(visible, 0, limit),
+              },
+              ...[limit, limit * 2].map((offset) => ({
+                match: { offset },
+                response: sessionPage(rows, offset, limit),
+              })),
+              { response: sessionPage(rows, 0, limit) },
             ],
           },
         },
@@ -252,19 +253,19 @@ suite.define(() => {
       await expectBrowser(heading).toHaveAttribute("aria-expanded", "false");
       const more = sidebar.getByRole("button", { name: "Load more sessions", exact: true });
       if (retry) {
-        // Child lists share these cursors; keep their competing read ahead of the roster request.
         await gateway.deferNext("sessions.list", { offset: limit * 2, includeGlobal: true });
         await gateway.waitForRequest("sessions.list", {
           match: { offset: limit * 2, includeGlobal: false },
         });
       }
+      const reads = () => gateway.getRequests("sessions.list", { includeGlobal: true });
+      const before = (await reads()).length;
       await more.click();
-      await gateway.waitForRequest("sessions.list", {
-        match: { offset: limit, includeGlobal: true },
-      });
-      await gateway.waitForRequest("sessions.list", {
-        match: { offset: limit * 2, includeGlobal: true },
-      });
+      if (mode !== "filtered") {
+        await gateway.waitForRequest("sessions.list", {
+          match: { offset: limit * 2, includeGlobal: true },
+        });
+      }
       if (retry) {
         await gateway.resolveDeferred("sessions.list", {
           __mockError: { code: "UNAVAILABLE", message: "Older sessions temporarily unavailable" },
@@ -283,6 +284,15 @@ suite.define(() => {
       }
       await sidebar.locator('[data-session-key="agent:main:thread-' + limit * 2 + '"]').waitFor();
       await expectBrowser(sidebar.getByText("Older Inbox chat", { exact: true })).toBeAttached();
+      const requests = (await reads()).slice(before).map(({ params }) => params);
+      if (mode === "filtered") {
+        expect(requests).toEqual([
+          expect.objectContaining({ excludeSubagentKeys: true, excludeCronKeys: true }),
+        ]);
+      } else {
+        const offsets = retry ? [limit, limit * 2, limit * 2] : [limit, limit * 2];
+        expect(requests).toMatchObject(offsets.map((offset) => ({ offset })));
+      }
       await expectBrowser(heading).toHaveAttribute("aria-expanded", "false");
       await heading.click();
       await expectBrowser(design.locator("[aria-setsize]").first()).toHaveAttribute(
@@ -303,8 +313,7 @@ suite.define(() => {
     "auto-loads at the sidebar end only in flat view (%s)",
     async (grouping, autoLoads) => {
       await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-        const pageSize = 31; // Both flat and grouped views have one held page to reveal.
-        // The chat pane follows the mocked cursor too; only sidebar pages count here.
+        const pageSize = 31;
         const sidebarOlderPage = { offset: pageSize, source: "sidebar" };
         const rows = Array.from({ length: pageSize + 1 }, (_, index) =>
           sessionRow("agent:main:thread-" + index, "Conversation " + index, 1000 - index, {
@@ -357,7 +366,6 @@ suite.define(() => {
         const olderPageRequests = () => gateway.getRequests("sessions.list", sidebarOlderPage);
         expect(await olderPageRequests()).toEqual([]);
 
-        // Held rows are the first Show more step, without a second actionable footer.
         if (autoLoads) {
           await held.evaluate((button) => button.scrollIntoView({ block: "end" }));
         } else {
@@ -379,7 +387,6 @@ suite.define(() => {
           await more.waitFor({ state: "detached" });
           return;
         }
-        // Let the observer deliver before proving grouped views stay manual.
         await page.evaluate(
           () =>
             new Promise((resolve) => {

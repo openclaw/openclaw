@@ -1,4 +1,3 @@
-
 .cron-page {
   min-width: 0;
 }
@@ -94,12 +93,6 @@
   color: var(--text);
   font-size: var(--control-ui-text-sm);
   line-height: 1.45;
-}
-
-.cron-error-details pre,
-.cron-run-entry__error {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .cron-error--clamped,
@@ -282,7 +275,6 @@
 .cron-editor-card {
   overflow: visible;
 }
-
 
 .cron-prompt {
   --cron-prompt-radius: var(--composer-radius);
@@ -593,7 +585,6 @@
   margin: 0 0 0 var(--space-4);
 }
 
-
 .cron-failure-details {
   min-width: 0;
   padding: 0 4px 0 6px;
@@ -755,7 +746,6 @@
   font-size: 12.5px;
   line-height: 1.4;
 }
-
 
 .cron-advanced,
 .cron-scratch {
@@ -941,6 +931,20 @@ details[open] > .cron-advanced__summary > svg {
   gap: var(--space-3);
 }
 
+.cron-review-offer__details {
+  margin-top: var(--space-2);
+}
+
+.cron-review-offer__details pre {
+  max-height: 320px;
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  white-space: pre-wrap;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--border) 25%, transparent);
+}
+
 .cron-condition-activity {
   display: grid;
   grid-template-columns: minmax(190px, 1.4fr) minmax(390px, 2fr);
@@ -1067,7 +1071,6 @@ details[open] > .cron-advanced__summary > svg {
   order: 0;
   margin-inline-start: 0;
 }
-
 
 .cron-page .settings-group:has(> * > .cron-runs) {
   overflow: visible;
@@ -1240,6 +1243,8 @@ details[open] > .cron-advanced__summary > svg {
 
 .cron-run-entry__error {
   color: var(--muted-strong);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .cron-run-entry__details {

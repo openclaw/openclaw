@@ -355,7 +355,6 @@ export async function installManagedPluginSource(
             ...specs,
             install,
             isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
-            onFallback: (message) => params.logger?.warn?.(message),
           });
     if (result.ok || !isUnavailableTarget(result)) {
       return result;

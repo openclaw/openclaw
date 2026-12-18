@@ -1,11 +1,14 @@
+import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
-import type { OpenClawConfig } from "../config/config.js";
+import { createConfigIO, type OpenClawConfig } from "../config/config.js";
 import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
+import { listConfiguredOpenInboundPolicyPaths } from "./audit-open-inbound.js";
+import { runSecurityAuditCore } from "./audit.js";
 import { fixSecurityFootguns } from "./fix.js";
 
 const isWindows = process.platform === "win32";
@@ -114,7 +117,38 @@ describe("security fix", () => {
   });
 
   beforeAll(async () => {
-    fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-security-fix-suite-"));
+    for (const candidate of [os.tmpdir(), process.cwd(), os.homedir()]) {
+      const scratch = await fs.realpath(candidate).catch(() => undefined);
+      if (!scratch) {
+        continue;
+      }
+      let directory = isWindows ? "" : scratch;
+      while (directory) {
+        const stat = await fs.lstat(directory);
+        if (
+          !stat.isDirectory() ||
+          (stat.uid !== 0 && stat.uid !== process.getuid?.()) ||
+          (stat.mode & 0o022) !== 0
+        ) {
+          break;
+        }
+        const parent = path.dirname(directory);
+        if (parent === directory) {
+          directory = "";
+          break;
+        }
+        directory = parent;
+      }
+      if (!directory) {
+        fixtureRoot = await fs
+          .mkdtemp(path.join(scratch, ".openclaw-security-fix-suite-"))
+          .catch(() => "");
+        if (fixtureRoot) {
+          return;
+        }
+      }
+    }
+    throw new Error("No trusted writable scratch directory for security repair tests");
   });
 
   afterAll(async () => {
@@ -130,6 +164,148 @@ describe("security fix", () => {
     groupPolicy: "allowlist",
     accounts: { default: { groupPolicy: "allowlist" }, work: { groupPolicy: "allowlist" } },
   } as const;
+
+  it.each([false, true])(
+    "preserves Signal aliases with open group policies configured: %s",
+    async (openPolicies) => {
+      const stateDir = await createStateDir("signal-aliases");
+      const configPath = path.join(stateDir, "openclaw.json");
+      const aliases = { groupPolicy: "open", dmPolicy: "open" };
+      const signal = {
+        aliases,
+        ...(openPolicies ? { groupPolicy: "open" } : {}),
+        accounts: { work: { aliases, ...(openPolicies ? { groupPolicy: "open" } : {}) } },
+      } satisfies NonNullable<OpenClawConfig["channels"]>["signal"];
+      const config = { channels: { signal } };
+      await fs.writeFile(configPath, JSON.stringify(config), "utf-8");
+      const policies = openPolicies
+        ? ["channels.signal.accounts.work.groupPolicy", "channels.signal.groupPolicy"]
+        : [];
+
+      const result = await runFix(stateDir, configPath, []);
+      const saved = (await createConfigIO({ configPath }).readConfigFileSnapshot()).config;
+      expect(saved.channels?.signal?.aliases).toEqual(aliases);
+      expect(saved.channels?.signal?.accounts?.work?.aliases).toEqual(aliases);
+      expect(result).toMatchObject({ ok: true, configWritten: openPolicies, errors: [] });
+      expect(result.changes.toSorted()).toEqual(
+        policies.map((policyPath) => `${policyPath}=open -> allowlist`),
+      );
+      expect(listConfiguredOpenInboundPolicyPaths(config)).toEqual(
+        policies.map((policyPath) => ({ path: policyPath, kind: "group" })),
+      );
+      expect(listConfiguredOpenInboundPolicyPaths(saved)).toEqual([]);
+    },
+  );
+
+  it("fixes Buzz group overrides without changing Slack channel overrides", async () => {
+    const stateDir = await createStateDir("channel-overrides");
+    const configPath = path.join(stateDir, "openclaw.json");
+    const slack = {
+      accounts: {
+        work: { groupPolicy: "open", channels: { C0123456789: { enabled: true } } },
+      },
+    } as const;
+    const groupId = "11111111-1111-4111-8111-111111111111";
+    const config = {
+      channels: { slack, buzz: { groups: { [groupId]: { groupPolicy: "open" } } } },
+    } satisfies OpenClawConfig;
+    await fs.writeFile(configPath, JSON.stringify(config), "utf-8");
+
+    const result = await runFix(stateDir, configPath, []);
+    const saved = (await createConfigIO({ configPath }).readConfigFileSnapshot()).config;
+    expect(result).toMatchObject({ ok: true, configWritten: true, errors: [] });
+    expect(result.changes.toSorted()).toEqual([
+      `channels.buzz.groups.${groupId}.groupPolicy=open -> allowlist`,
+      "channels.slack.accounts.work.groupPolicy=open -> allowlist",
+    ]);
+    expect(saved.channels?.buzz).toMatchObject({
+      groups: { [groupId]: { groupPolicy: "allowlist" } },
+    });
+    expect(saved.channels?.slack?.accounts?.work?.channels).toEqual(slack.accounts.work.channels);
+  });
+
+  const telegramConfig = (groupPolicy: "open" | "allowlist") =>
+    ({
+      channels: {
+        telegram: {
+          dmPolicy: "disabled",
+          groupPolicy,
+          groups: {
+            "-1001234567890": {
+              groupPolicy,
+              topics: { "7": { groupPolicy }, "8": { groupPolicy: "disabled" } },
+            },
+          },
+          accounts: { work: { groupPolicy, groups: { "-1009": { groupPolicy } } } },
+        },
+      },
+      tools: { profile: "full", elevated: { enabled: true } },
+    }) satisfies OpenClawConfig;
+  const telegramGroupPaths = [
+    "channels.telegram.groupPolicy",
+    "channels.telegram.groups.-1001234567890.groupPolicy",
+    "channels.telegram.groups.-1001234567890.topics.7.groupPolicy",
+    "channels.telegram.accounts.work.groupPolicy",
+    "channels.telegram.accounts.work.groups.-1009.groupPolicy",
+  ];
+
+  it("tightens every open Telegram group policy seen by the audit", async () => {
+    const stateDir = await createStateDir("telegram-group-policy");
+    const configPath = path.join(stateDir, "openclaw.json");
+    await fs.writeFile(configPath, JSON.stringify(telegramConfig("open")), "utf-8");
+
+    const result = await runFix(stateDir, configPath, []);
+    const { config } = await createConfigIO({ configPath }).readConfigFileSnapshot();
+    expect(result).toMatchObject({ ok: true, configWritten: true, errors: [] });
+    expect(result.changes.toSorted()).toEqual(
+      telegramGroupPaths.map((policyPath) => `${policyPath}=open -> allowlist`).toSorted(),
+    );
+    expect(config.channels?.telegram).toMatchObject(telegramConfig("allowlist").channels.telegram);
+    const audit = await runSecurityAuditCore({ config, stateDir, configPath, plugins: [] });
+    expect(
+      audit.findings.filter(
+        ({ checkId, severity }) =>
+          severity === "critical" && checkId.startsWith("security.exposure.open_"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("reports unapplied group policies when the workspace setting is invalid", async () => {
+    const stateDir = await createStateDir("invalid-workspace");
+    const configPath = path.join(stateDir, "openclaw.json");
+    const original = JSON.stringify({
+      agents: { entries: { work: { workspace: 42 } } },
+      channels: { telegram: { groupPolicy: "open" } },
+    });
+    await writePublicFile(configPath, original);
+
+    const result = await runFix(stateDir, configPath, []);
+    expect(result).toMatchObject({ ok: false, configWritten: false, changes: [] });
+    expect(result.errors).toContain(
+      "channels.telegram.groupPolicy: not changed because the config is invalid",
+    );
+    expect(await fs.readFile(configPath, "utf-8")).toBe(original);
+    expectPerms((await fs.stat(configPath)).mode & 0o777, 0o600);
+  });
+
+  it("reports every unapplied group policy when config writes are disabled", async () => {
+    const stateDir = await createStateDir("readonly-group-policy");
+    const configPath = path.join(stateDir, "openclaw.json");
+    const original = JSON.stringify(telegramConfig("open"));
+    await fs.writeFile(configPath, original, "utf-8");
+    vi.stubEnv("OPENCLAW_CONFIG_READONLY", "1");
+    try {
+      const result = await runFix(stateDir, configPath, []);
+      expect(result).toMatchObject({ ok: false, configWritten: false, changes: [] });
+      for (const groupPath of telegramGroupPaths) {
+        expect(result.errors).toEqual(expect.arrayContaining([expect.stringContaining(groupPath)]));
+      }
+      expect(await fs.readFile(configPath, "utf-8")).toBe(original);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([
     {
       name: "tightens group policies after plugin fixes",
@@ -250,6 +426,249 @@ describe("security fix", () => {
     );
     expectPerms((await fs.stat(legacyAuthPath)).mode & 0o777, 0o600);
   });
+
+  it.runIf(!isWindows)(
+    "tightens default and custom agent stores without changing linked files",
+    async () => {
+      const stateDir = await createStateDir("custom-agent-state");
+      const agentDir = await createStateDir("custom-agent-dir");
+      const configPath = path.join(stateDir, "openclaw.json");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ agents: { entries: { Work: { agentDir } } } }),
+      );
+      const db = path.join(agentDir, "openclaw-agent.sqlite");
+      const defaultDir = path.join(stateDir, "agents", "work", "agent");
+      const previous = ["openclaw-agent.sqlite", "auth-profiles.json"].map((name) =>
+        path.join(defaultDir, name),
+      );
+      for (const file of previous) {
+        await writePublicFile(file);
+      }
+      const linkTarget = path.join(fixtureRoot, "custom-agent-wal-target");
+      await writePublicFile(db);
+      await writePublicFile(linkTarget);
+      await fs.chmod(agentDir, 0o755);
+      await fs.symlink(linkTarget, `${db}-wal`);
+      await fs.link(linkTarget, `${db}-shm`);
+
+      const result = await runFix(stateDir, configPath, []);
+
+      expect(result.ok).toBe(true);
+      for (const file of previous) {
+        expectPerms((await fs.stat(file)).mode & 0o777, 0o600);
+      }
+      expectPerms((await fs.stat(agentDir)).mode & 0o777, 0o700);
+      expectPerms((await fs.stat(db)).mode & 0o777, 0o600);
+      expect(result.actions).toContainEqual(
+        expect.objectContaining({ path: `${db}-wal`, skipped: "symlink" }),
+      );
+      expect(result.actions).toContainEqual(
+        expect.objectContaining({ path: `${db}-shm`, skipped: "hardlink" }),
+      );
+      expectPerms((await fs.stat(linkTarget)).mode & 0o777, 0o644);
+    },
+  );
+
+  it.runIf(!isWindows)(
+    "keeps default repairs when a custom agent directory is invalid",
+    async () => {
+      const stateDir = await createStateDir("invalid-agent-dir");
+      const configPath = path.join(stateDir, "openclaw.json");
+      await writePublicFile(
+        configPath,
+        JSON.stringify({ agents: { entries: { work: { agentDir: 42 } } } }),
+      );
+      const legacy = path.join(stateDir, "agents", "work", "agent", "auth-profiles.json");
+      await writePublicFile(legacy);
+
+      const result = await runFix(stateDir, configPath, []);
+
+      expect(result.ok).toBe(false);
+      expect(result.errors.some((error) => error.includes("agentDir"))).toBe(true);
+      expectPerms((await fs.stat(configPath)).mode & 0o777, 0o600);
+      expectPerms((await fs.stat(legacy)).mode & 0o777, 0o600);
+    },
+  );
+
+  it.runIf(!isWindows)("does not repair files through a symlinked custom agent dir", async () => {
+    const stateDir = await createStateDir("linked-agent-state");
+    const linkTarget = await createStateDir("linked-agent-target");
+    const agentDir = path.join(fixtureRoot, "linked-agent-dir");
+    const configPath = path.join(stateDir, "openclaw.json");
+    await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { Work: { agentDir } } } }));
+    const db = path.join(linkTarget, "openclaw-agent.sqlite");
+    await writePublicFile(db);
+    await fs.symlink(linkTarget, agentDir, "dir");
+
+    const result = await runFix(stateDir, configPath, []);
+
+    expect(result.actions).toContainEqual(
+      expect.objectContaining({ path: agentDir, skipped: "symlink" }),
+    );
+    expectPerms((await fs.stat(db)).mode & 0o777, 0o644);
+  });
+
+  it.runIf(!isWindows).each([
+    { name: "symlinked ancestor", link: true, reason: "symlink" },
+    { name: "other-writable ancestor", link: false, reason: "writable by others" },
+    {
+      name: "in-state alias to an external ancestor",
+      link: true,
+      reason: "symlink",
+      inState: true,
+    },
+  ])("skips an external store with a $name", async ({ link, reason, inState }) => {
+    const stateDir = await createStateDir("unsafe-external-state");
+    const parent = await createStateDir("unsafe-external-parent");
+    const store = path.join(parent, "store");
+    await fs.mkdir(store, { mode: 0o700 });
+    const db = path.join(store, "openclaw-agent.sqlite");
+    await fs.writeFile(db, "", { mode: 0o600 });
+    let configuredParent = parent;
+    if (link) {
+      configuredParent = path.join(
+        inState ? stateDir : fixtureRoot,
+        inState ? "store-alias" : "external-parent-alias",
+      );
+      await fs.symlink(parent, configuredParent, "dir");
+    } else {
+      await fs.chmod(parent, 0o777);
+    }
+    const agentDir = path.join(configuredParent, "store");
+    const configPath = path.join(stateDir, "openclaw.json");
+    await fs.writeFile(configPath, JSON.stringify({ agents: { entries: { Work: { agentDir } } } }));
+
+    const result = await runFix(stateDir, configPath, []);
+
+    const skipped = expect.stringContaining(reason);
+    expect(result.actions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: agentDir, ok: false, skipped }),
+        expect.objectContaining({
+          path: path.join(agentDir, "openclaw-agent.sqlite"),
+          ok: false,
+          skipped,
+        }),
+      ]),
+    );
+    expectPerms((await fs.stat(store)).mode & 0o777, 0o700);
+    expectPerms((await fs.stat(db)).mode & 0o777, 0o600);
+  });
+
+  it.runIf(!isWindows)(
+    "does not fall back to pathname chmod when an external directory open is refused",
+    async () => {
+      const stateDir = await createStateDir("refused-external-state");
+      const agentDir = await createStateDir("refused-external-store");
+      const configPath = path.join(stateDir, "openclaw.json");
+      const db = path.join(agentDir, "openclaw-agent.sqlite");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ agents: { entries: { work: { agentDir } } } }),
+      );
+      await writePublicFile(db);
+      await fs.chmod(agentDir, 0o755);
+      const open = fs.open.bind(fs);
+      const spy = vi.spyOn(fs, "open").mockImplementation(async (file, flags, mode) => {
+        if (file === agentDir) {
+          throw Object.assign(new Error("Refused symlink"), { code: "ELOOP" });
+        }
+        return await open(file, flags, mode);
+      });
+
+      try {
+        const result = await runFix(stateDir, configPath, []);
+        expect(result.actions).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ path: agentDir, ok: false, skipped: "symlink" }),
+            expect.objectContaining({ path: db, ok: false, skipped: "symlink" }),
+          ]),
+        );
+        expectPerms((await fs.stat(agentDir)).mode & 0o777, 0o755);
+        expectPerms((await fs.stat(db)).mode & 0o777, 0o644);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(!isWindows)(
+    "does not also repair an external store through a default-layout alias",
+    async () => {
+      const stateDir = await createStateDir("duplicate-external-state");
+      const parent = await createStateDir("duplicate-external-parent");
+      const agentDir = path.join(parent, "main", "agent");
+      const dbName = "openclaw-agent.sqlite";
+      await fs.mkdir(agentDir, { recursive: true, mode: 0o700 });
+      await fs.writeFile(path.join(agentDir, dbName), "", { mode: 0o600 });
+      await fs.symlink(parent, path.join(stateDir, "agents"), "dir");
+      await fs.chmod(parent, 0o777);
+      const configPath = path.join(stateDir, "openclaw.json");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ agents: { entries: { work: { agentDir } } } }),
+      );
+
+      const result = await runFix(stateDir, configPath, []);
+
+      expect(result.actions).toContainEqual(
+        expect.objectContaining({
+          path: path.join(agentDir, dbName),
+          skipped: expect.stringContaining("writable by others"),
+        }),
+      );
+      const alias = path.join(stateDir, "agents", "main", "agent", dbName);
+      expect(result.actions.some((action) => action.path === alias)).toBe(false);
+    },
+  );
+
+  it.runIf(!isWindows)(
+    "still repairs a write-only auth file when chmod of a trusted store is denied",
+    async () => {
+      const stateDir = await createStateDir("denied-external-state");
+      const agentDir = await createStateDir("denied-external-store");
+      const configPath = path.join(stateDir, "openclaw.json");
+      const db = path.join(agentDir, "openclaw-agent.sqlite");
+      await fs.writeFile(
+        configPath,
+        JSON.stringify({ agents: { entries: { work: { agentDir } } } }),
+      );
+      await fs.writeFile(db, "fixture", { mode: 0o222 });
+      await fs.chmod(db, 0o222);
+      await fs.chmod(agentDir, 0o755);
+      const open = fs.open.bind(fs);
+      const spy = vi.spyOn(fs, "open").mockImplementation(async (file, flags, mode) => {
+        if (file === db && typeof flags === "number" && (flags & constants.O_WRONLY) === 0) {
+          throw Object.assign(new Error("Read denied"), { code: "EACCES" });
+        }
+        const handle = await open(file, flags, mode);
+        if (file === agentDir) {
+          vi.spyOn(handle, "chmod").mockRejectedValue(
+            Object.assign(new Error("Permission denied"), { code: "EPERM" }),
+          );
+        }
+        return handle;
+      });
+      try {
+        const result = await runFix(stateDir, configPath, []);
+        expect(result.actions).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              path: agentDir,
+              ok: false,
+              error: expect.stringContaining("Permission denied"),
+            }),
+            expect.objectContaining({ path: db, ok: true }),
+          ]),
+        );
+        expectPerms((await fs.stat(db)).mode & 0o777, 0o600);
+        expect(await fs.readFile(db, "utf8")).toBe("fixture");
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
 
   it.runIf(process.platform !== "win32").each([
     { name: "rejects escaped includes", allowed: false },

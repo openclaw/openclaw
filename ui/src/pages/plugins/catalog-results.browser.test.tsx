@@ -684,9 +684,7 @@ it.each([390, 768, 1366, 1440])(
     }
     expect(gap()).toBeGreaterThanOrEqual(20);
     expect(gap()).toBeLessThanOrEqual(32);
-    await expect
-      .element(page.getByRole("heading", { name: "MCP servers", exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
     expect(container.querySelector("details")).toBeNull();
     expect(container.textContent).not.toContain("OAuth");
     const closedGap = gap();
@@ -696,7 +694,7 @@ it.each([390, 768, 1366, 1440])(
     const dialog = page.getByRole("dialog", { name: "workspace", exact: true });
     await expect.element(dialog.getByText("OAuth", { exact: true })).toBeVisible();
     for (const value of [
-      "streamable-http",
+      "Streamable HTTP",
       "documents.read documents.write",
       "Connect your workspace in OpenClaw.",
     ]) {

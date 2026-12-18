@@ -2,11 +2,16 @@ import { resolveCronTriggerMinIntervalMs } from "../../config/cron-limits.js";
 import type { CronActiveJobMarker } from "../active-jobs.js";
 import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
+import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
-import type { CronRunFinalizationOutcome } from "../store/runtime-worker.types.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
+import type {
+  CronRunEventPlan,
+  CronRunFinalizationOutcome,
+} from "../store/runtime-worker.types.js";
 import type {
   CronFailureNotificationDelivery,
   CronJob,
@@ -14,6 +19,7 @@ import type {
   CronTriggerEvalOutcome,
 } from "../types.js";
 import {
+  finalizeAutomationChecks,
   finalizeCronFailureNotifications,
   resolveFailureIncident,
   resolveFailureAlert,
@@ -28,6 +34,7 @@ import {
   recordScheduleComputeError,
   resolveNextRunAtMsOrDisable,
   resolveCronRestartRetryAtMs,
+  shouldPreserveEveryAnchor,
 } from "./jobs-scheduling.js";
 import { cronNotificationJob, resolveCronNotificationQueueOwner } from "./notification-intents.js";
 import {
@@ -83,8 +90,10 @@ function assignNextRunAtMs(
 export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
-  result: CronJobRunResult & Pick<CronRunFinalizationOutcome, "errorReason">,
+  result: CronJobRunResult &
+    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
   opts: {
+    eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     scheduleMode?: "advance" | "preserve";
     scheduleOwnership?: CronScheduleOwnership;
@@ -113,7 +122,7 @@ export function applyJobResult(
       ? resolveManualOneShotOccurrenceAtMs(job, opts.scheduleOwnershipAtMs ?? result.startedAt)
       : undefined;
   const retryFloorMs = result.status === "error" ? (result.rateLimitResetAt ?? 0) : 0;
-  const previousRunInterruptedByRestart = job.state.lastError === STARTUP_INTERRUPTED_ERROR;
+  const preserveEveryAnchor = shouldPreserveEveryAnchor(job);
   delete job.state.admissionDeferred;
   job.state.queuedAtMs = undefined;
   job.state.runningAtMs = undefined;
@@ -124,6 +133,7 @@ export function applyJobResult(
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   job.state.lastRunAtMs = result.startedAt;
+  recordNoticeRefusal(job.state, result);
   job.state.lastRunStatus = result.status;
   job.state.lastStatus = result.status;
   job.state.lastDurationMs = Math.max(0, result.endedAt - result.startedAt);
@@ -222,6 +232,7 @@ export function applyJobResult(
   const isOneShotSchedule = job.schedule.kind === "at" || job.schedule.kind === "on-exit";
   const oneShotNextCheck =
     ownsSchedule &&
+    !result.hasNoticeOverflow &&
     !preserveOneShotSchedule &&
     !opts.replaySchedule &&
     isJobEnabled(job) &&
@@ -229,9 +240,12 @@ export function applyJobResult(
     result.status === "ok"
       ? result.nextCheck
       : undefined;
-  const restartRetryAtMs = result.interruptedByRestart
-    ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
-    : undefined;
+  const restartRetryAtMs =
+    opts.scheduleMode !== "preserve" &&
+    result.interruptedByRestart &&
+    !result.hadPotentialSideEffects
+      ? resolveCronRestartRetryAtMs(job, result.startedAt, result.endedAt)
+      : undefined;
   const shouldDelete =
     ownsSchedule &&
     isOneShotSchedule &&
@@ -240,6 +254,7 @@ export function applyJobResult(
       opts.onExitWatcherCompletion === true) &&
     !preserveOneShotSchedule &&
     !oneShotNextCheck &&
+    !result.hasNoticeOverflow &&
     job.deleteAfterRun === true &&
     completionStatus === "succeeded";
   let terminalOneShot = false;
@@ -248,7 +263,17 @@ export function applyJobResult(
     const nextRunAtMs = job.state.autoDisabled ? undefined : opts.replaySchedule?.nextRunAtMs;
     job.state.nextRunAtMs = nextRunAtMs === undefined ? undefined : scheduleNextRun(nextRunAtMs);
   };
+  let sameOccurrence =
+    !ownsSchedule ||
+    preserveOneShotSchedule ||
+    (opts.scheduleMode === "preserve" && !isOneShotSchedule);
+  if (!sameOccurrence && job.state.restartRetryConsumed) {
+    job.state.restartRetryConsumed = true;
+  }
   const finish = () => {
+    if (!sameOccurrence) {
+      delete job.state.restartRetryConsumed;
+    }
     if (opts.replaySchedule && job.schedule.kind !== "at") {
       applyReplaySchedule();
     }
@@ -300,7 +325,7 @@ export function applyJobResult(
       if (job.enabled && job.state.nextRunAtMs !== undefined) {
         delete job.state.oneShotEnded;
       } else if (
-        previousScheduleState.enabled &&
+        (previousScheduleState.enabled || result.hadPotentialSideEffects === true) &&
         !preserveOneShotSchedule &&
         !job.enabled &&
         !job.state.autoDisabled &&
@@ -341,8 +366,28 @@ export function applyJobResult(
       applyReplaySchedule();
       job.enabled = job.state.nextRunAtMs !== undefined;
     } else if (restartRetryAtMs !== undefined) {
+      if (opts.eventPlan && !job.pacing && isRecurringTimeSchedule(job.schedule)) {
+        opts.eventPlan.nextOccurrenceAtMs = computeNaturalNext(true);
+      }
       job.state.nextRunAtMs = restartRetryAtMs;
-      job.state.startupCatchupAtMs = job.state.nextRunAtMs;
+      job.state.startupCatchupAtMs = restartRetryAtMs;
+      const sessionId = isDetachedCronSessionTarget(job.sessionTarget) && result.sessionId?.trim();
+      job.state.restartRetryConsumed = sessionId ? { sessionId } : true;
+      sameOccurrence = true;
+    } else if (
+      opts.scheduleMode !== "preserve" &&
+      result.interruptedByRestart &&
+      !result.hadPotentialSideEffects &&
+      job.state.restartRetryConsumed &&
+      isJobEnabled(job)
+    ) {
+      if (job.schedule.kind === "at") {
+        job.enabled = false;
+        job.state.oneShotEnded = true;
+        job.state.nextRunAtMs = undefined;
+      } else {
+        scheduleNextRun(computeNaturalNext(true));
+      }
     } else if (oneShotNextCheck) {
       job.state.pacedNextRunAtMs = scheduleNextRun(
         result.endedAt + Math.max(MIN_REFIRE_GAP_MS, oneShotNextCheck.delayMs),
@@ -357,11 +402,13 @@ export function applyJobResult(
           errorClassification: result.errorClassification,
           lastErrorReason: job.state.lastErrorReason,
           executionStarted: result.executionStarted,
+          hadPotentialSideEffects: result.hadPotentialSideEffects,
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
           const backoffAtMs = result.endedAt + retryDecision.backoffMs;
           if (scheduleNextRun(Math.max(backoffAtMs, retryFloorMs)) !== undefined) {
+            sameOccurrence = true;
             pendingTransientRetry =
               retryFloorMs <= backoffAtMs &&
               holdsFailureNotificationForRetry(job, result, retryDecision.retryCategory);
@@ -437,6 +484,7 @@ export function applyJobResult(
         errorClassification: result.errorClassification,
         lastErrorReason: job.state.lastErrorReason,
         executionStarted: result.executionStarted,
+        hadPotentialSideEffects: result.hadPotentialSideEffects,
         consecutiveErrors: job.state.consecutiveErrors,
       });
       const holdsForRetry =
@@ -450,9 +498,15 @@ export function applyJobResult(
         if (!normalNextComputed) {
           const paced = previousScheduleState.pacedNextRunAtMs;
           normalNext =
-            paced !== undefined && paced >= retryFloorMs
+            paced !== undefined &&
+            paced >= retryFloorMs &&
+            (!result.hadPotentialSideEffects || paced > result.startedAt)
               ? paced
-              : computeNaturalNext(retryDecision.retryable || previousConsecutiveErrors > 0);
+              : computeNaturalNext(
+                  retryDecision.retryable ||
+                    result.hadPotentialSideEffects === true ||
+                    previousConsecutiveErrors > 0,
+                );
           normalNextComputed = true;
         }
         return normalNext;
@@ -472,6 +526,10 @@ export function applyJobResult(
             return finish();
           }
           if (retryNextRunAtMs < normalNext) {
+            sameOccurrence = true;
+            if (opts.eventPlan && !job.pacing) {
+              opts.eventPlan.nextOccurrenceAtMs = normalNext;
+            }
             pendingTransientRetry = holdsForRetry;
             state.deps.log.info(
               {
@@ -527,6 +585,7 @@ export function applyJobResult(
     } else if (
       isJobEnabled(job) &&
       result.status === "ok" &&
+      !result.onceDisarmBlocked &&
       job.pacing !== undefined &&
       result.nextCheck !== undefined
     ) {
@@ -545,9 +604,7 @@ export function applyJobResult(
       );
       job.state.pacedNextRunAtMs = nextRunAtMs;
     } else if (isJobEnabled(job)) {
-      const naturalNext = computeNaturalNext(
-        previousConsecutiveErrors > 0 || previousRunInterruptedByRestart,
-      );
+      const naturalNext = computeNaturalNext(preserveEveryAnchor);
       if (job.schedule.kind === "cron") {
         const minNext =
           result.endedAt +
@@ -629,10 +686,13 @@ export function applyTriggerNoFireResult(
         : previousForcePreservedNextRunAtMs;
     return;
   }
+  delete job.state.restartRetryConsumed;
   job.state.pacedNextRunAtMs = undefined;
   job.state.forcePreservedNextRunAtMs = undefined;
   try {
-    const naturalNext = computeJobNextRunAtMs(job, result.endedAt);
+    const naturalNext = computeJobNextRunAtMs(job, result.endedAt, {
+      preserveEveryAnchor: true,
+    });
     const floorMs = Math.max(MIN_REFIRE_GAP_MS, resolveCronTriggerMinIntervalMs());
     job.state.nextRunAtMs = naturalNext;
     if (naturalNext !== undefined || job.schedule.kind === "every") {
@@ -660,6 +720,7 @@ export function applyOutcomeToAuthoritativeJob(
   result: CronRunFinalizationOutcome,
   opts: {
     deferredNotifications: DeferredCronNotifications;
+    eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     triggerStateRetired?: boolean;
     request?: {
@@ -682,6 +743,23 @@ export function applyOutcomeToAuthoritativeJob(
         activeJobMarker: result.activeJobMarker,
       });
 
+  const wasEnabled = isJobEnabled(job);
+  const reportChecks = () => {
+    if (triggerOwnership === "current") {
+      finalizeAutomationChecks(state, job, {
+        checks: result.checks,
+        triggerChecks: result.triggerEval?.checks,
+        scheduled: !result.manualRun && scheduleOwnership === "current",
+        terminalOneShot:
+          wasEnabled &&
+          !isJobEnabled(job) &&
+          (job.schedule.kind === "at" || job.state.oneShotEnded === true),
+        runAtMs: result.startedAt,
+        deferredNotifications: opts.deferredNotifications,
+      });
+    }
+  };
+
   if (result.status === "ok" && result.triggerEval && !result.triggerEval.fired) {
     applyTriggerNoFireResult(
       state,
@@ -702,6 +780,7 @@ export function applyOutcomeToAuthoritativeJob(
         deferredNotifications: opts.deferredNotifications,
       },
     );
+    reportChecks();
     if (!opts.request) {
       job.state.startupCatchupAtMs = undefined;
     }
@@ -712,10 +791,12 @@ export function applyOutcomeToAuthoritativeJob(
   }
 
   const ownsOnceDisarm =
-    scheduleOwnership === "current" ||
-    (result.onceIntervalChangeId !== undefined &&
-      result.onceIntervalChangeId === job.state.runningScheduleChangeId);
+    !result.onceDisarmBlocked &&
+    (scheduleOwnership === "current" ||
+      (result.onceIntervalChangeId !== undefined &&
+        result.onceIntervalChangeId === job.state.runningScheduleChangeId));
   const shouldDelete = applyJobResult(state, job, result, {
+    eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
     scheduleMode:
       opts.request?.preserveCadence && scheduleOwnership === "current" ? "preserve" : "advance",
@@ -724,13 +805,22 @@ export function applyOutcomeToAuthoritativeJob(
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     deferredNotifications: opts.deferredNotifications,
   });
+  if (scheduleOwnership === "current" && job.schedule.kind === "at") {
+    job.state.exposedNoticeThroughMs =
+      result.status === "error" ? result.exposedNoticeThroughMs : undefined;
+    job.state.unreadNoticeThroughMs =
+      result.status === "error" ? result.unreadNoticeThroughMs : undefined;
+  }
   applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
+  if (!shouldDelete && result.status === "ok" && result.completionStatus === "succeeded") {
+    reportChecks();
+  }
   if (opts.request) {
     if (job.schedule.kind === "stream") {
       job.state.nextRunAtMs = undefined;
     }
-  } else if (!result.interruptedByRestart) {
+  } else if (!result.interruptedByRestart || result.hadPotentialSideEffects) {
     job.state.startupCatchupAtMs = undefined;
   }
 

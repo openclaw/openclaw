@@ -25,6 +25,7 @@ export { createMockServerResponse } from "../test-utils/mock-http-response.js";
 export { acquireTestPortBlock } from "../test-utils/port-claims.js";
 export { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 export { expectCollected, forceFullGc } from "../test-utils/retention.js";
+export { registerBundledLinuxProcessOwnerFixture } from "../test-utils/sealed-runtime-process-fixture.js";
 export { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 export { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 export { createTempHomeEnv, type TempHomeEnv } from "../test-utils/temp-home.js";
