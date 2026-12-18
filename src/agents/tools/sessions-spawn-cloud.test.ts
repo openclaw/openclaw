@@ -518,12 +518,16 @@ describe("visible session placement and authority", () => {
     create = false,
     toolOptions,
     parentRepositoryWorkspaceId,
+    repositoryIntegration = false,
+    childAgentId = "main",
   }: {
     policy?: { sandbox: { mode: "all" } };
     args?: Record<string, unknown>;
     create?: boolean;
     toolOptions?: { inheritedToolPolicySource: "sender" };
     parentRepositoryWorkspaceId?: string;
+    repositoryIntegration?: boolean;
+    childAgentId?: string;
   } = {}) {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const parentKey = "agent:main:main";
@@ -537,12 +541,12 @@ describe("visible session placement and authority", () => {
         },
       );
     }
-    const key = "agent:main:dashboard:inherited-child";
+    const key = `agent:${childAgentId}:dashboard:inherited-child`;
     const placement = { state: "active", runner: { kind: "profile", profileId: "office" } };
     const callGateway = vi.fn(async (method: string, _request: unknown) => {
       if (method === "sessions.create") {
         await upsertSessionEntryCore(
-          { agentId: "main", sessionKey: key, storePath },
+          { agentId: childAgentId, sessionKey: key, storePath },
           { sessionId: "inherited-child", updatedAt: 1 },
         );
         return { key, sessionId: "inherited-child", runStarted: false };
@@ -557,7 +561,14 @@ describe("visible session placement and authority", () => {
     }));
     const config = withSpawnTestModel({
       session: { store: storePath },
-      agents: { ...(policy ? { defaults: policy } : {}), entries: { main: {} } },
+      ...(repositoryIntegration ? { gateway: { repositoryIntegration: "github" } } : {}),
+      agents: {
+        ...(policy ? { defaults: policy } : {}),
+        entries:
+          childAgentId === "main"
+            ? { main: {} }
+            : { main: { subagents: { allowAgents: [childAgentId] } }, [childAgentId]: {} },
+      },
     });
     setRuntimeConfigSnapshot(config);
     const environmentId = "worker:environment-1";
@@ -688,9 +699,10 @@ describe("visible session placement and authority", () => {
     },
   );
 
-  it("refuses an inherited child of a repository-workspace parent before creating it", async () => {
+  it("refuses a same-agent child that would inherit an admitted repository checkout", async () => {
     const { callGateway, place, result } = await spawnFromPlacedParent({
       parentRepositoryWorkspaceId: "repository-workspace-1",
+      repositoryIntegration: true,
     });
 
     expect(result.details).toMatchObject({
@@ -701,6 +713,25 @@ describe("visible session placement and authority", () => {
     });
     expect(callGateway).not.toHaveBeenCalled();
     expect(place).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { case: "a public checkout without a repository integration", repositoryIntegration: false },
+    { case: "a different agent with its own workspace", childAgentId: "helper" },
+  ])("places a repository-workspace parent's child for $case", async (variant) => {
+    const { childAgentId = "main", repositoryIntegration = true } = variant;
+    const { place, key, result } = await spawnFromPlacedParent({
+      parentRepositoryWorkspaceId: "repository-workspace-1",
+      repositoryIntegration,
+      childAgentId,
+      args: {
+        task: "Run the tests next to the parent",
+        ...(childAgentId === "main" ? {} : { agentId: childAgentId }),
+      },
+    });
+
+    expect(result.details).toMatchObject({ status: "accepted", runId: "inherited-run" });
+    expect(place.mock.calls[0]?.[0]).toMatchObject({ sessionKey: key, agentId: childAgentId });
   });
 
   it("keeps sessions_create out of child placement inheritance", async () => {

@@ -224,13 +224,6 @@ export async function maybeSpawnVisibleSession(
         });
   assertActive();
   const requesterEntry = controllerTarget.store[controllerTarget.canonicalKey];
-  // The inherited dispatch has no caller-bound GitHub admission for a repository checkout.
-  if (inheritedPlacement && requesterEntry?.repositoryWorkspaceId) {
-    return {
-      status: "forbidden",
-      error: `This session's repository checkout cannot be handed to a child on its cloud profile. ${PLACED_REPOSITORY_CHILD_NEXT_STEP}`,
-    };
-  }
   const callerDepth = await getSubagentDepthFromSessionStoreInWorker(requesterKey, {
     cfg,
     agentId: params.options?.requesterAgentIdOverride,
@@ -249,6 +242,21 @@ export async function maybeSpawnVisibleSession(
   const targetAgentId = params.requestedAgentId
     ? normalizeAgentId(params.requestedAgentId)
     : requesterAgentId;
+  // sessions.create hands a same-agent child without its own workspace the parent's
+  // repository checkout. With a repository integration that dispatch needs a
+  // caller-bound GitHub admission, which the inherited placement cannot carry.
+  if (
+    inheritedPlacement &&
+    requesterEntry?.repositoryWorkspaceId &&
+    targetAgentId === requesterAgentId &&
+    !spawnedCwd &&
+    cfg.gateway?.repositoryIntegration
+  ) {
+    return {
+      status: "forbidden",
+      error: `This session's repository checkout cannot be handed to a child on its cloud profile. ${PLACED_REPOSITORY_CHILD_NEXT_STEP}`,
+    };
+  }
   if (params.raw.context === "fork" && targetAgentId !== requesterAgentId) {
     return {
       status: "error",
