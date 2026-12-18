@@ -373,7 +373,9 @@ export function toOpenAiChatCompletionsUsage(usage: NormalizedUsage | undefined)
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
     total_tokens: totalTokens,
-    ...(cacheRead > 0 ? { prompt_tokens_details: { cached_tokens: cacheRead } } : {}),
+    ...(cacheRead > 0 || (usage?.cacheRead === 0 && usage.cacheTelemetry?.state === "available")
+      ? { prompt_tokens_details: { cached_tokens: cacheRead } }
+      : {}),
     ...(reasoningTokens !== undefined
       ? { completion_tokens_details: { reasoning_tokens: reasoningTokens } }
       : {}),

@@ -398,13 +398,13 @@ function openAgentDatabaseBackend(
     postgresSessionId?: string,
   ): T => {
     const opened = openWriter();
+    if (!singleStatement) {
+      admit("transaction");
+    }
     return runOpenClawAgentWriteTransaction(
       (current) => {
         if (current.db !== opened.db) {
           throw new Error(`${owner} lost its canonical database owner`);
-        }
-        if (!singleStatement) {
-          admit("transaction");
         }
         return write(current);
       },

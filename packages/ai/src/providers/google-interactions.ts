@@ -831,6 +831,9 @@ export const streamSimpleGoogleInteractions: StreamFunction<
   return streamGoogleInteractions(model, context, {
     ...base,
     ...(typeof record.perUserQuota === "boolean" ? { perUserQuota: record.perUserQuota } : {}),
+    ...(typeof record.streamFunctionCallArguments === "boolean"
+      ? { streamFunctionCallArguments: record.streamFunctionCallArguments }
+      : {}),
     ...(typeof record.topP === "number" ? { topP: record.topP } : {}),
     ...(typeof record.seed === "number" ? { seed: record.seed } : {}),
     thinking: buildGoogleInteractionsSimpleThinking(model, options),

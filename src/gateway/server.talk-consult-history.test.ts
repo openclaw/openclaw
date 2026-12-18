@@ -24,7 +24,7 @@ import {
   prepareWorkspaceStateDeletion,
 } from "../agents/workspace-state-store.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   listSessionEntriesReadOnly,
@@ -236,7 +236,6 @@ afterEach(async ({ task }) => {
       testState.sessionStorePath = undefined;
       gatewayReplyMock.mockReset();
       runEmbeddedAgent.mockReset();
-      clearConfigCache();
     }
   }
 });

@@ -95,6 +95,18 @@ const reservationScopes = new WeakMap<
 >();
 const reportingReservations = new WeakSet<AgentDatabaseWriteTiming>();
 
+export function hasActiveOpenClawAgentWriteReservation(
+  options: OpenClawAgentDatabaseOptions,
+): boolean {
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  const canonicalPath = getSqliteDatabaseAdmissionSourceForPath(pathname)?.canonicalPath;
+  return (
+    admission.acquisition !== undefined ||
+    admission.queues.has(pathname) ||
+    (canonicalPath !== undefined && admission.queues.has(canonicalPath))
+  );
+}
+
 function observeBlockingWriter(
   storePath: string,
   observed: ReservationTiming,
