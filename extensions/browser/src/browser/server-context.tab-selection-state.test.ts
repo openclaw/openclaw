@@ -4,7 +4,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { withBrowserFetchPreconnect } from "../../test-fetch.js";
 import { finishBrowserLogin } from "../browser-login.js";
-import { browserLoginForTab } from "../browser-runtime-state.js";
+import { browserLoginForTab, createBrowserTabObservation } from "../browser-runtime-state.js";
 import "../test-support/browser-security.mock.js";
 import "./server-context.chrome-test-harness.js";
 import { CDP_JSON_NEW_TIMEOUT_MS } from "./cdp-timeouts.js";
@@ -15,6 +15,7 @@ import { resolveProfile } from "./config.js";
 import { BrowserError, BrowserTargetAmbiguousError } from "./errors.js";
 import { InvalidBrowserNavigationUrlError } from "./navigation-guard.js";
 import { takeBrowserOperatorControl } from "./operator-control.js";
+import { withBrowserRequestScope } from "./request-scope.js";
 import {
   CLOSE_TAB_VERIFY_POLL_MS,
   CLOSE_TAB_VERIFY_WINDOW_MS,
@@ -820,6 +821,21 @@ it("keeps sign-in pending until the operator releases the browser profile", asyn
     controller.abort();
   }
   await finishBrowserLogin(sessionKey, "request", false);
+  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+});
+
+it("acknowledges closing the sign-in tab in the window that owns it", async () => {
+  const { openclaw } = await labeled();
+  const { tab, enqueueSessionEvent } = await signInRequest("ABC999");
+  const login = browserLoginForTab(tab.targetId);
+  if (!login) {
+    throw new Error("Expected pending sign-in");
+  }
+  login.viewer = new AbortController().signal;
+  const toolTab = createBrowserTabObservation(login.viewer);
+  const closed = await withBrowserRequestScope({ toolTab }, () => openclaw.closeTab("app"));
+  expect(closed).toBe(tab.targetId);
+  expect(toolTab.signal.aborted).toBe(false);
   expect(enqueueSessionEvent).toHaveBeenCalledOnce();
 });
 

@@ -187,14 +187,22 @@ export async function clearBrowserLoginInputs(login: BrowserLoginRequest) {
     page.frames().map(async (frame) => {
       await frame
         .locator(
-          'input[type="password"],input[type="email"],input[autocomplete~="email"],input[autocomplete~="username"],input[autocomplete~="one-time-code"],form:has(input[type="password"]) input:is([type="text"],:not([type]))',
+          'input[type="password"],input[type="email"],input[name="username" i],input[autocomplete~="email"],input[autocomplete~="username"],input[autocomplete~="one-time-code"],form:has(input[type="password"]) input:is([type="text"],:not([type]))',
         )
         .evaluateAll((inputs) => {
           for (const input of inputs) {
-            if (input instanceof HTMLInputElement) {
-              input.value = "";
-              input.removeAttribute("value");
+            if (!(input instanceof HTMLInputElement)) {
+              continue;
             }
+            if (
+              input.matches('[type="email"],[autocomplete~="email"]') &&
+              !input.form?.querySelector('input[type="password"]') &&
+              input.value === input.defaultValue
+            ) {
+              continue;
+            }
+            input.value = "";
+            input.removeAttribute("value");
           }
         });
     }),

@@ -314,6 +314,7 @@ export function createProfileSelectionOps({
       return close();
     });
 
+    getBrowserRequestScope()?.toolTab?.release();
     await closeBrowserLogin(resolvedTargetId);
     if (runtime.lastTargetId === resolvedTargetId) {
       runtime.lastTargetId = null;

@@ -123,13 +123,19 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             throw new Error("Expected pending sign-in");
           }
           await page.evaluate(() => {
-            const email = document.createElement("input");
-            email.type = "email";
-            email.value = "unused@example.test";
-            document.body.append(email);
+            document.body.insertAdjacentHTML(
+              "beforeend",
+              '<form><input name="username"></form><input type="email"><form><input type="email" name="contact" value="billing@example.test"></form>',
+            );
           });
+          await page.locator("[name=username]").fill("unfinished");
+          await page.locator("[type=email]").first().fill("unused@example.test");
           await clearBrowserLoginInputs(pending);
-          expect.soft(await page.locator("[type=email]").inputValue()).toBe("");
+          expect.soft(await page.locator("[name=username]").inputValue()).toBe("");
+          expect
+            .soft(await page.locator("[name=contact]").inputValue())
+            .toBe("billing@example.test");
+          expect(await page.locator("[type=email]").first().inputValue()).toBe("");
           expect(await page.locator("[name=user]").inputValue()).toBe("");
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
           expect(await request(await prepare())).toEqual({ submitted: true });

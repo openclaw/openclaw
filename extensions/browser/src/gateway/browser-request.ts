@@ -391,10 +391,7 @@ export async function handleBrowserGatewayRequest({
         respond(true, { ok: true });
         return;
       }
-    } catch {
-      reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
-      return;
-    }
+    } catch {}
     reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
     return;
   }

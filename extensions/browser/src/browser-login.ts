@@ -131,7 +131,7 @@ export async function requestBrowserLogin(params: {
     label: tab.label,
     profile,
     message:
-      "Sign-in requested. Pause this task and end your turn. The browser will notify you when the user finishes or skips sign-in. Never ask for sign-in details in chat.",
+      "Direct the user to the sign-in card in this chat. The card also lets them open the page or skip. End your turn and wait for the browser to notify you.",
   };
 }
 
