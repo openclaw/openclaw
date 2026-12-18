@@ -1,10 +1,6 @@
 import type { JSX as SolidJSX } from "@solidjs/web";
 import "../lib/toast-host.tsx";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
-import {
-  shellDockReservationReader,
-  shellDockReservations,
-} from "../components/dock-reservation-preview.ts";
 import { registerModalSurface } from "../components/overlay-registry.ts";
 import { LazySettingsFeedback, LazySettingsSidebar } from "../components/settings-sidebar-lazy.tsx";
 import { GatewayConnectionView } from "../components/solid/gateway-connection-view.tsx";
@@ -38,6 +34,7 @@ import { DevicePairSetup } from "./app-shell-device-pair-setup.tsx";
 import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
+import { loadDragPreview, previewDrag } from "./drag-preview.ts";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
@@ -50,11 +47,6 @@ import { RouterOutlet } from "./router-outlet.tsx";
 import { NAV_WIDTH_MAX, NAV_WIDTH_MIN, patchSettings } from "./settings.ts";
 import { CollapsedHomeToggle } from "./shell-assistant-toggles.tsx";
 import { ShellLayoutProvider } from "./shell-layout-traits-solid.tsx";
-import {
-  previewShellNavWidth,
-  shellNavPreviewWidth,
-  shellNavWidthReader,
-} from "./shell-nav-width-preview.ts";
 
 export type { ShellViewHost } from "./app-shell-view-state.ts";
 
@@ -132,23 +124,6 @@ export function ApplicationShell(props: {
     pluginRevision();
     return readShellView(props.host);
   });
-  const expandedNavWidth = () => shellNavPreviewWidth() ?? view().expandedNavWidth;
-  const shellGridPreview = shellNavWidthReader((px) => ({
-    "grid-template-columns": `${px} minmax(0, 1fr)`,
-  }));
-  const navWidthPreview = shellNavWidthReader((px) => ({ width: px }));
-  const contentNavPreview = shellNavWidthReader((px) => ({ "border-inline-start-width": px }));
-  const contentDockPreview = shellDockReservationReader((side, total) => ({
-    transition: "none",
-    [side === "bottom" ? "margin-bottom" : "margin-right"]: total,
-  }));
-  const readOnlyDockPreview = shellDockReservationReader((side, total) =>
-    side === "right" ? { "margin-right": total } : undefined,
-  );
-  const toastNavPreview = shellNavWidthReader();
-  const toastDockPreview = shellDockReservationReader((side, total) =>
-    side === "right" ? { "--shell-dock-reserve-right": total } : undefined,
-  );
   const navPageShown = createMemo<{ hidden: boolean; collapsed: boolean; instant: boolean }>(
     (previous) => {
       const { navPageHidden: hidden, navCollapsed: collapsed } = view();
@@ -170,6 +145,7 @@ export function ApplicationShell(props: {
   const shellConnectionStatus = createMemo(() => view().shellConnectionStatus);
   function SidebarDivider() {
     let pendingWidth: number | undefined;
+    const [previewWidth, setPreviewWidth] = createSignal<number>();
     const [resize, setResize] = createSignal(0);
     onSettled(() => observeWindowResize(window, () => setResize((revision) => revision + 1)));
     const width = createMemo(() => {
@@ -184,11 +160,15 @@ export function ApplicationShell(props: {
         prop:splitRatio={view().expandedNavWidth / width()}
         prop:minRatio={(NAV_WIDTH_MIN + view().railWidth) / width()}
         prop:maxRatio={(NAV_WIDTH_MAX + view().railWidth) / width()}
-        aria-valuetext={`${expandedNavWidth()} pixels`}
-        onResize-start={() => setNavResizing(true)}
+        aria-valuetext={`${previewWidth() ?? view().expandedNavWidth} pixels`}
+        onResize-start={() => {
+          void loadDragPreview();
+          setNavResizing(true);
+        }}
         onResize={(event: CustomEvent<{ splitRatio: number }>) => {
           pendingWidth = Math.round(event.detail.splitRatio * width());
-          previewShellNavWidth(pendingWidth);
+          setPreviewWidth(pendingWidth);
+          previewDrag({ nav: pendingWidth });
         }}
         onResize-end={() => {
           if (pendingWidth !== undefined) {
@@ -200,7 +180,8 @@ export function ApplicationShell(props: {
             }
           }
           onSettled(() => {
-            previewShellNavWidth(undefined);
+            setPreviewWidth(undefined);
+            previewDrag({ nav: undefined });
             if (navResizing()) {
               props.host.shellElement?.getBoundingClientRect();
               setNavResizing(false);
@@ -252,7 +233,7 @@ export function ApplicationShell(props: {
         nativeEmbed={view().nativeEmbed}
       />
       <div
-        ref={[(element) => (props.host.shellElement = element), shellGridPreview]}
+        ref={(element) => (props.host.shellElement = element)}
         onClick={(event) => {
           if (!shouldHandleNavigationClick(event)) {
             return;
@@ -293,7 +274,6 @@ export function ApplicationShell(props: {
           },
         ]}
         style={{
-          ...shellDockReservations,
           "--shell-nav-expanded-width": `${view().expandedNavWidth}px`,
           "--shell-nav-rail-width": `${view().railWidth}px`,
         }}
@@ -424,14 +404,11 @@ export function ApplicationShell(props: {
             onClick={() => props.host.closeNavDrawer({ restoreFocus: true })}
           />
           <div
-            ref={[
-              (element) => {
-                releaseNavDrawer?.();
-                releaseNavDrawer = registerModalSurface(element);
-                props.host.navDrawerElement = element;
-              },
-              navWidthPreview,
-            ]}
+            ref={(element) => {
+              releaseNavDrawer?.();
+              releaseNavDrawer = registerModalSurface(element);
+              props.host.navDrawerElement = element;
+            }}
             class={["shell-nav", { "nav-drawer": view().mobileNavLayout }]}
             onMouseDown={beginNativeWindowDragFromTopInset}
             role={view().mobileNavLayout ? "dialog" : undefined}
@@ -471,7 +448,6 @@ export function ApplicationShell(props: {
             <InlineAlert
               tone="info"
               class="shell-config-read-only"
-              ref={readOnlyDockPreview}
               inert={view().mobileNavLayout && view().navDrawerOpen}
               onDismiss={() =>
                 patchSettings({
@@ -512,15 +488,11 @@ export function ApplicationShell(props: {
               "content--refresh-notice": view().floatingUpdateCard.refreshRequired,
             },
           ]}
-          ref={[
-            (element) => {
-              content = element;
-              props.host.contentElement = element;
-              props.host.shellLayout.contentRef(element);
-            },
-            contentNavPreview,
-            contentDockPreview,
-          ]}
+          ref={(element) => {
+            content = element;
+            props.host.contentElement = element;
+            props.host.shellLayout.contentRef(element);
+          }}
           tabindex={-1}
           onMouseDown={beginNativeWindowDragFromTopInset}
           inert={view().mobileNavLayout && view().navDrawerOpen}
@@ -684,13 +656,7 @@ export function ApplicationShell(props: {
             },
           }}
         />
-        <openclaw-toast-host
-          ref={[
-            (element) => (props.host.toastElement = element),
-            toastNavPreview,
-            toastDockPreview,
-          ]}
-        />
+        <openclaw-toast-host ref={(element) => (props.host.toastElement = element)} />
       </div>
     </div>
   );

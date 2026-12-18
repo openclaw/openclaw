@@ -1,9 +1,9 @@
 import { createMemo, onSettled } from "solid-js";
+import { loadDragPreview, previewDrag } from "../../../app/drag-preview.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import { createLayoutMeasurement } from "../../../lib/reactive/layout-measurement.ts";
 import { createPointerDrag } from "../../../lib/reactive/pointer-drag.ts";
 import { transcriptColumnWidth, type ComposerWidthOptions } from "./chat-composer-width-ref.tsx";
-import { previewChatThreadWidth } from "./chat-thread-width-preview.ts";
 
 export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
   const options = () => props.options();
@@ -17,7 +17,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
         previous.width === next.width && previous.transcript === next.transcript,
     },
   );
-  const drag = createPointerDrag({ coalesceMoves: true });
+  const drag = createPointerDrag();
   let edge: HTMLDivElement | undefined;
   const shell = () => edge?.parentElement;
   const input = () => edge?.previousElementSibling;
@@ -117,6 +117,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     }
     event.preventDefault();
     event.stopPropagation();
+    void loadDragPreview();
     const host = shell()!;
     const root = host.closest<HTMLElement>(".chat, .new-session-page") ?? host.parentElement!;
     const start = host.getBoundingClientRect().width;
@@ -125,7 +126,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     let moved = false;
     const finish = (save: boolean) => {
       dragging = false;
-      previewChatThreadWidth(undefined);
+      previewDrag({ thread: undefined });
       if (save && moved && Math.abs(width - start) >= 3) {
         commit(`${width}px`);
       }
@@ -138,7 +139,7 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
         }
         moved = true;
         width = clampWidth(start - 2 * delta);
-        previewChatThreadWidth({ root, width });
+        previewDrag({ thread: { root, width } });
       },
       end: () => finish(true),
       cancel: () => finish(false),

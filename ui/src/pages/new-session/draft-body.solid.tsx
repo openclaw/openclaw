@@ -15,7 +15,6 @@ import { resolveMessageSender } from "../../lib/chat/sender-label.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { resolveChatDefaultAvatarPlacement } from "../chat/components/chat-author-avatar.ts";
-import { chatThreadWidthReader } from "../chat/components/chat-thread-width-preview.ts";
 import type { buildLocalUserMessage } from "../chat/user-message-content.ts";
 
 registerEnglishCatalog(registerNewSessionSetupEnglish);
@@ -37,11 +36,7 @@ export function CreationComposerLoading() {
       aria-label={t("common.loading")}
       aria-busy="true"
     >
-      <div
-        ref={chatThreadWidthReader()}
-        class="creation-composer__loading skeleton"
-        aria-hidden="true"
-      />
+      <div class="creation-composer__loading skeleton" aria-hidden="true" />
     </section>
   );
 }
@@ -134,10 +129,7 @@ export function NewSessionBody(props: NewSessionBodyProps) {
             >
               <Loading
                 fallback={
-                  <div
-                    ref={chatThreadWidthReader("max-width")}
-                    class="new-session-page__starting chat-thread-inner"
-                  >
+                  <div class="new-session-page__starting chat-thread-inner">
                     <div class="chat-group user chat-group--with-footer">
                       <div class="chat-group-messages">
                         <div

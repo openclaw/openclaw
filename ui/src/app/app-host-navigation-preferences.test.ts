@@ -3,6 +3,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { createShellOwner, mountShellView, settleShell } from "./app-host-solid.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
+import { loadDragPreview } from "./drag-preview.ts";
 import { NAVIGATION_RAIL_WIDTH } from "./navigation-surface.ts";
 import { loadSettings, settingsKeyForGateway } from "./settings.ts";
 
@@ -12,6 +13,7 @@ describe("sidebar preferences across tabs", () => {
   it.each([false, true])(
     "preserves another tab's agent pin when resizing (storage event delivered: %s)",
     async (deliverStorageEvent) => {
+      await loadDragPreview();
       vi.useFakeTimers();
       vi.stubGlobal("innerWidth", 1280);
       vi.stubGlobal("requestIdleCallback", vi.fn());

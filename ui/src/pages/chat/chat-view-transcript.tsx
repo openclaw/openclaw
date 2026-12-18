@@ -5,7 +5,6 @@ import type { ChatProps, ChatViewFrame } from "./chat-view-frame.ts";
 import { CompactAttachmentCard } from "./components/chat-attachment-card-solid.tsx";
 import { MessageImages } from "./components/chat-message-deferred.tsx";
 import { ChatThread } from "./components/chat-thread-view.tsx";
-import { chatThreadWidthReader } from "./components/chat-thread-width-preview.ts";
 
 export type ChatTranscriptInput = {
   props: ChatProps;
@@ -37,11 +36,7 @@ export function ChatTranscript(input: ChatTranscriptInput) {
     >
       <Show when={input.props.catalogPreviewImage} keyed>
         {(image) => (
-          <figure
-            ref={chatThreadWidthReader("max-width")}
-            class="chat-thread-inner"
-            aria-label={image.name}
-          >
+          <figure class="chat-thread-inner" aria-label={image.name}>
             <MessageImages
               images={[
                 {

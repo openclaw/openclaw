@@ -12,16 +12,9 @@ type PointerDragSession = {
   target: HTMLElement;
   handlers: PointerDragHandlers;
   stops: Array<() => void>;
-  pending?: PointerEvent;
-  frame: number;
 };
 
-type PointerDragOptions = {
-  cancelOnEscape?: boolean;
-  coalesceMoves?: boolean;
-};
-
-export function createPointerDrag(options?: PointerDragOptions) {
+export function createPointerDrag(options?: { cancelOnEscape: boolean }) {
   let active: PointerDragSession | undefined;
   let disposed = false;
 
@@ -35,13 +28,7 @@ export function createPointerDrag(options?: PointerDragOptions) {
     if (current.target.hasPointerCapture(current.pointerId)) {
       current.target.releasePointerCapture(current.pointerId);
     }
-    current.target.ownerDocument.defaultView?.cancelAnimationFrame(current.frame);
-    const pending = current.pending;
-    current.pending = undefined;
     if (event) {
-      if (pending) {
-        current.handlers.move(pending);
-      }
       current.handlers.end(event);
     } else {
       current.handlers.cancel();
@@ -73,29 +60,12 @@ export function createPointerDrag(options?: PointerDragOptions) {
         target,
         handlers,
         stops: [],
-        frame: 0,
       };
       const owns = (next: PointerEvent) =>
         active === current && next.pointerId === current.pointerId;
-      const move = (next: PointerEvent) => {
-        if (!options?.coalesceMoves) {
-          handlers.move(next);
-          return;
-        }
-        if (!current.pending) {
-          current.frame = view.requestAnimationFrame(() => {
-            const pending = current.pending;
-            current.pending = undefined;
-            if (pending && active === current) {
-              handlers.move(pending);
-            }
-          });
-        }
-        current.pending = next;
-      };
       active = current;
       current.stops = [
-        listen(view, "pointermove", (next) => owns(next) && move(next)),
+        listen(view, "pointermove", (next) => owns(next) && handlers.move(next)),
         listen(view, "pointerup", (next) => owns(next) && finish(next)),
         listen(view, "pointercancel", (next) => owns(next) && finish()),
         listen(target, "lostpointercapture", (next) => owns(next) && finish()),

@@ -51,7 +51,6 @@ import { focusChatComposerFromKeydown } from "../chat/chat-pane-shared.ts";
 import { chatStartupStatusLabel } from "../chat/chat-run-startup.ts";
 import { ChatPermissionPicker } from "../chat/components/chat-permission-picker.tsx";
 import { installChatComposerPickerDismissal } from "../chat/components/chat-picker-overlay.ts";
-import { chatThreadWidthReader } from "../chat/components/chat-thread-width-preview.ts";
 import { ComposerDictationStatus } from "../chat/components/chat-voice-activity.tsx";
 import { resolveAssistantDisplayAvatar } from "../chat/components/chat-welcome.ts";
 import { DirectDictationView } from "../chat/components/direct-dictation-view.tsx";
@@ -224,7 +223,9 @@ function DraftBlock(props: {
   return (
     <div
       class="new-session-page__draft"
-      ref={[(element) => (root = element), chatThreadWidthReader()]}
+      ref={(element) => {
+        root = element;
+      }}
       aria-busy={props.submitting ? "true" : "false"}
       onCompositionStart={() => props.page().titlePreparation?.setComposing(true)}
       onCompositionEnd={() => props.page().titlePreparation?.setComposing(false)}

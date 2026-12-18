@@ -1,6 +1,7 @@
-import { createRoot, flush } from "solid-js";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
+import { loadDragPreview } from "../../app/drag-preview.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -13,7 +14,6 @@ import {
 } from "./components/chat-composer-dom.ts";
 import { prepareComposerWidthEdge } from "./components/chat-composer-width-ref.tsx";
 import { resetChatComposerState } from "./components/chat-composer.tsx";
-import { chatThreadWidthReader } from "./components/chat-thread-width-preview.ts";
 import baseStyles from "../../styles/base.css?inline";
 import surfaceStyles from "../../styles/chat/composer-surface.css?inline";
 import composerStyles from "../../styles/chat/composer.css?inline";
@@ -337,7 +337,7 @@ describe("composer layout", () => {
 
   describe("border width control", () => {
     beforeEach(async () => {
-      await prepareComposerWidthEdge();
+      await Promise.all([prepareComposerWidthEdge(), loadDragPreview()]);
     });
 
     function startDrag(edge: HTMLElement, clientX: number) {
@@ -376,13 +376,6 @@ describe("composer layout", () => {
           container.replaceWith(root);
           root.querySelector(".chat-footer")!.append(container);
           container.style.display = "contents";
-          const column = root.querySelector<HTMLElement>(".chat-thread-inner")!;
-          onTestFinished(
-            createRoot((dispose) => {
-              chatThreadWidthReader("max-width")(column);
-              return dispose;
-            }),
-          );
         }
         root.style.setProperty("--chat-thread-max-width", width ?? "");
         renderComposerInto(container, props);

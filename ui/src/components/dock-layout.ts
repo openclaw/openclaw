@@ -1,10 +1,7 @@
+import { previewDrag } from "../app/drag-preview.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
 import { reserveRightDock } from "../lib/right-dock-width.ts";
 import type { DockPanelLayoutStore, DockPanelPlacement } from "./dock-panel-layout.ts";
-import {
-  startDockReservationPreview,
-  type DockReservationPreview,
-} from "./dock-reservation-preview.ts";
 
 export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   layout: DockPanelLayoutStore<TDock>;
@@ -21,13 +18,16 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
   let suppressed = false;
   let persistedOpen = false;
   let stopResize: (() => void) | undefined;
-  let preview: DockReservationPreview | undefined;
+  let preview = false;
   const clearPreview = () => {
-    preview?.clear();
-    preview = undefined;
+    if (preview) {
+      preview = false;
+      previewDrag({ dock: undefined });
+    }
   };
   const isFullscreen = () => deps.isFullscreen?.() === true;
   const reservesViewport = () => !isFullscreen() && !deps.isEmbedded?.();
+  const previewable = () => dock.open && deps.isAvailable() && reservesViewport();
   let preferredWidth = deps.layout.defaults.width;
   let ownsReservation = false;
   const reservation = {
@@ -211,7 +211,7 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     syncReservation() {
-      if (preview && dock.open && deps.isAvailable() && reservesViewport()) {
+      if (preview && previewable()) {
         return;
       }
       clearPreview();
@@ -251,14 +251,9 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
         preferredWidth = next;
       }
       const side = sidebar ? "right" : dock.dock;
-      if (
-        (side === "bottom" || side === "right") &&
-        reservesViewport() &&
-        deps.isAvailable() &&
-        dock.open
-      ) {
-        preview ??= startDockReservationPreview(deps.reservationPrefix);
-        preview.apply(side, sidebar?.width ?? next);
+      if ((side === "bottom" || side === "right") && previewable()) {
+        preview = true;
+        previewDrag({ dock: { prefix: deps.reservationPrefix, side, px: sidebar?.width ?? next } });
       }
       deps.onResize?.();
       deps.notify();

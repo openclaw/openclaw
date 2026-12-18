@@ -1,12 +1,12 @@
-import { createRoot, flush } from "solid-js";
+import { flush } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { loadDragPreview } from "../app/drag-preview.ts";
 import { shellContentStyle } from "../app/shell-content-style.ts";
 import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { createDockLayout } from "./dock-layout.ts";
 import { assistantPanelLayout, browserPanelLayout } from "./dock-panel-layout.ts";
 import { nativeDockPanelCss as dockStyles } from "./dock-panel-styles.ts";
-import { shellDockReservationReader, shellDockReservations } from "./dock-reservation-preview.ts";
 import assistantStyles from "../styles/assistant-panel.css?inline";
 import layoutStyles from "../styles/layout.css?inline";
 import browserStyles from "./browser/browser-panel.css?inline";
@@ -16,16 +16,22 @@ afterEach(() => document.body.replaceChildren());
 
 it("keeps Home and the browser side by side while dragging either divider", async () => {
   await page.viewport(1600, 900);
+  await loadDragPreview();
   const content = document.createElement("main");
+  content.className = "content";
   const shell = document.createElement("div");
-  applyShellDockReservations(shell);
-  shell.innerHTML = "<style>main { margin-right: var(--shell-dock-reserve-right); }</style>";
+  shell.className = "shell";
+  shell.innerHTML = `<style>
+    .shell {
+      --shell-dock-reserve-right: calc(
+        var(--oc-terminal-reserve-right, 0px) + var(--oc-browser-reserve-right, 0px) +
+          var(--oc-link-reader-reserve-right, 0px) + var(--oc-assistant-reserve-right, 0px)
+      );
+    }
+    .content { margin-right: var(--shell-dock-reserve-right); }
+  </style>`;
   shell.append(content);
   document.body.append(shell);
-  const dispose = createRoot((stop) => {
-    shellDockReservationReader((side, total) => ({ [`margin-${side}`]: total }))(content);
-    return stop;
-  });
   const sidebar = { width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() };
   const common = { notify: () => {}, isAvailable: () => true };
   const home = createDockLayout({
@@ -59,15 +65,8 @@ it("keeps Home and the browser side by side while dragging either divider", asyn
   } finally {
     browser.dispose();
     home.dispose();
-    dispose();
   }
 });
-
-function applyShellDockReservations(shell: HTMLElement) {
-  for (const [name, value] of Object.entries(shellDockReservations)) {
-    shell.style.setProperty(name, value);
-  }
-}
 
 function applyContentStyle(
   content: HTMLElement,
@@ -124,7 +123,6 @@ it("releases the previous page's right dock before laying out a session", () => 
   shell.className = "shell";
   shell.style.width = "820px";
   shell.style.setProperty("--oc-browser-reserve-right", "380px");
-  applyShellDockReservations(shell);
   const content = document.createElement("main");
   content.className = "content";
   shell.append(content);
@@ -142,7 +140,6 @@ it("reserves the restored width immediately until the Browser publishes its own 
   const shell = document.createElement("div");
   shell.className = "shell";
   shell.style.width = "1280px";
-  applyShellDockReservations(shell);
   shell.style.setProperty("--shell-nav-width", "52px");
   const content = document.createElement("main");
   content.className = "content";
@@ -163,7 +160,6 @@ it("keeps the drawer layout's main frame anchored as Chat takes over the topbar"
   shell.className = "shell shell--mobile-nav shell--chat";
   shell.style.cssText =
     "width:820px;--shell-content-height:930px;--shell-nav-width:0px;--shell-topbar-height:58px;--oc-browser-reserve-right:380px";
-  applyShellDockReservations(shell);
   const content = document.createElement("main");
   content.className = "content content--chat content--new-session";
   applyContentStyle(content, {
@@ -194,7 +190,6 @@ it("offsets Home by the same restored Browser width as the page before mount", a
   const shell = document.createElement("div");
   shell.className = "shell shell--browser-restore";
   shell.style.cssText = "width:1540px;--shell-nav-width:52px;--oc-assistant-reserve-right:400px";
-  applyShellDockReservations(shell);
   const content = document.createElement("main");
   content.className = "content";
   const home = document.createElement("section");

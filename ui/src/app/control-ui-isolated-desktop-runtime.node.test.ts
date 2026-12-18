@@ -24,16 +24,6 @@ function routePreloads(html: string, route: "chat" | "new"): string[] {
   return [...template![1]!.matchAll(/href="\.\/([^"]+)"/gu)].map((match) => match[1]!);
 }
 
-it("keeps width previews shared instead of importing New Session during Chat boot", () => {
-  const shared = controlUiCodeSplitting.groups.find(
-    (group) => group.name === "control-ui-boot-shared",
-  );
-  const preview = fileURLToPath(
-    new URL("../pages/chat/components/chat-thread-width-preview.ts", import.meta.url),
-  );
-  expect(shared?.test(preview)).toBe(true);
-});
-
 async function buildFixture(
   root: string,
   outDir: string,

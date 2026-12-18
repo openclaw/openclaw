@@ -21,7 +21,6 @@ import { ChatComposer, resetChatComposerState } from "./components/chat-composer
 import { ChatPaneHeader } from "./components/chat-pane-header.tsx";
 import type { ChatPaneHeaderProps } from "./components/chat-pane-header.types.ts";
 import { ChatPaneMobileHeader } from "./components/chat-pane-mobile-header.tsx";
-import { chatThreadWidthReader } from "./components/chat-thread-width-preview.ts";
 import { ChatWorkingIndicator } from "./components/chat-working-indicator.tsx";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
@@ -197,10 +196,7 @@ function PendingSessionCreateContent(
               }
             : undefined,
         renderDraft: () => (
-          <div
-            ref={chatThreadWidthReader("max-width")}
-            class="new-session-page__starting chat-thread-inner"
-          >
+          <div class="new-session-page__starting chat-thread-inner">
             <div class="chat-group assistant chat-group--working">
               <div class="chat-group-messages">
                 <ChatWorkingIndicator

@@ -595,7 +595,6 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
                 modules.add("ui/src/plugins/control-ui-actions.ts");
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");
                 modules.add("ui/src/lib/reactive/callback-owner.ts");
-                modules.add("ui/src/pages/chat/components/chat-thread-width-preview.ts");
                 modules.add("ui/src/lib/reactive/visible-poll.ts");
                 modules.add("ui/src/lib/platform-label.ts");
                 modules.add("ui/src/lib/config/config-mutation-runner.ts");

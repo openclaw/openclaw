@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 
-import { createRoot, createSignal } from "solid-js";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { loadDragPreview } from "../app/drag-preview.ts";
 import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { cleanupSolid, mountSolid } from "../test-helpers/mount-solid.ts";
 import { flush } from "../test-helpers/solid-settle.ts";
@@ -9,10 +10,6 @@ import { createStorageMock } from "../test-helpers/storage.ts";
 import { DockResizer } from "./dock-layout-solid.tsx";
 import { createDockLayout, type DockLayout } from "./dock-layout.ts";
 import { createDockPanelLayout, type DockPanelPlacement } from "./dock-panel-layout.ts";
-import {
-  dockPanelReservationReader,
-  shellDockReservationReader,
-} from "./dock-reservation-preview.ts";
 
 function createLayout(
   defaultDock: Exclude<DockPanelPlacement, "main">,
@@ -383,14 +380,7 @@ it("previews a drag on reservation readers and writes <html> once on release", a
   const content = document.querySelector<HTMLElement>(".content")!;
   const browser = document.querySelector<HTMLElement>("openclaw-browser-panel")!;
   const assistant = document.querySelector<HTMLElement>(".assistant-panel")!;
-  const disposeReaders = createRoot((dispose) => {
-    shellDockReservationReader((side, total) => ({
-      [side === "bottom" ? "margin-bottom" : "margin-right"]: total,
-    }))(content);
-    dockPanelReservationReader(["terminal"])(browser);
-    dockPanelReservationReader(["terminal", "browser", "link-reader"])(assistant);
-    return dispose;
-  });
+  await loadDragPreview();
   const host = { notify: vi.fn() };
   const controller = createDock("terminal", host);
   controller.connect();
@@ -422,7 +412,6 @@ it("previews a drag on reservation readers and writes <html> once on release", a
     expect(element.getAttribute("style") ?? "").toBe("");
   }
   setRoot.mockRestore();
-  disposeReaders();
   home.dispose();
   controller.dispose();
   unmount();
