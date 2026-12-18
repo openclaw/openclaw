@@ -34,7 +34,7 @@ import { TRIAL_BUDGET_MS, writeLauncher } from "./launcher.js";
 import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
-import type * as TargetModule from "./target.js";
+import * as TargetModule from "./target.js";
 
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
@@ -62,7 +62,7 @@ const localRun = vi.hoisted((): Pick<UpdateRunRecord, "status" | "phase" | "orig
 }));
 const packageTarget = vi.hoisted(() => ({ version: "" }));
 const confirmDowngrade = vi.hoisted(() =>
-  vi.fn<() => Promise<"confirmed" | "cancelled" | "confirmation-required">>(),
+  vi.fn<typeof UpdateCliShared.requestUpdateDowngradeConfirmation>(),
 );
 const gatewayRunId = vi.hoisted(() => "e901d247-3929-4f73-94ef-0e54efbcfb73");
 const createRun = vi.hoisted(() => vi.fn(async () => ({ runId: gatewayRunId })));
@@ -78,6 +78,10 @@ vi.mock("../config/mutate.js", async (importOriginal) => ({
 vi.mock("../cli/update-cli/shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof UpdateCliShared>()),
   requestUpdateDowngradeConfirmation: confirmDowngrade,
+}));
+vi.mock("../cli/update-cli/update-command-git.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/update-cli/update-command-git.js")>()),
+  inspectGitDryRunTargetSchemaVersions: async () => ({ version: packageTarget.version }),
 }));
 vi.mock("./target.js", async (importOriginal) => ({
   ...(await importOriginal<typeof TargetModule>()),
@@ -1022,17 +1026,28 @@ it("refuses --no-restart from another checkout before preparation or creating a 
   expect(prepared).toEqual([]);
 });
 
-it("lets an accessible Gateway take over an opaque first-conversion owner", async () => {
-  vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
-    new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
-  );
-  runsGet.push(() => ({
-    run: { status: "succeeded", phase: "finished", steps: [], after: {}, origin: {} },
-  }));
-  await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
-  expect(sent).toEqual([{}]);
-  expect(prepared).toEqual([]);
-});
+it.each([undefined, "a".repeat(40)])(
+  "lets an accessible Gateway take over an opaque first-conversion owner (sha=%s)",
+  async (sha) => {
+    const error = new installationIdentity.UnverifiedForegroundUpdateOwnerError(123);
+    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(error);
+    vi.spyOn(installationIdentity, "readGitPinInstallation").mockRejectedValueOnce(error);
+    confirmDowngrade.mockResolvedValueOnce("confirmed");
+    runsGet.push(() => ({
+      run: { status: "succeeded", phase: "finished", steps: [], after: {}, origin: {} },
+    }));
+    await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root, sha });
+    expect(sent).toEqual([
+      sha ? { target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha } } : {},
+    ]);
+    if (sha) {
+      expect(confirmDowngrade).toHaveBeenCalledWith(
+        expect.objectContaining({ currentVersion: "an unknown Gateway version" }),
+      );
+    }
+    expect(prepared).toEqual([]);
+  },
+);
 
 it.each([{ restart: false }, { restart: true, tag: "beta" }])(
   "refuses opaque foreground ownership when RPC cannot carry the update: %j",
@@ -1101,6 +1116,7 @@ it.each([
 ] as const)(
   "requires $kind downgrade consent before admission (yes=$yes, decision=$decision)",
   async ({ kind, yes, decision, code }) => {
+    const resolve = vi.spyOn(TargetModule, "resolveTarget");
     install.kind = kind;
     packageTarget.version = kind === "git" ? VERSION : "2000.1.1";
     if (kind === "git") {
@@ -1128,6 +1144,9 @@ it.each([
       expect(mutateConfig).not.toHaveBeenCalled();
       expect(prepared).toEqual([]);
       expect(sent).toEqual([]);
+      if (kind === "git") {
+        expect(resolve).not.toHaveBeenCalled();
+      }
       expect(json).toHaveBeenCalledWith({
         status: "skipped",
         reason: decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required",
@@ -1135,6 +1154,45 @@ it.each([
     }
   },
 );
+
+it("bounds downgrade consent by the overall update timeout", async () => {
+  vi.useFakeTimers();
+  install.kind = "package";
+  packageTarget.version = "2000.1.1";
+  const promptStarted = Promise.withResolvers<void>();
+  let signal: AbortSignal | undefined;
+  let finishPrompt: (() => void) | undefined;
+  confirmDowngrade.mockImplementationOnce((params) => {
+    signal = params.signal;
+    promptStarted.resolve();
+    return new Promise<"cancelled">((resolve) => {
+      finishPrompt = () => resolve("cancelled");
+      signal?.addEventListener("abort", finishPrompt, { once: true });
+    });
+  });
+  const outcome = runReleaseUpdateCli({
+    json: false,
+    restart: true,
+    runningRoot: root,
+    timeoutMs: 5_000,
+  }).then(
+    () => null,
+    (error: unknown) => error,
+  );
+  await promptStarted.promise;
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(signal?.aborted).toBe(true);
+    expect(await outcome).toMatchObject({
+      message: expect.stringContaining("did not finish in time"),
+    });
+    expect(sent).toEqual([]);
+    expect(prepared).toEqual([]);
+  } finally {
+    finishPrompt?.();
+    await outcome;
+  }
+});
 
 it("prepares locally when the local Gateway has no usable credentials", async () => {
   missingCredentials.enabled = true;

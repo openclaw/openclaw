@@ -48,6 +48,7 @@ import {
   gitPinDowngradeRisk,
   isNodeOnlyUpdateInstallation,
   readGitPinInstallation,
+  UnverifiedForegroundUpdateOwnerError,
 } from "../../update/installation-identity.js";
 import { checkGatewayReleasePin } from "../../update/preflight.js";
 import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
@@ -271,7 +272,12 @@ export async function previewUpdateCommand(params: {
     const canReadHistory = !params.malformedConfig && Boolean(getScopedDatabaseEngineSelection());
     const run = canReadHistory ? getUpdateRun(params.runId, { env: opts.run?.env }) : undefined;
     const serving = preflight.gitPin
-      ? await readGitPinInstallation(target.root, opts.run?.env)
+      ? await readGitPinInstallation(target.root, opts.run?.env).catch((error: unknown) => {
+          if (error instanceof UnverifiedForegroundUpdateOwnerError) {
+            return { version: null };
+          }
+          throw error;
+        })
       : null;
     const currentVersion = preflight.gitPin
       ? serving

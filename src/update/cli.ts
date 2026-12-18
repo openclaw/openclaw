@@ -13,6 +13,7 @@ import {
   type UpdateCommandOptions,
 } from "../cli/update-cli/shared.js";
 import { findSystemServicePackageUnit } from "../cli/update-cli/update-command-admit-service-account.js";
+import { inspectGitDryRunTargetSchemaVersions } from "../cli/update-cli/update-command-git.js";
 import { readGatewayServiceState, resolveGatewayService } from "../daemon/service.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import {
@@ -330,31 +331,55 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     const { status } = await installStatus();
     if (status.installKind === "package" || switchingToPackage || needsUpstream) {
       const kind = status.installKind === "git" && !switchingToPackage ? "git" : "package";
-      const selected = await resolveTarget({
-        kind,
-        channel: resolveEffectiveUpdateChannel({
-          configChannel: opts.channel ?? opts.storedChannel,
-          currentVersion: VERSION,
-          installKind: kind,
-        }).channel,
-        checkout: opts.runningRoot,
-        sha: kind === "git" ? opts.sha : undefined,
-        tag: opts.tag,
-        timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
-      });
-      const owner = kind === "git" ? await readGitPinInstallation(opts.runningRoot) : undefined;
+      const selected =
+        kind === "git"
+          ? await inspectGitDryRunTargetSchemaVersions({
+              root: opts.runningRoot,
+              channel: "dev",
+              devTarget: opts.sha ? { mode: "detached", ref: opts.sha } : undefined,
+              timeoutMs: requireUpdateBudget(deadline),
+            })
+          : await resolveTarget({
+              kind,
+              channel: resolveEffectiveUpdateChannel({
+                configChannel: opts.channel ?? opts.storedChannel,
+                currentVersion: VERSION,
+                installKind: kind,
+              }).channel,
+              tag: opts.tag,
+              timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+            });
+      const owner =
+        kind === "git"
+          ? await readGitPinInstallation(opts.runningRoot).catch((error: unknown) => {
+              if (
+                error instanceof UnverifiedForegroundUpdateOwnerError &&
+                opts.restart &&
+                !prepareLocally
+              ) {
+                return { version: null };
+              }
+              throw error;
+            })
+          : undefined;
       const currentVersion = owner ? owner.version : VERSION;
       const downgradeRisk =
         kind === "git"
           ? gitPinDowngradeRisk(currentVersion, selected.version) !== false
-          : (compareSemverStrings(VERSION, selected.version) ?? 0) > 0;
+          : (compareSemverStrings(VERSION, selected.version ?? "") ?? 0) > 0;
       if (downgradeRisk) {
+        const controller = new AbortController();
+        const cancelDeadline = scheduleAbsoluteDeadline(deadline.at, () =>
+          controller.abort(deadline.expired),
+        );
         const decision = await requestUpdateDowngradeConfirmation({
           json: opts.json,
           currentVersion: currentVersion ?? "an unknown Gateway version",
-          targetVersion: selected.version,
-          tag: opts.sha ?? opts.tag ?? selected.version,
-        });
+          targetVersion: selected.version ?? null,
+          tag: opts.sha ?? opts.tag ?? selected.version ?? "latest",
+          signal: controller.signal,
+        }).finally(cancelDeadline);
+        requireUpdateBudget(deadline);
         if (decision !== "confirmed") {
           const reason = decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required";
           if (opts.json) {
