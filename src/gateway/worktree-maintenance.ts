@@ -96,6 +96,7 @@ export function startWorktreeMaintenance(params: {
   );
   let manifestSweepPending = true;
   let nextRemovalAt = 0;
+  let pressureBackoffUntil = 0;
   const scratchCursor: ScratchCleanupCursor = {};
   const scratchDeferred = new Error("host IO pressure");
   const hasIoPressure = createHostIoPressureProbe();
@@ -135,6 +136,31 @@ export function startWorktreeMaintenance(params: {
     progress?: ManagedWorktreeGcReceipt,
   ) => {
     let reported = false;
+    const pressureWait = async (delayMs: number) => {
+      const pausedAt = scheduler.now();
+      if (progress) {
+        const pressure = (progress.removalPressure ??= {
+          waits: 0,
+          waitedMs: 0,
+          waitingSince: null,
+        });
+        pressure.waits += 1;
+        pressure.waitingSince ??= pausedAt;
+        if (!reported && pausedAt - pressure.waitingSince >= PRESSURE_WAIT_REPORT_MS) {
+          reported = true;
+          params.onError(
+            `Managed worktree removal has waited ${Math.round((pausedAt - pressure.waitingSince) / 60_000)} min for host IO pressure to clear: removed ${progress.removed.length} so far, pressure waits ${pressure.waits}`,
+          );
+        }
+      }
+      try {
+        await pause(delayMs, wake);
+      } finally {
+        if (progress?.removalPressure) {
+          progress.removalPressure.waitedMs += scheduler.now() - pausedAt;
+        }
+      }
+    };
     try {
       for (;;) {
         assertCurrent();
@@ -143,7 +169,11 @@ export function startWorktreeMaintenance(params: {
         }
         const remaining = nextRemovalAt - scheduler.now();
         if (remaining > 0) {
-          await pause(remaining, wake);
+          if (scheduler.now() < pressureBackoffUntil) {
+            await pressureWait(Math.min(remaining, pressureBackoffUntil - scheduler.now()));
+          } else {
+            await pause(remaining, wake);
+          }
           continue;
         }
         if (await hasIoPressure()) {
@@ -151,29 +181,7 @@ export function startWorktreeMaintenance(params: {
           if (deadline !== undefined) {
             return false;
           }
-          const pausedAt = scheduler.now();
-          if (progress) {
-            const pressure = (progress.removalPressure ??= {
-              waits: 0,
-              waitedMs: 0,
-              waitingSince: null,
-            });
-            pressure.waits += 1;
-            pressure.waitingSince ??= pausedAt;
-            if (!reported && pausedAt - pressure.waitingSince >= PRESSURE_WAIT_REPORT_MS) {
-              reported = true;
-              params.onError(
-                `Managed worktree removal has waited ${Math.round((pausedAt - pressure.waitingSince) / 60_000)} min for host IO pressure to clear: removed ${progress.removed.length}, eligible ${progress.eligibleCount}, pressure waits ${pressure.waits}`,
-              );
-            }
-          }
-          try {
-            await pause(PRESSURE_BACKOFF_MS, wake);
-          } finally {
-            if (progress?.removalPressure) {
-              progress.removalPressure.waitedMs += scheduler.now() - pausedAt;
-            }
-          }
+          await pressureWait(PRESSURE_BACKOFF_MS);
           continue;
         }
         assertCurrent();
@@ -356,7 +364,8 @@ export function startWorktreeMaintenance(params: {
                   }
                 }
                 if (scratchPressure) {
-                  nextRemovalAt = Math.max(nextRemovalAt, scheduler.now() + PRESSURE_BACKOFF_MS);
+                  pressureBackoffUntil = scheduler.now() + PRESSURE_BACKOFF_MS;
+                  nextRemovalAt = Math.max(nextRemovalAt, pressureBackoffUntil);
                 }
                 sweepPending = false;
                 const result = await managedWorktrees.gc({

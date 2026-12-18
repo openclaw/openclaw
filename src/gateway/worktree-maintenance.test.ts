@@ -575,13 +575,27 @@ it.each(["checkout", "template", "orphan"])(
       removed();
       return completedResult();
     });
-    fixture.start().request();
+    const owner = fixture.start();
+    const { jobId } = owner.request();
     void fixture.run();
     await vi.waitFor(() => expect(gc).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(owner.request({ jobId }).removalPressure).toEqual({
+        waits: 1,
+        waitedMs: 0,
+        waitingSince: 0,
+      }),
+    );
     await fixture.clock.advanceBy(299_999);
     expect(removed).not.toHaveBeenCalled();
     await fixture.clock.advanceBy(1);
     await vi.waitFor(() => expect(removed).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
+    expect(fixture.onComplete.mock.calls[0]![0].removalPressure).toEqual({
+      waits: 1,
+      waitedMs: 300_000,
+      waitingSince: null,
+    });
   },
 );
 
@@ -776,7 +790,7 @@ it("records host pressure removal waits on the receipt and reports an hour-long 
     await vi.waitFor(() => expect(owner.request({ jobId }).removalPressure?.waits).toBe(waits));
   }
   expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(
-    "Managed worktree removal has waited 60 min for host IO pressure to clear: removed 0, eligible 0, pressure waits 13",
+    "Managed worktree removal has waited 60 min for host IO pressure to clear: removed 0 so far, pressure waits 13",
   );
   probe.mockResolvedValue(false);
   await fixture.clock.advanceBy(300_000);

@@ -1026,7 +1026,7 @@ Cleanup progress and JSON output report running totals for the current sweep. `e
 
 `idleSkips` counts live checkouts the idle pass did not consider: `notIdle` for Workboard- and session-owned checkouts still inside their idle window, and `ownerKind` for checkouts whose owner kind is never collected when idle, such as manual worktrees. Neither appears in `issues` or `deferredCount`.
 
-While host IO pressure holds a removal, `removalPressure` reports `waits` (five-minute backoffs started), `waitedMs` (time spent in them), and `waitingSince` (when the current wait began, or `null` once removal resumes). A removal that has waited an hour for pressure to clear logs one error with the sweep's removed and eligible counts.
+While host IO pressure holds a removal, `removalPressure` reports `waits` (five-minute backoffs started), `waitedMs` (time spent in them), and `waitingSince` (when the current wait began, or `null` once removal resumes). A removal that has waited an hour for pressure to clear logs one error with the sweep's removed count. A removal postponed because scratch cleanup observed pressure counts as a pressure wait too.
 
 The list keeps the first 64 current failures. Remaining slots go to interrupted creations retained for recovery, then to other issues. A new failure can displace a retained creation from the list. Its path stays in `retiredCheckoutPaths`, and it still counts toward `failedCount`. If cleanup retires an orphan record and preserves its files, `orphansRetired` and `retiredCheckoutPaths` report that separately. Cleanup counts a checkout as deleted only after removing it.
 
