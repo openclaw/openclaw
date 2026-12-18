@@ -672,4 +672,4 @@ surfaces remain the recovery path for archived threads.
 
 ## Related
 
-- [Codex supervision](/plugins/codex-supervision) - the user-facing guide for this spec
+- [Codex supervision](https://docs.openclaw.ai/plugins/codex-supervision) - the user-facing guide for this spec

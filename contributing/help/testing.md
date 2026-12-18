@@ -77,4 +77,4 @@ resolves. Each entry points at the page that now holds the content.
 - [Testing live](testing-live.md)
 - [Testing updates and plugins](testing-updates-plugins.md)
 - [CI](https://docs.openclaw.ai/ci)
-- [OpenClaw agent runtime workflow](https://docs.openclaw.ai/openclaw-agent-runtime) - the build, test, and live-validation loop for agent runtime code in `src/agents/`
+- [OpenClaw agent runtime workflow](../openclaw-agent-runtime.md) - the build, test, and live-validation loop for agent runtime code in `src/agents/`

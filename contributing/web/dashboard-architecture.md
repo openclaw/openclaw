@@ -10,8 +10,8 @@ doc-schema-version: 1
 Session dashboards are persistent widget boards attached to a session. This
 reference covers their ownership, sandbox and capability boundaries, storage,
 and Gateway protocol. For the operator workflow, see
-[Session Dashboards](/web/dashboards). For the widget authoring API, see
-[Show widget](/tools/show-widget).
+[Session Dashboards](https://docs.openclaw.ai/web/dashboards). For the widget authoring API, see
+[Show widget](https://docs.openclaw.ai/tools/show-widget).
 
 ## Vision
 
@@ -203,11 +203,11 @@ Shared hosting infrastructure:
   stylesheets, and fonts in the document, proxy, and direct-response policies.
   This is independent of `connect-src` and host-tool grants. Third-party code
   runs with the widget's content and granted capabilities; asset URLs must not
-  contain private data. See [Libraries and fonts](/tools/show-widget#libraries-and-fonts).
+  contain private data. See [Libraries and fonts](https://docs.openclaw.ai/tools/show-widget#libraries-and-fonts).
 - **Grants.** HTML widgets declaring nothing render immediately
   (sandboxed, `default-src 'none'`, prompt sends individually confirmed).
   Declared capabilities and interactive MCP Apps follow an explicit
-  [session permission mode](/gateway/permission-modes). **Full access** grants.
+  [session permission mode](https://docs.openclaw.ai/gateway/permission-modes). **Full access** grants.
   **Auto-review** uses an AI reviewer and rejects anything it does not allow.
   **Ask me** shows **Allow**/**Reject**. **Read only** rejects. Without an
   explicit session mode, the equivalent configured exec approval policy applies.
@@ -282,7 +282,7 @@ never fetches or relays its content. Passive gallery previews never mount the fr
 Website widgets do not use the HTML document sandbox or its capability grants.
 That owner continues to block descendant frames. A full-width website can fill
 the existing expanded dashboard; shared grids retain their ordinary sizing.
-See [Show a website fullscreen](/web/dashboards#show-a-website-fullscreen).
+See [Show a website fullscreen](https://docs.openclaw.ai/web/dashboards#show-a-website-fullscreen).
 
 ### Browser dashboards
 
@@ -345,7 +345,7 @@ presentation. The existing source-kind enum and plugin registrations are unchang
 Same-name report updates retain the `session:report` content owner. Converting an
 HTML widget requires an explicit remove followed by creation, with no automatic
 migration. Prefer reports for pinned data summaries. Keep HTML for arbitrary
-interactive or inline content. See the [report schema and example](/tools/show-widget#native-dashboard-reports).
+interactive or inline content. See the [report schema and example](https://docs.openclaw.ai/tools/show-widget#native-dashboard-reports).
 
 ### Plugin capability declarations
 
@@ -440,7 +440,7 @@ approved response fields. Removing one caller does not invalidate
 another authorized caller's result. Failed refreshes log sanitized guidance and
 evict the old result; the next read retries through the normal error boundary.
 Failed transport reads are not cached as success. See the
-[authoring contract and example](/tools/show-widget#read-github-actions-runs).
+[authoring contract and example](https://docs.openclaw.ai/tools/show-widget#read-github-actions-runs).
 
 ### Modeled residual: WebRTC data channels
 
@@ -521,7 +521,7 @@ Board state lives in `agents/<agentId>/agent/openclaw-agent.sqlite`:
 The source table definitions, constraints, and indexes are in
 `src/state/openclaw-agent-schema.sql`. The board schema setup and repair path is
 `src/state/openclaw-agent-board-schema.ts`. Runtime reads and writes are owned by
-`src/boards/sqlite-board-store.ts`. See [Database schemas](/reference/database-schemas)
+`src/boards/sqlite-board-store.ts`. See [Database schemas](https://docs.openclaw.ai/reference/database-schemas)
 for schema versions, migration and downgrade rules, and the review checkpoint for
 material storage changes. Do not use a copied SQL sketch as the schema contract.
 

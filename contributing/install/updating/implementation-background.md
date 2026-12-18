@@ -9,7 +9,7 @@ doc-schema-version: 1
 
 This page preserves implementation details and compatibility notes as optional
 background. The required invariants stay in the
-[update implementation contract](/install/updating#update-implementation-contract).
+[update implementation contract](https://docs.openclaw.ai/install/updating#update-implementation-contract).
 
 ## Implementation notes
 
@@ -331,7 +331,7 @@ The release CLI uses one client deadline for Gateway requests, status polling,
 restart requests, and a capability-consent retry through a replacement Gateway.
 It retains the latest Gateway-acknowledged `runId` through unavailable status and
 CLI errors, and prints the ID at acknowledgement in human output. An ID alone does
-not confirm completion. See [status and history](/cli/update/status-and-history) for
+not confirm completion. See [status and history](https://docs.openclaw.ai/cli/update/status-and-history) for
 JSON output shapes.
 Expiry stops client work and joins connection cleanup; it does not cancel an
 accepted server update or invalidate a published trial. Run `openclaw update status`
@@ -588,7 +588,7 @@ own generation, not the candidate's replacement JSON. This fix must be present
 in the running updater; a newer candidate cannot repair an older updater's
 filesystem-based loader. If an older Git updater fails with a catalog `tables`
 TypeError after activation, preserve its recovery artifacts and use the
-[manual source update procedure](/install/updating/update-methods#source-checkout-servers-reference-script)
+[manual source update procedure](https://docs.openclaw.ai/install/updating/update-methods#source-checkout-servers-reference-script)
 to install a corrected updater before retrying.
 
 After candidate Doctor migrates runtime-pin metadata, activation reads that
@@ -1349,7 +1349,7 @@ one repair claim even when the default per-user store is empty. Recovery checks
 and ordinary update admission remain unchanged. The repairing CLI must contain
 this fix; no lease schema or update protocol change is required. When an older
 CLI is blocked, install a CLI with this fix through the
-[manual procedure](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
+[manual procedure](https://docs.openclaw.ai/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun)
 and run the repair while the Gateway is stopped; a Gateway started during the
 handoff's recovery grace counts as possible handoff work and keeps repair refusing.
 
@@ -1499,7 +1499,7 @@ full `integrity_check` with `--full-integrity-check`. `openclaw update
 
 Copies are always verified: migration backups, rollback images, update
 snapshots, restore validation, and legacy recovery archives. See
-[integrity and recovery](/reference/database-schemas/integrity-and-recovery).
+[integrity and recovery](https://docs.openclaw.ai/reference/database-schemas/integrity-and-recovery).
 
 To request full integrity checking across every table and index during migration:
 
@@ -1560,7 +1560,7 @@ and rollback are lost, and those clients must pair again. A later upgrade rebuil
 that stale local file from restored shared state instead of merging it. PostgreSQL
 installations use an engine-aware driver with local-family capture support, so
 rollback restores the shared and local stores together. See
-[credential migration and recovery](/reference/database-schemas/versioning#local-client-credentials).
+[credential migration and recovery](https://docs.openclaw.ai/reference/database-schemas/versioning#local-client-credentials).
 
 Updates started by 2026.10.4 keep the client credential store's independent
 schema out of the older updater's agent-schema check. Credential-aware updaters

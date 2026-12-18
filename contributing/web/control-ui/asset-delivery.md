@@ -149,7 +149,7 @@ changing the Gateway. Record `PerformanceResourceTiming.nextHopProtocol` or the
 browser network protocol column, connection IDs, request queueing, and the
 reload-to-transcript interval. A TLS URL alone does not establish HTTP/2.
 
-[Managed Tailscale Serve](/gateway/tailscale) keeps a dedicated loopback backend
+[Managed Tailscale Serve](https://docs.openclaw.ai/gateway/tailscale) keeps a dedicated loopback backend
 and owns its ingress provenance. Upstream Tailscale's
 [HTTPS Serve ALPN list](https://github.com/tailscale/tailscale/blob/main/ipn/ipnlocal/cert.go)
 advertises `h2` and `http/1.1`; verify the installed version and actual negotiated
@@ -157,7 +157,7 @@ protocol. Externally managed Serve and ordinary reverse proxies use the separate
 trusted-proxy attribution contract. Do not switch authentication modes, relax
 trusted proxy addresses, or expose a public Funnel route just to test throughput.
 
-The documented [reverse proxy setups](/gateway/trusted-proxy-auth#proxy-setup-examples)
+The documented [reverse proxy setups](https://docs.openclaw.ai/gateway/trusted-proxy-auth#proxy-setup-examples)
 can terminate browser TLS while forwarding HTTP/1.1 and WebSocket upgrades to
 the Gateway. Caddy supports [HTTP/2 and HTTP/3](https://caddyserver.com/docs/caddyfile/options#protocols)
 on the browser side. Availability

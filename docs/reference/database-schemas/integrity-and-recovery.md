@@ -445,7 +445,7 @@ carries across the step (see
 [version migrations keep full verification](#version-migrations-keep-full-verification)),
 full verification stays owed until Doctor or explicit verification runs it. Recorded corruption still requires full
 verification before its quarantine is cleared. See
-[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+[migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 Within the same exclusive Doctor maintenance operation, a recovery-free raw
 backup can supply the pre-mutation QUICK proof once: capture must compare the

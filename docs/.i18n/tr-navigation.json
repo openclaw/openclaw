@@ -920,7 +920,6 @@
         {
           "group": "Teknik başvuru",
           "pages": [
-            "tr/agent-runtime-architecture",
             {
               "group": "Oturum yönetiminin ayrıntıları",
               "pages": [

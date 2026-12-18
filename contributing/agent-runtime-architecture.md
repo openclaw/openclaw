@@ -59,7 +59,7 @@ Resource types not listed in a manifest fall back to discovery of conventional `
 - Plugin harnesses register additional runtime ids (for example `codex`).
 - Runtime policy is model/provider-scoped `agentRuntime.id` config (model entry wins over provider entry). Unset or `default` resolves to `auto`.
 - `auto` selects a registered plugin harness that supports the effective provider route, otherwise the built-in OpenClaw runtime. A provider or model prefix alone never selects a harness.
-- OpenAI may select `codex` implicitly. This happens only for an exact official HTTPS Platform Responses or ChatGPT Responses route with no authored request override. Completions adapters, custom endpoints, and routes with authored request behavior stay on `openclaw`. Plaintext official HTTP endpoints are rejected. See [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
+- OpenAI may select `codex` implicitly. This happens only for an exact official HTTPS Platform Responses or ChatGPT Responses route with no authored request override. Completions adapters, custom endpoints, and routes with authored request behavior stay on `openclaw`. Plaintext official HTTP endpoints are rejected. See [OpenAI implicit agent runtime](https://docs.openclaw.ai/providers/openai/runtimes#implicit-agent-runtime).
 
 ## Model Runtime Generations
 
@@ -79,7 +79,7 @@ Code-mode execution, compaction planning, and file-tool planning use the reusabl
 Its scheduler and task protocol live in the private `@openclaw/worker-runtime`
 package. The OpenClaw host adapter owns native worker creation, resource custody,
 and process accounting. Plugins use the public
-[worker SDK entrypoints](/plugins/sdk-overview/infrastructure#worker-task-admission).
+[worker SDK entrypoints](https://docs.openclaw.ai/plugins/sdk-overview/infrastructure#worker-task-admission).
 
 The package keeps task results, execution settlement, and resource release as
 separate facts. A retained task can return a result while its owner still holds
@@ -146,5 +146,5 @@ An actual provider HTTP 408 retains the provider timeout and fallback policy.
 
 ## Related
 
-- [OpenClaw agent runtime workflow](/openclaw-agent-runtime)
-- [Agent runtimes](/concepts/agent-runtimes)
+- [OpenClaw agent runtime workflow](openclaw-agent-runtime.md)
+- [Agent runtimes](https://docs.openclaw.ai/concepts/agent-runtimes)

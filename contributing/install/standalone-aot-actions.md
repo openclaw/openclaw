@@ -26,7 +26,7 @@ binary’s minimum OS. This experiment does **not** support the Mac app’s macO
 15.0 floor. A separately built and qualified compiler profile is required for
 that release target.
 
-The workflow uses the existing [standalone builder](/install/standalone), including
+The workflow uses the existing [standalone builder](https://docs.openclaw.ai/install/standalone), including
 its complete default plugin selection. C2, original-TypeScript, Intel, Linux,
 and universal application packaging are outside this first workflow. Successful
 version/help smoke is a packaging check, not full runtime qualification.

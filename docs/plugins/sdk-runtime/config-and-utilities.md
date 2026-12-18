@@ -106,7 +106,7 @@ Keep fixed programs as normal source functions, runtime schemas in codegen-free
 validators, and syntax checks in parsers. Declare worker/child entries and runtime
 dependencies; CJS/TS loading does not qualify every transitive host API or worker.
 Metadata discovery still does not execute plugin code. See
-[Runtime execution profiles](/concepts/runtime-profiles).
+[Runtime execution profiles](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 
 ### Process and network utilities
 
