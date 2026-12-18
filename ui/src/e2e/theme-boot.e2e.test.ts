@@ -267,12 +267,15 @@ suite.define(() => {
     ["beacon", false, [255, 194, 51], [0, 0, 0]],
     ["beacon", true, [255, 194, 51], [0, 0, 0]],
     ["crt", true, [232, 232, 232], [17, 17, 17]],
-    ["custom", true, [179, 255, 51], [16, 16, 32]],
+    ["custom", true, [123, 54, 187], [255, 255, 255]],
   ] as const)(
     "uses paired action colors for %s with entry failure=%s",
     async (theme, entry, background, foreground) => {
       const themeScript = await inlineControlUiDocumentTheme("/* control-ui-document-theme */");
-      const palette = normalizeThemePalette("dark", createThemePaletteFixture());
+      const palette = normalizeThemePalette(
+        "dark",
+        createThemePaletteFixture({ primary: "#7b36bb", "primary-foreground": "#ffffff" }),
+      );
       const customTheme = {
         sourceUrl: "https://example.test/theme",
         themeId: "reader-palette",
