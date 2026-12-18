@@ -397,7 +397,7 @@ export type CronStoredJob = Omit<CronJob, "streamExecutionHost" | "payloadSource
   inferenceBinding?: import("./inference-binding.js").CronInferenceBinding;
   systemEventAccount?: "session";
   sourceConversation?: {
-    watchHostProcessId?: string;
+    watchSchedulerId?: string;
     sessionKey: string;
     sessionId: string;
     lifecycleRevision?: string;

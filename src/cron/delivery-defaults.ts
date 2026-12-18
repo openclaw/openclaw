@@ -46,7 +46,7 @@ export function cronDeliveryUsesDefaultDestination(
   const temporary =
     job.createdAtMs === undefined
       ? isTemporaryEventWatch(job)
-      : job.sourceConversation?.watchHostProcessId !== undefined;
+      : job.sourceConversation?.watchSchedulerId !== undefined;
   if (mode !== "announce" || temporary) {
     return false;
   }

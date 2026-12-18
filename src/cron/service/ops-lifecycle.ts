@@ -58,7 +58,7 @@ function subscribeStoreMutations(state: CronServiceState): void {
     }
     for (const job of state.store?.jobs ?? []) {
       const source = job.sourceConversation;
-      if (source?.watchHostProcessId && source.sessionKey === sessionKey) {
+      if (source?.watchSchedulerId && source.sessionKey === sessionKey) {
         const expectedConfigRevision = resolveCronJobConfigRevision(job);
         schedule(
           () => remove(state, job.id, { expectedConfigRevision }),
@@ -107,7 +107,7 @@ export async function start(state: CronServiceState): Promise<void> {
     return;
   }
   for (const job of state.store?.jobs ?? []) {
-    if (isExpiredEventWatch(job)) {
+    if (isExpiredEventWatch(state, job)) {
       await remove(state, job.id, { expectedConfigRevision: resolveCronJobConfigRevision(job) });
     }
   }

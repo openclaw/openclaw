@@ -48,7 +48,7 @@ describe("cron default delivery destination", () => {
     });
     const source = { sessionKey: "agent:main:build", sessionId: "build" };
     const legacy = { ...job, sourceConversation: source };
-    const watch = { ...job, sourceConversation: { ...source, watchHostProcessId: "host" } };
+    const watch = { ...job, sourceConversation: { ...source, watchSchedulerId: "host" } };
     expect(resolveCronDeliveryPlan(legacy, { cronConfig: globalOnly })).toMatchObject(
       globalDelivery,
     );

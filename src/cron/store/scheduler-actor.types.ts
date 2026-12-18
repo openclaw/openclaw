@@ -33,6 +33,7 @@ export type CronSchedulerConfig = {
   missedJobStaggerMs?: number;
   startupDeferredMissedAgentJobDelayMs?: number;
   hostProcessId?: string;
+  schedulerId?: string;
   pluginCommandHosts?: PluginCommandScheduleHost[];
 };
 

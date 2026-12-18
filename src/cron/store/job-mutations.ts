@@ -59,7 +59,7 @@ function applyCronStreamOperatorSource(params: {
 
 type CronJobMutationContext = Pick<
   CronSchedulerConfig,
-  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone" | "hostProcessId"
+  "defaultAgentId" | "cronConfig" | "configuredChannels" | "userTimezone" | "schedulerId"
 > & { nowMs: number };
 
 function commandDeclarationDefinition(job: CronStoredJob): unknown {
@@ -353,16 +353,16 @@ export function planCronJobMutation(
       isTemporaryEventWatch(nextJob) &&
       (mutation.kind === "add" ||
         mutation.patch.deleteAfterRun === true ||
-        previousJob?.sourceConversation?.watchHostProcessId)
+        previousJob?.sourceConversation?.watchSchedulerId)
     ) {
       const source =
         mutation.kind === "add" ? options.sourceConversation : nextJob.sourceConversation;
-      if (!source || !snapshot.hostProcessId) {
+      if (!source || !snapshot.schedulerId) {
         throw new TypeError("Create a temporary watch from the chat where you want the update.");
       }
-      nextJob.sourceConversation = { ...source, watchHostProcessId: snapshot.hostProcessId };
-    } else if (nextJob.sourceConversation?.watchHostProcessId) {
-      delete nextJob.sourceConversation.watchHostProcessId;
+      nextJob.sourceConversation = { ...source, watchSchedulerId: snapshot.schedulerId };
+    } else if (nextJob.sourceConversation?.watchSchedulerId) {
+      delete nextJob.sourceConversation.watchSchedulerId;
     }
     if (previousJob?.pluginCommand !== undefined) {
       plan.job = nextJob;

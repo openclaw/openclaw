@@ -22,6 +22,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../state/openclaw-state-worker-store.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import type { CronEventInput, CronEventRunOptions } from "./event-source.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
@@ -239,6 +240,13 @@ describe("event automation durable admission", () => {
     await expect(f.cron.add({ ...f.input, deleteAfterRun: true })).rejects.toThrow(
       "Create a temporary watch from the chat",
     );
+    f.cron.stop();
+    await f.cron.waitForIdle();
+    const restarted = new CronService({ ...f.state.deps, scheduler: createTestGatewayScheduler() });
+    services.push(restarted);
+    await restarted.start();
+    expect(await restarted.readJob(other.id)).toBeUndefined();
+    expect(await restarted.readJob(f.job.id)).toBeDefined();
   });
 
   it.each([

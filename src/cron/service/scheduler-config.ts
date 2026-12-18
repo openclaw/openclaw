@@ -65,6 +65,7 @@ export async function captureCronSchedulerSnapshot(
       missedJobStaggerMs: state.deps.missedJobStaggerMs,
       startupDeferredMissedAgentJobDelayMs: state.deps.startupDeferredMissedAgentJobDelayMs,
       hostProcessId: currentPluginCommandHostProcessId(),
+      schedulerId: state.deps.scheduler.instanceId,
       pluginCommandHosts: state.deps.resolvePluginCommandScheduleHosts?.(),
     },
   };

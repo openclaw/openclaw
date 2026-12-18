@@ -805,7 +805,7 @@ export function applyOutcomeToAuthoritativeJob(
   return (
     shouldDelete ||
     (scheduleOwnership === "current" &&
-      job.sourceConversation?.watchHostProcessId !== undefined &&
+      job.sourceConversation?.watchSchedulerId !== undefined &&
       result.job.state.sourceIdentity === job.state.sourceIdentity)
   );
 }
