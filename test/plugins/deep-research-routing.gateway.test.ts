@@ -117,6 +117,8 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
         () => projection,
       );
       context.resolveGatewayContext = () => context;
+      const sdkResources = new LegacyPluginSdkResourceHost();
+      bindLegacyPluginSdkResourceHost(context.resolveGatewayContext, sdkResources);
       const source = new AbortController();
       const captured = await prepareGatewayOperatorRunAuthority({
         client,
@@ -136,7 +138,7 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
         captured.authority,
       );
       const admitted = await prepared.admit("embedded");
-      bindGatewayContextResolver(admitted, () => context);
+      bindGatewayContextResolver(admitted, context.resolveGatewayContext);
       const caller = createAdmittedGatewayToolCallerIdentity({
         admittedRunContext: admitted,
         agentId: "main",
@@ -160,7 +162,7 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
           pluginIds: ["deep-research", "google"],
           workspaceDir: state.workspaceDir,
           loadIntent: "startup",
-          resolveGatewayContext: () => context,
+          resolveGatewayContext: context.resolveGatewayContext,
           env: {
             ...process.env,
             OPENCLAW_BUNDLED_PLUGINS_DIR: fileURLToPath(
@@ -241,7 +243,7 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
             lease: createPluginRuntimeCapabilityLease("research-test-service"),
             signal: scheduler.signal,
             isStopping: () => scheduler.signal.aborted,
-            resolveGatewayContext: () => context,
+            resolveGatewayContext: context.resolveGatewayContext,
           }),
           scheduler,
           config: cfg,
@@ -383,6 +385,7 @@ it.each(["policy", "router-refusal", "host-abort"] as const)(
         releaseAcceptedStart?.();
         await acceptedHandlerSettlement;
         await stopService?.();
+        await sdkResources.close();
         await scheduler.stop();
         loaded?.retireGatewayRuntimeBindings();
         prepared.close();

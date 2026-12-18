@@ -161,7 +161,10 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
 } {
   const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
-      const invocationAuthority = resolveInvocationAuthority(options.authority, source.agentBinding);
+      const invocationAuthority = resolveInvocationAuthority(
+        options.authority,
+        source.agentBinding,
+      );
       const authority =
         params.execution?.nativeWebSearch && source.agentBinding
           ? {
@@ -322,8 +325,10 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           operatorAuthority,
           assertCurrent,
         });
-        const selectedUsage = result.diagnosticUsage ?? result.usage;
-        const aggregateUsage = normalizeUsage(result.diagnosticUsage);
+        const selectedUsage = nativeWebSearch
+          ? (result.diagnosticUsage ?? result.usage)
+          : result.usage;
+        const aggregateUsage = nativeWebSearch ? normalizeUsage(result.diagnosticUsage) : undefined;
         const rawUsage =
           aggregateUsage &&
           aggregateUsage.usageReport?.state !== "unavailable" &&

@@ -266,7 +266,10 @@ async function withNativeSdkCaller(
       },
     );
     const projection = await createSessionRowProjection({ cfg: config, modelCatalog: [] });
-    const context = bindSessionRowProjection(createContext([], () => config), () => projection);
+    const context = bindSessionRowProjection(
+      createContext([], () => config),
+      () => projection,
+    );
     const source = new AbortController();
     const authority = createTestOperatorAuthority({
       ...operatorSource,
@@ -475,9 +478,7 @@ describe("operator model policy on plugin completions", () => {
         },
       });
       await expectDenied(
-        withWork(() =>
-          invoke(() => llm.complete({ ...nativeSearchRequest(), agentId: "worker" })),
-        ),
+        withWork(() => invoke(() => llm.complete({ ...nativeSearchRequest(), agentId: "worker" }))),
         "Plugin LLM completion cannot override the active session agent.",
       );
       expect(mocks.isolated).not.toHaveBeenCalled();
@@ -503,7 +504,11 @@ describe("operator model policy on plugin completions", () => {
         await finish.promise;
         params.assertCurrent?.();
         void trackAsyncWork(() => cleanup.promise);
-        return isolatedAnswer();
+        return {
+          ...isolatedAnswer(),
+          usage: { input: 3, output: 2 },
+          diagnosticUsage: { input: 30, output: 20 },
+        };
       });
       const work = new AsyncWorkScope();
       const pending = work.track(() =>
@@ -515,7 +520,8 @@ describe("operator model policy on plugin completions", () => {
         await waitForWork(entered.promise, pending);
         expect(nativeSignal.aborted).toBe(false);
         finish.resolve();
-        await pending;
+        const result = await pending;
+        expect(result.usage).toMatchObject({ inputTokens: 30, outputTokens: 20, totalTokens: 50 });
         expect(nativeSignal.aborted).toBe(false);
         expect(mocks.acquire).not.toHaveBeenCalled();
         expect(mocks.complete).not.toHaveBeenCalled();

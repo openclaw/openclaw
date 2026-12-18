@@ -381,17 +381,19 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               .map((line) => JSON.parse(line));
           const processRuntimeSource = path.join(repository, "src/plugin-sdk/process-runtime.ts");
           const processRuntime = {
-            ...(loadNativeHost(processRuntimeSource) as typeof import("../../src/plugin-sdk/process-runtime.js")),
+            ...(loadNativeHost(
+              processRuntimeSource,
+            ) as typeof import("../../src/plugin-sdk/process-runtime.js")),
           };
           const processSpawns = vi.spyOn(processRuntime, "createOwnedStdioProcess");
           const nativeLoad = nativeModule.tryNativeRequireModule;
           const processRuntimeLoader = vi
             .spyOn(nativeModule, "tryNativeRequireModule")
             .mockImplementation((source, options) => {
-              const loaded = nativeLoad(source, options);
-              return loaded.ok && source === processRuntimeSource
-                ? { ...loaded, moduleExport: processRuntime }
-                : loaded;
+              const native = nativeLoad(source, options);
+              return native.ok && source === processRuntimeSource
+                ? { ...native, moduleExport: processRuntime }
+                : native;
             });
           try {
             loaded = await loadGatewayPlugins({
@@ -478,10 +480,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               admitted = await prepared.admit("embedded");
               bindGatewayContextResolver(admitted, context.resolveGatewayContext);
             };
-            const prepareNextNativeTurn = async (
-              runId: string,
-              toolExecutionAllow?: string[],
-            ) => {
+            const prepareNextNativeTurn = async (runId: string, toolExecutionAllow?: string[]) => {
               await replaceAdmission(runId);
               cli = await prepareTurn(toolExecutionAllow, runId);
               const turn = await connectPreparedCliTurn(cli, signal);
@@ -780,9 +779,9 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 const revokedPid = Number(await readFile(nativePidFile, "utf8"));
                 assert.ok(Number.isSafeInteger(revokedPid) && revokedPid > 0);
                 const spawned = await Promise.all(
-                  processSpawns.mock.results.slice(beforeRevocationSpawns).map((result) => {
-                    assert.ok(result.type === "return");
-                    return result.value;
+                  processSpawns.mock.results.slice(beforeRevocationSpawns).map((record) => {
+                    assert.ok(record.type === "return");
+                    return record.value;
                   }),
                 );
                 const revokedChild = spawned.find((child) => child.pid === revokedPid);
