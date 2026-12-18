@@ -23,6 +23,7 @@ import {
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
 import { withoutSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { withSessionTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../plugins/hook-types.js";
@@ -233,6 +234,11 @@ export async function gateWorkerTurnInput(
     return undefined;
   }
   assertCurrent();
+  const beforePrompt = scheduledNoticePrompt(turn.runId);
+  if (beforePrompt) {
+    await beforePrompt();
+    assertCurrent();
+  }
   const channel = buildAgentHookContextChannelFields(turn);
   const block = await runBeforeAgentRunGate(
     runner,

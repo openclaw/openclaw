@@ -5,12 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { WizardStartResult } from "../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { collectChangedPaths } from "../config/config-change-paths.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-  writeConfigFile,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig, writeConfigFile } from "../config/config.js";
 import { resetConfigOverrides, setConfigOverride } from "../config/runtime-overrides.js";
 import type { GatewayAuthConfig, GatewayTailscaleConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -777,7 +772,6 @@ module.exports = {
       const configPath = await createGatewayConfigPath(tempHome);
       setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
 
       const wizardToken = nextGatewayId("wiz-token");
       const claim = await acquireGatewayE2ePortBlock();

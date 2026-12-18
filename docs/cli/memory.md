@@ -1,9 +1,9 @@
 ---
-summary: "CLI reference for `openclaw memory` (status/index/reset/search/forget/promote/promote-explain/rem-harness/rem-backfill/session-backfill)"
+summary: "CLI reference for `openclaw memory` (status/index/reset/search/forget/session-backfill)"
 read_when:
   - You want to index or search semantic memory
   - You're debugging memory availability or indexing
-  - You want to promote recalled short-term memory into `MEMORY.md`
+  - You want to preview, apply or roll back a session import
   - You need to delete provenance-tracked memories derived from specific sessions or participants
 title: "Memory"
 doc-schema-version: 1
@@ -11,17 +11,18 @@ doc-schema-version: 1
 
 # `openclaw memory`
 
-Manage semantic memory indexing, search, promotion into `MEMORY.md`, and
+Manage semantic memory indexing, search, and
 provenance-based deletion.
 Provided by the bundled `memory-core` plugin. `plugins.slots.memory` selects
 `memory-core` by default. Other memory plugins expose their own CLI namespaces.
 
 `search` and `session-backfill` route through the local Gateway when it is
 running, with the same output, limits, session scope and recall recording as
-offline runs. A failed routed request is not replayed locally. Update an older
-Gateway if it does not support this routing.
+offline runs. A routed import stays with that Gateway until it finishes; if the
+running Gateway supports only staging, update or restart it before importing.
+A failed routed request is not replayed locally.
 
-Other commands, and session backfill with `--rem` or `--archive-files`, require
+Other commands, and session backfill with `--archive-files`, require
 the local Gateway to be stopped, because diagnostics and previews can open
 writable stores. Stop the Gateway through its service manager, run the command,
 then restart it. Commands refuse to run while a Gateway owns the state directory.
@@ -30,32 +31,29 @@ The `memory.status` RPC reports provider health and, for Memory Core, coverage
 from the stored index. A clean, complete or empty index can show ready before
 embeddings initialize; dirty, incomplete, unverified or degraded state still
 warns. Use `doctor.memory.status` with `probe: true` to check the live embedding
-provider. The CLI adds index, source, embedding and dreaming diagnostics and
-repair options.
+provider. The CLI adds index, source and embedding diagnostics.
 
-When another plugin owns the memory slot and `memory-core` runs only as the
-dreaming consolidation sidecar:
+When another plugin owns the memory slot:
 
-- `memory status` reports the selected provider's id and health and the
-  dreaming state. `--json` returns
+- `memory status` reports the selected provider's id and health.
+  `--json` returns
   `[{"agentId","provider","health","memoryCore":"consolidation-sidecar"}]`.
-  `--deep`, `--index` and `--fix` exit with code 1 (with `--json`, using the
+  `--deep` and `--index` exit with code 1 (with `--json`, using the
   [CLI JSON failure envelope](/cli#json-failures)).
 - `memory search` exits with code 1 and names the slot owner.
-- `index`, `reset`, `forget`, `promote` and the REM commands act on Memory
-  Core's sidecar index and print a notice (on stderr with `--json`).
+- `index`, `reset` and `forget` act on Memory Core's sidecar index and print a
+  notice (on stderr with `--json`).
   `forget --json` adds `"provider"` (the slot owner) and
   `"memoryCore":"consolidation-sidecar"`: the selected plugin's memories were
   not deleted.
 
-Related: [Memory](/concepts/memory) concept, [Dreaming](/concepts/dreaming),
+Related: [Memory](/concepts/memory) concept,
 [Memory config reference](/reference/memory-config), [Memory Wiki](/plugins/memory-wiki),
 [wiki](/cli/wiki), [Plugins](/tools/plugin).
 
 ## JSON availability
 
-With `--json`, `search`, `promote`, `promote-explain`, `rem-harness`,
-`rem-backfill`, and `session-backfill` report when the memory backend is
+With `--json`, `search` reports when the memory backend is
 unavailable before any work runs:
 
 - Disabled memory returns `{"agentId":"main","status":"disabled"}` with a successful exit.
@@ -72,7 +70,7 @@ agents (`[]` when all are disabled); acquisition failures set a nonzero exit cod
 ## `memory status`
 
 ```bash
-openclaw memory status [--agent <id>] [--deep] [--index] [--fix] [--json] [--verbose]
+openclaw memory status [--agent <id>] [--deep] [--index] [--json] [--verbose]
 ```
 
 Without `--agent`, runs for every agent in `agents.entries`; if no agent list is
@@ -82,7 +80,6 @@ configured, falls back to the default agent.
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `--deep`    | Check vector-store, embedding-provider, and semantic-search readiness (extra provider calls). Without it, a complete index shows `indexed (unprobed)`. |
 | `--index`   | Reindex if the store is dirty. Implies `--deep`.                                                                                                       |
-| `--fix`     | Repair stale recall locks and normalize promotion metadata. Keeps recorded recall days; fills a missing day from the last recall timestamp.            |
 | `--json`    | Print JSON.                                                                                                                                            |
 | `--verbose` | Emit detailed per-phase logs.                                                                                                                          |
 
@@ -92,14 +89,6 @@ With local llama.cpp embeddings, `--deep` and `--index` also show server, model,
 capability and endpoint diagnostics. For providers that discover their default
 model at startup, use `--deep` to verify the model and provider settings against
 the existing index.
-
-The `Dreaming` line summarizes the loaded
-`plugins.entries.memory-core.config.dreaming` settings, not whether a sweep has
-run. If it shows `off` with `dreaming.enabled: true`, check that the setting is
-under that path in the config the CLI loads. Sweeps run as the
-`Memory Dreaming Promotion` cron job, not on heartbeat; if they never run, check
-`openclaw automations list --all` and
-[Dreaming scheduling](/concepts/dreaming#scheduling).
 
 Status also lists extra search paths from `memory.search.extraPaths`, and storage
 figures for the shared agent database (`status.storage` in JSON): file, WAL,
@@ -318,12 +307,13 @@ remains. Then rerun with `--dry-run` to review.
 The purge removes matching promotion-marker entries and session-reference
 sections from memory files, selected session-corpus lines and transcript index
 chunks, with their full-text and vector rows, short-term state, ingestion
-seen-hash scopes and origin rows. Matching content is scrubbed from dreaming
-rewrite backups. A nonempty selection also clears the agent's whole embedding
-cache (counted in the dry-run report), so later indexing may regenerate
-embeddings, and clears stale index records for internal dreaming-narrative, cron
-and heartbeat sessions. Origins still referenced by rewrite backups or diary
-excerpts are kept until those references go.
+seen-hash scopes and origin rows. If an upgrade has not yet removed obsolete
+Dreaming rewrite backups, matching content is scrubbed from them. A nonempty
+selection also clears the agent's whole embedding cache (counted in the dry-run
+report), so later indexing may regenerate embeddings, and clears stale index
+records for internal dreaming-narrative, cron and heartbeat sessions.
+Previously promoted entries keep their session origins so Forget can still find
+them after [Dreaming cleanup](/concepts/memory#existing-dreaming-data).
 
 The `artifacts` counters are:
 
@@ -342,14 +332,17 @@ Entries with mixed lineage are deleted whole, not rewritten.
 
 ### Readmission and retained data
 
-A real purge records the selected session IDs as forgotten. Dreaming ingestion,
-`memory session-backfill` and transcript indexing (including
-`memory index --force`) skip them; dreaming records the reason `forgotten`.
-Repeating the purge or removing an admission-policy rule does not undo the
-exclusion. Future sessions with new IDs are not excluded.
+A real purge records the selected session IDs as forgotten. Transcript indexing
+(including `memory index --force`) skips them. Repeating the purge or removing an
+admission-policy rule does not undo the exclusion. Future sessions with new IDs
+are not excluded.
 
-Session-backfill diary facts and reflections carry source origins, so matching
-lines are removed. Exact corpus quotations in `DREAMS.md` and
+If imports from different sessions share one Markdown line, preview and Forget
+stop before changing any data. Split them onto separate lines, keeping each
+excerpt with its marker, then retry.
+
+Historical session-backfill diary facts and reflections carry source origins, so
+matching lines are removed. Exact corpus quotations in `DREAMS.md` and
 `memory/dreaming/**/*.md` are removed as whole lines; untracked paraphrases and
 historical unmarked backfill text remain.
 
@@ -368,172 +361,47 @@ external backups also require separate review. In particular,
 deleted-transcript archive; it is not an erasure of every conversation copy.
 </Warning>
 
-## `memory promote`
-
-Rank short-term candidates from `memory/YYYY-MM-DD.md` and optionally append
-top entries to `MEMORY.md`.
-
-```bash
-openclaw memory promote [--agent <id>] [--limit <n>] [--min-score <n>] \
-  [--min-recall-count <n>] [--min-unique-queries <n>] [--apply] [--include-promoted] [--json]
-```
-
-| Flag                       | Default        | Effect                                                            |
-| -------------------------- | -------------- | ----------------------------------------------------------------- |
-| `--limit <n>`              | all candidates | Max candidates to return/apply.                                   |
-| `--min-score <n>`          | `0.75`         | Minimum weighted promotion score.                                 |
-| `--min-recall-count <n>`   | `3`            | Minimum recall count required.                                    |
-| `--min-unique-queries <n>` | `3`            | Minimum distinct query count required.                            |
-| `--apply`                  | preview only   | Append selected candidates to `MEMORY.md` and mark them promoted. |
-| `--include-promoted`       | off            | Include candidates already promoted in previous cycles.           |
-| `--json`                   | off            | Print JSON.                                                       |
-
-The scheduled dreaming sweep uses the same deep-phase defaults (below); flags
-override them for one run. Entries with `untrusted` or `system` provenance are
-excluded.
-
-Ranking signals: recall frequency, retrieval relevance, query diversity,
-recency, cross-day consolidation, concept richness, and a light/REM
-reinforcement boost. Promotion re-reads the live daily note before writing, so
-recent edits and deletions are respected.
-
-## `memory promote-explain`
-
-Explain one promotion candidate's score breakdown.
-
-```bash
-openclaw memory promote-explain <selector> [--agent <id>] [--include-promoted] [--json]
-```
-
-`<selector>` matches a candidate's key (exact or substring), path, or snippet
-text.
-
-## `memory rem-harness`
-
-Preview REM reflections, candidate truths, and deep-phase promotion output
-without writing anything.
-
-```bash
-openclaw memory rem-harness [--agent <id>] [--path <file-or-dir>] [--grounded] [--include-promoted] [--json]
-```
-
-- `--path <file-or-dir>`: seed the harness from historical `YYYY-MM-DD.md`
-  daily files instead of the live workspace.
-- `--grounded`: also render a grounded `What Happened` / `Reflections` /
-  `Possible Lasting Updates` preview from the historical notes.
-
-## `memory rem-backfill`
-
-Write grounded historical REM summaries into `DREAMS.md` for UI review.
-Reversible.
-
-```bash
-openclaw memory rem-backfill --path <file-or-dir> [--agent <id>] [--stage-short-term] [--json]
-openclaw memory rem-backfill --rollback [--rollback-short-term] [--json]
-```
-
-- `--path <file-or-dir>`: required unless `--rollback`/`--rollback-short-term`
-  is set. Historical daily memory file(s) or directory to backfill from.
-- `--stage-short-term`: also seed grounded durable candidates into the live
-  short-term promotion store so the normal deep phase can rank them.
-- `--rollback`: remove previously written grounded diary entries from
-  `DREAMS.md`.
-- `--rollback-short-term`: remove previously staged grounded short-term
-  candidates.
-
 ## `memory session-backfill`
 
-Distill retained session history into grounded short-term candidates, using the
-same trust rules, admission policy and corpus storage as dreaming. Staged
-candidates keep their session origins so `memory forget` can select them.
-Configured exclusions and forgotten sessions apply in every mode. The default is
-a read-only preview from the oldest unprocessed day.
+Preview trusted excerpts from retained conversations, oldest unprocessed day
+first. Nothing is imported until you choose **Apply** in
+**Import memory → From past sessions** or pass `--apply`.
 
 ```bash
-openclaw memory session-backfill --agent <id> [--from YYYY-MM-DD] [--to YYYY-MM-DD] \
-  [--limit-days <n>] [--archive-files <path...>] [--rem | --apply] [--json]
-openclaw memory session-backfill --agent <id> --rollback [--json]
+openclaw memory session-backfill --agent main --from 2026-01-01 --to 2026-01-31
+openclaw memory session-backfill --agent main --from 2026-01-01 --to 2026-01-31 --apply --json
+openclaw memory session-backfill --agent main --rollback
 ```
 
-| Flag                        | Default      | Effect                                                                                                        |
-| --------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------- |
-| `--from YYYY-MM-DD`         | none         | Include messages on or after this day in the dreaming timezone.                                               |
-| `--to YYYY-MM-DD`           | none         | Include messages on or before this day in the dreaming timezone.                                              |
-| `--limit-days <n>`          | `92`         | Process at most this many hash-untracked days, oldest first.                                                  |
-| `--archive-files <path...>` | none         | Also inspect foreign transcript files as untrusted input; embedded owner metadata is not accepted.            |
-| `--rem`                     | off          | Write rule-based grounded per-day previews to `DREAMS.md` and retain their source-origin records.             |
-| `--apply`                   | preview only | Drain all bounded batches, stage trusted candidates, and write reversible `DREAMS.md` diary blocks.           |
-| `--rollback`                | off          | Remove all grounded backfill candidates and shared backfill diary blocks, including `rem-backfill` artifacts. |
-| `--json`                    | off          | Print machine-readable per-day counts and top candidates.                                                     |
+Dates are inclusive in `agents.defaults.userTimezone` or the local timezone. If you previously set a different `dreaming.timezone`, messages near midnight may fall on a different day. Preview without `--apply` and widen `--from` and `--to` to include adjacent days if needed. Upgrading does not change your user timezone.
 
-Repeated `--apply` runs skip already ingested messages. Owner and agent lines are
-eligible; tool output, web or non-owner input, and turns without trusted owner
-provenance are excluded. `--archive-files` content cannot be staged.
+`--limit-days` caps each batch at 92 days by default. Preview returns one batch;
+`--apply` continues until the range is exhausted. Repeating an import skips
+processed messages. `--json` reports counts and sample excerpts; for
+compatibility it still includes `rem: false`, `writtenDiaryEntries: 0`,
+`replacedDiaryEntries: 0`, and `rollback.removedDiaryEntries: 0` on rollback.
+Imports no longer write or remove diary entries.
 
-`--apply` processes all selected history in one run and reports per-batch
-progress plus total batches, candidates and staged entries. An interrupted apply
-can be rerun. It writes only the session corpus under `memory/.dreams/`,
-short-term staging state and reversible `DREAMS.md` diary blocks; it never
-writes `MEMORY.md` or `USER.md`. `--rem` writes only diary previews: no corpus,
-staging or model calls. `--rem` and `--apply` are mutually exclusive.
+Only eligible owner and agent messages are included. Tool output, untrusted
+turns, forgotten sessions, and
+[excluded sources](/reference/memory-config#memory-admission-policy) stay out.
+`--archive-files <path...>` inspects external transcripts offline; ownership
+claims in those files do not make them trusted.
 
-Turns from 2026.11.12 imports whose identity is uncertain are left out and
-reported; `--json` shows the source and first matching line.
+Imported excerpts are workspace Markdown under
+`memory/session-backfill/<agent-id>/YYYY-MM-DD.md`. Memory Core indexes them
+even when session search is off; Knowledge searches its own vault, not these
+files. If file watching is disabled, run `openclaw memory index --agent main`
+after importing or rolling back. Imports never rewrite daily notes, `MEMORY.md`,
+or original conversations. If an earlier version staged excerpts without
+publishing them to Markdown, preview and apply the import again; no reset is
+needed.
 
-`--rollback` is shared with `memory rem-backfill` and clears both commands'
-grounded artifacts from the workspace, so candidates can be previewed and
-applied again. It does not readmit forgotten sessions.
-
-## Dreaming
-
-Dreaming is the background memory consolidation system with three cooperative
-phases, run in order on one schedule: **light** (sort/stage short-term
-material), **REM** (reflect and surface themes), **deep** (promote durable
-facts into `MEMORY.md`). Only deep writes to `MEMORY.md`.
-
-- Enable with `plugins.entries.memory-core.config.dreaming.enabled: true`
-  (default `true`); `memory-core` auto-manages the sweep cron job, no manual
-  `openclaw cron add` required.
-- Toggle from chat with `/dreaming on|off`; inspect with `/dreaming status`
-  (or `/dreaming`/`/dreaming help`). `on`/`off` requires channel owner status
-  or gateway `operator.admin`; `status` and help are available to anyone who
-  can invoke the command.
-- Human-readable phase output goes to `DREAMS.md` (or an existing `dreams.md`).
-  With `dreaming.storage.mode: "separate"` (default) each phase also writes
-  `memory/dreaming/<phase>/YYYY-MM-DD.md`; `"inline"` folds reports into the
-  daily memory file; `"both"` does both.
-- Scheduled runs cover every configured agent's memory workspace.
-
-Scheduled defaults (`plugins.entries.memory-core.config.dreaming`):
-
-| Key                                    | Default     |
-| -------------------------------------- | ----------- |
-| `frequency`                            | `0 3 * * *` |
-| `phases.deep.minScore`                 | `0.75`      |
-| `phases.deep.minRecallCount`           | `3`         |
-| `phases.deep.minUniqueQueries`         | `3`         |
-| `phases.deep.recencyHalfLifeDays`      | `14`        |
-| `phases.deep.maxAgeDays`               | `30`        |
-| `phases.deep.maxPromotedSnippetTokens` | `160`       |
-
-```json
-{
-  "plugins": {
-    "entries": {
-      "memory-core": {
-        "config": {
-          "dreaming": {
-            "enabled": true
-          }
-        }
-      }
-    }
-  }
-}
-```
-
-Full key list and phase details: [Dreaming](/concepts/dreaming),
-[Memory config reference](/reference/memory-config#dreaming).
+`--rollback` removes this agent's unchanged imported excerpts and rewinds their
+import cursors. It keeps edited excerpts, unrelated notes and forgotten-session
+exclusions, and does not accept date ranges, archive files or `--apply`. A later
+import can restore removed excerpts but won't overwrite a correction. Use
+[`memory forget`](#memory-forget) when a session must stay excluded.
 
 ## SecretRef gateway dependency
 

@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-registration";
-import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  buildAgentRuntimePlan,
+  type AgentHarnessAttemptParamsV2,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
 import { prepareAgentWorkspaceAttachments } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
 import {
@@ -266,6 +269,63 @@ it.each([
 
     await fixture.run();
     expect(fixture.requests[2]?.agent.instructions).toContain("Plugin system guidance two.");
+  },
+);
+
+it.each([
+  { environment: "openai_hosted", personality: "friendly", modelProfile: "auto", style: true },
+  {
+    environment: "openai_hosted",
+    personality: "friendly",
+    modelProfile: "openclaw/base",
+    style: false,
+  },
+  { environment: "self_hosted", personality: "off", modelProfile: "auto", style: false },
+] as const)(
+  "applies the selected $modelProfile profile once on $environment creation",
+  async ({ environment, personality, modelProfile, style }) => {
+    const model = createModel({ id: "gpt-5.4" });
+    const config = {
+      agents: { defaults: { modelProfile } },
+      plugins: { entries: { openai: { config: { personality } } } },
+    };
+    const runtimePlan = buildAgentRuntimePlan({
+      config,
+      provider: model.provider,
+      modelId: model.id,
+      model,
+      harnessRuntime: "agentsapi",
+    });
+    const fixture = await createFixture(
+      { config, model, modelId: model.id, runtimePlan },
+      { environment },
+    );
+    promptHooks({ handler: () => ({ prependSystemContext: "Plugin preface." }) });
+    const binding = await fixture.run();
+    const instructions = fixture.requests[0]?.agent.instructions;
+    expect(
+      instructions?.match(
+        /Plugin preface\.|## Interaction Style|<persona_latch>|Extra fixture instructions|Earlier request/gu,
+      ),
+    ).toEqual([
+      "Plugin preface.",
+      ...(style ? ["## Interaction Style"] : []),
+      ...(modelProfile === "auto" ? ["<persona_latch>"] : []),
+      "Extra fixture instructions",
+      "Earlier request",
+    ]);
+    await fixture.run(binding, { prompt: "Carry on." });
+    expect(fixture.requests[1]?.agent.instructions).toBeUndefined();
+    expect(promptFixture.turnInputs.join("\n")).not.toMatch(
+      /## Interaction Style|<persona_latch>/u,
+    );
+    promptHooks({ handler: () => ({ systemPrompt: "Replacement instructions." }) });
+    await fixture.run();
+    const replaced = fixture.requests[2]?.agent.instructions;
+    expect(replaced).toContain("Replacement instructions.");
+    expect(replaced).not.toMatch(
+      /## Interaction Style|<persona_latch>|Extra fixture instructions/u,
+    );
   },
 );
 

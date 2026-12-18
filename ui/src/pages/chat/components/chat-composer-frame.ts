@@ -547,6 +547,7 @@ export function createChatComposerContext(
     mobileComposer: props.mobileComposer,
     canAbort: showAbortableUi,
     canStop: showAbortableUi || Boolean(onStop),
+    waitingForState: props.startupStatus?.phase === "waiting_for_state",
     canSend: canSubmitDraft(visibleDraft),
     recalling: recalling(),
     submitDisabledReason: props.submitDisabledReason,

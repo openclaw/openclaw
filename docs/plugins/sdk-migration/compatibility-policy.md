@@ -121,12 +121,13 @@ restriction over descendant work.
 
 ### Harness deletion companions
 
-Unbound `AgentHarnessSessionDeletionMutation` callbacks are deprecated. During
-Gateway operation, OpenClaw commits file-backed session deletion in its worker before
-calling the opaque `commit` callback. It does not invoke the opaque `rollback`
-callback when that database transaction fails, because the companion has not
-been changed. Legacy use emits one deprecation warning per plugin and callback
-family. Removing the unbound callback contract requires an announced stable-release window.
+Unbound `AgentHarnessSessionDeletionMutation` callbacks are deprecated. For
+durable deletion and context resets, the Gateway runs `commit` only after the
+worker confirms the change. It skips `rollback` because a failed transaction
+leaves the companion untouched. Offline maintenance, incognito deletion and
+incognito resets can still roll back. Each hook warns once per plugin per
+process. Worker adaptation warns separately. Removing the unbound
+callback contract requires an announced stable-release window.
 
 Wrap best-effort external cleanup in `createNativeSessionCommitFinalizer` from
 `openclaw/plugin-sdk/agent-harness-session-runtime`. A failed legacy callback is
@@ -142,6 +143,14 @@ maintenance retains its admitted native transaction, as does the process-local
 incognito owner during its separate migration.
 
 ### Retained helper contracts
+
+Mark runtime context on text messages with `runtimeContext: {}`. The object wins even without
+`retained`. Map `runtimeContextCarrierRetained` to `runtimeContext.retained`.
+The old retention flag alone doesn't mark context.
+
+Workers through 2026.9.35 need `runtimeContextCarrier: true`. Write both formats
+when supporting them. 2026.10.1 reads either. Keep both flags while the
+[plugin API floor](/plugins/manifest/package-json) includes 2026.9.7.
 
 The question-reaction helpers in `openclaw/plugin-sdk/question-gateway-runtime`
 remain available for existing third-party plugins without a contract change. Bundled
@@ -301,22 +310,19 @@ and caller authority remain required at the effect. Custom released service obje
 retain their own explicitly selected compatibility contracts; the built-in Gateway
 never falls back to native SQL. See [placement preparation](/plugins/sdk-migration/how-to-migrate#await-placement-preparation).
 
-`githubPublicationService.deferOrphanedRequests()` retains its `void` signature
-but now fails at invocation; use `await deferOrphanedRequestsAsync()` to defer
-orphaned requests. Other deprecated publication methods likewise retain their
-signatures only for migration discovery and fail with replacement guidance.
+`githubPublicationService.deferOrphanedRequests()`, `read(requestId)` and
+`personalStatus(...)` throw when called. Await `deferOrphanedRequestsAsync()`,
+`readAsync(requestId)` and `personalStatusAsync(...)` on that service. The
+deprecated request and confirmation methods also fail with replacement guidance.
 
-GitHub publication's opaque requester, `personalStatus`, and synchronous lifecycle methods, plus
-managed OAuth `cancelAuthorization` and `retireProfile`, and personal OAuth
-`cancelAuthorization` and `disconnect`, share the
-`github-publication` runtime warning budget. The OAuth methods retain
-their synchronous results until the same removal gate; migrate managed OAuth to
-`cancelAuthorizationAsync` and `retireProfileAsync`, and personal OAuth to
-`cancelAuthorizationAsync` and `disconnectAsync`. Publication status readers use
-`await personalStatusAsync(...)` with the same arguments. Follow the
+GitHub publication and the deprecated GitHub OAuth methods share the
+`github-publication` warning family. Each method warns once per plugin per
+Gateway process. Managed OAuth `cancelAuthorization` and `retireProfile` and
+personal OAuth `cancelAuthorization` and `disconnect` still complete
+synchronously. Migrate to the awaited `Async` versions. See the
 [V2 request and lifecycle migration](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations)
-for required host capabilities and callback ordering. This does not change the
-warning policy of the placement reader family.
+for required host capabilities and callback ordering. The placement reader
+policy stays separate.
 
 ### Approval callback timing
 
@@ -500,22 +506,22 @@ migration warnings. Schemas, retained data, and update behavior are unchanged.
 
 ### Mention Inbox persistence
 
-The `mention-inbox-sync-persistence` record retains the TypeScript signatures of
-`mentionInbox.list(client)`, `mentionInbox.dismiss(client, ids)`,
-`mentionInbox.recordCommittedInput(input)`, and `mentionInbox.invalidate(sessionKey)`
-until their separately announced ordinary stable removal release. Their native synchronous persistence adapters
-were retired on October 11, 2026 so Gateway database work runs only in workers.
-`list` and `dismiss` now return an `UNAVAILABLE` result with migration guidance;
-`invalidate` throws an error with the same guidance. These rejected calls do not
-read, mutate, or schedule database work. Legacy `recordCommittedInput` queues the
-worker operation after any enclosing transaction commits; rollback discards it.
-Await `recordCommittedInputAsync` for completion. Queued recording drains during
-orderly shutdown; abrupt termination can lose an accepted legacy submission.
+The `mention-inbox-sync-persistence` record keeps five synchronous signatures
+until a separately announced ordinary stable release. `validateRecipients`
+still checks recipients. OpenClaw retired the native persistence adapters in
+October 2026. `list` and `dismiss` return `UNAVAILABLE`. `invalidate` throws.
+None of these three calls schedules database work.
 
-Use `listAsync` and `dismissAsync` with their synchronous result-publication
-callbacks, and await `recordCommittedInputAsync` and `invalidateAsync`; see
-[awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations).
-Core and bundled callers use these worker-backed methods. Legacy calls emit one
+Legacy `recordCommittedInput` defers submission only during a managed transaction
+on the Inbox database connection. A rollback there discards the request.
+An unrelated transaction cannot cancel it. Orderly shutdown drains queued
+recordings. An abrupt exit can lose them.
+
+Use the [awaited Mention Inbox operations](/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations),
+including `validateRecipientsAsync`. Publish `listAsync` and `dismissAsync` results
+synchronously in the callback. Await `invalidateAsync` for refreshed views and
+`recordCommittedInputAsync` after the source message commits. Core and bundled
+callers use worker-backed persistence. Legacy calls emit one
 `DEP_SESSION_PERSISTENCE` warning per plugin and capability family per process,
 with one SDK-level family warning for unscoped calls. Awaited operations retain
 exact-ID matching and complete persistence before resolving. Schemas, retained
@@ -630,7 +636,7 @@ incognito actor sources are not plugin arguments.
 
 Corpus discovery accepts `options.config` to use the caller's prepared config
 and session store without reading the host's global runtime snapshot. Memory
-Core passes its manager or dreaming config through this option. Callers that
+Core passes its manager config through this option. Callers that
 omit it continue to use the prepared host runtime config.
 
 The `memory-session-released-signatures` compatibility record is active. These
@@ -1032,9 +1038,14 @@ Discord packages also import `createLegacyCompatChannelDmPolicy` and
 
 Those exports remain available as deprecated runtime compatibility adapters.
 New and republished plugins should own their config schemas and setup policy
-locally, using generic primitives from `channel-config-schema` and
-`setup-runtime`. The compatibility exports can be removed only after the
-minimum supported published package versions no longer import them.
+locally. Build the schema with `buildChannelConfigSchema` from
+`openclaw/plugin-sdk/channel-config-schema`. Replace `createLegacyCompatChannelDmPolicy`
+with `createChannelDmPolicy` from `openclaw/plugin-sdk/channel-dm-policy` and
+`promptLegacyChannelAllowFromForAccount` with `promptResolvedAllowFrom` from
+`openclaw/plugin-sdk/setup-runtime`.
+
+Keep all six exports until the minimum supported published versions of these
+plugins no longer import them.
 
 ### Channel setup input field compatibility
 

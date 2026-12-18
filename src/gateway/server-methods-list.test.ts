@@ -42,7 +42,15 @@ it.each([
   ["node.runnerInventory.update", "node", { advertise: false }],
   ["mcp.events.list", "operator.read", { since: "2026.10" }],
   ["sessions.groups.create", "operator.write", { since: "2026.10" }],
-  ["gateway.restart.preflight", "operator.read", { since: "<=2026.7" }],
+  [
+    "gateway.restart.preflight",
+    "operator.read",
+    {
+      since: "<=2026.7",
+      description: expect.stringMatching(/read-only preview.*gateway\.restart\.request/),
+    },
+  ],
+  ["gateway.restart.request", "operator.admin", { since: "<=2026.7", controlPlaneWrite: true }],
   [
     "environments.create environments.destroy environments.prepare",
     "operator.admin",

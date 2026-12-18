@@ -6,10 +6,10 @@ import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import { gatewayHelloForMethods } from "../../../test-helpers/gateway-methods.ts";
 import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { click, createPage, DIARY, diary, STATUS } from "./memory-panel.test-support.ts";
-import { installDreamingViewTestTranslations } from "./view.test-helpers.ts";
+import { click, createPage } from "./memory-panel.test-support.ts";
+import { installMemoryWikiPanelViewTestTranslations } from "./view.test-helpers.ts";
 
-const restoreTranslations = installDreamingViewTestTranslations();
+const restoreTranslations = installMemoryWikiPanelViewTestTranslations();
 afterAll(() => restoreTranslations());
 afterEach(() => {
   cleanupSolid();
@@ -65,18 +65,12 @@ function emptyInsights() {
   };
 }
 
-it.each(["wiki", "insights", "diary"] as const)(
+it.each(["wiki", "insights"] as const)(
   "recovers %s via its inline Retry button without reloading sibling resources",
   async (panel) => {
     let fail = true;
     const page = await createPage(
       {
-        [DIARY]: () => {
-          if (panel === "diary" && fail) {
-            throw new Error("Diary read failed");
-          }
-          return diary(panel === "wiki" ? "Nightly diary" : "Recovered diary entry");
-        },
         "wiki.importInsights": () => {
           if (panel === "insights" && fail) {
             throw new GatewayRequestError({
@@ -105,20 +99,18 @@ it.each(["wiki", "insights", "diary"] as const)(
       WIKI_HELLO,
     );
     page.context.setConfig({ plugins: { entries: { "memory-wiki": { enabled: true } } } });
-    if (panel !== "diary") {
-      page.dreaming.onViewStateChange((draft) => {
-        draft.openReviewPanel = panel;
-      });
-      flush();
-    }
-    const scope = panel === "diary" ? ".dreams-diary" : `#dreams-review-${panel}`;
-    const error = `${scope} .dreams-diary__error`;
+    page.memoryWikiPanel.onViewStateChange((draft) => {
+      draft.openReviewPanel = panel;
+    });
+    flush();
+    const scope = `#memory-review-${panel}`;
+    const error = `${scope} .memory-wiki__error`;
     const button = `${error}-state button`;
     if (panel === "wiki") {
       await page.waitText(error, "Memory Wiki dashboards are rebuilding. Retry shortly.");
     }
     await page.waitText(button, "Retry");
-    const siblings = panel === "wiki" ? [STATUS, DIARY, "wiki.importInsights"] : ["wiki.overview"];
+    const siblings = panel === "wiki" ? ["wiki.importInsights"] : ["wiki.overview"];
     const siblingCalls = () =>
       siblings.map((method) => page.request.mock.calls.filter(([name]) => name === method).length);
     const before = siblingCalls();

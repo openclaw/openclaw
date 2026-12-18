@@ -23,9 +23,7 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(app.webViews.firstMatch.exists)
         self.attachScreenshot(named: "live-native-review")
         if choice == "deny" { deny.tap() } else { allow.tap() }
-        let status = app.staticTexts["approval-system-status"].firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 15))
-        XCTAssertEqual(status.label, choice == "deny" ? "Approval denied." : "Approval allowed once.")
-        app.buttons["Done"].tap()
+        self.assertAndDismissSystemApprovalOutcome(
+            in: app, expected: choice == "deny" ? "Approval denied." : "Approval allowed once.")
     }
 }

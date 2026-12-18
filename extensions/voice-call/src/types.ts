@@ -192,6 +192,8 @@ export type OutboundCallOptions = {
   mode?: CallMode;
   dtmfSequence?: string;
   requesterSessionKey?: string;
+  /** The live call whose agent turn is placing this call. */
+  placingCallId?: string;
   agentId?: string;
   sessionCreation?: CallSessionCreation;
 };

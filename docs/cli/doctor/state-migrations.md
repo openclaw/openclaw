@@ -319,3 +319,7 @@ only when config, databases and declared plugin resources match exactly.
 `--full-integrity-check` always takes a fresh capture. A Doctor run can take a copy
 even when it reports no repairs. Candidate validation uses disposable rehearsal
 state and makes no manual recovery copy.
+
+## Retired Dreaming data
+
+On startup, OpenClaw removes recognized Dreaming files under `memory/.dreams/` (generated session excerpts, `daily-ingestion.json`, `session-ingestion.json`, `short-term-recall.json`, `phase-signals.json`) and obsolete SQLite records. Editable diaries and reports are preserved. If cleanup stops, restart OpenClaw or run `openclaw doctor --fix`; don't delete the shared database or workspace. See [Existing Dreaming data](/concepts/memory#existing-dreaming-data).
