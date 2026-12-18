@@ -166,7 +166,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                 const wire = observeBackgroundWorkRpc(page, signal);
                 await page.addInitScript(() =>
                   localStorage.setItem(
-                    "openclaw:control-ui:community-invite:v2",
+                    "openclaw:control-ui:community-invite:v3",
                     JSON.stringify({ dismissedAtMs: 1770000000000 }),
                   ),
                 );

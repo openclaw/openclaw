@@ -7,7 +7,7 @@ const RESERVATION_LOW = 20 * 1024 ** 3;
 
 type ReservationTarget = string | { reservationRoot: () => string };
 
-async function resolveBtrfsReservationCounter(
+async function resolveBtrfsMetadataDirectory(
   target: ReservationTarget,
 ): Promise<string | undefined> {
   try {
@@ -42,7 +42,7 @@ async function resolveBtrfsReservationCounter(
         if (
           (await readKernelCounter(`${base}/devices/${device}/dev`)).trim() === `${major}:${minor}`
         ) {
-          return `${base}/allocation/metadata/bytes_may_use`;
+          return `${base}/allocation/metadata`;
         }
       }
     }
@@ -65,6 +65,22 @@ async function readKernelCounter(filePath: string): Promise<string> {
   }
 }
 
+async function reservationsFillMetadata(directory: string, reserved: number): Promise<boolean> {
+  const [rawTotal, rawUsed] = await Promise.all([
+    readKernelCounter(`${directory}/total_bytes`),
+    readKernelCounter(`${directory}/bytes_used`),
+  ]);
+  const total = Number(rawTotal);
+  const used = Number(rawUsed);
+  return (
+    Number.isSafeInteger(total) &&
+    Number.isSafeInteger(used) &&
+    used > 0 &&
+    used <= total &&
+    reserved >= total - used
+  );
+}
+
 export function createHostIoPressureProbe(
   target?: ReservationTarget,
   resume = false,
@@ -72,9 +88,9 @@ export function createHostIoPressureProbe(
   let previous = new Map<string, { commits: number; totalMs: number }>();
   let previousStarted = 0;
   const retirementRoot = typeof target === "string" ? target : undefined;
-  let reservationCounter =
+  let metadataDirectory =
     process.platform === "linux" && retirementRoot
-      ? resolveBtrfsReservationCounter(retirementRoot)
+      ? resolveBtrfsMetadataDirectory(retirementRoot)
       : undefined;
   let reservationPressure = resume;
   const slowCommitMs = retirementRoot ? 500 : SLOW_COMMIT_MS;
@@ -85,14 +101,16 @@ export function createHostIoPressureProbe(
     const started = performance.now();
     const psi = await readKernelCounter("/proc/pressure/io");
     let pressured = Number(/^some avg10=[\d.]+ avg60=([\d.]+)/m.exec(psi)?.[1]) >= 50;
-    if (target && !reservationCounter) {
-      reservationCounter = resolveBtrfsReservationCounter(target);
+    if (target && !metadataDirectory) {
+      metadataDirectory = resolveBtrfsMetadataDirectory(target);
     }
-    const counter = await reservationCounter;
-    if (counter) {
-      const reserved = Number(await readKernelCounter(counter));
+    const directory = await metadataDirectory;
+    if (directory) {
+      const reserved = Number(await readKernelCounter(`${directory}/bytes_may_use`));
       reservationPressure = reserved >= (reservationPressure ? RESERVATION_LOW : RESERVATION_HIGH);
-      pressured ||= reservationPressure;
+      pressured ||=
+        reservationPressure ||
+        (reserved >= RESERVATION_LOW && (await reservationsFillMetadata(directory, reserved)));
     }
     const next = new Map<string, { commits: number; totalMs: number }>();
     const filesystems = await fs.readdir("/sys/fs/btrfs").catch(() => []);

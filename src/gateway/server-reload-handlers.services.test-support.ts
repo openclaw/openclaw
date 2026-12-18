@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
@@ -25,8 +25,7 @@ export function registerGatewayTargetedServiceReloadTests({
   describe("gateway targeted service reload", () => {
     it("keeps mixed reload state old until the plugin replacement commit", async () => {
       const events: string[] = [];
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const sourceConfig: OpenClawConfig = {
         plugins: { enabled: true },
         hooks: { enabled: true, token: "token", path: "/next" },
@@ -42,8 +41,7 @@ export function registerGatewayTargetedServiceReloadTests({
       const reloadPlugins = vi.fn<GatewayReloadHandlerParams["reloadPlugins"]>(async (params) => {
         events.push("reload:start");
         reloadMocks.reloadEvents.push("prepare-plugins");
-        started.resolve();
-        await release.promise;
+        await gate.hold();
         await params.commitRuntime();
         events.push("registry:replace");
         reloadMocks.reloadEvents.push("replace-plugins");
@@ -78,11 +76,11 @@ export function registerGatewayTargetedServiceReloadTests({
         },
       );
 
-      await started.promise;
+      await gate.entered;
       expect(events).toEqual(["reload:start"]);
       expect(setState).not.toHaveBeenCalled();
 
-      release.resolve();
+      gate.release();
       await reload;
 
       expect(events).toEqual(["reload:start", "runtime:publish", "registry:replace"]);

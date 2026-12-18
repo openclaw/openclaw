@@ -2,6 +2,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
@@ -530,14 +531,12 @@ describe("refreshGatewayHealthSnapshot", () => {
         cpuCoreRatio: 0.1,
       };
       let current: GatewayEventLoopHealth | undefined = initial;
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const broadcast = vi.fn();
       healthState.setBroadcastHealthUpdate(broadcast);
       collectGatewayHealthSnapshotMock.mockImplementationOnce(
         async (params: { eventLoop?: HealthSummary["eventLoop"] }) => {
-          started.resolve();
-          await release.promise;
+          await gate.hold();
           return {
             ...createHealthSummary(),
             ...(params.eventLoop ? { eventLoop: params.eventLoop } : {}),
@@ -549,11 +548,11 @@ describe("refreshGatewayHealthSnapshot", () => {
         includeSensitive,
         getEventLoopHealth: () => current,
       });
-      await started.promise;
+      await gate.entered;
       current = reset
         ? undefined
         : { ...initial, delayP99Ms: 20, delayMaxMs: 25, cpuCoreRatio: 1.2 };
-      release.resolve();
+      gate.release();
       const result = await pending;
       expect(result.eventLoop).toBe(current);
       if (includeSensitive) {
