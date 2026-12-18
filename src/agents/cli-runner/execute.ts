@@ -624,20 +624,21 @@ export async function executePreparedCliRun(
           imagesCount: inputImages.length || imagePayload.imagePaths?.length || 0,
         });
       }
-      if (
-        !cliSessionIdToUse &&
-        context.openClawHistoryPrompt !== undefined &&
-        context.contextHandoff
-      ) {
-        emitContextHandoff({
-          runId: params.runId,
-          sessionKey: params.sessionKey,
-          provider: params.provider,
-          model: context.modelId,
-          record: context.contextHandoff,
-        });
-      }
+      const handoffRecord =
+        !cliSessionIdToUse && context.openClawHistoryPrompt !== undefined
+          ? context.contextHandoff
+          : undefined;
       runOutput = await executeCliProcess({
+        ...(handoffRecord && {
+          onPromptSubmitted: () =>
+            emitContextHandoff({
+              runId: params.runId,
+              sessionKey: params.sessionKey,
+              provider: params.provider,
+              model: context.modelId,
+              record: handoffRecord,
+            }),
+        }),
         context,
         backend,
         events,

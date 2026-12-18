@@ -97,6 +97,8 @@ export async function executeCliProcess(params: {
   promptContext?: PreparedCliRunContext["promptContext"];
   argsPrompt?: string;
   stdin?: string;
+  /** Called when the prompt is handed to the backend transport. */
+  onPromptSubmitted?: () => void;
   noOutputTimeoutMs: number;
   outputMode: CliBackendConfig["output"];
   logOutputText: boolean;
@@ -408,6 +410,7 @@ export async function executeCliProcess(params: {
   try {
     if (params.nodePlacement) {
       await context.preparedBackend.prepareCredentialUse?.();
+      params.onPromptSubmitted?.();
       const nodeRun = await executeNodeClaudeRun({
         context,
         onDispatch: onLaunch,
@@ -440,6 +443,7 @@ export async function executeCliProcess(params: {
           request.abortSignal?.throwIfAborted();
           assertLaunchCurrent?.();
           onLaunch?.();
+          params.onPromptSubmitted?.();
           return execute(request);
         },
         executionCommand: params.executionCommand,
@@ -552,6 +556,7 @@ export async function executeCliProcess(params: {
             onInputSubmitted: () => {
               onLaunch?.();
               params.events.signalModelCallStarted();
+              params.onPromptSubmitted?.();
             },
             assertCurrent: assertLaunchCurrent,
             runId: runParams.runId,
