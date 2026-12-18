@@ -92,7 +92,7 @@ it("tracks every formatter invocation, including fallback-only reads and retaine
     { read: () => format.formatRelativeTimestamp(undefined, { fallback: "" }), expected: () => "" },
     {
       read: () => format.formatMs(undefined),
-      expected: (locale) => (locale === "de" ? "k. A." : "n/a"),
+      expected: () => i18n.t("common.na"),
     },
     { read: () => format.formatCost(null), expected: (locale) => currency(locale, 2).format(0) },
     {
@@ -103,6 +103,7 @@ it("tracks every formatter invocation, including fallback-only reads and retaine
     { read: () => missing(null), expected: () => "missing" },
   ];
   const observations: string[][] = cases.map(() => []);
+  const expectedObservations: string[][] = cases.map(() => []);
   const dispose = createRoot((stop) => {
     for (const [index, { read }] of cases.entries()) {
       createEffect(read, (value) => {
@@ -113,11 +114,12 @@ it("tracks every formatter invocation, including fallback-only reads and retaine
   });
   onTestFinished(dispose);
   const locales = ["en", "de", "en"] as const;
-  for (const [step, locale] of locales.entries()) {
+  for (const locale of locales) {
     await i18n.setLocale(locale);
     flush();
     for (const [index, { expected }] of cases.entries()) {
-      expect(observations[index]).toEqual(locales.slice(0, step + 1).map(expected));
+      expectedObservations[index]!.push(expected(locale));
+      expect(observations[index]).toEqual(expectedObservations[index]);
     }
   }
 });
