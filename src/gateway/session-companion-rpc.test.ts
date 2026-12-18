@@ -3,12 +3,12 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GatewayErrorDetailCodes } from "../../packages/gateway-protocol/src/index.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.runtime.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { withSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
@@ -185,8 +185,7 @@ it.each(["params", "connection"] as const)(
         question: "Original question",
         attachments: [attachment],
       };
-      const entered = createDeferredCore();
-      const resume = createDeferredCore();
+      const gate = createEnteredGate();
       const originalPrepare = profileReader.prepareUserProfileIdentity;
       const release = vi.fn();
       const spy = vi
@@ -195,14 +194,13 @@ it.each(["params", "connection"] as const)(
           const prepared = await originalPrepare(...args);
           release.mockImplementation(prepared.release);
           prepared.release = release;
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
           return prepared;
         });
       const ask = vi.fn(async () => ({ answer: "Original answer", ts: 1 }));
       const running = invoke("ask", params, { ask }, { client });
       try {
-        await entered.promise;
+        await gate.entered;
         if (change === "params") {
           params.sessionKey = "agent:main:replacement";
           params.question = "Replacement question";
@@ -210,7 +208,7 @@ it.each(["params", "connection"] as const)(
         } else {
           client.connId = "replacement-connection";
         }
-        resume.resolve();
+        gate.release();
         const respond = await running;
         if (change === "params") {
           expect(ask).toHaveBeenCalledExactlyOnceWith(
@@ -228,7 +226,7 @@ it.each(["params", "connection"] as const)(
         }
         expect(release).toHaveBeenCalledOnce();
       } finally {
-        resume.resolve();
+        gate.release();
         await running;
         spy.mockRestore();
       }
@@ -313,15 +311,11 @@ it("reads companion visibility while an unrelated writer remains admitted", asyn
     await read(keys[0]!);
     state.mockClear();
 
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    const writer = runOpenClawAgentWriteAdmission({ agentId: "main", env }, async () => {
-      entered.resolve();
-      await release.promise;
-    });
+    const gate = createEnteredGate();
+    const writer = runOpenClawAgentWriteAdmission({ agentId: "main", env }, gate.wait);
     const reads: Array<ReturnType<typeof read>> = [];
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       reads.push(...keys.map(read));
       const results = await withinTest(Promise.all(reads), signal);
       const visible = expectDefined(results[0], "visible response");
@@ -335,7 +329,7 @@ it("reads companion visibility while an unrelated writer remains admitted", asyn
         ownerId: `profile:${client.authenticatedUserProfile?.profileId}`,
       });
     } finally {
-      release.resolve();
+      gate.release();
       await Promise.allSettled([writer, ...reads]);
     }
   });

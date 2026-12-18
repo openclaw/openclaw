@@ -5,6 +5,7 @@ import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promis
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readonly.js";
 import { upsertAcpSessionMeta } from "../acp/runtime/session-meta.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { persistRegistryFixture } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -136,15 +137,13 @@ it.each(["bulk", "exact"] as const)(
         seedRow(query, entry);
       }
       const projection = await create({ cfg: {}, modelCatalog: [] });
-      const entered = createDeferredCore();
-      const release = createDeferredCore();
+      const enteredGate = createEnteredGate();
       const pending: Promise<unknown>[] = [];
       try {
         await projection.ensureMaterialized();
         observeRowFacts((owner) => async (input) => {
           const reply = await owner.readRowFacts(input);
-          entered.resolve();
-          await release.promise;
+          await enteredGate.hold();
           return reply;
         });
         for (const { query, entry } of rows) {
@@ -160,10 +159,10 @@ it.each(["bulk", "exact"] as const)(
           );
         const firstRead = first === "bulk" ? projection.ensureMaterialized() : describe();
         pending.push(firstRead);
-        await entered.promise;
+        await enteredGate.entered;
         const secondRead = first === "bulk" ? describe() : projection.ensureMaterialized();
         pending.push(secondRead);
-        release.resolve();
+        enteredGate.release();
         const description = await (first === "bulk" ? secondRead : firstRead);
         expect(description).toMatchObject({
           sessionId: selected.entry.sessionId,
@@ -177,7 +176,7 @@ it.each(["bulk", "exact"] as const)(
           });
         }
       } finally {
-        release.resolve();
+        enteredGate.release();
         await Promise.allSettled(pending);
       }
     }, true);
@@ -223,10 +222,7 @@ it("refuses held row facts after configured-alias close", async ({ signal }) => 
       gate = holdRowFacts(true);
       sessionChanges.emit({ agentId: query.agentId, sessionKey: query.key });
       reading = projection.ensureMaterialized();
-      await withinTest(
-        awaitGateBeforeSettlement(gate.entered.promise, reading, "Expected the held row read"),
-        signal,
-      );
+      await waitForGate(gate.entered.promise, reading, "Expected the held row read", signal);
       closing = closeOpenClawAgentDatabaseByPathAsync(storePath, query.agentId);
       await withinTest(closing, signal);
       const refused = expect(reading).rejects.toThrow("Session history database read was revoked");
@@ -497,10 +493,8 @@ it.each([
     const client = identifiedClient(viewer.id);
     const request = { agentId: "main", limit: 1 };
     const runId = "worker-fact-freshness-run";
-    const captured = createDeferredCore();
-    const releaseFirst = createDeferredCore();
-    const repeated = createDeferredCore();
-    const releaseRepeated = createDeferredCore();
+    const firstGate = createEnteredGate();
+    const repeatedGate = createEnteredGate();
     let reading: ReturnType<typeof listSessions> | undefined;
     let releaseCapacity: (() => void) | undefined;
     let collector: SubagentRunRecord | undefined;
@@ -523,11 +517,9 @@ it.each([
             expect(input.sessionKeys).toContain(unrelated.sessionKey);
           }
           first = false;
-          captured.resolve();
-          await releaseFirst.promise;
+          await firstGate.hold();
         } else if (input.sessionKeys.includes(scope.sessionKey)) {
-          repeated.resolve();
-          await releaseRepeated.promise;
+          await repeatedGate.hold();
         }
         return reply;
       });
@@ -542,11 +534,7 @@ it.each([
         invalidateFacts(projection, { agentId: unrelated.agentId, key: unrelated.sessionKey });
       }
       reading = listSessions({ client, context, request });
-      await awaitGateBeforeSettlement(
-        captured.promise,
-        reading,
-        "List bypassed pending dirty row facts",
-      );
+      await firstGate.waitForEntry(reading, "List bypassed pending dirty row facts");
       if (changesSibling) {
         replaceSessionEntrySync(unrelated, {
           sessionId: "unrelated",
@@ -612,13 +600,13 @@ it.each([
         expect(removeSessionMember(scope, viewer.id)).not.toBeNull();
       }
       if (requiresFreshRead) {
-        releaseRepeated.resolve();
+        repeatedGate.release();
       }
-      releaseFirst.resolve();
+      firstGate.release();
       if (!requiresFreshRead) {
         const boundary = await Promise.race([
           reading.then(() => "response"),
-          repeated.promise.then(() => "unchanged database facts read again"),
+          repeatedGate.entered.then(() => "unchanged database facts read again"),
         ]);
         expect(boundary).toBe("response");
       }
@@ -663,8 +651,8 @@ it.each([
         }),
       ]);
     } finally {
-      releaseFirst.resolve();
-      releaseRepeated.resolve();
+      firstGate.release();
+      repeatedGate.release();
       await Promise.allSettled(reading ? [reading] : []);
       projection.dispose();
       releaseCapacity?.();
