@@ -50,6 +50,7 @@ export function createSubagentRegistrySweeper(params: {
   notifyContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
   retireSupersededRun: (runId: string, entry: SubagentRunRecord) => Promise<void>;
   retireObligations: (entry: SubagentRunRecord) => Promise<void>;
+  detachRequester: (entry: SubagentRunRecord) => Promise<void>;
   getRunsForChildSession: (
     childSessionKey: string,
     childAgentId?: string,
@@ -201,6 +202,7 @@ export function createSubagentRegistrySweeper(params: {
               entry,
               readScope,
               complete: params.completeSubagentRunWithRecovery,
+              detachRequester: params.detachRequester,
             }))
           ) {
             continue;
