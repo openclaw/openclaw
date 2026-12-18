@@ -857,11 +857,6 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   assertPrivateRuntimes(privateRuntimes, "restart");
   let workspacePreparation;
   if (arm === "after" && values["assert-preparation-status"]) {
-    assert.equal(
-      (await rpc("status", { includeChannelSummary: false })).sandboxWorkspacePreparation,
-      undefined,
-      "Read-only status disclosed admin-only workspace preparation",
-    );
     await until(async () => {
       workspacePreparation = (await rpc("status", { includeChannelSummary: false }, true))
         .sandboxWorkspacePreparation;
@@ -869,6 +864,11 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     }, "restored workspace preparation status");
     assert.equal(workspacePreparation.remaining, 0);
     assert(workspacePreparation.completed > 0);
+    assert.equal(
+      (await rpc("status", { includeChannelSummary: false })).sandboxWorkspacePreparation,
+      undefined,
+      "Read-only status disclosed admin-only workspace preparation",
+    );
   }
   const allCommands = commandCounts();
   if (arm === "after" || legacyBaseline) {
