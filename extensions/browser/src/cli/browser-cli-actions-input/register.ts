@@ -111,7 +111,10 @@ export function registerBrowserActionInputCommands(
     .option("--target-id <id>", BROWSER_TAB_REFERENCE_HELP)
     .option("--double", "Double click", false)
     .option("--button <left|right|middle>", "Mouse button to use", parseBrowserMouseButtonOption)
-    .option("--modifiers <list>", "Comma-separated modifiers (Shift,Alt,Meta)")
+    .option(
+      "--modifiers <list>",
+      "Comma-separated modifier keys (Alt, Control, ControlOrMeta, Meta, Shift). Existing-session profiles do not support modifiers.",
+    )
     .action(async (ref: string | undefined, opts, cmd) => {
       const refValue = requireRef(ref);
       const modifiers = opts.modifiers
