@@ -158,6 +158,12 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
     "Max image side length in pixels when sanitizing chat and tool-result image payloads (default: 1200).",
   "agents.defaults.imageQuality":
     'Image-tool media compression preference: "auto" adapts to provider/model limits and image count, "efficient" saves tokens and bytes, "balanced" keeps the current middle ground, and "high" preserves more detail for screenshots and document images.',
+  "agents.defaults.contextHandoff":
+    "Controls the bounded history cap sent when switching models, falling back, or resuming a large session after prompt cache expiry.",
+  "agents.defaults.contextHandoff.maxBytes":
+    'Fixed context handoff limit in bytes or a size string such as "256kb" or "1mb". By default, windowShare limits history to 8% of the target context window. Set to 0 with windowShare unset to keep full history, subject to compaction.maxActiveTranscriptBytes.',
+  "agents.defaults.contextHandoff.windowShare":
+    "Maximum share of the target model context window (0 < share <= 1, at 4 bytes per token) that a context handoff view may use (default: 0.08 when maxBytes is unset). When set without maxBytes, only this share and compaction.maxActiveTranscriptBytes bound the handoff.",
   "agents.defaults.compaction":
     "Compaction behavior for when context nears token limits, including the pre-compaction memory flush. Compaction replaces older history with one checkpoint that has fixed sections, a stated size budget, and the user's own messages quoted verbatim.",
   "agents.defaults.compaction.enabled":

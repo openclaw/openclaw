@@ -3,6 +3,7 @@ import { findMenuShortcut, registerMenuShortcuts } from "../../../components/men
 import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
 import {
   chatModelSearchState,
+  modelProviderTab,
   type createChatModelSearch,
   type ChatModelSearchCatalog,
   type ChatModelSearchRow,
@@ -92,7 +93,9 @@ export function createChatModelSearchView(
     },
     { active: undefined, groups: {} },
   );
-  const providerOpen = (provider: string) => disclosure.selected === provider;
+  const providerOpen = (provider: string) =>
+    disclosure.selected !== undefined &&
+    modelProviderTab(disclosure.selected) === modelProviderTab(provider);
   const matches = createMemo(
     () => {
       const term = normalizeSearch(query().trim());

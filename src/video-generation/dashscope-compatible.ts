@@ -27,6 +27,7 @@ import { normalizeVideoGenerationDuration } from "./duration-support.js";
 import type { VideoGenerationRequest } from "./provider-types.js";
 import type {
   GeneratedVideoAsset,
+  VideoGenerationProviderCapabilities,
   VideoGenerationResult,
   VideoGenerationSourceAsset,
 } from "./types.js";
@@ -70,13 +71,13 @@ type DashscopeVideoGenerationResponse = {
 
 type DashscopeWanVideoMode = "t2v" | "i2v" | "r2v";
 
-function resolveDashscopeWanVideoModel(req: VideoGenerationRequest): string {
-  const model = req.model.trim();
-  if (
-    /^wan[^/]*-t2v(?:-|$)/u.test(model) &&
-    req.inputImages?.length === 1 &&
-    !req.inputVideos?.length
-  ) {
+function resolveDashscopeWanVideoModel(
+  requestedModel: string,
+  inputImageCount: number,
+  inputVideoCount: number,
+): string {
+  const model = requestedModel.trim();
+  if (/^wan[^/]*-t2v(?:-|$)/u.test(model) && inputImageCount === 1 && !inputVideoCount) {
     const sibling = model.replace("-t2v", "-i2v");
     if (DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[sibling]?.modes?.includes("imageToVideo")) {
       return sibling;
@@ -85,8 +86,12 @@ function resolveDashscopeWanVideoModel(req: VideoGenerationRequest): string {
   return model;
 }
 
-function resolveDashscopeWanVideoMode(req: VideoGenerationRequest): DashscopeWanVideoMode {
-  const model = req.model.trim().toLowerCase();
+function resolveDashscopeWanVideoMode(
+  requestedModel: string,
+  inputImageCount: number,
+  inputVideoCount: number,
+): DashscopeWanVideoMode {
+  const model = requestedModel.trim().toLowerCase();
   if (model.includes("-i2v")) {
     return "i2v";
   }
@@ -96,14 +101,41 @@ function resolveDashscopeWanVideoMode(req: VideoGenerationRequest): DashscopeWan
   if (model.includes("-t2v")) {
     return "t2v";
   }
-  if ((req.inputVideos?.length ?? 0) > 0 || (req.inputImages?.length ?? 0) > 1) {
+  if (inputVideoCount > 0 || inputImageCount > 1) {
     return "r2v";
   }
-  return (req.inputImages?.length ?? 0) === 1 ? "i2v" : "t2v";
+  return inputImageCount === 1 ? "i2v" : "t2v";
 }
 
 function isDashscopeWan27Model(model: string): boolean {
   return model.trim().toLowerCase().startsWith("wan2.7");
+}
+
+export function resolveDashscopeWanVideoModelCapabilities(
+  model: string,
+  inputImageCount = 1,
+): VideoGenerationProviderCapabilities {
+  const declared = DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[model.trim()]?.capabilities;
+  if (declared) {
+    return declared;
+  }
+  const imageRoles = (inputVideoCount: number): readonly string[] => {
+    const resolvedModel = resolveDashscopeWanVideoModel(model, inputImageCount, inputVideoCount);
+    const mode = resolveDashscopeWanVideoMode(resolvedModel, inputImageCount, inputVideoCount);
+    if (mode === "i2v") {
+      return ["first_frame"];
+    }
+    if (mode === "r2v") {
+      return isDashscopeWan27Model(resolvedModel)
+        ? ["first_frame", "reference_image"]
+        : ["reference_image"];
+    }
+    return [];
+  };
+  return {
+    imageToVideo: { enabled: true, supportedImageRoles: imageRoles(0) },
+    videoToVideo: { enabled: true, supportedImageRoles: imageRoles(1) },
+  };
 }
 
 function assertDashscopeWanVideoInputs(params: {
@@ -147,7 +179,11 @@ export function buildDashscopeVideoGenerationInput(params: {
   const input: Record<string, unknown> = {
     prompt: params.req.prompt,
   };
-  const mode = resolveDashscopeWanVideoMode(params.req);
+  const mode = resolveDashscopeWanVideoMode(
+    params.req.model,
+    params.req.inputImages?.length ?? 0,
+    params.req.inputVideos?.length ?? 0,
+  );
   assertDashscopeWanVideoInputs({ ...params, mode });
   const wan27 = isDashscopeWan27Model(params.req.model);
   const maxImageMb = /^wan2\.[567](?:-|$)/iu.test(params.req.model) ? 20 : 10;
@@ -217,7 +253,11 @@ export function buildDashscopeVideoGenerationParameters(
   resolutionToSize: Record<string, string> = DEFAULT_VIDEO_RESOLUTION_TO_SIZE,
 ): Record<string, unknown> | undefined {
   const parameters: Record<string, unknown> = {};
-  const mode = resolveDashscopeWanVideoMode(req);
+  const mode = resolveDashscopeWanVideoMode(
+    req.model,
+    req.inputImages?.length ?? 0,
+    req.inputVideos?.length ?? 0,
+  );
   const wan27 = isDashscopeWan27Model(req.model);
   const requestedSize = req.size?.trim();
   const sizeGeometry = requestedSize
@@ -455,7 +495,11 @@ export async function runDashscopeVideoGenerationTask(params: {
   dispatcherPolicy?: Parameters<typeof postJsonRequest>[0]["dispatcherPolicy"];
   defaultTimeoutMs?: number;
 }): Promise<VideoGenerationResult> {
-  const model = resolveDashscopeWanVideoModel({ ...params.req, model: params.model });
+  const model = resolveDashscopeWanVideoModel(
+    params.model,
+    params.req.inputImages?.length ?? 0,
+    params.req.inputVideos?.length ?? 0,
+  );
   const req = { ...params.req, model };
   const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
   const deadline = createProviderOperationDeadline({

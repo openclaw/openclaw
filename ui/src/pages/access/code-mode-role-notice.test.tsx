@@ -22,7 +22,10 @@ const settle = async () => {
   flush();
 };
 
-it("explains why guests lose Code Mode and switches the listed agents to QuickJS on confirm", async () => {
+const button = (container: HTMLElement, name: string) =>
+  [...container.querySelectorAll("button")].find((candidate) => candidate.textContent === name);
+
+it("explains why guests can't use Code Mode by agent name and turns it on after confirm", async () => {
   let setRoles!: (roles: Role[]) => void;
   const saves: Array<(result: Awaited<ReturnType<QuickjsSwitch>>) => void> = [];
   const switchToQuickjs = vi.fn<QuickjsSwitch>(
@@ -40,20 +43,31 @@ it("explains why guests lose Code Mode and switches the listed agents to QuickJS
   });
   flush();
   const notice = () => container.querySelector(".ocid-access__code-mode-notice");
-  expect(notice()?.textContent).toContain("Guests on main won't get Code Mode.");
-  expect(notice()?.textContent).toContain("QuickJS gives guests Code Mode");
-  const button = (name: string) =>
-    [...container.querySelectorAll("button")].find((candidate) => candidate.textContent === name);
-  button("Switch to QuickJS…")!.click();
+  expect(notice()?.querySelector("strong")?.textContent).toBe(
+    "Guests can't use Code Mode with Main yet",
+  );
+  expect(notice()?.textContent).toContain(
+    "Main runs code directly on this computer, so guests can't use Code Mode. Switch Main to the sandboxed runner to let them.",
+  );
+  expect(notice()?.textContent).not.toContain("main");
+  button(container, "Turn on for guests…")!.click();
   flush();
   const dialog = () => container.querySelector("openclaw-modal-dialog");
-  expect(dialog()?.textContent).toContain("agents.entries.main.tools.codeMode.executor → quickjs");
-  expect(dialog()?.textContent).toContain("Whether Code Mode is on stays as it is.");
+  expect(dialog()?.querySelector(".exec-approval-title")?.textContent).toBe(
+    "Let guests use Code Mode?",
+  );
+  expect(dialog()?.textContent).toContain(
+    "Main will run code in a sandbox (QuickJS) instead of directly on this computer. Your replies work the same way. Takes effect from the next reply.",
+  );
+  const change = dialog()!.querySelector("details")!;
+  expect(change.open).toBe(false);
+  expect(change.querySelector("summary")?.textContent).toBe("Show config change");
+  expect(change.textContent).toContain("agents.entries.main.tools.codeMode.executor → quickjs");
 
-  button("Switch to QuickJS")!.click();
+  button(container, "Turn on")!.click();
   flush();
   expect(switchToQuickjs).toHaveBeenCalledExactlyOnceWith(["main"]);
-  expect(button("Switching…")?.disabled).toBe(true);
+  expect(button(container, "Turning on…")?.disabled).toBe(true);
   const dismissal = new CustomEvent("modal-cancel", { cancelable: true });
   dialog()!.dispatchEvent(dismissal);
   expect(dismissal.defaultPrevented).toBe(true);
@@ -62,31 +76,70 @@ it("explains why guests lose Code Mode and switches the listed agents to QuickJS
   expect(dialog()?.querySelector("[role=alert]")?.textContent).toBe(
     "Config changed since it was loaded.",
   );
+  expect(button(container, "Turn on")?.disabled).toBe(false);
 
-  button("Switch to QuickJS")!.click();
+  button(container, "Turn on")!.click();
   flush();
   saves.shift()!({ saved: true });
   await settle();
   expect(dialog()).toBeNull();
 
-  setRoles([
-    guest([
-      {
-        agentId: "main",
-        reason: "quickjs_unavailable",
-        detail: 'Code Mode executor "quickjs" is unavailable or disabled.',
-      },
-    ]),
-  ]);
-  flush();
-  expect(notice()?.textContent).toContain(
-    'QuickJS is selected for main but can\'t load: Code Mode executor "quickjs" is unavailable or disabled.',
-  );
-  expect(button("Switch to QuickJS…")).toBeUndefined();
-
   setRoles([guest([])]);
   flush();
   expect(notice()).toBeNull();
+});
+
+it("disables Turn on after the sandboxed runner turns out to be unavailable", async () => {
+  const switchToQuickjs = vi.fn<QuickjsSwitch>(async () => ({
+    saved: false,
+    error: "The sandboxed runner isn't available on this Gateway, so nothing changed.",
+    unavailable: true,
+  }));
+  const { container } = mountSolid(() => (
+    <CodeModeRoleNotice
+      roles={[guest([{ agentId: "main", reason: "node_executor" }])]}
+      switchToQuickjs={switchToQuickjs}
+    />
+  ));
+  flush();
+  button(container, "Turn on for guests…")!.click();
+  flush();
+  button(container, "Turn on")!.click();
+  await settle();
+  expect(container.querySelector("[role=alert]")?.textContent).toBe(
+    "The sandboxed runner isn't available on this Gateway, so nothing changed.",
+  );
+  expect(button(container, "Turn on")?.disabled).toBe(true);
+  button(container, "Turn on")!.click();
+  await settle();
+  expect(switchToQuickjs).toHaveBeenCalledOnce();
+});
+
+it("names several agents in a natural list, without raw ids", () => {
+  const { container } = mountSolid(() => (
+    <CodeModeRoleNotice
+      roles={[
+        guest([
+          { agentId: "main", reason: "node_executor" },
+          { agentId: "ops", reason: "node_executor" },
+        ]),
+      ]}
+      switchToQuickjs={vi.fn<QuickjsSwitch>()}
+    />
+  ));
+  flush();
+  const notice = container.querySelector(".ocid-access__code-mode-notice")!;
+  expect(notice.querySelector("strong")?.textContent).toBe(
+    "Guests can't use Code Mode with Main and Ops yet",
+  );
+  expect(notice.textContent).toContain(
+    "Main and Ops run code directly on this computer, so guests can't use Code Mode. Switch them to the sandboxed runner to let guests use it.",
+  );
+  button(container, "Turn on for guests…")!.click();
+  flush();
+  expect(container.querySelector("openclaw-modal-dialog")?.textContent).toContain(
+    "Main and Ops will run code in a sandbox (QuickJS) instead of directly on this computer.",
+  );
 });
 
 it("shows the notice without an action to viewers who cannot write config", () => {
@@ -94,32 +147,32 @@ it("shows the notice without an action to viewers who cannot write config", () =
     <CodeModeRoleNotice roles={[guest([{ agentId: "main", reason: "node_executor" }]), guest()]} />
   ));
   flush();
-  expect(container.textContent).toContain("Guests on main won't get Code Mode.");
+  expect(container.textContent).toContain("Guests can't use Code Mode with Main yet");
   expect(container.querySelector(".ocid-access__code-mode-notice button")).toBeNull();
 });
 
-it("offers no switch and explains why when QuickJS can't load", () => {
-  const switchToQuickjs = vi.fn<QuickjsSwitch>();
-  const { container } = mountSolid(() => (
-    <CodeModeRoleNotice
-      roles={[
-        guest([
-          {
-            agentId: "main",
-            reason: "node_executor",
-            quickjsUnavailable: "QuickJS plugin disabled.",
-          },
-        ]),
-      ]}
-      switchToQuickjs={switchToQuickjs}
-    />
-  ));
-  flush();
-  expect(container.textContent).toContain(
-    "QuickJS can't load on this Gateway, so switching isn't offered and these agents keep Node: QuickJS plugin disabled.",
-  );
-  expect(container.querySelector(".ocid-access__code-mode-notice button")).toBeNull();
-});
+it.each([
+  [{ agentId: "main", reason: "node_executor", quickjsUnavailable: "QuickJS plugin disabled." }],
+  [{ agentId: "main", reason: "quickjs_unavailable", detail: "QuickJS plugin disabled." }],
+] as const)(
+  "says the sandboxed runner isn't available and keeps the reason under Details (%j)",
+  (agent) => {
+    const { container } = mountSolid(() => (
+      <CodeModeRoleNotice roles={[guest([agent])]} switchToQuickjs={vi.fn<QuickjsSwitch>()} />
+    ));
+    flush();
+    const notice = container.querySelector(".ocid-access__code-mode-notice")!;
+    expect(notice.textContent).toContain(
+      "The sandboxed runner isn't available on this Gateway, so guests can't use Code Mode here.",
+    );
+    const details = notice.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelector("summary")?.textContent).toBe("Details");
+    expect(details.textContent).toContain("QuickJS plugin disabled.");
+    expect(notice.textContent).not.toContain("Switch Main to the sandboxed runner");
+    expect(notice.querySelector("button")).toBeNull();
+  },
+);
 
 it.each([
   [undefined, { executor: "quickjs" }],

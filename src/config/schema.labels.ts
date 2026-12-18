@@ -98,6 +98,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "diagnostics.otel.sampleRate": "OpenTelemetry Trace Sample Rate",
   "diagnostics.otel.flushIntervalMs": "OpenTelemetry Flush Interval (ms)",
   "diagnostics.otel.captureContent": "OpenTelemetry Content Capture",
+  "diagnostics.otel.controlUi": "OpenTelemetry Control UI Tracing",
   "diagnostics.cacheTrace.enabled": "Cache Trace Enabled",
   "agents.entries.*.description": "Description",
   "agents.entries.*.recommendedPrompts": "Recommended Prompts",
@@ -415,6 +416,9 @@ export const FIELD_LABELS: Record<string, string> = {
   "agents.entries.*.sandbox.docker.dangerouslyAllowContainerNamespaceJoin":
     "Agent Sandbox Docker Allow Container Namespace Join",
   "agents.entries.*.sandbox.docker.gpus": "Agent Sandbox Docker GPUs",
+  "agents.defaults.contextHandoff": "Context Handoff",
+  "agents.defaults.contextHandoff.maxBytes": "Context Handoff Max Bytes",
+  "agents.defaults.contextHandoff.windowShare": "Context Handoff Window Share",
   "agents.defaults.compaction": "Compaction",
   "agents.defaults.compaction.enabled": "Embedded Auto-Compaction",
   "agents.defaults.compaction.idle": "Idle Compaction",

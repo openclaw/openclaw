@@ -11,7 +11,7 @@ import { createOpenClawCodingToolsInternal } from "../../agents/agent-tools.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveNodeExecutionTarget } from "../../agents/bash-tools.exec-host-node-phases.js";
 import * as conversationPolicy from "../../agents/conversation-capability-profile.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { prepareCandidateModelProfile } from "../../agents/model-profile-selection.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
 import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
@@ -111,7 +111,7 @@ async function authority(overrides: TurnOverrides, computerAvailable = false) {
     undefined,
     { tools, policy },
   );
-  return applyEmbeddedAttemptToolsAllow(codingTools, input.toolsAllow).map((tool) => tool.name);
+  return applyEmbeddedToolGrant(codingTools, input.toolsAllow).map((tool) => tool.name);
 }
 
 afterEach(() => {

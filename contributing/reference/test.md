@@ -5,8 +5,8 @@ read_when:
 title: "Tests"
 ---
 
-- Full testing kit (suites, live, Docker): [Testing](https://docs.openclaw.ai/help/testing)
-- Update and plugin package validation: [Testing updates and plugins](https://docs.openclaw.ai/help/testing-updates-plugins)
+- Full testing kit (suites, live, Docker): [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md)
+- Update and plugin package validation: [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md)
 
 For proof selection, follow the canonical
 [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#proof-policy).
@@ -27,7 +27,7 @@ per reader job. Open the page that matches your task.
 
 For ordinary local tests, start at `test.md#routine-local-order`
 ([routine local order](test/local.md#routine-local-order)) and
-`#core-commands`; read [CI](https://docs.openclaw.ai/ci) when scope or runner behavior matters.
+`#core-commands`; read [CI](https://github.com/openclaw/openclaw/blob/main/contributing/ci.md) when scope or runner behavior matters.
 Follow the touched subtree's `AGENTS.md`.
 
 `pnpm verify` runs the full `check` and then `test` when that scope is justified.
@@ -69,6 +69,6 @@ resolves. Each entry points at the page that now holds the content.
 
 ## Related
 
-- [Testing](https://docs.openclaw.ai/help/testing)
-- [Testing live](https://docs.openclaw.ai/help/testing-live)
-- [Testing updates and plugins](https://docs.openclaw.ai/help/testing-updates-plugins)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md)
+- [Testing live](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md)
+- [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md)

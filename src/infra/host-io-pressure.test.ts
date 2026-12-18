@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createHostIoPressureProbe } from "./host-io-pressure.js";
+import { createBtrfsReservationProbe, createHostIoPressureProbe } from "./host-io-pressure.js";
 
 const roots = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -21,8 +21,12 @@ async function kernelFixture(removalRoot?: string) {
   vi.spyOn(fs, "open").mockImplementation((target, flags, mode) =>
     open(path.join(root, String(target)), flags, mode),
   );
-  vi.spyOn(fs, "readdir").mockImplementation((_target, options) => readdir(btrfs, options));
+  vi.spyOn(fs, "readdir").mockImplementation((target, options) =>
+    readdir(path.join(root, String(target)), options),
+  );
   return {
+    root,
+    volumeDir: path.dirname(stats),
     probe: createHostIoPressureProbe(removalRoot),
     psi: (some: number, full: number, sustained = 0) =>
       fs.writeFile(
@@ -101,6 +105,77 @@ it("keeps paced cleanup available without Linux counters", async () => {
   expect(await fixture.probe()).toBe(false);
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   expect(await fixture.probe()).toBe(false);
+});
+
+it("retries unavailable mount information but caches confirmed non-Btrfs mounts", async () => {
+  const fixture = await kernelFixture();
+  const resolve = vi.fn(() => "/state");
+  const probe = createBtrfsReservationProbe({ reservationRoot: resolve });
+  expect(await probe()).toBe(false);
+  await fs.writeFile(path.join(fixture.root, "state"), "");
+  vi.spyOn(fs, "readFile")
+    .mockRejectedValueOnce(new Error("fdinfo unavailable"))
+    .mockResolvedValueOnce("mnt_id: 42\n")
+    .mockResolvedValueOnce("42 1 0:99 / /state rw - ext4 . rw\n");
+  expect(await probe()).toBe(false);
+  expect(await probe()).toBe(false);
+  expect(await probe()).toBe(false);
+  expect(resolve).toHaveBeenCalledTimes(3);
+});
+
+it("defers idle work until metadata reservations on the state volume recover", async () => {
+  const fixture = await kernelFixture();
+  const device = path.join(fixture.volumeDir, "devices", "disk", "dev");
+  const counter = path.join(fixture.volumeDir, "allocation", "metadata", "bytes_may_use");
+  await fs.mkdir(path.dirname(device), { recursive: true });
+  await fs.mkdir(path.dirname(counter), { recursive: true });
+  await fs.writeFile(device, "0:0\n");
+  await fs.writeFile(path.join(fixture.root, "state"), "");
+  await fixture.psi(20, 0, 30);
+  await fixture.stats(1, 1_500, 1_500);
+  vi.spyOn(fs, "readFile")
+    .mockRejectedValueOnce(new Error("fdinfo unavailable"))
+    .mockResolvedValueOnce("mnt_id: 42\n")
+    .mockResolvedValueOnce("42 1 0:99 / /state rw - btrfs . rw\n");
+  const reservationRoot = vi.fn(() => "/state");
+  const probe = createHostIoPressureProbe({ reservationRoot });
+  expect(reservationRoot).not.toHaveBeenCalled();
+  const sample = async (gib: number) => {
+    await fs.writeFile(counter, String(gib * 1024 ** 3));
+    return probe();
+  };
+  expect(await sample(1)).toBe(true);
+  await fixture.stats(2, 2_100, 600);
+  expect(await sample(1)).toBe(false);
+  expect(await sample(40)).toBe(true);
+  expect(await sample(30)).toBe(true);
+  expect(await sample(19)).toBe(false);
+
+  const metadata = path.dirname(counter);
+  const setUsed = (gib: number) =>
+    fs.writeFile(path.join(metadata, "bytes_used"), String(gib * 1024 ** 3));
+  expect(await sample(38)).toBe(false);
+  await fs.writeFile(path.join(metadata, "total_bytes"), String(100 * 1024 ** 3));
+  expect(await sample(38)).toBe(false);
+  await fs.writeFile(path.join(metadata, "bytes_used"), "invalid");
+  expect(await sample(38)).toBe(false);
+  await setUsed(101);
+  expect(await sample(38)).toBe(false);
+  await setUsed(61);
+  expect(await sample(38)).toBe(false);
+  await setUsed(62);
+  expect(await sample(38)).toBe(true);
+  expect(await sample(19)).toBe(false);
+  await setUsed(66);
+  expect(await sample(38)).toBe(true);
+  await setUsed(40);
+  expect(await sample(38)).toBe(false);
+  expect(await sample(40)).toBe(true);
+  expect(await sample(20)).toBe(true);
+  expect(await sample(19)).toBe(false);
+  await setUsed(95);
+  expect(await sample(19)).toBe(false);
+  expect(reservationRoot).toHaveBeenCalledTimes(2);
 });
 
 it("brakes retirement on a fresh 600 ms commit below the reservation watermark", async () => {

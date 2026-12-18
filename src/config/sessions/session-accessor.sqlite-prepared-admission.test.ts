@@ -4,15 +4,12 @@ import path from "node:path";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { WorkerOptions } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { revokeSqliteDatabaseAdmissionsForPath as revokeAdmission } from "../../infra/sqlite-database-admission.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { closeCachedOpenClawAgentDatabase } from "../../state/openclaw-agent-db-lifecycle.js";
-import { invalidateOpenClawAgentDatabaseValidation as invalidateValidation } from "../../state/openclaw-agent-db-validation-cache.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync as closeDatabase,
   closeOpenClawAgentDatabasesAsync,
@@ -24,12 +21,13 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
-import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config.js";
+import { setRuntimeConfigSnapshot } from "../config.js";
 import {
   loadSessionEntryReadOnly as readEntry,
   loadTranscriptEventsSync as readEvents,
   replaceSessionEntrySync as replaceEntry,
 } from "./session-accessor.js";
+import { useAdmissionTestState } from "./session-accessor.sqlite-admission.test-support.js";
 import type { SessionEntryLifecycleMutationResult } from "./session-accessor.sqlite-contract.js";
 import { withWorkerSqliteIntegrityCounter } from "./session-accessor.sqlite-integrity-counter.test-support.js";
 import { finalizeSessionEntryMaintenancePlansAfterWriterReleaseBestEffort as finalizeMaintenance } from "./session-accessor.sqlite-maintenance.js";
@@ -131,19 +129,11 @@ vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
   };
 });
 
-const roots = createTempDirTracker();
-const pending: Promise<unknown>[] = [];
-const releases: Array<() => void> = [];
-
-beforeEach(() => {
-  resetConfigRuntimeState();
-  const config = { session: { maintenance: { mode: "warn" as const } } };
-  setRuntimeConfigSnapshot(config, config);
-});
+const { releases, own, releaseAndSettle, invalidateAdmission, makeRoot, cleanup } =
+  useAdmissionTestState();
 
 afterEach(async () => {
-  releases.splice(0).forEach((release) => release());
-  await Promise.allSettled(pending.splice(0));
+  await releaseAndSettle();
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawAgentDatabasesForTest();
   await closeOpenClawStateDatabaseAsync();
@@ -156,21 +146,11 @@ afterEach(async () => {
   hooks.integrityFirstCheck = undefined;
   hooks.integrityPhase = undefined;
   hooks.worker = undefined;
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  resetConfigRuntimeState();
-  roots.cleanup();
+  cleanup();
 });
 
-function own<T>(promise: Promise<T>): Promise<T> {
-  pending.push(promise);
-  void promise.catch(() => {});
-  return promise;
-}
-
 function fixture() {
-  const root = roots.make("prepared-writer-admission-");
-  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  const root = makeRoot("prepared-writer-admission-");
   const input = {
     agentId: "main",
     env: { OPENCLAW_STATE_DIR: root },
@@ -230,19 +210,14 @@ function labelEntries(
   return entries.map(({ sessionKey, entry }) => ({ sessionKey, entry: { ...entry, label } }));
 }
 
-function invalidateAdmission(f: Fixture) {
-  invalidateValidation(f.databasePath, "a maintenance write");
-  revokeAdmission(f.databasePath);
-}
-
 async function closeForIntegrityAdmission(f: Fixture) {
   expect(await closeDatabase(f.databasePath)).toBe(true);
-  invalidateAdmission(f);
+  invalidateAdmission(f.databasePath);
 }
 
 async function closeWorkerForIntegrityAdmission(f: Fixture) {
   await runInDetachedAsyncContext(() => closeDatabase(f.databasePath));
-  invalidateAdmission(f);
+  invalidateAdmission(f.databasePath);
 }
 
 function evictCachedHandle(f: Fixture) {
@@ -254,7 +229,7 @@ function evictCachedHandle(f: Fixture) {
 
 function evictCachedHandleForIntegrityAdmission(f: Fixture) {
   evictCachedHandle(f);
-  invalidateAdmission(f);
+  invalidateAdmission(f.databasePath);
 }
 
 function observeAdmission(databasePath: string) {

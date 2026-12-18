@@ -85,7 +85,6 @@ function buildFixture(files: Record<string, string> = {}) {
   }
   return {
     ...fixture,
-    rootDir: fixture.root,
     build: (options: Parameters<typeof postbuild>[1] = {}) => postbuild(fixture.root, options),
   };
 }
@@ -412,11 +411,8 @@ describe("runtime postbuild static assets", () => {
 
   it.each([{ rootPresent: false, output: "extensions" }])(
     "skips overlay assets with rootPresent=$rootPresent and output=$output",
-    async ({ rootPresent, output }) => {
+    async ({ output }) => {
       const rootDir = createTempDir("openclaw-runtime-postbuild-");
-      if (rootPresent) {
-        await fs.mkdir(path.join(rootDir, "dist-runtime/extensions"), { recursive: true });
-      }
       await writeText(rootDir, "extensions/demo/assets/viewer.js", "viewer\n");
       copyStaticExtensionAssetsToRuntimeOverlay({
         rootDir,
@@ -1385,6 +1381,50 @@ describe("previous release update compatibility", () => {
     expect(checked.calls).toEqual([]);
   });
 
+  it("appends to the recorded window without losing historical bridge exports", () => {
+    const root = createTempDir("update-compat-append-");
+    const output = writeWindowInventory(root);
+    const history = readUpdateCompatibilityInventory(output).releases;
+    const version = "2026.9.4";
+    writeMany(root, {
+      "package.json": JSON.stringify({
+        name: "openclaw",
+        version,
+        openclaw: { schemaVersions: { state: 1, agent: 1 } },
+      }),
+      "dist/build-info.json": JSON.stringify({ version, buildId: version, commit: "0".repeat(40) }),
+      "dist/entry.js": "export {};\n",
+    });
+    const args = ["--output", output, "--release", `${root}=${integrity}`];
+    const { result } = runInventoryCli(args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(readUpdateCompatibilityInventory(output).releases).toEqual([
+      ...history,
+      expect.objectContaining({ version, chunks: [] }),
+    ]);
+    const checked = runInventoryCli([...args, "--check"]);
+    expect(checked.result.status, checked.result.stderr).toBe(0);
+    const replay = runInventoryCli(["--output", output, "--registry-release", "2026.9.1"]);
+    expect(replay.calls).toEqual([]);
+    expect(replay.result.status).toBe(1);
+    expect(replay.result.stderr).toContain("already recorded");
+  });
+
+  it("retires only explicitly expired releases without regenerating surviving bridges", () => {
+    const output = writeWindowInventory(createTempDir("update-compat-expire-"));
+    const history = readUpdateCompatibilityInventory(output).releases;
+    const args = ["--output", output, "--expire-release", "2026.9.2"];
+    const { result, calls } = runInventoryCli(args);
+    expect(result.status, result.stderr).toBe(0);
+    expect(calls).toEqual([]);
+    expect(readUpdateCompatibilityInventory(output).releases).toEqual([history[0], history[2]]);
+    const before = fsSync.readFileSync(output, "utf8");
+    const unknown = runInventoryCli([...args, "--expire-release", "2026.9.3"]);
+    expect(unknown.result.status).toBe(1);
+    expect(unknown.result.stderr).toContain("not recorded");
+    expect(fsSync.readFileSync(output, "utf8")).toBe(before);
+  });
+
   it("downloads, verifies, and records an exact registry release", async () => {
     const root = createTempDir("update-compat-registry-release-");
     const version = "2026.9.4";
@@ -1483,7 +1523,7 @@ describe("previous release update compatibility", () => {
     { latest: "2026.9.4", beta: "2026.9.4", missing: "2026.9.4" },
     { latest: "2026.9.3", beta: "2026.9.3", extendedStable: "2026.9.33", missing: "2026.9.33" },
   ])(
-    "prints a complete refresh command when $missing leaves the window",
+    "prints an append-only command when $missing leaves the window",
     ({ latest, beta, extendedStable, missing }) => {
       const output = writeWindowInventory(createTempDir("update-compat-tag-refresh-"));
       const tags = {
@@ -1508,12 +1548,8 @@ describe("previous release update compatibility", () => {
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("pnpm update:compat:gen --output");
       expect(result.stderr).toContain(output);
-      expect(result.stderr).toContain(
-        ["2026.9.1", "2026.9.2", "2026.9.3", missing]
-          .toSorted((left, right) => left.localeCompare(right, undefined, { numeric: true }))
-          .map((version) => `--registry-release ${version}`)
-          .join(" "),
-      );
+      expect(result.stderr).toContain(`--registry-release ${missing}`);
+      expect(result.stderr).not.toContain("--registry-release 2026.9.1");
       expect(calls).toEqual(expectedCalls);
     },
   );

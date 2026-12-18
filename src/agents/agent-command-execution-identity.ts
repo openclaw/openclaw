@@ -1,10 +1,10 @@
 import type { ExecutionIdentityAdmissionFacts } from "../audit/execution-identity-admission.js";
 import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
-import { intersectSessionEventToolsAllow } from "../auto-reply/reply/session-event-target.js";
 import type { InternalSessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../infra/agent-run-terminal-writes.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import {
   createOperationalRunInstanceRef,
   decideSessionExecutionGrant,
@@ -28,6 +28,7 @@ import {
   type AgentCommandOpts,
 } from "./command/types.js";
 import { SENDER_CEILING_TOOLS } from "./session-permission-mode.js";
+import { intersectRuntimeToolGrants } from "./tool-policy-match.js";
 
 export type AgentCommandAdmissionIngress = ExecutionIdentityAdmissionFacts["ingress"];
 
@@ -150,10 +151,8 @@ export function prepareAgentCommandExecutionIdentity(params: {
  * runtime whose native tools do not follow the call-time permission policy. Tools stay listed
  * and refuse their calls, so the provider request keeps the session's tool definitions.
  */
-export function narrowToolsAllowToSenderCeiling(
-  toolsAllow: string[] | undefined,
-): string[] | undefined {
-  return intersectSessionEventToolsAllow(toolsAllow, SENDER_CEILING_TOOLS);
+export function narrowToolsAllowToSenderCeiling(toolsAllow: ToolGrant | undefined) {
+  return intersectRuntimeToolGrants(toolsAllow, SENDER_CEILING_TOOLS);
 }
 
 export function sanitizePublicAgentCommandIngressOpts(

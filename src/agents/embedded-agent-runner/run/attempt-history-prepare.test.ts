@@ -172,7 +172,8 @@ function createFixture() {
       entry: {
         sessionId: "child-session",
         updatedAt: 1,
-        spawnedBy: entry.sessionId,
+        spawnedBy: input.attempt.sessionKey,
+        spawnedBySessionId: entry.sessionId,
         subagentRole: "orchestrator" as const,
         status: "done" as const,
       },
@@ -940,12 +941,20 @@ INSTRUCTIONS:
           ...fixture.summaries,
           {
             sessionKey: "agent:main:subagent:worker-2",
-            entry: { sessionId: "worker-2", updatedAt: 1, spawnedBy: fixture.entry.sessionId },
+            entry: {
+              sessionId: "worker-2",
+              updatedAt: 1,
+              spawnedBy: fixture.input.attempt.sessionKey,
+              spawnedBySessionId: fixture.entry.sessionId,
+            },
           },
         ]
       : [],
   );
   await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(mocks.readSummaries).toHaveBeenCalledWith(
+    expect.objectContaining({ spawnedBy: fixture.input.attempt.sessionKey }),
+  );
   expect(fixture.agent.state.messages.at(-1)).toMatchObject({
     role: "user",
     content: expected,
@@ -1189,4 +1198,51 @@ it("keeps earlier history that fits beside the projected read on a compaction re
     tokenBudget: available,
   });
   expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
+});
+
+it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async () => {
+  mocks.realReplay.on = true;
+  const runCase = async (contextHandoff?: { maxBytes?: string | number; windowShare?: number }) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    fixture.messages.splice(0);
+    for (let index = 0; index < 4; index++) {
+      fixture.messages.push(
+        { role: "user", content: `turn ${index} ` + "u".repeat(10_000), timestamp: index * 2 + 1 },
+        {
+          ...createAssistantOutput(previous),
+          content: [{ type: "text", text: `reply ${index} ` + "r".repeat(12_000) }],
+          timestamp: index * 2 + 2,
+        },
+      );
+    }
+    fixture.messages.push({ role: "user", content: "continue", timestamp: 20 });
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      contextTokenBudget: 200_000,
+      config: {
+        ...fixture.input.attempt.config,
+        ...(contextHandoff ? { agents: { defaults: { contextHandoff } } } : {}),
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    return { sent: fixture.agent.state.messages, handoffRecord: result.handoffRecord };
+  };
+
+  const defaultRun = await runCase();
+  expect(defaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
+  expect(JSON.stringify(defaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+
+  const raisedRun = await runCase({ maxBytes: "256kb" });
+  expect(raisedRun.handoffRecord).toBeUndefined();
+  expect(JSON.stringify(raisedRun.sent)).not.toContain("[OpenClaw context handoff]");
+  expect(raisedRun.sent.length).toBe(9);
 });

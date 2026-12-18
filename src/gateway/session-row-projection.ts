@@ -684,6 +684,32 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readSidebarMoveAncestors: (): ReadonlySet<string> => {
+      const parents = new Set<records.EntryRow>();
+      for (const id of byKey.get("sidebar:moved") ?? []) {
+        const child = rows.get(id);
+        const key = child?.entry?.$sidebarParentKey;
+        if (child && key) {
+          const parent = referenced(
+            records.parentReference(
+              cfg,
+              key,
+              child.agentId,
+              child.storeTarget.storePath,
+              referenced,
+            ),
+          );
+          if (records.hasEntry(parent)) {
+            parents.add(parent);
+          }
+        }
+      }
+      return records.readLinkedAncestorIds(projection.readLinkedWorkParents, [...parents]);
+    },
+    readSidebarChildren: (key: string) => {
+      const ids = byKey.get(`sidebar:${key}`);
+      return ids?.size ? Array.from(ids, (id) => rows.get(id)).filter(records.hasEntry) : undefined;
+    },
     readLinkedWorkParents: (row: records.EntryRow) =>
       Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,

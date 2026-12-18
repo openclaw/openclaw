@@ -386,6 +386,114 @@ it.each([false, true])(
   },
 );
 
+it("deduplicates paused captures across resumed maintenance batches", async () => {
+  let monotonicMs = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+  const s = scenario(({ argv }) => {
+    if (argv[1] === "inspect") {
+      monotonicMs += 60_000;
+      return commandResult({ code: 7, stderr: "fixture inspection timed out" });
+    }
+    return undefined;
+  });
+  for (const id of ["a", "b"]) {
+    s.store.register(
+      id,
+      warmRecord({
+        operation: captureOperation(`capture-${id}`, {
+          phase: "uncertain",
+          leaseId: `cbx_${id}`,
+          provider: "aws",
+        }),
+      }),
+    );
+  }
+  s.store.register(
+    "c",
+    warmRecord({ image: warmImage("chk_recent", { lastDemandAtMs: Date.now() }) }),
+  );
+
+  for (let pass = 0; pass < 6; pass++) {
+    await s.provider.maintain!(context());
+  }
+
+  expect(s.calls.filter(({ argv }) => argv[1] === "inspect")).toHaveLength(4);
+  expect(s.warn).toHaveBeenCalledTimes(2);
+  expect(s.warn.mock.calls[0]?.[0]).toContain("capture-a");
+  expect(s.warn.mock.calls[1]?.[0]).toContain("capture-a");
+  expect(s.warn.mock.calls[1]?.[0]).toContain("capture-b");
+});
+
+function slowRetirementScenario() {
+  let monotonicMs = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+  let slow = true;
+  const s = scenario(({ argv }) => {
+    if (argv[3] === "chk_expired" && slow) {
+      monotonicMs += 60_000;
+      return commandResult({ code: 7, stderr: "fixture deletion timed out" });
+    }
+    return commandResult();
+  });
+  return {
+    ...s,
+    recover: () => {
+      slow = false;
+    },
+  };
+}
+
+it("finishes a timed-out maintenance sweep before retrying the slow retirement", async () => {
+  const s = slowRetirementScenario();
+  const blocked = warmRecord({ operation: retirement });
+  s.store.register("a-blocked", blocked);
+  s.store.register(
+    "b-following",
+    warmRecord({
+      operation: { type: "retire", checkpointId: "chk_following" },
+    }),
+  );
+  s.store.register("c-idle", expiredImage("chk_idle"));
+
+  await s.provider.maintain!(context());
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual(["chk_expired"]);
+  expect(s.store.lookup("a-blocked")).toEqual(blocked);
+
+  const pinned = warmRecord({ image: warmImage("chk_idle", { pinned: { atMs: Date.now() } }) });
+  s.store.register("c-idle", pinned);
+  await s.provider.maintain!(context());
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual(["chk_expired", "chk_following"]);
+  expect(s.store.lookup("a-blocked")).toEqual(blocked);
+  expect(s.store.lookup("b-following")).toBeUndefined();
+  expect(s.store.lookup("c-idle")).toEqual(pinned);
+
+  s.recover();
+  await s.provider.maintain!(context());
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual([
+    "chk_expired",
+    "chk_following",
+    "chk_expired",
+  ]);
+  expect(s.store.lookup("a-blocked")).toBeUndefined();
+  expect(s.store.lookup("c-idle")).toEqual(pinned);
+  expect(s.warn).toHaveBeenCalledOnce();
+});
+
+it("continues with surviving profiles when the next deferred key disappears", async () => {
+  const s = slowRetirementScenario();
+  s.store.register("a-blocked", warmRecord({ operation: retirement }));
+  s.store.register("b-gone", expiredImage("chk_gone"));
+  s.store.register("c-idle", expiredImage("chk_idle"));
+  await s.provider.maintain!(context());
+
+  s.store.delete("b-gone");
+  await s.provider.maintain!(context());
+
+  expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual(["chk_expired", "chk_idle"]);
+  expect(s.store.lookup("a-blocked")?.operation).toEqual(retirement);
+  expect(s.store.lookup("c-idle")).toBeUndefined();
+});
+
 it.each(["exit", "command"])("retains deletion on first-catalog %s errors", async (failure) => {
   let fails = true;
   const s = scenario(() => {

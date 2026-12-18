@@ -40,7 +40,7 @@ openclaw-chat-question-panel {
 .chat-question-panel:focus-visible {
   border-color: var(--chat-composer-hairline, var(--border));
   outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .chat-question-panel--collapsed {

@@ -97,6 +97,11 @@ import {
 import { isGitWorktreeRoot } from "./check-file-utils.ts";
 import { parsePermissiveBooleanToken } from "./lib/arg-utils.mts";
 import {
+  AUTO_REPLY_REPLY_VITEST_CONFIG,
+  AUTO_REPLY_VITEST_CONFIG,
+  createAutoReplyTestTargetChunks,
+} from "./lib/auto-reply-test-plan.mts";
+import {
   getChangedPathFacts,
   isTestFileTarget,
   isTestOnlyPath,
@@ -265,8 +270,6 @@ const AGENTS_TOOLS_VITEST_CONFIG = agentVitestProjectOwners.tools.config;
 const AGENTS_VITEST_CONFIG = agentVitestProjectOwners.all.config;
 const ACP_VITEST_CONFIG = "test/vitest/vitest.acp.config.ts";
 const AUTO_REPLY_CORE_VITEST_CONFIG = "test/vitest/vitest.auto-reply-core.config.ts";
-const AUTO_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply.config.ts";
-const AUTO_REPLY_REPLY_VITEST_CONFIG = "test/vitest/vitest.auto-reply-reply.config.ts";
 const AUTO_REPLY_TOP_LEVEL_VITEST_CONFIG = "test/vitest/vitest.auto-reply-top-level.config.ts";
 const BOUNDARY_VITEST_CONFIG = "test/vitest/vitest.boundary.config.ts";
 const BUNDLED_VITEST_CONFIG = "test/vitest/vitest.bundled.config.ts";
@@ -1563,7 +1566,6 @@ function resolveExplicitSourceTestTargets(
       cwd,
       forceFullImportGraph: options.forceFullImportGraph === true,
     }) ?? []),
-    ...(options.watchMode ? [] : resolveKovaSchemaTestTargets(relative)),
   ];
   if (preciseTargets.length > 0) {
     return [...new Set(preciseTargets)].toSorted((left, right) => left.localeCompare(right));
@@ -1861,7 +1863,7 @@ function listImportGraphFiles(
   return files;
 }
 
-export function resolveImportSpecifiers(
+function resolveImportSpecifiers(
   importer: string,
   specifier: string,
   fileSet: ReadonlySet<string>,
@@ -1936,48 +1938,35 @@ const cachedImportGraphGrepMatches = new Map<string, ImportGraphEdges[] | null>(
 const cachedImportGraphEdges = new Map<string, ImportGraphEdges>();
 const cachedImportGraphAliases = new Map<string, ImportGraphAlias[]>();
 
-function readImportGraphManifest(
-  cwd: string,
-  file: string,
-  sources?: ReadonlyMap<string, string>,
-): Record<string, unknown> {
-  if (sources ? !sources.has(file) : !fs.existsSync(path.join(cwd, file))) {
+function readImportGraphManifest(cwd: string, file: string): Record<string, unknown> {
+  if (!fs.existsSync(path.join(cwd, file))) {
     return {};
   }
-  const value: unknown = JSON.parse(
-    sources ? sources.get(file)! : fs.readFileSync(path.join(cwd, file), "utf8"),
-  );
+  const value: unknown = JSON.parse(fs.readFileSync(path.join(cwd, file), "utf8"));
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`Invalid test selector manifest: ${file}`);
   }
   return Object.fromEntries(Object.entries(value));
 }
 
-export function getImportGraphAliases(
-  cwd: string,
-  sources?: ReadonlyMap<string, string>,
-): ImportGraphAlias[] {
-  const cached = sources ? undefined : cachedImportGraphAliases.get(cwd);
+function getImportGraphAliases(cwd: string): ImportGraphAlias[] {
+  const cached = cachedImportGraphAliases.get(cwd);
   if (cached) {
     return cached;
   }
   const aliases: ImportGraphAlias[] = [];
-  const files = sources
-    ? [...sources.keys()].filter((file) =>
-        /^(?:(?:packages|extensions)\/[^/]+\/)?package\.json$/u.test(file),
-      )
-    : (listTrackedTestPlanFiles(cwd, [
-        "package.json",
-        ":(glob)packages/*/package.json",
-        ":(glob)extensions/*/package.json",
-      ]) ?? [
-        "package.json",
-        ...["packages", "extensions"].flatMap((root) =>
-          fs.existsSync(path.join(cwd, root))
-            ? fs.readdirSync(path.join(cwd, root)).map((entry) => `${root}/${entry}/package.json`)
-            : [],
-        ),
-      ]);
+  const files = listTrackedTestPlanFiles(cwd, [
+    "package.json",
+    ":(glob)packages/*/package.json",
+    ":(glob)extensions/*/package.json",
+  ]) ?? [
+    "package.json",
+    ...["packages", "extensions"].flatMap((root) =>
+      fs.existsSync(path.join(cwd, root))
+        ? fs.readdirSync(path.join(cwd, root)).map((entry) => `${root}/${entry}/package.json`)
+        : [],
+    ),
+  ];
   const exportTargets = (value: unknown): string[] => {
     if (typeof value === "string") {
       return [value];
@@ -1985,7 +1974,7 @@ export function getImportGraphAliases(
     return value && typeof value === "object" ? Object.values(value).flatMap(exportTargets) : [];
   };
   for (const file of files) {
-    const manifest = readImportGraphManifest(cwd, file, sources);
+    const manifest = readImportGraphManifest(cwd, file);
     if (typeof manifest.name !== "string" || !manifest.exports) {
       continue;
     }
@@ -2014,7 +2003,7 @@ export function getImportGraphAliases(
       }
     }
   }
-  const config = readImportGraphManifest(cwd, "tsconfig.json", sources);
+  const config = readImportGraphManifest(cwd, "tsconfig.json");
   const compiler = config.compilerOptions;
   if (compiler && typeof compiler === "object" && "paths" in compiler) {
     const paths = compiler.paths;
@@ -2034,9 +2023,7 @@ export function getImportGraphAliases(
       (leftStar >= 0 && rightStar >= 0 ? rightStar - leftStar : 0)
     );
   });
-  if (!sources) {
-    cachedImportGraphAliases.set(cwd, aliases);
-  }
+  cachedImportGraphAliases.set(cwd, aliases);
   return aliases;
 }
 
@@ -3193,7 +3180,7 @@ function resolveDocsI18nGoTargets(changedPath: string) {
   }
   const targets = ["test/scripts/docs-i18n.test.ts"];
   if (changedPath === "scripts/docs-i18n/go.mod") {
-    targets.push("test/scripts/ci-workflow-planning.test.ts");
+    targets.push("test/scripts/ci-workflow-planning.platforms.test.ts");
   }
   return targets;
 }
@@ -3512,13 +3499,6 @@ function resolvePackageFixtureTargets(changedPath: string, cwd: string) {
 
 function resolveAppcastTargets(changedPath: string) {
   return /^appcast(?:-(?:arm64|x86_64))?\.xml$/u.test(changedPath) ? APPCAST_TEST_TARGETS : null;
-}
-
-function resolveKovaSchemaTestTargets(changedPath: string) {
-  return changedPath === "src/config/zod-schema.agent-defaults.ts" ||
-    changedPath === "src/config/zod-schema.agent-defaults-base.ts"
-    ? ["test/scripts/openclaw-performance-workflow.test.ts"]
-    : [];
 }
 
 function resolvePreciseChangedTestTargets(
@@ -3986,10 +3966,7 @@ function resolveBoundedChangedTestTargetPlan(
     mode: "targets",
     ownerTargets: uniqueOrdered(ownerTargets),
     ownerAreas: uniqueOrdered(ownerAreas),
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : changedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
 }
 
@@ -4054,10 +4031,7 @@ export function resolveChangedTestTargetPlan(
   }
   const plan: ChangedTestTargetPlan = {
     mode: "targets",
-    targets: uniqueOrdered([
-      ...targets,
-      ...(options.watchMode ? [] : executableChangedPaths.flatMap(resolveKovaSchemaTestTargets)),
-    ]),
+    targets: uniqueOrdered(targets),
   };
   if (skippedBroadFallbackPaths.length > 0) {
     plan.skippedBroadFallbackPaths = [...new Set(skippedBroadFallbackPaths)];
@@ -4948,6 +4922,9 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
                 FULL_SUITE_GATEWAY_DATABASE_TEST_TARGET_CHUNK_SIZE,
             ),
           );
+        } else if (config === AUTO_REPLY_REPLY_VITEST_CONFIG) {
+          const batches = createAutoReplyTestTargetChunks(config, cwd, forwardedArgs, process.env);
+          chunks = batches.length > 1 ? batches : null;
         } else if (config === GATEWAY_SERVER_VITEST_CONFIG) {
           chunks = createGatewayServerTestTargetChunks(cwd);
         } else {
@@ -5195,19 +5172,25 @@ export function createVitestRunSpecs(
     return inheritedIncludes && plan.includePatterns?.length === 0 ? [] : [plan];
   });
   const boundedPlans = scopedPlans.flatMap((plan) => {
-    if (plan.watchMode || plan.config !== GATEWAY_SERVER_VITEST_CONFIG) {
+    if (plan.watchMode) {
       return [plan];
     }
-    const chunks = createGatewayServerTestTargetChunks(
-      cwd,
-      plan.forwardedArgs,
-      baseEnv,
-      plan.includePatterns ?? undefined,
-    );
+    const isGateway = plan.config === GATEWAY_SERVER_VITEST_CONFIG;
+    const chunks = isGateway
+      ? createGatewayServerTestTargetChunks(cwd, plan.forwardedArgs, baseEnv, plan.includePatterns)
+      : createAutoReplyTestTargetChunks(
+          plan.config,
+          cwd,
+          plan.forwardedArgs,
+          baseEnv,
+          plan.includePatterns,
+        );
     return chunks.length > 1
       ? chunks.map((targets) =>
           Object.assign({}, plan, {
             forwardedArgs: replaceVitestFileFilters(plan.forwardedArgs, targets),
+            includePatterns:
+              isGateway || plan.includePatterns === null ? plan.includePatterns : targets,
             timingTargets: targets,
           }),
         )

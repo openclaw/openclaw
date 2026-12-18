@@ -8,6 +8,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { stampFixtureVersion } from "../update-first-hop-package-fixtures.mjs";
+import { gatewayListenerPid } from "./gateway-listener-pid.mjs";
 import {
   assertNativeRootPackageOnly,
   assertNativeUnit,
@@ -53,6 +54,7 @@ if (system) {
     "e2e/lib/upgrade-survivor/native-systemd-contract.mjs",
     "e2e/lib/upgrade-survivor/observations.mjs",
     "lib/release-version.mjs",
+    "lib/update-receipt.mjs",
   ]) {
     const destination = path.join(inspectorRoot, relative);
     fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o755 });
@@ -600,7 +602,7 @@ try {
         probe("wrapper-after");
         record.outcome = "manual-then-root-package-only-update";
       } else {
-        const chat = (stage, method, params = {}) =>
+        const gateway = (stage, method, params = {}) =>
           JSON.parse(
             asUser(stage, cli, [
               "gateway",
@@ -611,14 +613,19 @@ try {
               "--token",
               token,
               "--params",
-              JSON.stringify({ sessionKey: "agent:main:main", ...params }),
+              JSON.stringify(params),
               "--json",
             ]).stdout,
           );
+        const sessionKey = "agent:main:main";
         const message = `upgrade-survivor-${randomUUID()}`;
-        assert(chat("chat-inject", "chat.inject", { message }).ok);
-        const original = chat("chat-before", "chat.history");
+        assert(gateway("chat-inject", "chat.inject", { sessionKey, message }).ok);
+        const original = gateway("chat-before", "chat.history", { sessionKey });
         assert(original.sessionId && JSON.stringify(original.messages).includes(message));
+        const beforePid = gateway("before-status", "status").pid;
+        if (beforePid !== undefined) {
+          gatewayListenerPid(Number(record.before.MainPID), port, beforePid);
+        }
         const update = asUser(
           "update",
           cli,
@@ -640,14 +647,28 @@ try {
         record.afterRpc = probe("after");
         record.after = unit("after-unit");
         assertUnit(record.after);
+        if (record.update.phase !== undefined) {
+          record.live = {
+            beforePid,
+            afterPid: gatewayListenerPid(
+              Number(record.after.MainPID),
+              port,
+              gateway("after-status", "status").pid,
+              beforePid,
+            ),
+            readyz: JSON.parse(fs.readFileSync(path.join(cellDir, "after-readyz.json"), "utf8")),
+            health: gateway("after-health", "health", { probe: true }),
+          };
+        }
         assertNativeUpdate({
           result: record.update,
           before: record.before,
           after: record.after,
           rpc: record.afterRpc,
           candidate,
+          live: record.live,
         });
-        const restored = chat("chat-after", "chat.history");
+        const restored = gateway("chat-after", "chat.history", { sessionKey });
         assert.equal(restored.sessionId, original.sessionId);
         assert(JSON.stringify(restored.messages).includes(message));
         record.outcome = "updated";

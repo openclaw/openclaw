@@ -1,3 +1,5 @@
+import { isStringObject } from "node:util/types";
+import { promptCachePrewarmRefusal } from "@openclaw/ai/internal/shared";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
@@ -5,9 +7,11 @@ import type { Model } from "../../llm/types.js";
 import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
+import { isRawJson, replayData } from "./session-fork-data.js";
 import {
   indexSessionTools,
   isLegacyNodeTool,
@@ -26,7 +30,12 @@ const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
 ]);
 const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
 
-const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks = false) =>
+const serializeItem = (
+  item: unknown,
+  id: (value: string) => unknown,
+  textBlocks = false,
+  compareValue?: (value: unknown) => unknown,
+) =>
   JSON.stringify(item, (key, value: unknown) => {
     if (key === "cache_control") {
       return undefined;
@@ -34,57 +43,24 @@ const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks
     if (typeof value === "string" && TOOL_CALL_ID_KEYS.has(key)) {
       return id(value);
     }
-    return textBlocks && key === "content" && typeof value === "string"
-      ? [{ type: "text", text: value }]
-      : value;
+    if (textBlocks && key === "content" && typeof value === "string") {
+      return [{ type: "text", text: value }];
+    }
+    return compareValue ? compareValue(value) : value;
   });
 
-function compareItems(items: unknown[]) {
-  const ids: string[] = [];
-  const keys = items.map((item) =>
-    serializeItem(
-      item,
-      (value) => (ids.includes(value) ? ids.indexOf(value) : ids.push(value) - 1),
-      true,
-    ),
-  );
-  return { ids, keys };
-}
-
-const isPlainContainer = (value: unknown): value is Record<string, unknown> | unknown[] =>
-  Array.isArray(value) ||
-  (typeof value === "object" &&
-    value !== null &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value)));
-
-const isTransportHandle = (value: unknown) =>
-  typeof value === "function" ||
-  (typeof value === "object" && value !== null && !isPlainContainer(value));
-
-function replayData(sent: unknown, own: unknown): unknown {
-  if (isTransportHandle(sent)) {
-    return own;
-  }
-  if (!isPlainContainer(sent)) {
-    return sent;
-  }
-  const ownRecord: Record<string, unknown> = isPlainContainer(own) ? Object(own) : {};
-  if (Array.isArray(sent)) {
-    return sent.map((item, index) => replayData(item, ownRecord[index]));
-  }
-  const copy: Record<string, unknown> = {};
-  for (const [name, value] of Object.entries(sent)) {
-    const replayed = replayData(value, ownRecord[name]);
-    if (replayed !== undefined) {
-      copy[name] = replayed;
+function compareItems(items: unknown[], compareValue: (value: unknown) => unknown) {
+  const ids = new Map<string, number>();
+  const id = (value: string) => {
+    const index = ids.get(value);
+    if (index !== undefined) {
+      return index;
     }
-  }
-  for (const [name, value] of Object.entries(ownRecord)) {
-    if (!(name in copy) && isTransportHandle(value)) {
-      copy[name] = value;
-    }
-  }
-  return copy;
+    ids.set(value, ids.size);
+    return ids.size - 1;
+  };
+  const keys = items.map((item) => serializeItem(item, id, true, compareValue));
+  return { ids: [...ids.keys()], keys };
 }
 
 function replayPreparedRequest(
@@ -104,8 +80,37 @@ function replayPreparedRequest(
   ) {
     return;
   }
-  const parent = compareItems(sentItems);
-  const own = compareItems(ownItems);
+  const largeStrings = new Map<string, string>();
+  const compareText = (value: string) => {
+    if (value.length < 256) {
+      return value.startsWith("\0") ? "\0" + value : value;
+    }
+    let token = largeStrings.get(value);
+    if (token === undefined) {
+      token = "\0" + largeStrings.size;
+      largeStrings.set(value, token);
+    }
+    return token;
+  };
+  const compareValue = (value: unknown) => {
+    if (typeof value === "string" || isStringObject(value)) {
+      return compareText(String(value));
+    }
+    if (
+      isRawJson?.(value) &&
+      isRecord(value) &&
+      typeof value.rawJSON === "string" &&
+      value.rawJSON.startsWith('"')
+    ) {
+      const decoded: unknown = JSON.parse(value.rawJSON);
+      return typeof decoded === "string" && JSON.stringify(decoded) === value.rawJSON
+        ? compareText(decoded)
+        : "\0raw" + value.rawJSON;
+    }
+    return value;
+  };
+  const parent = compareItems(sentItems, compareValue);
+  const own = compareItems(ownItems, compareValue);
   const unmatched = new Map<string, number>();
   for (const item of parent.keys) {
     unmatched.set(item, (unmatched.get(item) ?? 0) + 1);
@@ -175,7 +180,11 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
   );
 }
 
+type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
+
 export type SessionForkPin = {
+  target?: ForkModelTarget;
+  modelToolsEnabled?: boolean;
   prefix: string;
   tools: SessionToolDefinition[];
   unresolvedToolNames?: string[];
@@ -187,6 +196,9 @@ export type SessionForkPin = {
 export type SessionForkRequest = {
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
+  preparedModelToolsEnabled?: boolean;
+  liveTarget?: ForkModelTarget;
+  livePromptCacheKey?: string;
   pin?: SessionForkPin;
   ownOutputLimit: boolean;
   cachePrewarm?: true;
@@ -197,6 +209,52 @@ export type SessionForkRequest = {
   /** Allowed tools the fork may run but the parent request need not list for replay. */
   optionalTools?: readonly string[];
 };
+
+/** Invalidate saved instructions and wire replay together before the fork builds its tools. */
+export function selectCompatibleSessionFork(
+  fork: SessionForkRequest,
+  model: Partial<ForkModelTarget> & { compat?: unknown },
+): SessionForkRequest {
+  const enabled = supportsModelTools(model);
+  // Both a settled checkpoint and a live request may predate retargeting
+  // of the same alias. Neither can supply instructions for a different model.
+  const changed = (target?: ForkModelTarget) =>
+    target !== undefined &&
+    (target.id !== model.id ||
+      (target.api !== undefined && target.api !== model.api) ||
+      (target.baseUrl !== undefined && target.baseUrl !== (model.baseUrl ?? null)));
+  const modelChanged = changed(fork.pin?.target) || changed(fork.liveTarget);
+  const incompatible =
+    modelChanged ||
+    (fork.pin?.modelToolsEnabled !== undefined && fork.pin.modelToolsEnabled !== enabled) ||
+    (fork.preparedModelToolsEnabled !== undefined && fork.preparedModelToolsEnabled !== enabled) ||
+    (!enabled &&
+      (fork.pin?.tools.length ||
+        (fork.preparedRequest && requestTools(fork.preparedRequest).length)));
+  if (!incompatible) {
+    return fork;
+  }
+  if (fork.cachePrewarm) {
+    // This stops locally. The keep-warm loop must not back off other sessions on the provider.
+    throw promptCachePrewarmRefusal(
+      modelChanged ? "a changed model route" : "changed tool support",
+    );
+  }
+  if (fork.cachedReply) {
+    throw new Error(
+      `${modelChanged ? "Session model changed" : "Model tool support changed"}. Start a regular turn before reusing this session's cached prompt.`,
+    );
+  }
+  const {
+    pin: _pin,
+    preparedRequest: _prepared,
+    preparedModelToolsEnabled: _enabled,
+    liveTarget: _target,
+    livePromptCacheKey: _cacheKey,
+    ...current
+  } = fork;
+  return current;
+}
 
 export function listSessionForkTools(
   pin: SessionForkPin,
@@ -343,20 +401,36 @@ export function applySettledTurnRequest(
 export function readLiveSessionForkRequest(params: {
   sessionKey: string;
   model: { provider: string; model: string };
-}): { promptCacheKey?: string; preparedRequest?: Record<string, unknown> } | undefined {
+}):
+  | Pick<
+      SessionForkRequest,
+      "liveTarget" | "livePromptCacheKey" | "preparedRequest" | "preparedModelToolsEnabled"
+    >
+  | undefined {
   const attachment = resolveActiveEmbeddedRunBySessionFile(params.sessionKey);
   const live =
     attachment && isCurrentEmbeddedRunAttachment(attachment)
       ? attachment.handle.readSessionForkContext?.()
       : undefined;
-  const sameRoute = (model: Model | undefined) =>
-    model?.provider === params.model.provider && model.id === params.model.model;
-  if (!live || !sameRoute(live.model)) {
+  if (
+    !live ||
+    live.model.provider !== params.model.provider ||
+    live.modelId !== params.model.model
+  ) {
     return undefined;
   }
   const prepared = live.preparedRequest;
   return {
-    ...(live.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
-    ...(prepared && sameRoute(prepared.model) ? { preparedRequest: prepared.body } : {}),
+    // The key can already exist before the first request body. Admit both against the wire ID.
+    liveTarget: { id: live.model.id, api: live.model.api, baseUrl: live.model.baseUrl ?? null },
+    livePromptCacheKey: live.promptCacheKey,
+    ...(prepared &&
+    prepared.model.provider === live.model.provider &&
+    prepared.model.id === live.model.id
+      ? {
+          preparedRequest: prepared.body,
+          preparedModelToolsEnabled: supportsModelTools(prepared.model),
+        }
+      : {}),
   };
 }

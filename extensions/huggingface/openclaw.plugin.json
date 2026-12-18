@@ -39,7 +39,7 @@
           {
             "id": "deepseek-ai/DeepSeek-V3.1",
             "name": "DeepSeek V3.1",
-            "reasoning": false,
+            "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,
             "maxTokens": 8192,
@@ -48,7 +48,7 @@
           {
             "id": "openai/gpt-oss-120b",
             "name": "GPT-OSS 120B",
-            "reasoning": false,
+            "reasoning": true,
             "input": ["text"],
             "contextWindow": 131072,
             "maxTokens": 8192,

@@ -125,6 +125,7 @@ async function runNodesBridge(params: {
     if (typeof command !== "string" || !command.trim()) {
       throw new ToolInputError("nodes.invoke command must be a non-empty string.");
     }
+    params.runtime.codeModeToolCallStarted = true;
     return await call({
       action: "invoke",
       node,
@@ -406,6 +407,7 @@ export async function runBridgeRequest(params: {
         ) {
           input = { ...input, awaitResults: true };
         }
+        params.runtime.codeModeToolCallStarted = true;
         value = await params.runtime.callExactValue(binding.id, input, callOptions());
         break;
       }
@@ -432,6 +434,7 @@ export async function runBridgeRequest(params: {
           pathLocal,
           Array.isArray(callArgs) ? callArgs : [],
           async (request) => {
+            params.runtime.codeModeToolCallStarted = true;
             const called = await params.runtime.callExactId(request.catalogId, request.input, {
               ...callOptions(),
               mcpNamespaceGuest: true,

@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { resolveLlamaCppDataDir } from "./defaults.js";
 
 const GIB = 1024 ** 3;
@@ -38,19 +38,12 @@ async function runHardwareProbe(
   signal?: AbortSignal,
 ): Promise<string | undefined> {
   try {
-    return await new Promise<string>((resolve, reject) => {
-      execFile(
-        command,
-        args,
-        {
-          encoding: "utf8",
-          timeout: 3_000,
-          maxBuffer: 64 * 1024,
-          signal,
-        },
-        (error: Error | null, stdout) => (error ? reject(error) : resolve(stdout)),
-      );
+    const { stdout } = await runExec(command, args, {
+      timeoutMs: 3_000,
+      maxBuffer: 64 * 1024,
+      signal,
     });
+    return stdout;
   } catch {
     signal?.throwIfAborted();
     return undefined;

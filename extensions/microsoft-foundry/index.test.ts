@@ -612,6 +612,75 @@ describe("microsoft-foundry plugin", () => {
     },
   );
 
+  it.each([
+    ["gpt-5-prod", "gpt-4o", "openai-responses", false],
+    ["prod", "GPT-5-mini", "openai-completions", true],
+    ["gpt-5-prod", "claude-fable-5", "anthropic-messages", false],
+    ["gpt-5-prod", "production", "openai-completions", true],
+    ["prod", "gpt-5", "openai-responses", false],
+  ] as const)(
+    "retains the backing model for %s over %s",
+    async (id, canonicalModelId, api, gpt) => {
+      const name = "production alias";
+      const params = { canonicalModelId, temperature: 0.2 };
+      const config = makeConfig({ models: [makeModel({ id, name, api, params })] });
+      const provider = registerProvider();
+      const normalize = expectDefined(provider.normalizeResolvedModel, "Foundry normalization");
+      const classes = expectDefined(provider.resolveModelProfileClasses, "Foundry profile classes");
+      const inherited = id === "gpt-5-prod" ? ["openclaw:gpt-5-prompt"] : [];
+      for (let selection = 0; selection < 2; selection++) {
+        await selectModel(config, id);
+        const selected = configuredProvider(config).models[0]!;
+        expect(selected).toMatchObject({ id, name, api, params });
+        const normalized = expectDefined(
+          normalize({
+            provider: providerId,
+            modelId: id,
+            model: makeModel({ id, name: selected.name, api, params: selected.params }),
+          }),
+          "normalized deployment",
+        );
+        expect(normalized).toMatchObject({
+          id,
+          name,
+          api,
+          params,
+          contextWindow: 128_000,
+          maxTokens: 16_384,
+        });
+        const backing = normalized.params?.canonicalModelId;
+        expect(
+          classes({
+            provider: providerId,
+            modelId: id,
+            runtime: "embedded",
+            task: "chat",
+            catalogCanonicalModelId: typeof backing === "string" ? backing : undefined,
+            classes: inherited,
+          }) ?? inherited,
+        ).toEqual(gpt ? ["openclaw:gpt-5-prompt"] : []);
+      }
+    },
+  );
+
+  it.each(["prod", "gpt-5", "gpt-4o"])(
+    "reconciles an updated model name with prior backing %s",
+    async (canonicalModelId) => {
+      const config = makeConfig({
+        models: [makeModel({ id: "prod", name: "gpt-5.4", params: { canonicalModelId } })],
+      });
+      const expected = canonicalModelId === "gpt-4o" ? canonicalModelId : "gpt-5.4";
+      for (let pass = 0; pass < 2; pass++) {
+        await selectModel(config, "prod");
+        expect(configuredProvider(config).models[0]).toMatchObject({
+          id: "prod",
+          name: "gpt-5.4",
+          params: { canonicalModelId: expected },
+        });
+      }
+    },
+  );
+
   it("defaults Azure OpenAI model families to the documented API surfaces", () => {
     expect(usesFoundryResponsesByDefault("o4-mini")).toBe(true);
     expect(usesFoundryResponsesByDefault("DeepSeek-V4-Pro")).toBe(true);

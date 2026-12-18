@@ -95,7 +95,10 @@ export type CodexSessionCatalogControl = {
   retireConnection?: () => void;
   clientId?: string;
   connectionFingerprint?: string;
-  withPinnedConnection<T>(run: (control: CodexSessionCatalogControl) => Promise<T>): Promise<T>;
+  withPinnedConnection<T>(
+    run: (control: CodexSessionCatalogControl) => Promise<T>,
+    options?: { shareRequestTimeout: true },
+  ): Promise<T>;
   initialize(): Promise<void>;
   listPage(params: CodexSessionCatalogPageParams): Promise<CodexSessionCatalogPage>;
   requireEligibleThread(threadId: string): Promise<CodexThread>;

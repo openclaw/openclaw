@@ -35,7 +35,7 @@ export function isDirectCronOwnerClient(client: GatewayClient | null | undefined
   return (
     !client?.internal?.agentRuntimeIdentity &&
     Boolean(client?.authenticatedUserProfile) &&
-    operatorScopeSatisfied("operator.cron", client?.connect?.scopes ?? [])
+    operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? [])
   );
 }
 

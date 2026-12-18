@@ -1364,7 +1364,6 @@ const startupEnglish = {
     attachmentPrompt: "What would you like to do with these files?",
     categories: { navigation: "Navigation" },
   },
-  dreaming: {},
   modelProviders: {},
   searchPage: {},
   usage: {
@@ -1490,7 +1489,13 @@ const startupEnglish = {
     copyError: "Copy error",
     providerAccessRemoved:
       "This reply stopped because the provider was signed out. Sign in again or choose another model.",
-    providerReview: {},
+    // Queue admission needs this copy before the review controller loads.
+    providerReview: {
+      pausedBody:
+        "The provider couldn’t confirm the agent understood your instructions. Review its findings before continuing.",
+      queuedInputHeld:
+        "Held when the provider paused this session. Review the findings before retrying this message.",
+    },
     providerPolicy: {},
     diskSpace: {},
     workerRuntimeInstall: {},
@@ -1539,7 +1544,7 @@ const startupEnglish = {
       startingModel: "Waiting for a response",
       waitingForLocalModel: "Waiting for the local model to respond",
       waitingForModelSlot: "Waiting for a free model slot",
-      waitingForState: "Temporarily busy—retrying",
+      waitingForState: "Temporarily busy—waiting",
     },
     archivedSessionDisabled: "This session is archived. Unarchive it to continue the conversation.",
     subagentViewOnly: "View-only subagent",
@@ -1631,6 +1636,8 @@ const startupEnglish = {
     outboxRecoveryConfirm: {},
     outboxRecoveryRestore: {},
     outboxRecoveryConflict: {},
+    outboxRecoveryDestinationMismatch: {},
+    outboxRecoveryDestinationUnavailable: {},
     outboxRecoveryStorageFailed: {},
     outboxRecoveryFull: {},
     outboxRecoveryDraft: {},
@@ -1733,7 +1740,11 @@ const startupEnglish = {
       send: "Send",
       sendMessage: "Send message",
     },
-    queue: {},
+    // First-turn admission can fail before the chat composer catalog loads.
+    queue: {
+      admissionUnverified:
+        "Couldn’t confirm whether this message was saved. Reload and review saved messages before trying again.",
+    },
     goals: {},
     asyncQuestions: {},
     questions: {

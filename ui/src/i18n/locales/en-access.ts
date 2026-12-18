@@ -39,22 +39,26 @@ const enAccess = {
       "OpenClaw is working on this in the chat beside this page. When it's done, check again to invite people with this role.",
     sandboxAskFailed: "Couldn't start a chat with OpenClaw. Try again.",
     sandboxCheckAgain: "Check again",
-    codeModeOff: "Guests on {agents} won't get Code Mode.",
-    codeModeNodeBody:
-      "Code Mode runs in the Gateway process under Node, so OpenClaw turns it off for invited people. QuickJS gives guests Code Mode and lets their turns share the owner's prompt cache.",
-    codeModeQuickjsUnavailable: "QuickJS is selected for {agent} but can't load: {detail}",
-    codeModeSwitch: "Switch to QuickJS…",
-    codeModeSwitchTitle: "Switch to QuickJS",
-    codeModeSwitchBody: "OpenClaw will make this change to the Gateway config:",
-    codeModeSwitchActivation:
-      "Whether Code Mode is on stays as it is. The change applies to future replies.",
-    codeModeSwitchConfirm: "Switch to QuickJS",
-    codeModeSwitching: "Switching…",
+    codeModeOff: "Guests can't use Code Mode with {agent} yet",
+    codeModeOffBody:
+      "{agent} runs code directly on this computer, so guests can't use Code Mode. Switch {agent} to the sandboxed runner to let them.",
+    codeModeOffBodyPlural:
+      "{agents} run code directly on this computer, so guests can't use Code Mode. Switch them to the sandboxed runner to let guests use it.",
+    codeModeRunnerUnavailable:
+      "The sandboxed runner isn't available on this Gateway, so guests can't use Code Mode here.",
+    codeModeDetails: "Details",
+    codeModeSwitch: "Turn on for guests…",
+    codeModeSwitchTitle: "Let guests use Code Mode?",
+    codeModeSwitchBody:
+      "{agent} will run code in a sandbox (QuickJS) instead of directly on this computer. Your replies work the same way. Takes effect from the next reply.",
+    codeModeSwitchBodyPlural:
+      "{agents} will run code in a sandbox (QuickJS) instead of directly on this computer. Your replies work the same way. Takes effect from the next reply.",
+    codeModeSwitchShowChange: "Show config change",
+    codeModeSwitchConfirm: "Turn on",
+    codeModeSwitching: "Turning on…",
     codeModeSwitchFailed: "The config wasn't saved. Try again.",
-    codeModeQuickjsCannotLoad:
-      "QuickJS can't load on this Gateway, so switching isn't offered and these agents keep Node: {detail}",
     codeModeSwitchQuickjsUnavailable:
-      "QuickJS can't load on this Gateway right now, so nothing was saved and your agents keep Node. Close this to see why.",
+      "The sandboxed runner isn't available on this Gateway, so nothing changed.",
     codeModeSwitchCheckFailed:
       "OpenClaw couldn't check QuickJS before saving, so nothing was saved. Try again.",
     codeModeSwitchAgentsChanged:

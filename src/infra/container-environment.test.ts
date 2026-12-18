@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+let resolveContainerPublishedGatewayPort: typeof import("./container-environment.js").resolveContainerPublishedGatewayPort;
 let isContainerEnvironment: typeof import("./container-environment.js").isContainerEnvironment;
 
 beforeEach(async () => {
   vi.resetModules();
   vi.stubEnv("FLY_MACHINE_ID", undefined);
   vi.stubEnv("FLY_APP_NAME", undefined);
-  ({ isContainerEnvironment } = await import("./container-environment.js"));
+  ({ isContainerEnvironment, resolveContainerPublishedGatewayPort } =
+    await import("./container-environment.js"));
 });
 
 afterEach(() => {
@@ -48,5 +50,28 @@ describe("isContainerEnvironment", () => {
     expect(isContainerEnvironment()).toBe(expected);
     expect(isContainerEnvironment()).toBe(expected);
     expect(readCgroup).toHaveBeenCalledOnce();
+  });
+});
+
+describe("resolveContainerPublishedGatewayPort", () => {
+  it("ignores a launcher port outside a container", () => {
+    mockCgroup("12:memory:/user.slice\n");
+    vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", "29683");
+    expect(resolveContainerPublishedGatewayPort()).toBeUndefined();
+  });
+
+  it.each([
+    ["29683", 29683],
+    ["127.0.0.1:29683", 29683],
+    ["0.0.0.0:29683", 29683],
+    ["192.0.2.1:29683", undefined],
+    ["29683-29684", undefined],
+    ["0", undefined],
+    ["65536", undefined],
+    ["", undefined],
+  ])("accepts only localhost-published TCP ports: %s", (raw, expected) => {
+    mockCgroup("12:memory:/docker/abc123def456\n");
+    vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", raw);
+    expect(resolveContainerPublishedGatewayPort()).toBe(expected);
   });
 });
