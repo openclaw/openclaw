@@ -175,14 +175,16 @@ export async function resolveTemplateBase(
   if (!remoteRef) {
     return { commit, gitOperand: commit, recordRef: "HEAD", noOrigin: true };
   }
-  if (tip === commit) {
-    return { commit, gitOperand: remoteRef, recordRef: defaultRef };
-  }
+  // A saved template can predate a configured filter. Resolve the base through Git before
+  // selecting the saved commit, even if the local tracking ref hasn't advanced yet.
   if (
     params.provisionIgnoredFiles !== false &&
     !(await canPrepareOrdinaryTemplate(repoRoot, commonDir, tip, options))
   ) {
     return undefined;
+  }
+  if (tip === commit) {
+    return { commit, gitOperand: remoteRef, recordRef: defaultRef };
   }
   return { commit, gitOperand: commit, recordRef: defaultRef, upstream: defaultRef };
 }

@@ -143,12 +143,6 @@ sum is not the container's frozen duration. The record follows finalization
 attempts, including failures that retain a pause. `accepted=true` means
 synchronization returned successfully; it does not certify that resume succeeded.
 
-On Btrfs, the first eligible project chat on the default branch uses a normal
-Git checkout. After the first turn ends, the Gateway checks whether Git filters
-apply and builds a separate source template for later chats when possible.
-While the first workspace and the template both exist, allow disk space for
-two copies of the tracked files.
-
 The Gateway refreshes the default branch after a successful accelerated
 checkout and again when idle. The Gateway remembers up to 32 active
 checkout recipes in memory for 24 hours, including source-only checkouts used by
@@ -515,9 +509,8 @@ To opt out, set:
 
 Omitting the option or setting it to `true` enables automatic selection. Setting it to `false` uses normal Git checkout and file copying for new worktrees. Existing worktrees keep their contents and lifecycle. NTFS, ext4, HFS+, and other unsupported filesystems use normal Git checkout, parallel by default for 100 or more files. Unavailable native bindings or failed clones also fall back to Git; APFS and ReFS file-data cloning never silently substitute ordinary file copies inside the accelerated path.
 
-Installing Git LFS alone doesn't prevent acceleration. For ordinary workspaces,
-OpenClaw uses a normal Git checkout if a tracked file uses a configured filter
-or Git can't tell which files use it.
+For ordinary workspaces, OpenClaw uses a normal Git checkout when a Git filter
+such as Git LFS is configured, even if no tracked file uses it.
 
 APFS and Btrfs operations use isolated native helpers without changing the Gateway process's filesystem configuration. APFS acceleration also works under Rosetta with a matching x64 native helper. ACL inspection runs in the metadata worker; unknown ACL state or inheritable parent ACLs select normal Git checkout. The Gateway and these helpers retain fs-safe's `auto` native default. An explicit `FS_SAFE_NATIVE_MODE=off` or `OPENCLAW_FS_SAFE_NATIVE_MODE=off` also disables these helpers. Read-only metadata workers can stop on cancellation; recovery waits for a write helper to exit before touching its destination.
 

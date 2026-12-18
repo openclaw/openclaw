@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -30,14 +30,13 @@ type CachedCheckoutPolicy = {
   externalAttrFingerprint: string;
   autoSetupMerge: string;
   result:
-    | { kind: "ok"; checkoutConfig: string[]; filtersConfigured: boolean }
+    | { kind: "ok"; checkoutConfig: string[] }
     | { kind: "reject"; reason: string; checkoutPolicyComponent: string };
 };
 
 type CheckoutPolicyCacheState = {
   policies: LruCache<CachedCheckoutPolicy>;
   gitlinks: LruCache<boolean>;
-  filteredPaths: LruCache<Promise<boolean | undefined>>;
 };
 
 function checkoutPolicyCache(): CheckoutPolicyCacheState {
@@ -46,12 +45,10 @@ function checkoutPolicyCache(): CheckoutPolicyCacheState {
     () => ({
       policies: new LruCache<CachedCheckoutPolicy>(64),
       gitlinks: new LruCache<boolean>(256),
-      filteredPaths: new LruCache<Promise<boolean | undefined>>(256),
     }),
     (state) => {
       state.policies.clear();
       state.gitlinks.clear();
-      state.filteredPaths.clear();
     },
   );
 }
@@ -261,7 +258,6 @@ export async function resolveWorktreeCheckoutKey(
   }
   const cacheKey = policyCacheKey(options.commonDir, git.sourceOnly, scope);
   let checkoutConfig: string[] | undefined;
-  let filtersConfigured = false;
   if (cacheKey) {
     const cached = cache.policies.get(cacheKey);
     if (cached) {
@@ -279,7 +275,6 @@ export async function resolveWorktreeCheckoutKey(
           return reject(cached.result.reason, cached.result.checkoutPolicyComponent);
         }
         checkoutConfig = cached.result.checkoutConfig;
-        filtersConfigured = cached.result.filtersConfigured;
       }
     }
   }
@@ -360,11 +355,7 @@ export async function resolveWorktreeCheckoutKey(
         }
       }
       const unsupported = key.match(unsupportedConfig)?.[0];
-      if (unsupported === "filter" && (!git.sourceOnly || scope === "prompt")) {
-        filtersConfigured = true;
-        continue;
-      }
-      if (unsupported) {
+      if (unsupported && !(scope === "prompt" && unsupported === "filter")) {
         if (cacheKey && watchedPaths && statFingerprint !== undefined && !uncacheableConfig) {
           cache.policies.set(cacheKey, {
             watchedPaths,
@@ -471,58 +462,13 @@ export async function resolveWorktreeCheckoutKey(
         externalAttrPaths,
         externalAttrFingerprint: await fingerprintPaths(externalAttrPaths, "lstat"),
         autoSetupMerge,
-        result: { kind: "ok", checkoutConfig, filtersConfigured },
+        result: { kind: "ok", checkoutConfig },
       });
     }
   }
   const contentKey = createHash("sha256")
     .update(`source-v2\n${git.sourceOnly}\n${commit}\n${checkoutConfig.join("\0")}`)
     .digest("hex");
-  if (filtersConfigured && scope === "template") {
-    const key = `${options.commonDir}\0${contentKey}`;
-    let probe = cache.filteredPaths.get(key);
-    if (!probe) {
-      probe = git
-        .run(
-          options.destination,
-          [
-            `--attr-source=${commit}`,
-            "ls-files",
-            `--with-tree=${commit}`,
-            "-z",
-            "--",
-            ":(exclude,attr:!filter)",
-          ],
-          {
-            ...options.gitOptions,
-            env: {
-              GIT_INDEX_FILE: path.join(os.tmpdir(), randomUUID()),
-              GIT_NO_LAZY_FETCH: "1",
-              GIT_LITERAL_PATHSPECS: "0",
-            },
-            maxOutputBytes: { stdout: 1 },
-          },
-        )
-        .then((result) =>
-          result.termination === "exit" && result.code === 0 && !result.stderr
-            ? Boolean(result.stdout || result.stdoutTruncatedBytes)
-            : undefined,
-        );
-      cache.filteredPaths.set(key, probe);
-    }
-    let filtered: boolean | undefined;
-    try {
-      filtered = await probe;
-    } finally {
-      if (filtered === undefined && cache.filteredPaths.peek(key) === probe) {
-        cache.filteredPaths.delete(key);
-      }
-    }
-    options.gitOptions.signal?.throwIfAborted();
-    if (filtered !== false) {
-      return reject("checkout-configuration", "filter");
-    }
-  }
   if (expectedContentKey && contentKey !== expectedContentKey) {
     setWorktreePreparationTemplate(undefined, { checkoutPolicyComponent: "git-config" });
   }

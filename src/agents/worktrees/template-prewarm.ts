@@ -76,7 +76,7 @@ export async function prewarmRecentManagedTemplates(params: {
     let discovering = false;
     try {
       const now = Date.now();
-      if (recipe.preparedCommit && now >= recipe.discovery.nextFetchAt) {
+      if (now >= recipe.discovery.nextFetchAt) {
         recipe.discovery.nextFetchAt = now + 120_000;
         discovering = true;
         const base = await resolveWorktreeBase(
