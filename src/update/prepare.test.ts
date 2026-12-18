@@ -6,6 +6,9 @@ import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
+import * as terminal from "../cli/terminal-interactivity.js";
+import * as prompts from "../commands/configure.shared.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
@@ -378,6 +381,40 @@ process.exit(result.status ?? 1);
       expect(observed.some((entry) => entry.phase === "validating")).toBe(true);
       expect(observed.at(-1)?.phase).toBe("activating");
     } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("stops a local update interrupted during preparation without arming a trial", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", true);
+    let drained: Promise<void> | undefined;
+    vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
+      if (String(line).startsWith("validating")) {
+        drained ??= waitForSignalExitBarriers();
+      }
+    });
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+    const select = vi.spyOn(prompts, "select");
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      await runReleaseUpdateCli({
+        json: false,
+        restart: false,
+        runningRoot: checkout,
+        storedChannel: "dev",
+      });
+      await drained;
+      const { lastRun } = await getUpdateRunStatusAsync();
+      expect(lastRun).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(lastRun?.steps.map(({ step }) => step)).not.toContain("activating");
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = undefined;
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
     }

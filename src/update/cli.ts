@@ -490,6 +490,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       if (
         !followedActivation &&
         !opts.yes &&
+        record.reason !== "interrupted" &&
         isTerminalInteractive() &&
         process.env.OPENCLAW_UPDATE_RUN_HANDOFF !== "1"
       ) {
@@ -758,6 +759,9 @@ async function updateWithoutGateway(
       currentVersion: VERSION,
       ...(await installStatus()).status,
     }).channel;
+  const interrupt = new AbortController();
+  const finished = createDeferredCore();
+  const releaseExitGate = registerSignalExitGate(finished.promise, () => interrupt.abort());
   const outcome = await prepareUpdate({
     runId,
     runningRoot: opts.runningRoot,
@@ -773,6 +777,10 @@ async function updateWithoutGateway(
     timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
     acceptCapabilities: opts.acceptCapabilities,
     onProgress,
+    signal: interrupt.signal,
+  }).finally(() => {
+    releaseExitGate();
+    finished.resolve();
   });
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;

@@ -118,6 +118,7 @@ export async function prepareUpdate(params: {
   timeoutMs?: number;
   acceptCapabilities?: boolean;
   onProgress?: (record: UpdateRunRecord) => void;
+  signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -561,6 +562,12 @@ export async function prepareUpdate(params: {
           "release-check-failed",
           `The new version failed its checks: ${verdict.reason ?? "unknown"}. The current version is still running.`,
           verdict.detail,
+        );
+      }
+      if (params.signal?.aborted) {
+        return await fail(
+          "interrupted",
+          "The update was interrupted before activation. The current version is still running.",
         );
       }
       await verifyServingRelease(serving);
