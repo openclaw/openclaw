@@ -2078,7 +2078,15 @@ EOF
   const legacyNode = { os: "linux", active: "v20.20.0", managed: "v24.14.1", location: "env" };
   const currentManaged = { ...legacyNode, managed: "v24.22.1" };
 
-  it.each([
+  it.each<
+    typeof legacyNode & {
+      expected: "system" | "managed" | "installed" | "refuse";
+      answer?: "y" | "n";
+      unsafeSqlite?: boolean;
+      missingDefault?: boolean;
+      installFails?: boolean;
+    }
+  >([
     { ...legacyNode, active: "v26.12.1", expected: "system" },
     { ...currentManaged, os: "macos", location: "home", expected: "managed" },
     { ...legacyNode, expected: "refuse" },
