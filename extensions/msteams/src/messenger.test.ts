@@ -388,9 +388,12 @@ describe("msteams messenger", () => {
       "https://",
     ])("rejects unsafe attachment %s before dispatch", async (mediaUrl) => {
       const sendActivity = vi.fn(async () => ({ id: "unexpected" }));
-      await expect(
-        send({ context: { sendActivity }, messages: [{ mediaUrl }] }),
-      ).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+      const delivery = send({ context: { sendActivity }, messages: [{ mediaUrl }] });
+      await expect(delivery).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+      await expect(delivery).rejects.toMatchObject({
+        message:
+          "Teams attachment rejected. Use a public HTTP or HTTPS URL and remove any embedded username or password.",
+      });
       expect(sendActivity).not.toHaveBeenCalled();
     });
 

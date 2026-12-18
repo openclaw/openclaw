@@ -276,7 +276,9 @@ export async function sendMSTeamsMessages(
             url.password ||
             isBlockedHostnameOrIp(url.hostname)
           ) {
-            throw new Error("Invalid MS Teams attachment URL");
+            throw new Error(
+              "Teams attachment rejected. Use a public HTTP or HTTPS URL and remove any embedded username or password.",
+            );
           }
         }
 
