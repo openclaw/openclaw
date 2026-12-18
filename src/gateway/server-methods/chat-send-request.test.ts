@@ -175,6 +175,20 @@ it("fingerprints input with the purpose-specific identity key", async () => {
   );
 });
 
+it("distinguishes different recordings of the same words without retaining audio in the normalized request", async () => {
+  const wav = Buffer.from(
+    "524946462800000057415645666d74201000000001000100401f0000803e000002001000646174610400000001000200",
+    "hex",
+  );
+  const normalizeRecording = () =>
+    normalizeValue({ dictationAudio: { wavBase64: wav.toString("base64") } }, null);
+  const first = await normalizeRecording();
+  expect(JSON.stringify(first)).not.toContain(wav.toString("base64"));
+  expect((await normalizeRecording()).requestIdentity).toBe(first.requestIdentity);
+  wav.writeInt16LE(42, 44);
+  expect((await normalizeRecording()).requestIdentity).not.toBe(first.requestIdentity);
+});
+
 it("normalizes a first-time send without a fingerprint when the Gateway identity is missing", async () => {
   vi.mocked(loadChatRequestIdentityKeyAsync).mockResolvedValueOnce(null);
   const value = await normalizeValue({}, null);

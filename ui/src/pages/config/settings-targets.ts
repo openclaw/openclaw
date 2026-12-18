@@ -192,6 +192,13 @@ export const SETTINGS_SEARCH_TARGETS = {
         snapshot.capabilities?.activeComputerPresenceEnabled !== undefined,
     },
   },
+  dictationAudio: {
+    routeId: "labs",
+    labelKey: "labsPage.dictationAudio.title",
+    hash: "#local.dictationAudio",
+    searchKeys: ["labsPage.dictationAudio.description"],
+    aliases: "dictation recording microphone transcript audio",
+  },
   deviceTalk: {
     routeId: "talk",
     labelKey: "configPage.deviceTalk.wakeEnabled",

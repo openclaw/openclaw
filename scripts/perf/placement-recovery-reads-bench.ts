@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { hostname, loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { WorkerEnvironmentRecord } from "../../src/gateway/worker-environments/environment-record.js";
 import type { PlacementRecoveryDeps } from "../../src/gateway/worker-environments/placement-recovery-contract.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -218,9 +218,7 @@ try {
   const profile = values.allocations
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
     : undefined;
-  const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-  const allocatedBytes = profile ? allocated(profile.head) : undefined;
+  const allocatedBytes = profile ? sumSampledHeapBytes(profile.head) : undefined;
   assert.deepEqual(await placements.listAsync(), before);
   assert.deepEqual(await readProjection(activeIds, { current: true }), projectionBefore);
   console.log(

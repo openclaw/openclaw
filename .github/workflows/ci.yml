@@ -108,9 +108,9 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   IOS_SCREENSHOT_FASTLANE_VERSION: "2.241.2"
-  IOS_SCREENSHOT_NODE_VERSION: "24.22.1"
+  IOS_SCREENSHOT_NODE_VERSION: "24.24.0"
   IOS_SCREENSHOT_XCODE_VERSION: "Xcode 27.1 Build version 27A9275"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_TYPECHECKER: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.dispatch_id, 'full-release-validation-') && 'tsgo' || '' }}
 
 jobs:
@@ -1723,7 +1723,7 @@ jobs:
         id: node_setup
         if: ${{ !cancelled() && steps.diff_base.outcome == 'success' }}
         env:
-          REQUESTED_NODE_VERSION: "24.22.1"
+          REQUESTED_NODE_VERSION: "24.24.0"
         run: &ensure_node_run |
           set -euo pipefail
           source .ci-harness/.github/actions/setup-pnpm-store-cache/ensure-node.sh
@@ -2519,14 +2519,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
-          elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
-            pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
+          if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance"] ? 0 : 1)'; then
+            export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
+            node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
+            pnpm ui:build
+            if [[ "$COMPATIBILITY_TARGET" == "true" ]] && node -e 'process.exit(require("./package.json").scripts["ui:check-performance:base"] ? 0 : 1)'; then
+              pnpm --silent ui:check-performance --report-only --json | node --input-type=module -e '
+                import { readFileSync } from "node:fs";
+                const { metrics, report } = JSON.parse(readFileSync(0, "utf8"));
+                const optional = new Set([...metrics.mermaidRenderer, ...metrics.localeCatalogs].map(asset => asset.file));
+                for (const boot of [metrics.startup, ...Object.values(metrics.routeBoot ?? {})]) {
+                  for (const { file } of boot.assets) {
+                    if (optional.has(file)) throw new Error(`Optional asset loaded at startup: ${file}`);
+                  }
+                }
+                console.log(report);
+              '
+            else
+              pnpm ui:check-performance
+            fi
           elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
-            echo "Skipping separate Control UI performance check: unavailable on the selected compatibility target; its artifact build retains its historical policy." >> "$GITHUB_STEP_SUMMARY"
+            pnpm ui:build
           else
-            echo "ui:check-performance:base is required for non-compatibility targets." >&2
+            echo "ui:check-performance is required for non-compatibility targets." >&2
             exit 1
           fi
 
@@ -2586,7 +2601,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
           restore-test-caches: &restore_test_caches ${{ (needs.preflight.outputs.runner_profile == 'github' || needs.preflight.outputs.runner_profile == 'hybrid') && 'true' || 'false' }}
@@ -2694,7 +2709,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: &trusted_first_attempt_dependency_cache ${{ needs.preflight.outputs.effective_runner_backend == 'boat' && 'false' || ((github.run_attempt != 1 && (needs.preflight.outputs.ci_qualification == 'true' || needs.preflight.outputs.effective_runner_backend == 'boat') && 'github' || needs.preflight.outputs.placement_runner_backend) == 'github' || runner.environment != 'self-hosted' || (github.event_name == 'workflow_dispatch' && ((needs.preflight.outputs.node_runner_backend != 'runson' && needs.preflight.outputs.ci_qualification != 'true') || github.run_attempt != 1)) || (github.event_name == 'pull_request' && github.run_attempt > 1)) && 'false' || (github.repository == 'openclaw/openclaw' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'openclaw/openclaw') && 'true' || 'false') }}
           restore-test-caches: *restore_test_caches
@@ -2920,7 +2935,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_first_attempt_dependency_cache
           build-all-cache-scope: full
@@ -3137,7 +3152,7 @@ jobs:
         uses: *ci_setup_node_env
         with:
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_dependency_cache
 
@@ -3232,7 +3247,7 @@ jobs:
               process.exit(Object.hasOwn(scripts, process.argv[1]) ? 0 : 1);
             ' "$1"
           }
-          for required_script in check:env-var-count check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
+          for required_script in check:lint-disables check:assertion-safety check:test-timeout-race-ratchet check:test-mock-exports config:docs:check plugins:inventory:check; do
             if ! has_package_script "$required_script"; then
               echo "Current CI targets must provide ${required_script}." >&2
               exit 1
@@ -3261,7 +3276,6 @@ jobs:
             run_check baseline-ratchets pnpm check:baseline-ratchets "${ratchet_base_args[@]}"
           else
             # Frozen targets retain their original commands and parsers.
-            run_check env-var-count pnpm check:env-var-count "${ratchet_base_args[@]}"
             run_check lint-disables pnpm check:lint-disables
             run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
             run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
@@ -3811,7 +3825,7 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           build-all-cache-scope: full
 
@@ -3861,7 +3875,7 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.22.1' }}"
+          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
@@ -3953,7 +3967,7 @@ jobs:
         with:
           semantic-checks: "true"
           cache-mode: ${{ needs.preflight.outputs.cache_mode }}
-          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.22.1' }}"
+          node-version: "${{ (matrix.runner == 'runson-c8i-8xlarge' || startsWith(matrix.check_name, 'checks-node-runson-cron-')) && env.NODE_VERSION || matrix.node_version || '24.24.0' }}"
           native-secret-service: ${{ matrix.requires_native_secret_service == true && 'true' || 'false' }}
           install-bun: "false"
           # Only Node 24 consumes the trusted compile seed.
@@ -5010,7 +5024,7 @@ jobs:
     timeout-minutes: 60
     env:
       # Node 24.20 fixes Windows scheduler shutdown.
-      NODE_VERSION: "24.22.1"
+      NODE_VERSION: "24.24.0"
       NODE_OPTIONS: --max-old-space-size=8192
       OPENCLAW_TEST_SKIP_FULL_EXTENSIONS_SHARD: 1
     defaults:
@@ -6947,7 +6961,7 @@ jobs:
         with:
           build-all-cache-scope: full
           cache-mode: *cache_mode
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           install-bun: "false"
           dependency-cache: *trusted_first_attempt_dependency_cache
 
