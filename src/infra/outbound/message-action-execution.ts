@@ -155,9 +155,6 @@ export async function executeGatewayAction(
     result: (payload: unknown) => MessageActionResult;
   },
 ): Promise<MessageActionResult | null> {
-  if (ctx.input.threadImport && !ctx.dryRun && !ctx.gateway) {
-    throw new Error("Connect to the Gateway to import threads.");
-  }
   if (ctx.dryRun || !ctx.gateway) {
     return null;
   }
@@ -165,18 +162,6 @@ export async function executeGatewayAction(
   const executionMode =
     channelPlugin.actions?.resolveExecutionMode?.({ action: params.action, args: ctx.params }) ??
     "local";
-  if (
-    ctx.input.threadImport &&
-    (executionMode !== "gateway" ||
-      params.action !== "thread-list" ||
-      !channelPlugin.directory?.prepareThreadListing ||
-      !channelPlugin.actions?.handleAction ||
-      ctx.input.conversationReadOrigin !== "direct-operator")
-  ) {
-    throw new Error(
-      "Import requires a Gateway, a supported thread directory and a direct operator request.",
-    );
-  }
   const sourceSend =
     params.action === "send" &&
     ctx.input.actionOrigin === "message-tool" &&
@@ -204,15 +189,6 @@ export async function executeGatewayAction(
   const conversationReadOrigin = normalizeConversationReadInvocationOrigin(
     ctx.input.conversationReadOrigin,
   );
-  if (
-    params.action === "thread-list" &&
-    conversationReadOrigin === "direct-operator" &&
-    normalizeOptionalString(ctx.params.to) &&
-    channelPlugin.directory?.prepareThreadListing
-  ) {
-    const { listKnownThreads } = await import("./message-thread-directory.js");
-    return listKnownThreads({ ...ctx, gateway: ctx.gateway });
-  }
   const idempotencyKey = await resolveGatewayIdempotencyKey(
     normalizeOptionalString(ctx.params.idempotencyKey),
   );

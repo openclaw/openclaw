@@ -63,7 +63,8 @@ describe("telegram message hook session key", () => {
     });
     await observeSessionKeys({ thread: { scope: "dm", id: 77 }, promptContextSequence: sequence });
     await sequence.finish();
-    expect(record).toHaveBeenCalledExactlyOnceWith({
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record.mock.calls[0]?.[0]).toStrictEqual({
       messageId: 812,
       text: "hello",
       message: {

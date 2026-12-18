@@ -1,6 +1,45 @@
 import { buildConversationRef } from "../../routing/conversation-ref.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { buildConversationIdentity } from "./conversation-identity.js";
 import type { SessionEntry } from "./types.js";
+
+export function importedForumThread() {
+  const groupId = "-1007:topic:82";
+  const sessionKey = `agent:main:telegram:group:${groupId}`;
+  const to = `telegram:${groupId}`;
+  const from = `telegram:group:${groupId}`;
+  const identity = buildConversationIdentity({
+    channel: "telegram",
+    accountId: "work",
+    kind: "group",
+    peerId: from,
+    deliveryTarget: to,
+    threadId: 82,
+    label: "Build history",
+    metadata: { threadSource: "imported" },
+  })!;
+  // Mirror the first outbound send. No inbound update supplied a topic title.
+  const route = {
+    channel: "telegram",
+    accountId: "work",
+    to,
+    threadId: 82,
+    ctx: {
+      From: from,
+      To: to,
+      SessionKey: sessionKey,
+      AccountId: "work",
+      ChatType: "group",
+      Provider: "telegram",
+      Surface: "telegram",
+      MessageThreadId: 82,
+      OriginatingChannel: "telegram",
+      OriginatingTo: to,
+      NativeChannelId: groupId,
+    },
+  } as const;
+  return { identity, sessionKey, route };
+}
 
 export const conversationRef = buildConversationRef({
   channel: "reef",

@@ -56,6 +56,7 @@ import {
 } from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
@@ -179,11 +180,25 @@ export function createTelegramInboundPipeline({
         threadSpec,
       } = gate.context;
 
+      const dmTopic = resolveTelegramDmTopicMode(syntheticContext.me, normalizedMsg);
+      if (
+        threadSpec.scope === "dm" &&
+        threadSpec.id != null &&
+        dmTopic.isTopicMessage &&
+        !isTelegramTopicBotCurrent(
+          gate.context.cfg,
+          accountId,
+          botUserId,
+          handlerParams.explicitBotUserId,
+        )
+      ) {
+        return { kind: "ignored" };
+      }
       const sessionState = await resolveTelegramSessionState({
         chatId,
         isGroup,
         threadSpec,
-        ...resolveTelegramDmTopicMode(syntheticContext.me, normalizedMsg),
+        ...dmTopic,
         senderId,
         runtimeCfg: gate.context.cfg,
       });
@@ -204,7 +219,23 @@ export function createTelegramInboundPipeline({
       }
       dispatchDedupeClaims = dispatchDedupe.claims;
       await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      // A reply and a private topic can share a delivery ID but route to
+      // different agents. Batching and cancellation must use the same scope.
+      const conversationKey =
+        threadSpec.scope === "dm" && threadSpec.id != null && !dmTopic.isTopicMessage
+          ? `${chatId}:reply:${threadSpec.id}`
+          : buildTelegramGroupPeerId(chatId, threadSpec);
+      const debounceSenderId =
+        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
+      const debounceKey = debounceSenderId
+        ? buildTelegramInboundDebounceKey({
+            accountId,
+            conversationKey,
+            senderId: debounceSenderId,
+          })
+        : null;
       const mediaInput = {
+        conversationKey,
         authorizationCfg: gate.context.cfg,
         ctx: syntheticContext,
         msg: normalizedMsg,
@@ -261,9 +292,8 @@ export function createTelegramInboundPipeline({
             }).then((authorization) => authorization.authorized)
           : Promise.resolve(false);
 
-      const cancelledQueuedCount = (await abortControlAuthorized)
-        ? cancelPending({ chatId, threadSpec, senderId })
-        : 0;
+      const cancelledQueuedCount =
+        (await abortControlAuthorized) && debounceKey ? cancelPending(debounceKey) : 0;
 
       if (
         handleMediaGroup({
@@ -379,17 +409,7 @@ export function createTelegramInboundPipeline({
           : [];
         return { kind: "ready", allMedia };
       };
-      const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
       const debounceLane = resolveTelegramDebounceLane(normalizedMsg);
-      const debounceSenderId =
-        senderId || (normalizedMsg.from?.id != null ? String(normalizedMsg.from.id) : "");
-      const debounceKey = debounceSenderId
-        ? buildTelegramInboundDebounceKey({
-            accountId,
-            conversationKey,
-            senderId: debounceSenderId,
-          })
-        : null;
       const createDebounceEntry = (allMedia: TelegramMediaRef[]): TelegramDebounceEntry => ({
         ctx: syntheticContext,
         msg: normalizedMsg,

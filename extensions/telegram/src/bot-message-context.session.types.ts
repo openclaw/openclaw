@@ -37,6 +37,7 @@ export type BuildTelegramInboundContextPayloadParams = {
   resolvedThreadId?: number;
   dmThreadId?: number;
   dmTopicId?: number;
+  botUserId?: number;
   dmThreadHasOwnSession: boolean;
   threadSpec: TelegramThreadSpec;
   route: ResolvedAgentRoute;

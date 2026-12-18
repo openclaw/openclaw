@@ -47,9 +47,10 @@ from Telegram. Preview the resolved addresses first. Repeat the command with
 openclaw message thread import --channel telegram --account work --target=-1012345678901 --topic 23 --topic https://t.me/c/12345678901/28
 ```
 
-Replace the example chat and topic IDs with your own. For a private chat with
-your bot, use numeric topic IDs. For a group, a public link must match the
-forum's current username. A message link with an explicit thread also works.
+Replace the example chat and topic IDs with your own. For a private chat,
+enable topic mode for the selected bot and use numeric topic IDs. For a
+group, a public link must match the forum's current username. A message
+link with an explicit thread also works.
 Check single-number links carefully. Telegram uses the same format for
 ordinary messages and topic creation messages. The bot can confirm the
 parent chat but cannot verify individual inactive topics.
@@ -78,6 +79,11 @@ their labels. Duplicate IDs count once. Conflicting names, disabled topics,
 known deletions and links from other chats need correction before retrying.
 An import never sends a message, creates a session, grants chat access or
 removes topics missing from the file. Listings still report partial coverage.
+
+Older private sessions can lack a bot ID. OpenClaw keeps their history but
+cannot verify which bot owned the topic. To list the topic for your current
+bot, send a message in it or import its ID. The old label stays with the
+original session.
 
 ## Find configured topics
 
@@ -184,7 +190,7 @@ After Telegram confirms deletion, OpenClaw removes the topic from thread lists, 
 
 Older private bindings can lack a bot ID, even if you kept the same bot during an upgrade. OpenClaw leaves those bindings in place and warns you. Check which bot owned the account and topic before detaching a binding. Repeating deletion leaves it in place.
 
-If a cached private topic name has no bot ID, OpenClaw keeps the old record out of discovery after deletion. When a replacement bot sees the same topic ID, the topic starts without the old name.
+OpenClaw preserves private topic names saved without a bot ID, but leaves them out of topic listings and imports. If the current bot sees the same topic ID, the new activity appears without the old name. You can import a missing topic with a name for the current bot.
 
 If OpenClaw records the deletion but cannot clear the cache or binding, repeat the same command with the same bot to retry local cleanup. Once cleanup finishes, repeating the command leaves local data alone. An unfinished private cleanup skips names and bindings that another bot has replaced. If the warning says OpenClaw could not record the deletion, verify it in Telegram, check local storage and remove stale topic entries from configuration. Do not retry deletion in that case.
 

@@ -161,6 +161,7 @@ export async function createBot(
   override?: OpenClawConfig,
   dmTopicsEnabled = false,
   accountId?: string,
+  explicitToken?: string,
 ) {
   const cfg: OpenClawConfig = override ?? {
     commands: { native, text },
@@ -171,7 +172,7 @@ export async function createBot(
   inbound.debounceMs ??= 0;
   publishTelegramTestConfig(cfg);
   const abort = new AbortController();
-  const token = resolveTelegramAccount({ cfg, accountId }).token;
+  const token = explicitToken ?? resolveTelegramAccount({ cfg, accountId }).token;
   getOrCreateAccountThrottler(token, () =>
     apiThrottler({
       global: {},

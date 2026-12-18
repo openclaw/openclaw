@@ -2,10 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { assertConversationAuthority } from "./conversation-authority.js";
 import * as deliveryStore from "./conversation-delivery-store.js";
-import { conversationEntry, conversationRef } from "./conversation-delivery-store.test-support.js";
+import {
+  conversationEntry,
+  conversationRef,
+  importedForumThread,
+} from "./conversation-delivery-store.test-support.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import * as registry from "./conversation-registry.js";
 import { resolveConversationRouteFingerprint } from "./conversation-route-fingerprint.js";
+import { updateSessionLastRouteInScope } from "./session-accessor.sqlite-entry.js";
 import type { SessionActor, SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import {
@@ -139,33 +144,170 @@ describe("memory conversation registry", () => {
     expect(readOwner().listSessions(authority)).toEqual([]);
   });
 
-  it("isolates imported thread titles when the owner changes in memory", async () => {
-    const base = buildConversationIdentity({
+  it("returns preserved and newly discovered addresses together without refreshing old labels", async () => {
+    const first = { ...address("first"), label: "Current" };
+    const next = address("next");
+    const options = { preserveExisting: true, query: { channel: "reef" } };
+    await register([first], 100, undefined, options);
+    const replay = (at: number) =>
+      register([{ ...first, label: "Historical" }, next], at, undefined, options);
+    for (const at of [200, 300]) {
+      expect(await replay(at)).toMatchObject([
+        { target: "reef:next", firstSeenAt: 200, lastSeenAt: 200 },
+        { target: "reef:first", label: "Current", firstSeenAt: 100, lastSeenAt: 100 },
+      ]);
+    }
+    expect(readOwner().listSessions(authority)).toEqual([]);
+  });
+
+  it("selects requested thread aliases before reading session details in memory", async () => {
+    const topic = (peerId: string, deliveryTarget: string, threadId?: string, accountId = "work") =>
+      buildConversationIdentity({
+        channel: "reef",
+        accountId,
+        kind: "direct",
+        peerId,
+        deliveryTarget,
+        threadId,
+      })!;
+    const matching = [
+      topic("chat", "chat", "77"),
+      topic("chat/78", "reef:alias"),
+      topic("third", "chat/79"),
+    ];
+    await register(
+      [...matching, topic("chat", "chat", "84"), topic("chat/78", "chat/78", undefined, "other")],
+      100,
+    );
+
+    const rows = await registry.listConversations(scope, {
+      channel: "reef",
+      threadAddresses: {
+        accountId: "work",
+        threadIds: ["77", "78", "79"],
+        targets: ["chat/77", "chat/78", "chat/79"],
+      },
+    });
+    expect(rows.map((row) => row.conversationRef).toSorted()).toEqual(
+      matching.map((row) => row.conversationRef).toSorted(),
+    );
+  });
+
+  const ownedThread = (threadOwnerId: string, label?: string) =>
+    buildConversationIdentity({
       channel: "reef",
       kind: "direct",
       peerId: "peer-a",
       deliveryTarget: "reef:peer-a/topic",
       threadId: "23",
+      label,
+      metadata: label ? { threadOwnerId, threadSource: "imported" } : { threadOwnerId },
     })!;
-    const save = async (threadOwnerId: string, label?: string) => {
-      const metadata = label ? { threadOwnerId, threadSource: "imported" } : { threadOwnerId };
-      await register([{ ...base, label, metadata }], 100, undefined, {
+
+  it("isolates imported thread titles and first-seen times when the owner changes in memory", async () => {
+    const save = async (at: number, threadOwnerId: string, label?: string) => {
+      const identity = ownedThread(threadOwnerId, label);
+      await register([identity], at, undefined, {
         preserveExisting: Boolean(label),
       });
-      return read(base.conversationRef);
+      return read(identity.conversationRef);
     };
-    await save("first", "Invoices");
-    expect(await save("first", "Renamed")).toMatchObject({
+    await save(100, "first", "Invoices");
+    expect(await save(110, "first", "Renamed")).toMatchObject({
+      threadOwnerId: "first",
+      label: "Invoices",
+      firstSeenAt: 100,
+      lastSeenAt: 100,
+    });
+    expect(await save(120, "first")).toMatchObject({
+      threadOwnerId: "first",
+      label: "Invoices",
+      firstSeenAt: 100,
+      lastSeenAt: 120,
+    });
+    expect(await save(200, "second", "Orders")).toMatchObject({
+      threadOwnerId: "second",
+      label: "Orders",
+      firstSeenAt: 200,
+      lastSeenAt: 200,
+    });
+    expect(await save(300, "third")).toMatchObject({
+      threadOwnerId: "third",
+      firstSeenAt: 300,
+      lastSeenAt: 300,
+    });
+    expect((await read(ownedThread("third").conversationRef))?.label).toBeUndefined();
+    expect(await read(ownedThread("first").conversationRef)).toMatchObject({
+      label: "Invoices",
+      firstSeenAt: 100,
+    });
+  });
+
+  it("retains an imported title on the first outbound forum session in memory", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    await register([identity], 100, undefined, { preserveExisting: true });
+    const session = { ...scope, sessionKey: key };
+    const entry = await updateSessionLastRouteInScope(session, route);
+    expect(entry?.displayName).toBeTruthy();
+    expect(entry?.topicName).toBeUndefined();
+    await updateSessionLastRouteInScope(session, route);
+    expect(await read(identity.conversationRef)).toMatchObject({
+      sessionKey: key,
+      role: "primary",
+      label: "Build history",
+      threadSource: "imported",
+      accountId: "work",
+      observedFromSession: true,
+    });
+  });
+
+  it("keeps a linked session with the original private thread owner in memory", async () => {
+    const first = ownedThread("first", "Invoices");
+    const second = ownedThread("second", "Orders");
+    const add = (identity: typeof first, at: number) =>
+      register([identity], at, undefined, { preserveExisting: true });
+    await add(first, 100);
+    const to = first.deliveryTarget;
+    const message: SessionEntry = {
+      sessionId: "original",
+      updatedAt: 120,
+      chatType: "direct",
+      delivery: {
+        kind: "external",
+        route: { channel: "reef", accountId: "default", target: { to }, thread: { id: "23" } },
+        context: { channel: "reef", accountId: "default", to, threadId: "23" },
+        origin: { provider: "reef", accountId: "default", to },
+      },
+    };
+    const routeContext = { peerId: first.peerId, threadOwnerId: "first" };
+    await createMemoryConversation(sessionKey, { entry: message, routeContext });
+    const original = await read(first.conversationRef);
+    expect(original).toMatchObject({
+      sessionKey,
+      sessionId: "original",
+      role: "primary",
+      routeContext,
+      observedFromSession: true,
       threadOwnerId: "first",
       label: "Invoices",
     });
-    expect(await save("first")).toMatchObject({ threadOwnerId: "first", label: "Invoices" });
-    expect(await save("second", "Orders")).toMatchObject({
-      threadOwnerId: "second",
+    await add(second, 200);
+    expect(await read(first.conversationRef)).toEqual(original);
+    expect(await primary("original")).toEqual(original);
+    const replacement = await read(second.conversationRef);
+    expect(replacement).toMatchObject({
       label: "Orders",
+      threadOwnerId: "second",
+      firstSeenAt: 200,
+      lastSeenAt: 200,
     });
-    expect(await save("third")).toMatchObject({ threadOwnerId: "third" });
-    expect((await read(base.conversationRef))?.label).toBeUndefined();
+    expect([
+      replacement?.sessionKey,
+      replacement?.sessionId,
+      replacement?.role,
+      replacement?.observedFromSession,
+    ]).toEqual([undefined, undefined, undefined, undefined]);
+    expect(second.conversationRef).not.toBe(first.conversationRef);
   });
 
   it("preserves imported details during address rediscovery in memory", async () => {

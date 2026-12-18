@@ -10,6 +10,7 @@ import type {
   TelegramThreadBindingManager,
   TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 
 type PendingBindingMutation = { preparedValueJson?: string | null };
 
@@ -64,10 +65,38 @@ export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId
   }
 }
 
-export function listBindingsForAccount(accountId: string): TelegramThreadBindingRecord[] {
-  return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
-    (entry) => entry.accountId === accountId,
-  );
+// Keep the account inventory intact for deletion receipts and shutdown. Only
+// the bot that captured an attributed private record can select it for routing.
+export function selectActiveTelegramBinding(
+  cfg: OpenClawConfig,
+  binding: TelegramThreadBindingRecord | undefined,
+  owner?: { botUserId?: number },
+) {
+  if (binding?.botUserId === undefined) {
+    return binding;
+  }
+  const current = owner
+    ? owner.botUserId
+    : resolveTelegramAccountBotId(cfg, binding.accountId, "inspect");
+  return binding.botUserId === current ? binding : undefined;
+}
+
+export function listBindingsForAccount(
+  accountId: string,
+  cfg?: OpenClawConfig,
+  initialOwner?: { botUserId?: number },
+): TelegramThreadBindingRecord[] {
+  let owner = initialOwner;
+  return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter((entry) => {
+    if (entry.accountId !== accountId) {
+      return false;
+    }
+    if (!cfg || entry.botUserId === undefined) {
+      return true;
+    }
+    owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
+    return selectActiveTelegramBinding(cfg, entry, owner) !== undefined;
+  });
 }
 
 export function captureBindingMutation(

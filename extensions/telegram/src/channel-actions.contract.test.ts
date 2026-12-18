@@ -326,6 +326,12 @@ describe("telegram actions contract", () => {
     });
   });
 
+  it("explains the Telegram parent target for guild-only CLI lists", () => {
+    expect(() =>
+      pluginActions?.resolveCliActionRequest?.({ action: "thread-list", args: { guildId: "123" } }),
+    ).toThrow(/--target/);
+  });
+
   it("routes listing by chat without exposing a delivery action", () => {
     const list = (target: string) =>
       pluginActions?.resolveCliActionRequest?.({

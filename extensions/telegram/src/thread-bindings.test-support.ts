@@ -36,7 +36,7 @@ vi.mock("openclaw/plugin-sdk/thread-bindings-session-runtime", async (importOrig
 export { acpHost };
 
 export const TELEGRAM_THREAD_BINDINGS_TEST_CFG: OpenClawConfig = {
-  channels: { telegram: { botToken: "test-token" } },
+  channels: { telegram: { botToken: "123456:test-token" } },
 };
 
 export function useTelegramThreadBindingsFixture() {

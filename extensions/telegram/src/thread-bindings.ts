@@ -6,6 +6,7 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { runQueuedStoreWrite } from "openclaw/plugin-sdk/sqlite-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -39,6 +40,7 @@ import {
   pendingBindingValue,
   getThreadBindingsState,
   listBindingsForAccount,
+  selectActiveTelegramBinding,
 } from "./thread-bindings-state.js";
 import {
   normalizeMetadataForStore,
@@ -58,6 +60,7 @@ const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
 const THREAD_BINDINGS_SWEEP_INTERVAL_MS = 60_000;
 type TelegramThreadBindingManagerParams = {
   cfg: OpenClawConfig;
+  explicitBotUserId?: number;
   accountId?: string;
   persist?: boolean;
   idleTimeoutMs?: number;
@@ -70,7 +73,7 @@ export async function createTelegramThreadBindingManager(
   params: TelegramThreadBindingManagerParams,
 ): Promise<TelegramThreadBindingManager> {
   const accountId = normalizeAccountId(params.accountId);
-  const prepared = { ...params };
+  const prepared = { ...params, readConfig: createRuntimeConfigReader(params.cfg) };
   return await queueBindingWork(accountId, () =>
     initializeThreadBindingManager(prepared, accountId),
   );
@@ -86,7 +89,7 @@ function queueBindingWork<T>(accountId: string, fn: () => Promise<T>): Promise<T
 }
 
 async function initializeThreadBindingManager(
-  params: TelegramThreadBindingManagerParams,
+  params: TelegramThreadBindingManagerParams & { readConfig: () => OpenClawConfig },
   accountId: string,
 ): Promise<TelegramThreadBindingManager> {
   const existing = getThreadBindingsState().managersByAccountId.get(accountId);
@@ -96,6 +99,10 @@ async function initializeThreadBindingManager(
 
   const runtime = getTelegramRuntime();
   const persist = params.persist ?? true;
+  const explicitOwner =
+    params.explicitBotUserId !== undefined ? { botUserId: params.explicitBotUserId } : undefined;
+  const currentBotUserId = () =>
+    params.explicitBotUserId ?? resolveTelegramAccountBotId(params.cfg, accountId, "strict");
   const idleTimeoutMs = resolveNonNegativeIntegerOption(
     params.idleTimeoutMs,
     DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS,
@@ -146,8 +153,12 @@ async function initializeThreadBindingManager(
     return conversationId ? captureBindingMutation(manager, runtime, conversationId) : undefined;
   };
 
+  const activeBinding = (binding: TelegramThreadBindingRecord | undefined) =>
+    selectActiveTelegramBinding(params.cfg, binding, explicitOwner);
+  const activeBindings = () => listBindingsForAccount(accountId, params.cfg, explicitOwner);
   const manager: TelegramThreadBindingManager = {
     accountId,
+    currentBotUserId,
     shouldPersistMutations: () => persist,
     getIdleTimeoutMs: () => idleTimeoutMs,
     getMaxAgeMs: () => maxAgeMs,
@@ -156,28 +167,24 @@ async function initializeThreadBindingManager(
       if (!conversationId) {
         return undefined;
       }
-      return getThreadBindingsState().bindingsByAccountConversation.get(
-        resolveBindingKey({
-          accountId,
-          conversationId,
-        }),
+      const binding = getThreadBindingsState().bindingsByAccountConversation.get(
+        resolveBindingKey({ accountId, conversationId }),
       );
+      return activeBinding(binding);
     },
     listBySessionKey: (targetSessionKeyRaw) => {
       const targetSessionKey = targetSessionKeyRaw.trim();
       if (!targetSessionKey) {
         return [];
       }
-      return listBindingsForAccount(accountId).filter(
-        (entry) => entry.targetSessionKey === targetSessionKey,
-      );
+      return activeBindings().filter((entry) => entry.targetSessionKey === targetSessionKey);
     },
-    listBindings: () => listBindingsForAccount(accountId),
+    listBindings: activeBindings,
     touchConversation: (conversationIdRaw, at) => {
       const activityAt = at ?? Date.now();
       return mutate(async () => {
         const mutation = captureConversationMutation(conversationIdRaw);
-        if (!mutation?.previous) {
+        if (!mutation?.previous || !activeBinding(mutation.previous)) {
           return null;
         }
         const existingLocal = mutation.previous;
@@ -199,6 +206,7 @@ async function initializeThreadBindingManager(
         // A queued touch replaces the object without replacing the binding.
         if (
           !mutation?.previous ||
+          (!expected && !activeBinding(mutation.previous)) ||
           (expected &&
             telegramBindingRevision(mutation.previous) !== telegramBindingRevision(expected))
         ) {
@@ -312,8 +320,29 @@ async function initializeThreadBindingManager(
         conversation: { ...input.conversation },
         metadata: normalizeMetadataForStore(input.metadata) ?? {},
       };
+      const address =
+        prepared.placement !== "child" && prepared.conversation.channel === "telegram"
+          ? telegramTargetForAccount(prepared.conversation.conversationId, accountId)
+          : undefined;
+      const privateTopic =
+        address &&
+        parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm";
+      const botUserId = privateTopic ? currentBotUserId() : undefined;
       return mutate(async () => {
-        const assertCurrent = prepared.assertCurrent;
+        const assertCurrent = () => {
+          prepared.assertCurrent?.();
+          if (prepared.placement === "child") {
+            const blocked = telegramTopicCreationBlock({ cfg: params.readConfig(), accountId });
+            if (blocked) {
+              throw new Error(blocked);
+            }
+          }
+          if (privateTopic && (!botUserId || botUserId !== currentBotUserId())) {
+            throw new Error(
+              "Telegram bot unavailable or changed. Check the account and retry binding.",
+            );
+          }
+        };
         if (prepared.conversation.channel !== "telegram") {
           return null;
         }
@@ -322,7 +351,8 @@ async function initializeThreadBindingManager(
           return null;
         }
         const placement = prepared.placement === "child" ? "child" : "current";
-        const metadata = { ...prepared.metadata };
+        assertCurrent();
+        const { metadata } = prepared;
         const existingBinding =
           placement === "current"
             ? manager.getByConversationId(prepared.conversation.conversationId)
@@ -341,19 +371,15 @@ async function initializeThreadBindingManager(
           channel: "Telegram",
           assertCurrent: () => {
             assertManagerCurrent();
-            assertCurrent?.();
+            assertCurrent();
           },
         });
         assertManagerCurrent();
-        assertCurrent?.();
+        assertCurrent();
         let conversationId: string | undefined;
         let nativeTopicCreated = false;
 
         if (placement === "child") {
-          const blocked = telegramTopicCreationBlock({ cfg: params.cfg, accountId });
-          if (blocked) {
-            throw new Error(blocked);
-          }
           const rawConversationId = prepared.conversation.conversationId?.trim() ?? "";
           const rawParent = prepared.conversation.parentConversationId?.trim() ?? "";
           const chatId = rawParent || rawConversationId;
@@ -383,7 +409,7 @@ async function initializeThreadBindingManager(
               cfg: params.cfg,
               token: tokenResolution.token,
               accountId,
-              ...(assertCurrent ? { assertPlatformSendAuthorized: assertCurrent } : {}),
+              assertPlatformSendAuthorized: assertCurrent,
             });
             conversationId = buildTelegramConversationId({
               chatId: result.chatId,
@@ -406,7 +432,7 @@ async function initializeThreadBindingManager(
         const mutation = captureBindingMutation(manager, runtime, conversationId);
         const record = fromSessionBindingInput({
           accountId,
-          existing: mutation.previous,
+          existing: selectActiveTelegramBinding(params.cfg, mutation.previous, { botUserId }),
           input: {
             targetSessionKey,
             targetKind,
@@ -414,16 +440,11 @@ async function initializeThreadBindingManager(
             metadata,
           },
         });
-        const address = telegramTargetForAccount(conversationId, accountId);
-        if (
-          address &&
-          parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm"
-        ) {
-          // Capture the bot at bind time. Account names survive bot replacement.
-          record.botUserId = resolveTelegramAccountBotId(params.cfg, accountId, "strict");
+        if (botUserId) {
+          record.botUserId = botUserId;
         }
         if (!nativeTopicCreated) {
-          assertCurrent?.();
+          assertCurrent();
         }
         mutation.prepare(record);
         const committed =
@@ -438,7 +459,7 @@ async function initializeThreadBindingManager(
             assertCurrent: () => {
               mutation.assertCurrent();
               if (!nativeTopicCreated) {
-                assertCurrent?.();
+                assertCurrent();
               }
             },
           }));
@@ -556,7 +577,7 @@ async function topicBindingsAt(accountId: string, conversationId: string) {
   const runtime = getTelegramRuntime();
   const manager = getTelegramThreadBindingManager(accountId);
   const stored = await selectStoredTelegramBindings(runtime, accountId, matches);
-  const live = manager?.listBindings().filter(matches) ?? [];
+  const live = manager ? listBindingsForAccount(accountId).filter(matches) : [];
   return { runtime, manager, stored, live };
 }
 
@@ -628,11 +649,13 @@ async function updateTelegramBindingsBySessionKey(params: {
   }
   const now = params.update ? Date.now() : 0;
   const updated: TelegramThreadBindingRecord[] = [];
-  const candidates = params.update
-    ? params.manager.listBySessionKey(targetSessionKey)
-    : listBindingsForAccount(params.manager.accountId);
+  // A session can end while its bot is inactive. Remove its bindings too, or
+  // switching back revives a dead route. Timeout changes only affect the active bot.
+  const candidates = params.mutationOptions.remove
+    ? listBindingsForAccount(params.manager.accountId)
+    : params.manager.listBySessionKey(targetSessionKey);
   for (const entry of candidates) {
-    if (!params.update && entry.targetSessionKey !== targetSessionKey) {
+    if (entry.targetSessionKey !== targetSessionKey) {
       continue;
     }
     const mutation = captureBindingMutation(params.manager, params.runtime, entry.conversationId);

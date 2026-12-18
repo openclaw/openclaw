@@ -34,10 +34,25 @@ function noticeKey(accountId: string, chatId: string, operatorId: string) {
   return sha256Hex(`partial.v1\0${accountId}\0${chatId}\0${operatorId}`);
 }
 
+function resolveEnabledThreadParent(params: Omit<Parameters<PrepareListing>[0], "agentId">) {
+  const { cfg, accountId, parent, inputError } = params;
+  const chatId = telegramThreadParent(parent, inputError);
+  const config = resolveTelegramDirectoryConfig(cfg, accountId);
+  if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
+    throw inputError(
+      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
+    );
+  }
+  return { chatId, config };
+}
+
 export const acknowledgeTelegramThreadNotice: NonNullable<
   ChannelDirectoryAdapter["acknowledgeThreadNotice"]
-> = async ({ accountId, parent, operatorId, assertCurrent, inputError }) => {
-  const key = noticeKey(accountId, telegramThreadParent(parent, inputError), operatorId);
+> = async (params) => {
+  // A chat can be disabled between displaying the notice and acknowledging it.
+  const { chatId } = resolveEnabledThreadParent(params);
+  const { accountId, operatorId, assertCurrent } = params;
+  const key = noticeKey(accountId, chatId, operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
   if (pending && pending !== true && "displayUntil" in pending) {
@@ -45,22 +60,10 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   }
 };
 
-export const prepareTelegramThreadListing: PrepareListing = async ({
-  cfg,
-  agentId,
-  accountId,
-  parent,
-  assertCurrent,
-  inputError,
-}) => {
-  const chatId = telegramThreadParent(parent, inputError);
+export const prepareTelegramThreadListing: PrepareListing = async (params) => {
+  const { chatId, config } = resolveEnabledThreadParent(params);
+  const { cfg, agentId, accountId, assertCurrent, inputError } = params;
   const direct = !chatId.startsWith("-");
-  const config = resolveTelegramDirectoryConfig(cfg, accountId);
-  if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
-    throw inputError(
-      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
-    );
-  }
   const ownerAgentId = resolveTelegramAccountOwnerAgentId({
     cfg,
     accountId,
@@ -78,6 +81,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     ? { deleted: new Set<number>(), botUserId: undefined }
     : await readDeletedTelegramTopics(accountId, chatId, cfg);
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId, botUserId });
+  // Opening captures runtime and request authority for callbacks after this call.
+  // Storage reads start at lookup or observe, where optional failures are handled.
   const progress = openTelegramTopicProgress(assertCurrent);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
@@ -121,7 +126,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       includeBoundTopic(peer.id);
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
+  for (const binding of listBindingsForAccount(accountId, cfg, scope)) {
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
@@ -132,6 +137,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       legacy.push(id);
     }
   }
+  // Backfill registers addresses once. Later pages still need the source of each saved name.
+  const entryIds = [...sources.keys()];
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
@@ -145,7 +152,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     if (!registered) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
-        sources.set(id, "observed");
+        if (!sources.has(id)) {
+          entryIds.push(id);
+        }
       }
       if (enabled.length === legacy.length) {
         onRegistered = () => progress.register(key, true);
@@ -155,7 +164,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   return {
     parent: chatId,
     ...(direct && scope.botUserId ? { threadOwnerId: String(scope.botUserId) } : {}),
-    entries: [...sources.keys()].map((id) => ({
+    entries: entryIds.map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
       name: snapshot.get(id)?.name,
@@ -165,10 +174,17 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         inbox ||
         (direct &&
           (!scope.botUserId ||
-            (await resolveTelegramThreadParent({ cfg, accountId }, chatId, ownerAgentId))?.scope !==
-              "dm"))
+            (
+              await resolveTelegramThreadParent(
+                { cfg, accountId, expectedBotUserId: scope.botUserId },
+                chatId,
+                ownerAgentId,
+              )
+            )?.scope !== "dm"))
       ) {
-        throw inputError("Select a Telegram forum or a private bot chat before importing topics.");
+        throw inputError(
+          "Select a Telegram forum or a private chat with topics enabled for this bot.",
+        );
       }
       return entries.map(({ id: value, name }) => {
         const id = parseTelegramTopicImport(value, chatId, group?.username);
@@ -192,7 +208,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         target: address(id),
         threadId: String(id),
         name: topic?.name,
-        source: sources.get(id),
+        source: sources.get(id) ?? (direct && topic ? "imported" : undefined),
         observedAt: topic?.observedAt,
         closed: topic?.closed,
         hidden: topic?.hidden,

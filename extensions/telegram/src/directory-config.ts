@@ -45,7 +45,12 @@ async function visibleTopics(params: DirectoryConfigParams, chatId: string, ids:
   const accountId = params.accountId?.trim()
     ? normalizeAccountId(params.accountId)
     : resolveDefaultTelegramAccountSelection(params.cfg).accountId;
-  const { deleted, botUserId } = await readDeletedTelegramTopics(accountId, chatId, params.cfg);
+  const { deleted, botUserId } = await readDeletedTelegramTopics(
+    accountId,
+    chatId,
+    params.cfg,
+    ids,
+  );
   return { ids: ids.filter((id) => !deleted.has(id)), botUserId };
 }
 
@@ -125,7 +130,7 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
 }
 
 export async function resolveTelegramThreadParent(
-  params: Pick<DirectoryConfigParams, "cfg" | "accountId">,
+  params: Pick<DirectoryConfigParams, "cfg" | "accountId"> & { expectedBotUserId?: number },
   chatId: string,
   ownerAgentId?: string,
 ) {
@@ -133,26 +138,35 @@ export async function resolveTelegramThreadParent(
     import("./send-context.js"),
     import("./account-throttler.js"),
   ]);
-  const chat = await withTelegramApiContext(
-    { cfg: params.cfg, accountId: params.accountId ?? undefined },
-    ({ api }) => runTelegramDirectoryRead(() => api.getChat(chatId)),
+  return withTelegramApiContext(
+    {
+      cfg: params.cfg,
+      accountId: params.accountId ?? undefined,
+      expectedBotUserId: params.expectedBotUserId,
+    },
+    async ({ api, botUserId }) => {
+      const chat = await runTelegramDirectoryRead(() => api.getChat(chatId));
+      if (String(chat.id) !== chatId) {
+        return undefined;
+      }
+      if (chat.type === "private" && !chatId.startsWith("-")) {
+        const me = await runTelegramDirectoryRead(() => api.getMe());
+        return me.id === botUserId && me.has_topics_enabled === true
+          ? { scope: "dm" as const, username: undefined }
+          : undefined;
+      }
+      if (
+        !chatId.startsWith("-") ||
+        chat.type !== "supergroup" ||
+        (!chat.is_direct_messages && !chat.is_forum)
+      ) {
+        return undefined;
+      }
+      return {
+        scope: chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const),
+        username: chat.username,
+      };
+    },
     ownerAgentId,
   );
-  if (String(chat.id) !== chatId) {
-    return undefined;
-  }
-  if (chat.type === "private" && !chatId.startsWith("-")) {
-    return { scope: "dm" as const, username: undefined };
-  }
-  if (
-    !chatId.startsWith("-") ||
-    chat.type !== "supergroup" ||
-    (!chat.is_direct_messages && !chat.is_forum)
-  ) {
-    return undefined;
-  }
-  return {
-    scope: chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const),
-    username: chat.username,
-  };
 }

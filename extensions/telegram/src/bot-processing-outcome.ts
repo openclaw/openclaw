@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChannelIngressMonitorLifecycle } from "openclaw/plugin-sdk/channel-outbound";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isTelegramDmTopicMessage } from "./dm-topic-adopt.js";
 
 export type TelegramMessageProcessingResult =
   | { kind: "completed" }
@@ -32,7 +33,7 @@ export type TelegramSpooledReplayDeferredParticipant = {
   key: string;
   abortSignal: AbortSignal;
   task: Promise<TelegramMessageProcessingResult>;
-  readLaneBacklogUpdates: () => Promise<readonly unknown[]>;
+  readLaneBacklogMessages: (first: unknown) => Promise<readonly Record<string, unknown>[]>;
   isSettled: () => boolean;
   heartbeat: () => void;
   heartbeatIntervalMs?: number;
@@ -159,11 +160,20 @@ export function createTelegramSpooledReplayParticipant(
     key,
     abortSignal,
     task,
-    readLaneBacklogUpdates: async () => {
+    readLaneBacklogMessages: async (first) => {
       const rows = (await ownerLifecycle?.readLaneBacklog?.()) ?? [];
-      return rows.flatMap(({ payload }) =>
-        isRecord(payload) && "update" in payload ? [payload.update] : [],
-      );
+      // The durable lane serializes delivery. Only messages in the same
+      // private scope should keep a forward burst or album open.
+      const topic = isTelegramDmTopicMessage(first);
+      return rows.flatMap(({ payload }) => {
+        if (!isRecord(payload) || !isRecord(payload.update)) {
+          return [];
+        }
+        const msg = payload.update.message ?? payload.update.channel_post;
+        return isRecord(msg) && isTelegramDmTopicMessage(msg, payload.adoptedDmThreadId) === topic
+          ? [msg]
+          : [];
+      });
     },
     isSettled: () => settled,
     heartbeat: () => {

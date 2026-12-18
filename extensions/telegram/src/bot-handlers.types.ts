@@ -21,12 +21,6 @@ import type { TelegramContext } from "./bot/types.js";
 import type { TelegramTransport } from "./fetch.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
 
-export type TelegramPendingInboundTarget = {
-  chatId: number;
-  threadSpec: TelegramThreadSpec;
-  senderId: string;
-};
-
 type TelegramMessageProcessorTurnContext = {
   cfg: OpenClawConfig;
   telegramCfg: TelegramAccountConfig;
@@ -89,6 +83,7 @@ export type RegisterTelegramHandlerParams = {
   nativeCommandNames?: ReadonlyMap<string, string>;
   cfg: OpenClawConfig;
   accountId: string;
+  explicitBotUserId?: number;
   ownerAgentId: string;
   bot: Bot;
   opts: TelegramBotOptions;

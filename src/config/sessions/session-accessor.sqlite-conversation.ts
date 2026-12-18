@@ -211,7 +211,7 @@ export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
   encoded: string | undefined,
   updatedAt: number,
-  preserveExisting = false,
+  preserveExistingRefs?: readonly string[],
 ): ConversationPublication | undefined {
   if (encoded === undefined) {
     return undefined;
@@ -258,68 +258,25 @@ export function upsertConversationIdentities(
         .orderBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer")),
     )
     .onConflict((conflict) =>
-      preserveExisting
-        ? conflict
-            .column("conversation_id")
-            .doUpdateSet((eb) => ({
-              label: eb.ref("excluded.label"),
-              metadata_json: eb.ref("excluded.metadata_json"),
-              updated_at: updatedAt,
-            }))
-            // SQL inequality excludes NULL. Only two known, different owners
-            // can replace a saved import during an insert-only registration.
-            .where((eb) =>
-              eb(
-                conversationThreadMetadata(
-                  eb,
-                  eb.ref("conversations.metadata_json"),
-                  "threadOwnerId",
-                ),
-                "!=",
-                conversationThreadMetadata(eb, eb.ref("excluded.metadata_json"), "threadOwnerId"),
-              ),
-            )
+      preserveExistingRefs
+        ? conflict.column("conversation_id").doNothing()
         : conflict.column("conversation_id").doUpdateSet((eb) => {
             // An address-only directory refresh has no evidence to replace
             // an imported title. Keep the label and its source together.
+            const incoming = eb.ref("excluded.metadata_json");
+            const previous = eb.ref("conversations.metadata_json");
+            const previousOwner = conversationThreadMetadata(eb, previous, "threadOwnerId");
+            const owner = conversationThreadMetadata(eb, incoming, "threadOwnerId");
             const keepImport = eb.and([
               eb("excluded.label", "is", null),
               eb.or([
                 eb("excluded.metadata_json", "is", null),
                 eb.and([
-                  eb(
-                    conversationThreadMetadata(
-                      eb,
-                      eb.ref("excluded.metadata_json"),
-                      "threadSource",
-                    ),
-                    "is",
-                    null,
-                  ),
-                  eb(
-                    conversationThreadMetadata(
-                      eb,
-                      eb.ref("excluded.metadata_json"),
-                      "threadOwnerId",
-                    ),
-                    "=",
-                    conversationThreadMetadata(
-                      eb,
-                      eb.ref("conversations.metadata_json"),
-                      "threadOwnerId",
-                    ),
-                  ),
+                  eb(conversationThreadMetadata(eb, incoming, "threadSource"), "is", null),
+                  eb(owner, "=", previousOwner),
                 ]),
               ]),
-              eb(
-                conversationThreadMetadata(
-                  eb,
-                  eb.ref("conversations.metadata_json"),
-                  "threadSource",
-                ),
-                "=",
-                "imported",
-              ),
+              eb(conversationThreadMetadata(eb, previous, "threadSource"), "=", "imported"),
             ]);
             return {
               channel: eb.ref("excluded.channel"),
@@ -347,20 +304,11 @@ export function upsertConversationIdentities(
             };
           }),
     );
-  if (preserveExisting) {
-    executeSqliteQuerySync(database.db, insert);
-    const current = executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("conversations")
-        .innerJoin(fields, "field.value", "conversations.conversation_id")
-        .where((eb) => eb(eb("field.key", "%", columns.length), "=", 0))
-        .selectAll("conversations"),
-    ).rows;
-    return conversationPublication.stageRows(database, { catalogues: current });
-  }
   const rows = executeSqliteQuerySync(database.db, insert.returningAll()).rows;
-  return conversationPublication.stageRows(database, { catalogues: rows });
+  return conversationPublication.stageRows(database, {
+    catalogues: rows,
+    preserveExistingRefs,
+  });
 }
 
 export function linkSessionConversation(params: {

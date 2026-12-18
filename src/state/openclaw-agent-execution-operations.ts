@@ -501,12 +501,15 @@ async function loadConversationRegistryOperations() {
   return {
     "conversation.register": (input: ConversationRegistration, { writeTransaction, admit }) => {
       const prepared = prepareConversationIdentities(input.identities);
+      const preserveExistingRefs = input.preserveExisting
+        ? input.identities.map((identity) => identity.conversationRef)
+        : undefined;
       return writeTransaction("conversation.register", "Conversation registration", (database) => {
         const publication = upsertConversationIdentities(
           database,
           prepared,
           input.discoveredAt,
-          input.preserveExisting,
+          preserveExistingRefs,
         );
         if (publication && typeof publication.source.identity === "string") {
           deferSqliteWorkerCommitReceipt(database.db, publication);

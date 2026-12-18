@@ -588,7 +588,9 @@ export async function buildTelegramInboundContextPayload(
     },
     channelContext: {
       chat: {
-        ...(params.dmTopicId != null ? { topicId: params.dmTopicId } : {}),
+        ...(params.dmTopicId != null
+          ? { topicId: params.dmTopicId, botUserId: params.botUserId }
+          : {}),
         commandSource: executableSource,
         commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
           botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
@@ -647,6 +649,8 @@ export async function buildTelegramInboundContextPayload(
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
+      ConversationRouteThreadOwnerId:
+        params.dmTopicId != null ? params.botUserId?.toString() : undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
       AmbientTranscriptMessageId: ambientTranscriptWatermarkKey
