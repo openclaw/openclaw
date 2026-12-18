@@ -42,9 +42,9 @@ When debugging real providers/models (requires real creds):
   recaps remain enabled. Results stay in Actions artifacts. See
   [Gateway concurrency benchmark](https://docs.openclaw.ai/ci/scheduled-workflows#gateway-concurrency-benchmark).
 - Runtime performance reports: dispatch `OpenClaw Performance` with
-  `live_openai_candidate=true` for a real `openai/gpt-5.6-luna` agent turn or
-  `deep_profile=true` for Kova CPU/heap/trace artifacts. Daily scheduled runs
-  publish mock-provider, deep-profile, and GPT-5.6 Luna lane reports to
+  `live_openai_candidate=true` for a real agent turn using the workflow-selected OpenAI model or
+  `deep_profile=true` for QA Lab CPU/heap/trace artifacts. Daily scheduled runs
+  publish mock-provider, deep-profile, and live-provider lane reports to
   `openclaw/clawgrit-reports` from a separate artifact-consuming publisher job;
   missing or invalid publisher authentication fails scheduled and
   `profile=release` runs. Manual non-release dispatches keep the GitHub artifacts

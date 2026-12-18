@@ -112,12 +112,7 @@ struct ChatTranscriptExporterTests {
             OpenClawChatMessage(
                 role: "user",
                 content: [
-                    OpenClawChatMessageContent(
-                        type: "attachment",
-                        text: nil,
-                        mimeType: "text/plain",
-                        fileName: "résumé.txt",
-                        content: nil),
+                    OpenClawChatMessageContent(type: "attachment", mimeType: "text/plain", fileName: "résumé.txt"),
                 ],
                 timestamp: 2000),
             self.message(role: "assistant", text: "   ", timestamp: 3000),
@@ -157,35 +152,20 @@ struct ChatTranscriptExporterTests {
         "FILE", "ATTACHMENT", "IMAGE", "AuDiO", "ViDeO",
     ])
     func `classifies gateway media and historical file attachments consistently`(type: String) {
-        let content = OpenClawChatMessageContent(
-            type: type,
-            text: nil,
-            mimeType: nil,
-            fileName: nil,
-            content: nil)
+        let content = OpenClawChatMessageContent(type: type)
 
         #expect(content.isInlineAttachment)
     }
 
     @Test(arguments: ["text", "canvas", "toolCall", "tool_result"])
     func `does not classify unrelated content as an attachment`(type: String) {
-        let content = OpenClawChatMessageContent(
-            type: type,
-            text: nil,
-            mimeType: "image/png",
-            fileName: "not-an-attachment.png",
-            content: nil)
+        let content = OpenClawChatMessageContent(type: type, mimeType: "image/png", fileName: "not-an-attachment.png")
 
         #expect(!content.isInlineAttachment)
     }
 
     @Test func `does not classify content without a type as an attachment`() {
-        let content = OpenClawChatMessageContent(
-            type: nil,
-            text: nil,
-            mimeType: "image/png",
-            fileName: "not-an-attachment.png",
-            content: nil)
+        let content = OpenClawChatMessageContent(type: nil, mimeType: "image/png", fileName: "not-an-attachment.png")
 
         #expect(!content.isInlineAttachment)
     }
@@ -200,10 +180,8 @@ struct ChatTranscriptExporterTests {
             content: [
                 OpenClawChatMessageContent(
                     type: type,
-                    text: nil,
                     mimeType: isAudio ? "audio/mp4" : isVideo ? "video/mp4" : "image/png",
-                    fileName: filename,
-                    content: nil),
+                    fileName: filename),
             ],
             timestamp: 0)
 
@@ -229,18 +207,11 @@ struct ChatTranscriptExporterTests {
         let message = OpenClawChatMessage(
             role: "user",
             content: [
-                OpenClawChatMessageContent(
-                    type: "text",
-                    text: "Here is the attachment.",
-                    mimeType: nil,
-                    fileName: nil,
-                    content: nil),
+                OpenClawChatMessageContent(type: "text", text: "Here is the attachment."),
                 OpenClawChatMessageContent(
                     type: type,
-                    text: nil,
                     mimeType: isAudio ? "audio/mp4" : "image/png",
-                    fileName: filename,
-                    content: nil),
+                    fileName: filename),
             ],
             timestamp: 0)
 
@@ -266,12 +237,7 @@ struct ChatTranscriptExporterTests {
         let message = OpenClawChatMessage(
             role: "assistant",
             content: [
-                OpenClawChatMessageContent(
-                    type: type,
-                    text: nil,
-                    mimeType: "image/png",
-                    fileName: "not-an-attachment.png",
-                    content: nil),
+                OpenClawChatMessageContent(type: type, mimeType: "image/png", fileName: "not-an-attachment.png"),
             ],
             timestamp: 0)
 
@@ -337,12 +303,7 @@ struct ChatTranscriptExporterTests {
         OpenClawChatMessage(
             role: role,
             content: [
-                OpenClawChatMessageContent(
-                    type: "text",
-                    text: text,
-                    mimeType: nil,
-                    fileName: nil,
-                    content: nil),
+                OpenClawChatMessageContent(type: "text", text: text),
             ],
             timestamp: timestamp)
     }

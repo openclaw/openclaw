@@ -1211,7 +1211,7 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     fixture.messages.push({ role: "user", content: "continue", timestamp: 20 });
     Object.assign(fixture.input.attempt, {
       replayCurrentTranscript: true,
-      contextTokenBudget: 1_000_000,
+      contextTokenBudget: 200_000,
       config: {
         ...fixture.input.attempt.config,
         ...(contextHandoff ? { agents: { defaults: { contextHandoff } } } : {}),

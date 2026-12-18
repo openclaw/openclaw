@@ -537,7 +537,7 @@ export async function processCompletionsStream(
           if (!block && toolCall.id) {
             block = toolCallBlocksById.get(toolCall.id);
           }
-          const deltaSig = directMode ? undefined : extractToolCallThoughtSignature(toolCall);
+          const deltaSig = extractToolCallThoughtSignature(toolCall);
           if (!block) {
             finishToolCallContent();
             options?.beforeContentBlock?.("toolCall");
@@ -572,7 +572,7 @@ export async function processCompletionsStream(
           if (toolCall.function?.name && !conflictingId) {
             block.name = toolCall.function.name;
           }
-          if (deltaSig) {
+          if (deltaSig && !conflictingId) {
             block.thoughtSignature = deltaSig;
           }
           const toolArgumentsDelta = toolCall.function?.arguments;

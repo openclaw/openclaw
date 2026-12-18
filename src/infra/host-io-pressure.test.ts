@@ -133,6 +133,31 @@ it("defers idle work until metadata reservations on the state volume recover", a
   expect(await sample(40)).toBe(true);
   expect(await sample(30)).toBe(true);
   expect(await sample(19)).toBe(false);
+
+  const metadata = path.dirname(counter);
+  const setUsed = (gib: number) =>
+    fs.writeFile(path.join(metadata, "bytes_used"), String(gib * 1024 ** 3));
+  expect(await sample(38)).toBe(false);
+  await fs.writeFile(path.join(metadata, "total_bytes"), String(100 * 1024 ** 3));
+  expect(await sample(38)).toBe(false);
+  await fs.writeFile(path.join(metadata, "bytes_used"), "invalid");
+  expect(await sample(38)).toBe(false);
+  await setUsed(101);
+  expect(await sample(38)).toBe(false);
+  await setUsed(61);
+  expect(await sample(38)).toBe(false);
+  await setUsed(62);
+  expect(await sample(38)).toBe(true);
+  expect(await sample(19)).toBe(false);
+  await setUsed(66);
+  expect(await sample(38)).toBe(true);
+  await setUsed(40);
+  expect(await sample(38)).toBe(false);
+  expect(await sample(40)).toBe(true);
+  expect(await sample(20)).toBe(true);
+  expect(await sample(19)).toBe(false);
+  await setUsed(95);
+  expect(await sample(19)).toBe(false);
   expect(reservationRoot).toHaveBeenCalledOnce();
 });
 

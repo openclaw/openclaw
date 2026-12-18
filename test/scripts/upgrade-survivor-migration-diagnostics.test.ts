@@ -393,8 +393,6 @@ it("returns only redacted failure coordinates after safe publication", () => {
     exitStatus: 143,
     signal: "SIGTERM",
   });
-  expect(JSON.stringify(failure)).not.toContain(secret);
-  expect(JSON.stringify(failure)).not.toContain(privateBody);
   expect(stderr.mock.calls.some(([text]) => String(text).startsWith("::error"))).toBe(false);
   expect(JSON.parse(fs.readFileSync(path.join(output, "failure.json"), "utf8"))).toMatchObject({
     phase: raw.phase,

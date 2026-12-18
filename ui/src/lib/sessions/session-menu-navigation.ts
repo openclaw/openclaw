@@ -14,7 +14,7 @@ import { showToast } from "../toast.ts";
 import { resolveSessionPreferredFaceForKey, sessionNavigationTarget } from "./route-navigation.ts";
 import { canSplitSessionView } from "./session-split-host.ts";
 
-export { canSplitSessionView, registerSessionSplitHost } from "./session-split-host.ts";
+export { canSplitSessionView } from "./session-split-host.ts";
 
 registerSessionOrganizationSharedEnglish();
 

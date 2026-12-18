@@ -341,11 +341,15 @@ export class SessionEntryNavigation<T extends SessionNavigationEntry> {
   }
 
   getBranch(fromId?: string): T[] {
+    return this.projectBranch(fromId, (entry) => entry);
+  }
+
+  protected projectBranch<R>(fromId: string | undefined, select: (entry: T) => R | undefined): R[] {
     return readSessionEntryBranch(fromId ?? this.leafId, (id) => {
       const entry = this.byId.get(id);
       const normalized = entry ? this.normalizeEntryParent(entry) : undefined;
       return {
-        entry: normalized,
+        entry: normalized && select(normalized),
         parentId: normalized ? normalized.parentId : (this.opaqueParentsById.get(id) ?? null),
       };
     });
@@ -362,7 +366,7 @@ export function readSessionEntryBranch<T>(
   while (currentId && !seen.has(currentId)) {
     seen.add(currentId);
     const { entry, parentId } = read(currentId);
-    if (entry) {
+    if (entry !== undefined) {
       path.push(entry);
     }
     currentId = parentId;

@@ -432,15 +432,15 @@ On Proxmox LXC and other containers that refuse file cloning (`FICLONE`), update
 
 ## Original state captures
 
-At a direct CLI update's first state change, the updater tries to keep the original config, its includes, local databases, and declared plugin migration resources in `<state-directory>.update-captures/<run-id>`. An already-current update copies only when it repairs something, and a refused update copies nothing. Each database copy is a coherent SQLite image even if the Gateway keeps writing.
+At a direct CLI update's first state change, the updater tries to keep the original config, its includes, local databases, their agent trajectory directories, and declared plugin migration resources in `<state-directory>.update-captures/<run-id>`. An already-current update copies only when it repairs something, and a refused update copies nothing. Each database copy is a coherent SQLite image even if the Gateway keeps writing.
 
-Standalone `doctor --fix` keeps a separate pre-repair copy and keeps only its newest sealed capture; older ones are retired and named in the debug log (`openclaw --log-level debug doctor --fix`). It can reuse that capture when every file still matches exactly. `--full-integrity-check` always takes a fresh capture. Take a verified backup when you need a long-term copy, and retire superseded captures with [`openclaw update cleanup`](#update-cleanup).
+Standalone `doctor --fix` keeps a separate pre-repair copy and keeps only its newest sealed capture; older ones are retired and named in the debug log (`openclaw --log-level debug doctor --fix`). It can reuse that capture when every file still matches exactly, including file-backed trajectories. `--full-integrity-check` always takes a fresh capture. Take a verified backup when you need a long-term copy, and retire superseded captures with [`openclaw update cleanup`](#update-cleanup).
 
 Captures are evidence for manual recovery, not a safe rollback point. Capture is best effort: when it fails, the update warns **NO ORIGINAL-STATE SNAPSHOT**, names the step and source paths, keeps the warning in JSON and the run record, and proceeds. If free space is insufficient, the warning says **this update has no original-state snapshot to restore from**, with needed and available bytes. The update does not delete older copies to make room. A failed publication that leaves `manifest.json.partial` marks the capture incomplete; keep both files for inspection.
 
 The updater disables optional debug-proxy persistence, so an update that skips Doctor can leave local HTTP tracing disabled for that invocation. Direct updates, including `--dry-run`, report this when debug capture is enabled.
 
-Use `openclaw update status --json` to inspect retained evidence. Standalone Doctor copies appear as `manual`; unfinished captures appear as `incomplete`. Captures are recognized by their `.openclaw-private-update-capture` marker. Keep current data and inspect originals before attempting restoration. Take a [verified backup](#before-updating-create-a-verified-backup) before an upgrade when you need a complete recovery copy.
+Use `openclaw update status --json` to inspect retained evidence. Doctor copies appear as `manual`, unfinished captures as `incomplete`, and captures for another state directory, configuration or run as `unreadable`, naming what they recorded; preview them with `openclaw update cleanup --dry-run`. Captures are recognized by their `.openclaw-private-update-capture` marker. Inspect originals before restoring. Take a [verified backup](#before-updating-create-a-verified-backup) before an upgrade when you need a complete recovery copy.
 
 ### Inspect migration preservation
 

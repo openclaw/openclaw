@@ -21,6 +21,7 @@ import {
 } from "../../state/user-channel-identity-operations.js";
 import { cancelChannelLinkCode, issueChannelLinkCode } from "../channel-link-codes.js";
 import { readChannelNotificationUnreachableReason } from "../channel-notification-reachability.js";
+import { resolveLinkedRoleDmAccess } from "../channel-operator-authority.js";
 import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -112,6 +113,12 @@ export const usersChannelIdentityHandlers: GatewayRequestHandlers = {
                       ),
                     ),
                     senderIds: linked.map((link) => link.identity.senderId),
+                    roleDmAccess: linked[0]
+                      ? await resolveLinkedRoleDmAccess(
+                          context.getRuntimeConfig(),
+                          linked[0].identity,
+                        )
+                      : undefined,
                     unreachable: unreachable.length > 0 ? unreachable : undefined,
                   };
                 }),

@@ -123,6 +123,8 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     const argv = normalizeCronCommandArgv(next.argv);
     if (argv) {
       next.argv = argv;
+    } else if (next.kind === "command" && next.argv !== undefined) {
+      throw new Error("command argv must be a non-empty array of non-empty strings");
     } else {
       delete next.argv;
     }

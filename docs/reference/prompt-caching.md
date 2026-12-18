@@ -115,7 +115,7 @@ built, and calls a participant's cell makes are refused the same way. Under the 
 Code Mode, so a session that uses Code Mode lists different tools for the owner
 and a participant.
 
-An isolated cron run and a Side chat question each start their own request series.
+An isolated cron run starts its own request series. `/btw` and Side chat questions fork the session and reuse its request series.
 They list only the tools allowed for that run. A memory flush reuses matching
 session prompts and tools without widening what it can execute; overflow recovery
 and flushes without a usable pin keep their smaller request.
@@ -485,8 +485,9 @@ prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
-execution. A reply that fails the checkpoint check is asked for once more;
-no separate cold summary request is ever sent. The last response must report
+execution. The fork reuses the session's runtime context without refreshing
+live facts such as the current date. A reply that fails the checkpoint check is
+asked for once more; no separate cold summary request is ever sent. The last response must report
 a cache hit for the summary slot to count in the prewarm record. An error or a second failed
 check holds nothing. A cache miss stops the prewarm series, but a valid
 summary is kept. A miss or missing usage does not extend the previous cache
