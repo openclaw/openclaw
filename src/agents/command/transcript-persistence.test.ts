@@ -308,3 +308,49 @@ it("does not let a retried turn overwrite the session entry's usage", async () =
   await persistAcpTurnTranscript({ ...turn, turnUsage: { inputTokens: 999, outputTokens: 999 } });
   expect(await readSnapshot(common)).toMatchObject({ inputTokens: 10, outputTokens: 5 });
 });
+
+it.each([
+  { name: "omitted", reported: {}, cacheRead: undefined, telemetry: { state: "unavailable" } },
+  {
+    name: "an explicit zero",
+    reported: { cachedReadTokens: 0 },
+    cacheRead: 0,
+    telemetry: undefined,
+  },
+])(
+  "tells a cache read that was $name apart in the transcript and the session entry",
+  async ({ reported, cacheRead, telemetry }) => {
+    const common = await createSession("Summarize the changelog");
+    await persistAcpTurnTranscript({
+      ...common,
+      runId: "run-acp-cache",
+      assistantIdempotencyKey: "run-acp-cache",
+      finalText: "Summarized",
+      terminalOutcome: { reason: "completed", status: "ok" },
+      turnUsage: { inputTokens: 120, outputTokens: 30, ...reported },
+    });
+    const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+    expect((message as { usage: { cacheTelemetry?: unknown } }).usage.cacheTelemetry).toEqual(
+      telemetry,
+    );
+    const entry = await readSnapshot(common);
+    expect(entry).toMatchObject({ inputTokens: 120, outputTokens: 30 });
+    expect(entry?.cacheRead).toBe(cacheRead);
+  },
+);
+
+it("replaces the previous turn's counters when a later turn measured zero", async () => {
+  const common = await createSession("Ping the worker");
+  const persistTurn = (runId: string, inputTokens: number, outputTokens: number) =>
+    persistAcpTurnTranscript({
+      ...common,
+      runId,
+      assistantIdempotencyKey: runId,
+      finalText: "Done",
+      terminalOutcome: { reason: "completed", status: "ok" },
+      turnUsage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },
+    });
+  await persistTurn("run-acp-first", 120, 30);
+  await persistTurn("run-acp-zero", 0, 0);
+  expect(await readSnapshot(common)).toMatchObject({ inputTokens: 0, outputTokens: 0 });
+});
