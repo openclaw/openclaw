@@ -404,11 +404,10 @@ describe("CI observation export", () => {
       fileCount: 201,
       moduleCount: 16509,
       prefix: "a/",
-      compact: false,
+      compact: true,
       projected: true,
       preserveNative: true,
       distinctNative: true,
-      projectionDropped: true,
     },
   ])(
     "bounds large dependency exports ($fileCount files, compact=$compact)",
@@ -423,7 +422,6 @@ describe("CI observation export", () => {
       singleProjected,
       distinctNative,
       projectedFiles,
-      projectionDropped,
     }) => {
       const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
       try {
@@ -529,12 +527,16 @@ describe("CI observation export", () => {
         for (const [index, row] of invocation.files.slice(0, -1).entries()) {
           if (singleProjected && index > 0) {
             expect(row.dependencies).toEqual([row.file, "src/native.ts"]);
-          } else if (
-            !projectionDropped &&
-            (projectedFiles === undefined || index < projectedFiles)
-          ) {
+          } else if (projectedFiles === undefined || index < projectedFiles) {
             expect(row.dependencies).toEqual(
-              [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
+              projected
+                ? [
+                    ...[row.file, ...(distinctNative ? [`src/z/native-${index}.ts`] : [])].toSorted(
+                      (a, b) => a.localeCompare(b),
+                    ),
+                    ...modules.toSorted((a, b) => a.localeCompare(b)),
+                  ]
+                : [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
             );
             expect(row.dependencyReason).toBeUndefined();
           } else {
@@ -983,8 +985,9 @@ export function compactTestObservations(observations) {
         complete: true,
         outcome: "passed",
         dependencies: [
-          ...new Set([file.file, "src/example.ts", "src/é.ts", ...projection.inputs]),
-        ].toSorted((a, b) => a.localeCompare(b)),
+          ...[file.file, "src/é.ts"].toSorted((a, b) => a.localeCompare(b)),
+          ...new Set(projection.inputs.toSorted((a, b) => a.localeCompare(b))),
+        ],
         dependencyReason: undefined,
       });
       for (const invalid of [

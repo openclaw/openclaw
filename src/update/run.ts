@@ -12,7 +12,6 @@ import {
   UpdatePreMutationError,
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
-import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
@@ -56,7 +55,7 @@ import {
   resolveInstalledPackageFrontend,
 } from "./installation-identity.js";
 import { canWriteUpdatePackage } from "./package-write-access.js";
-import { checkGatewayReleasePin, checkNodeNpm, preflight } from "./preflight.js";
+import { checkGatewayReleasePin, checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
@@ -309,10 +308,7 @@ export async function prepareUpdate(params: {
       if (missingGit) {
         await assertMacosGitForUnownedCheckout(ownership, { missingGit });
       }
-      const nodeNpm =
-        isBunRuntime(node) || (node === process.execPath && process.versions.bun)
-          ? undefined
-          : npmBesideNode(node);
+      const nodeNpm = runsOnBun(node) ? undefined : npmBesideNode(node);
       if (targetKind === "package" && !params.firstDevSwitch && nodeNpm) {
         const refusal = await checkNodeNpm(nodeNpm, env, probeOptions().timeoutMs);
         if (refusal) {
