@@ -15,6 +15,7 @@ import {
   readNonBlankString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { hasPreloadedOtelSdk } from "./service-content-normalization.js";
+import type { ControlUiTelemetryRelay } from "./service-control-ui-relay.js";
 import { createDiagnosticsEventHandler, type DiagnosticHandlers } from "./service-events.js";
 import {
   createExporterHealthEventEmitter,
@@ -147,7 +148,9 @@ type DiagnosticsOtelState = {
   retireExporterRoutes?: (preserveFailures?: boolean) => void;
 };
 
-export function createDiagnosticsOtelService(): OpenClawPluginService {
+export function createDiagnosticsOtelService(
+  controlUiRelay?: ControlUiTelemetryRelay,
+): OpenClawPluginService {
   let state: DiagnosticsOtelState = {};
   let preserveExporterRoutesOnNextStop = false;
 
@@ -156,6 +159,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
     options?: { preserveExporterRoutes?: boolean },
   ) => {
     const current = state;
+    controlUiRelay?.bind(undefined);
     state = options?.preserveExporterRoutes
       ? { retireExporterRoutes: current.retireExporterRoutes }
       : {};
@@ -343,6 +347,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       const serviceName =
         otel.serviceName?.trim() || process.env.OTEL_SERVICE_NAME || DEFAULT_SERVICE_NAME;
       const sampleRate = asFiniteNumberInRange(otel.sampleRate, { min: 0, max: 1 });
+      const { rootRatio, ...traceOptions } = resolveTraceOptions(sampleRate);
       const captureContent = otel.captureContent === true;
 
       const resource = resources.resourceFromAttributes({
@@ -383,6 +388,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         "metrics",
         metricsToOtlp,
       );
+      let spanProcessor: BatchSpanProcessor | undefined;
       if (tracesToOtlp || metricsToOtlp) {
         try {
           const detectedResource = resources
@@ -440,7 +446,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
             : undefined;
           if (traceExporter) {
             const maxQueueSize = readPositiveOtelNumber("OTEL_BSP_MAX_QUEUE_SIZE", 2048);
-            const spanProcessor = new BatchSpanProcessor({
+            spanProcessor = new BatchSpanProcessor({
               exporter: traceExporter,
               maxQueueSize,
               maxExportBatchSize: Math.min(
@@ -459,7 +465,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
             active.traceProvider = new TracerProvider({
               resource: detectedResource,
               spanProcessors: [spanProcessor],
-              ...resolveTraceOptions(sampleRate),
+              ...traceOptions,
               ...(sdkMetricsEnabled && active.meterProvider
                 ? { meterProvider: active.meterProvider }
                 : {}),
@@ -521,6 +527,20 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
         serviceName,
       });
       active.logProvider = diagnosticsLogs.logProvider;
+      if (otel.controlUi === true && spanProcessor && rootRatio > 0) {
+        // Browser spans reuse this exporter pipeline; an external preloaded SDK owns no processor here.
+        // A sampler that starts no traces leaves the relay off, so browsers stop tracing too.
+        const processor = spanProcessor;
+        const controlUiLogger = diagnosticsLogs.logProvider?.getLogger("openclaw-control-ui");
+        controlUiRelay?.bind({
+          resource: resources.resourceFromAttributes({
+            [ATTR_SERVICE_NAME]: `${serviceName}-control-ui`,
+          }),
+          captureContent,
+          exportSpan: (span) => processor.onEnd(span),
+          ...(controlUiLogger ? { emitLog: (record) => controlUiLogger.emit(record) } : {}),
+        });
+      }
 
       const recorderRuntime = {
         ...diagnosticMetrics,
