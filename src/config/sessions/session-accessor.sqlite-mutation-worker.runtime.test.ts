@@ -110,7 +110,7 @@ it("uses a passive checkpoint when a cold worker releases shared state", async (
   try {
     parent.on("message", (message: unknown) => {
       if (isRecord(message) && message.type === "admission-request") {
-        parent.postMessage({ type: "admission", operationId: 1, allowed: true });
+        parent.postMessage({ type: "admission", operationId: 1, allowed: true }, []);
       }
     });
     const running = runColdMutationWorkerPort(
@@ -122,7 +122,7 @@ it("uses a passive checkpoint when a cold worker releases shared state", async (
       },
       1,
     );
-    parent.postMessage({ type: "mutate", coordination });
+    parent.postMessage({ type: "mutate", coordination }, []);
     await running;
     expect(closeOpenClawStateDatabaseByPath).toHaveBeenCalledExactlyOnceWith(
       coordination.databasePath,
