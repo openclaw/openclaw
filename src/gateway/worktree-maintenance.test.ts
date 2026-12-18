@@ -171,6 +171,7 @@ function maintenanceFixture(config: OpenClawConfig = {}) {
     scheduler,
     getRuntimeConfig: () => config,
     onComplete: vi.fn(),
+    onPressureWait: vi.fn(),
     onError: vi.fn(),
   };
   const owners: ReturnType<typeof startWorktreeMaintenance>[] = [];
@@ -575,13 +576,27 @@ it.each(["checkout", "template", "orphan"])(
       removed();
       return completedResult();
     });
-    fixture.start().request();
+    const owner = fixture.start();
+    const { jobId } = owner.request();
     void fixture.run();
     await vi.waitFor(() => expect(gc).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(owner.request({ jobId }).removalPressure).toEqual({
+        waits: 1,
+        waitedMs: 0,
+        waitingSince: 0,
+      }),
+    );
     await fixture.clock.advanceBy(299_999);
     expect(removed).not.toHaveBeenCalled();
     await fixture.clock.advanceBy(1);
     await vi.waitFor(() => expect(removed).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
+    expect(fixture.onComplete.mock.calls[0]![0].removalPressure).toEqual({
+      waits: 1,
+      waitedMs: 300_000,
+      waitingSince: null,
+    });
   },
 );
 
@@ -751,6 +766,47 @@ it.each([
     );
   }
   expect(removed).toHaveBeenCalledTimes(outcome === "recover" ? 1 : 0);
+});
+
+it.each([12, 13])("reports one hour of pressure even when backoff %i clears it", async (count) => {
+  const probe = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(probe);
+  await using fixture = maintenanceFixture();
+  vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    await params.beforeRemoval!(cleanupRecord);
+    return completedResult();
+  });
+  const owner = fixture.start();
+  const { jobId } = owner.request();
+  void fixture.run();
+  await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+  const waiting = owner.request({ jobId });
+  expect(waiting.removalPressure).toEqual({ waits: 1, waitedMs: 0, waitingSince: 0 });
+  expect(Value.Check(WorktreesGcResultSchema, waiting)).toBe(true);
+  expect(formatWorktreeGcResult(waiting)).toContain(
+    "removal waited 0 s across 1 host IO pressure backoffs, waiting now",
+  );
+  for (let waits = 2; waits <= count; waits++) {
+    await fixture.clock.advanceBy(300_000);
+    await vi.waitFor(() => expect(owner.request({ jobId }).removalPressure?.waits).toBe(waits));
+  }
+  expect(fixture.onPressureWait).toHaveBeenCalledTimes(count > 12 ? 1 : 0);
+  probe.mockResolvedValue(false);
+  await fixture.clock.advanceBy(300_000);
+  await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
+  const result = fixture.onComplete.mock.calls[0]![0];
+  expect(result.removalPressure).toEqual({
+    waits: count,
+    waitedMs: count * 300_000,
+    waitingSince: null,
+  });
+  expect(formatWorktreeGcResult(result)).toContain(
+    `removal waited ${count * 300} s across ${count} host IO pressure backoffs`,
+  );
+  expect(fixture.onPressureWait).toHaveBeenCalledExactlyOnceWith(
+    "Managed worktree removal has waited 60 min for host IO pressure to clear: removed 0 so far, pressure waits 12",
+  );
+  expect(fixture.onError).not.toHaveBeenCalled();
 });
 
 const suspend = (requestId: string) =>

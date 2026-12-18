@@ -64,12 +64,12 @@ Plugin stock-quotes is valid.
 
 `openclaw plugins init <id>` options:
 
-| Flag                 | Default            | Effect                                 |
-| -------------------- | ------------------ | -------------------------------------- |
-| `--directory <path>` | `<id>`             | Output directory                       |
-| `--name <name>`      | Title-cased `<id>` | Display name                           |
-| `--type <type>`      | `tool`             | Plugin type: `tool` or `provider`      |
-| `--force`            | off                | Overwrite an existing output directory |
+| Flag                 | Default            | Effect                                        |
+| -------------------- | ------------------ | --------------------------------------------- |
+| `--directory <path>` | `<id>`             | Output directory                              |
+| `--name <name>`      | Title-cased `<id>` | Display name                                  |
+| `--type <type>`      | `tool`             | Plugin type: `tool`, `provider`, or `feature` |
+| `--force`            | off                | Overwrite an existing output directory        |
 
 ## Write a tool
 

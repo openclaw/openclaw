@@ -218,6 +218,7 @@ function buildPluginMetadataOwnerMaps(
     string,
     NonNullable<PluginManifestRecord["channelAccountKeyPolicies"]>[string]
   >();
+  const enabledCanonicalAccountKeyChannels = new Set<string>();
   const selectedChannels = new Set<string>();
   const enabledPluginIds = new Set(
     index.plugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.pluginId),
@@ -237,12 +238,16 @@ function buildPluginMetadataOwnerMaps(
       const policy = owner.channelAccountKeyPolicies?.[channel];
       if (policy) {
         channelAccountKeyPolicies.set(channel, policy);
+        if (policy.canonicalAliases === "always" && enabledPluginIds.has(owner.id)) {
+          enabledCanonicalAccountKeyChannels.add(channel);
+        }
       }
     }
   }
   return {
     ...owners,
     channelAccountKeyPolicies,
+    enabledCanonicalAccountKeyChannels,
     ...buildPluginMetadataProviderFacts(plugins, enabledPluginIds),
   };
 }
@@ -333,6 +338,13 @@ export function projectPluginMetadataSnapshot(
     }),
     pluginIds: selectedIds,
   };
+  const canonicalAccounts = new Set(projected.owners.enabledCanonicalAccountKeyChannels);
+  for (const channel of snapshot.owners.enabledCanonicalAccountKeyChannels ?? []) {
+    if (!projected.owners.channels.has(channel)) {
+      canonicalAccounts.add(channel);
+    }
+  }
+  projected.owners = { ...projected.owners, enabledCanonicalAccountKeyChannels: canonicalAccounts };
   bindPluginMetadataSnapshotCache(projected, cache);
   registerProviderPolicyOwnerIndexes(projected, cache);
   cache.metadata.projectionSources.set(projected, snapshot);

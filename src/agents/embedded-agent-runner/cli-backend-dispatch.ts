@@ -281,6 +281,7 @@ export async function runEmbeddedAgentViaCliBackendIfEligible(
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       spawnedBy: params.spawnedBy,
+      toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
       senderId: params.senderId,
       senderName: params.senderName,
       senderUsername: params.senderUsername,

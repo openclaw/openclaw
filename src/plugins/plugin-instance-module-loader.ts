@@ -269,7 +269,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
               source: params.source,
               devSourceRoot: params.devSourceRoot,
               pluginSdkResolution: params.pluginSdkResolution,
-              preparedArtifact: params.preparedArtifact?.artifact,
+              preparedArtifact: params.preparedArtifact,
             }),
     });
     return;
@@ -287,6 +287,13 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
     metrics.captureReuse++;
   }
   let artifact: PluginGenerationArtifact;
+  const aliases = preparePluginLoaderAliases({
+    modulePath: params.source,
+    argv1: process.argv[1],
+    moduleUrl: import.meta.url,
+    pluginSdkResolution: params.pluginSdkResolution,
+    devSourceRoot: params.devSourceRoot,
+  });
   try {
     params.preparedArtifact?.attachModuleSource(moduleSource);
     artifact =
@@ -299,6 +306,7 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
         params.nativeRecovery,
         undefined,
         params.bundledReloadSource,
+        aliases.packageRoot ? { root: aliases.packageRoot } : undefined,
       );
     if (
       params.expectedSourceDigest !== undefined &&
@@ -354,14 +362,12 @@ export function bindPluginInstanceModuleLoader(input: PluginInstanceModuleLoader
       hasSource,
       (source) => (artifact.hasSource(source) ? artifact.resolve(source) : undefined),
     );
-  const aliases = preparePluginLoaderAliases({
-    modulePath: params.source,
-    argv1: process.argv[1],
-    moduleUrl: import.meta.url,
-    pluginSdkResolution: params.pluginSdkResolution,
-    devSourceRoot: params.devSourceRoot,
-  });
-  if (aliases.packageRoot && !reusedArtifact) {
+  if (
+    !reusedArtifact &&
+    params.preparedArtifact &&
+    !params.preparedArtifact.hostRoot &&
+    aliases.packageRoot
+  ) {
     artifact.linkHost(aliases.packageRoot);
   }
   bindPluginStateOperationModuleSource({ ...params, artifact });

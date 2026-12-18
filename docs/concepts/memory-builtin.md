@@ -130,7 +130,7 @@ Run `openclaw infer embedding providers` to see providers on this host.
 | `github-copilot` | [github-copilot](/plugins/reference/github-copilot) | Included in OpenClaw                                                 |
 | `google`         | [google](/plugins/reference/google)                 | Included in OpenClaw                                                 |
 | `lmstudio`       | [lmstudio](/plugins/reference/lmstudio)             | Included in OpenClaw                                                 |
-| `local`          | [llama-cpp](/plugins/reference/llama-cpp)           | Included in OpenClaw                                                 |
+| `local`          | [llama-cpp](/plugins/llama-cpp)                     | Included in OpenClaw                                                 |
 | `mistral`        | [mistral](/plugins/reference/mistral)               | [Install separately](/plugins/reference/mistral#distribution)        |
 | `ollama`         | [ollama](/plugins/reference/ollama)                 | Included in OpenClaw                                                 |
 | `omlx`           | [omlx](/plugins/reference/omlx)                     | Included in OpenClaw                                                 |
