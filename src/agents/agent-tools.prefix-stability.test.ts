@@ -148,7 +148,7 @@ async function webchatSession(clientKind: "browser" | "cli" | "acp" = "browser")
 }
 
 it.each(["browser", "cli", "acp"] as const)(
-  "pins the %s WebChat prefix and updates callable tools across wakes and recovery",
+  "pins the %s WebChat tool schemas and updates callable tools across wakes and recovery",
   async (clientKind) => {
     const { sessionKey, operator, wake, update, callerContext } = await webchatSession(clientKind);
     const sessionId = "webchat-code-mode-" + clientKind;
@@ -167,8 +167,8 @@ it.each(["browser", "cli", "acp"] as const)(
         tools: [...createCodeModeTools(ctx), ...tools],
       });
       const directory = buildCodeModeCatalogPrompt(ctx, catalogRef.current?.entries ?? []);
-      // A wake loses operator authority. Check the prefix sent to the model
-      // separately from the current callable directory carried in history.
+      // This release restarts the prompt when the callable directory changes.
+      // Tool schemas stay pinned even when a wake loses operator authority.
       const prompt = prepareSessionSystemPrompt({
         state: lease.state,
         routeKey: "anthropic/claude-test/anthropic-messages",
@@ -178,12 +178,12 @@ it.each(["browser", "cli", "acp"] as const)(
       prompt.commit();
       return {
         directory,
-        change: prompt.update?.content,
+        status: prompt.seriesStatus,
+        prompt: prompt.systemPrompt,
         prefix: {
           names: tools.map((tool) => tool.name),
           definitions: surface(tools),
           compacted: surface(compacted.tools),
-          prompt: prompt.systemPrompt,
         },
       };
     };
@@ -213,9 +213,9 @@ it.each(["browser", "cli", "acp"] as const)(
     expect(wakeSurface.prefix).toEqual(expected.prefix);
     expect(expected.directory).toContain("- nodes: paired Gateway nodes");
     expect(wakeSurface.directory).not.toContain("- nodes: paired Gateway nodes");
-    expect(expected.change).toBeUndefined();
-    expect(wakeSurface.change).toContain("System prompt update.");
-    expect(wakeSurface.change).not.toContain("- nodes: paired Gateway nodes");
+    expect(expected.prompt).toBe(expected.directory);
+    expect(wakeSurface.status).toBe("restarted:prompt-change");
+    expect(wakeSurface.prompt).toBe(wakeSurface.directory);
     await update({
       ...callerContext,
       GatewayClientCaps: [],
@@ -224,14 +224,16 @@ it.each(["browser", "cli", "acp"] as const)(
     const recovery = render({ ...wake, inputProvenance: undefined, trigger: "event" });
     expect(recovery.prefix).toEqual(expected.prefix);
     expect(recovery.directory).toEqual(wakeSurface.directory);
-    expect(recovery.change).toBeUndefined();
+    expect(recovery.status).toBe("pinned");
+    expect(recovery.prompt).toBe(wakeSurface.prompt);
     const restored = await withGatewayToolCallerIdentity(
       { agentId: "main", sessionKey, operatorAuthority },
       () => render(operator),
     );
     expect(restored.prefix).toEqual(expected.prefix);
     expect(restored.directory).toEqual(expected.directory);
-    expect(restored.change).toContain("- nodes: paired Gateway nodes");
+    expect(restored.status).toBe("restarted:prompt-change");
+    expect(restored.prompt).toBe(expected.prompt);
 
     await update({ ...callerContext, GatewayClientCaps: [] });
     const refreshed = createOpenClawCodingTools({ ...operator, clientCaps: [] });

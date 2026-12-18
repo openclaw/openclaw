@@ -1158,13 +1158,18 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       return prompt;
     };
+    // Hold policy text constant so only the wire route can trigger the restart.
     await prepare("wire-a", "First");
+    expect(await prepare("wire-b", "First")).toMatchObject({
+      restart: true,
+      systemPrompt: "## Policy\nFirst",
+    });
+    expect(await prepare("wire-b", "First")).toMatchObject({
+      restart: false,
+      systemPrompt: "## Policy\nFirst",
+    });
     expect(await prepare("wire-b", "Second")).toMatchObject({
       restart: true,
-      systemPrompt: "## Policy\nSecond",
-    });
-    expect(await prepare("wire-b", "Third")).toMatchObject({
-      restart: false,
       systemPrompt: "## Policy\nSecond",
     });
   });
