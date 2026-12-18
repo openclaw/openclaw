@@ -1,6 +1,11 @@
 /* @vitest-environment jsdom */
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { BUILTIN_THEMES } from "../../../packages/gateway-protocol/src/theme.ts";
+import {
+  createThemeDefinitionFixture,
+  createThemePaletteFixture,
+} from "../../../test/helpers/theme-fixture.ts";
 import { createAgentCapability } from "../lib/agents/index.ts";
 import {
   createTestSessionCapability,
@@ -15,12 +20,14 @@ import {
   subscribeBootRecordChanges,
   type BootRecord,
 } from "./boot-record.ts";
+import { createApplicationTheme } from "./bootstrap-theme.ts";
 import {
   subscribeBootRecordPersistence,
   subscribeWarmBootConnection,
 } from "./bootstrap-warm-boot.ts";
 import { makeBootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
-import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
+import { createGatewayStoreTestStore, createGatewayEvent } from "./gateway-store.test-support.ts";
+import { loadSettings, patchSettings } from "./settings.ts";
 
 const credential = () => "test-token";
 const recordScope = "https://gateway.example";
@@ -122,13 +129,31 @@ describe("Control UI boot record", () => {
   );
 
   it("preserves boot write deadlines across row and Gateway updates and catalog changes", async () => {
+    patchSettings({ theme: "user/violet", themeMode: "light" });
     const { gateway, current, scope } = createConnection();
+    let themeAvailable = true;
     gateway.connect();
     const client = current();
     let groups: readonly BootRecord["groups"][number][] = [{ name: "Work", position: 0 }];
     let sectionOrder: readonly string[] = ["category:Work", "ungrouped"];
     client.request.mockImplementation(async (method) => {
       switch (method) {
+        case "themes.list":
+          return {
+            themes: themeAvailable ? [{ id: "user/violet" }] : BUILTIN_THEMES,
+            theme: themeAvailable ? { id: "user/violet", source: "user" } : BUILTIN_THEMES[0],
+            current: {
+              id: themeAvailable ? "user/violet" : "claw",
+              mode: "light",
+              scope: "profile",
+              overrides: {},
+            },
+            definition: themeAvailable
+              ? createThemeDefinitionFixture({
+                  light: createThemePaletteFixture({ background: "#ffeecc" }),
+                })
+              : undefined,
+          };
         case "agents.list":
           return makeBootRoster();
         case "sessions.groups.list":
@@ -159,8 +184,10 @@ describe("Control UI boot record", () => {
     const sessions = createTestSessionCapability(gateway);
     await agents.ensureList();
     await sessions.groupsLoad();
-    const persistence = subscribeBootRecordPersistence({ gateway, agents, sessions }, null);
-    disposers.push(persistence.dispose, sessions.dispose, () => agents.dispose());
+    const theme = createApplicationTheme(loadSettings(), gateway);
+    const persistence = subscribeBootRecordPersistence({ gateway, agents, sessions, theme }, null);
+    disposers.push(persistence.dispose, theme.dispose, sessions.dispose, () => agents.dispose());
+    await vi.dynamicImportSettled();
 
     await sessions.refresh({ agentId: "main", force: true });
     await vi.advanceTimersByTimeAsync(400);
@@ -188,6 +215,15 @@ describe("Control UI boot record", () => {
     await sessions.groupsLoad();
     await settleWrite();
     expect(readBootRecord(scope, () => "")?.sectionOrder).toEqual(sectionOrder);
+    expect(readBootRecord(scope, () => "")?.theme).toMatchObject({
+      id: "user/violet",
+      palette: { light: { bg: "#ffeecc" } },
+    });
+    themeAvailable = false;
+    client.testOptions.onEvent?.(createGatewayEvent("plugins.changed"));
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.theme).toBeUndefined();
+    expect(theme.settings.theme).toBe("user/violet");
   });
 
   it.each([

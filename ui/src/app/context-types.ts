@@ -35,6 +35,7 @@ import type { ApplicationPlacementStartup } from "./session-placement-startup.ts
 import type { UiPreferences } from "./settings.ts";
 import type { SidebarAttentionStore } from "./sidebar-attention-store.ts";
 import type { ThemeCatalogSnapshot } from "./theme-catalog.ts";
+import type { ThemePaletteSnapshot } from "./theme-definition.ts";
 import type { ThemeMode, ThemeName } from "./theme.ts";
 import type { WebPushCapability } from "./web-push.ts";
 
@@ -56,6 +57,7 @@ export type ApplicationTheme = {
 
 export type ApplicationThemePalette = {
   readonly revision: number;
+  readonly catalogTheme?: ThemePaletteSnapshot;
   readonly theme: ThemeName;
   readonly resolvedMode: "dark" | "light";
 };

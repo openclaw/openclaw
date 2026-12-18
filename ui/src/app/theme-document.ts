@@ -9,12 +9,13 @@ import {
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
+import { readCredentialBootRecord } from "./boot-record.credentials.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme } from "./custom-theme.ts";
 import { documentPreferencesForConnection } from "./document-preferences.ts";
 import { normalizeNativeClientMetadata, readNativeControlAuth } from "./native-control-auth.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
-import { isRemoteControlUiIngress } from "./remote-ingress.ts";
+import { hasEmbedderTransport, isRemoteControlUiIngress } from "./remote-ingress.ts";
 import { reconcilePreference, retainedPreferenceSuperseded } from "./server-prefs-decision.ts";
 import {
   LAST_SEEN_KEY,
@@ -27,7 +28,7 @@ import {
   loadSessionToken,
   selectSettingsSource,
 } from "./settings-source.ts";
-import { normalizeCatalogTheme } from "./theme-definition.ts";
+import { resolveStartupCatalogTheme } from "./theme-definition.ts";
 import { THEME_PREFS, type ThemePreferences } from "./theme-preferences.ts";
 import { applyThemePalette } from "./theme-presentation.ts";
 import { parseThemeSelection, syncThemePaletteStylesheet } from "./theme.ts";
@@ -152,13 +153,17 @@ function initializeDocumentTheme(): void {
   if (nativeIOS) {
     Object.assign(settings, { theme: "claw", themeMode: "system", customTheme: undefined });
   }
-  let catalogTheme;
-  if (preferences?.theme?.theme.id === settings.theme) {
-    try {
-      catalogTheme = normalizeCatalogTheme(preferences.theme);
-    } catch {}
-  }
-  applyThemePalette(settings, catalogTheme);
+  const bootRecord =
+    !documentMode && !remote && !hasEmbedderTransport() && !nativeIOS && !urlTarget
+      ? readCredentialBootRecord({
+          gatewayUrl,
+          token,
+          bootstrapToken: hash.get("bootstrapToken") ?? "",
+          password: nativeAuth?.password ?? "",
+        })
+      : null;
+  const catalogTheme = resolveStartupCatalogTheme(settings.theme, preferences, bootRecord);
+  applyThemePalette(settings, catalogTheme?.value);
   syncThemePaletteStylesheet(settings.theme, () => {}, true);
   if (
     stored &&

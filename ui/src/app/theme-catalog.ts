@@ -28,7 +28,7 @@ export function createThemeCatalog(
   gateway: ApplicationGateway,
   onChange: () => void,
   onRead?: () => void,
-  initialTheme?: ThemesGetResult,
+  initialTheme?: { id: ThemeName; value: CatalogTheme },
 ) {
   let snapshot: ThemeCatalogSnapshot = { themes: [], error: null };
   let ownerScope = gateway.connection.gatewayUrl;
@@ -82,7 +82,8 @@ export function createThemeCatalog(
   };
 
   if (initialTheme) {
-    rememberDefinition(initialTheme);
+    definitions.set(initialTheme.id, initialTheme.value);
+    requested.add(initialTheme.id);
   }
 
   const refresh = () => {

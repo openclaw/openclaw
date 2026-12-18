@@ -4,11 +4,10 @@ import type {
   GatewayBrowserClientOptions,
   GatewayHelloOk,
 } from "../api/gateway.ts";
-import { loadCurrentDeviceAuthToken } from "../lib/nodes/index.ts";
+import { readCredentialBootRecord } from "./boot-record.credentials.ts";
 import {
   bootRecordOwner,
   clearBootRecords,
-  readBootRecord,
   resolveBootRecordAuth,
   sameBootRecordOwner,
   type BootRecordOwner,
@@ -22,25 +21,6 @@ type GatewayCredentials = Pick<
   GatewayBrowserClientOptions,
   "offlineRecoveryScope" | "url" | "token" | "bootstrapToken" | "bootstrapProfile" | "password"
 >;
-
-export function readCredentialBootRecord(
-  connection: Pick<
-    ApplicationGatewayConnection,
-    "gatewayUrl" | "token" | "bootstrapToken" | "password"
-  >,
-) {
-  return !connection.bootstrapToken && !connection.password
-    ? readBootRecord(gatewayCredentialScope(connection.gatewayUrl), (method) =>
-        method === "token"
-          ? connection.token
-          : connection.token.trim()
-            ? null
-            : method === "device-token"
-              ? loadCurrentDeviceAuthToken(connection.gatewayUrl)
-              : "",
-      )
-    : null;
-}
 
 export function createGatewayCredentials(ownsWarmBoot: boolean) {
   const canOwnWarmBoot = ownsWarmBoot && !isRemoteControlUiIngress();

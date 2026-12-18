@@ -5,6 +5,7 @@ import type { AgentsListResult } from "../api/types.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { SessionGroupSettings } from "../lib/sessions/custom-groups.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
+import { parseThemePaletteSnapshot, type ThemePaletteSnapshot } from "./theme-definition.ts";
 
 const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
 const BOOT_RECORD_MAX_BYTES = 64 * 1024;
@@ -33,6 +34,7 @@ export type BootRecord = {
   agents: AgentsListResult;
   groups: SessionGroupSettings[];
   sectionOrder: string[];
+  theme?: ThemePaletteSnapshot;
 };
 
 function notifyBootRecordChange(change: BootRecordChange): void {
@@ -132,7 +134,9 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
   }
   try {
     const record: unknown = JSON.parse(raw);
-    return isBootRecord(record) && record.scope === scope ? record : null;
+    return isBootRecord(record) && record.scope === scope
+      ? { ...record, theme: parseThemePaletteSnapshot(record.theme) }
+      : null;
   } catch {
     return null;
   }

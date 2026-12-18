@@ -8,6 +8,7 @@ import {
 } from "../../../test/helpers/theme-fixture.ts";
 import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
 import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
+import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 import { parseThemeSelection, resolveTheme, type ThemeName } from "./theme.ts";
 
@@ -446,6 +447,106 @@ it.each([
         page.window.document.getElementById("openclaw-theme-palette-native-ios"),
       ).not.toBeNull();
     }
+  } finally {
+    page.window.close();
+  }
+});
+
+it.each([
+  "paired",
+  "wrong-credential",
+  "expired",
+  "wrong-selection",
+  "unsafe-palette",
+  "other-profile",
+  "document",
+  "removed",
+])("restores only an eligible paired-browser palette before first paint: %s", (kind) => {
+  const projected = kind === "other-profile" || kind === "document" || kind === "removed";
+  const html = projected
+    ? themeHtml.replace(
+        '<html lang="en">',
+        `<html lang="en" data-openclaw-bootstrap-config='${JSON.stringify({
+          basePath: "",
+          preferences: {
+            profileId: kind === "other-profile" ? "another-viewer" : "viewer",
+            entries: { "ui.theme": "user/violet", "ui.themeMode": "light" },
+            ...(kind === "document" ? { theme: selectedTheme } : {}),
+          },
+        })}'>`,
+      )
+    : themeHtml;
+  const page = new JSDOM(html, {
+    url: "https://gateway.example/settings/appearance",
+    runScripts: "dangerously",
+    beforeParse(window) {
+      Reflect.set(window, "TextEncoder", TextEncoder);
+      window.localStorage.setItem(
+        settingsKey,
+        JSON.stringify({
+          theme: kind === "wrong-selection" ? "user/other" : "user/violet",
+          themeMode: "light",
+          customTheme: localCustom,
+        }),
+      );
+      window.localStorage.setItem(
+        "openclaw-device-identity-v1",
+        JSON.stringify({
+          version: 1,
+          deviceId: "00",
+          publicKey: "AA",
+          privateKey: "AA",
+          createdAtMs: 1,
+        }),
+      );
+      window.localStorage.setItem(
+        "openclaw.device.auth.v1:wss://gateway.example",
+        JSON.stringify({
+          version: 1,
+          deviceId: "00",
+          tokens: {
+            operator: {
+              token: kind === "wrong-credential" ? "changed-token" : "test-token",
+              role: "operator",
+              scopes: ["operator.read"],
+              updatedAtMs: 1,
+            },
+          },
+        }),
+      );
+      window.localStorage.setItem(
+        "openclaw.control.bootRecord.v1:wss://gateway.example",
+        JSON.stringify(
+          makeBootRecord("wss://gateway.example", {
+            authMethod: "device-token",
+            profileId: "viewer",
+            savedAt: kind === "expired" ? 0 : Date.now(),
+            theme: {
+              id: "user/violet",
+              palette: {
+                light: {
+                  ...localCustom.light,
+                  bg: kind === "unsafe-palette" ? "url(https://example.test/private)" : "#ffeecc",
+                },
+                dark: localCustom.dark,
+              },
+            },
+          }),
+        ),
+      );
+    },
+  });
+  try {
+    const expected = kind === "paired" || kind === "document" ? "custom-light" : "light";
+    expect(page.window.document.documentElement.dataset.theme).toBe(expected);
+    if (expected === "custom-light") {
+      expect(page.window.document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+        kind === "document" ? "--bg: #221133;" : "--bg: #ffeecc;",
+      );
+    }
+    expect(JSON.parse(page.window.localStorage.getItem(settingsKey)!).customTheme).toEqual(
+      localCustom,
+    );
   } finally {
     page.window.close();
   }

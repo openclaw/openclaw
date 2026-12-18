@@ -238,7 +238,7 @@ export function bootstrapApplication(
       seedUserPreferences(snapshot.client, profileId, PROFILE_UI_PREFERENCE_KEYS, entries);
     }
   });
-  const theme = createApplicationTheme(settings, gateway, documentPreferences);
+  const theme = createApplicationTheme(settings, gateway, documentPreferences, bootRecord);
   const agentSelection = createAgentSelectionCapability(
     gateway,
     agents,
@@ -294,7 +294,7 @@ export function bootstrapApplication(
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot
-    ? subscribeBootRecordPersistence({ gateway, agents, sessions }, bootRecord)
+    ? subscribeBootRecordPersistence({ gateway, agents, sessions, theme }, bootRecord)
     : undefined;
   const runtimeConfig = createRuntimeConfigCapability(gateway, {
     current: () => {

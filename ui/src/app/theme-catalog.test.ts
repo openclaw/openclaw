@@ -18,6 +18,7 @@ import {
 } from "../../../test/helpers/theme-fixture.js";
 import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
+import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { initializeControlUiDocumentHead } from "./control-ui-document-head.ts";
 import {
   createGatewayEvent,
@@ -26,6 +27,7 @@ import {
 } from "./gateway-store.test-support.ts";
 import { loadSettings, patchSettings } from "./settings.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
+import { normalizeCatalogTheme } from "./theme-definition.ts";
 
 const descriptor: ThemeDescriptor = {
   id: "space-pack/xenovessel",
@@ -639,40 +641,54 @@ it("preserves startup palette validation errors until Settings can localize them
   }
 });
 
-it("retains the document palette until the authoritative catalog settles, then drops an unavailable theme", async () => {
-  const { gateway, current } = createGatewayStoreTestStore();
-  const pending = createDeferred<ThemesListResult>();
-  const profile = createDeferred<UsersSelfResult>();
-  const applicationTheme = createApplicationTheme(loadSettings(), gateway, {
-    theme: catalog(),
-    profileId: "viewer",
-  });
-  expect(document.documentElement.dataset.theme).toBe("custom");
-  expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain("--bg: #111122;");
-  gateway.start();
-  current().request.mockImplementation((method) =>
-    method === "users.self" ? profile.promise : pending.promise,
-  );
-  current().testOptions.onHello?.({
-    ...GATEWAY_STORE_TEST_HELLO,
-    auth: { role: "operator", scopes: ["operator.read"] },
-    features: { methods: ["users.self"], events: [] },
-  });
-  try {
-    const self = gateway.loadSelfProfile();
-    await vi.dynamicImportSettled();
-    expect(gateway.snapshot.selfUser).toBeUndefined();
+it.each(["document", "paired-boot", "document-over-old-boot"])(
+  "retains the %s palette until the authoritative catalog settles, then drops an unavailable theme",
+  async (source) => {
+    const { gateway, current } = createGatewayStoreTestStore();
+    const pending = createDeferred<ThemesListResult>();
+    const profile = createDeferred<UsersSelfResult>();
+    const palette = expectDefined(normalizeCatalogTheme(catalog()), "normalized fixture palette");
+    const applicationTheme = createApplicationTheme(
+      loadSettings(),
+      gateway,
+      source !== "paired-boot" ? { theme: catalog(), profileId: "viewer" } : undefined,
+      source !== "document"
+        ? makeBootRecord(gateway.connection.gatewayUrl, {
+            profileId: source === "paired-boot" ? "viewer" : "previous-viewer",
+            recoveryScope: source === "paired-boot" ? "account-a" : "previous-account",
+            theme: { id: descriptor.id, mode: palette.mode, palette: palette.palette },
+          })
+        : undefined,
+    );
     expect(document.documentElement.dataset.theme).toBe("custom");
-    expect(current().request).not.toHaveBeenCalledWith("themes.list", {});
-    profile.resolve(selfProfile("viewer"));
-    await self;
-    await vi.waitFor(() => expect(current().request).toHaveBeenCalledWith("themes.list", {}));
-    expect(document.documentElement.dataset.theme).toBe("custom");
-    pending.resolve(builtinCatalog([]));
-    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
-    expect(applicationTheme.settings.theme).toBe(descriptor.id);
-  } finally {
-    applicationTheme.dispose();
-    gateway.stop();
-  }
-});
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #111122;",
+    );
+    gateway.start();
+    current().request.mockImplementation((method) =>
+      method === "users.self" ? profile.promise : pending.promise,
+    );
+    current().testOptions.onHello?.({
+      ...GATEWAY_STORE_TEST_HELLO,
+      auth: { role: "operator", scopes: ["operator.read"], recoveryScope: "account-a" },
+      features: { methods: ["users.self"], events: [] },
+    });
+    try {
+      const self = gateway.loadSelfProfile();
+      await vi.dynamicImportSettled();
+      expect(gateway.snapshot.selfUser).toBeUndefined();
+      expect(document.documentElement.dataset.theme).toBe("custom");
+      expect(current().request).not.toHaveBeenCalledWith("themes.list", {});
+      profile.resolve(selfProfile("viewer"));
+      await self;
+      await vi.waitFor(() => expect(current().request).toHaveBeenCalledWith("themes.list", {}));
+      expect(document.documentElement.dataset.theme).toBe("custom");
+      pending.resolve(builtinCatalog([]));
+      await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
+      expect(applicationTheme.settings.theme).toBe(descriptor.id);
+    } finally {
+      applicationTheme.dispose();
+      gateway.stop();
+    }
+  },
+);

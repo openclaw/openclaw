@@ -111,7 +111,13 @@ export function subscribeWarmBootConnection(
 }
 
 export function subscribeBootRecordPersistence(
-  { gateway, agents, sessions }: Pick<ApplicationContext, "gateway" | "agents" | "sessions">,
+  {
+    gateway,
+    agents,
+    sessions,
+    theme,
+  }: Pick<ApplicationContext, "gateway" | "agents" | "sessions"> &
+    Partial<Pick<ApplicationContext, "theme">>,
   initialRecord: BootRecord | null,
 ) {
   type RecordInputs = Omit<BootRecord, "savedAt" | "groups" | "sectionOrder"> & {
@@ -153,6 +159,7 @@ export function subscribeBootRecordPersistence(
     ) {
       const inputs: RecordInputs = {
         version: 2,
+        theme: theme?.appliedPalette?.catalogTheme,
         recoveryScope: gateway.snapshot.client?.recoveryScopeReady
           ? gateway.snapshot.client.recoveryScope
           : gateway.snapshot.hello?.auth?.recoveryScope,
@@ -171,7 +178,8 @@ export function subscribeBootRecordPersistence(
         lastInputs.profileId === inputs.profileId &&
         lastInputs.agents === inputs.agents &&
         lastInputs.groups === inputs.groups &&
-        lastInputs.sectionOrder === inputs.sectionOrder
+        lastInputs.sectionOrder === inputs.sectionOrder &&
+        lastInputs.theme === inputs.theme
       ) {
         return;
       }
@@ -189,6 +197,9 @@ export function subscribeBootRecordPersistence(
   const stops = [gateway, agents, sessions].map((capability) =>
     capability.subscribe(persistLiveBootRecord),
   );
+  if (theme) {
+    stops.push(theme.subscribe(persistLiveBootRecord));
+  }
   const readOfflineAgents = () => {
     const account = readOfflineStorageScope({ client: gateway.snapshot.client });
     return gateway.connectionRevision === connectionRevision &&
