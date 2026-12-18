@@ -68,26 +68,22 @@ const LARGE_SQLITE_CACHE_KIB = 65_536;
 const MEDIUM_SQLITE_MMAP_BYTES = 256 * 1024 * 1024;
 const LARGE_SQLITE_MMAP_BYTES = 2 * GIB;
 
-export function resolveSqlitePerformancePragmas(options?: {
+function resolveSqlitePerformancePragmas(options?: {
   databasePath?: string;
   journalPolicy?: ReturnType<typeof resolvePathJournalPolicy>;
-  platform?: NodeJS.Platform;
-  totalMemoryBytes?: number;
-  constrainedMemoryBytes?: number;
 }): { cacheSizeKiB?: number; mmapSizeBytes?: number } {
   const databasePath = options?.databasePath;
   if (!databasePath || databasePath === ":memory:") {
     return {};
   }
-  const total = options?.totalMemoryBytes ?? os.totalmem();
-  const constrained = options?.constrainedMemoryBytes ?? readProcessMemoryLimitBytes();
+  const total = os.totalmem();
+  const constrained = readProcessMemoryLimitBytes();
   const effectiveBytes = constrained > 0 ? Math.min(total, constrained) : total;
   if (effectiveBytes < MEDIUM_HOST_MEMORY_BYTES) {
     return {};
   }
   const isLarge = effectiveBytes >= LARGE_HOST_MEMORY_BYTES;
-  const platform = options?.platform ?? process.platform;
-  const allowMmap = platform !== "win32" && options?.journalPolicy === "wal";
+  const allowMmap = process.platform !== "win32" && options?.journalPolicy === "wal";
   return {
     cacheSizeKiB: isLarge ? LARGE_SQLITE_CACHE_KIB : MEDIUM_SQLITE_CACHE_KIB,
     ...(allowMmap
@@ -170,7 +166,6 @@ export type SqliteWalMaintenanceOptions = SqliteWalCheckpointOptions & {
   checkpointMode?: SqliteWalCheckpointMode;
   runMaintenance?: (operation: () => boolean) => boolean;
   isScheduledMaintenanceSuspended?: () => boolean;
-  onJournalPolicyResolved?: (policy: ReturnType<typeof resolvePathJournalPolicy>) => void;
 };
 
 export type SqliteConnectionPragmaOptions = SqliteWalMaintenanceOptions & {
@@ -309,6 +304,14 @@ export function configureSqliteWalMaintenance(
   db: DatabaseSync,
   options: SqliteWalMaintenanceOptions = {},
 ): SqliteWalMaintenance {
+  return configureSqliteWalMaintenanceInternal(db, options);
+}
+
+function configureSqliteWalMaintenanceInternal(
+  db: DatabaseSync,
+  options: SqliteWalMaintenanceOptions = {},
+  onJournalPolicyResolved?: (policy: ReturnType<typeof resolvePathJournalPolicy>) => void,
+): SqliteWalMaintenance {
   const busyTimeoutMs = options.busyTimeoutMs ?? 0;
   if (options.busyTimeoutMs !== undefined) {
     setSqliteBusyTimeout(db, options.busyTimeoutMs);
@@ -331,7 +334,7 @@ export function configureSqliteWalMaintenance(
   const journalPolicy = options.databasePath
     ? resolvePathJournalPolicy(options.databasePath)
     : "wal";
-  options.onJournalPolicyResolved?.(journalPolicy);
+  onJournalPolicyResolved?.(journalPolicy);
   if (journalPolicy === "unsupported") {
     refuseUnsupportedFilesystem(options);
   }
@@ -670,12 +673,8 @@ export function configureSqliteConnectionPragmas(
 ): SqliteWalMaintenance {
   const { foreignKeys, synchronous, ...walOptions } = options;
   let resolvedJournalPolicy: ReturnType<typeof resolvePathJournalPolicy> | undefined;
-  const maintenance = configureSqliteWalMaintenance(db, {
-    ...walOptions,
-    onJournalPolicyResolved: (policy) => {
-      resolvedJournalPolicy = policy;
-      walOptions.onJournalPolicyResolved?.(policy);
-    },
+  const maintenance = configureSqliteWalMaintenanceInternal(db, walOptions, (policy) => {
+    resolvedJournalPolicy = policy;
   });
   try {
     if (synchronous) {
