@@ -274,7 +274,9 @@ export class CodexNativeProcessClient {
 
   hasRetainedThreadCommands(threadId: string): boolean {
     return [...(this.threads.get(threadId)?.values() ?? [])].some(
-      (command) => !command.accepting && command.background?.confirmed === true,
+      (command) =>
+        !command.accepting &&
+        (command.processes.size > 0 || command.background?.confirmed === true),
     );
   }
 
