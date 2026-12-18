@@ -1,5 +1,3 @@
-import { mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createChangedNodeTestShards as createChangedNodeTestShardsWithSmoke,
@@ -11,6 +9,7 @@ import {
   smokeTestFiles,
   createChangedNodeTestShards,
   selectedFiles,
+  writeFiles,
 } from "./ci-changed-node-test-plan.test-support.js";
 
 const globalInputs = [
@@ -27,8 +26,10 @@ let cwd: string;
 
 beforeAll(() => {
   cwd = tempDirs.make("changed-node-dependency-inputs-");
-  const files = {
+  writeFiles(cwd, [...smokeTestFiles, "extensions/qa-lab/src/scenario-catalog.test.ts"]);
+  writeFiles(cwd, {
     ...Object.fromEntries(globalInputs.map((file) => [file, file.endsWith(".json") ? "{}" : ""])),
+    "docs/example.md": "",
     "package.json": "{}",
     "pnpm-lock.yaml": "",
     "src/agents/live-provider-owner.ts": "export const value = 1;\n",
@@ -36,11 +37,7 @@ beforeAll(() => {
     "src/cron/service.stream-trigger.test.ts": "export {};\n",
     "src/example/dependency-reader.test.ts":
       'new URL("../../package.json", import.meta.url);\nnew URL("../../pnpm-lock.yaml", import.meta.url);\n',
-  };
-  for (const [file, source] of Object.entries(files)) {
-    mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-    writeFileSync(path.join(cwd, file), source);
-  }
+  });
 });
 
 describe("CI changed Node test plan", () => {
@@ -80,7 +77,7 @@ describe("CI changed Node test plan", () => {
           `Unresolved changed-owner test plan: ${mode}`,
         );
       }
-      expect(resolveChangedNodeTestTargets(["docs/index.md"])).toEqual(
+      expect(resolveChangedNodeTestTargets(["docs/example.md"], { cwd })).toEqual(
         [...smokeTestFiles].toSorted(),
       );
     } finally {

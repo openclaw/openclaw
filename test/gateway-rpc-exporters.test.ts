@@ -319,9 +319,18 @@ async function assertGatewayExporters() {
         ["dispatch", "handler", "response"].map((phase) => `${rpcSpanPrefix}${phase}`),
       );
       expect(spans.every((span) => span.parentSpanId === parentSpanId)).toBe(true);
+      const received = tracePhase(traceId, "received");
+      if (!received) {
+        throw new Error("missing real request receipt");
+      }
       for (const span of spans) {
         const event = tracePhase(traceId, span.name.slice(rpcSpanPrefix.length));
-        expect(span.endTimeMs).toBe(event?.ts);
+        if (!event) {
+          throw new Error("missing real request span event");
+        }
+        const endTimeMs =
+          event.phase === "dispatch" ? Math.floor(received.ts + event.durationMs) : event.ts;
+        expect(span.endTimeMs).toBe(endTimeMs);
       }
     }
     expect(receiver.capturedMetrics.map((metric) => metric.name)).toEqual(
