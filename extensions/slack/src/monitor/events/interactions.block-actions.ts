@@ -127,6 +127,22 @@ function removeSlackApprovalControls(blocks: unknown[]): (Block | KnownBlock)[] 
 
 type SlackBlockActionAuthorization = Awaited<ReturnType<typeof authorizeSlackSystemEventSender>>;
 
+function isConversationTypeUnresolved(auth: SlackBlockActionAuthorization): boolean {
+  return !auth.allowed && auth.reason === "ambiguous-channel-type";
+}
+
+async function respondSlackBlockActionRefused(
+  respond: SlackBlockActionRespond | undefined,
+  auth: SlackBlockActionAuthorization,
+): Promise<void> {
+  await respondEphemeral(
+    respond,
+    isConversationTypeUnresolved(auth)
+      ? "Couldn't verify this conversation right now. Try again."
+      : "You are not authorized to use this control.",
+  );
+}
+
 async function authorizeSlackBlockAction(
   params: SlackBlockActionContext,
   senderAuthentication?: "verified" | "asserted",
@@ -495,7 +511,7 @@ export function registerSlackBlockActionHandler(params: {
       }
       const auth = await authorizeSlackBlockAction(actionContext);
       if (!auth.allowed) {
-        await respondEphemeral(respond, "You are not authorized to use this control.");
+        await respondSlackBlockActionRefused(respond, auth);
         return;
       }
       await resolveSlackQuestionAction({
@@ -546,11 +562,11 @@ export function registerSlackBlockActionHandler(params: {
       agentText === undefined ? senderAuthentication : undefined,
     );
     if (!auth.allowed) {
-      if (agentText !== undefined) {
+      if (agentText !== undefined && !isConversationTypeUnresolved(auth)) {
         await runAgentTap(auth, agentText);
         return;
       }
-      await respondEphemeral(respond, "You are not authorized to use this control.");
+      await respondSlackBlockActionRefused(respond, auth);
       return;
     }
     const hasPrivateResponse =
