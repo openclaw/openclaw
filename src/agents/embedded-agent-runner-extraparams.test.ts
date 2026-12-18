@@ -503,9 +503,20 @@ describe("applyExtraParamsToAgent", () => {
         },
       },
     };
-    const read = (model: (typeof models)[number]) =>
-      runParallelToolCallsPayloadMutationCase({ cfg, model }).parallel_tool_calls;
-    expect(models.map(read)).toEqual([true, false]);
+    const read = (config: Parameters<typeof runParallelToolCallsPayloadMutationCase>[0]["cfg"]) =>
+      models.map(
+        (model) =>
+          runParallelToolCallsPayloadMutationCase({ cfg: config, model }).parallel_tool_calls,
+      );
+    expect(read(cfg)).toEqual([true, false]);
+    expect(
+      read({
+        ...cfg,
+        agents: {
+          defaults: { models: { "lab/vision": cfg.agents.defaults.models["lab/vision"] } },
+        },
+      }),
+    ).toEqual([true, undefined]);
   });
 
   function createGoogleCompletionsModel(): Model<"openai-completions"> {
