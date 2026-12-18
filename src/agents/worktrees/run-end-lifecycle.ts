@@ -120,7 +120,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         usedAt: Date.now(),
         nextFetchAt,
         targetCommit: request.template.sourceCommit,
-        preparedCommit: request.template.sourceCommit,
+        preparedCommit: request.initialBuild ? undefined : request.template.sourceCommit,
       });
       if (recipes.size > 32) {
         recipes.delete(recipes.keys().next().value!);
