@@ -223,14 +223,30 @@ export function resolvePendingComposerSessions(
   store: StoredComposerState,
   state: ChatComposerScope,
 ): boolean {
+  const next = planPendingComposerSessions(store, state);
+  if (!next) {
+    return false;
+  }
+  if (Object.keys(next.recovery).length > MAX_RECOVERY_ROWS) {
+    throw new Error("Chat outbox recovery limit reached; source retained");
+  }
+  store.sessions = next.sessions;
+  store.recovery = next.recovery;
+  return true;
+}
+
+export function planPendingComposerSessions(
+  store: StoredComposerState,
+  state: ChatComposerScope,
+): StoredComposerState | undefined {
   const pendingKeys = Object.keys(store.sessions).filter(
     (key) => store.sessions[key]?.awaitingDefaults,
   );
   if (!pendingKeys.length || !hasUiSessionDefaults(state)) {
-    return false;
+    return undefined;
   }
   let migrated = false;
-  // A later capacity failure must not expose earlier, uncommitted bucket moves.
+  // Planning leaves the original maps intact until the caller validates and commits the result.
   const next = { ...store, sessions: { ...store.sessions }, recovery: { ...store.recovery } };
   const holdPending = (key: string, session: StoredComposerSession) => {
     const receipt = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(session))));
@@ -316,14 +332,7 @@ export function resolvePendingComposerSessions(
     }
     migrated = true;
   }
-  if (migrated) {
-    if (Object.keys(next.recovery).length > MAX_RECOVERY_ROWS) {
-      throw new Error("Chat outbox recovery limit reached; source retained");
-    }
-    store.sessions = next.sessions;
-    store.recovery = next.recovery;
-  }
-  return migrated;
+  return migrated ? next : undefined;
 }
 
 export function captureChatOutboxAdmission(

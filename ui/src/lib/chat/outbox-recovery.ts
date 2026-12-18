@@ -24,7 +24,7 @@ import {
   notifyStoredChatOutboxChanges,
   parseStoredChatOutboxScope,
   readStoredOutboxStore,
-  resolvePendingComposerSessions,
+  planPendingComposerSessions,
   storedChatOutboxScopeKey,
   storageTargetForGateway,
   storageTargetForComposer,
@@ -208,8 +208,9 @@ export function captureChatOutboxRecoveryDestination(
     return null;
   }
   const target = storageTargetForComposer(state);
-  const store = readStoredOutboxStore(storage, target);
-  resolvePendingComposerSessions(store, state);
+  const original = readStoredOutboxStore(storage, target);
+  // Capture only previews migration; restore may consume the slot needed by its plan.
+  const store = planPendingComposerSessions(original, state) ?? original;
   // Bare stored addresses keep their original spelling even when live routing normalizes it.
   const liveScope = resolveUiConversationIdentity(state, scope.sessionKey, scope.agentId);
   const storeSessionKey = storedChatOutboxScopeKey(
@@ -440,6 +441,14 @@ function consumeChatOutboxRecovery(
         commit(legacyTarget, legacy);
       }
     }
+    if (destination) {
+      // Plan after legacy custody is established; the final write counts the consumed receipt.
+      const planned = planPendingComposerSessions(store, state);
+      if (planned) {
+        store.sessions = planned.sessions;
+        store.recovery = planned.recovery;
+      }
+    }
     if (!sameRecovery(store.recovery[recoveryId], expected) || !isCurrent()) {
       return "conflict";
     }
@@ -467,18 +476,20 @@ function consumeChatOutboxRecovery(
         queue: session.queue?.map((item) => {
           // Stored-scope moves remain fresh admissions; opaque live destinations can
           // also change while sharing a bucket. Commands and active intents keep identity.
+          const originalRoute = item.routingSessionKey ?? source?.sessionKey ?? item.sessionKey;
+          const originalAgent = item.agentId ?? source?.agentId;
           const sourceValid = !source || hasValidQueuedRoutingSessionKey(item, source);
           const freshAdmission =
             (changesStoredConversation ||
-              (source &&
-                (!sourceValid ||
-                  !uiConversationMatches(
-                    state,
-                    destination.liveScope.sessionKey,
-                    item.routingSessionKey ?? source.sessionKey,
-                    item.agentId ?? source.agentId,
-                    destination.liveScope.agentId,
-                  )))) &&
+              !sourceValid ||
+              !originalRoute ||
+              !uiConversationMatches(
+                state,
+                destination.liveScope.sessionKey,
+                originalRoute,
+                originalAgent,
+                destination.liveScope.agentId,
+              )) &&
             !item.intent &&
             !item.localCommandName &&
             item.queueMode !== "steer";
@@ -508,7 +519,18 @@ function consumeChatOutboxRecovery(
               "Recovered message. Review this destination and retry when ready.",
           });
           // Restricted inputs cannot become eligible merely by moving their storage bucket.
-          if (!freshAdmission && !sourceValid && hasValidQueuedRoutingSessionKey(restored, scope)) {
+          if (
+            !freshAdmission &&
+            ((!sourceValid && hasValidQueuedRoutingSessionKey(restored, scope)) ||
+              !originalRoute ||
+              !uiConversationMatches(
+                state,
+                restored.routingSessionKey ?? scope.sessionKey,
+                originalRoute,
+                originalAgent,
+                restored.agentId,
+              ))
+          ) {
             throw new RecoveryConflict();
           }
           return restored;

@@ -15,6 +15,7 @@ import {
   readStoredOutboxStore,
   resolvePendingComposerSessions,
   storageTargetForComposer,
+  storageTargetForGateway,
   storedChatOutboxScopeKey,
   writeStoredOutboxStore,
 } from "../../lib/chat/outbox-store.ts";
@@ -441,7 +442,7 @@ it.each([
     expect(destination).not.toBeNull();
     expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
     const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
-    expect(saved).toMatchObject({ sessionKey: source, ...extra });
+    expect(saved).toMatchObject({ ...entry.session.queue![0]!, sessionKey: source });
     expect(saved.routingSessionKey).toBeUndefined();
     expect(saved.sessionId).toBeUndefined();
     expect(saved.sendRunId).toBeUndefined();
@@ -634,4 +635,101 @@ it("rejects a restore when pending resolution fills the captured destination", (
   expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
   expect(sessionStorage.getItem(target.key)).toBe(before);
   expect(readChatOutboxRecovery(host).entries).toContainEqual(entry);
+});
+
+it.each([
+  {
+    label: "known route in another conversation",
+    known: true,
+    same: false,
+    ordinary: false,
+    result: "conflict",
+  },
+  {
+    label: "known route in its own conversation",
+    known: true,
+    same: true,
+    ordinary: false,
+    result: "restored",
+  },
+  {
+    label: "unknown restricted route",
+    known: false,
+    same: false,
+    ordinary: false,
+    result: "conflict",
+  },
+  {
+    label: "unknown ordinary route",
+    known: false,
+    same: false,
+    ordinary: true,
+    result: "restored",
+  },
+])(
+  "preserves explicit recovery authority after v1 quarantine ($label)",
+  ({ known, same, ordinary, result }) => {
+    const host = moveHost();
+    const source = "agent:main:quarantined";
+    const scopeKey = `${source}\u0000agent:other`;
+    sessionStorage.setItem(
+      storageTargetForGateway(host.settings.gatewayUrl).legacyKey,
+      JSON.stringify({
+        version: 1,
+        sessions: {
+          [scopeKey]: {
+            updatedAt: 1,
+            queue: [
+              {
+                id: "quarantined",
+                text: "Saved v1 input",
+                createdAt: 1,
+                ...(known ? { sessionKey: source } : {}),
+                agentId: "main",
+                ...(ordinary ? {} : { localCommandName: "compact", localCommandArgs: "" }),
+              },
+            ],
+          },
+        },
+      }),
+    );
+    const entry = readChatOutboxRecovery(host).entries[0]!;
+    expect(entry).toBeDefined();
+    expect(entry.sourceScopeKey).toBe(scopeKey);
+    expect(entry.session.queue![0]!.routingSessionKey).toBeUndefined();
+    expect(entry.session.queue![0]!.sessionId).toBeUndefined();
+    const destination = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: same ? source : "global",
+      agentId: "main",
+    });
+    expect(destination).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe(result);
+    if (result === "conflict") {
+      expect(
+        readChatOutboxRecovery(host).entries.flatMap((item) => item.session.queue ?? []),
+      ).toMatchObject([{ id: "quarantined" }]);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+    } else {
+      const restored = listStoredChatOutboxes(host)[0]!.queue[0]!;
+      expect(restored.sessionId).toBeUndefined();
+      expect(restored.sendRunId).toBeUndefined();
+      expect(restored.routingSessionKey).toBe(ordinary ? "global" : undefined);
+    }
+  },
+);
+
+it("keeps a fieldless command owned by the default agent out of another global agent", () => {
+  const { host, target, entry } = seedFieldlessRecovery({
+    localCommandName: "compact",
+    localCommandArgs: "",
+  });
+  const before = sessionStorage.getItem(target.key);
+  const destination = captureChatOutboxRecoveryDestination(host, {
+    sessionKey: "global",
+    agentId: "other",
+  });
+  expect(destination).not.toBeNull();
+  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
+  expect(sessionStorage.getItem(target.key)).toBe(before);
+  expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
 });
