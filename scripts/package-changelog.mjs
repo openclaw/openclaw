@@ -37,12 +37,12 @@ function splitLines(content) {
 
 function assertMeaningfulReleaseBody(section, version) {
   const body = section
-    .replace(/<!--[\s\S]*?(?:-->|$)/gu, "")
+    .replace(/<!--[\s\S]*?(?:-->|$)/gu, " ")
     .replace(
-      /^ {0,3}\[[^\]\n]+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<[^>\n]*>|\S+)(?:[ \t]*(?:\r?\n[ \t]*)?(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$/gmu,
-      "",
+      /^ {0,3}\[[^\]\n]+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<[^>\n]*>|\S+)(?:[ \t]*(?:\r?\n[ \t]*)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*$/gmu,
+      " ",
     )
-    .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*?)?\s*\/?>/giu, "");
+    .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*?)?\s*\/?>/giu, " ");
   const hasNotes = splitLines(body)
     .slice(1)
     .some((line) => {

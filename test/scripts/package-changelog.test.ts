@@ -129,6 +129,7 @@ describe("package-changelog", () => {
     "### Fixes\n- <!-- pending -->",
     '<a id="talk" />',
     "[fix]: /pending",
+    '[fix]: /x "one\ntwo"',
     "[fix]:\n  /pending",
     '[fix]: /pending\n  "title"',
   ])("rejects empty exact notes instead of falling back to drafts (%#)", (body) => {
