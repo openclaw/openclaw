@@ -11,6 +11,10 @@ export type SessionPatch = Pick<
   | "expectedSandboxMode"
   | "expectedPermissionMode"
   | "expectedLifecycleRevision"
+  | "expectedSidebarParentKey"
+  | "expectedSidebarRoot"
+  | "expectedArchived"
+  | "expectedCategory"
   | "label"
   | "icon"
   | "color"
@@ -32,9 +36,15 @@ export type SessionPatch = Pick<
   | "archived"
   | "pinned"
   | "sidebarRoot"
+  | "sidebarParentKey"
   | "snoozedUntil"
   | "unread"
 >;
+
+export const changesSessionPlacement = (patch: SessionPatch) =>
+  patch.category !== undefined ||
+  patch.sidebarParentKey !== undefined ||
+  patch.sidebarRoot !== undefined;
 
 export type SessionPatchOptions = {
   agentId?: string;

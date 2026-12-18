@@ -108,6 +108,7 @@ export function buildDiscordCommandOptions(params: {
             command,
             arg,
             cfg: currentCfg,
+            agentId: context?.agentId,
             provider: context?.provider,
             model: context?.model,
             agentRuntime: context?.agentRuntime,

@@ -3,12 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined as requireValue } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  encodeSessionArchiveContent,
-  resolveSessionArchiveReadPath,
-} from "../config/sessions/archive-compression.js";
+import { encodeSessionArchiveContent } from "../config/sessions/archive-compression.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";

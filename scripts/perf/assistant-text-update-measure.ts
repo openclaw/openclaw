@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -19,7 +18,7 @@ import {
   extractAssistantVisibleText as defaultExtractVisible,
 } from "../../src/agents/embedded-agent-utils.js";
 import { makeAgentAssistantMessage } from "../../src/agents/test-helpers/agent-message-fixtures.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 process.env.OPENCLAW_RAW_STREAM = "0";
 
@@ -408,9 +407,7 @@ try {
       if (values.mode === "allocation") {
         const { profile } = await inspector.post("HeapProfiler.stopSampling");
         inspector.disconnect();
-        const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-          node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-        sampledBytes = sum(profile.head);
+        sampledBytes = sumSampledHeapBytes(profile.head);
         if (values.profiles && values.output && sample === 0) {
           await writeFile(`${values.output}.${workload}.heapprofile`, JSON.stringify(profile));
         }

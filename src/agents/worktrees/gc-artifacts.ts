@@ -649,7 +649,7 @@ async function reconcileOrphans(
           const acceptRecord =
             retirement && captureWorktreeRegistryReadGuard(context, "record", retirement);
           const slots = await readPendingWorktrees(env);
-          const current = await readRegistryWorktrees(env);
+          const current = await readRegistryWorktrees(env, { unordered: true });
           const assertPathsCurrent = acceptPaths(undefined);
           const assertRecordCurrent = acceptRecord?.(retirement);
           const owners = await protection.refresh(

@@ -357,14 +357,15 @@ export function hasSessionChangedAncestorCoverage(
   coversParent?: (parent: GatewaySessionRow) => boolean,
 ): boolean {
   const comparisonKey = normalizeDefaultMainSessionAliasForUi(key);
+  const matchesChild = (childKey: string) =>
+    normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey;
   const parents = new Set(parentKeys.map(normalizeDefaultMainSessionAliasForUi).filter(Boolean));
   return !rows.some(
     (parent) =>
       ((parents.size > 0 && parents.has(rowComparisonKey(parent))) ||
         (comparisonKey &&
-          parent.childSessions?.some(
-            (childKey) => normalizeDefaultMainSessionAliasForUi(childKey) === comparisonKey,
-          ))) &&
+          (parent.childSessions?.some(matchesChild) ||
+            parent.sidebarMoves?.added.some(matchesChild)))) &&
       !coversParent?.(parent),
   );
 }
@@ -582,6 +583,11 @@ export function reconcileParsedSessionChangedRow(
   const offered = {
     ...(fullSnapshot ? {} : existingFields),
     ...rowFields,
+    ...(existing &&
+    existing.sessionId === sessionId &&
+    (existing.sidebarMoves || rowFields.sidebarMoves)
+      ? { sidebarMoves: existing.sidebarMoves }
+      : {}),
     key: existing?.key ?? key,
     kind,
     updatedAt: updatedAt ?? null,

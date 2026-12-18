@@ -22,12 +22,16 @@ parallel.
 
 Launches a local child process and communicates over stdin/stdout.
 
-| Field                      | Description                       |
-| -------------------------- | --------------------------------- |
-| `command`                  | Executable to spawn (required)    |
-| `args`                     | Array of command-line arguments   |
-| `env`                      | Extra environment variables       |
-| `cwd` / `workingDirectory` | Working directory for the process |
+| Field     | Description                       |
+| --------- | --------------------------------- |
+| `command` | Executable to spawn (required)    |
+| `args`    | Array of command-line arguments   |
+| `env`     | Extra environment variables       |
+| `cwd`     | Working directory for the process |
+
+`workingDirectory` is a retired alias for `cwd`. The MCP server schema rejects
+it with `Unrecognized key: "workingDirectory"`. Use `cwd` in new config; run
+`openclaw doctor --fix` to migrate existing values to `cwd`.
 
 Shutdown can force a slow anchor and relay to exit after their control, output,
 and lineage pipes close. A still-live anchor is killed and reaped through its
@@ -202,7 +206,7 @@ The shared operator flow uses the following commands:
 
     With the Gateway stopped, login keeps its local loopback flow: it starts a callback listener and waits for the browser to return. In an interactive terminal it also asks for the address the browser ended on, so a browser on another device can finish by pasting it; whichever answer comes first completes sign-in. Offline login resolves configured `mcp.servers`; the running Gateway can also resolve plugin-declared servers.
 
-    If the OAuth server rejects dynamic client registration, offline login reports the HTTP status and any recognized OAuth error code instead of printing a sign-in URL. Check the provider's client registration settings before retrying.
+    If the service declines to register OpenClaw, sign-in stops before the consent page. Chat, Settings, and the CLI show the HTTP status, any recognized OAuth error code, and a next step. For `invalid_redirect_uri`, ask the provider to approve OpenClaw's callback address. For `invalid_scope`, check which permissions the provider supports. After the provider or settings change, start sign-in again. The CLI omits the provider's raw registration response even with `--debug`.
 
     Providers may register an HTTP loopback callback without a port, as allowed by RFC 8252. OpenClaw retains that registration for the same `127.0.0.1`, `[::1]`, or `localhost` callback while sending the listener's port in authorization and token requests. Other callback components must match; non-loopback callbacks still require an exact match.
 

@@ -183,6 +183,7 @@ export async function runEmbeddedAttemptPromptPhase(
       : await appendWorkspaceDependencyNotice(attempt.currentInboundContext, sandbox);
 
     const promptContext = await prepareEmbeddedAttemptPromptContext({
+      sandboxAvailable: sandbox?.enabled === true,
       supportsTurnInstructionReferences,
       sessionVersion: sessionManager.getHeader()?.version,
       attempt:
@@ -557,6 +558,7 @@ export async function runEmbeddedAttemptPromptPhase(
           return pressure;
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        recordPrepWait: input.setup.recordPrepWait,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
         modelPrompt: promptContext.promptForModel,

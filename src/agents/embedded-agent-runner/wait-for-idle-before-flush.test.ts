@@ -12,6 +12,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -57,21 +58,17 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
     }
     const before = loadTranscriptEventsSync(target);
     const replacementBefore = loadTranscriptEventsSync(replacement);
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const idle = createDeferredCore();
     const cancellation = new AbortController();
     const heldWriter = runOpenClawAgentWorkerWrite(
       toDatabaseOptions(resolveSqliteReadScope(target)),
-      async () => {
-        entered.resolve();
-        await release.promise;
-      },
+      gate.wait,
     );
     let flush: Promise<void> | undefined;
     const settled = vi.fn();
     try {
-      await entered.promise;
+      await gate.entered;
       flush = flushPendingToolResultsAfterIdle({
         agent: { waitForIdle: () => idle.promise },
         sessionManager: manager,
@@ -98,7 +95,7 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
       if (scenario === "retargeted") {
         manager.setSessionTarget(replacement);
       }
-      release.resolve();
+      gate.release();
       await heldWriter;
       if (scenario === "retargeted") {
         await expect(flush).rejects.toThrow("Session manager identity changed");
@@ -124,7 +121,7 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
       }
     } finally {
       idle.resolve();
-      release.resolve();
+      gate.release();
       await Promise.allSettled([heldWriter, flush]);
     }
   },

@@ -170,7 +170,7 @@ export const FinishConversationInput = Type.Object(
 export type FinishConversationInput = Static<typeof FinishConversationInput>;
 
 const refreshInstruction =
-  "If previousCursors marks recoverBoundary: true and the complete read returns only the message at the saved timestamp, refresh listing activity with knowledge_finish_conversation using the same sessionKey, saved through and lessons: []. Do not relearn that message.";
+  "If previousCursors has recoverBoundary: true and a complete read finds only the saved boundary message, refresh listing activity with knowledge_finish_conversation (same sessionKey, saved through, lessons: []). Do not relearn it.";
 
 export const conversationTools = {
   plan_conversations: {

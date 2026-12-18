@@ -231,6 +231,7 @@ export async function runDoctorSessionSqlite(
                     mode: "import",
                     store: target.storePath,
                     agent: target.agentId,
+                    integrityCheck: options.integrityCheck,
                   },
                   authority,
                 )
@@ -241,6 +242,7 @@ export async function runDoctorSessionSqlite(
                 env,
                 mode: "recover",
                 target,
+                integrityCheck: options.integrityCheck,
                 verifyMissingIndex,
                 deferredPluginIds: deferredPluginSessionStoreIds({
                   target,
@@ -286,6 +288,7 @@ export async function runDoctorSessionSqlite(
         env,
         startup: options.invocationPurpose === "startup",
         mode: options.mode,
+        integrityCheck: options.integrityCheck ?? options.retainedRecoveryIntegrityCheck,
         target,
         historicalArchives,
         recoveryInventory: historicalSources?.inventory,
@@ -723,6 +726,7 @@ export async function reconcileDoctorSessionSqlitePublication(
 
 async function inspectOrMigrateTarget(params: {
   assertCurrent?: () => undefined;
+  integrityCheck?: "quick" | "full";
   configuredAgentIds: ReadonlySet<string>;
   verifyMissingIndex: ReturnType<typeof createMissingSessionIndexVerifier>;
   historicalArchives?: HistoricalArchiveSources;

@@ -81,17 +81,6 @@ export function resolveSessionArchiveReadPathPrefix(filePath: string, cacheDir?:
   );
 }
 
-export function resolveSessionArchiveReadPath(
-  filePath: string,
-  sourceStat: Pick<fs.Stats, "size" | "mtimeMs">,
-  cacheDir?: string,
-): string {
-  if (!filePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
-    return filePath;
-  }
-  return `${resolveSessionArchiveReadPathPrefix(filePath, cacheDir)}${sourceStat.size}-${Math.trunc(sourceStat.mtimeMs)}.jsonl`;
-}
-
 export async function openSessionArchiveReader(filePath: string) {
   const handle = await fs.promises.open(filePath, "r");
   let stream: Readable | undefined;

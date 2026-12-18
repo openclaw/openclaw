@@ -512,7 +512,9 @@ export function normalizeOpenAICompatibleReasoningReplay(
 /** @deprecated DeepSeek provider stream helper; do not use from third-party plugins. */
 export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
   baseStreamFn: StreamFn | undefined;
-  thinkingLevel: DeepSeekV4ThinkingLevel;
+  thinkingLevel:
+    | DeepSeekV4ThinkingLevel
+    | ((model: Parameters<StreamFn>[0]) => DeepSeekV4ThinkingLevel);
   shouldPatchModel: (model: Parameters<StreamFn>[0]) => boolean;
   resolveReasoningEffort?: (thinkingLevel: DeepSeekV4ThinkingLevel) => DeepSeekV4ReasoningEffort;
   shouldBackfillAssistantReasoningContent?: (message: Record<string, unknown>) => boolean;
@@ -527,7 +529,11 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
       return underlying(model, context, options);
     }
 
-    const thinkingLevel = options?.reasoning ?? params.thinkingLevel;
+    const thinkingLevel =
+      options?.reasoning ??
+      (typeof params.thinkingLevel === "function"
+        ? params.thinkingLevel(model)
+        : params.thinkingLevel);
     return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
       if (isDisabledDeepSeekV4ThinkingLevel(thinkingLevel)) {
         payload.thinking = { type: "disabled" };

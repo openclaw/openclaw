@@ -26,6 +26,7 @@ import {
 import { contextBudgetStatusFixture } from "../config/sessions/context-budget.test-support.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
+  appendTranscriptEvent,
   appendTranscriptMessageSync,
   loadSessionEntryReadOnly,
   replaceSessionEntrySync,
@@ -299,6 +300,8 @@ describe("prepared status", () => {
     ["google", "gemini-3.5-flash", "openclaw", "medium", 1],
     ["google", "gemini-3.5-flash", "google-gemini-cli", "low", 0],
     ["meta", "muse-spark-1.3", "muse", "high", 1],
+    ["meta", "muse-spark-1.2", "openclaw", "high", 1],
+    ["meta", "muse-spark-1.2-preview", "openclaw", "low", 1],
   ] as const)(
     "prepares automatic reasoning only for applicable %s/%s profiles on %s",
     async (provider, model, runtime, expected, preparations) => {
@@ -1262,6 +1265,49 @@ describe("prepared status", () => {
     readUsage.mockClear();
     expect((await renderUsage(committed)).text).toContain("Tokens: 60 in / 6 out");
     expect(readUsage).not.toHaveBeenCalled();
+  });
+
+  it("does not restore a compacted cache sample from visible transcript history", async () => {
+    const target = {
+      agentId: "main",
+      sessionId: "status-usage-after-compaction",
+      sessionKey: "agent:main:status-usage-after-compaction",
+      storePath: state.statePath("status.sqlite"),
+    };
+    const sessionEntry = entry({ sessionId: target.sessionId, ...modelEntry(selected) });
+    await replaceSessionEntry(target, sessionEntry);
+    const read = async () => {
+      await waitForSessionTranscriptProjection(target);
+      return (
+        await prepared({
+          sessionEntry,
+          sessionKey: target.sessionKey,
+          storePath: target.storePath,
+          includeTranscriptUsage: true,
+        })
+      ).text;
+    };
+    const append = async (usage: { input: number; output: number; cacheRead?: number }) =>
+      await appendTranscriptMessage(target, {
+        message: { role: "assistant", content: "reply", usage },
+      });
+    setRuntimeConfigSnapshot({});
+    const old = await append({ input: 10, output: 2, cacheRead: 90 });
+    expect(await read()).toContain("90% hit");
+    expect(
+      await appendTranscriptEvent(target, {
+        type: "compaction",
+        id: "compact-usage",
+        parentId: old.messageId,
+        firstKeptEntryId: old.messageId,
+        timestamp: "2026-10-11T00:00:00.000Z",
+        summary: "Earlier context",
+        tokensBefore: 102,
+      }),
+    ).toBe(true);
+    expect(await read()).not.toContain("% hit");
+    await append({ input: 40, output: 6, cacheRead: 10 });
+    expect(await read()).toContain("20% hit");
   });
 
   it.each([

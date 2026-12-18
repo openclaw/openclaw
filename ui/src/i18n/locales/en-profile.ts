@@ -17,6 +17,8 @@ const enProfile = {
       connectShort: "Connect",
       disconnect: "Disconnect",
       verified: "Verified",
+      roleAllowsDms: "DMs allowed by role",
+      noRoleDms: "Role doesn’t grant DMs",
       notConnected: "Not connected",
       waiting: "Waiting for Discord…",
       continue: "Continue in Discord",

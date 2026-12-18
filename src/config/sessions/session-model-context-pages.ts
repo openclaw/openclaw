@@ -88,7 +88,13 @@ const navigationCache = createSqliteQueryCache((database) => {
 });
 
 function messages(requests: readonly ModelContextRequest[]): AgentMessage[] {
-  return requests.flatMap(({ entry }) => (entry.type === "message" ? [entry.message] : []));
+  const result: AgentMessage[] = [];
+  for (const { entry } of requests) {
+    if (entry.type === "message") {
+      result.push(entry.message);
+    }
+  }
+  return result;
 }
 
 function rowBytes(row: ModelContextNavigationRow, omitCheckpoint: boolean): number {
@@ -96,9 +102,10 @@ function rowBytes(row: ModelContextNavigationRow, omitCheckpoint: boolean): numb
 }
 
 function rebuildEntries(snapshot: NavigationSnapshot, ordered: readonly ContextEntry[]): void {
-  const entries = new Map(
-    [...snapshot.requests, ...snapshot.pending].map(({ entry }) => [entry.seq, entry]),
-  );
+  const entries = new Map<number, ContextEntry>();
+  for (const { entry } of [...snapshot.requests, ...snapshot.pending]) {
+    entries.set(entry.seq, entry);
+  }
   for (const { placement } of snapshot.requests) {
     if (placement) {
       entries.set(placement.seq, placement);
@@ -119,7 +126,12 @@ function rebuildEntries(snapshot: NavigationSnapshot, ordered: readonly ContextE
   }
 }
 
-function trimRequests(snapshot: NavigationSnapshot, ordered: readonly ContextEntry[]): void {
+function trimRequests(
+  snapshot: NavigationSnapshot,
+  ordered: readonly ContextEntry[],
+  initialRows?: ReadonlyMap<number, ModelContextNavigationRow>,
+): void {
+  const source = initialRows ?? snapshot.rows;
   const boundary = snapshot.requests.find(
     ({ entry }) => entry.type === "compaction" || entry.type === "reset",
   );
@@ -128,7 +140,7 @@ function trimRequests(snapshot: NavigationSnapshot, ordered: readonly ContextEnt
   for (const request of removed) {
     const { entry, omitCheckpoint } = request;
     const page = snapshot.pages.get(Math.floor(entry.seq / MODEL_CONTEXT_PAGE_SIZE))!;
-    const bytes = rowBytes(snapshot.rows.get(entry.seq)!, omitCheckpoint);
+    const bytes = rowBytes(source.get(entry.seq)!, omitCheckpoint);
     (page.membership ??= new Uint8Array(MODEL_CONTEXT_PAGE_SIZE))[
       entry.seq % MODEL_CONTEXT_PAGE_SIZE
     ] = omitCheckpoint ? 2 : 1;
@@ -136,9 +148,16 @@ function trimRequests(snapshot: NavigationSnapshot, ordered: readonly ContextEnt
     snapshot.prefixCount += 1;
     snapshot.prefixHasUser ||= entry.type === "message" && entry.message.role === "user";
     snapshot.prefixBytes += bytes;
-    snapshot.rows.delete(entry.seq);
+    if (!initialRows) {
+      snapshot.rows.delete(entry.seq);
+    }
   }
   snapshot.requests = boundary ? [boundary, ...candidates] : candidates;
+  if (initialRows) {
+    for (const { entry } of [...snapshot.requests, ...snapshot.pending]) {
+      snapshot.rows.set(entry.seq, initialRows.get(entry.seq)!);
+    }
+  }
   snapshot.pairing.retain(messages(snapshot.requests));
   rebuildEntries(snapshot, ordered);
 }
@@ -214,7 +233,8 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
 
 export function readModelContextNavigationRevision(
   database: EngineConnection,
-): number | "version-only" | undefined {
+  sessionId: string,
+): number | string | undefined {
   const revision = readSqliteDatabaseWriteRevision(database, { requireSettled: true });
   // A standalone worker can predate this database. An inherited revision still
   // counts, even without a relay, and an unsettled writer must block reuse.
@@ -226,7 +246,17 @@ export function readModelContextNavigationRevision(
   ) {
     return "version-only";
   }
-  return revision;
+  if (revision === undefined || isPostgresSqlConnection(database)) {
+    return revision;
+  }
+  // Page rewrites also publish the session scope. A different chat can commit
+  // during a long read without changing this snapshot's rows or page receipts.
+  const token = readSqliteDatabaseScopedWriteToken(database, [
+    sqliteSessionIdWriteScope(sessionId),
+  ]);
+  return revision === readSqliteDatabaseWriteRevision(database, { requireSettled: true })
+    ? (token ?? revision)
+    : undefined;
 }
 
 export function readModelContextNavigationPages(params: {
@@ -259,10 +289,10 @@ export function readModelContextNavigationPages(params: {
   const cache = navigationCache(database);
   const existing = cache.peek(sessionId);
   // Page receipts are live while SQL rows are pinned. Cache them together only
-  // if no write spanned the read snapshot and receipt collection.
+  // if no relevant write spanned the read snapshot and receipt collection.
   const receiptsMatchSnapshot = () =>
     navigationWriteRevision !== undefined &&
-    navigationWriteRevision === readModelContextNavigationRevision(database);
+    navigationWriteRevision === readModelContextNavigationRevision(database, sessionId);
   const cacheable =
     version.generation !== null &&
     maxEvents !== undefined &&
@@ -377,8 +407,7 @@ export function readModelContextNavigationPages(params: {
     }
   }
   const compacted = params.readCompacted?.();
-  const rows =
-    compacted?.rows ?? new Map(Array.from(readRows(-1, through), (row) => [row.entry.seq, row]));
+  const rows = compacted?.rows ?? new Map<number, ModelContextNavigationRow>();
   let entries: ContextEntry[];
   let leafId: string | null;
   let appendParentId: string | null;
@@ -389,6 +418,9 @@ export function readModelContextNavigationPages(params: {
     appendParentId = leafId;
     anchorFound = true;
   } else {
+    for (const row of readRows(-1, through)) {
+      rows.set(row.entry.seq, row);
+    }
     const tree = scanSessionTranscriptTree(Array.from(rows.values(), (row) => row.entry));
     const branch = selectSessionTranscriptTreePathNodes(tree, anchorId ?? tree.leafId).map(
       ({ entry, parentId }) => {
@@ -421,9 +453,7 @@ export function readModelContextNavigationPages(params: {
       appendParentId,
       compacted: compacted !== undefined,
       pages,
-      rows: new Map(
-        [...requests, ...pending].map(({ entry }) => [entry.seq, rows.get(entry.seq)!]),
-      ),
+      rows: new Map(),
       requests,
       pending,
       entries: [],
@@ -440,7 +470,7 @@ export function readModelContextNavigationPages(params: {
       thinking: entries.findLast((entry) => entry.type === "thinking_level_change"),
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
-    trimRequests(snapshot, entries);
+    trimRequests(snapshot, entries, rows);
     if (receiptsMatchSnapshot()) {
       cache.set(sessionId, snapshot);
     }

@@ -18,11 +18,16 @@ import {
   preserveSessionInheritedToolPolicy,
   preserveSqliteSameKeySessionRolloverLineage,
 } from "../../config/sessions/session-entry-lineage.js";
+import { resumableCronRun } from "../../config/sessions/session-entry-patch-operation.js";
 import { preserveCreationStamp } from "../../config/sessions/session-entry-provenance.js";
-import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  readSessionEntryInWorker,
+  readSessionEntrySummariesInWorker,
+} from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { resolveCarriedCronModelSelection } from "./session-carried-model.js";
 
 const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
@@ -36,6 +41,7 @@ const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
   "responseUsage",
   "pinnedAt",
   "sidebarRoot",
+  "$sidebarParentKey",
   "label",
   "displayName",
   "category",
@@ -137,6 +143,8 @@ type CronSessionParams = {
   nowMs: number;
   agentId: string;
   forceNew?: boolean;
+  resumeSessionId?: string;
+  requireResume?: boolean;
   exactRunSession?: boolean;
   hookExternalContentSource?: SessionEntry["hookExternalContentSource"];
 };
@@ -152,12 +160,31 @@ export async function prepareCronSession(params: CronSessionParams) {
     permissionSourceSessionKey && permissionAgent && permissionAgent !== params.agentId
       ? { agentId: permissionAgent, sessionKey: permissionSourceSessionKey }
       : undefined;
+  let resumeKey = params.resumeSessionId
+    ? `${params.sessionKey}:run:${params.resumeSessionId}`
+    : undefined;
+  if (params.requireResume && params.resumeSessionId) {
+    const matches = (
+      await readSessionEntrySummariesInWorker({
+        agentId: params.agentId,
+        storePath,
+        sessionId: params.resumeSessionId,
+        fields: [],
+        readConsistency: "latest",
+      })
+    ).filter(({ sessionKey }) => {
+      const scope = parseCronRunScopeSuffix(sessionKey);
+      return scope.runId !== undefined && scope.baseSessionKey === params.sessionKey;
+    });
+    resumeKey = matches.length === 1 ? matches[0]?.sessionKey : undefined;
+  }
   const prepared = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
     storePath,
     sessionKeys: [
       ...new Set([
         params.sessionKey,
+        ...(resumeKey ? [resumeKey] : []),
         ...(sourceSessionKey ? [sourceSessionKey] : []),
         ...(permissionSourceSessionKey ? [permissionSourceSessionKey] : []),
       ]),
@@ -177,6 +204,7 @@ export async function prepareCronSession(params: CronSessionParams) {
   return resolveCronSession({
     ...params,
     foreignPermissionMode,
+    resumeKey,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
     storePath,
@@ -187,6 +215,7 @@ export function resolveCronSession(
   params: CronSessionParams & {
     store: Record<string, SessionEntry>;
     foreignPermissionMode?: SessionEntry["permissionMode"];
+    resumeKey?: string;
     lifecycleTimestamps: ReturnType<typeof resolveSessionLifecycleTimestamps>;
     storePath?: string;
   },
@@ -203,6 +232,14 @@ export function resolveCronSession(
   const sourceSessionDiffers = Boolean(sourceSessionKey && sourceSessionKey !== params.sessionKey);
   const targetEntry = store[params.sessionKey];
   const entry = store[sourceSessionKey || params.sessionKey];
+  const id = params.forceNew ? params.resumeSessionId : undefined;
+  const resumeKey = params.resumeKey ?? `${params.sessionKey}:run:${id}`;
+  const resume = id ? resumableCronRun(store[resumeKey], id) : undefined;
+  if (params.requireResume && !resume) {
+    throw new Error(
+      "The interrupted automation session is unavailable; it was not restarted from scratch.",
+    );
+  }
   const sessionWorkStartError = resolveSessionWorkStartError(params.sessionKey, targetEntry);
   if (sessionWorkStartError) {
     throw new Error(sessionWorkStartError);
@@ -241,16 +278,16 @@ export function resolveCronSession(
       }
     }
   } else {
-    sessionId = crypto.randomUUID();
-    isNewSession = true;
-    systemSent = false;
+    sessionId = resume?.sessionId ?? crypto.randomUUID();
+    isNewSession = !resume;
+    systemSent = resume?.systemSent ?? false;
   }
 
   const previousSessionId =
     isNewSession && !sourceSessionDiffers && !resetBoundaryPending ? entry?.sessionId : undefined;
 
   const baseEntry = entry
-    ? isNewSession
+    ? isNewSession || resume
       ? sanitizeFreshCronSessionEntry(entry, { preserveAmbientContext: !params.forceNew })
       : entry
     : undefined;
@@ -259,7 +296,10 @@ export function resolveCronSession(
     !isNewSession && !sourceSessionDiffers && !params.exactRunSession
       ? entry?.lifecycleRevision
       : undefined;
-  const lifecycleRevision = reusedLifecycleRevision ?? crypto.randomUUID();
+  const lifecycleRevision =
+    resume?.cronRunContinuation?.lifecycleRevision ??
+    reusedLifecycleRevision ??
+    crypto.randomUUID();
   const permissionSourceEntry = permissionSourceSessionKey
     ? store[permissionSourceSessionKey]
     : undefined;
@@ -282,7 +322,26 @@ export function resolveCronSession(
       : {}),
     systemSent,
   };
-  if ((params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only") {
+  if (resume) {
+    Object.assign(sessionEntry, preserveSessionInheritedToolPolicy(resume));
+    if (resume.sandbox === "required") {
+      sessionEntry.sandbox = "required";
+    }
+    copySessionFields(sessionEntry, resume, [
+      "cliSessionBindings",
+      "cliSessionIds",
+      "claudeCliSessionId",
+      "agentHarnessId",
+      "compactionCount",
+      "sessionStartedAt",
+      "lastInteractionAt",
+    ]);
+  }
+  if (
+    (params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only" ||
+    resume?.permissionMode === "read-only" ||
+    (resume && targetEntry?.permissionMode === "read-only")
+  ) {
     sessionEntry.permissionMode = "read-only";
   }
   if (resetBoundaryPending) {
@@ -316,5 +375,6 @@ export function resolveCronSession(
     previousSessionId,
     resetBoundaryPending,
     initialSessionEntry: targetEntry,
+    ...(resume ? { resumeKey } : {}),
   };
 }

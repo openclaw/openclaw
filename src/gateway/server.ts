@@ -190,6 +190,7 @@ async function startGatewayServerWithRuntime(
           {
             deferInspections: !opts.updateCanary,
             requiredAgentId: opts.dangerouslyAllowSessionsAsUser,
+            updateCanary: opts.updateCanary,
           },
         );
       });
