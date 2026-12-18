@@ -293,6 +293,8 @@ With `announce`, results go to the delivery destination, or to the creating conv
   <Accordion title="What 'fresh session' means for isolated jobs">
     Each run gets a new transcript and session id, except that a detached run interrupted by a graceful restart resumes its recorded session once; if that session is unavailable, the run ends rather than starting over. OpenClaw carries safe preferences (thinking/fast/verbose settings, labels, display names, sidebar placement, categories, icons and colors, dashboard presentation, cross-session communication limits, user-selected model/auth overrides) but not conversation context: channel/group routing, reply send or queue policy, elevation, origin, or ACP runtime binding. Use `current` or `session:<id>` to build on a conversation.
 
+    Isolated and cross-agent runs inherit the scheduling conversation's `ask` and `never` communication limits. Each direction retains stricter limits already set on the automation or its interrupted run, without loosening the run's otherwise applicable defaults.
+
     Messages sent to the job's `cron:<jobId>` session, for example with `sessions_send`, reach only its latest run; later runs start without them. Put information later runs need in the payload or [scratch](#job-scratch-and-quiet-results).
 
   </Accordion>

@@ -27,6 +27,7 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { resolveCarriedCronModelSelection } from "./session-carried-model.js";
 
@@ -191,19 +192,17 @@ export async function prepareCronSession(params: CronSessionParams) {
     ].filter((key) => !isInternalSessionEffectsKey(key) && key !== foreignPermission?.sessionKey),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
   });
-  const foreignPermissionMode = foreignPermission
-    ? (
-        await readSessionEntryInWorker({
-          ...foreignPermission,
-          storePath: resolveSessionStorePathCore(params.cfg.session?.store, foreignPermission),
-          projection: "list",
-          readConsistency: "latest",
-        })
-      )?.permissionMode
+  const foreignPermissionEntry = foreignPermission
+    ? await readSessionEntryInWorker({
+        ...foreignPermission,
+        storePath: resolveSessionStorePathCore(params.cfg.session?.store, foreignPermission),
+        projection: "list",
+        readConsistency: "latest",
+      })
     : undefined;
   return resolveCronSession({
     ...params,
-    foreignPermissionMode,
+    foreignPermissionEntry,
     resumeKey,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
@@ -214,7 +213,7 @@ export async function prepareCronSession(params: CronSessionParams) {
 export function resolveCronSession(
   params: CronSessionParams & {
     store: Record<string, SessionEntry>;
-    foreignPermissionMode?: SessionEntry["permissionMode"];
+    foreignPermissionEntry?: Pick<SessionEntry, "permissionMode" | "communication">;
     resumeKey?: string;
     lifecycleTimestamps: ReturnType<typeof resolveSessionLifecycleTimestamps>;
     storePath?: string;
@@ -300,9 +299,9 @@ export function resolveCronSession(
     resume?.cronRunContinuation?.lifecycleRevision ??
     reusedLifecycleRevision ??
     crypto.randomUUID();
-  const permissionSourceEntry = permissionSourceSessionKey
-    ? store[permissionSourceSessionKey]
-    : undefined;
+  const permissionSourceEntry =
+    params.foreignPermissionEntry ??
+    (permissionSourceSessionKey ? store[permissionSourceSessionKey] : undefined);
   const sessionEntry: SessionEntry = {
     ...baseEntry,
     skillLibrarySelections: structuredClone(
@@ -338,11 +337,30 @@ export function resolveCronSession(
     ]);
   }
   if (
-    (params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only" ||
+    permissionSourceEntry?.permissionMode === "read-only" ||
     resume?.permissionMode === "read-only" ||
     (resume && targetEntry?.permissionMode === "read-only")
   ) {
     sessionEntry.permissionMode = "read-only";
+  }
+  const communication = resolveSessionCommunicationPolicy({
+    config: params.cfg,
+    entry: sessionEntry,
+  });
+  for (const direction of ["send", "receive"] as const) {
+    const modes = new Set([
+      permissionSourceEntry?.communication?.[direction],
+      targetEntry?.communication?.[direction],
+      resume?.communication?.[direction],
+    ]);
+    const inherited = modes.has("never") ? "never" : modes.has("ask") ? "ask" : undefined;
+    if (
+      inherited &&
+      communication[direction] !== "never" &&
+      (inherited === "never" || communication[direction] === "always")
+    ) {
+      sessionEntry.communication = { ...sessionEntry.communication, [direction]: inherited };
+    }
   }
   if (resetBoundaryPending) {
     clearAllCliSessions(sessionEntry);
