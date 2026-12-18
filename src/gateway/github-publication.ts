@@ -38,9 +38,11 @@ import {
 } from "./github-publication-coordinator-methods.js";
 import {
   GitHubPublicationBranchCheckError,
+  GitHubPublicationApiError,
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationRequesterUnavailableError,
   GitHubPublicationSessionChangedError,
+  GitHubPublicationUnconfirmedError,
   GitHubPublicationWorkspaceChangedError,
   rejectGitHubPublicationSelection,
   resolveGitHubPublicationFailure,
@@ -359,6 +361,10 @@ export function createGitHubPublicationCoordinator(params: {
               target: { ...target, ...(continuing ? { pullRequestUrl: continuing.url } : {}) },
               updateTargetDigest: gitHubPublicationUpdateTargetDigest(row),
               lastPublishedHead: row.head_commit ?? pullRequest?.head.commit,
+              confirmed:
+                row.head_commit && row.source_head_commit && row.workspace_tree
+                  ? { sourceHeadCommit: row.source_head_commit, workspaceTree: row.workspace_tree }
+                  : undefined,
               requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
               participantDisplayName: publicationParticipantDisplayName(policy),
               assertWorkflowChangesAllowed: () =>
@@ -424,6 +430,12 @@ export function createGitHubPublicationCoordinator(params: {
             }
             return publicationResult(completed);
           } catch (error) {
+            if (
+              error instanceof GitHubPublicationUnconfirmedError ||
+              (row.head_commit && error instanceof GitHubPublicationApiError && !error.rejected)
+            ) {
+              return publicationResult(row);
+            }
             if (
               isAbortError(error) ||
               error instanceof GitHubPublicationRecoveryPendingError ||

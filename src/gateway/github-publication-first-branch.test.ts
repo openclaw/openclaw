@@ -273,6 +273,55 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
+  it("resumes a lost create on the same branch after GitHub reads recover", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    const transport = mocks.runCommand.getMockImplementation()!;
+    let offline = true;
+    mocks.runCommand.mockImplementation(async (args: string[], options) => {
+      const result = await transport(args, options);
+      if (offline && f.pulls.length && args[0] === "gh") {
+        return { ...commandResult("", 1), stderr: Buffer.from("gh: Gateway Timeout (HTTP 504)") };
+      }
+      return result;
+    });
+    const first = await f.publish("lost-create");
+    const headCommit = await f.git("rev-parse", "HEAD");
+    expect(first.status).toBe("publishing");
+    const restarted = f.start();
+    await restarted.resumeSessionRequests();
+    expect(await restarted.readAsync(first.requestId)).toMatchObject({ status: "publishing" });
+    await f.write("new unrequested changes\n");
+    offline = false;
+    await restarted.resumeSessionRequests();
+    expect(await restarted.readAsync(first.requestId)).toMatchObject({
+      status: "published",
+      branch: READABLE,
+      headCommit,
+      url: f.pulls[0]!.url,
+    });
+    expect(f.pulls).toHaveLength(1);
+    expect(mocks.runCommand.mock.calls.filter(([args]) => args.includes("push"))).toHaveLength(1);
+  });
+
+  it("keeps a rejected create terminal even when the follow-up lookup fails", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    f.github.refuseCreate = true;
+    let sent = false;
+    overrideCommands((args) => {
+      if (sent && args.some((arg) => arg.includes("pulls?head="))) {
+        return commandResult("", 1);
+      }
+      sent ||= args.includes("POST");
+      return undefined;
+    });
+    expect(await f.publish("rejected")).toMatchObject({
+      status: "failed",
+      code: "github_rejected",
+      nextAction: expect.stringContaining("HTTP 422"),
+    });
+    expect(f.pulls).toHaveLength(0);
+  });
+
   it("replays a failed first publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
     f.github.refuseCreate = true;

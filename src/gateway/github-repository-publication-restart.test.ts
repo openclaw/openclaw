@@ -234,6 +234,53 @@ it.each(["error", "api"] as const)(
   },
 );
 
+it.each(["same", "moved"])(
+  "recovers a lost create only with the %s remote head",
+  async (branch) => {
+    const f = await createRepositoryPublicationFixture(checkpoint);
+    const transport = mocks.runCommand.getMockImplementation()!;
+    let outage: "github" | "head" | undefined = "github";
+    mocks.runCommand.mockImplementation(async (args: string[], options) => {
+      const result = await transport(args, options);
+      if (
+        f.runtime.pr &&
+        ((outage === "github" && (args[0] === "gh" || args.includes("fetch"))) ||
+          (outage === "head" && args.includes("ls-remote")))
+      ) {
+        return { ...commandResult("", 1), stderr: Buffer.from("gh: Bad Gateway (HTTP 502)") };
+      }
+      return result;
+    });
+
+    const first = await f.publish("lost-create");
+    const head = f.runtime.head;
+    expect(f.runtime.pr?.headSha).toBe(head);
+    expect(first.status).toBe("requested");
+    await f.coordinator.resumeSessionRequests();
+    expect(readRepositoryGitHubPublication(first.requestId)).toMatchObject({
+      status: "requested",
+      pushed_head_commit: head,
+      checkpoint_ref: f.first.ref,
+    });
+
+    outage = "head";
+    await f.coordinator.resumeSessionRequests();
+    expect(readRepositoryGitHubPublication(first.requestId)?.status).toBe("requested");
+    outage = undefined;
+    if (branch === "moved") {
+      f.runtime.head = f.baseCommit;
+    }
+    await f.coordinator.resumeSessionRequests();
+    expect(await f.coordinator.readAsync(first.requestId)).toMatchObject(
+      branch === "moved"
+        ? { status: "failed", code: "push_rejected" }
+        : { status: "published", requestId: first.requestId, headCommit: head, url },
+    );
+    expect(f.runtime.head).toBe(branch === "moved" ? f.baseCommit : head);
+    expect(f.runtime.effects).toEqual(["push", "pull_request"]);
+  },
+);
+
 it("returns the reopened receipt while recovery is publishing its checkpoint", async () => {
   const f = await createRepositoryPublicationFixture(checkpoint);
   const transport = mocks.runCommand.getMockImplementation()!;

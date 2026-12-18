@@ -49,7 +49,16 @@ export class GitHubPublicationKnownFailure extends Error {
 
 export class GitHubPublicationRecoveryPendingError extends Error {}
 
+export class GitHubPublicationUnconfirmedError extends GitHubPublicationRecoveryPendingError {}
+
+export function gitHubPublicationRejectionStatus(stderr: string) {
+  const status = /\(HTTP (4\d{2})\)/u.exec(stderr)?.[1];
+  return status === "408" || status === "499" ? undefined : status;
+}
+
 export class GitHubPublicationApiError extends Error {
+  readonly rejected: boolean;
+
   constructor(result: BufferedCommandResult, timeoutMs: number) {
     const reason = createCommandError(
       "GitHub API command",
@@ -58,6 +67,7 @@ export class GitHubPublicationApiError extends Error {
     ).message;
     const status = /\(HTTP ([1-5]\d{2})\)/u.exec(result.stderr.toString("utf8"))?.[1];
     super(`${reason}${status ? `; HTTP ${status}` : ""}.`);
+    this.rejected = Boolean(gitHubPublicationRejectionStatus(result.stderr.toString("utf8")));
   }
 }
 

@@ -4,12 +4,16 @@ import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { githubRepositoryUrl } from "../agents/github-host.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { isAbortError } from "../infra/abort-signal.js";
 import { gitNullConfigPath } from "../infra/git-exec.js";
 import { redactToolPayloadText } from "../logging/redact.js";
 import { prepareGitHubPublicationContent } from "./github-publication-content.js";
 import {
   GitHubPublicationKnownFailure,
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationUnconfirmedError,
   GitHubPublicationWorkspaceChangedError,
+  gitHubPublicationRejectionStatus,
   type GitHubPublicationFailureCode,
 } from "./github-publication-failure.js";
 import {
@@ -36,6 +40,7 @@ export type GitHubPublicationTarget = {
 };
 
 type GitHubPublicationContentRow = {
+  head_commit?: string | null;
   request_id: string;
   agent_id: string;
   session_id: string;
@@ -97,7 +102,7 @@ export async function publishGitHubWorktree(params: {
   participantDisplayName?: string;
   assertWorkflowChangesAllowed: () => void;
   confirmed?: { sourceHeadCommit: string; workspaceTree: string };
-  materialized?: { sourceHeadCommit: string; workspaceTree: string };
+  materialize?: () => Promise<{ sourceHeadCommit: string; workspaceTree: string }>;
   assertCurrent?: () => void;
   assertPullRequestReuse?: (url: string) => Promise<void>;
   recordPush?: (headCommit: string) => Promise<unknown>;
@@ -122,7 +127,7 @@ export async function publishGitHubWorktree(params: {
   ) => {
     const result = await runPublicationCommand(argv, {
       ...(argv[0] === "git" ? { cwd } : {}),
-      env: options.env ?? (params.materialized && argv[0] === "git" ? transportEnv : undefined),
+      env: options.env ?? (params.materialize && argv[0] === "git" ? transportEnv : undefined),
       input: options.input,
       timeoutMs: NETWORK_TIMEOUT_MS,
     });
@@ -147,29 +152,81 @@ export async function publishGitHubWorktree(params: {
       )
     ).stdout;
   const api = async (endpoint: string, body?: unknown) => {
-    const { stdout } = await run(
+    const result = await runPublicationCommand(
       githubPublicationApiArgs(endpoint, body === undefined ? "GET" : "POST", target.githubHost),
-      "github_rejected",
-      { env: identity.env, ...(body === undefined ? {} : { input: JSON.stringify(body) }) },
+      { env: identity.env, timeoutMs: NETWORK_TIMEOUT_MS, input: JSON.stringify(body) },
     );
-    return JSON.parse(stdout) as unknown;
+    if (result.code !== 0 || result.error) {
+      const stderr = result.stderr.toString("utf8");
+      const message = gitHubPublicationFailureLine(stderr, secrets);
+      if (gitHubPublicationRejectionStatus(stderr)) {
+        throw new GitHubPublicationKnownFailure(message, { code: "github_rejected" });
+      }
+      throw new Error(message);
+    }
+    try {
+      return JSON.parse(result.stdout.toString("utf8")) as unknown;
+    } catch {
+      throw new Error("GitHub did not return a readable pull request response.");
+    }
   };
   const pushRemote = githubRepositoryUrl(target.pushRepository, target.githubHost);
   const baseRemote = githubRepositoryUrl(target.repository, target.githubHost);
-  const remoteHead = async (remote: string, branch: string) =>
-    (
-      await run(
-        ["git", ...CREDENTIAL_ARGS, "ls-remote", "--refs", "--", remote, `refs/heads/${branch}`],
-        "push_rejected",
-        { env: transportEnv },
-      )
-    ).stdout.split(/\s/u, 1)[0] ?? "";
+  const remoteHead = async (recovering = Boolean(row.head_commit)) => {
+    const result = await run(
+      [
+        "git",
+        ...CREDENTIAL_ARGS,
+        "ls-remote",
+        "--refs",
+        "--",
+        pushRemote,
+        `refs/heads/${target.branch}`,
+      ],
+      "push_rejected",
+      { env: transportEnv, allowFailure: recovering },
+    );
+    if (result.code !== 0) {
+      throw new GitHubPublicationUnconfirmedError("GitHub branch verification is unavailable.");
+    }
+    return result.stdout.split(/\s/u, 1)[0] ?? "";
+  };
+  const verifyRecoveredPullRequest = async (url: string, headCommit: string) => {
+    await params.assertPullRequestReuse?.(url);
+    if ((await remoteHead(true)) !== headCommit) {
+      throw new GitHubPublicationKnownFailure(
+        "The pull request branch moved during publication recovery. Review the current head before retrying",
+        { code: "push_rejected" },
+      );
+    }
+    return { url, headCommit };
+  };
 
-  const findOpenPullRequest = async () => {
+  const findOpenPullRequest = async (recovering = Boolean(row.head_commit)) => {
     const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
-    const found = await api(`repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`);
-    const first = Array.isArray(found) ? (found[0] as unknown) : undefined;
-    return isRecord(first) && typeof first.html_url === "string" ? first.html_url : undefined;
+    try {
+      const found = await api(
+        `repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`,
+      );
+      if (Array.isArray(found) && found.length === 0) {
+        return undefined;
+      }
+      const first: unknown = Array.isArray(found) ? found[0] : undefined;
+      if (!isRecord(first) || typeof first.html_url !== "string" || !first.html_url) {
+        throw new Error("GitHub returned an invalid pull request lookup.");
+      }
+      return first.html_url;
+    } catch (error) {
+      if (
+        !recovering ||
+        isAbortError(error) ||
+        error instanceof GitHubPublicationKnownFailure ||
+        error instanceof GitHubPublicationRecoveryPendingError
+      ) {
+        throw error;
+      }
+      throw new GitHubPublicationUnconfirmedError("GitHub pull request lookup is unavailable.");
+    }
   };
   let existing = target.pullRequestUrl;
   if (params.updateTargetDigest !== undefined) {
@@ -187,8 +244,16 @@ export async function publishGitHubWorktree(params: {
     }
   }
 
-  const snapshot =
-    params.materialized ?? (await captureGitHubPublicationWorkspaceSnapshot({ cwd }));
+  if (row.head_commit && !existing) {
+    existing = await findOpenPullRequest();
+    if (existing) {
+      const recovered = await verifyRecoveredPullRequest(existing, row.head_commit);
+      await params.recordPush?.(recovered.headCommit);
+      return recovered;
+    }
+  }
+  const snapshot = await (params.materialize?.() ??
+    captureGitHubPublicationWorkspaceSnapshot({ cwd }));
   const { confirmed } = params;
   if (
     confirmed &&
@@ -223,7 +288,7 @@ export async function publishGitHubWorktree(params: {
         "--no-tags",
         "--no-write-fetch-head",
         "--recurse-submodules=no",
-        ...(params.materialized ? ["--filter=blob:none"] : []),
+        ...(params.materialize ? ["--filter=blob:none"] : []),
         "--",
         baseRemote,
         `refs/heads/${target.baseBranch}`,
@@ -257,7 +322,7 @@ export async function publishGitHubWorktree(params: {
       { code: "workspace_changed" },
     );
   }
-  const published = await remoteHead(pushRemote, target.branch);
+  const published = await remoteHead();
   const fastForward =
     Boolean(published) && (await isAncestor(published, snapshot.sourceHeadCommit));
   await prepareGitHubPublicationWorkflowGuard(params.assertWorkflowChangesAllowed, async () =>
@@ -293,7 +358,7 @@ export async function publishGitHubWorktree(params: {
     const raw = await git(["cat-file", "commit", headCommit]);
     const separator = raw.indexOf("\n\n");
     const headers = raw.slice(0, separator);
-    if (!params.materialized && headers.includes("\ngpgsig -----BEGIN SSH SIGNATURE-----\n")) {
+    if (!params.materialize && headers.includes("\ngpgsig -----BEGIN SSH SIGNATURE-----\n")) {
       if (content.trailers.length === 0) {
         return true;
       }
@@ -404,7 +469,7 @@ export async function publishGitHubWorktree(params: {
       "push_rejected",
       { env: transportEnv, allowFailure: true },
     );
-    if (pushed.code !== 0 && (await remoteHead(pushRemote, target.branch)) !== headCommit) {
+    if (pushed.code !== 0 && (await remoteHead(true)) !== headCommit) {
       throw new GitHubPublicationKnownFailure(
         gitHubPublicationFailureLine(pushed.stderr, secrets),
         { code: "push_rejected" },
@@ -417,23 +482,31 @@ export async function publishGitHubWorktree(params: {
     return { url: existing, headCommit };
   }
   params.assertCurrent?.();
-  const created = await api(`repos/${target.repository}/pulls`, {
+  const body = {
     title: content.title,
     body: content.pullRequestBody(),
     head: `${target.pushOwner}:${target.branch}`,
     base: target.baseBranch,
     draft: row.draft !== 0,
-  }).catch(async (error: unknown) => {
-    const found = await findOpenPullRequest().catch(() => undefined);
-    if (found) {
-      return { html_url: found };
+  };
+  try {
+    const created = await api(`repos/${target.repository}/pulls`, body);
+    if (!isRecord(created) || typeof created.html_url !== "string" || !created.html_url) {
+      throw new Error("GitHub did not return the created pull request.");
     }
-    throw error;
-  });
-  if (!isRecord(created) || typeof created.html_url !== "string") {
-    throw new GitHubPublicationKnownFailure("GitHub did not return the created pull request.", {
-      code: "github_rejected",
+    return { url: created.html_url, headCommit };
+  } catch (error) {
+    if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
+      throw error;
+    }
+    const found = await findOpenPullRequest(true).catch((lookupError: unknown) => {
+      throw error instanceof GitHubPublicationKnownFailure ? error : lookupError;
     });
+    if (found) {
+      return await verifyRecoveredPullRequest(found, headCommit);
+    }
+    throw error instanceof Error && !(error instanceof GitHubPublicationKnownFailure)
+      ? new GitHubPublicationKnownFailure(error.message, { code: "github_rejected" })
+      : error;
   }
-  return { url: created.html_url, headCommit };
 }
