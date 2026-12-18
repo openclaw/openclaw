@@ -172,12 +172,15 @@ export function createSessionActivity(notify: () => void) {
   }
 
   function needsSummary(row: GatewaySessionRow): boolean {
+    if (row.activitySummary?.canEnsure !== true) {
+      return false;
+    }
+    const stale = row.activitySummary.state === "stale";
+    if (!summaryAttempts.size && !summaryRetries.size) {
+      return stale;
+    }
     const key = summaryRowKey(row);
-    return (
-      row.activitySummary?.canEnsure === true &&
-      (summaryRetries.has(key) || row.activitySummary.state === "stale") &&
-      summaryAttempts.get(key) !== summaryRevision(row)
-    );
+    return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {
@@ -190,18 +193,20 @@ export function createSessionActivity(notify: () => void) {
       eventRefresh.schedule();
       return;
     }
-    const visible = new Set(
-      currentResult.sessions
-        .filter((row) => row.activitySummary?.canEnsure === true)
-        .map(summaryRowKey),
-    );
-    for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
-      if (!visible.has(key)) {
-        summaryAttempts.delete(key);
-        summaryRetries.delete(key);
+    if (summaryAttempts.size || summaryRetries.size) {
+      const visible = new Set(
+        currentResult.sessions
+          .filter((row) => row.activitySummary?.canEnsure === true)
+          .map(summaryRowKey),
+      );
+      for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
+        if (!visible.has(key)) {
+          summaryAttempts.delete(key);
+          summaryRetries.delete(key);
+        }
       }
     }
-    const candidates = currentResult.sessions.filter((row) => needsSummary(row));
+    const candidates = currentResult.sessions.filter(needsSummary);
     if (candidates.length === 0) {
       return;
     }

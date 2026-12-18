@@ -23,12 +23,7 @@ import { readAgentDatabaseReadAdmissionRefusal } from "../state/agent-database-a
 import { getOrLoadAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { resolveAgentEntry, toAgentEntriesRecord } from "./agent-scope-config.js";
-import {
-  listAgentIds,
-  resolveAgentDir,
-  resolveSubagentSpawnModelFallbacksOverride,
-  resolveAgentWorkspaceDir,
-} from "./agent-scope.js";
+import { listAgentIds, resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope.js";
 import {
   buildInlineProviderModels,
   completeInlineProviderModel,
@@ -40,11 +35,8 @@ import { resolveLegacyInheritedAuthDir } from "./legacy-inherited-auth-dir.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import {
-  resolveDefaultModelForAgent,
-  resolveSubagentConfiguredModelSelection,
-} from "./model-selection-config.js";
-import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
+import { resolveDefaultModelForAgent } from "./model-selection-config.js";
+import { resolvePreparedModelFallbackInputs } from "./model-selection-resolve.js";
 import { normalizeProviderMapKeys } from "./models-config.merge.js";
 import { customDiscoveryModels } from "./models-config.providers.discovery-scope.js";
 import type {
@@ -347,11 +339,6 @@ export function listConfiguredOwnerInputs(
         agentId,
         manifestPlugins: pluginMetadataSnapshot,
       });
-      const subagentModel = resolveSubagentConfiguredModelSelection({
-        cfg: config,
-        agentId,
-        includeAgentPrimary: false,
-      });
       const input: PreparedModelRuntimeInput = {
         agentId,
         agentDir,
@@ -361,15 +348,10 @@ export function listConfiguredOwnerInputs(
         runtimePluginSelections: resolveModelCandidateChain({
           cfg: config,
           agentId,
-          manifestPlugins: [],
+          ...resolvePreparedModelFallbackInputs(config, agentId),
           provider: configured?.provider,
           model: configured?.model,
           requestedRouteResolution: "resolved",
-          fallbacksOverride: [
-            ...resolveConfiguredModelFallbacks({ cfg: config, agentId }),
-            ...(subagentModel ? [subagentModel] : []),
-            ...(resolveSubagentSpawnModelFallbacksOverride(config, agentId) ?? []),
-          ],
         }).map((candidate) => ({
           provider: candidate.provider,
           modelId: candidate.model,
