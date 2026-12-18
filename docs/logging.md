@@ -245,7 +245,11 @@ Each stop request, cleanup expiry and hung (`blocked`) stop also writes a
 `reply watchdog:` warning with `action`, `reason`, `step` (the step after the
 answer that the run last entered, such as `drain-events`, `stream-settle` or
 `transcript-drain`, else `none`), `stepMs` (how long ago it entered that step),
-`lastProgress` and `sinceProgressMs`. It contains only step names and durations.
+`lastProgress` and `sinceProgressMs`. For `step=terminal-writes`,
+`terminalWriteWait` lists the distinct pending stages. `session-lookup` resolves
+the target. `lifecycle-fifo` waits for earlier lifecycle work on the session.
+`lifecycle-read`, `activity-backfill`, `lifecycle-write`, and `failure-notice`
+identify the current persistence stage. The field adds only fixed labels.
 
 A `chat.send` refused with "Chat input is being admitted" also logs the
 `sessionKey` that the send targeted.

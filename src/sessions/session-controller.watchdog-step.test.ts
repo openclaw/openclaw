@@ -53,6 +53,35 @@ it("names the after-answer step a stalled run is in at its stop and cleanup expi
   }
 });
 
+it("samples the pending terminal write stage when cleanup expires", async () => {
+  const operation = createReplyOperation({
+    sessionKey: key,
+    sessionId: "s",
+    resetTriggered: false,
+  });
+  operation.setPhase("running");
+  operation.attachBackend({ kind: "embedded", runId: "run", cancel: vi.fn() });
+  const warn = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+  let pending: "lifecycle-fifo" | "lifecycle-write" = "lifecycle-fifo";
+  try {
+    markReplyRunStep(operation, "terminal-writes", () => [pending]);
+    vi.setSystemTime(abortMs);
+    await operation.watchdog.tick();
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("terminalWriteWait=lifecycle-fifo"),
+    );
+    pending = "lifecycle-write";
+    vi.setSystemTime(abortMs + SESSION_WATCHDOG_CLEANUP_MS);
+    await operation.watchdog.tick();
+    expect(warn).toHaveBeenLastCalledWith(
+      expect.stringContaining("terminalWriteWait=lifecycle-write"),
+    );
+  } finally {
+    warn.mockRestore();
+    operation.complete();
+  }
+});
+
 it.each([
   {
     name: "has no producer fence",

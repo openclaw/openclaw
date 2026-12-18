@@ -4,10 +4,20 @@ import type { AgentRunContext } from "./agent-run-registry.types.js";
 
 type OperationalRunInstance = AgentRunDelegatedAuthority["operationalRunInstance"];
 type TerminalWriteContext = { run: <T>(write: () => T) => T };
+export type AgentRunTerminalWriteWait = {
+  stage:
+    | "session-lookup"
+    | "lifecycle-fifo"
+    | "lifecycle-read"
+    | "activity-backfill"
+    | "lifecycle-write"
+    | "failure-notice";
+};
+type TrackTerminalWrite = (persistence: Promise<void>, wait?: AgentRunTerminalWriteWait) => void;
 type TerminalWrites = {
   owner: AgentRunContext;
   instance: OperationalRunInstance;
-  pending: Set<Promise<void>>;
+  pending: Map<Promise<void>, AgentRunTerminalWriteWait | undefined>;
 };
 
 const terminalWrites = new WeakMap<AgentRunContext, TerminalWrites>();
@@ -23,7 +33,7 @@ function prepareTerminalWrites(owner: AgentRunContext, instance: OperationalRunI
     throw new Error("Terminal write settlement owner changed");
   }
   if (!current || current.instance !== instance) {
-    current = { owner, instance, pending: new Set() };
+    current = { owner, instance, pending: new Map() };
     terminalWrites.set(owner, current);
   }
   operationalTerminalWrites.set(instance, current);
@@ -37,10 +47,23 @@ export function bindAgentRunTerminalWriteSettlement(instance: OperationalRunInst
   }
 }
 
-function trackTerminalWrite(current: TerminalWrites, persistence: Promise<void>): void {
-  current.pending.add(persistence);
+function trackTerminalWrite(
+  current: TerminalWrites,
+  persistence: Promise<void>,
+  wait?: AgentRunTerminalWriteWait,
+): void {
+  current.pending.set(persistence, wait);
   const settled = () => current.pending.delete(persistence);
   void persistence.then(settled, settled);
+}
+
+export function readAgentRunTerminalWriteWaits(instance: OperationalRunInstance): string[] {
+  const pending = operationalTerminalWrites.get(instance)?.pending;
+  const stages = new Set<string>();
+  for (const wait of pending?.values() ?? []) {
+    stages.add(wait?.stage ?? "unknown");
+  }
+  return [...stages];
 }
 
 export function captureAgentRunTerminalPersistence(
@@ -54,14 +77,15 @@ export function captureAgentRunTerminalPersistence(
     track:
       writeContext?.track ??
       (current
-        ? (persistence: Promise<void>) => trackTerminalWrite(current, persistence)
+        ? (persistence: Promise<void>, wait?: AgentRunTerminalWriteWait) =>
+            trackTerminalWrite(current, persistence, wait)
         : undefined),
   };
 }
 
 export type CapturedAgentRunTerminalWriteContext = TerminalWriteContext & {
   assertCurrent: () => void;
-  track: (persistence: Promise<void>) => void;
+  track: TrackTerminalWrite;
 };
 
 function captureAgentRunTerminalWriteContext(
@@ -101,7 +125,7 @@ function captureAgentRunTerminalWriteContext(
       assertCurrent();
       return write();
     },
-    track: (persistence) => trackTerminalWrite(captured, persistence),
+    track: (persistence, wait) => trackTerminalWrite(captured, persistence, wait),
   };
 }
 
@@ -109,7 +133,7 @@ export async function drainAgentRunTerminalWrites(instance: OperationalRunInstan
   const current = operationalTerminalWrites.get(instance);
   if (current) {
     while (current.pending.size > 0) {
-      await Promise.allSettled(current.pending);
+      await Promise.allSettled(current.pending.keys());
     }
     if (terminalWrites.get(current.owner)?.instance === instance) {
       terminalWrites.delete(current.owner);
