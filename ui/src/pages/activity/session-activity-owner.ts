@@ -30,7 +30,11 @@ export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
 const SUMMARY_BATCH_SIZE = 20;
 
 function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
-  return JSON.stringify([row.agentId ?? parseAgentSessionKey(row.key)?.agentId, row.key]);
+  const { agentId, key } = row;
+  const parsed = parseAgentSessionKey(key);
+  return parsed && (agentId == null || agentId === parsed.agentId)
+    ? key
+    : JSON.stringify([agentId, key]);
 }
 
 function eventNamesProfile(session: unknown, profileId: string | undefined): boolean {
@@ -87,6 +91,7 @@ export function createSessionActivity(notify: () => void) {
     | undefined;
   let read: { promise: Promise<void> } | undefined;
   let summaryPending: AbortController | undefined;
+  let settledSummaries: WeakRef<SessionsListResult> | undefined;
   const summaryAttempts = new Map<string, string>();
   const summaryRetries = new Set<string>();
   let summariesAllowed = false;
@@ -104,6 +109,7 @@ export function createSessionActivity(notify: () => void) {
   function resetSummaries(): void {
     summaryPending?.abort();
     summaryPending = undefined;
+    settledSummaries = undefined;
     summaryAttempts.clear();
     summaryRetries.clear();
   }
@@ -170,6 +176,7 @@ export function createSessionActivity(notify: () => void) {
     ) {
       return;
     }
+    settledSummaries = undefined;
     summaryAttempts.delete(summaryRowKey(row));
     summaryRetries.add(summaryRowKey(row));
     void ensureSummaries();
@@ -204,6 +211,9 @@ export function createSessionActivity(notify: () => void) {
       eventRefresh.schedule();
       return;
     }
+    if (settledSummaries?.deref() === currentResult) {
+      return;
+    }
     if (summaryAttempts.size || summaryRetries.size) {
       // Any writable occurrence keeps a tracked key alive, even if its recap is current.
       const unseen = new Set([...summaryAttempts.keys(), ...summaryRetries]);
@@ -222,6 +232,7 @@ export function createSessionActivity(notify: () => void) {
     }
     const candidates = currentResult.sessions.filter((row) => needsSummary(row));
     if (candidates.length === 0) {
+      settledSummaries = new WeakRef(currentResult);
       return;
     }
     const pending = new AbortController();

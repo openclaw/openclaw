@@ -485,7 +485,8 @@ keep these invariants. Implementation details and rationale are
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
   Desktop app publication uses the same preparation lock. A matching active app
-  trial resumes; a different active trial blocks publication. This path writes
+  trial resumes; a different active trial blocks publication. A serving release
+  newer than the app's build is kept and no trial is armed. This path writes
   no update ledger or update-result report, as before.
 - **Keep the updater small.** Prefer fixing the existing update path to adding
   a parallel branch that handles the same step.
@@ -559,7 +560,7 @@ keep these invariants. Implementation details and rationale are
   checks, scoped migration integrity and foreign-key checks, full recovery-image
   verification, and each store's own schema admission.
   A running Gateway reuses its shared-state integrity admission when recording a
-  new update run. Candidate startup checks its state or reuses a current seal.
+  new update run. Candidate startup checks its state.
   A quick or schema-only check is not full verification, and held or
   plugin-owned stores must not be checked as active agent databases.
   Owners: `src/state/state-upgrade.ts`,
@@ -1200,6 +1201,16 @@ runtimes, the `PATH` executable, and the inspected Gateway installation root. A 
 definition or `--no-restart` still requires its pinned runtime to be compatible;
 changing the shell's Node alone does not change that service. The updater keeps the
 requested OpenClaw target and does not select another release automatically.
+During a package update that refreshes the Gateway service and allows a
+restart, OpenClaw can reuse a security patch already selected by its private
+installer. The updater must be running that patched Node from the same
+installation and major version as the service. This applies during conversion to
+the release launcher and during package recovery with a verified fallback.
+Explicit runtime pins, user-managed Node, previews and `--no-restart` keep
+their existing behavior. If a compatible Node remains below the recommended
+patch level, upgrade it and restart the affected processes. OpenClaw does
+not download a runtime just to clear a warning.
+
 Later runtime capability checks can still produce `node-runtime-preflight`.
 This selection repair must be present in the installed updater. A 2026.10.7
 driver that refuses before staging cannot obtain it from a newer candidate;

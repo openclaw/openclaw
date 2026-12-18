@@ -1,4 +1,4 @@
-import { ROOT_CONTEXT, SpanStatusCode } from "@opentelemetry/api";
+import { ROOT_CONTEXT, SpanKind, SpanStatusCode } from "@opentelemetry/api";
 import {
   normalizeDiagnosticValue,
   normalizeDiagnosticLane,
@@ -12,9 +12,16 @@ import {
 } from "./service-content-normalization.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
+import type { RpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import type { SessionRecoveryDiagnosticEvent } from "./service-types.js";
 
-export function createOperationsRecorders(runtime: DiagnosticsRecorderRuntime) {
+// Fixed floor so trivial SQLite worker round trips do not each become a span.
+const SQLITE_WORKER_REQUEST_SPAN_MIN_MS = 1;
+
+export function createOperationsRecorders(
+  runtime: DiagnosticsRecorderRuntime,
+  dispatchSpans: RpcDispatchSpans,
+) {
   const rowSelections = runtime.sessionRowSelectionBaseline;
   const sessionRecoveryAttrs = (evt: SessionRecoveryDiagnosticEvent) => {
     const attrs: Record<string, string> = { "openclaw.state": evt.state };
@@ -106,6 +113,39 @@ export function createOperationsRecorders(runtime: DiagnosticsRecorderRuntime) {
         runtime.sessionEventRowsResetCounter.add(evt.count, { cause: evt.cause });
       }
     },
+    "worker.request"(evt, metadata) {
+      if (
+        !runtime.tracesEnabled ||
+        !metadata.trusted ||
+        evt.phase !== "completed" ||
+        (evt.kind !== "sqlite_read" && evt.kind !== "sqlite_writer") ||
+        evt.durationMs === undefined ||
+        evt.durationMs < SQLITE_WORKER_REQUEST_SPAN_MIN_MS
+      ) {
+        return;
+      }
+      const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
+      const parentContext =
+        dispatchSpans.liveContext(traceContext) ??
+        runtime.exportedInternalOrTrustedContext(evt, metadata) ??
+        dispatchSpans.parentContext(traceContext) ??
+        runtime.internalOrTrustedExplicitParentContext(evt, metadata);
+      if (!parentContext) {
+        return;
+      }
+      runtime
+        .spanWithDuration(
+          "openclaw.sqlite.request",
+          {
+            "db.system.name": "sqlite",
+            "openclaw.sqlite.kind": evt.kind === "sqlite_writer" ? "writer" : "read",
+            "openclaw.sqlite.request_class": evt.requestClass,
+          },
+          evt.durationMs,
+          { endTimeMs: evt.ts, parentContext, kind: SpanKind.CLIENT },
+        )
+        .end(evt.ts);
+    },
     "gateway.rpc"(evt, metadata) {
       if (!metadata.trusted || (evt.phase === "response" && evt.firstResponse === false)) {
         return;
@@ -113,6 +153,18 @@ export function createOperationsRecorders(runtime: DiagnosticsRecorderRuntime) {
       const attrs = { "openclaw.gateway.rpc.method": evt.method };
       if (evt.phase === "received") {
         runtime.gatewayRpcRequestsCounter.add(1, attrs);
+        const traceContext = runtime.internalOrTrustedTraceContext(evt, metadata);
+        if (runtime.tracesEnabled && traceContext?.spanId && !dispatchSpans.has(traceContext)) {
+          dispatchSpans.start(
+            traceContext,
+            runtime.spanWithDuration("openclaw.gateway.rpc.dispatch", attrs, undefined, {
+              startTimeMs: evt.ts,
+              parentContext:
+                runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
+            }),
+            evt.ts,
+          );
+        }
         return;
       }
       const outcomeAttrs = {
@@ -144,27 +196,32 @@ export function createOperationsRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (!runtime.tracesEnabled) {
         return;
       }
-      const span = runtime.spanWithDuration(
-        `openclaw.gateway.rpc.${evt.phase}`,
-        {
-          ...attrs,
-          ...outcomeAttrs,
-          ...(evt.phase === "handler"
-            ? { "openclaw.gateway.rpc.admission_ms": evt.admissionMs }
-            : {}),
-          ...(evt.phase === "dispatch" ? { "openclaw.gateway.rpc.response": evt.response } : {}),
-        },
-        evt.durationMs,
-        {
+      const spanAttrs = {
+        ...attrs,
+        ...outcomeAttrs,
+        ...(evt.phase === "handler"
+          ? { "openclaw.gateway.rpc.admission_ms": evt.admissionMs }
+          : {}),
+        ...(evt.phase === "dispatch" ? { "openclaw.gateway.rpc.response": evt.response } : {}),
+      };
+      const liveDispatch =
+        evt.phase === "dispatch"
+          ? dispatchSpans.take(runtime.internalOrTrustedTraceContext(evt, metadata))
+          : undefined;
+      if (liveDispatch) {
+        runtime.setSpanAttrs(liveDispatch.span, spanAttrs);
+      }
+      const span =
+        liveDispatch?.span ??
+        runtime.spanWithDuration(`openclaw.gateway.rpc.${evt.phase}`, spanAttrs, evt.durationMs, {
           endTimeMs: evt.ts,
           parentContext:
             runtime.internalOrTrustedExplicitParentContext(evt, metadata) ?? ROOT_CONTEXT,
-        },
-      );
+        });
       if (evt.outcome === "error" || evt.outcome === "threw") {
         span.setStatus({ code: SpanStatusCode.ERROR });
       }
-      span.end(evt.ts);
+      span.end(liveDispatch ? liveDispatch.startedAt + evt.durationMs : evt.ts);
     },
     "queue.lane.enqueue"(evt) {
       const attrs = { "openclaw.lane": normalizeDiagnosticLane(evt.lane) };

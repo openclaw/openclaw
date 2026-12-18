@@ -1,18 +1,372 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d5126880518482ee5 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..9253ac861bbf35af51ecdd8b6b1e7ef644be945a 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
-@@ -1900,6 +1900,9 @@ const L = class Y {
+@@ -1,4 +1,4 @@
+-var H = /* @__PURE__ */ ((Q) => (Q[Q.CURSOR_KEY_APPLICATION = 0] = "CURSOR_KEY_APPLICATION", Q[Q.KEYPAD_KEY_APPLICATION = 1] = "KEYPAD_KEY_APPLICATION", Q[Q.IGNORE_KEYPAD_WITH_NUMLOCK = 2] = "IGNORE_KEYPAD_WITH_NUMLOCK", Q[Q.ALT_ESC_PREFIX = 3] = "ALT_ESC_PREFIX", Q[Q.MODIFY_OTHER_KEYS_STATE_2 = 4] = "MODIFY_OTHER_KEYS_STATE_2", Q[Q.KITTY_KEYBOARD_FLAGS = 5] = "KITTY_KEYBOARD_FLAGS", Q))(H || {}), b = /* @__PURE__ */ ((Q) => (Q[Q.RELEASE = 0] = "RELEASE", Q[Q.PRESS = 1] = "PRESS", Q[Q.REPEAT = 2] = "REPEAT", Q))(b || {}), o = /* @__PURE__ */ ((Q) => (Q[Q.UNIDENTIFIED = 0] = "UNIDENTIFIED", Q[Q.GRAVE = 1] = "GRAVE", Q[Q.BACKSLASH = 2] = "BACKSLASH", Q[Q.BRACKET_LEFT = 3] = "BRACKET_LEFT", Q[Q.BRACKET_RIGHT = 4] = "BRACKET_RIGHT", Q[Q.COMMA = 5] = "COMMA", Q[Q.ZERO = 6] = "ZERO", Q[Q.ONE = 7] = "ONE", Q[Q.TWO = 8] = "TWO", Q[Q.THREE = 9] = "THREE", Q[Q.FOUR = 10] = "FOUR", Q[Q.FIVE = 11] = "FIVE", Q[Q.SIX = 12] = "SIX", Q[Q.SEVEN = 13] = "SEVEN", Q[Q.EIGHT = 14] = "EIGHT", Q[Q.NINE = 15] = "NINE", Q[Q.EQUAL = 16] = "EQUAL", Q[Q.INTL_BACKSLASH = 17] = "INTL_BACKSLASH", Q[Q.INTL_RO = 18] = "INTL_RO", Q[Q.INTL_YEN = 19] = "INTL_YEN", Q[Q.A = 20] = "A", Q[Q.B = 21] = "B", Q[Q.C = 22] = "C", Q[Q.D = 23] = "D", Q[Q.E = 24] = "E", Q[Q.F = 25] = "F", Q[Q.G = 26] = "G", Q[Q.H = 27] = "H", Q[Q.I = 28] = "I", Q[Q.J = 29] = "J", Q[Q.K = 30] = "K", Q[Q.L = 31] = "L", Q[Q.M = 32] = "M", Q[Q.N = 33] = "N", Q[Q.O = 34] = "O", Q[Q.P = 35] = "P", Q[Q.Q = 36] = "Q", Q[Q.R = 37] = "R", Q[Q.S = 38] = "S", Q[Q.T = 39] = "T", Q[Q.U = 40] = "U", Q[Q.V = 41] = "V", Q[Q.W = 42] = "W", Q[Q.X = 43] = "X", Q[Q.Y = 44] = "Y", Q[Q.Z = 45] = "Z", Q[Q.MINUS = 46] = "MINUS", Q[Q.PERIOD = 47] = "PERIOD", Q[Q.QUOTE = 48] = "QUOTE", Q[Q.SEMICOLON = 49] = "SEMICOLON", Q[Q.SLASH = 50] = "SLASH", Q[Q.ALT_LEFT = 51] = "ALT_LEFT", Q[Q.ALT_RIGHT = 52] = "ALT_RIGHT", Q[Q.BACKSPACE = 53] = "BACKSPACE", Q[Q.CAPS_LOCK = 54] = "CAPS_LOCK", Q[Q.CONTEXT_MENU = 55] = "CONTEXT_MENU", Q[Q.CONTROL_LEFT = 56] = "CONTROL_LEFT", Q[Q.CONTROL_RIGHT = 57] = "CONTROL_RIGHT", Q[Q.ENTER = 58] = "ENTER", Q[Q.META_LEFT = 59] = "META_LEFT", Q[Q.META_RIGHT = 60] = "META_RIGHT", Q[Q.SHIFT_LEFT = 61] = "SHIFT_LEFT", Q[Q.SHIFT_RIGHT = 62] = "SHIFT_RIGHT", Q[Q.SPACE = 63] = "SPACE", Q[Q.TAB = 64] = "TAB", Q[Q.CONVERT = 65] = "CONVERT", Q[Q.KANA_MODE = 66] = "KANA_MODE", Q[Q.NON_CONVERT = 67] = "NON_CONVERT", Q[Q.DELETE = 68] = "DELETE", Q[Q.END = 69] = "END", Q[Q.HELP = 70] = "HELP", Q[Q.HOME = 71] = "HOME", Q[Q.INSERT = 72] = "INSERT", Q[Q.PAGE_DOWN = 73] = "PAGE_DOWN", Q[Q.PAGE_UP = 74] = "PAGE_UP", Q[Q.DOWN = 75] = "DOWN", Q[Q.LEFT = 76] = "LEFT", Q[Q.RIGHT = 77] = "RIGHT", Q[Q.UP = 78] = "UP", Q[Q.NUM_LOCK = 79] = "NUM_LOCK", Q[Q.KP_0 = 80] = "KP_0", Q[Q.KP_1 = 81] = "KP_1", Q[Q.KP_2 = 82] = "KP_2", Q[Q.KP_3 = 83] = "KP_3", Q[Q.KP_4 = 84] = "KP_4", Q[Q.KP_5 = 85] = "KP_5", Q[Q.KP_6 = 86] = "KP_6", Q[Q.KP_7 = 87] = "KP_7", Q[Q.KP_8 = 88] = "KP_8", Q[Q.KP_9 = 89] = "KP_9", Q[Q.KP_PLUS = 90] = "KP_PLUS", Q[Q.KP_BACKSPACE = 91] = "KP_BACKSPACE", Q[Q.KP_CLEAR = 92] = "KP_CLEAR", Q[Q.KP_CLEAR_ENTRY = 93] = "KP_CLEAR_ENTRY", Q[Q.KP_COMMA = 94] = "KP_COMMA", Q[Q.KP_PERIOD = 95] = "KP_PERIOD", Q[Q.KP_DIVIDE = 96] = "KP_DIVIDE", Q[Q.KP_ENTER = 97] = "KP_ENTER", Q[Q.KP_EQUAL = 98] = "KP_EQUAL", Q[Q.KP_MEMORY_ADD = 99] = "KP_MEMORY_ADD", Q[Q.KP_MEMORY_CLEAR = 100] = "KP_MEMORY_CLEAR", Q[Q.KP_MEMORY_RECALL = 101] = "KP_MEMORY_RECALL", Q[Q.KP_MEMORY_STORE = 102] = "KP_MEMORY_STORE", Q[Q.KP_MEMORY_SUBTRACT = 103] = "KP_MEMORY_SUBTRACT", Q[Q.KP_MULTIPLY = 104] = "KP_MULTIPLY", Q[Q.KP_PAREN_LEFT = 105] = "KP_PAREN_LEFT", Q[Q.KP_PAREN_RIGHT = 106] = "KP_PAREN_RIGHT", Q[Q.KP_MINUS = 107] = "KP_MINUS", Q[Q.KP_SEPARATOR = 108] = "KP_SEPARATOR", Q[Q.NUMPAD_UP = 109] = "NUMPAD_UP", Q[Q.NUMPAD_DOWN = 110] = "NUMPAD_DOWN", Q[Q.NUMPAD_RIGHT = 111] = "NUMPAD_RIGHT", Q[Q.NUMPAD_LEFT = 112] = "NUMPAD_LEFT", Q[Q.NUMPAD_BEGIN = 113] = "NUMPAD_BEGIN", Q[Q.NUMPAD_HOME = 114] = "NUMPAD_HOME", Q[Q.NUMPAD_END = 115] = "NUMPAD_END", Q[Q.NUMPAD_INSERT = 116] = "NUMPAD_INSERT", Q[Q.NUMPAD_DELETE = 117] = "NUMPAD_DELETE", Q[Q.NUMPAD_PAGE_UP = 118] = "NUMPAD_PAGE_UP", Q[Q.NUMPAD_PAGE_DOWN = 119] = "NUMPAD_PAGE_DOWN", Q[Q.ESCAPE = 120] = "ESCAPE", Q[Q.F1 = 121] = "F1", Q[Q.F2 = 122] = "F2", Q[Q.F3 = 123] = "F3", Q[Q.F4 = 124] = "F4", Q[Q.F5 = 125] = "F5", Q[Q.F6 = 126] = "F6", Q[Q.F7 = 127] = "F7", Q[Q.F8 = 128] = "F8", Q[Q.F9 = 129] = "F9", Q[Q.F10 = 130] = "F10", Q[Q.F11 = 131] = "F11", Q[Q.F12 = 132] = "F12", Q[Q.F13 = 133] = "F13", Q[Q.F14 = 134] = "F14", Q[Q.F15 = 135] = "F15", Q[Q.F16 = 136] = "F16", Q[Q.F17 = 137] = "F17", Q[Q.F18 = 138] = "F18", Q[Q.F19 = 139] = "F19", Q[Q.F20 = 140] = "F20", Q[Q.F21 = 141] = "F21", Q[Q.F22 = 142] = "F22", Q[Q.F23 = 143] = "F23", Q[Q.F24 = 144] = "F24", Q[Q.F25 = 145] = "F25", Q[Q.FN_LOCK = 146] = "FN_LOCK", Q[Q.PRINT_SCREEN = 147] = "PRINT_SCREEN", Q[Q.SCROLL_LOCK = 148] = "SCROLL_LOCK", Q[Q.PAUSE = 149] = "PAUSE", Q[Q.BROWSER_BACK = 150] = "BROWSER_BACK", Q[Q.BROWSER_FAVORITES = 151] = "BROWSER_FAVORITES", Q[Q.BROWSER_FORWARD = 152] = "BROWSER_FORWARD", Q[Q.BROWSER_HOME = 153] = "BROWSER_HOME", Q[Q.BROWSER_REFRESH = 154] = "BROWSER_REFRESH", Q[Q.BROWSER_SEARCH = 155] = "BROWSER_SEARCH", Q[Q.BROWSER_STOP = 156] = "BROWSER_STOP", Q[Q.EJECT = 157] = "EJECT", Q[Q.LAUNCH_APP_1 = 158] = "LAUNCH_APP_1", Q[Q.LAUNCH_APP_2 = 159] = "LAUNCH_APP_2", Q[Q.LAUNCH_MAIL = 160] = "LAUNCH_MAIL", Q[Q.MEDIA_PLAY_PAUSE = 161] = "MEDIA_PLAY_PAUSE", Q[Q.MEDIA_SELECT = 162] = "MEDIA_SELECT", Q[Q.MEDIA_STOP = 163] = "MEDIA_STOP", Q[Q.MEDIA_TRACK_NEXT = 164] = "MEDIA_TRACK_NEXT", Q[Q.MEDIA_TRACK_PREVIOUS = 165] = "MEDIA_TRACK_PREVIOUS", Q[Q.POWER = 166] = "POWER", Q[Q.SLEEP = 167] = "SLEEP", Q[Q.AUDIO_VOLUME_DOWN = 168] = "AUDIO_VOLUME_DOWN", Q[Q.AUDIO_VOLUME_MUTE = 169] = "AUDIO_VOLUME_MUTE", Q[Q.AUDIO_VOLUME_UP = 170] = "AUDIO_VOLUME_UP", Q[Q.WAKE_UP = 171] = "WAKE_UP", Q[Q.COPY = 172] = "COPY", Q[Q.CUT = 173] = "CUT", Q[Q.PASTE = 174] = "PASTE", Q))(o || {}), y = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.SHIFT = 1] = "SHIFT", Q[Q.CTRL = 2] = "CTRL", Q[Q.ALT = 4] = "ALT", Q[Q.SUPER = 8] = "SUPER", Q[Q.CAPSLOCK = 16] = "CAPSLOCK", Q[Q.NUMLOCK = 32] = "NUMLOCK", Q))(y || {}), O = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.PARTIAL = 1] = "PARTIAL", Q[Q.FULL = 2] = "FULL", Q))(O || {});
++var O = /* @__PURE__ */ ((Q) => (Q[Q.CURSOR_KEY_APPLICATION = 0] = "CURSOR_KEY_APPLICATION", Q[Q.KEYPAD_KEY_APPLICATION = 1] = "KEYPAD_KEY_APPLICATION", Q[Q.IGNORE_KEYPAD_WITH_NUMLOCK = 2] = "IGNORE_KEYPAD_WITH_NUMLOCK", Q[Q.ALT_ESC_PREFIX = 3] = "ALT_ESC_PREFIX", Q[Q.MODIFY_OTHER_KEYS_STATE_2 = 4] = "MODIFY_OTHER_KEYS_STATE_2", Q[Q.KITTY_KEYBOARD_FLAGS = 5] = "KITTY_KEYBOARD_FLAGS", Q))(O || {}), b = /* @__PURE__ */ ((Q) => (Q[Q.RELEASE = 0] = "RELEASE", Q[Q.PRESS = 1] = "PRESS", Q[Q.REPEAT = 2] = "REPEAT", Q))(b || {}), o = /* @__PURE__ */ ((Q) => (Q[Q.UNIDENTIFIED = 0] = "UNIDENTIFIED", Q[Q.GRAVE = 1] = "GRAVE", Q[Q.BACKSLASH = 2] = "BACKSLASH", Q[Q.BRACKET_LEFT = 3] = "BRACKET_LEFT", Q[Q.BRACKET_RIGHT = 4] = "BRACKET_RIGHT", Q[Q.COMMA = 5] = "COMMA", Q[Q.ZERO = 6] = "ZERO", Q[Q.ONE = 7] = "ONE", Q[Q.TWO = 8] = "TWO", Q[Q.THREE = 9] = "THREE", Q[Q.FOUR = 10] = "FOUR", Q[Q.FIVE = 11] = "FIVE", Q[Q.SIX = 12] = "SIX", Q[Q.SEVEN = 13] = "SEVEN", Q[Q.EIGHT = 14] = "EIGHT", Q[Q.NINE = 15] = "NINE", Q[Q.EQUAL = 16] = "EQUAL", Q[Q.INTL_BACKSLASH = 17] = "INTL_BACKSLASH", Q[Q.INTL_RO = 18] = "INTL_RO", Q[Q.INTL_YEN = 19] = "INTL_YEN", Q[Q.A = 20] = "A", Q[Q.B = 21] = "B", Q[Q.C = 22] = "C", Q[Q.D = 23] = "D", Q[Q.E = 24] = "E", Q[Q.F = 25] = "F", Q[Q.G = 26] = "G", Q[Q.H = 27] = "H", Q[Q.I = 28] = "I", Q[Q.J = 29] = "J", Q[Q.K = 30] = "K", Q[Q.L = 31] = "L", Q[Q.M = 32] = "M", Q[Q.N = 33] = "N", Q[Q.O = 34] = "O", Q[Q.P = 35] = "P", Q[Q.Q = 36] = "Q", Q[Q.R = 37] = "R", Q[Q.S = 38] = "S", Q[Q.T = 39] = "T", Q[Q.U = 40] = "U", Q[Q.V = 41] = "V", Q[Q.W = 42] = "W", Q[Q.X = 43] = "X", Q[Q.Y = 44] = "Y", Q[Q.Z = 45] = "Z", Q[Q.MINUS = 46] = "MINUS", Q[Q.PERIOD = 47] = "PERIOD", Q[Q.QUOTE = 48] = "QUOTE", Q[Q.SEMICOLON = 49] = "SEMICOLON", Q[Q.SLASH = 50] = "SLASH", Q[Q.ALT_LEFT = 51] = "ALT_LEFT", Q[Q.ALT_RIGHT = 52] = "ALT_RIGHT", Q[Q.BACKSPACE = 53] = "BACKSPACE", Q[Q.CAPS_LOCK = 54] = "CAPS_LOCK", Q[Q.CONTEXT_MENU = 55] = "CONTEXT_MENU", Q[Q.CONTROL_LEFT = 56] = "CONTROL_LEFT", Q[Q.CONTROL_RIGHT = 57] = "CONTROL_RIGHT", Q[Q.ENTER = 58] = "ENTER", Q[Q.META_LEFT = 59] = "META_LEFT", Q[Q.META_RIGHT = 60] = "META_RIGHT", Q[Q.SHIFT_LEFT = 61] = "SHIFT_LEFT", Q[Q.SHIFT_RIGHT = 62] = "SHIFT_RIGHT", Q[Q.SPACE = 63] = "SPACE", Q[Q.TAB = 64] = "TAB", Q[Q.CONVERT = 65] = "CONVERT", Q[Q.KANA_MODE = 66] = "KANA_MODE", Q[Q.NON_CONVERT = 67] = "NON_CONVERT", Q[Q.DELETE = 68] = "DELETE", Q[Q.END = 69] = "END", Q[Q.HELP = 70] = "HELP", Q[Q.HOME = 71] = "HOME", Q[Q.INSERT = 72] = "INSERT", Q[Q.PAGE_DOWN = 73] = "PAGE_DOWN", Q[Q.PAGE_UP = 74] = "PAGE_UP", Q[Q.DOWN = 75] = "DOWN", Q[Q.LEFT = 76] = "LEFT", Q[Q.RIGHT = 77] = "RIGHT", Q[Q.UP = 78] = "UP", Q[Q.NUM_LOCK = 79] = "NUM_LOCK", Q[Q.KP_0 = 80] = "KP_0", Q[Q.KP_1 = 81] = "KP_1", Q[Q.KP_2 = 82] = "KP_2", Q[Q.KP_3 = 83] = "KP_3", Q[Q.KP_4 = 84] = "KP_4", Q[Q.KP_5 = 85] = "KP_5", Q[Q.KP_6 = 86] = "KP_6", Q[Q.KP_7 = 87] = "KP_7", Q[Q.KP_8 = 88] = "KP_8", Q[Q.KP_9 = 89] = "KP_9", Q[Q.KP_PLUS = 90] = "KP_PLUS", Q[Q.KP_BACKSPACE = 91] = "KP_BACKSPACE", Q[Q.KP_CLEAR = 92] = "KP_CLEAR", Q[Q.KP_CLEAR_ENTRY = 93] = "KP_CLEAR_ENTRY", Q[Q.KP_COMMA = 94] = "KP_COMMA", Q[Q.KP_PERIOD = 95] = "KP_PERIOD", Q[Q.KP_DIVIDE = 96] = "KP_DIVIDE", Q[Q.KP_ENTER = 97] = "KP_ENTER", Q[Q.KP_EQUAL = 98] = "KP_EQUAL", Q[Q.KP_MEMORY_ADD = 99] = "KP_MEMORY_ADD", Q[Q.KP_MEMORY_CLEAR = 100] = "KP_MEMORY_CLEAR", Q[Q.KP_MEMORY_RECALL = 101] = "KP_MEMORY_RECALL", Q[Q.KP_MEMORY_STORE = 102] = "KP_MEMORY_STORE", Q[Q.KP_MEMORY_SUBTRACT = 103] = "KP_MEMORY_SUBTRACT", Q[Q.KP_MULTIPLY = 104] = "KP_MULTIPLY", Q[Q.KP_PAREN_LEFT = 105] = "KP_PAREN_LEFT", Q[Q.KP_PAREN_RIGHT = 106] = "KP_PAREN_RIGHT", Q[Q.KP_MINUS = 107] = "KP_MINUS", Q[Q.KP_SEPARATOR = 108] = "KP_SEPARATOR", Q[Q.NUMPAD_UP = 109] = "NUMPAD_UP", Q[Q.NUMPAD_DOWN = 110] = "NUMPAD_DOWN", Q[Q.NUMPAD_RIGHT = 111] = "NUMPAD_RIGHT", Q[Q.NUMPAD_LEFT = 112] = "NUMPAD_LEFT", Q[Q.NUMPAD_BEGIN = 113] = "NUMPAD_BEGIN", Q[Q.NUMPAD_HOME = 114] = "NUMPAD_HOME", Q[Q.NUMPAD_END = 115] = "NUMPAD_END", Q[Q.NUMPAD_INSERT = 116] = "NUMPAD_INSERT", Q[Q.NUMPAD_DELETE = 117] = "NUMPAD_DELETE", Q[Q.NUMPAD_PAGE_UP = 118] = "NUMPAD_PAGE_UP", Q[Q.NUMPAD_PAGE_DOWN = 119] = "NUMPAD_PAGE_DOWN", Q[Q.ESCAPE = 120] = "ESCAPE", Q[Q.F1 = 121] = "F1", Q[Q.F2 = 122] = "F2", Q[Q.F3 = 123] = "F3", Q[Q.F4 = 124] = "F4", Q[Q.F5 = 125] = "F5", Q[Q.F6 = 126] = "F6", Q[Q.F7 = 127] = "F7", Q[Q.F8 = 128] = "F8", Q[Q.F9 = 129] = "F9", Q[Q.F10 = 130] = "F10", Q[Q.F11 = 131] = "F11", Q[Q.F12 = 132] = "F12", Q[Q.F13 = 133] = "F13", Q[Q.F14 = 134] = "F14", Q[Q.F15 = 135] = "F15", Q[Q.F16 = 136] = "F16", Q[Q.F17 = 137] = "F17", Q[Q.F18 = 138] = "F18", Q[Q.F19 = 139] = "F19", Q[Q.F20 = 140] = "F20", Q[Q.F21 = 141] = "F21", Q[Q.F22 = 142] = "F22", Q[Q.F23 = 143] = "F23", Q[Q.F24 = 144] = "F24", Q[Q.F25 = 145] = "F25", Q[Q.FN_LOCK = 146] = "FN_LOCK", Q[Q.PRINT_SCREEN = 147] = "PRINT_SCREEN", Q[Q.SCROLL_LOCK = 148] = "SCROLL_LOCK", Q[Q.PAUSE = 149] = "PAUSE", Q[Q.BROWSER_BACK = 150] = "BROWSER_BACK", Q[Q.BROWSER_FAVORITES = 151] = "BROWSER_FAVORITES", Q[Q.BROWSER_FORWARD = 152] = "BROWSER_FORWARD", Q[Q.BROWSER_HOME = 153] = "BROWSER_HOME", Q[Q.BROWSER_REFRESH = 154] = "BROWSER_REFRESH", Q[Q.BROWSER_SEARCH = 155] = "BROWSER_SEARCH", Q[Q.BROWSER_STOP = 156] = "BROWSER_STOP", Q[Q.EJECT = 157] = "EJECT", Q[Q.LAUNCH_APP_1 = 158] = "LAUNCH_APP_1", Q[Q.LAUNCH_APP_2 = 159] = "LAUNCH_APP_2", Q[Q.LAUNCH_MAIL = 160] = "LAUNCH_MAIL", Q[Q.MEDIA_PLAY_PAUSE = 161] = "MEDIA_PLAY_PAUSE", Q[Q.MEDIA_SELECT = 162] = "MEDIA_SELECT", Q[Q.MEDIA_STOP = 163] = "MEDIA_STOP", Q[Q.MEDIA_TRACK_NEXT = 164] = "MEDIA_TRACK_NEXT", Q[Q.MEDIA_TRACK_PREVIOUS = 165] = "MEDIA_TRACK_PREVIOUS", Q[Q.POWER = 166] = "POWER", Q[Q.SLEEP = 167] = "SLEEP", Q[Q.AUDIO_VOLUME_DOWN = 168] = "AUDIO_VOLUME_DOWN", Q[Q.AUDIO_VOLUME_MUTE = 169] = "AUDIO_VOLUME_MUTE", Q[Q.AUDIO_VOLUME_UP = 170] = "AUDIO_VOLUME_UP", Q[Q.WAKE_UP = 171] = "WAKE_UP", Q[Q.COPY = 172] = "COPY", Q[Q.CUT = 173] = "CUT", Q[Q.PASTE = 174] = "PASTE", Q))(o || {}), y = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.SHIFT = 1] = "SHIFT", Q[Q.CTRL = 2] = "CTRL", Q[Q.ALT = 4] = "ALT", Q[Q.SUPER = 8] = "SUPER", Q[Q.CAPSLOCK = 16] = "CAPSLOCK", Q[Q.NUMLOCK = 32] = "NUMLOCK", Q))(y || {}), S = /* @__PURE__ */ ((Q) => (Q[Q.NONE = 0] = "NONE", Q[Q.PARTIAL = 1] = "PARTIAL", Q[Q.FULL = 2] = "FULL", Q))(S || {});
+ const d = 80;
+ var e = /* @__PURE__ */ ((Q) => (Q[Q.BOLD = 1] = "BOLD", Q[Q.ITALIC = 2] = "ITALIC", Q[Q.UNDERLINE = 4] = "UNDERLINE", Q[Q.STRIKETHROUGH = 8] = "STRIKETHROUGH", Q[Q.INVERSE = 16] = "INVERSE", Q[Q.INVISIBLE = 32] = "INVISIBLE", Q[Q.BLINK = 64] = "BLINK", Q[Q.FAINT = 128] = "FAINT", Q))(e || {});
+ class q {
+@@ -81,7 +81,7 @@ class V {
+     new DataView(this.exports.memory.buffer).setUint8(g, typeof B == "boolean" ? B ? 1 : 0 : B), this.exports.ghostty_key_encoder_setopt(this.encoder, A, g), this.exports.ghostty_wasm_free_u8(g);
+   }
+   setKittyFlags(A) {
+-    this.setOption(H.KITTY_KEYBOARD_FLAGS, A);
++    this.setOption(O.KITTY_KEYBOARD_FLAGS, A);
+   }
+   encode(A) {
+     const B = this.exports.ghostty_wasm_alloc_opaque(), g = this.exports.ghostty_key_event_new(0, B);
+@@ -247,14 +247,14 @@ const z = class K {
+   }
+   /** For compatibility with old API */
+   isDirty() {
+-    return this.update() !== O.NONE;
++    return this.update() !== S.NONE;
+   }
+   /**
+    * Check if a full redraw is needed (screen change, resize, etc.)
+    * Note: This calls update() to ensure fresh state. Safe to call multiple times.
+    */
+   needsFullRedraw() {
+-    return this.update() === O.FULL;
++    return this.update() === S.FULL;
+   }
+   /** Mark render state as clean after rendering */
+   clearDirty() {
+@@ -548,7 +548,7 @@ class m {
+     } else
+       C = this.bufferType === "normal" ? A - g : A, E = B.getLine(C), I = B.isRowWrapped(C);
+     if (E)
+-      return new j(E, I, B.cols);
++      return new u(E, I, B.cols);
+   }
+   getNullCell() {
+     return this.nullCell;
+@@ -557,7 +557,7 @@ class m {
+     return this.terminal.wasmTerm;
+   }
+ }
+-class j {
++class u {
+   constructor(A, B, g) {
+     this.cells = A, this._isWrapped = B, this._length = g;
+   }
+@@ -671,7 +671,7 @@ class l {
+     return (this.cell.flags & e.FAINT) !== 0;
+   }
+ }
+-const u = {
++const j = {
+   // Letters
+   KeyA: o.A,
+   KeyB: o.B,
+@@ -804,7 +804,7 @@ class P {
+    * @param getMode - Optional callback to query terminal mode state (for application cursor mode)
+    */
+   constructor(A, B, g, E, C, I, D) {
+-    this.keydownListener = null, this.keypressListener = null, this.pasteListener = null, this.compositionStartListener = null, this.compositionUpdateListener = null, this.compositionEndListener = null, this.isComposing = !1, this.isDisposed = !1, this.encoder = A.createKeyEncoder(), this.container = B, this.onDataCallback = g, this.onBellCallback = E, this.onKeyCallback = C, this.customKeyEventHandler = I, this.getModeCallback = D, this.attach();
++    this.keydownListener = null, this.keypressListener = null, this.pasteListener = null, this.compositionStartListener = null, this.compositionUpdateListener = null, this.compositionEndListener = null, this.beforeInputListener = null, this.pendingTextInput = !1, this.isComposing = !1, this.isDisposed = !1, this.encoder = A.createKeyEncoder(), this.container = B, this.onDataCallback = g, this.onBellCallback = E, this.onKeyCallback = C, this.customKeyEventHandler = I, this.getModeCallback = D, this.attach();
+   }
+   /**
+    * Set custom key event handler (for runtime updates)
+@@ -816,7 +816,7 @@ class P {
+    * Attach keyboard event listeners to container
+    */
+   attach() {
+-    typeof this.container.hasAttribute == "function" && typeof this.container.setAttribute == "function" && (this.container.hasAttribute("tabindex") || this.container.setAttribute("tabindex", "0"), this.container.style && (this.container.style.outline = "none")), this.keydownListener = this.handleKeyDown.bind(this), this.container.addEventListener("keydown", this.keydownListener), this.pasteListener = this.handlePaste.bind(this), this.container.addEventListener("paste", this.pasteListener), this.compositionStartListener = this.handleCompositionStart.bind(this), this.container.addEventListener("compositionstart", this.compositionStartListener), this.compositionUpdateListener = this.handleCompositionUpdate.bind(this), this.container.addEventListener("compositionupdate", this.compositionUpdateListener), this.compositionEndListener = this.handleCompositionEnd.bind(this), this.container.addEventListener("compositionend", this.compositionEndListener);
++    typeof this.container.hasAttribute == "function" && typeof this.container.setAttribute == "function" && (this.container.hasAttribute("tabindex") || this.container.setAttribute("tabindex", "0"), this.container.style && (this.container.style.outline = "none")), this.keydownListener = this.handleKeyDown.bind(this), this.container.addEventListener("keydown", this.keydownListener), this.beforeInputListener = this.handleBeforeInput.bind(this), this.container.addEventListener("beforeinput", this.beforeInputListener), this.pasteListener = this.handlePaste.bind(this), this.container.addEventListener("paste", this.pasteListener), this.compositionStartListener = this.handleCompositionStart.bind(this), this.container.addEventListener("compositionstart", this.compositionStartListener), this.compositionUpdateListener = this.handleCompositionUpdate.bind(this), this.container.addEventListener("compositionupdate", this.compositionUpdateListener), this.compositionEndListener = this.handleCompositionEnd.bind(this), this.container.addEventListener("compositionend", this.compositionEndListener);
+   }
+   /**
+    * Map KeyboardEvent.code to USB HID Key enum value
+@@ -824,7 +824,7 @@ class P {
+    * @returns Key enum value or null if unmapped
+    */
+   mapKeyCode(A) {
+-    return u[A] ?? null;
++    return j[A] ?? null;
+   }
+   /**
+    * Extract modifier flags from KeyboardEvent
+@@ -848,8 +848,12 @@ class P {
+    * @param event - KeyboardEvent
+    */
+   handleKeyDown(A) {
+-    if (this.isDisposed || this.isComposing || A.isComposing || A.keyCode === 229)
++    if (this.isDisposed || (this.pendingTextInput = !1, this.isComposing || A.isComposing))
+       return;
++    if (A.keyCode === 229) {
++      this.customKeyEventHandler && this.customKeyEventHandler(A) && A.preventDefault(), this.pendingTextInput = !A.defaultPrevented;
++      return;
++    }
+     if (this.onKeyCallback && this.onKeyCallback({ key: A.key, domEvent: A }), this.customKeyEventHandler && this.customKeyEventHandler(A)) {
+       A.preventDefault();
+       return;
+@@ -860,7 +864,7 @@ class P {
+       A.preventDefault(), this.onDataCallback(A.key);
+       return;
+     }
+-    const B = this.mapKeyCode(A.code);
++    const B = this.mapKeyCode(A.code) ?? this.mapKeyCode(A.key);
+     if (B === null)
+       return;
+     const g = this.extractModifiers(A);
+@@ -943,7 +947,7 @@ class P {
+     try {
+       if (this.getModeCallback) {
+         const w = this.getModeCallback(1);
+-        this.encoder.setOption(H.CURSOR_KEY_APPLICATION, w);
++        this.encoder.setOption(O.CURSOR_KEY_APPLICATION, w);
+       }
+       const C = A.key.length === 1 && A.key.charCodeAt(0) < 128 ? A.key.toLowerCase() : void 0, I = this.encoder.encode({
+         action: E,
+@@ -956,6 +960,15 @@ class P {
+       console.warn("Failed to encode key:", A.code, C);
+     }
+   }
++  handleBeforeInput(A) {
++    var g;
++    if (this.isDisposed)
++      return;
++    const B = this.pendingTextInput;
++    this.pendingTextInput = !1, !A.defaultPrevented && (A.preventDefault(), B && !this.isComposing && !A.isComposing && A.inputType === "insertText" && A.data && this.onDataCallback(
++      /[\r\n]/.test(A.data) && ((g = this.getModeCallback) != null && g.call(this, 2004)) ? "\x1B[200~" + A.data + "\x1B[201~" : A.data
++    ));
++  }
+   /**
+    * Handle paste event from clipboard
+    * @param event - ClipboardEvent
+@@ -980,7 +993,7 @@ class P {
+    * Handle compositionstart event
+    */
+   handleCompositionStart(A) {
+-    this.isDisposed || (this.isComposing = !0);
++    this.isDisposed || (this.pendingTextInput = !1, this.isComposing = !0);
+   }
+   /**
+    * Handle compositionupdate event
+@@ -1006,7 +1019,7 @@ class P {
+    * Dispose the InputHandler and remove event listeners
+    */
+   dispose() {
+-    this.isDisposed || (this.keydownListener && (this.container.removeEventListener("keydown", this.keydownListener), this.keydownListener = null), this.keypressListener && (this.container.removeEventListener("keypress", this.keypressListener), this.keypressListener = null), this.pasteListener && (this.container.removeEventListener("paste", this.pasteListener), this.pasteListener = null), this.compositionStartListener && (this.container.removeEventListener("compositionstart", this.compositionStartListener), this.compositionStartListener = null), this.compositionUpdateListener && (this.container.removeEventListener("compositionupdate", this.compositionUpdateListener), this.compositionUpdateListener = null), this.compositionEndListener && (this.container.removeEventListener("compositionend", this.compositionEndListener), this.compositionEndListener = null), this.isDisposed = !0);
++    this.isDisposed || (this.keydownListener && (this.container.removeEventListener("keydown", this.keydownListener), this.keydownListener = null), this.beforeInputListener && (this.container.removeEventListener("beforeinput", this.beforeInputListener), this.beforeInputListener = null), this.keypressListener && (this.container.removeEventListener("keypress", this.keypressListener), this.keypressListener = null), this.pasteListener && (this.container.removeEventListener("paste", this.pasteListener), this.pasteListener = null), this.compositionStartListener && (this.container.removeEventListener("compositionstart", this.compositionStartListener), this.compositionStartListener = null), this.compositionUpdateListener && (this.container.removeEventListener("compositionupdate", this.compositionUpdateListener), this.compositionUpdateListener = null), this.compositionEndListener && (this.container.removeEventListener("compositionend", this.compositionEndListener), this.compositionEndListener = null), this.isDisposed = !0);
+   }
+   /**
+    * Check if handler is disposed
+@@ -1188,8 +1201,8 @@ class X {
+         const N = E.getLine(s);
+         if (!N || N.length === 0)
+           break;
+-        const k = N.getCell(N.length - 1);
+-        if (!k || k.getHyperlinkId() !== A)
++        const h = N.getCell(N.length - 1);
++        if (!h || h.getHyperlinkId() !== A)
+           break;
+         C = s, I = 0;
+         for (let M = N.length - 1; M >= 0; M--) {
+@@ -1218,24 +1231,24 @@ class X {
+         let s = D + 1;
+         const N = E.length;
+         for (; s < N; ) {
+-          const k = E.getLine(s);
+-          if (!k || k.length === 0)
++          const h = E.getLine(s);
++          if (!h || h.length === 0)
+             break;
+-          const M = k.getCell(0);
++          const M = h.getCell(0);
+           if (!M || M.getHyperlinkId() !== A)
+             break;
+           D = s, i = 0;
+-          for (let a = 0; a < k.length; a++) {
+-            const h = k.getCell(a);
+-            if (!h)
++          for (let a = 0; a < h.length; a++) {
++            const k = h.getCell(a);
++            if (!k)
+               break;
+-            if (h.getHyperlinkId() !== A) {
++            if (k.getHyperlinkId() !== A) {
+               i = a - 1;
+               break;
+             }
+             i = a;
+           }
+-          if (i === k.length - 1)
++          if (i === h.length - 1)
+             s++;
+           else
+             break;
+@@ -1250,7 +1263,7 @@ class X {
+   dispose() {
+   }
+ }
+-const n = class r {
++const H = class r {
+   constructor(A) {
+     this.terminal = A;
+   }
+@@ -1303,9 +1316,9 @@ const n = class r {
+   dispose() {
+   }
+ };
+-n.URL_REGEX = /(?:https?:\/\/|mailto:|ftp:\/\/|ssh:\/\/|git:\/\/|tel:|magnet:|gemini:\/\/|gopher:\/\/|news:)[\w\-.~:\/?#@!$&*+,;=%]+/gi;
+-n.TRAILING_PUNCTUATION = /[.,;!?)\]]+$/;
+-let _ = n;
++H.URL_REGEX = /(?:https?:\/\/|mailto:|ftp:\/\/|ssh:\/\/|git:\/\/|tel:|magnet:|gemini:\/\/|gopher:\/\/|news:)[\w\-.~:\/?#@!$&*+,;=%]+/gi;
++H.TRAILING_PUNCTUATION = /[.,;!?)\]]+$/;
++let _ = H;
+ const f = {
+   foreground: "#d4d4d4",
+   background: "#1e1e1e",
+@@ -1410,21 +1423,21 @@ class $ {
+         t && this.renderLine(t, this.lastCursorPosition.y, D.cols);
+       }
+     }
+-    const N = this.selectionManager && this.selectionManager.hasSelection(), k = /* @__PURE__ */ new Set();
++    const N = this.selectionManager && this.selectionManager.hasSelection(), h = /* @__PURE__ */ new Set();
+     if (this.currentSelectionCoords = N ? this.selectionManager.getSelectionCoords() : null, this.currentSelectionCoords) {
+       const t = this.currentSelectionCoords;
+       for (let c = t.startRow; c <= t.endRow; c++)
+-        k.add(c);
++        h.add(c);
+     }
+     if (this.selectionManager) {
+       const t = this.selectionManager.getDirtySelectionRows();
+       if (t.size > 0) {
+         for (const c of t)
+-          k.add(c);
++          h.add(c);
+         this.selectionManager.clearDirtySelectionRows();
+       }
+     }
+-    const M = /* @__PURE__ */ new Set(), a = this.hoveredHyperlinkId !== this.previousHoveredHyperlinkId, h = JSON.stringify(this.hoveredLinkRange) !== JSON.stringify(this.previousHoveredLinkRange);
++    const M = /* @__PURE__ */ new Set(), a = this.hoveredHyperlinkId !== this.previousHoveredHyperlinkId, k = JSON.stringify(this.hoveredLinkRange) !== JSON.stringify(this.previousHoveredLinkRange);
+     if (a) {
+       for (let t = 0; t < D.rows; t++) {
+         let c = null;
+@@ -1448,7 +1461,7 @@ class $ {
+       }
+       this.previousHoveredHyperlinkId = this.hoveredHyperlinkId;
+     }
+-    if (h) {
++    if (k) {
+       if (this.previousHoveredLinkRange)
+         for (let t = this.previousHoveredLinkRange.startY; t <= this.previousHoveredLinkRange.endY; t++)
+           M.add(t);
+@@ -1459,7 +1472,7 @@ class $ {
+     }
+     const G = /* @__PURE__ */ new Set();
+     for (let t = 0; t < D.rows; t++)
+-      (g > 0 ? !0 : B || A.isRowDirty(t) || k.has(t) || M.has(t)) && (G.add(t), t > 0 && G.add(t - 1), t < D.rows - 1 && G.add(t + 1));
++      (g > 0 ? !0 : B || A.isRowDirty(t) || h.has(t) || M.has(t)) && (G.add(t), t > 0 && G.add(t - 1), t < D.rows - 1 && G.add(t + 1));
+     for (let t = 0; t < D.rows; t++) {
+       if (!G.has(t))
+         continue;
+@@ -1520,7 +1533,7 @@ class $ {
+    * Selection foreground color is applied here to match the selection background.
+    */
+   renderCellText(A, B, g) {
+-    var k;
++    var h;
+     const E = B * this.metrics.width, C = g * this.metrics.height, I = this.metrics.width * A.width;
+     if (A.flags & e.INVISIBLE)
+       return;
+@@ -1529,13 +1542,13 @@ class $ {
+     if (A.flags & e.ITALIC && (i += "italic "), A.flags & e.BOLD && (i += "bold "), this.ctx.font = `${i}${this.fontSize}px ${this.fontFamily}`, D)
+       this.ctx.fillStyle = this.theme.selectionForeground;
+     else {
+-      let M = A.fg_r, a = A.fg_g, h = A.fg_b;
+-      A.flags & e.INVERSE && (M = A.bg_r, a = A.bg_g, h = A.bg_b), this.ctx.fillStyle = this.rgbToCSS(M, a, h);
++      let M = A.fg_r, a = A.fg_g, k = A.fg_b;
++      A.flags & e.INVERSE && (M = A.bg_r, a = A.bg_g, k = A.bg_b), this.ctx.fillStyle = this.rgbToCSS(M, a, k);
+     }
+     A.flags & e.FAINT && (this.ctx.globalAlpha = 0.5);
+     const w = E, s = C + this.metrics.baseline;
+     let N;
+-    if (A.grapheme_len > 0 && ((k = this.currentBuffer) != null && k.getGraphemeString) ? N = this.currentBuffer.getGraphemeString(g, B) : N = String.fromCodePoint(A.codepoint || 32), this.ctx.fillText(N, w, s), A.flags & e.FAINT && (this.ctx.globalAlpha = 1), A.flags & e.UNDERLINE) {
++    if (A.grapheme_len > 0 && ((h = this.currentBuffer) != null && h.getGraphemeString) ? N = this.currentBuffer.getGraphemeString(g, B) : N = String.fromCodePoint(A.codepoint || 32), this.ctx.fillText(N, w, s), A.flags & e.FAINT && (this.ctx.globalAlpha = 1), A.flags & e.UNDERLINE) {
+       const M = C + this.metrics.baseline + 2;
+       this.ctx.strokeStyle = this.ctx.fillStyle, this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(E, M), this.ctx.lineTo(E + I, M), this.ctx.stroke();
+     }
+@@ -1550,8 +1563,8 @@ class $ {
+     if (this.hoveredLinkRange) {
+       const M = this.hoveredLinkRange;
+       if (g === M.startY && B >= M.startX && (g < M.endY || B <= M.endX) || g > M.startY && g < M.endY || g === M.endY && B <= M.endX && (g > M.startY || B >= M.startX)) {
+-        const h = C + this.metrics.baseline + 2;
+-        this.ctx.strokeStyle = "#4A90E2", this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(E, h), this.ctx.lineTo(E + I, h), this.ctx.stroke();
++        const k = C + this.metrics.baseline + 2;
++        this.ctx.strokeStyle = "#4A90E2", this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(E, k), this.ctx.lineTo(E + I, k), this.ctx.stroke();
+       }
+     }
+   }
+@@ -1652,10 +1665,10 @@ class $ {
+     const C = this.ctx, I = this.canvas.height / this.devicePixelRatio, D = this.canvas.width / this.devicePixelRatio, i = 8, w = D - i - 4, s = 4, N = I - s * 2;
+     if (C.fillStyle = this.theme.background, C.fillRect(w - 2, 0, i + 6, I), E <= 0 || B === 0)
+       return;
+-    const k = B + g, M = Math.max(20, g / k * N), a = A / B, h = s + (N - M) * (1 - a);
++    const h = B + g, M = Math.max(20, g / h * N), a = A / B, k = s + (N - M) * (1 - a);
+     C.fillStyle = `rgba(128, 128, 128, ${0.1 * E})`, C.fillRect(w, s, i, N);
+     const U = A > 0 ? 0.5 : 0.3;
+-    C.fillStyle = `rgba(128, 128, 128, ${U * E})`, C.fillRect(w, h, i, M);
++    C.fillStyle = `rgba(128, 128, 128, ${U * E})`, C.fillRect(w, k, i, M);
+   }
+   getMetrics() {
+     return { ...this.metrics };
+@@ -1724,7 +1737,7 @@ class $ {
+ const L = class Y {
+   // ms between scroll steps
+   constructor(A, B, g, E) {
+-    this.selectionStart = null, this.selectionEnd = null, this.isSelecting = !1, this.mouseDownTarget = null, this.dirtySelectionRows = /* @__PURE__ */ new Set(), this.selectionChangedEmitter = new J(), this.boundMouseUpHandler = null, this.boundContextMenuHandler = null, this.boundClickHandler = null, this.boundDocumentMouseMoveHandler = null, this.autoScrollInterval = null, this.autoScrollDirection = 0, this.terminal = A, this.renderer = B, this.wasmTerm = g, this.textarea = E, this.attachEventListeners();
++    this.selectionStart = null, this.selectionEnd = null, this.isSelecting = !1, this.mouseDownTarget = null, this.dirtySelectionRows = /* @__PURE__ */ new Set(), this.selectionChangedEmitter = new J(), this.boundMouseUpHandler = null, this.boundContextMenuHandler = null, this.boundClickHandler = null, this.boundDocumentMouseDownHandler = null, this.boundDocumentMouseMoveHandler = null, this.autoScrollInterval = null, this.autoScrollDirection = 0, this.terminal = A, this.renderer = B, this.wasmTerm = g, this.textarea = E, this.attachEventListeners();
+   }
+   // pixels from edge to trigger scroll
+   /**
+@@ -1774,25 +1787,25 @@ const L = class Y {
+         continue;
+       let w = -1;
+       const s = D === B ? A : 0, N = D === E ? g : i.length - 1;
+-      let k = "";
++      let h = "";
+       for (let M = s; M <= N; M++) {
+         const a = i[M];
+         if (a && a.codepoint !== 0) {
+-          let h;
++          let k;
+           if (a.grapheme_len > 0)
+             if (D < C)
+-              h = this.wasmTerm.getScrollbackGraphemeString(D, M);
++              k = this.wasmTerm.getScrollbackGraphemeString(D, M);
+             else {
+               const G = D - C;
+-              h = this.wasmTerm.getGraphemeString(G, M);
++              k = this.wasmTerm.getGraphemeString(G, M);
+             }
+           else
+-            h = String.fromCodePoint(a.codepoint);
+-          k += h, h.trim() && (w = k.length);
++            k = String.fromCodePoint(a.codepoint);
++          h += k, k.trim() && (w = h.length);
+         } else
+-          k += " ";
++          h += " ";
+       }
+-      w >= 0 ? k = k.substring(0, w) : k = "", I += k, D < E && (I += `
++      w >= 0 ? h = h.substring(0, w) : h = "", I += h, D < E && (I += `
+ `);
+     }
+     return I;
+@@ -1900,7 +1913,7 @@ const L = class Y {
     * Cleanup resources
     */
    dispose() {
-+    document.removeEventListener("mousedown", this.boundDocumentMouseDownHandler);
-+    this.boundDocumentMouseDownHandler = null;
-+    this.mouseDownTarget = null;
-     this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
+-    this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
++    this.boundDocumentMouseDownHandler && (document.removeEventListener("mousedown", this.boundDocumentMouseDownHandler), this.boundDocumentMouseDownHandler = null), this.mouseDownTarget = null, this.selectionChangedEmitter.dispose(), this.stopAutoScroll(), this.boundMouseUpHandler && (document.removeEventListener("mouseup", this.boundMouseUpHandler), this.boundMouseUpHandler = null), this.boundDocumentMouseMoveHandler && (document.removeEventListener("mousemove", this.boundDocumentMouseMoveHandler), this.boundDocumentMouseMoveHandler = null), this.boundContextMenuHandler && (this.renderer.getCanvas().removeEventListener("contextmenu", this.boundContextMenuHandler), this.boundContextMenuHandler = null), this.boundClickHandler && (document.removeEventListener("click", this.boundClickHandler), this.boundClickHandler = null);
    }
    // ==========================================================================
-@@ -1940,9 +1943,9 @@ const L = class Y {
+   // Private Methods
+@@ -1940,9 +1953,9 @@ const L = class Y {
            this.selectionEnd = { col: i.col, absoluteRow: w }, this.requestRender();
          }
        }
@@ -24,16 +378,17 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
        if (this.isSelecting) {
          this.isSelecting = !1, this.stopAutoScroll();
          const g = this.getSelection();
-@@ -2070,21 +2073,25 @@ const L = class Y {
+@@ -2070,21 +2083,23 @@ const L = class Y {
     * Copy text to clipboard
     */
    async copyToClipboard(A) {
-+    let copied = false;
++    var g, E;
++    let B = !1;
      if (navigator.clipboard && navigator.clipboard.writeText)
        try {
-         await navigator.clipboard.writeText(A);
+-        await navigator.clipboard.writeText(A);
 -        return;
-+        copied = true;
++        await navigator.clipboard.writeText(A), B = !0;
        } catch {
        }
 -    const B = document.activeElement;
@@ -44,22 +399,51 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
 -      B && B.focus(), E || console.error("❌ execCommand copy failed");
 -    } catch (g) {
 -      console.error("❌ Fallback copy failed:", g), B && B.focus();
-+    if (!copied) {
-+      const B = document.activeElement;
++    if (!B) {
++      const C = document.activeElement;
 +      try {
-+        const g = this.textarea;
-+        g.value = A, g.style.position = "fixed", g.style.left = "-9999px", g.style.top = "0", g.style.width = "1px", g.style.height = "1px", g.style.opacity = "0", g.focus(), g.select(), g.setSelectionRange(0, A.length);
-+        copied = document.execCommand("copy");
-+        B && B.focus(), copied || console.error("❌ execCommand copy failed");
-+      } catch (g) {
-+        console.error("❌ Fallback copy failed:", g), B && B.focus();
++        const I = this.textarea;
++        I.value = A, I.style.position = "fixed", I.style.left = "-9999px", I.style.top = "0", I.style.width = "1px", I.style.height = "1px", I.style.opacity = "0", I.focus(), I.select(), I.setSelectionRange(0, A.length), B = document.execCommand("copy"), C && C.focus(), B || console.error("❌ execCommand copy failed");
++      } catch (I) {
++        console.error("❌ Fallback copy failed:", I), C && C.focus();
 +      }
      }
-+    if (copied) this.terminal.options.onCopy?.();
++    B && ((E = (g = this.terminal.options).onCopy) == null || E.call(g));
    }
    /**
     * Request a render update (triggers selection overlay redraw)
-@@ -2206,6 +2213,7 @@ class IA {
+@@ -2152,8 +2167,8 @@ class IA {
+         }
+       else
+         w = i + D;
+-      const k = await this.linkDetector.getLinkAt(C, w);
+-      k && (k.activate(g), (g.ctrlKey || g.metaKey) && g.preventDefault());
++      const h = await this.linkDetector.getLinkAt(C, w);
++      h && (h.activate(g), (g.ctrlKey || g.metaKey) && g.preventDefault());
+     }, this.handleWheel = (g) => {
+       var C, I, D;
+       if (g.preventDefault(), g.stopPropagation(), this.customWheelEventHandler && this.customWheelEventHandler(g))
+@@ -2180,15 +2195,15 @@ class IA {
+       const E = this.wasmTerm.getScrollbackLength();
+       if (E === 0)
+         return;
+-      const C = this.canvas.getBoundingClientRect(), I = g.clientX - C.left, D = g.clientY - C.top, i = C.width, w = C.height, s = 8, N = i - s - 4, k = 4;
++      const C = this.canvas.getBoundingClientRect(), I = g.clientX - C.left, D = g.clientY - C.top, i = C.width, w = C.height, s = 8, N = i - s - 4, h = 4;
+       if (I >= N && I <= N + s) {
+         g.preventDefault(), g.stopPropagation(), g.stopImmediatePropagation();
+-        const M = w - k * 2, a = this.rows, h = E + a, G = Math.max(20, a / h * M), U = this.viewportY / E, t = k + (M - G) * (1 - U);
++        const M = w - h * 2, a = this.rows, k = E + a, G = Math.max(20, a / k * M), U = this.viewportY / E, t = h + (M - G) * (1 - U);
+         if (D >= t && D <= t + G)
+           this.isDraggingScrollbar = !0, this.scrollbarDragStart = D, this.scrollbarDragStartViewportY = this.viewportY, this.canvas && (this.canvas.style.userSelect = "none", this.canvas.style.webkitUserSelect = "none");
+         else {
+-          const F = 1 - (D - k) / M, S = Math.round(F * E);
+-          this.scrollToLine(Math.max(0, Math.min(E, S)));
++          const F = 1 - (D - h) / M, n = Math.round(F * E);
++          this.scrollToLine(Math.max(0, Math.min(E, n)));
+         }
+       }
+     }, this.handleMouseUp = () => {
+@@ -2206,6 +2221,7 @@ class IA {
        allowTransparency: A.allowTransparency ?? !1,
        convertEol: A.convertEol ?? !1,
        disableStdin: A.disableStdin ?? !1,
@@ -67,16 +451,137 @@ index a4ca427b95288e70c782ce303013cd644893dcec..b92117bb878ba7f42b75f12d51268805
        smoothScrollDuration: A.smoothScrollDuration ?? 100
        // Default: 100ms smooth scroll
      };
+@@ -2327,7 +2343,7 @@ class IA {
+       throw new Error("Terminal has been disposed");
+     this.element = A, this.isOpen = !0;
+     try {
+-      A.hasAttribute("tabindex") || A.setAttribute("tabindex", "0"), A.setAttribute("contenteditable", "true"), A.addEventListener("beforeinput", (E) => E.preventDefault()), A.setAttribute("role", "textbox"), A.setAttribute("aria-label", "Terminal input"), A.setAttribute("aria-multiline", "true");
++      A.hasAttribute("tabindex") || A.setAttribute("tabindex", "0"), A.setAttribute("contenteditable", "true"), A.setAttribute("role", "textbox"), A.setAttribute("aria-label", "Terminal input"), A.setAttribute("aria-multiline", "true");
+       const B = this.buildWasmConfig();
+       this.wasmTerm = this.ghostty.createTerminal(this.cols, this.rows, B), this.canvas = document.createElement("canvas"), this.canvas.style.display = "block", A.appendChild(this.canvas), this.textarea = document.createElement("textarea"), this.textarea.setAttribute("autocorrect", "off"), this.textarea.setAttribute("autocapitalize", "off"), this.textarea.setAttribute("spellcheck", "false"), this.textarea.setAttribute("tabindex", "0"), this.textarea.setAttribute("aria-label", "Terminal input"), this.textarea.style.position = "absolute", this.textarea.style.left = "0", this.textarea.style.top = "0", this.textarea.style.width = "1px", this.textarea.style.height = "1px", this.textarea.style.padding = "0", this.textarea.style.border = "none", this.textarea.style.margin = "0", this.textarea.style.opacity = "0", this.textarea.style.clipPath = "inset(50%)", this.textarea.style.overflow = "hidden", this.textarea.style.whiteSpace = "nowrap", this.textarea.style.resize = "none", A.appendChild(this.textarea);
+       const g = this.textarea;
+@@ -2685,9 +2701,9 @@ class IA {
+     let I = 0, D = null;
+     const i = this.getViewportY(), w = Math.max(0, Math.floor(i));
+     if (w > 0) {
+-      const h = this.wasmTerm.getScrollbackLength();
++      const k = this.wasmTerm.getScrollbackLength();
+       if (C < w) {
+-        const G = h - w + C;
++        const G = k - w + C;
+         D = this.wasmTerm.getScrollbackLine(G);
+       } else {
+         const G = C - w;
+@@ -2699,32 +2715,32 @@ class IA {
+     const s = this.renderer.hoveredHyperlinkId || 0;
+     I !== s && this.renderer.setHoveredHyperlinkId(I);
+     const N = this.wasmTerm.getScrollbackLength();
+-    let k;
++    let h;
+     const M = this.getViewportY(), a = Math.max(0, Math.floor(M));
+     if (a > 0)
+       if (C < a)
+-        k = N - a + C;
++        h = N - a + C;
+       else {
+-        const h = C - a;
+-        k = N + h;
++        const k = C - a;
++        h = N + k;
+       }
+     else
+-      k = N + C;
+-    this.linkDetector.getLinkAt(g, k).then((h) => {
++      h = N + C;
++    this.linkDetector.getLinkAt(g, h).then((k) => {
+       var G, U, t, c;
+-      if (h !== this.currentHoveredLink && ((U = (G = this.currentHoveredLink) == null ? void 0 : G.hover) == null || U.call(G, !1), this.currentHoveredLink = h, (t = h == null ? void 0 : h.hover) == null || t.call(h, !0), this.element && (this.element.style.cursor = h ? "pointer" : "text"), this.renderer))
+-        if (h) {
+-          const F = ((c = this.wasmTerm) == null ? void 0 : c.getScrollbackLength()) || 0, S = this.getViewportY(), x = Math.max(0, Math.floor(S)), p = h.range.start.y - F + x, T = h.range.end.y - F + x;
++      if (k !== this.currentHoveredLink && ((U = (G = this.currentHoveredLink) == null ? void 0 : G.hover) == null || U.call(G, !1), this.currentHoveredLink = k, (t = k == null ? void 0 : k.hover) == null || t.call(k, !0), this.element && (this.element.style.cursor = k ? "pointer" : "text"), this.renderer))
++        if (k) {
++          const F = ((c = this.wasmTerm) == null ? void 0 : c.getScrollbackLength()) || 0, n = this.getViewportY(), x = Math.max(0, Math.floor(n)), p = k.range.start.y - F + x, T = k.range.end.y - F + x;
+           p < this.rows && T >= 0 ? this.renderer.setHoveredLinkRange({
+-            startX: h.range.start.x,
++            startX: k.range.start.x,
+             startY: Math.max(0, p),
+-            endX: h.range.end.x,
++            endX: k.range.end.x,
+             endY: Math.min(this.rows - 1, T)
+           }) : this.renderer.setHoveredLinkRange(null);
+         } else
+           this.renderer.setHoveredLinkRange(null);
+-    }).catch((h) => {
+-      console.warn("Link detection error:", h);
++    }).catch((k) => {
++      console.warn("Link detection error:", k);
+     });
+   }
+   /**
+@@ -2736,7 +2752,7 @@ class IA {
+     const B = this.wasmTerm.getScrollbackLength();
+     if (B === 0)
+       return;
+-    const g = this.canvas.getBoundingClientRect(), C = A.clientY - g.top - this.scrollbarDragStart, i = g.height - 4 * 2, w = this.rows, s = B + w, N = Math.max(20, w / s * i), k = -C / (i - N), M = Math.round(k * B), a = this.scrollbarDragStartViewportY + M;
++    const g = this.canvas.getBoundingClientRect(), C = A.clientY - g.top - this.scrollbarDragStart, i = g.height - 4 * 2, w = this.rows, s = B + w, N = Math.max(20, w / s * i), h = -C / (i - N), M = Math.round(h * B), a = this.scrollbarDragStartViewportY + M;
+     this.scrollToLine(Math.max(0, Math.min(B, a)));
+   }
+   /**
+@@ -2902,8 +2918,8 @@ class DA {
+     const C = window.getComputedStyle(E), I = Number.parseInt(C.getPropertyValue("padding-top")) || 0, D = Number.parseInt(C.getPropertyValue("padding-bottom")) || 0, i = Number.parseInt(C.getPropertyValue("padding-left")) || 0, w = Number.parseInt(C.getPropertyValue("padding-right")) || 0, s = E.clientWidth, N = E.clientHeight;
+     if (s === 0 || N === 0)
+       return;
+-    const k = s - i - w - gA, M = N - I - D, a = Math.max(QA, Math.floor(k / g.width)), h = Math.max(BA, Math.floor(M / g.height));
+-    return { cols: a, rows: h };
++    const h = s - i - w - gA, M = N - I - D, a = Math.max(QA, Math.floor(h / g.width)), k = Math.max(BA, Math.floor(M / g.height));
++    return { cols: a, rows: k };
+   }
+   /**
+    * Observe the terminal's container for resize events
+@@ -2952,7 +2968,7 @@ export {
+   W as GhosttyTerminal,
+   P as InputHandler,
+   V as KeyEncoder,
+-  H as KeyEncoderOption,
++  O as KeyEncoderOption,
+   v as LinkDetector,
+   X as OSC8LinkProvider,
+   AA as SelectionManager,
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 9a381e807fd75ed7ea1c98003974b37ced9bb828..229611a67a422cbf8278f819b014d381159a4a7a 100644
+index 9a381e807fd75ed7ea1c98003974b37ced9bb828..14387301e5c2321e2c452b1d47e8a061402528c5 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -891,6 +891,8 @@ export declare interface ITerminalOptions {
-     scrollback?: number;
-     fontSize?: number;
-     fontFamily?: string;
+@@ -718,6 +718,8 @@ export declare class InputHandler {
+     private compositionStartListener;
+     private compositionUpdateListener;
+     private compositionEndListener;
++    private beforeInputListener;
++    private pendingTextInput;
+     private isComposing;
+     private isDisposed;
+     /**
+@@ -762,6 +764,7 @@ export declare class InputHandler {
+      * @param event - KeyboardEvent
+      */
+     private handleKeyDown;
++    private handleBeforeInput;
+     /**
+      * Handle paste event from clipboard
+      * @param event - ClipboardEvent
+@@ -883,6 +886,8 @@ declare interface ITerminalForUrlProvider {
+ }
+
+ export declare interface ITerminalOptions {
 +    /** Called only after selection text was successfully written to the clipboard. */
 +    onCopy?: () => void;
-     allowTransparency?: boolean;
-     convertEol?: boolean;
-     disableStdin?: boolean;
+     cols?: number;
+     rows?: number;
+     cursorBlink?: boolean;
+@@ -1320,6 +1325,7 @@ export declare class SelectionManager {
+     private boundMouseUpHandler;
+     private boundContextMenuHandler;
+     private boundClickHandler;
++    private boundDocumentMouseDownHandler;
+     private boundDocumentMouseMoveHandler;
+     private autoScrollInterval;
+     private autoScrollDirection;
