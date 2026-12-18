@@ -75,7 +75,6 @@ function SkillReadStatus(props: {
   );
 }
 
-/** Delegates transcript intent while the shared hovercard owns its portal and focus. */
 export function createSkillFileHovercard(props: {
   client: GatewayBrowserClient | null;
   agentId?: string;
@@ -142,7 +141,6 @@ export function createSkillFileHovercard(props: {
         true,
       );
       const stopEscape = listen(document, "keydown", hovercard.handleEscape, true);
-      // Mount can retire an ineligible trigger before its Solid root exists.
       let dispose: (() => void) | undefined = undefined;
       hovercard.mount(next, card, "vertical", true, () => {
         stopLeave();
@@ -249,7 +247,6 @@ export function createSkillFileHovercard(props: {
       listen(host, "focusin", { handleEvent: onFocusIn }),
       listen(host, "focusout", onFocusOut),
       listen(host, "keydown", { handleEvent: onKeyDown }, true),
-      // Installed skill paths can be outside the workspace. Capture before its file handler.
       listen(host, "click", { handleEvent: onClick }, true),
     ];
     return () => {

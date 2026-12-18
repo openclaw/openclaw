@@ -1,15 +1,3 @@
-/**
- * Owner-decision microbenchmark; no provider calls, plugin loading, or Gateway RPCs.
- * Run each revision with a fresh process and isolated OPENCLAW_STATE_DIR:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/auth-availability-invalidation-measure.ts
- *   --mode timing --iterations 4000
- * Repeat with --mode allocation. Alternate base/candidate launches; compare absolute CPU and
- * sampled allocation per event. For a frozen baseline module in this checkout, pass --source
- * <file-adjacent-to-prepared-model-runtime-auth-publication.ts>; relative imports must stay valid.
- * The fixture has four configured owners and 40 plugin descriptors. It measures invalidation
- * decisions and retirement notifications only, including restoring a retired fixture owner to
- * a ready state for the next event. It does not model the much larger avoided plugin rebuilds.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -22,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { PreparedModelRuntimeOwner } from "../../src/agents/prepared-model-runtime.types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -104,7 +93,6 @@ function run(count: number) {
     });
     invalidatedOwners += result.invalidatedOwners.length;
     for (const owner of result.invalidatedOwners) {
-      // Fixture restoration only: actual publication/plugin preparation is deliberately excluded.
       owner.needsRefresh = false;
       owner.refreshError = undefined;
       observeRetirement(owner);
@@ -123,12 +111,7 @@ const observer = new PerformanceObserver((list) => {
 });
 try {
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   } else {
     observer.observe({ entryTypes: ["gc"] });
   }

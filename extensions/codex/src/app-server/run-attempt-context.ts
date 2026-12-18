@@ -31,6 +31,7 @@ import {
   buildDeveloperInstructions,
   resolveCodexOpenClawBaseInstructions,
 } from "./thread-prompt.js";
+import { CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG } from "./thread-requests.js";
 
 export async function prepareCodexAttemptContext(
   runtime: CodexAttemptRuntime,
@@ -39,6 +40,7 @@ export async function prepareCodexAttemptContext(
   const {
     connection,
     runtimeParams,
+    preparedRuntimePrompt,
     effectiveContextWindowInfo,
     effectiveContextTokenBudget,
     effectiveRuntimeProviderId,
@@ -71,7 +73,6 @@ export async function prepareCodexAttemptContext(
     const messages = await readMirroredSessionHistoryMessages({
       ...activeTranscriptTarget,
       signal: connection.runAbortController.signal,
-      contextTokenBudget: effectiveContextTokenBudget,
       ...(transcriptReadFence ? { admission: transcriptReadFence } : {}),
     });
     connection.runAbortController.signal.throwIfAborted();
@@ -107,14 +108,13 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionId: params.sessionId,
     workspaceDir: params.workspaceDir,
-    // Native-owned models are confirmed after startup; hooks must not publish
-    // stale bindings or private transport overrides as the selected model.
     ...(!usesSupervisionConnection &&
     connection.mutable.startupBinding?.preserveNativeModel !== true
       ? { modelProviderId: params.provider, modelId: params.modelId }
       : {}),
     trigger: params.trigger,
     inputProvenance: params.inputProvenance,
+    requesterDeviceId: params.approvalReviewerDeviceId,
     ...buildAgentHookContextChannelFields({
       sessionKey: contextSessionKey,
       messageChannel: params.messageChannel,
@@ -125,10 +125,12 @@ export async function prepareCodexAttemptContext(
       agentAccountId: params.agentAccountId,
     }),
     channelContext: params.channelContext,
-    // Prompt hooks (Active Memory recall) need the turn's host-resolved memory audience,
-    // as dynamic tools already receive it; the shared hook builder adds its currency guard.
     ...(params.memoryAudience ? { memoryAudience: params.memoryAudience } : {}),
     sandboxed: sandbox?.enabled === true,
+    readOnly:
+      params.hostCapabilities.readOnly !== false ||
+      connection.sessionPermissionPolicy?.mode === "read-only" ||
+      connection.appServer.sandbox === "read-only",
     ...hookContextWindowFields,
   };
   const hookRunner = getAgentHarnessHookRunner();
@@ -167,7 +169,6 @@ export async function prepareCodexAttemptContext(
     });
     historyState.messages = (await readFencedHistory()) ?? historyState.messages;
   }
-  // The admission fence intentionally excludes this logical turn's committed results.
   historyState.messages.push(...(params.pluginRuntimeRefreshMessages ?? []));
   const workspaceBootstrapContext = await buildCodexWorkspaceBootstrapContext({
     params: runtimeParams,
@@ -179,6 +180,11 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionAgentId,
     tools: toolBridge.availableSpecs,
+    nativeFileTools: runtime.nativeToolSurfaceEnabled
+      ? hookContext.readOnly
+        ? ["read"]
+        : ["read", "apply_patch"]
+      : [],
     ringZeroActive:
       isHostScopedAgentToolActive("openclaw") &&
       isSystemAgentOnlyCodexDynamicToolAllowlist(runtimeParams.toolsAllow),
@@ -189,30 +195,29 @@ export async function prepareCodexAttemptContext(
     attempt: runtimeParams,
     skillsPrompt: params.skillsSnapshot?.prompt,
     dynamicTools: toolBridge.availableSpecs,
+    remoteWorkspaceRoot: connection.appServer.remoteWorkspaceRoot,
   });
-  // This section uses the existing native thread carrier only when there is no
-  // managed parent-local inference route; it is separate from immutable policy.
   const refreshableInstructions =
     joinPresentSections(
       skillsInstructions,
       workspaceBootstrapContext.sharedPersonaInstructions,
       workspaceBootstrapContext.memoryInstructions,
+      workspaceBootstrapContext.sessionProjectGuidance,
     ) || undefined;
   const baseDeveloperInstructions = joinPresentSections(
     buildDeveloperInstructions(runtimeParams, {
-      // The lifecycle restores this section to creation policy if no relay is selected.
       omitConversationTurnContext: true,
       dynamicTools: toolBridge.specs,
-      nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled,
+      nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled && !attemptTools.directToolEndpoint,
       nativeCodeModeOnlyEnabled:
         runtime.nativeToolSurfaceEnabled && connection.appServer.codeModeOnly,
     }),
     agentWorkspaceDeveloperInstructions,
   );
-  // Pre-startup estimate of the base the thread lifecycle places, for history budgets and
-  // early reports. Reports adopt the lifecycle's own render once the thread is ready.
   const startupBinding = connection.mutable.startupBinding;
   const openClawBaseInstructions = resolveCodexOpenClawBaseInstructions(runtimeParams, {
+    preparedRuntimePrompt,
+    config: attemptTools.directToolEndpoint ? CODEX_DIRECT_TOOL_ENDPOINT_THREAD_CONFIG : undefined,
     dynamicTools: toolBridge.specs,
     nativeCodeModeEnabled: runtime.nativeToolSurfaceEnabled,
     nativeModelProvider:
@@ -254,9 +259,6 @@ export async function prepareCodexAttemptContext(
     contextEngineProjection: undefined,
     historyBootstrapItems: undefined,
     historyDeltaItems: undefined,
-    // Set by the no-engine continuity appliers; gates calibration recording so a
-    // dense direct or active-engine prompt can never persist a density sample
-    // that later shrinks continuity history it did not measure.
     noEngineContinuityProjectionApplied: false,
   };
   const codexContextProjectionMaxChars = resolveCodexContextEngineProjectionMaxChars({

@@ -52,14 +52,14 @@ export function createSlackNativeProgressTransport(params: {
     const startPromise = delivery.startStream({
       threadTs: streamThreadTs,
       ...(update.text ? { text: update.text } : {}),
-      ...(update.chunks?.length ? { chunks: update.chunks } : {}),
+      ...(update.chunks ? { chunks: update.chunks } : {}),
       taskDisplayMode: "plan",
     });
     delivery.nativeProgressStreamStartPromise = startPromise;
     try {
       await startPromise;
       const delivered = markDelivered(streamThreadTs);
-      return update.chunks?.length ? delivered : true;
+      return update.chunks ? delivered : true;
     } finally {
       delivery.nativeProgressStreamStartPromise = null;
     }
@@ -70,13 +70,13 @@ export function createSlackNativeProgressTransport(params: {
     chunks?: AnyChunk[];
   }): Promise<boolean | "rotated"> => {
     if (await delivery.rotateInterruptedStream()) {
-      // The caller must reconcile a full snapshot for the replacement stream.
       return "rotated";
     }
     const session = delivery.streamSession;
     if (!session) {
       return false;
     }
+    delivery.streamLedger.record(update);
     await appendSlackStream({
       session,
       ...(update.text ? { text: update.text } : {}),

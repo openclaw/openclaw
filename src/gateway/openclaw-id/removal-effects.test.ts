@@ -54,14 +54,12 @@ function run(runId: string, connectionId: string, progress: Progress, sessionKey
   ] as (typeof mocks.entries)[number];
 }
 
-// A connection the tunnel child relayed; `closed` once its socket went away.
 function relayed(connId: string, peerKey: string, closed: boolean) {
   const controller = new AbortController();
   recordOpenClawIdTunnelConnection(connId, peerKey, controller.signal);
   if (closed) {
     controller.abort();
   }
-  return controller;
 }
 
 function effectsOver(clients: unknown[]) {
@@ -92,14 +90,11 @@ afterEach(() => {
 });
 
 describe("removal effects", () => {
-  // Spec section 11 #12: removing a member mid-run cancels the run through the
-  // ordinary Stop path, which keeps the transcript up to the cut.
   it("stops only the removed member's active runs, then closes its sessions", async () => {
     const effects = effectsOver([
       client("c-bob", BOB),
       client("c-alice", ALICE),
       client("c-local"),
-      // Independently authenticated connections of the same person stay untouched.
       {
         connId: "c-bob-access",
         internal: {},
@@ -129,14 +124,17 @@ describe("removal effects", () => {
     effects.closeConnections(connections);
     expect(mocks.invalidate).toHaveBeenCalledWith(
       expect.objectContaining({ connId: "c-bob" }),
-      expect.objectContaining({ reason: "openclaw-id-removed", code: 1008 }),
+      expect.objectContaining({
+        reason: "openclaw-id-removed",
+        code: 1008,
+        message: "removed from this claw",
+      }),
     );
     expect(mocks.invalidate).toHaveBeenCalledTimes(1);
     await effects.revokeDeviceTokens([{ deviceId: "bob-device", role: "operator" }]);
     expect(mocks.revoke).toHaveBeenCalledWith({ deviceId: "bob-device", role: "operator" });
   });
 
-  // OCF-210: a member who disconnects before removal keeps no runs alive.
   it("stops the runs and queued input of a member who disconnected before removal", async () => {
     relayed("c-bob-gone", BOB, true);
     mocks.entries = [
@@ -172,6 +170,17 @@ describe("removal effects", () => {
       expect.objectContaining({ connId: "c-bob-2" }),
       expect.anything(),
     );
+  });
+
+  it("closes a signed-out peer's connections with the sign-out reason", () => {
+    const effects = effectsOver([client("c-bob", BOB), client("c-alice", ALICE)]);
+    effects.closeConnections(effects.captureConnections([BOB]), "signed-out");
+    expect(mocks.invalidate).toHaveBeenCalledTimes(1);
+    expect(mocks.invalidate).toHaveBeenCalledWith(expect.objectContaining({ connId: "c-bob" }), {
+      reason: "openclaw-id-signed-out",
+      code: 1008,
+      message: "signed out of OpenClaw ID",
+    });
   });
 
   it("forgets a closed connection once none of its runs is unsettled", () => {

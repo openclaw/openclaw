@@ -55,7 +55,6 @@ async function expand(page: Page) {
     (selector) => document.querySelector(selector)?.getAttribute("aria-expanded") === "true",
     summarySelector,
   );
-  // The paired tool shell has the same entry ID; only the text bubble proves expansion.
   await page.locator(entrySelector(2)).waitFor({ state: "visible" });
   await frames(page);
 }
@@ -72,7 +71,6 @@ async function scroll(
     throw new Error("Completed-run transcript has no visible scrollport");
   }
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-  // Match the original long-session trajectory and native endpoint correction.
   await page.mouse.wheel(0, direction === "top" ? -1 : 1);
   const trajectory = await thread.evaluate(sampleTranscriptScrollFrames, {
     direction,
@@ -148,7 +146,6 @@ type WheelCapture = {
 };
 type WheelProbe = { finish: () => Promise<WheelCapture>; dispose: () => void };
 
-/** Geometry is optional for timing; rAF observations cannot prove compositor paint. */
 function installWheelProbe(
   element: HTMLElement | SVGElement,
   options: { direction: "top" | "bottom"; geometry: boolean },
@@ -188,7 +185,6 @@ function installWheelProbe(
       let coverage: number | undefined;
       if (options.geometry) {
         const viewport = element.getBoundingClientRect();
-        // Match the old trajectory's coverage scope; never lay out preparation descendants.
         const segments = rows
           .filter((row) => row.dataset.preparedRow !== "true")
           .map((row) => row.getBoundingClientRect())
@@ -229,7 +225,6 @@ function installWheelProbe(
         endTop: top,
         settled: stableFrames >= 8,
       };
-      // Filmstrip consumers can correlate these timestamps/offsets with captured pixels.
       Reflect.set(
         window,
         `__engineCompletedRunWheel${direction === "top" ? "Top" : "Bottom"}`,
@@ -286,7 +281,6 @@ async function wheelScroll(page: Page, direction: "top" | "bottom", geometryProb
         intervals.push(atMs - previousSend);
       }
       previousSend = atMs;
-      // As in paced gesture input, device cadence does not await renderer acknowledgement.
       deliveries.push(
         page.mouse.wheel(0, deltaY).then(
           () => {
@@ -320,16 +314,12 @@ async function wheelScroll(page: Page, direction: "top" | "bottom", geometryProb
       entry.scrollTop !== (capture.frames[index - 1]?.scrollTop ?? capture.startTop);
     const firstMovingFrame = capture.frames.findIndex(moved);
     const lastMovingFrame = capture.frames.findLastIndex(moved);
-    // Include stalls within the journey, but not stationary input after reaching
-    // an edge or the driver acknowledgement/stability tail.
     const activeFrames = capture.frames.slice(firstMovingFrame, lastMovingFrame + 1);
     if (activeFrames.length < 2) {
       throw new Error(
         `Completed-run ${direction} wheel input has too few browser frames to measure`,
       );
     }
-    // The first movement can follow a long stall; include its preceding rAF
-    // interval when present. The capture's first sample has no such interval.
     const gaps = capture.frames
       .slice(Math.max(1, firstMovingFrame), lastMovingFrame + 1)
       .map((entry) => entry.intervalMs)
@@ -400,7 +390,6 @@ async function wheelScroll(page: Page, direction: "top" | "bottom", geometryProb
   }
 }
 
-/** Same giant-run fixture and scroll protocol as the CDP-only long-session probe. */
 export function createEngineCompletedRunScenarios(
   baseUrl: string,
   geometryProbe = true,
@@ -411,7 +400,6 @@ export function createEngineCompletedRunScenarios(
       const route = controlUiSessionPath(sessionKey);
       const shared = {
         explicitOnly: true,
-        // Mobile WebKit cannot deliver the wheel input used by this trajectory.
         viewports: ["desktop"],
         route,
         initScript: engineProbeInitScript(),
@@ -439,12 +427,21 @@ export function createEngineCompletedRunScenarios(
         ...shared,
         id: `${id}-open`,
         navigation: "measured",
+        initScript: engineProbeInitScript(false, 0, entrySelector(messageCount)),
         expected: `Open the complete ${messageCount}-message ${kind}, with its tail and composer ready.`,
         prepare: async () => {},
         run: async (page) => {
           await page.goto(new URL(route, baseUrl).href, { waitUntil: "domcontentloaded" });
           await ready(page, sessionKey, messageCount);
-          return { messageCount, ...(await geometry(page)) };
+          const readiness = await page.evaluate(() => {
+            const timing: { transcriptMs: number; composerMs: number; readyMs: number } =
+              Reflect.get(window, "__engineBootReadiness");
+            if (!timing.readyMs) {
+              throw new Error("Completed-run readiness clock did not observe the visible tail");
+            }
+            return timing;
+          });
+          return { messageCount, ...readiness, ...(await geometry(page)) };
         },
       };
       const prepare = async (page: Page) => {

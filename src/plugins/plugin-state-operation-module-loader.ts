@@ -18,15 +18,22 @@ import {
   type PluginSdkResolutionPreference,
 } from "./sdk-alias.js";
 
-/** Select the same operation closure for inline and worker preparation. */
-export function resolveBundledPluginStateOperationCapture(params: {
+type OperationCaptureSource = {
   rootDir: string;
   source: string;
-}) {
+};
+
+function resolveOperationDirectory({ rootDir, source }: OperationCaptureSource) {
+  return isTypeScriptPackageEntry(source) ? rootDir : path.dirname(source);
+}
+
+function selectBundledPluginStateOperationCapture(
+  params: OperationCaptureSource,
+  operationDirectory: string,
+  directoryEntries: fs.Dirent[],
+) {
   const sourceFamily = isTypeScriptPackageEntry(params.source);
-  const operationDirectory = sourceFamily ? params.rootDir : path.dirname(params.source);
-  const entries = fs
-    .readdirSync(operationDirectory, { withFileTypes: true })
+  const entries = directoryEntries
     .filter(
       (entry) =>
         entry.isFile() &&
@@ -38,42 +45,67 @@ export function resolveBundledPluginStateOperationCapture(params: {
   if (entries.length === 0) {
     return undefined;
   }
-  // Keep shared build chunks in scope without making the capture an SDK host package.
   const hostRoot = !sourceFamily && resolveLoaderPackageRoot({ modulePath: params.source });
   const buildRoot =
     hostRoot &&
     ["dist", "dist-runtime"]
       .map((directory) => path.join(hostRoot, directory))
       .find((directory) => isPathInside(path.join(directory, "extensions"), operationDirectory));
-  return { rootDir: buildRoot || params.rootDir, source: entries, standalone: true as const };
+  return {
+    rootDir: buildRoot || params.rootDir,
+    source: entries,
+    standalone: true as const,
+    independentOperationSource: true as const,
+  };
 }
 
-/** Bundled worker modules share captured bytes across logical recovery of the same host code. */
+export function resolveBundledPluginStateOperationCapture(params: OperationCaptureSource) {
+  const directory = resolveOperationDirectory(params);
+  return selectBundledPluginStateOperationCapture(
+    params,
+    directory,
+    fs.readdirSync(directory, { withFileTypes: true }),
+  );
+}
+
+export async function resolveBundledPluginStateOperationCaptureAsync(
+  params: OperationCaptureSource,
+) {
+  const directory = resolveOperationDirectory(params);
+  return selectBundledPluginStateOperationCapture(
+    params,
+    directory,
+    await fs.promises.readdir(directory, { withFileTypes: true }),
+  );
+}
+
 export function captureBundledPluginStateOperationModules(params: {
   rootDir: string;
   source: string;
   devSourceRoot?: string | null;
   pluginSdkResolution?: PluginSdkResolutionPreference;
-  preparedArtifact?: PluginGenerationArtifact;
+  preparedArtifact?: { artifact: PluginGenerationArtifact; hostRoot?: string };
 }) {
   const capture = params.preparedArtifact
     ? undefined
     : resolveBundledPluginStateOperationCapture(params);
   const artifact =
-    params.preparedArtifact ??
+    params.preparedArtifact?.artifact ??
     (capture && capturePluginGenerationArtifact(capture.rootDir, capture.source));
   if (!artifact) {
     return undefined;
   }
   try {
-    const aliases = preparePluginLoaderAliases({
-      modulePath: params.source,
-      moduleUrl: import.meta.url,
-      devSourceRoot: params.devSourceRoot,
-      pluginSdkResolution: params.pluginSdkResolution,
-    });
-    if (aliases.packageRoot) {
-      artifact.linkHost(aliases.packageRoot);
+    if (!params.preparedArtifact?.hostRoot) {
+      const { packageRoot } = preparePluginLoaderAliases({
+        modulePath: params.source,
+        moduleUrl: import.meta.url,
+        devSourceRoot: params.devSourceRoot,
+        pluginSdkResolution: params.pluginSdkResolution,
+      });
+      if (packageRoot) {
+        artifact.linkHost(packageRoot);
+      }
     }
   } catch (error) {
     artifact.dispose();

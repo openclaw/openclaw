@@ -48,6 +48,33 @@ describe("projectProgressCardChannelUpdate", () => {
         explanation: "1/1 complete",
       },
     },
+    {
+      name: "parallel checklist",
+      input: {
+        plan: [
+          { step: "Plan", status: "completed" },
+          { step: "Worker A", status: "in_progress" },
+          { step: "Worker B", status: "in_progress" },
+          { step: "Worker C", status: "in_progress" },
+          { step: "Merge", status: "pending" },
+        ],
+      },
+      expected: {
+        steps: [
+          { step: "Plan", status: "completed" },
+          { step: "Worker A", status: "in_progress" },
+          { step: "Worker B", status: "in_progress" },
+          { step: "Worker C", status: "in_progress" },
+          { step: "Merge", status: "pending" },
+        ],
+        explanation: "1/5 complete",
+      },
+    },
+    {
+      name: "invalid status",
+      input: { plan: [{ step: "Ship", status: "running" }] },
+      expected: undefined,
+    },
     { name: "clear", input: {}, expected: { steps: [] } },
     { name: "invalid array", input: [], expected: undefined },
   ])("projects normalized $name input for every runtime producer", ({ input, expected }) => {

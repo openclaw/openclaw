@@ -9,18 +9,20 @@ import {
   onSettled,
   refresh,
 } from "solid-js";
+import type {
+  SkillLibraryEntry,
+  SkillLibraryFile,
+  SkillsLibraryListResult,
+  SkillsLibraryReadResult,
+  SkillsLibraryReceipt,
+  SkillsLibraryMutateParams,
+  SkillsLibraryUploadResult,
+} from "../../../../packages/gateway-protocol/src/index.ts";
 import {
-  type SkillLibraryEntry,
-  type SkillLibraryFile,
-  type SkillsLibraryListResult,
-  type SkillsLibraryReadResult,
-  type SkillsLibraryReceipt,
-  type SkillsLibraryMutateParams,
-  type SkillsLibraryUploadResult,
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
   SKILL_LIBRARY_MAX_FILE_BYTES,
   SKILL_LIBRARY_MAX_FILES,
-} from "../../../../packages/gateway-protocol/src/index.ts";
+} from "../../../../packages/gateway-protocol/src/skill-library-limits.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationConfigCapability } from "../../app/config.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -46,20 +48,20 @@ type LibraryExpectedChange = {
   skillId: string;
   values: Partial<Pick<SkillLibraryEntry, "enabled" | "shared">>;
 };
-export type LibraryDraft = {
+type LibraryDraft = {
   importedFiles?: boolean;
   entry: SkillLibraryEntry | null;
   slug: string;
   content: string;
+  baseContent: string;
   files: readonly Readonly<SkillLibraryFile>[];
   baseFiles: readonly Readonly<SkillLibraryFile>[];
   revisions: SkillsLibraryReadResult["revisions"];
   selectedFile: string;
+  removedFile?: { file: Readonly<SkillLibraryFile>; index: number };
   rollbackRevision: string;
-  dirty: boolean;
 };
 
-// The in-app dialog, not window.confirm: webviews without a dialog bridge answer that silently.
 function confirmDiscard(): Promise<boolean> {
   return showConfirmDialog({
     title: t("skillLibrary.discard"),
@@ -69,17 +71,31 @@ function confirmDiscard(): Promise<boolean> {
   });
 }
 
+function sameLibraryFile(a: SkillLibraryFile, b: SkillLibraryFile): boolean {
+  if (Boolean(a.executable) !== Boolean(b.executable)) {
+    return false;
+  }
+  if (a.encoding === b.encoding) {
+    return a.content === b.content;
+  }
+  const bytes = (file: SkillLibraryFile) =>
+    file.encoding === "base64"
+      ? file.content
+      : bytesToBase64(new TextEncoder().encode(file.content));
+  return bytes(a) === bytes(b);
+}
+
 function libraryDraft(read?: SkillsLibraryReadResult): LibraryDraft {
   return {
     entry: read ? read.entry : null,
     slug: read ? read.entry.slug : "",
     content: read ? read.content : "",
+    baseContent: read ? read.content : "",
     files: read ? read.files : [],
     baseFiles: read ? read.files : [],
     revisions: read ? read.revisions : [],
     selectedFile: "SKILL.md",
     rollbackRevision: "",
-    dirty: false,
   };
 }
 
@@ -91,7 +107,6 @@ export function createSkillLibrary(
   },
   config: () => ApplicationConfigCapability | undefined = () => undefined,
 ) {
-  // Drafts and write admission stay synchronous; Solid only observes the owner.
   const observation = observeState<{
     list: SkillsLibraryListResult | null;
     listRead: { completion: Promise<LibraryListOutcome> } | null;
@@ -120,6 +135,26 @@ export function createSkillLibrary(
     importSelection: [],
   });
   const data = observation.state;
+  function isDirty(): boolean {
+    const draft = observation.read().draft;
+    if (!draft) {
+      return false;
+    }
+    if (draft.slug !== (draft.entry?.slug ?? "") || draft.content !== draft.baseContent) {
+      return true;
+    }
+    if (draft.files === draft.baseFiles) {
+      return false;
+    }
+    if (draft.files.length !== draft.baseFiles.length) {
+      return true;
+    }
+    const base = new Map(draft.baseFiles.map((file) => [file.path, file]));
+    return draft.files.some((file) => {
+      const original = base.get(file.path);
+      return !original || !sameLibraryFile(file, original);
+    });
+  }
   const [local, setLocal] = createStore({ importOpen: false, newFilePath: "", query: "" });
   let lifetime = Promise.withResolvers<void>();
   const connectionScope = createMemo(
@@ -159,7 +194,6 @@ export function createSkillLibrary(
       affects(view.entries);
       affects(view.entry);
     }
-    // Retirement releases presentation; the caller still awaits the admitted write.
     yield Promise.race([pending, retired]);
     if (isCurrent(view, retired)) {
       yield Promise.all([refresh(view.entries), refresh(view.entry)]);
@@ -274,7 +308,6 @@ export function createSkillLibrary(
     const pending = settle(work, connection);
     if (view) {
       try {
-        // An owned caller may be disposed before its settle callback fires.
         await Promise.race([
           new Promise<void>((resolve) => {
             onSettled(resolve);
@@ -334,6 +367,7 @@ export function createSkillLibrary(
     local,
     setLocal,
     edit: observation.edit,
+    isDirty,
     setImportOpen,
     showWorkspace() {
       const view = observation.read().view;
@@ -383,7 +417,7 @@ export function createSkillLibrary(
       });
     },
     async close() {
-      if (data.busy || (data.draft?.dirty && !(await confirmDiscard()))) {
+      if (data.busy || (isDirty() && !(await confirmDiscard()))) {
         return;
       }
       data.draft = null;
@@ -394,7 +428,7 @@ export function createSkillLibrary(
       });
     },
     async open(skillId: string) {
-      if (data.draft?.dirty && !(await confirmDiscard())) {
+      if (isDirty() && !(await confirmDiscard())) {
         return;
       }
       const connection = gateway.capture();
@@ -409,7 +443,6 @@ export function createSkillLibrary(
               data.draft = libraryDraft(read);
             }
           });
-        // Only admitted reads publish a receipt; the mutable draft stays authoritative.
         data.detailRead = {
           completion: pending.then(
             () => null,
@@ -421,7 +454,7 @@ export function createSkillLibrary(
     },
     async save() {
       const draft = data.draft;
-      if (!draft || !canEdit()) {
+      if (!draft || !canEdit() || !isDirty()) {
         return;
       }
       await perform(async (connection) => {
@@ -430,16 +463,12 @@ export function createSkillLibrary(
         }
         const client = connection.client;
         const savedFiles = draft.files;
+        const savedContent = draft.content;
         const baseFiles = new Map(draft.baseFiles.map((file) => [file.path, file]));
         const retainFiles: string[] = [];
         const files = savedFiles.filter((file) => {
           const base = draft.entry ? baseFiles.get(file.path) : undefined;
-          if (
-            base &&
-            base.content === file.content &&
-            base.encoding === file.encoding &&
-            base.executable === file.executable
-          ) {
+          if (base && sameLibraryFile(file, base)) {
             retainFiles.push(file.path);
             return false;
           }
@@ -452,7 +481,7 @@ export function createSkillLibrary(
           ...(draft.entry ? { skillId: draft.entry.skillId } : {}),
           expectedRevision: draft.entry?.revision ?? null,
           slug: draft.slug,
-          content: draft.content,
+          content: savedContent,
           files,
           ...(retainFiles.length ? { retainFiles } : {}),
         });
@@ -461,8 +490,9 @@ export function createSkillLibrary(
         }
         draft.entry = receipt.entry;
         draft.baseFiles = savedFiles;
+        delete draft.removedFile;
+        draft.baseContent = savedContent;
         draft.importedFiles = false;
-        draft.dirty = false;
         draft.revisions = [
           { revision: receipt.entry.revision, createdAt: receipt.entry.updatedAt },
           ...draft.revisions.filter((item) => item.revision !== receipt.entry.revision),
@@ -473,7 +503,7 @@ export function createSkillLibrary(
     async mutate(operation: SkillsLibraryMutateParams["action"]) {
       const draft = data.draft;
       const entry = draft?.entry;
-      if (!draft || !entry || !canEdit() || draft.dirty) {
+      if (!draft || !entry || !canEdit() || isDirty()) {
         return;
       }
       if (
@@ -505,7 +535,6 @@ export function createSkillLibrary(
           if (operation === "remove") {
             data.draft = null;
           }
-          // Record the committed mutation even if the follow-up list or revision read fails.
           await recordReceipt(receipt);
           if (operation === "remove") {
             return;
@@ -519,8 +548,10 @@ export function createSkillLibrary(
               return;
             }
             draft.content = read.content;
+            draft.baseContent = read.content;
             draft.files = read.files;
             draft.baseFiles = read.files;
+            delete draft.removedFile;
             draft.revisions = read.revisions;
             draft.selectedFile = "SKILL.md";
             draft.rollbackRevision = "";
@@ -535,7 +566,6 @@ export function createSkillLibrary(
             : undefined,
       );
     },
-    // Local reads may finish after uploads are disabled; publication and each request recheck policy.
     async importFiles(files: File[]) {
       if (!files.length) {
         return;
@@ -636,7 +666,6 @@ export function createSkillLibrary(
             content,
             files: bundleFiles,
             slug: data.importSlug,
-            dirty: true,
             importedFiles: true,
           });
           setImportOpen(false);

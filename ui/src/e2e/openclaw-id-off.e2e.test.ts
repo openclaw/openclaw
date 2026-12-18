@@ -6,6 +6,7 @@ import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-u
 import type { OpenClawIdSignedIn } from "../lib/openclaw-id/types.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import {
+  controlUiBundledGatewayUrl,
   controlUiSessionUrl,
   createControlUiMockBootstrapConfig,
   defaultControlUiFeatureMethods,
@@ -27,7 +28,6 @@ const idCopy =
 const idElements =
   '[class*="openclaw-id"], [id^="openclaw-id-"], [id^="openclaw-recovery-kit"], onepassword-save-button';
 
-// Assert DOM and accessible names, including hidden menu/dialog leftovers, not screenshots.
 async function expectNoIdUi(surface: Locator, omitLabsRow = false) {
   const content = await surface.evaluate((element, omitRow) => {
     const clone = element.cloneNode(true) as Element;
@@ -51,7 +51,6 @@ async function expectNoIdUi(surface: Locator, omitLabsRow = false) {
   expect.soft(await surface.locator(idElements).count()).toBe(0);
 }
 
-// A still-valid account left by an earlier enabled visit must not start owner notifications.
 async function seedStaleAccount(page: Page) {
   const account: OpenClawIdSignedIn = {
     sub: "synthetic-stale-owner",
@@ -67,37 +66,51 @@ async function seedStaleAccount(page: Page) {
 
 suite.define(() => {
   it("hands off an enabled anonymous callback without private bootstrap or Gateway startup", async () => {
-    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      // Mirror the HTTP-proven public attributes in the document before parsing starts.
-      await page.route("**/openclaw-id/callback?*", async (route) => {
-        const response = await page.request.get(suite.server.baseUrl);
-        const body = (await response.text()).replace(
-          /<html\b/i,
-          '<html data-openclaw-id-enabled="true" data-openclaw-control-ui-base-path=""',
+    await suite.withPage(
+      { ...createControlUiE2eContextOptions(), colorScheme: "dark" },
+      async ({ page }) => {
+        await page.addInitScript((gatewayUrl) => {
+          localStorage.setItem(
+            `openclaw.control.settings.v1:${gatewayUrl}`,
+            JSON.stringify({ gatewayUrl, theme: "absolutely", themeMode: "system" }),
+          );
+        }, controlUiBundledGatewayUrl(suite.server.baseUrl));
+        await page.route("**/openclaw-id/callback?*", async (route) => {
+          const response = await page.request.get(suite.server.baseUrl);
+          const body = (await response.text()).replace(
+            /<html\b/i,
+            '<html data-openclaw-id-enabled="true" data-openclaw-control-ui-base-path=""',
+          );
+          await route.fulfill({ response, body });
+        });
+        const sockets: string[] = [];
+        page.on("websocket", (socket) => sockets.push(socket.url()));
+        await page.goto(
+          `${suite.server.baseUrl}openclaw-id/callback?state=synthetic-callback&code=synthetic-code`,
         );
-        await route.fulfill({ response, body });
-      });
-      const sockets: string[] = [];
-      page.on("websocket", (socket) => sockets.push(socket.url()));
-      await page.goto(
-        `${suite.server.baseUrl}openclaw-id/callback?state=synthetic-callback&code=synthetic-code`,
-      );
-      await page.getByText("Signed in. You can close this window.", { exact: true }).waitFor();
-      expect(
-        await page.evaluate(() =>
-          document.documentElement.hasAttribute("data-openclaw-bootstrap-config"),
-        ),
-      ).toBe(false);
-      expect(
-        await page.evaluate(() =>
-          JSON.parse(
-            localStorage.getItem("openclaw.openclawId.callback.synthetic-callback") ?? "null",
+        await page.getByText("Signed in. You can close this window.", { exact: true }).waitFor();
+        expect(
+          await page.evaluate(() =>
+            document.documentElement.hasAttribute("data-openclaw-bootstrap-config"),
           ),
-        ),
-      ).toEqual({ state: "synthetic-callback", code: "synthetic-code", error: null });
-      expect(new URL(page.url()).search).toBe("");
-      expect(sockets).toEqual([]);
-    });
+        ).toBe(false);
+        expect(
+          await page.evaluate(() =>
+            JSON.parse(
+              localStorage.getItem("openclaw.openclawId.callback.synthetic-callback") ?? "null",
+            ),
+          ),
+        ).toEqual({ state: "synthetic-callback", code: "synthetic-code", error: null });
+        expect(await page.locator("html").getAttribute("data-theme")).toBe("absolutely");
+        await page.waitForFunction(() =>
+          [...document.fonts].some(
+            (font) => font.family === "Space Grotesk" && font.status === "loaded",
+          ),
+        );
+        expect(new URL(page.url()).search).toBe("");
+        expect(sockets).toEqual([]);
+      },
+    );
   });
   it.each(["absent", "false"] as const)(
     "keeps ordinary surfaces and traffic unchanged with gateway.openclawId.enabled %s",
@@ -127,7 +140,6 @@ suite.define(() => {
               uiHints: {},
               version: "test",
             },
-            // The disabled Gateway advertises no Access plugin. Server-side filtering has its own proof.
             "plugins.controlUi.list": { revision: "id-off", plugins: [], diagnostics: [] },
             "sessions.search": { results: [], sessions: [] },
             "openclawId.status": {
@@ -141,7 +153,6 @@ suite.define(() => {
         };
         const gateway = await installMockGateway(page, scenario);
         await seedStaleAccount(page);
-        // Exercise the real HTTP bootstrap boundary without extending the shared mock contract.
         const bootstrap: ReturnType<typeof createControlUiMockBootstrapConfig> & {
           openclawIdEnabled?: boolean;
         } = createControlUiMockBootstrapConfig(scenario);
@@ -156,7 +167,6 @@ suite.define(() => {
             body: JSON.stringify(bootstrap),
           }),
         );
-        // Resolve hashed production chunks from sourcemaps so renaming an asset cannot hide a leak.
         const forbiddenModules = [
           "ui/src/components/openclaw-id/recovery-kit-form.tsx",
           "ui/src/lib/openclaw-id/onepassword-save.ts",
@@ -181,7 +191,7 @@ suite.define(() => {
           const forbiddenAssets = assetRequests.filter(
             (url) =>
               forbiddenModules.some((pattern) => pattern.test(url)) ||
-              /(?:1password|onepassword|recovery-kit|openclaw-id-access)/iu.test(url),
+              /(?:1password|onepassword|recovery-kit)/iu.test(url),
           );
           expect.soft(forbiddenAssets, surface).toEqual([]);
         };
@@ -193,11 +203,11 @@ suite.define(() => {
 
           await gateway.waitForRequest("plugins.controlUi.list");
           const pages = await openSidebarPages(page);
-          await pages.getByRole("link", { name: "Sessions", exact: true }).waitFor();
+          await pages.getByRole("link", { name: "Systems", exact: true }).waitFor();
           expect
-            .soft(await pages.getByRole("link", { name: "Access", exact: true }).count())
+            .soft(await pages.getByRole("link", { name: "Remote access", exact: true }).count())
             .toBe(0);
-          expect.soft(await pages.locator('a[href*="openclaw-id-access"]').count()).toBe(0);
+          expect.soft(await pages.locator('a[href$="/access"]').count()).toBe(0);
           await expectNoIdUi(pages);
           await checkpoint("sidebar Pages");
 
@@ -238,7 +248,6 @@ suite.define(() => {
             )
             .toBe(false);
 
-          // A new document also exercises the cold chat entry, not only a warm SPA transition.
           await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
           const composer = page.locator(".agent-chat__composer-combobox textarea:visible");
           await composer.fill("Keep this unsent draft");
@@ -265,7 +274,8 @@ suite.define(() => {
           expect.soft(await composer.inputValue()).toBe("Keep this unsent draft");
 
           await page.goto(`${suite.server.baseUrl}plugin?plugin=openclaw-id-access&id=access`);
-          await page.getByText("Plugin panel unavailable", { exact: true }).waitFor();
+          await page.getByText("Page not found", { exact: true }).waitFor();
+          expect.soft(new URL(page.url()).pathname).toMatch(/\/access$/u);
           expect
             .soft(await page.getByRole("heading", { name: "Remote access", exact: true }).count())
             .toBe(0);

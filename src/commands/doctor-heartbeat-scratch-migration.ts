@@ -1,4 +1,3 @@
-/** Doctor-owned migration from workspace HEARTBEAT.md files into cron job scratch. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder, isDeepStrictEqual } from "node:util";
@@ -60,7 +59,6 @@ type HeartbeatScratchMigrationResult = {
 type HeartbeatSource = {
   retained?: false;
   path: string;
-  /** Canonical parent directory + basename: the identity of the removable entry. */
   entryKey: string;
   content: string;
   sha256: string;
@@ -82,7 +80,6 @@ async function readHeartbeatSource(
   let sourceStat;
   try {
     sourceStat = await fs.lstat(heartbeatPath);
-    // Completed cutovers own no source bytes; inspect only the entry, never its target.
     if (options?.receipt?.phase === "complete") {
       return {
         path: heartbeatPath,
@@ -90,9 +87,6 @@ async function readHeartbeatSource(
         retained: true,
       };
     }
-    // A claim sibling next to an existing canonical file means an interrupted
-    // migration raced a recreation. Neither copy is provably authoritative, so
-    // stop instead of migrating one and silently resurrecting the other later.
     const orphanClaim = await findStaleHeartbeatClaim(heartbeatPath);
     if (orphanClaim) {
       throw new Error(
@@ -106,9 +100,6 @@ async function readHeartbeatSource(
     if (options?.receipt?.phase === "complete") {
       return undefined;
     }
-    // Crash recovery: a killed run can leave the only copy at a claim path
-    // after the rename but before scratch release. Surface it here so both
-    // findings and repair see the interrupted migration instead of "no file".
     const staleClaim = await findStaleHeartbeatClaim(heartbeatPath);
     if (!staleClaim) {
       return undefined;
@@ -189,11 +180,8 @@ type HeartbeatSourceClaim = {
 const HEARTBEAT_CLAIM_INFIX = ".doctor-importing-";
 const HEARTBEAT_CLAIM_CHANGED_ERROR = "HeartbeatClaimChangedError";
 
-/** Interrupted-claim sibling for a missing canonical heartbeat path. */
 async function findStaleHeartbeatClaim(heartbeatPath: string): Promise<string | undefined> {
   const dir = path.dirname(heartbeatPath);
-  // Match the exact generated claim shape so an unrelated user file that
-  // merely shares the prefix is never consumed by recovery.
   const claimPattern = new RegExp(
     `^${escapeRegExp(path.basename(heartbeatPath))}${escapeRegExp(HEARTBEAT_CLAIM_INFIX)}\\d+-[0-9a-f]{12}$`,
   );
@@ -216,8 +204,6 @@ async function findStaleHeartbeatClaim(heartbeatPath: string): Promise<string | 
   if (!claim) {
     return undefined;
   }
-  // The claim name embeds the owning PID. A live owner means another doctor
-  // run is mid-migration; stealing its claim could delete both copies.
   const ownerPid = Number(
     claim
       .slice(claim.lastIndexOf(HEARTBEAT_CLAIM_INFIX) + HEARTBEAT_CLAIM_INFIX.length)
@@ -231,11 +217,6 @@ async function findStaleHeartbeatClaim(heartbeatPath: string): Promise<string | 
   return path.join(dir, claim);
 }
 
-/**
- * Restore a claim without clobbering: `link` fails with EEXIST when another
- * process recreated the destination while we held the claim, so both files
- * survive (the recreation in place, the claimed original at a conflict path).
- */
 async function restoreClaimNoClobber(claimPath: string, destinationPath: string): Promise<void> {
   try {
     await fs.link(claimPath, destinationPath);
@@ -253,11 +234,6 @@ async function restoreClaimNoClobber(claimPath: string, destinationPath: string)
   }
 }
 
-/**
- * Move the source aside and prove the claimed bytes still match what was read.
- * Pending receipts fence execution until source and destination verification
- * complete, including edits through descriptors opened before the claim.
- */
 async function claimHeartbeatSource(source: HeartbeatSource): Promise<HeartbeatSourceClaim> {
   const workspaceRealPath = path.dirname(source.entryKey);
   const assertWorkspaceUnchanged = async () => {
@@ -266,8 +242,6 @@ async function claimHeartbeatSource(source: HeartbeatSource): Promise<HeartbeatS
     }
   };
   await assertWorkspaceUnchanged();
-  // Mutate the captured entry, so an alias retarget cannot redirect a claim or
-  // its restoration into another workspace while filesystem calls are pending.
   const claimPath = `${source.entryKey}${HEARTBEAT_CLAIM_INFIX}${process.pid}-${source.sha256.slice(0, 12)}`;
   await fs.rename(source.entryKey, claimPath);
   const restore = async (cause: unknown) => {
@@ -306,8 +280,6 @@ async function claimHeartbeatSource(source: HeartbeatSource): Promise<HeartbeatS
     await restore(error);
     throw error;
   }
-  // A changed source stays authoritative; pending receipts keep its imported
-  // scratch from executing until a later retry completes cutover.
   const changedError = (message: string, cause?: unknown) => {
     const error = new Error(message, cause !== undefined ? { cause } : undefined);
     error.name = HEARTBEAT_CLAIM_CHANGED_ERROR;
@@ -319,19 +291,12 @@ async function claimHeartbeatSource(source: HeartbeatSource): Promise<HeartbeatS
     throw error;
   };
   const verifyUnchanged = async () => {
-    // A holder of an already-open descriptor can still mutate the claimed
-    // inode; re-verify the bytes before retiring it. The claim may itself be
-    // a contained symlink, so resolve and containment-check it like the
-    // initial claim did.
     const finalContent = await readClaimContent(claimPath).catch((error: unknown) =>
       failChanged("claimed HEARTBEAT.md could not be re-verified before finalization", error),
     );
     if (hashCronScratchSource(finalContent) !== source.sha256) {
       await failChanged("HEARTBEAT.md changed while the migration claim was held");
     }
-    // An editor atomic-save can recreate the original path while the claim is
-    // held. That recreation is the newest instruction set; treat it like a
-    // changed claim so pending cutover cannot shadow it.
     let recreated: boolean;
     try {
       await fs.lstat(source.entryKey);
@@ -362,14 +327,9 @@ async function claimHeartbeatSource(source: HeartbeatSource): Promise<HeartbeatS
       const claimStat = await fs.lstat(claimPath);
       verifyDestination();
       if (claimStat.isSymbolicLink()) {
-        // The removable entry is the symlink itself; its target file stays in
-        // the workspace, so no open-descriptor write can be lost here.
         await fs.unlink(claimPath);
         return;
       }
-      // Equal bytes can come from distinct inodes still held by editors. Keep
-      // each original in a private backup, beside the source if state is on
-      // another filesystem. Neither location matches interrupted-claim names.
       for (const archiveBase of [archivePath, `${source.entryKey}.doctor-archived`]) {
         const archiveDir = await fs.mkdtemp(`${archiveBase}.`);
         try {
@@ -377,8 +337,6 @@ async function claimHeartbeatSource(source: HeartbeatSource): Promise<HeartbeatS
           await fs.rename(claimPath, path.join(archiveDir, LEGACY_HEARTBEAT_FILENAME));
           return;
         } catch (error) {
-          // A completed rename with a lost acknowledgement leaves a nonempty
-          // backup, which rmdir preserves alongside the immutable state snapshot.
           await fs.rmdir(archiveDir).catch(() => undefined);
           if (!hasErrnoCode(error, "EXDEV") || archiveBase !== archivePath) {
             throw error;
@@ -400,16 +358,21 @@ async function archiveSource(params: {
     await fs.writeFile(archivePath, params.source.content, { flag: "wx", mode: 0o600 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      await fs.rm(archivePath, { force: true });
       throw error;
     }
-    const existing = await fs.readFile(archivePath, "utf8");
-    if (hashCronScratchSource(existing) !== params.source.sha256) {
+    const existing = await fs.readFile(archivePath);
+    const content = Buffer.from(params.source.content, "utf8");
+    if (existing.length < content.length && existing.equals(content.subarray(0, existing.length))) {
+      await fs.rm(archivePath);
+      return await archiveSource(params);
+    }
+    if (!existing.equals(content)) {
       throw new Error(`heartbeat migration archive collision at ${archivePath}`, { cause: error });
     }
   }
 }
 
-/** Reports remaining workspace heartbeat files without changing them. */
 export async function collectHeartbeatScratchMigrationFindings(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -489,7 +452,6 @@ export async function collectHeartbeatScratchMigrationFindings(
   return findings;
 }
 
-/** File ownership is independent of enrollment; disabled agents retain their scratch too. */
 export async function maybeMigrateHeartbeatFilesToScratch(params: {
   cfg: OpenClawConfig;
   shouldRepair: boolean;
@@ -541,12 +503,8 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
     };
   }
 
-  // Agents can share one workspace file. Group monitors by source path and
-  // import into every monitor before the file is archived and removed once, so
-  // the first agent's cleanup cannot starve its siblings.
   const groups = new Map<string, { source: HeartbeatSource; agents: [string, CronJob][] }>();
   const retainedSources = new Set<string>();
-  // Completed ownership survives deletion of the automation and its monitor entry.
   for (const agentId of new Set([...monitors.keys(), ...listAgentIds(params.cfg)])) {
     const monitor = monitors.get(agentId);
     const receipt = await readDoctorHeartbeatCutoverReceipt(storePath, agentId, env);
@@ -572,10 +530,6 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
       notices.push(completedHeartbeatSourceWarning(agentId, source.path));
       continue;
     }
-    // Group by the directory entry being removed (canonical parent directory +
-    // basename), not its resolved file target: two distinct symlinks pointing
-    // at one shared file are each claimed and removed, while agents reaching
-    // the same workspace through path aliases dedupe onto one entry.
     if (monitor) {
       const group = groups.get(source.entryKey) ?? {
         source,
@@ -587,11 +541,6 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
   }
 
   for (const { source, agents } of groups.values()) {
-    // Precondition pass first: operator-owned scratch (different content or an
-    // explicit unset tombstone) stays untouched while other owners can still
-    // receive the source. Any skipped owner keeps the shared file in place.
-    // The revision seen here is also the CAS token for the later write, so a
-    // concurrent edit in between surfaces as a conflict, never an overwrite.
     const importAgents: [string, CronJob][] = [];
     let scratchWriteNeeded = false;
     const plannedRevisionByJobId = new Map<string, number>();
@@ -618,9 +567,6 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
     try {
       validateHeartbeatTasks(analyzeLegacyHeartbeatTasks(source.content));
       if (!keepSource) {
-        // Archive before the claim rename: if doctor dies mid-claim, the content is
-        // already durable under the state backups instead of only at a hidden
-        // .doctor-importing-* path nothing rescans.
         await archiveSource({ agentId: importAgents[0]![0], source, env });
       }
     } catch (error) {
@@ -630,8 +576,6 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
       continue;
     }
 
-    // Claim before committing so path replacement cannot redirect imported bytes.
-    // Retained shared files are restored after the same verified import boundary.
     let claim: HeartbeatSourceClaim;
     try {
       claim = await claimHeartbeatSource(source);
@@ -706,9 +650,6 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
         importedAll = false;
       }
     }
-    // Pending cutover receipts fence execution. Keep migration-owned scratch on
-    // interruption so retries can refresh it by CAS without ever resetting revisions.
-    // An ordinary edit clears sourceSha256 and is never overwritten by a retry.
     if (!importedAll) {
       try {
         await claim.restore(undefined);
@@ -729,8 +670,6 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
       continue;
     }
     try {
-      // release() re-verifies the claimed bytes; when they changed it restores
-      // the newer file itself and reports HeartbeatClaimChangedError.
       await claim.release({
         archivePath: archivePathForSource(importAgents[0]![0], source.sha256, env),
         verifyDestination: () => {
@@ -768,7 +707,6 @@ export async function maybeMigrateHeartbeatFilesToScratch(params: {
       changes.push(...groupChanges);
     } catch (error) {
       if (error instanceof Error && error.name === HEARTBEAT_CLAIM_CHANGED_ERROR) {
-        // The changed file remains authoritative until the pending cutover completes.
         warnings.push(
           `${shortenHomePath(source.path)} was not migrated: ${errorMessage(error)}. Rerun doctor to retry safely.`,
         );

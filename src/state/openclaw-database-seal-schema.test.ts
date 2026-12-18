@@ -114,7 +114,6 @@ it("invalidates proof for a different or unknown SQLite storage stack", async ()
 it("compares feature options without compiler metadata and preserves the legacy digest", async () => {
   const { sqliteDatabaseSealSchemaFor } = await import("./openclaw-database-seal-schema.js");
   const before = sqliteDatabaseSealSchemaFor("agent")!;
-  // Persisted by the combined-hash implementation with this synthetic native tuple.
   expect(before.schemaIdentity).toBe(
     "9f93c4304456e20100a54354c11099c82974e1ff9711eeb07f6335302d41b4df",
   );

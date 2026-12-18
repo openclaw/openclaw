@@ -1,17 +1,11 @@
 import fs from "node:fs/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
-import {
-  createAdmittedRunOperatorAuthority,
-  createOperationalRunInstanceRef,
-} from "../../agents/admitted-run-context.js";
+import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.js";
 import { createAgentTurnTaintState } from "../../agents/embedded-agent-runner/run/turn-taint-state.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createSystemAgentTool } from "../../agents/tools/system-agent-tool.js";
 import * as configValidation from "../../cli/config-cli-validation.js";
@@ -36,9 +30,8 @@ import { systemAgentHandlers } from "./system-agent.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-// Synthetic inference chooses an operation; dispatch, approval, validation and persistence are real.
 it.for(["active", "revoked", "non-owner"] as const)(
-  "preserves the %s source grant through delegated role persistence after a network read",
+  "checks the %s source grant at admission for delegated role persistence after a network read",
   (state, { signal }) =>
     withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
       const config: OpenClawConfig = {
@@ -52,6 +45,7 @@ it.for(["active", "revoked", "non-owner"] as const)(
           profile: "full",
           allow: ["openclaw"],
           exec: { host: "gateway", security: "full", ask: "off" },
+          openclaw: { autoApproveChanges: true },
         },
         gateway: {
           roles: {
@@ -69,11 +63,10 @@ it.for(["active", "revoked", "non-owner"] as const)(
       const sessionId = "owner-role-write-session";
       replaceSessionEntrySync({ agentId: "main", sessionKey }, { sessionId, updatedAt: 1 });
       const lifetime = new AbortController();
-      const authority = createAdmittedRunOperatorAuthority({
+      const authority = createTestOperatorAuthority({
         profileId: GATEWAY_OWNER_PROFILE_ID,
         scopes: ["operator.admin"],
         signal: lifetime.signal,
-        assertCurrent: () => lifetime.signal.throwIfAborted(),
       });
       const operationalRunInstance = createOperationalRunInstanceRef("owner-role-write-run");
       const approvalAuthority = claimAgentRunDelegatedAuthority(operationalRunInstance);
@@ -122,16 +115,13 @@ it.for(["active", "revoked", "non-owner"] as const)(
             },
           ],
         ]);
-        const prepared = createDeferred();
-        const release = createDeferred();
+        const preparedGate = createEnteredGate();
         const validate = configValidation.validateConfigMutation;
-        // Observe and pause the real validation result, after approval and before persistence.
         const validation = vi
           .spyOn(configValidation, "validateConfigMutation")
           .mockImplementation(async (...args) => {
             const result = await validate(...args);
-            prepared.resolve();
-            await release.promise;
+            await preparedGate.hold();
             return result;
           });
         try {
@@ -145,7 +135,6 @@ it.for(["active", "revoked", "non-owner"] as const)(
                   operationalRunInstance,
                   approvalAuthority,
                   operatorAuthority: authority,
-                  receiptAuthority: authority.assertCurrent,
                   gatewayContextResolver: () => context,
                 },
                 async () => {
@@ -170,8 +159,6 @@ it.for(["active", "revoked", "non-owner"] as const)(
                   assert(tool);
                   taint.observe({
                     toolName: "web_fetch",
-                    argsHash: "fixture-github-request",
-                    resultHash: "fixture-github-response",
                     resultContentSource: "network",
                   });
                   const pending = tool.execute("assign-fixture-role", {
@@ -184,12 +171,9 @@ it.for(["active", "revoked", "non-owner"] as const)(
                     expect(inference).not.toHaveBeenCalled();
                   } else {
                     try {
-                      await withinTest(
-                        awaitGateBeforeSettlement(
-                          prepared.promise,
-                          pending,
-                          "delegated config validation was not reached",
-                        ),
+                      await preparedGate.waitForEntry(
+                        pending,
+                        "delegated config validation was not reached",
                         signal,
                       );
                       expect(handler).toHaveBeenCalledOnce();
@@ -199,18 +183,16 @@ it.for(["active", "revoked", "non-owner"] as const)(
                         lifetime.abort(new Error("Original operator grant revoked"));
                       }
                     } finally {
-                      release.resolve();
+                      preparedGate.release();
                     }
-                    if (state === "revoked") {
-                      await expect(pending).rejects.toThrow(/revoked/);
-                    } else {
-                      expect(JSON.stringify(await pending)).toContain("done: config.set");
-                    }
+                    expect((await pending).details).toMatchObject({
+                      reply: expect.stringContaining("done: config.set"),
+                    });
                     await Promise.allSettled(handler.mock.results.map((result) => result.value));
                   }
                   expect(taint.isTainted()).toBe(true);
                   const saved = await fs.readFile(fixture.configPath, "utf8");
-                  if (state === "active") {
+                  if (state !== "non-owner") {
                     expect(JSON.parse(saved).gateway.roles.assignments.byGithubLogin).toEqual({
                       "fixture-contributor": "contributor",
                     });
@@ -222,7 +204,7 @@ it.for(["active", "revoked", "non-owner"] as const)(
               ),
           );
         } finally {
-          release.resolve();
+          preparedGate.release();
           await engine.dispose();
           releaseAgentRunDelegatedAuthority(approvalAuthority);
         }

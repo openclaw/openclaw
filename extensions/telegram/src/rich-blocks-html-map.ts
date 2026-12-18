@@ -1,5 +1,3 @@
-// Block-level HTML-island mapping: figures/lists/tables/media/maps/collages
-// and island discovery, on top of the fragment parser in rich-blocks-html.ts.
 import { TELEGRAM_HTML_BLOCK_ISLAND_TAGS } from "./format-html.js";
 import {
   richTextToPlainString,
@@ -16,14 +14,7 @@ import {
   type HtmlNode,
 } from "./rich-blocks-html.js";
 import { renderTelegramMonospaceGrid } from "./text-width.js";
-// Block-level islands the agent contract documents. A supported open tag with a
-// matching close (or a void tag) becomes a typed block; anything else stays text.
-const BLOCK_ISLAND_TAGS = new Set([
-  ...TELEGRAM_HTML_BLOCK_ISLAND_TAGS,
-  // Only an empty <a name> becomes an anchor block; hrefs fall through to the
-  // inline path because elementToBlock returns undefined for them.
-  "a",
-]);
+const BLOCK_ISLAND_TAGS = new Set([...TELEGRAM_HTML_BLOCK_ISLAND_TAGS, "a"]);
 
 const MEDIA_SRC_RE = /^https:\/\//i;
 const HTML_HEADING_SIZES: Partial<Record<string, 1 | 2 | 3 | 4 | 5 | 6>> = {
@@ -36,8 +27,6 @@ const HTML_HEADING_SIZES: Partial<Record<string, 1 | 2 | 3 | 4 | 5 | 6>> = {
 };
 type HtmlContentRenderer = (nodes: readonly HtmlNode[]) => InputRichBlock[];
 
-// True when a container holds meaningful content outside its allowed children;
-// such islands stay literal instead of silently dropping the stray content.
 function hasStrayContent(nodes: readonly HtmlNode[], allowed?: ReadonlySet<string>): boolean {
   return nodes.some((node) =>
     node.kind === "text" ? node.text.trim() !== "" : !node.closed || !allowed?.has(node.name),
@@ -50,14 +39,10 @@ function mediaBlockFromElement(
 ): InputRichBlock | undefined {
   const attrs = parseHtmlAttrs(node.raw);
   const src = attrs.get("src") ?? "";
-  // Media islands are content-free (src only); any authored body — text or
-  // nested elements — would be silently lost from rich output and fallback.
   if (!MEDIA_SRC_RE.test(src) || hasStrayContent(node.children)) {
     return undefined;
   }
   const withCaption = caption ? { caption } : {};
-  // GIF sources render as looping animations, matching the old rich HTML
-  // pipeline where Telegram inferred the media kind from the URL.
   if (node.name === "img" || node.name === "video") {
     if (/\.gif(?:[?#]|$)/i.test(src)) {
       return { type: "animation", animation: { type: "animation", media: src }, ...withCaption };
@@ -67,9 +52,6 @@ function mediaBlockFromElement(
       : { type: "video", video: { type: "video", media: src }, ...withCaption };
   }
   if (node.name === "audio") {
-    // OGG/Opus is Telegram's voice-note family; the music `audio` type rejects
-    // it (live-verified RICH_MESSAGE_AUDIO_INVALID), and a Vorbis ogg fails
-    // under both types, so voice_note strictly dominates for these extensions.
     if (/\.(?:ogg|opus|oga)(?:[?#]|$)/i.test(src)) {
       return {
         type: "voice_note",
@@ -119,8 +101,6 @@ function figureToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichB
   if (hasStrayContent(node.children, FIGURE_CHILDREN)) {
     return undefined;
   }
-  // A figure carries exactly one media element and at most one caption;
-  // multiples would silently drop authored content.
   const mediaChildren = node.children.filter(
     (child): child is Extract<HtmlNode, { kind: "element" }> =>
       child.kind === "element" && child.name !== "figcaption",
@@ -150,6 +130,10 @@ function listToBlock(
     return undefined;
   }
   const items: InputRichBlockListItem[] = [];
+  const start =
+    node.name === "ol" ? strictNumber(parseHtmlAttrs(node.raw).get("start"), /^\d+$/u) : undefined;
+  const firstValue =
+    start !== undefined && start <= 2 ** 31 - countChildren(node.children, "li") ? start : 1;
   for (const child of node.children) {
     if (child.kind !== "element") {
       continue;
@@ -171,7 +155,9 @@ function listToBlock(
         item.is_checked = true;
       }
     }
-    items.push(node.name === "ol" ? { ...item, value: items.length + 1 } : item);
+    items.push(
+      node.name === "ol" ? { ...item, value: firstValue + items.length, type: "1" } : item,
+    );
   }
   if (items.length === 0) {
     return undefined;
@@ -199,12 +185,9 @@ function tableCellFromElement(
   };
 }
 
-// Live-verified: >20 effective columns → RICH_MESSAGE_TABLE_COLS_TOO_MANY.
 const TABLE_COLUMN_LIMIT = 20;
 
 function tableExceedsColumnLimit(cells: readonly RichBlockTableCell[][]): boolean {
-  // Rowspans occupy width in later rows too; ignoring the carryover would
-  // under-count and emit tables Telegram rejects with TABLE_COLS_TOO_MANY.
   let carryover: Array<{ span: number; rows: number }> = [];
   for (const row of cells) {
     const carried = carryover.reduce((total, cell) => total + cell.span, 0);
@@ -233,8 +216,6 @@ function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBl
   }
   const cells: RichBlockTableCell[][] = [];
   let caption: RichText | undefined;
-  // Stray non-whitespace content anywhere in the table structure rejects the
-  // island: silently dropping it would lose agent content from the fallback too.
   let stray = false;
   const visitRows = (parent: Extract<HtmlNode, { kind: "element" }>, inHeader: boolean) => {
     for (const child of parent.children) {
@@ -245,7 +226,6 @@ function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBl
       if (child.name === "caption") {
         const text = htmlNodesToRichText(child.children);
         if (text !== "") {
-          // A second caption would overwrite authored content; reject instead.
           stray ||= caption !== undefined;
           caption = text;
         }
@@ -276,12 +256,8 @@ function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBl
     return undefined;
   }
   if (tableExceedsColumnLimit(cells)) {
-    // Mirror the markdown table path: over-wide tables degrade to a readable
-    // monospace grid instead of an API-rejected table block.
     const gridRows = cells.map((row) =>
       row.flatMap((cell) =>
-        // Colspans consume adjacent columns; rowspans stay row-local rather
-        // than growing this fallback into a second table layout engine.
         Array.from(
           { length: Math.min(cell.colspan ?? 1, TABLE_COLUMN_LIMIT + 1) },
           (_value, index) => (index === 0 ? richTextToPlainString(cell.text ?? "") : ""),
@@ -303,8 +279,6 @@ function tableToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBl
   };
 }
 
-// Full-string numeric parse: prefix-tolerant parseFloat would silently map
-// malformed coordinates like "48.8north" to an unintended location.
 function strictNumber(value: string | undefined, token = /^-?\d+(?:\.\d+)?$/): number | undefined {
   if (value === undefined || !token.test(value.trim())) {
     return undefined;
@@ -329,8 +303,6 @@ function mapToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBloc
     type: "map",
     location: { latitude, longitude },
     zoom: Number.isFinite(zoom) ? Math.min(24, Math.max(0, Math.round(zoom))) : 14,
-    // The documented <tg-map> island carries no size; a 16:9 default satisfies
-    // the API's total<=10000 and ratio<=20 constraints.
     width: 800,
     height: 450,
   };
@@ -352,8 +324,6 @@ function collageToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRich
     }
     const media = child.name === "figure" ? figureToBlock(child) : mediaBlockFromElement(child);
     if (!media) {
-      // A child that fails conversion (bad scheme, unsupported tag) rejects the
-      // whole island: partial collages would silently drop agent content.
       return undefined;
     }
     blocks.push(media);
@@ -372,9 +342,6 @@ function collageToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRich
 const PRE_CHILDREN = new Set(["code"]);
 const CODE_LANGUAGE_CLASS_RE = /^language-(\S+)$/u;
 
-// Telegram's `<pre>` block, optionally wrapping one `<code class="language-x">`.
-// Tags inside stay literal text (the fragment parser does not match them), and
-// the authored text, including whitespace around the wrapper, is kept as is.
 function preToBlock(node: Extract<HtmlNode, { kind: "element" }>): InputRichBlock | undefined {
   const elements = node.children.filter(
     (child): child is Extract<HtmlNode, { kind: "element" }> => child.kind === "element",
@@ -404,7 +371,6 @@ function elementToBlock(
   const headingSize = HTML_HEADING_SIZES[node.name];
   if (headingSize) {
     const start = node.start + node.raw.length;
-    // Heading bodies share the IR renderer's spans, decoded text, and whitespace.
     const text = renderText(start, node.children.at(-1)?.end ?? start);
     return text === "" ? undefined : { type: "heading", text, size: headingSize };
   }
@@ -466,7 +432,6 @@ function elementToBlock(
     case "a": {
       const attrs = parseHtmlAttrs(node.raw);
       const name = attrs.get("name");
-      // Only an empty named <a> is an anchor block; hrefs are inline islands.
       if (name && !attrs.get("href") && nodeText(node.children).trim() === "") {
         return { type: "anchor", name };
       }
@@ -489,7 +454,6 @@ export function renderTelegramHtmlIsland(
   return block ? [block] : [{ type: "paragraph", text: htmlNodesToRichText([node]) }];
 }
 
-/** Select whole authored islands; unsupported and unmatched parents stay literal. */
 export function findTelegramHtmlIslands(
   nodes: readonly HtmlNode[],
 ): Array<Extract<HtmlNode, { kind: "element" }>> {
@@ -501,7 +465,6 @@ export function findTelegramHtmlIslands(
       return true;
     }
     const attrs = parseHtmlAttrs(node.raw);
-    // Hrefs and labelled links stay inline so they cannot split a sentence.
     return attrs.has("name") && !attrs.has("href") && !hasStrayContent(node.children);
   });
 }

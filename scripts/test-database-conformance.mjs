@@ -57,20 +57,19 @@ try {
 let targets = explicitTargets
   ? []
   : resolvePostgresConformanceTargets(
-      listDirectoryTreeStrictSync(
-        fileURLToPath(new URL("../src/infra/database-engine/", import.meta.url)),
-      )
-        .map((walkEntry) => walkEntry.relativePath)
-        .filter((file) => file.endsWith(".test.ts"))
-        .map((file) => `src/infra/database-engine/${file.replaceAll("\\", "/")}`)
-        .toSorted(),
+      ["src", "extensions"].flatMap((root) =>
+        listDirectoryTreeStrictSync(fileURLToPath(new URL(`../${root}/`, import.meta.url)))
+          .map((walkEntry) => walkEntry.relativePath)
+          .filter((file) => file.endsWith(".test.ts"))
+          .map((file) => `${root}/${file.replaceAll("\\", "/")}`)
+          .toSorted(),
+      ),
     );
 if (shardCount) {
   if (shardCount > targets.length) {
     console.error(usage);
     process.exit(2);
   }
-  // All jobs read the same committed weights; missing samples never remove a target.
   const timings = JSON.parse(
     readFileSync(new URL("../config/postgres-conformance-timings.json", import.meta.url), "utf8"),
   );
@@ -134,7 +133,6 @@ const child = spawn(
     stdio: ["inherit", "pipe", "pipe"],
   },
 );
-// Redact both the supplied DSN and its preload transport if a child reports its invocation.
 for (const [stream, output] of [
   [child.stdout, process.stdout],
   [child.stderr, process.stderr],

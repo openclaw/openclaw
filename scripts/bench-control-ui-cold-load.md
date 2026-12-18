@@ -364,11 +364,11 @@ or unsupported scenario. Usable route readiness requires a loaded route and a
 visible usable control; sharing additionally opens its menu. Compare medians and
 p95 against the A/A control before attributing timing changes on a loaded host.
 
-Use `--routes agents,cron --interactions agents-files,cron-history,cron-transcript`
+Use `--routes agents,cron --interactions agents-files,cron-history`
 for the corresponding follow-through probes. Their automation-to-ready wall and
 CPU intervals are separate from cold readiness; they are not INP measurements.
 Coverage mode also records which requested modules actually evaluated during
-each action. Transcript probing opts into a synthetic completed run and messages.
+each action. Automation history probing opts into a synthetic completed run.
 Every matching Agents/Cron variant receives at least 2,000 ms of post-ready
 think time, including builds without passive preloads. When the built navigation
 descriptor provides `agents-next` or `cron-next`, the probe also waits for those
@@ -908,13 +908,9 @@ counts; thread CPU does not measure compositor presentation or server work.
 `pnpm ui:check-performance --module-attribution --dist <build>` ranks the top
 30 emitted JavaScript modules in each route's preload graph. Add `--json` for all
 modules and mapping coverage. It gzips source-mapped generated ranges independently,
-so those scores identify expensive modules but are not additive transfer costs;
-the existing shipped gzip sidecars remain the route budget authority.
+so those scores identify expensive modules but are not additive transfer costs.
 
-Run the absolute checker as well as `ui:check-performance:base`: a passing delta
-against the base does not prove the artifact fits its fixed ceilings. The document
-budget includes early locale preload metadata and the self-contained recovery
-shell. Locale namespace data uses one content generation per language so those
+Locale namespace data uses one content generation per language so those
 hints stay compact without delaying translated Chat behind another request.
 Changing any namespace invalidates that language's namespace set; base catalogs
 and config hints retain their own chunk identities. Generated data assets have

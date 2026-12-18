@@ -361,16 +361,12 @@ async function closeoutAssetsPresent(ctx: ReleaseContext): Promise<boolean> {
 async function verifyWebsite(ctx: ReleaseContext): Promise<void> {
   const repo = "openclaw/openclaw.ai";
   const workflow = "companion-downloads-deployed.yml";
-  // A phase restart retains prior receipts. A completed verification is history,
-  // not proof of the current download service; retain IDs only while unfinished.
   if (ctx.state.closeout.verifiedAt) {
     delete ctx.state.closeout.websiteRunId;
     delete ctx.state.closeout.verifiedAt;
     ctx.save();
   }
   if (!ctx.state.closeout.websiteRunId) {
-    // The website owns production refresh and download verification; its workflow
-    // can request a rebuild under the release owner's deployment authority.
     const result = await ctx.run(
       "gh",
       [

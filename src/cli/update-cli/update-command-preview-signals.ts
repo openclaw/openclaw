@@ -13,14 +13,11 @@ import { registerSignalExitBarrier, waitForSignalExitBarriers } from "../signal-
 import type { UpdateCommandOptions } from "./shared.js";
 import { withMutableUpdateSignals } from "./update-command-mutable-signals.js";
 
-// Identity in this map is minted only for a new local preview, never reconstructed
-// from a run ID, process absence, or another invocation's diagnostic history.
 const previewAdmissions = new WeakMap<
   object,
   { record: UpdateRunRecord; env: NodeJS.ProcessEnv; active?: boolean }
 >();
 
-/** Advance preview custody only across this owner's committed target writes. */
 export function recordUpdateCommandTarget(
   run: UpdateCommandOptions["run"],
   patch: { target?: UpdateRunRecord["target"]; step?: UpdateRunStep },
@@ -46,7 +43,6 @@ export function admitUpdatePreviewSignalRun(
   previewAdmissions.set(run, { record, env: { ...env } });
 }
 
-/** Own diagnostics only for this freshly admitted invocation's lexical lifetime. */
 export async function withUpdatePreviewSignals<T>(
   opts: UpdateCommandOptions,
   operation: () => Promise<T>,
@@ -72,8 +68,6 @@ export async function withUpdatePreviewSignals<T>(
     ) {
       return;
     }
-    // Missing/displaced canonical state, pending recovery, or a changed row is
-    // not permission to open a writable runtime or dispose of another owner.
     try {
       await assertUpdateRecoveryAdmission({ env });
       if (!isDeepStrictEqual(getUpdateRun(admission.record.runId, { env }), admission.record)) {
@@ -110,8 +104,6 @@ export async function withUpdatePreviewSignals<T>(
     });
   } finally {
     try {
-      // The global drain includes this command's own completion gate. Settle only
-      // our preview here; the outer CLI finalizer joins the global drain afterward.
       await finishOwnedCleanup();
     } finally {
       if (opts.run) {
@@ -121,7 +113,6 @@ export async function withUpdatePreviewSignals<T>(
         process.off("SIGINT", onSigint);
         process.off("SIGTERM", onSigterm);
       };
-      // Repeated signals stay with the accepted drain after lexical custody closes.
       if (shutdown) {
         void shutdown.then(removeSignalHandlers, removeSignalHandlers);
       } else {

@@ -1,4 +1,3 @@
-// ACP session binding helpers — conversation and thread bindings for spawned sessions.
 import {
   resolveAcpSessionCwd,
   resolveAcpThreadSessionDetailLines,
@@ -91,7 +90,6 @@ export async function bindSpawnedAcpSession(params: {
       error: formatThreadBindingDisabledError({ ...policy, kind: "acp" }),
     };
   }
-  // --bind here attaches the current conversation without enabling child-thread spawning.
   if (!currentConversation && !policy.spawnEnabled) {
     return {
       ok: false,
@@ -158,7 +156,6 @@ export async function bindSpawnedAcpSession(params: {
   }
 
   try {
-    commandParams.command.assertOwnerCurrent?.();
     const label = params.label || params.agentId;
     const lifecycleScope = {
       cfg: commandParams.cfg,
@@ -171,7 +168,6 @@ export async function bindSpawnedAcpSession(params: {
       targetKind: "session",
       conversation: conversationRef,
       placement,
-      assertCurrent: commandParams.command.assertOwnerCurrent,
       metadata: {
         threadName: resolveThreadBindingThreadName({ agentId: params.agentId, label }),
         agentId: params.agentId,

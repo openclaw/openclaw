@@ -78,9 +78,11 @@ extension DashboardManager {
     {
         let root = OpenClawConfigFile.loadDict()
         let resolution = GatewayRemoteConfig.resolveTransportResolution(root: root)
+        // An OpenClaw ID claw resolves through the endpoint store, which owns its tunnel route.
         if mode == .remote,
            resolution.transport == .direct,
-           let url = resolution.directURL
+           let url = resolution.directURL,
+           !MacOpenClawIDOperatorRoute.shared.serves(url)
         {
             return GatewayConnection.EndpointSnapshot(
                 config: (
@@ -124,8 +126,43 @@ extension DashboardManager {
         self.alertPresenter.present(alert, over: window ?? self.frontmostDashboard()?.controller.window)
     }
 
-    func presentGatewayError(_ error: Error, title: String, over window: NSWindow? = nil) {
-        self.presentGatewayError(title: title, message: error.localizedDescription, over: window)
+    /// An ended OpenClaw ID sign-in offers Sign In, then runs `retry` once it succeeds.
+    func presentGatewayError(
+        _ error: Error,
+        title: String,
+        over window: NSWindow? = nil,
+        retry: (@MainActor () -> Void)? = nil)
+    {
+        guard let issue = MacOpenClawIDConnectionIssue.current(error) else {
+            self.presentGatewayError(title: title, message: error.localizedDescription, over: window)
+            return
+        }
+        guard issue.offersSignIn else {
+            self.presentGatewayError(title: title, message: issue.message, over: window)
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = issue.message
+        alert.addButton(withTitle: String(localized: "Sign In…"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        let host = window ?? self.frontmostDashboard()?.controller.window
+        self.alertPresenter.present(alert, over: host) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    try await MacOpenClawIDDeviceStore.shared.signInAgain()
+                    retry?()
+                } catch {
+                    guard let message = MacOpenClawIDConnectionIssue.signInFailure(error) else { return }
+                    self?.presentGatewayError(
+                        title: String(localized: "Couldn’t Sign In"),
+                        message: message,
+                        over: host)
+                }
+            }
+        }
     }
 
     func immediateWindowConfiguration()
@@ -182,6 +219,7 @@ extension DashboardManager {
         -> (target: DashboardGatewayTarget, controller: DashboardWindowController)?
     {
         let controllers = self.dashboardControllers().filter(\.controller.isWindowOpen)
+        guard !controllers.isEmpty else { return nil }
         if let key = controllers.first(where: { $0.controller.window?.isKeyWindow == true }) {
             return key
         }

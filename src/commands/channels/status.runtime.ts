@@ -10,7 +10,7 @@ import {
   hasResolvedCredentialValue,
 } from "../../channels/account-snapshot-fields.js";
 import { normalizeChannelId } from "../../channels/plugins/index.js";
-import { listReadOnlyChannelPluginsForConfig } from "../../channels/plugins/read-only.js";
+import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import {
   resolveChannelAccountSnapshot,
   buildReadOnlySourceChannelAccountSnapshot,
@@ -71,7 +71,6 @@ function formatEventLoopBits(value: unknown): string | null {
     .join(" ");
 }
 
-/** Render gateway channel status payloads into terminal-friendly lines. */
 export function formatGatewayChannelsStatusLines(payload: Record<string, unknown>): string[] {
   const lines: string[] = [];
   lines.push(theme.success("Gateway reachable."));
@@ -255,10 +254,12 @@ export async function renderChannelsStatusFallback(params: {
     lines.push(`Config: ${snapshot.path}`);
   }
   lines.push(`Mode: ${mode}`, "");
-  const plugins = listReadOnlyChannelPluginsForConfig(cfg, {
-    activationSourceConfig: sourceConfig,
-    includeSetupFallbackPlugins: true,
-  }).filter((plugin) => !requestedChannel || plugin.id === requestedChannel);
+  const plugins = (
+    await listReadOnlyChannelPluginsForConfigAsync(cfg, {
+      activationSourceConfig: sourceConfig,
+      includeSetupFallbackPlugins: true,
+    })
+  ).filter((plugin) => !requestedChannel || plugin.id === requestedChannel);
   const visibleChannelIds = new Set<string>();
   const statusLinesStart = lines.length;
   for (const plugin of plugins) {

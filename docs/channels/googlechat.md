@@ -140,10 +140,11 @@ Configure the tunnel ingress rules to route only the webhook path:
 4. Messages route by space:
    - Spaces get per-space sessions `agent:<agentId>:googlechat:group:<spaceId>`. With `replyToMode: "first"` or `"all"`, automatic replies stay in the inbound thread. The default and explicit `"off"` modes keep replies top-level, whether typing indicators are enabled or disabled.
    - DMs collapse into the agent's main session by default. Set `session.dmScope` for per-peer DM sessions (see [Session](/concepts/session)).
+   - To send one person's DMs to a specific agent, bind their user id: `peer: { kind: "direct", id: "users/<userId>" }`, the id shown in the pairing message. Use the `users/` form; a bare numeric id does not match. A binding on the DM's own `spaces/<spaceId>` takes precedence. Sender bindings do not apply in group spaces.
 5. DM access is pairing by default. Unknown senders receive a pairing code. Approve with:
    - `openclaw pairing approve googlechat <code>`
 6. Group spaces require @-mention by default. Mentions are detected from Chat `USER_MENTION` annotations targeting the app. Set `botUser` (e.g., `users/1234567890`) if detection needs the app's user resource name.
-7. When an exec or plugin approval starts from Google Chat and a stable `users/<id>` approver is configured, OpenClaw posts a native approval card (`cardsV2`) in the originating space or thread. Card buttons carry opaque callback tokens. The manual `/approve <id> <decision>` prompt appears only when native delivery is unavailable.
+7. When an exec or plugin approval starts from Google Chat and a stable `users/<id>` approver is configured, OpenClaw posts a native approval card (`cardsV2`) in the originating space or thread. Long command previews show both ends and the number of hidden characters. **Review in OpenClaw** opens the full request when `gateway.publicOrigin` is configured and the Control UI is enabled; `gateway.controlUi.basePath` is included when set. The existing Allow and Deny actions remain available. Card buttons carry opaque callback tokens. The manual `/approve <id> <decision>` prompt appears only when native delivery is unavailable.
 
 ### Inbound durability
 

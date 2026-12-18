@@ -249,8 +249,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
   });
 
   it("prepares hosted search policy for a recovered dashboard turn", async () => {
-    // Restart recovery resumes Control UI sessions before the Gateway projection
-    // serves their just-rewritten rows, so policy must prepare its own facts.
     vi.stubEnv("OPENCLAW_STATE_DIR", `${tempDir}/state`);
     const sessionKey = "agent:main:dashboard:recovered";
     const harness = createStartedThreadHarness();
@@ -274,7 +272,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
 
   it("retains a required command as one native pending call until terminal collection", async () => {
     const command = createRequiredExecRuntimeContract();
-    // Keep fixture I/O from spending the attempt clock before the command starts.
     const { harness, run } = await startTool(
       { ...command.tool, name: "sandbox_exec" },
       { clock: true },
@@ -322,7 +319,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
       },
       { harness, clock: true },
     );
-    // Protocol acceptance owns this test; host I/O must not spend the execution watchdog.
     try {
       await Promise.race([
         turnStarted.promise,
@@ -387,7 +383,6 @@ describe("runCodexAppServerAttempt dynamic tools", () => {
     });
     try {
       await harness.waitForMethod("turn/start");
-      // Start I/O on real time; control only the active tool's deadline.
       vi.useFakeTimers();
       let settled = false;
       const response = callTool(harness, "secrets", "credential-wait", {

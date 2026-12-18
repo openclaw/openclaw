@@ -65,13 +65,12 @@ async function resolveStoredNumericProfileModelDirective(
   return profile ? { modelRaw, profileId, profileProvider: profile.provider } : null;
 }
 
-/** Resolves the requested model/profile override from parsed inline directives. */
 export async function resolveModelSelectionFromDirective(params: {
   directives: InlineDirectives;
   cfg: OpenClawConfig;
   agentDir: string;
   defaultProvider: string;
-  defaultModel: string;
+  defaultModel: string | undefined;
   aliasIndex: ModelAliasIndex;
   allowedModelKeys: Set<string>;
   modelPolicy?: ModelVisibilityPolicy;
@@ -108,7 +107,9 @@ export async function resolveModelSelectionFromDirective(params: {
       cfg: params.cfg,
       agentId: params.agentId,
       policy: params.operatorAuthority?.modelPolicy,
-      model: { provider: params.defaultProvider, model: params.defaultModel },
+      model: params.defaultModel
+        ? { provider: params.defaultProvider, model: params.defaultModel }
+        : undefined,
       allows: policy.allows,
     });
     const errorText = validateOperatorSelection(params.operatorAuthority, selection);
@@ -217,7 +218,6 @@ export async function resolveModelSelectionFromDirective(params: {
         profileProvider = account.provider;
         validateAuthProfileSelection = validateSelection;
       } else {
-        // Persisted credentials are checked first because they avoid keychain prompts.
         const profile =
           (await findPersistedAuthProfileCredentialAsync({ agentDir, profileId })) ??
           (await ensureAuthProfileStoreAsync(agentDir, { allowKeychainPrompt: false })).profiles[

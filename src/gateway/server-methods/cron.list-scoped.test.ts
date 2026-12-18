@@ -74,7 +74,6 @@ async function withCronStore(
       runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
     });
     try {
-      // Listing loads the real store without starting the scheduler.
       await withLocalGatewayRequestScope(
         { deps: {}, getRuntimeConfig: () => options.config ?? {} },
         async () => {
@@ -296,6 +295,26 @@ describe("cron.list scoped SQLite snapshots", () => {
       { defaultAgentId: "ops" },
     ));
 
+  it("persists an explicit legacy delivery repair while retaining its account", () =>
+    withCronStore(1, async ({ context, storePath }) => {
+      const db = openOpenClawStateDatabase().db;
+      db.prepare(
+        "UPDATE cron_jobs SET job_json = json_set(job_json, '$.delivery', json(?)) WHERE store_key = ? AND job_id = 'job-0000'",
+      ).run(
+        JSON.stringify({ mode: "not-a-route", accountId: "saved-account" }),
+        cronStoreKey(storePath),
+      );
+      const response = await callCron(context, "cron.update", {
+        id: "job-0000",
+        patch: { delivery: { mode: "none" } },
+      });
+      expectReply(response, expect.objectContaining({ id: "job-0000" }));
+      expect((await loadCronStore(storePath)).jobs[0]?.delivery).toEqual({
+        mode: "none",
+        accountId: "saved-account",
+      });
+    }));
+
   it("keeps migrated owners outside a different ambient agent's reads and mutations", async () => {
     const config: OpenClawConfig = {
       agents: {
@@ -399,7 +418,6 @@ describe("cron.list scoped SQLite snapshots", () => {
         "job-0200",
       ]);
       expect((await listScoped(context, 0, "agent:ops:missing")).total).toBe(0);
-      // A user with inventory access also sees jobs run by another agent but bound here.
       expect((await listScoped(context, 0, sessionKey, null)).total).toBe(3);
       expect((await listScoped(context, 1, sessionKey, null)).jobs.map((job) => job.id)).toEqual([
         "job-0001",

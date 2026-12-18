@@ -34,7 +34,6 @@ it.each([false, true])(
         minScore: 0,
         sources: ["sessions"],
       });
-      // Snippets are prefix-capped; a tail match need not appear in its excerpt.
       expect(hits, marker).toContainEqual(
         expect.objectContaining({
           source: "sessions",

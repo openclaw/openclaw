@@ -4,7 +4,6 @@ import { validateDecisionBatchV2 } from "./input-validation.js";
 import type { ProviderDecisionOutcomeV2 } from "./provider-outcomes.js";
 import type { DecisionAnswerV2, DecisionBatchV2 } from "./types-v2.js";
 
-// Wire limits shared by native and router transports.
 const maxQuestions = 400;
 const maxChoiceAlternatives = 255;
 
@@ -56,10 +55,11 @@ function probability(value: unknown): value is number {
 
 export function decodeOpenAIDecisionResult(
   batch: DecisionBatchV2,
-  payload: Record<string, unknown>,
+  payload: unknown,
 ): ProviderDecisionOutcomeV2 {
   const entries = Object.entries(batch.questions);
   if (
+    !isRecord(payload) ||
     typeof payload.model !== "string" ||
     !payload.model ||
     payload.model.length > 256 ||
@@ -74,7 +74,6 @@ export function decodeOpenAIDecisionResult(
     if (!isRecord(answer) || answer.name !== name) {
       return { status: "unavailable", reason: "invalid-response" };
     }
-    // Refusals belong to one question; preserve independent successful answers.
     if (answer.type === "refusal") {
       answers.push([name, { type: "error", code: "provider-error", providerCode: "refusal" }]);
       continue;
@@ -182,7 +181,6 @@ export function decodeOpenAIDecisionResult(
   };
 }
 
-/** Validate before transport or credential-scoped discovery. Malformed caller data still throws. */
 export function supportsOpenAIDecisionBatch(
   batch: DecisionBatchV2,
   reasoning: DecisionReasoning | undefined,

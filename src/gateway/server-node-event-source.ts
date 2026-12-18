@@ -62,7 +62,6 @@ export function captureNodeEventConfig() {
   };
 }
 
-/** Keep prepared private authority and every accepted consumer with the captured actor. */
 export async function withNodeEventSessionSource(
   evt: NodeEvent,
   opts: NodeEventHandlerOptions | undefined,
@@ -113,7 +112,7 @@ export async function withNodeEventSessionSource(
           current?.agentHarnessId !== entry.agentHarnessId ||
           !isDeepStrictEqual(current?.delivery, entry.delivery)
         ) {
-          throw new Error("Node event session authority changed");
+          throw new Error("Node event session changed. Retry the event.");
         }
       };
       const pending: Promise<unknown>[] = [];

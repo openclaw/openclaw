@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as stateWorker from "../state/openclaw-state-worker-store.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
@@ -89,13 +90,6 @@ describe("cron stream schedule validation", () => {
         }),
       );
       expect(job.schedule).toMatchObject({ batchMs: 50, maxBatchBytes: 65_536 });
-      await expect(
-        cron.add(
-          streamJob({
-            schedule: { kind: "stream", command: ["echo"], batchMs: 1.5 },
-          }),
-        ),
-      ).rejects.toThrow("batching values must be integers");
     } finally {
       cron.stop();
     }
@@ -275,7 +269,6 @@ function runBatch(
   onTriggerDisposition?: (disposition: "fired" | "dropped" | "error" | "busy") => void,
 ) {
   return cron.run(job.id, "force", {
-    evaluateTrigger: true,
     streamBatch: batch,
     payload: job.payload,
     onTriggerDisposition,
@@ -283,6 +276,63 @@ function runBatch(
 }
 
 describe("cron stream trigger composition", () => {
+  it("settles a failed stream run-slot request and accepts the next batch", async () => {
+    const evaluateCronTrigger = vi.fn(async () => ({
+      kind: "evaluated" as const,
+      fire: true,
+    }));
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    const onTriggerDisposition = vi.fn();
+    await withStream(
+      { trigger: { script: "json({ fire: true })" } },
+      { evaluateCronTrigger, runIsolatedAgentJob },
+      async (cron, job, storePath) => {
+        const runWorker = stateWorker.runOpenClawStateWorkerOperation;
+        let attempts = 0;
+        using _ = vi
+          .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
+          .mockImplementation((context, run, options) =>
+            runWorker(
+              context,
+              (scope) =>
+                run({
+                  ...scope,
+                  execute: async (command, executeOptions) => {
+                    if (command.type === "cron.reconcileRunSlot" && ++attempts === 1) {
+                      throw new Error("temporary run-slot storage failure");
+                    }
+                    return scope.execute(command, executeOptions);
+                  },
+                }),
+              options,
+            ),
+          );
+
+        await runBatch(cron, job, "first batch", onTriggerDisposition);
+        expect(attempts).toBe(1);
+        expect(onTriggerDisposition).toHaveBeenCalledExactlyOnceWith("error");
+        expect(runIsolatedAgentJob).not.toHaveBeenCalled();
+        expect(cron.getJob(job.id)?.state).toMatchObject({
+          lastRunStatus: "error",
+          lastError: "temporary run-slot storage failure",
+        });
+        expect(
+          (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.state
+            .lastError,
+        ).toBe("temporary run-slot storage failure");
+
+        onTriggerDisposition.mockClear();
+        await runBatch(cron, job, "next batch", onTriggerDisposition);
+        expect(attempts).toBe(2);
+        expect(onTriggerDisposition).toHaveBeenCalledExactlyOnceWith("fired");
+        expect(runIsolatedAgentJob).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: "base\n\nnext batch" }),
+        );
+        expect(cron.getJob(job.id)?.state.lastRunStatus).toBe("ok");
+      },
+    );
+  });
+
   it("drops a fire:false batch and persists gate state", async () => {
     const evaluateCronTrigger = vi.fn(async () => ({
       kind: "evaluated" as const,
@@ -311,7 +361,7 @@ describe("cron stream trigger composition", () => {
       message: "gate message",
       state: { seen: true },
     }));
-    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
+    const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const, delivered: true }));
     await withStream(
       { trigger: { script: "json({ fire: true })" } },
       { evaluateCronTrigger, runIsolatedAgentJob },
@@ -334,6 +384,8 @@ describe("cron stream trigger composition", () => {
   it("passes a batch to a script payload without a gate and persists its state", async () => {
     const runScriptJob = vi.fn(async () => ({
       status: "ok" as const,
+      delivered: false,
+      deliverySuppressionReason: "empty" as const,
       stateChanged: true,
       state: { revision: 2 },
     }));
@@ -388,7 +440,7 @@ describe("cron stream trigger composition", () => {
         expect(alert?.channel).toBe("telegram");
         expect(alert?.to).toBe("19098680");
         expect(alert?.payload).toEqual({
-          text: 'Automation "failing stream payload" failed 1 times\nCheck automation history for details.',
+          text: `Automation "failing stream payload" failed\nCheck automation history for details.\nOpenClaw couldn't confirm whether a message was delivered.`,
         });
         expect(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.state

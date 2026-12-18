@@ -1,26 +1,3 @@
-/**
- * Canonical native browser bridge (macOS and Tauri hosts mirror these keys).
- * Handler: window.webkit.messageHandlers.openclawBrowser, Promise reply {ok:true,...}
- * or {ok:false,error}. Requests use type: open {tabId,url,sessionKey,activate?}, navigate
- * {tabId,url}, back/forward/reload/stop/close/snapshot/download {tabId}, inspect {tabId,x,y},
- * present {scope,tabId,rect:{x,y,width,height}|null,visible}, release-scope {scope}.
- * IDs and scopes are opaque; web-created IDs are `mac-` plus a generated UUID.
- * Open replies include tabId. The host reuses a session's tab at the requested URL or its
- * retained initial-request alias, so the returned ID may differ from the request.
- * The requesting panel selects that returned tab; it need not wait for a new tab.
- * Rects are dashboard viewport CSS pixels. Null tab/rect or invisible hides a scope.
- * The window retains session-owned tabs; empty sessionKey is the non-chat dock.
- * Popups inherit their opener's session. Release-scope never closes tabs. If scopes present the
- * same tab, the most recent presentation wins until it is hidden or released.
- * Push: __OPENCLAW_NATIVE_BROWSER__ plus openclaw:native-browser-state detail,
- * {revision,tabs:[{id,sessionKey?,url,title,loading,canGoBack,canGoForward,openedBy,openerTabId?,favicon?}]}.
- * Released Mac apps omit sessionKey; these legacy tabs remain window-shared.
- * Keep this bridge transition until supported app/UI releases all carry session keys.
- * Tabs are in creation order; openedBy is web|native. Snapshot adds dataUrl (PNG),
- * cssWidth,cssHeight; inspect adds node (BrowserInspectedNode|null).
- * Download saves the current tab through its native host, preserving its browser session;
- * its reply adds cancelled (true when the save panel was dismissed).
- */
 import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import type { BrowserInspectedNode } from "../components/browser/browser-client.ts";
@@ -44,6 +21,7 @@ export type NativeBrowserTab = {
 };
 export type NativeBrowserState = { revision: number; tabs: NativeBrowserTab[] };
 type NativeBrowserRect = { x: number; y: number; width: number; height: number };
+export type NativeBrowserCutout = NativeBrowserRect & { radius: number };
 export type NativeBrowserMessage =
   | { type: "open"; tabId: string; url: string; sessionKey: string; activate?: boolean }
   | { type: "navigate"; tabId: string; url: string }
@@ -59,7 +37,9 @@ export type NativeBrowserMessage =
       rect: NativeBrowserRect | null;
       visible: boolean;
     }
-  | { type: "release-scope"; scope: string };
+  | { type: "release-scope"; scope: string }
+  | { type: "overlay-cutouts"; cutouts: NativeBrowserCutout[] }
+  | { type: "set-color-scheme"; colorScheme: "light" | "dark" };
 export type NativeBrowserReply =
   | {
       ok: true;
@@ -168,7 +148,6 @@ export async function postNativeBrowserMessage(
     return null;
   }
   try {
-    // Native hosts validate requests at the effect; malformed internal calls return their error.
     const post = bridge.postMessage.bind(bridge);
     const reply = await post(message);
     if (isRecord(reply) && reply.ok === false && typeof reply.error === "string") {
@@ -253,7 +232,6 @@ export function subscribeNativeBrowserState(
           try {
             subscriber.listener(state);
           } catch (error) {
-            // Native dispatch isolates listeners; sharing must preserve that boundary.
             reportError(error);
           }
         }

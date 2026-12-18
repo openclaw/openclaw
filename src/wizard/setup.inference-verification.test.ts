@@ -1,4 +1,3 @@
-// Setup inference verification tests keep noninteractive imports prompt-free.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -169,6 +168,21 @@ describe("offerLiveModelVerification", () => {
     await expect(run()).rejects.toBe(verificationError);
     expect(stop).toHaveBeenCalledOnce();
     expectNotCalled(vi.mocked(prompter.note), mocks.repair);
+  });
+
+  it("shows a chosen model's context warning in the Test & use note", async () => {
+    const warning = "local/nemo has an effective context window of 8192 tokens.";
+    mocks.verify.mockResolvedValue({ ok: true, modelRef: "local/nemo", latencyMs: 10, warning });
+    const { run, prompter } = verificationFixture(
+      { agents: { defaults: { model: { primary: "local/nemo" } } } },
+      { opts: { nonInteractive: true }, required: true },
+    );
+    await expect(run()).resolves.toMatchObject({ verified: true, modelRef: "local/nemo" });
+    expect(mocks.verify).toHaveBeenCalledWith(expect.objectContaining({ candidateSetup: true }));
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining(warning),
+      expect.any(String),
+    );
   });
 
   it("reports when a repair candidate persisted its verified config", async () => {

@@ -1,4 +1,3 @@
-// Live checks for Anthropic replay transcript sanitization and tool-call history.
 import type { Message, Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it, vi } from "vitest";
 import { wrapStreamFnSanitizeMalformedToolCalls } from "./embedded-agent-runner/run/attempt-tool-call-replay-sanitization.js";
@@ -22,8 +21,6 @@ function buildTestAssistantMessage(
 }
 
 function shouldSkipEmptyAnthropicReplayResult(label: string, text: string): boolean {
-  // Some live Anthropic responses can be empty despite accepting the transcript;
-  // treat that as provider drift instead of failing replay-shape validation.
   if (text.trim().length > 0) {
     return false;
   }
@@ -35,8 +32,6 @@ function buildLiveAnthropicModel(): {
   apiKey: string;
   model: Model<"anthropic-messages">;
 } {
-  // Keep the live model configurable while defaulting to the stable replay model
-  // used by cache/live validation.
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (!apiKey) {
     throw new Error("missing ANTHROPIC_API_KEY");
@@ -121,6 +116,7 @@ describeLive("embedded agent anthropic replay sanitization (live)", () => {
         ANTHROPIC_TIMEOUT_MS,
       );
 
+      expect(["stop", "length", "toolUse"]).toContain(response.stopReason);
       const text = extractEmbeddedAssistantText(response);
       logLiveCache(`anthropic ${label} replay live result=${JSON.stringify(text)}`);
       if (shouldSkipEmptyAnthropicReplayResult(skipLabel, text)) {
@@ -160,8 +156,6 @@ describeLive("embedded agent anthropic replay sanitization (live)", () => {
       ];
 
       const baseFn = vi.fn((_model: unknown, context: unknown) => ({ context }));
-      // First prove local sanitizer output is unchanged, then send the exact
-      // sanitized transcript to the live API.
       const wrapped = wrapStreamFnSanitizeMalformedToolCalls(baseFn as never, new Set(["noop"]), {
         validateGeminiTurns: false,
         validateAnthropicTurns: true,
@@ -190,9 +184,9 @@ describeLive("embedded agent anthropic replay sanitization (live)", () => {
         ANTHROPIC_TIMEOUT_MS,
       );
 
+      expect(["stop", "length", "toolUse"]).toContain(response.stopReason);
       const text = extractEmbeddedAssistantText(response);
       logLiveCache(`anthropic replay live result=${JSON.stringify(text)}`);
-      expect(response.content.length).toBeGreaterThanOrEqual(0);
     },
     6 * 60_000,
   );

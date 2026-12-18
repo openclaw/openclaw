@@ -40,6 +40,7 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
+import { getPreparedModelRuntimePolicyConfigReader } from "../prepared-model-runtime-auth.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   refreshPreparedModelRuntimeSnapshots,
@@ -47,6 +48,7 @@ import {
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-runtime.test-support.js";
 import type { StreamFn } from "../runtime/index.js";
 import type { AgentSession } from "../sessions/agent-session.js";
+import { checkpointText } from "../sessions/compaction/checkpoint.test-support.js";
 import { createEventBus } from "../sessions/event-bus.js";
 import { loadExtensionFromFactory } from "../sessions/extensions/loader.js";
 import type { ExtensionContext } from "../sessions/extensions/types.js";
@@ -96,14 +98,12 @@ function createFixture(mode: Mode, root: string) {
 }
 const active = vi.hoisted(() => ({ fixture: undefined as Fixture | undefined }));
 const providerId = "delegate-resource-provider";
-const summary = "The deployment checklist was reviewed. Compare the remaining rollout options.";
+const summary = "Review the deployment checklist and compare the remaining rollout options.";
 
 function fixture(): Fixture {
   return expectDefined(active.fixture, "active delegate fixture");
 }
 
-// Exercise the read-only producer alongside borrowing an actual raw standalone owner.
-// Selection, sessions, and disposal still run through the real delegate.
 vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../prepared-model-runtime.js")>();
   return {
@@ -160,7 +160,8 @@ vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
       try {
         expect(current.registrations.length).toBe(1);
         if (current.mode === "raw") {
-          expect(lease.snapshot === standalone).toBe(true);
+          expect(lease.snapshot.catalogOwner).toBe(expectDefined(standalone, "raw").catalogOwner);
+          expect(getPreparedModelRuntimePolicyConfigReader(lease.snapshot)?.()).toBe(input.config);
         }
         if (current.mode === "before_compaction" || current.mode === "after_compaction") {
           expect(
@@ -291,7 +292,11 @@ vi.mock("./stream-resolution.js", async (importOriginal) => {
           )(pending);
         }
         const result = createAssistantMessageEventStream();
-        result.push({ type: "done", reason: "stop", message: assistant(model, summary) });
+        result.push({
+          type: "done",
+          reason: "stop",
+          message: assistant(model, checkpointText({ Goal: summary })),
+        });
         result.end();
         return result;
       };
@@ -309,8 +314,6 @@ function openTool(current: Fixture, name: string): Connection {
   return connection;
 }
 
-// These real SQLite handles stand at the existing MCP/LSP factory boundary;
-// this fixture tests runtime custody, not either wire protocol.
 vi.mock("../agent-bundle-mcp-tools.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agent-bundle-mcp-tools.js")>();
   const runtimeModule = await import("../agent-bundle-mcp-runtime.js");
@@ -427,8 +430,6 @@ describe("delegate compaction resource retirement", () => {
   });
 
   afterEach(async () => {
-    // Vitest timeouts do not join the test body. Release it before shared cleanup
-    // can reset registries or the next case can install its fixture.
     cancelCase?.();
     await runningCase?.catch(() => {});
     vi.useRealTimers();
@@ -441,10 +442,10 @@ describe("delegate compaction resource retirement", () => {
     await state.cleanup();
   });
 
-  it.for(modes)(
-    "keeps actual work owned through %s",
+  it.for(modes.map((mode) => ({ mode })))(
+    "keeps actual work owned through $mode",
     { timeout: 30_000 },
-    async (mode, { signal }) => {
+    async ({ mode }, { signal }) => {
       const listeners = readGlobalSingleton(
         Symbol.for("openclaw.internalSessionTranscriptListeners"),
       );
@@ -478,7 +479,6 @@ describe("delegate compaction resource retirement", () => {
           contextWindow: 128_000,
           modelEndpoint: true,
           compaction: {
-            mode: "default",
             keepRecentTokens: 1,
             postIndexSync: "off",
             timeoutSeconds: 180,
@@ -519,7 +519,9 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
     connection.disposals++;
     database.close();
   } });
-  api.registerProvider({ id: ${JSON.stringify(providerId)}, label: "Fixture provider", auth: [] });
+  api.registerProvider({
+    id: ${JSON.stringify(providerId)}, label: "Fixture provider", auth: [],
+  });
   ${
     mode === "before_compaction" || mode === "after_compaction"
       ? `api.on(${JSON.stringify(mode)}, async () => {
@@ -577,8 +579,6 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
         manager.appendMessage(assistant(model, "The action is complete."));
         manager.flushPendingPersistence();
         const originalMessages = manager.getBranch().filter((entry) => entry.type === "message");
-        // A distinct compaction workspace requires a new prepared owner instead of
-        // borrowing the already-published configured snapshot.
         const compactionWorkspace = mode.startsWith("reload")
           ? path.join(root, "compaction-workspace")
           : state.workspaceDir;
@@ -589,8 +589,6 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
           model: "model",
           trigger: mode.startsWith("reload") ? "overflow" : "manual",
           thinkLevel: "off" as const,
-          // Skill discovery has separate coverage; retain real environment custody
-          // without booting a discovery worker for every resource-lifetime case.
           skillsSnapshot: { prompt: "", skills: [] },
           config,
         };
@@ -781,6 +779,11 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
               expect(recordCompaction.mock.calls.length).toBe(
                 committed && mode !== "reload-queued" ? 1 : 0,
               );
+              expect(
+                SessionManager.open(target, state.workspaceDir)
+                  .getBranch()
+                  .filter((entry) => entry.type === "compaction"),
+              ).toHaveLength(committed ? 1 : 0);
               if (mode !== "raw") {
                 const reopened = new DatabaseSync(source.file);
                 try {
@@ -802,8 +805,6 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
                 await retirePluginCache(replacementCache);
               }
               if (mode.startsWith("reload")) {
-                // RUN registries remain root-owned; these compaction leases and
-                // their inventory references must nevertheless settle exactly once.
                 for (const release of current.releases) {
                   expect(release).toHaveBeenCalledOnce();
                 }

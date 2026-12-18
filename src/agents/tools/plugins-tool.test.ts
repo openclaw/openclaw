@@ -20,14 +20,12 @@ function fail(
 ) {
   callGateway.mockRejectedValueOnce(new GatewayClientRequestError({ code, message, details }));
 }
-function expectBounded(result: Result, details?: Record<string, unknown>) {
+function expectBounded(result: Result, details: Record<string, unknown>) {
   expect(Buffer.byteLength(json(result.details), "utf8")).toBeLessThanOrEqual(3_840);
-  if (details) {
-    expect(result).toMatchObject({
-      details,
-      content: [{ type: "text", text: json(result.details) }],
-    });
-  }
+  expect(result).toMatchObject({
+    details,
+    content: [{ type: "text", text: json(result.details) }],
+  });
 }
 function expectFailure(result: Result, details: Record<string, unknown>) {
   expect(result).toMatchObject({ isError: true });
@@ -245,6 +243,24 @@ it.each([false, true])(
         expect(result.details).toMatchObject({ next: expect.stringContaining("new conversation") });
         expect(JSON.stringify(result.details)).toContain("do not repeat");
       }
+    });
+  },
+);
+
+it.each(["@expediagroup/expedia-openclaw", "openclaw-travel-themes"])(
+  "finds exact package %s without guessing its plugin id",
+  async (packageName) => {
+    callGateway.mockResolvedValue({
+      plugins: [{ id: "travel-themes", packageName, state: "enabled" }],
+      mutationAllowed: true,
+    });
+    const result = await createPluginsTool().execute("package", {
+      action: "list",
+      query: packageName,
+    });
+    expect(result.details).toMatchObject({
+      plugins: [{ id: "travel-themes", packageName, state: "enabled" }],
+      matching: 1,
     });
   },
 );

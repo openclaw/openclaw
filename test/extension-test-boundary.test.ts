@@ -60,23 +60,19 @@ const coreTests = (directories = ["src", "test", "packages"]) =>
     );
 
 function findExtensionImports(source: SourceFile): string[] {
-  return (
-    collectModuleReferencesFromSource(source, {
-      acceptSpecifier: (specifier) => /^(?:\.\.\/)+extensions\//u.test(specifier),
-    })
-      // This guard owns import specifiers, not URL construction for fixture roots or manifests.
-      .filter(({ kind }) => kind !== "import-meta-url")
-      .map(({ specifier }) => specifier)
-  );
+  return collectModuleReferencesFromSource(source, {
+    acceptSpecifier: (specifier) => /^(?:\.\.\/)+extensions\//u.test(specifier),
+  })
+    .filter(({ kind }) => kind !== "import-meta-url")
+    .map(({ specifier }) => specifier);
+}
+
+function isExtensionImportSource({ text }: NativeTypeScriptSource): boolean {
+  return text.includes("extensions") || text.includes("\\");
 }
 
 function parseExtensionImportSources(sources: readonly NativeTypeScriptSource[]) {
-  return parser.parseSourceFiles(
-    sources.filter(
-      // Escapes can spell an extension path without the literal substring.
-      ({ text }) => text.includes("extensions") || text.includes("\\"),
-    ),
-  );
+  return parser.parseSourceFiles(sources.filter(isExtensionImportSource));
 }
 
 function isAllowedExtensionPublicImport(specifier: string): boolean {
@@ -201,13 +197,9 @@ describe("non-extension test boundaries", () => {
     const testFiles = coreTests();
 
     const offenders: { file: string; imports: string[] }[] = [];
-    // Batch project reloads without retaining syntax trees for the entire repository.
     const batchSize = 128;
-    for (let offset = 0; offset < testFiles.length; offset += batchSize) {
-      const sources = testFiles.slice(offset, offset + batchSize).map((fileName) => ({
-        fileName,
-        text: fs.readFileSync(path.join(repoRoot, fileName), "utf8"),
-      }));
+    const sources: NativeTypeScriptSource[] = [];
+    const inspectSources = () => {
       for (const source of parseExtensionImportSources(sources)) {
         const file = toRepoRelativePath(repoRoot, source.fileName);
         const imports = findExtensionImports(source).filter(
@@ -218,6 +210,20 @@ describe("non-extension test boundaries", () => {
         }
         offenders.push({ file, imports });
       }
+      sources.length = 0;
+    };
+    for (const fileName of testFiles) {
+      const source = { fileName, text: readSource(fileName) };
+      if (!isExtensionImportSource(source)) {
+        continue;
+      }
+      sources.push(source);
+      if (sources.length === batchSize) {
+        inspectSources();
+      }
+    }
+    if (sources.length > 0) {
+      inspectSources();
     }
 
     expect(offenders).toStrictEqual([]);
@@ -302,9 +308,6 @@ describe("non-extension test boundaries", () => {
 
   it("keeps bundled extension sources on the canonical channel config schema facade", () => {
     const files = walkCode(path.join(repoRoot, "extensions"));
-    // The legacy/primitives shells stay export-compatible for third-party
-    // plugins only; bundled code imports channel-config-schema, plus the
-    // bundled facade strictly for retained bundled provider schemas.
     const bannedSpecifiers = [
       "openclaw/plugin-sdk/channel-config-schema-legacy",
       "openclaw/plugin-sdk/channel-config-primitives",

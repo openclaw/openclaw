@@ -132,7 +132,6 @@ function desktopNodeStreamCloses(value: unknown) {
   });
 }
 
-/** Read at most 1 MiB, including when a live fixture log grows after admission. */
 async function readDesktopProofLog<T>(
   file: string,
   project: (records: unknown[]) => T,
@@ -176,18 +175,15 @@ async function readDesktopProofLog<T>(
         if (prefix) {
           throw error;
         }
-        // An in-progress final write is not a completed lifecycle record.
         return [];
       }
     });
     return project(records);
   } catch {
-    // Diagnostic collection must not replace the framebuffer assertion failure.
     return null;
   }
 }
 
-/** Preserve the existing node projection while sharing the actual-byte read bound. */
 export async function readDesktopProofNodeStreamCloses(file: string) {
   return await readDesktopProofLog(file, (records) =>
     desktopNodeStreamCloses(
@@ -414,7 +410,6 @@ function publicTestFailure(value: unknown) {
     throw new Error("Invalid desktop test failure");
   }
   const message = stripVTControlCharacters(value).trimStart();
-  // Vitest emits these exact timeout prefixes; elapsed time is not failure evidence.
   const category = /^(?:Error: )?Test timed out in \d+ms(?:\.| while waiting for )/u.test(message)
     ? "test-timeout"
     : /^(?:Error: )?Hook timed out in \d+ms(?:\.| while waiting for )/u.test(message)
@@ -446,7 +441,6 @@ function desktopTimingMs(value: unknown) {
     : null;
 }
 
-/** Project the private built-in Vitest report; no error text, arbitrary metadata, or paths escape. */
 export function desktopProofTestReport(value: unknown) {
   if (!isRecord(value) || !Array.isArray(value.testResults) || value.testResults.length > 4) {
     throw new Error("Invalid desktop test report");
@@ -514,12 +508,10 @@ export function desktopProofTestReport(value: unknown) {
 
 export async function readDesktopProofTestReport(file: string, timingLog?: string) {
   const stat = await lstat(file);
-  // Includes both bounded readiness histories and private Vitest failure logs before projection.
   if (!stat.isFile() || stat.size > 8 * 1024 * 1024) {
     throw new Error("Desktop test report must be a bounded regular file");
   }
   const report = desktopProofTestReport(JSON.parse(await readFile(file, "utf8")));
-  // Interrupted or oversized logs can lack terminal timing; preserve the proof's outcome.
   const timing = timingLog
     ? await readDesktopProofLog(
         timingLog,
@@ -543,7 +535,6 @@ export async function readDesktopProofTestReport(file: string, timingLog?: strin
   return { ...report, files: report.files.map((entry) => Object.assign(entry, { timing })) };
 }
 
-/** The joined child's last observed phase is evidence, not a completion or stall verdict. */
 export async function readDesktopProofPhase(file: string) {
   const absent = {
     lastObservedPhase: null,
@@ -609,7 +600,6 @@ export function desktopProofSshdFailure(stderr: string) {
     return "output-too-large";
   }
   const message = stripVTControlCharacters(stderr);
-  // These are OpenSSH's fixed pre-test failures, never copied paths or error text.
   if (/^Missing privilege separation directory: /mu.test(message)) {
     return "privsep-directory-missing";
   }
@@ -625,7 +615,6 @@ export function desktopProofSshdFailure(stderr: string) {
   return "unclassified";
 }
 
-/** Preserve child ownership before fallible logging or evidence export can replace its error. */
 export async function withDesktopProofCleanup<T>(
   operation: () => Promise<T>,
   cleanup: () => Promise<void>,
@@ -654,7 +643,6 @@ export async function withDesktopProofCleanup<T>(
 }
 
 export function desktopProofCommit(head: string, rawCommit: string) {
-  // Read stored headers, not traversal-derived parents hidden at shallow boundaries.
   const headers = (rawCommit.split("\n\n", 1)[0] ?? "").split("\n");
   return {
     head,
@@ -688,7 +676,6 @@ export function desktopProofSource(
       throw new Error("Desktop proof merge parents do not match the PR event");
     }
   }
-  // Event base and the immutable test merge's first parent can differ on GitHub.
   return {
     ...actual,
     kind,
@@ -699,7 +686,6 @@ export function desktopProofSource(
 }
 
 function desktopProofSourceStatus(head: string, trackedPaths: Buffer, output: Buffer) {
-  // Only names from the verified commit are public; the index can contain private new files.
   const tracked = new Set(trackedPaths.toString("utf8").split("\0"));
   const entries: Array<{ status: string; path: string }> = [];
   let totalEntries = 0;
@@ -709,7 +695,6 @@ function desktopProofSourceStatus(head: string, trackedPaths: Buffer, output: Bu
     if (end < 0) {
       break;
     }
-    // Count every bounded command record, but decode only a small prefix for publication.
     if (end < 64 * 1024 && end - offset <= 515 && entries.length < 32) {
       const record = output.toString("utf8", offset, end);
       const status = record.slice(0, 2);
@@ -739,7 +724,6 @@ function desktopProofSourceStatus(head: string, trackedPaths: Buffer, output: Bu
 
 export type DesktopProofSourceStatus = ReturnType<typeof desktopProofSourceStatus>;
 
-/** Record sanitized source facts before refusing a dirty checkout; never publish raw Git output. */
 export async function readDesktopProofSource(
   runGit: (label: string, args: string[]) => Promise<Buffer>,
   expected: Parameters<typeof desktopProofSource>[1],
@@ -757,8 +741,6 @@ export async function readDesktopProofSource(
     "--full-tree",
     head,
   ]);
-  // NUL framing preserves filenames; disabling renames avoids a second pathname per record.
-  // Keep this command last so the runner retains source-clean as the dirty-refusal phase.
   const status = await runGit("source-clean", [
     "status",
     "--porcelain=v1",
@@ -835,7 +817,6 @@ export function sanitizeDesktopResizeProof(value: unknown, carrier: "node" | "ss
     }
     return { stage: desktopResizeStages[index], ...geometry(sample) };
   });
-  // Never copy arbitrary fixture metadata, node IDs, diagnostics, or credentials.
   return {
     carrier,
     gateway: { execution: "built-process", readiness: "readyz", minimal: false },
@@ -853,7 +834,6 @@ export function sanitizeDesktopResizeProof(value: unknown, carrier: "node" | "ss
   };
 }
 
-/** Export a bounded allowlist, including useful partial captures after a failed test. */
 export async function exportDesktopResizeProof(
   input: string,
   output: string,

@@ -1,5 +1,4 @@
 import { addAbortListener } from "node:events";
-import { requiresClaudeMandatoryAdaptiveThinking } from "openclaw/plugin-sdk/claude-model-runtime";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -9,11 +8,9 @@ import {
 import { CLAUDE_CLI_CLEAR_ENV } from "./cli-constants.js";
 import { createClaudeCliTransport, type ClaudeCliTransport } from "./cli-transport.js";
 
-// Native initialization can be slow on cold disks; it never runs on a picker request.
 const INITIALIZE_TIMEOUT_MS = 30_000;
 const NATIVE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/** Discover the native menu without submitting a user message or starting a turn. */
 export async function discoverClaudeCliModels(params: {
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
@@ -87,11 +84,7 @@ export async function discoverClaudeCliModels(params: {
       throw new Error("Claude CLI initialization did not return a model menu.");
     }
     const models = new Map<string, ModelDefinitionConfig>();
-    // Claude Code lists its "default" alias first with a "Default (recommended)" label; the
-    // explicit option for the same model carries the model's own name.
     const defaultAliasIds = new Set<string>();
-    // Claude Code owns what `fable`, `opus`, and `sonnet` mean; keep its selector
-    // values on the row they resolve to so runs can size context for an alias.
     const nativeAliases = new Map<string, Set<string>>();
     for (const option of response.models) {
       if (
@@ -128,8 +121,9 @@ export async function discoverClaudeCliModels(params: {
         input: ["text", "image"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         maxTokens: 128_000,
+        params: { claudeCodeFastMode: option.supportsFastMode === true },
         thinkingLevelMap: {
-          off: requiresClaudeMandatoryAdaptiveThinking({ id }) ? null : "off",
+          off: option.supportsThinkingOff === false ? null : "off",
           minimal: null,
           ...Object.fromEntries(
             NATIVE_EFFORT_LEVELS.map((level) => [level, levels.includes(level) ? level : null]),
@@ -137,11 +131,13 @@ export async function discoverClaudeCliModels(params: {
         },
       });
     }
-    for (const [id, aliases] of nativeAliases) {
-      const model = models.get(id);
-      if (model) {
-        model.params = { ...model.params, nativeModelAliases: [...aliases].toSorted() };
-      }
+    // Publish negative capabilities too. Otherwise a hosted metadata donor
+    // can introduce a selector or fast mode missing from the native menu.
+    for (const [id, model] of models) {
+      model.params = {
+        ...model.params,
+        nativeModelAliases: [...(nativeAliases.get(id) ?? [])].toSorted(),
+      };
     }
     return [...models.values()];
   } finally {

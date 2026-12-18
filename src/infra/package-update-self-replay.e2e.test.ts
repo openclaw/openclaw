@@ -18,8 +18,6 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 const localOverrideWorker = runtimeProcessEntrypoints.packageLocalOverrides;
 const localOverrideWorkerPackagePath = path.posix.join("dist", localOverrideWorker.distWorkerPath);
 
-// Copy the real published JS and available native packages into the installation.
-// No repository node_modules link may keep the moved updater's dependencies alive.
 async function copyRuntime(root: string): Promise<void> {
   const manifest = fileURLToPath(import.meta.resolve("@openclaw/fs-safe/package.json"));
   const require = createRequire(manifest);
@@ -138,14 +136,13 @@ it.each(["success", "doctor failure", "unchanged", "legacy", "late recovery refu
           name: schemas.name,
           setup(bundle) {
             bundle.onLoad({ filter: /./ }, ({ path: modulePath }) => {
-              // This is a one-shot build, not a watched esbuild context.
-              const result = schemas.load.call({ addWatchFile() {} }, modulePath);
+              const result = schemas.load.handler.call({ addWatchFile() {} }, modulePath);
               return result ? { contents: result.code, loader: result.moduleType } : undefined;
             });
           },
         },
       ],
-      external: ["@openclaw/fs-safe", "@openclaw/fs-safe/*"],
+      external: ["@openclaw/fs-safe", "@resvg/resvg-js"],
       banner: {
         js: 'import { createRequire as createFixtureRequire } from "node:module"; const require = createFixtureRequire(import.meta.url);',
       },

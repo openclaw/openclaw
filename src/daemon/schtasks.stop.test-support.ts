@@ -32,6 +32,16 @@ const readWindowsProcessStartTimeSync = vi.hoisted(() =>
   vi.fn<typeof import("../infra/windows-process-start.js").readWindowsProcessStartTimeSync>(),
 );
 
+const readNativeProcessIdentity = vi.hoisted(() =>
+  vi.fn<typeof import("@openclaw/proc-safe/identity").readProcessIdentity>(),
+);
+export { readNativeProcessIdentity };
+
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@openclaw/proc-safe/identity")>()),
+  readProcessIdentity: readNativeProcessIdentity,
+}));
+
 export function spawnSyncResult(stdout: string, status = 0): SpawnSyncResult {
   return makeSpawnSyncResult({ output: [null, stdout, ""], stdout, status });
 }
@@ -86,11 +96,8 @@ export const {
   suspendScheduledTaskAutoStartForUpdate,
 } = await import("./schtasks-control.js");
 export const { resolveTaskScriptPath } = await import("./schtasks-layout.js");
-export const {
-  probeProcessState,
-  resolveScheduledTaskOwnedGatewayPids,
-  terminateScheduledTaskGatewayListeners,
-} = await import("./schtasks-process.js");
+export const { probeProcessState, terminateScheduledTaskGatewayListeners } =
+  await import("./schtasks-process.js");
 export const { formatWindowsTaskSupervisorChildArgument } =
   await import("./windows-task-supervisor-contract.js");
 export const GATEWAY_PORT = 18789;
@@ -160,8 +167,6 @@ export function scheduledTaskProbeResult(
 }
 
 export function mockWindowsTaskkillSuccess() {
-  // Route process-control probes so verified owners terminate cleanly: taskkill
-  // succeeds and the follow-up tasklist probe reports the PID as gone.
   spawnSync.mockImplementation((exe: unknown, args) => {
     const exeText = String(exe);
     if (args?.includes("-EncodedCommand")) {
@@ -243,6 +248,9 @@ beforeEach(() => {
   readActiveGatewayLockIdentity.mockReset().mockResolvedValue(undefined);
   readGatewayOwnerLease.mockReset();
   readWindowsProcessStartTimeSync.mockReset().mockReturnValue(GATEWAY_OWNER.startedAt);
+  readNativeProcessIdentity.mockReset().mockImplementation(() => {
+    throw new Error("Native process identity unavailable");
+  });
   findVerifiedGatewayListenerPidsOnPortSync.mockReset().mockReturnValue([]);
   timeState.now = 0;
   vi.spyOn(Date, "now").mockImplementation(() => timeState.now);
@@ -269,4 +277,5 @@ export {
   readActiveGatewayLockIdentity,
   readWindowsProcessStartTimeSync,
   spawnSync,
+  timeState,
 };

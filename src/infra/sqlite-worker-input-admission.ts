@@ -1,14 +1,23 @@
 import { createDeferredCore } from "../shared/deferred.js";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "../shared/store-writer-queue.js";
-import { runWithSqliteDatabaseAdmissionTurn } from "./sqlite-database-admission-turn.js";
+import {
+  runWithSqliteDatabaseAdmissionTurn,
+  type PreparedSqliteReadAdmission,
+} from "./sqlite-database-admission-turn.js";
 import type {
+  Job,
   PreparedSqliteWorkerOpen,
   SqliteWorkerInputPreparation,
   SqliteWorkerInputRetention,
 } from "./sqlite-worker-broker.types.js";
-import { SqliteWorkerError } from "./sqlite-worker-contract.js";
+import {
+  SQLITE_WORKER_MAX_MESSAGE_BYTES,
+  SqliteWorkerError,
+  type SqliteWorkerRequest,
+} from "./sqlite-worker-contract.js";
+import { createSqliteWorkerTransferOwner } from "./sqlite-worker-transfer.js";
+import { ownedWorkerBytes } from "./worker-transfer-bytes.js";
 
-/** Retained inputs share the broker budget before they become queued jobs. */
 export class SqliteWorkerInputAdmission {
   private bytes = 0;
   private readonly opens = new Set<Promise<void>>();
@@ -48,6 +57,7 @@ export class SqliteWorkerInputAdmission {
     signal?: AbortSignal,
     reuse?: () => Promise<T | undefined>,
     carrierClass?: PreparedSqliteWorkerOpen["carrierClass"],
+    prepare?: () => Promise<PreparedSqliteReadAdmission>,
   ): Promise<T> {
     if (
       this.opens.size >= this.owner.maxPendingOpens ||
@@ -59,14 +69,10 @@ export class SqliteWorkerInputAdmission {
     const settled = createDeferredCore();
     this.opens.add(settled.promise);
     const release = this.retain(bytes);
-    // Wait for a cold database's admission turn before the open FIFO. The turn owner
-    // opens its own worker inside that turn, so a FIFO holder waiting on the same
-    // turn would block that open and deadlock both.
     const enqueue = () =>
       runWithSqliteDatabaseAdmissionTurn(
         [databasePath],
         () =>
-          // Serialize aliases within each owner class without holding unrelated stores behind agent scans.
           runQueuedStoreWrite({
             queues: this.openQueue,
             storePath: carrierClass ?? "generic",
@@ -76,11 +82,9 @@ export class SqliteWorkerInputAdmission {
           }),
         [],
         signal,
+        prepare,
       );
-    // Unknown actors reserve their admission turn synchronously. A published actor can attach
-    // independently, but still retains its input budget and participates in drainage.
     try {
-      // Reserve before yielding, but also settle custody if path inspection throws synchronously.
       return await (reuse
         ? Promise.resolve()
             .then(reuse)
@@ -142,7 +146,6 @@ export class SqliteWorkerInputAdmission {
           release();
           throw new SqliteWorkerError("SQLite worker input preparation is closed", "closed");
         }
-        // Enqueue takes custody in this same synchronous turn, including its oversized checks.
         handedOff = true;
         release();
         return dispatch();
@@ -150,4 +153,27 @@ export class SqliteWorkerInputAdmission {
       release,
     };
   }
+}
+
+export function prepareSqliteWorkerRequest(job: Job): SqliteWorkerRequest {
+  if (
+    job.request.type !== "execute" ||
+    job.request.input.byteLength <= SQLITE_WORKER_MAX_MESSAGE_BYTES
+  ) {
+    if ("input" in job.request) {
+      job.request.input = ownedWorkerBytes(job.request.input);
+    }
+    if (job.request.type === "open" && job.request.preparation) {
+      job.request.preparation = ownedWorkerBytes(job.request.preparation);
+    }
+    return job.request;
+  }
+  const { input, ...request } = job.request;
+  const producer = createSqliteWorkerTransferOwner();
+  const transfer = producer.start([{ kind: "command", serialized: input }].values(), {
+    kinds: ["command"],
+  });
+  job.inputTransfer = { id: transfer.id, producer };
+  job.request.input = new Uint8Array();
+  return { ...request, type: "execute-start", transfer };
 }

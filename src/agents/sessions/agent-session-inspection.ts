@@ -3,7 +3,6 @@ import {
   getSupportedThinkingLevels,
   modelsAreEqual,
 } from "@openclaw/ai/internal/runtime";
-import { isCompactionReplayCheckpoint } from "@openclaw/ai/transports";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { SessionMetadataCommit } from "../../config/sessions/transcript-write-context-store.js";
 import {
@@ -11,7 +10,7 @@ import {
   withSessionMetadataPublication,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
-import type { Model, AssistantMessage } from "../../llm/types.js";
+import type { Model, AssistantHistoryMessage } from "../../llm/types.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import {
   type ThinkingLevel,
@@ -56,7 +55,6 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
     });
   }
 
-  /** Set the model after validating its current auth at write admission. */
   async setModel(model: Model): Promise<void> {
     const owner = this.captureMetadataOwner();
     const {
@@ -68,7 +66,6 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
       if (!this.sessionModelRegistry.hasConfiguredAuth(model)) {
         throw new Error(`No API key for ${model.provider}/${model.id}`);
       }
-      // Queued transitions replace the state at admission, not at invocation.
       const previous = this.model;
       const thinkingSelection = this.planThinkingLevel(
         this.getThinkingLevelForModelSwitch(),
@@ -100,7 +97,6 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
         commit: publication.commit,
       };
     });
-    // Hooks can await another transition after this write has settled.
     try {
       const thinking = this.emitThinkingLevelSelect(
         committedThinkingSelection,
@@ -125,11 +121,6 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
     }
   }
 
-  /**
-   * Set thinking level.
-   * Clamps to model capabilities based on available thinking levels.
-   * Saves to session and settings only if the level actually changes.
-   */
   async setThinkingLevel(level: ThinkingLevel): Promise<void> {
     const owner = this.captureMetadataOwner();
     const committedSelection = await owner.run(async () => {
@@ -252,19 +243,16 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
 
   private getThinkingLevelForModelSwitch(): ThinkingLevel {
     if (!this.supportsThinking()) {
-      /** Default thinking level for sessions that do not specify a model-specific override. */
       return this.settingsManager.getDefaultThinkingLevel() ?? "medium";
     }
     return this.thinkingLevel;
   }
 
-  /** Update steering mode and persist it to settings. */
   setSteeringMode(mode: "all" | "one-at-a-time"): void {
     this.agent.steeringMode = mode;
     this.settingsManager.setSteeringMode(mode);
   }
 
-  /** Update follow-up mode and persist it to settings. */
   setFollowUpMode(mode: "all" | "one-at-a-time"): void {
     this.agent.followUpMode = mode;
     this.settingsManager.setFollowUpMode(mode);
@@ -277,7 +265,6 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
     this.emit({ type: "session_info_changed", name: this.sessionManager.getSessionName() });
   }
 
-  /** Persist the display name before publishing its changed event. */
   async setSessionNameAsync(name: string): Promise<void> {
     const manager = this.sessionManager;
     const target = manager.getSessionTarget();
@@ -315,22 +302,9 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
       return undefined;
     }
 
-    // After compaction, the last assistant usage reflects pre-compaction context size.
-    // We can only trust usage from an assistant that responded after the latest compaction.
-    // If no such assistant exists, context token count is unknown until the next LLM response.
     const branchEntries = this.sessionManager[sessionManagerReadTranscriptBranch]();
     const latestCompaction = getLatestCompactionEntry(branchEntries);
-    const providerCheckpointIndex = branchEntries.findLastIndex(
-      (entry) =>
-        entry.type === "message" &&
-        entry.message.role === "assistant" &&
-        isCompactionReplayCheckpoint(entry.message.providerReplay),
-    );
-    const clientCompactionIndex = latestCompaction
-      ? branchEntries.lastIndexOf(latestCompaction)
-      : -1;
-    const compactionIndex = Math.max(clientCompactionIndex, providerCheckpointIndex);
-    const providerCheckpoint = providerCheckpointIndex > clientCompactionIndex;
+    const compactionIndex = latestCompaction ? branchEntries.lastIndexOf(latestCompaction) : -1;
     let usageSource: "unknown" | "content" | "provider" = "unknown";
 
     if (compactionIndex >= 0) {
@@ -340,11 +314,6 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
         if (entry.type === "message" && entry.message.role === "assistant") {
           const assistant = entry.message;
           if (assistant.stopReason !== "aborted" && assistant.stopReason !== "error") {
-            // Inspection has no prepared auth identity to select replay content.
-            // Stay unknown until a later provider measurement owns that window.
-            if (providerCheckpoint && assistant.usage.contextUsage?.state !== "available") {
-              continue;
-            }
             if (assistant.usage.contextUsage?.state === "unavailable") {
               usageSource = "content";
               continue;
@@ -358,7 +327,7 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
         }
       }
 
-      if (usageSource !== "provider" && (providerCheckpoint || usageSource !== "content")) {
+      if (usageSource === "unknown") {
         return { tokens: null, contextWindow, percent: null };
       }
     }
@@ -378,7 +347,7 @@ export abstract class AgentSessionInspection extends AgentSessionPrompting {
 
   getLastAssistantText(): string | undefined {
     const message = this.messages.findLast(
-      (entry): entry is AssistantMessage =>
+      (entry): entry is AssistantHistoryMessage =>
         entry.role === "assistant" &&
         (entry.stopReason !== "aborted" || hasPersistedAssistantContent(entry.content)),
     );

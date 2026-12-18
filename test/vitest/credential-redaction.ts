@@ -12,14 +12,12 @@ function isCredentialFieldName(name: string): boolean {
   return credentialKey.test(name) || isCredentialEnvName(name);
 }
 
-// Hosted logs are public; runner-issued tokens are not GitHub-masked.
 for (const [name, value] of Object.entries(process.env)) {
   if (value && isCredentialEnvName(name)) {
     registerSecretValueForRedaction(value);
   }
 }
 const assignment = /(?<![\w.-])(["']?)([\w.-]+)\1[\t ]*([:=])/gu;
-// A diff hunk can retain the entry's key/value rows while omitting its opening bracket.
 const entryPair =
   /(?:\[(?:\s|^[+-][\t ]+)*|^[\t ]*(?:[+-][\t ]+)?)(["'])([\w.-]+)\1(?:\s|^[+-][\t ]+)*,(?:\s|^[+-][\t ]+)*(?=["'])/gmu;
 const redacted = /^<redacted len=\d+>$/u;
@@ -97,6 +95,24 @@ function lineEnd(text: string, start: number): number {
   return newline < 0 ? text.length : start + newline;
 }
 
+function isSourceLocation(text: string, match: RegExpExecArray): boolean {
+  if (match[1] || !/^[\w.-]+\.(?:[cm]?[jt]s|[jt]sx):$/u.test(match[0])) {
+    return false;
+  }
+  const start = text.lastIndexOf("\n", match.index - 1) + 1;
+  const prefix = text.slice(start, match.index);
+  const suffix = text.slice(match.index + match[0].length, lineEnd(text, match.index));
+  if (/^\d+:\d+[\t ]*$/u.test(suffix)) {
+    return /^[\t ]*(?:at[\t ]+(?:async[\t ]+)?|\u276f[\t ]+(?:[^\r\n]*[\t ]+)?)(?:[^\r\n]*[\\/])?$/u.test(
+      prefix,
+    );
+  }
+  return (
+    /^\d+:\d+\)[\t ]*$/u.test(suffix) &&
+    /^[\t ]*at[\t ]+[^\r\n]+\((?:[^\r\n]*[\\/])?$/u.test(prefix)
+  );
+}
+
 function bareFieldEnd(text: string, start: number, object: boolean): number {
   let end = start;
   while (end < text.length && !/[\r\n]/u.test(text.charAt(end))) {
@@ -119,7 +135,6 @@ function quotedValue(text: string, start: number): { end: number; value: string 
   let end = quotedEnd(text, start);
   let value = decodeQuotedValue(text.slice(start, end));
   for (;;) {
-    // Node inspection joins multiline strings with + and prefixes diff rows with +/-.
     const continuation = /^[\t ]*\+[\t ]*(?:\r?\n[\t ]*(?:[+-][\t ]+)?)?/u.exec(text.slice(end));
     const next = end + (continuation?.[0].length ?? 0);
     if (!continuation || !isQuote(text.charAt(next))) {
@@ -204,11 +219,11 @@ export function redactCredentialText(text: string): string {
   let output = "";
   let consumed = 0;
   for (const match of plain.matchAll(assignment)) {
-    // Embedded strings are redacted after outer fields, without consuming their encoding.
     if (
       match.index < consumed ||
       !isCredentialFieldName(match[2] ?? "") ||
-      quotes.some((quoted) => match.index > quoted.start && match.index < quoted.end)
+      quotes.some((quoted) => match.index > quoted.start && match.index < quoted.end) ||
+      isSourceLocation(plain, match)
     ) {
       continue;
     }

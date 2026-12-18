@@ -5,7 +5,6 @@ function copyModelIds(value: readonly string[]): string[] {
   return [...new Set(value.map((id) => id.trim()).filter(Boolean))];
 }
 
-/** Projects only diagnostic fields; provider-specific fields may contain credentials. */
 export function copyProviderCatalogOutcomes(
   result: { outcomes?: readonly ProviderCatalogOutcome[] } | null | undefined,
 ): ProviderCatalogOutcome[] {
@@ -40,7 +39,6 @@ export function copyProviderCatalogOutcomes(
       if (modelOrder.length > 0) {
         outcome.modelOrder = modelOrder;
       }
-      // An empty successful listing remains authoritative.
       if (entry.listedModelIds) {
         outcome.listedModelIds = copyModelIds(entry.listedModelIds);
       }
@@ -58,7 +56,6 @@ export function copyProviderCatalogOutcomes(
   });
 }
 
-/** Reads admitted plugin values by reference, applying aliases only to single-provider results. */
 export function readProviderCatalogResultEntries(params: {
   providerId: string;
   aliases?: readonly string[];

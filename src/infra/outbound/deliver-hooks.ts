@@ -16,7 +16,7 @@ import {
 } from "../../hooks/message-hook-mappers.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
-import { normalizeEmptyPayloadForDelivery } from "./deliver-payload.js";
+import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import type { QueuedReplyPayloadSendingHook } from "./delivery-queue-storage.js";
 import {
@@ -70,7 +70,6 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
   });
 }
 
-/** Legacy dispatcher-owned `message_sending` stage retained for low-level SDK compatibility. */
 export function buildLegacyInboundMessageSendingBeforeDeliver(
   ctx: MsgContext | FinalizedMsgContext,
 ): ReplyDispatchBeforeDeliver | undefined {
@@ -104,7 +103,6 @@ export function buildLegacyInboundMessageSendingBeforeDeliver(
   );
 }
 
-/** Run media-aware message policy before a core owner can capture projected output. */
 export function buildProjectedInboundMessageSendingBeforeDeliver(
   ctx: MsgContext | FinalizedMsgContext,
 ): ReplyDispatchBeforeDeliver {
@@ -202,7 +200,6 @@ export async function applyMessageSendingHook(params: {
       payload,
     };
   } catch {
-    // Don't block delivery on hook failure.
     return unchanged();
   }
 }

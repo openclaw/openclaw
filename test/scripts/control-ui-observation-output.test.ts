@@ -14,14 +14,9 @@ it("journals complete records without rewriting the array until completion", asy
   const observations = [
     { artifactPrefix: "passed", status: "passed", evidence: { label: "日本語\nline" } },
     { artifactPrefix: "skipped", status: "skipped", skipReason: "Unsupported viewport" },
-    {
-      artifactPrefix: "memory",
-      status: "passed",
-      memory: [{ checkpoint: "after", metrics: { retainedBytes: 42 } }],
-    },
   ];
   for (const observation of observations) {
-    await writer.record(observation);
+    await writer.record(structuredClone(observation));
     expect(await readFile(destination, "utf8")).toBe("[]");
     expect(
       JSON.parse(
@@ -37,7 +32,7 @@ it("journals complete records without rewriting the array until completion", asy
       .split("\n")
       .map((line) => JSON.parse(line)),
   ).toEqual(observations);
-  await writer.finish(observations);
+  await writer.finish(structuredClone(observations));
   expect(JSON.parse(await readFile(destination, "utf8"))).toEqual(observations);
 });
 

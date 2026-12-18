@@ -4,12 +4,6 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeHyphenSlug } from "@openclaw/normalization-core/string-normalization";
 
-/**
- * Builds a human-readable group/channel title from stored chat metadata.
- * Prefers the native channel name (#general) or the chat subject verbatim;
- * returns undefined when only opaque route ids are available so callers can
- * fall back to the compact token form below.
- */
 export function buildGroupDisplayTitle(params: {
   subject?: string;
   topicName?: string;
@@ -29,7 +23,6 @@ export function buildGroupDisplayTitle(params: {
   );
 }
 
-/** Builds a compact display label for group sessions from channel metadata or ids. */
 export function buildGroupDisplayName(params: {
   provider?: string;
   subject?: string;

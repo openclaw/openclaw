@@ -69,6 +69,12 @@ function sendFinal(
     : dispatcher.sendPreparedReply("final", planReply(payload));
 }
 
+async function cleanupPendingFinal(tmpDir: string) {
+  await closeOpenClawAgentDatabasesAsync(tmpDir);
+  closeOpenClawAgentDatabasesForTest(tmpDir);
+  await fs.rm(tmpDir, { recursive: true, force: true });
+}
+
 async function makePendingFinalFixture() {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-dispatcher-pending-final-"));
   const storePath = path.join(tmpDir, "sessions.json");
@@ -406,9 +412,7 @@ describe("beforeDeliver in reply dispatcher", () => {
         await replay.waitForIdle();
         expect(deliver).toHaveBeenCalledOnce();
       } finally {
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );
@@ -664,9 +668,7 @@ describe("beforeDeliver in reply dispatcher", () => {
         ).toEqual([{ id: "delivery-1", state: suppressed ? "suppressed" : "delivered" }]);
       } finally {
         release.resolve();
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );
@@ -784,9 +786,7 @@ describe("beforeDeliver in reply dispatcher", () => {
           (loadSessionEntry(fixture) as InternalSessionEntry)?.pendingFinalDelivery?.deliveries,
         ).toEqual([{ id: "delivery-1", state: expected }]);
       } finally {
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );
@@ -831,9 +831,7 @@ describe("beforeDeliver in reply dispatcher", () => {
         expect(deliver).toHaveBeenCalledTimes(replaced ? 0 : 1);
         expect(receipt?.counts.final.cancelled).toBe(1);
       } finally {
-        await closeOpenClawAgentDatabasesAsync(fixture.tmpDir);
-        closeOpenClawAgentDatabasesForTest(fixture.tmpDir);
-        await fs.rm(fixture.tmpDir, { recursive: true, force: true });
+        await cleanupPendingFinal(fixture.tmpDir);
       }
     },
   );

@@ -17,9 +17,7 @@ import type { DecisionBatchV2 } from "./types-v2.js";
 
 const batch: DecisionBatchV2 = {
   state: { type: "text", text: "A damaged parcel" },
-  questions: {
-    damaged: { type: "boolean", instructions: "Is it damaged?" },
-  },
+  questions: { damaged: { type: "boolean", instructions: "Is it damaged?" } },
 };
 const catalog = {
   providers: [
@@ -57,7 +55,6 @@ function routerConfig(origin: string, root: string, selector: string) {
           apiKey: "synthetic-router-only",
           api: "openai-responses",
           request: { allowPrivateNetwork: true },
-          // Custom endpoints need an authored row; native implicit inventory is host-scoped.
           models: [
             {
               id: "openai/gpt-6-luna",
@@ -120,7 +117,8 @@ it.each(["default", "per-agent"])(
             const evaluate = (agentId = "main") =>
               evaluateDecisionV2InRegistry(batch, decisionOptions({ agentId }), registry, config);
             try {
-              // Compile the lazy core executor before the caller's operation deadline starts.
+              const instance = getPluginInstance(registry.decisionProviders[0]!.host.record)!;
+              instance.loadModule("openclaw/plugin-sdk/agent-harness-runtime");
               await import("../agents/decision-inference.js");
               await using prepared = await prepareDecisionRuntime(
                 config,

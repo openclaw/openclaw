@@ -6,6 +6,7 @@ import {
   controlUiSessionUrl,
   createChatFlowE2eSuite,
   installMockGateway,
+  openAiAuthor,
 } from "./chat-flow.test-support.ts";
 import { installColdLoadTitleTrace } from "./cold-load-title.test-support.ts";
 import { captureTopVisibleVirtualRow } from "./virtual-row-anchor.test-support.ts";
@@ -221,9 +222,16 @@ suite.define(() => {
           {
             role: "assistant",
             runId,
+            ...openAiAuthor,
             content: "Synthetic final reply: the report is ready.",
             timestamp: 1_800_000_040_000,
-            __openclaw: { id: "cold-40", seq: 41, runId, replyToId: "cold-38" },
+            __openclaw: {
+              id: "cold-40",
+              seq: 41,
+              runId,
+              replyToId: "cold-38",
+              recordTimestampMs: 1_800_000_218_000,
+            },
           },
         ];
         const gateway = await installMockGateway(page, {
@@ -251,6 +259,9 @@ suite.define(() => {
             "progressCard.get": { card: progressCard },
           },
         });
+        await page.addInitScript(() => {
+          localStorage.setItem("openclaw:sidebar:sessions:sort-mode", "created");
+        });
         await page.addInitScript(installColdLoadTitleTrace, {
           sessionKey,
           expectedTitle: session.label,
@@ -261,7 +272,7 @@ suite.define(() => {
         await page
           .getByText("Synthetic final reply: the report is ready.", { exact: true })
           .waitFor();
-        await page.getByText("Worked for 3m", { exact: true }).waitFor();
+        await page.getByRole("button", { name: "Worked for 3m", exact: true }).waitFor();
         await page.locator(".chat-reply-attribution__name").filter({ hasText: "Avery" }).waitFor();
         const progress = await openChatTaskProgress(page);
         await progress
@@ -367,13 +378,11 @@ suite.define(() => {
             }
           }
         }
-        // Details mounts on demand; its saved progress must still be readable before hello.
         await openChatTaskProgress(page);
         await progress
           .locator(".task-progress-details__plan")
           .getByText("Review final report", { exact: true })
           .waitFor();
-        // Compare the same closed-inspector scene across authentication and roster hydration.
         await closeChatDetails(page);
         const closedStart = await page.evaluate(() => window.coldLoadSamples!.length);
         await page.waitForFunction(
@@ -403,7 +412,6 @@ suite.define(() => {
           window.coldLoadReconcileStart = window.coldLoadSamples?.length ?? 0;
           window.coldLoadTitleTrace?.mark("reconcile");
         });
-        // Cached presentation must not send subscription traffic before hello admission.
         expect(await gateway.getRequests("sessions.messages.subscribe")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.messages.unsubscribe")).toHaveLength(0);
         await gateway.resolveDeferred("connect");
@@ -446,6 +454,19 @@ suite.define(() => {
             ".chat-pane-cache__pane--active .chat-thread",
           );
           return thread && thread.scrollHeight - thread.clientHeight - thread.scrollTop > 200;
+        });
+        await scroller.evaluate((element) => {
+          const view = element.getBoundingClientRect();
+          return new Promise<void>((resolve) => {
+            const settled = () =>
+              [...element.querySelectorAll(".chat-virtual-row[data-prepared-row]")].every((row) => {
+                const rect = row.getBoundingClientRect();
+                return !rect.height || rect.bottom <= view.top || rect.top >= view.bottom;
+              })
+                ? resolve()
+                : requestAnimationFrame(settled);
+            settled();
+          });
         });
         const reader = await captureTopVisibleVirtualRow(scroller);
         const previousThread = await scroller.evaluateHandle((element) => element);

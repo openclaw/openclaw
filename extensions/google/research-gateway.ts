@@ -154,9 +154,6 @@ export async function handleGoogleResearch(
       recordReceipt: async (handle) => {
         receipt = handle;
         startReturned = input.action === "start";
-        // This is custody of an already-returned receipt, not another provider
-        // effect or report delivery. Preserve its original binding even when
-        // the source borrow closed; the live provider owner still fences writes.
         assertProviderCurrent();
         if (input.action === "start") {
           if (
@@ -179,9 +176,6 @@ export async function handleGoogleResearch(
     const reply = { version: 1, ok: true, value };
     respond(true, reply);
   } catch (error) {
-    // The host state store checks its runtime owner before our supplied guard.
-    // Recheck that owner for classification when an awaited lookup failed first;
-    // this cannot grant authority or turn a permanent source refusal into a retry.
     if (!authorityFailure) {
       try {
         options.assertHandlerCurrent?.();
@@ -217,11 +211,9 @@ export async function handleGoogleResearch(
               ok: false,
               state: startReturned ? "indeterminate" : "blocked",
               ...(!startReturned && authorityFailure === "retryable" ? { retryAfterMs: 5000 } : {}),
-              // A handle is not authority. Preserve a known receipt without publishing
-              // report content; every reconciliation must pass fresh host/profile fences.
               ...(receipt ? { handle: receipt } : {}),
               reason: startReturned
-                ? "Google research returned a submission, but authority changed before delivery. Do not repeat the start request."
+                ? "Google research returned a submission, but the provider or session ended before delivery. Do not repeat the start request."
                 : "Google research is unavailable under the current configuration or session authority.",
             };
     respond(true, reply);

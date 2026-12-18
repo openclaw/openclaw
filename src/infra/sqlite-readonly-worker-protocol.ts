@@ -11,11 +11,13 @@ import type {
   SqliteReadOnlyOperationResult,
 } from "./sqlite-readonly-operation-types.js";
 import { SqliteSnapshotCapacityError } from "./sqlite-snapshot-capacity-error.js";
-import type { SqliteSnapshotReclamation } from "./sqlite-snapshot-reclamation.js";
 import { readDatabaseFileIdentity, type DatabaseFileIdentity } from "./sqlite-worker-identity.js";
 
-// Keep the one-shot execFile output limit when inspections use IPC.
+export type SqliteSnapshotReclamation = { removed: number; bytes: number; skipped: number };
+
 export const SQLITE_READONLY_WORKER_MAX_BUFFER = 1024 * 1024;
+
+export const SQLITE_READONLY_SESSION_READY_ARG = "--openclaw-sqlite-readonly-ready";
 
 export type SqliteReadOnlyWorkerMode =
   | "sync"
@@ -44,7 +46,6 @@ export function isSqliteSnapshotStagingMode(mode: unknown): boolean {
     mode === "staging-create" ||
     mode === "staging-create-legacy" ||
     mode === "staging-reconcile" ||
-    mode === "staging-sweep" ||
     mode === "staging-retire"
   );
 }
@@ -61,8 +62,6 @@ export type SqliteReadOnlyWorkerResult =
 
 export class SqliteReadOnlyInspectionContentionError extends Error {}
 
-// Released updater parents require exactly { ok, message }. A negotiated worker
-// protocol can replace this owner-generated tag when those parents are retired.
 export const SQLITE_INSPECTION_CONTENTION_PREFIX = "Retryable SQLite inspection contention: ";
 export const SQLITE_SNAPSHOT_ALLOCATION_REFUSED_PREFIX =
   "SQLite snapshot directory creation refused: ";
@@ -73,12 +72,17 @@ export type SqliteAuthProfileReadOptions = {
   mode: "auth-profile-rows";
   source: "canonical" | "snapshot";
   expectedIdentity: string;
+  expectedBirthtime?: string;
   artifactPreserving?: true;
+  immutable?: true;
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   stagingRoot?: never;
 };
-export type SqliteReadOnlyOperationOptions = Omit<SqliteAuthProfileReadOptions, "mode"> & {
+export type SqliteReadOnlyOperationOptions = Omit<
+  SqliteAuthProfileReadOptions,
+  "mode" | "immutable"
+> & {
   mode: "operation";
   command: SqliteReadOnlyOperationCommand;
 };
@@ -114,6 +118,7 @@ export type SqliteReadOnlyWorkerOptions =
         | "staged-sync"
         | "staged-async"
         | "task-delivery-recovery"
+        | "staging-sweep"
       >;
       stagingRoot?: string;
       signal?: AbortSignal;
@@ -229,7 +234,6 @@ export function createSqliteReadOnlyWorkerError(
   stderr: string,
   options?: ErrorOptions,
 ): Error {
-  // Node can split a decoded surrogate pair when its child stderr buffer overflows.
   const stderrTail = toUSVString(sliceUtf16Safe(stderr.trim(), -SQLITE_READONLY_STDERR_TAIL_CHARS));
   return new Error(
     `SQLite read-only worker ${message}${stderrTail ? `\nstderr (tail): ${stderrTail}` : ""}`,
@@ -256,6 +260,10 @@ function parseSqliteReadOnlyWorkerResult(
   return message;
 }
 
+export function readSqliteReadOnlyWorkerValue(
+  params: SqliteReadOnlyWorkerOutput,
+  mode: "staging-sweep",
+): SqliteSnapshotReclamation;
 export function readSqliteReadOnlyWorkerValue(
   params: SqliteReadOnlyWorkerOutput,
   mode: "state-sqlite-populated",

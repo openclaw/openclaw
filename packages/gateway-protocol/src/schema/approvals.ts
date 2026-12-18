@@ -45,7 +45,6 @@ export const ApprovalCancelledReasonSchema = stringLiteralUnion(["run-aborted", 
 
 export const PluginApprovalSeveritySchema = stringLiteralUnion(["info", "warning", "critical"]);
 
-/** Message/email delivery blast radius declared by the approval owner. */
 export const MessageSendApprovalScopeSchema = closedObject({
   kind: Type.Literal("message-send"),
   target: Type.String({ minLength: 1, maxLength: 128 }),
@@ -56,7 +55,6 @@ export const MessageSendApprovalScopeSchema = closedObject({
   audience: Type.Optional(stringLiteralUnion(["internal", "external"])),
 });
 
-/** Payment blast radius declared by the approval owner. */
 export const PaymentApprovalScopeSchema = closedObject({
   kind: Type.Literal("payment"),
   amount: Type.String({ minLength: 1, maxLength: 40 }),
@@ -64,18 +62,12 @@ export const PaymentApprovalScopeSchema = closedObject({
   target: Type.String({ minLength: 1, maxLength: 128 }),
 });
 
-/** External publication blast radius declared by the approval owner. */
 export const ExternalPostApprovalScopeSchema = closedObject({
   kind: Type.Literal("external-post"),
   target: Type.String({ minLength: 1, maxLength: 128 }),
   visibility: stringLiteralUnion(["public", "restricted"]),
 });
 
-/**
- * What allow-always mints for an automation approval: a standing grant bound
- * to this exact command and automation. Absent expiresInDays means the grant
- * lives until revoked or the automation changes.
- */
 export const StandingGrantApprovalScopeSchema = closedObject({
   kind: Type.Literal("standing-grant"),
   automation: Type.String({ minLength: 1, maxLength: 128 }),
@@ -83,10 +75,12 @@ export const StandingGrantApprovalScopeSchema = closedObject({
   expiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
 
-/**
- * Owner-declared blast-radius facts for a pending approval. Variants are
- * named schemas so native protocol generators emit the discriminated union.
- */
+export const ParticipantSessionGrantApprovalScopeSchema = closedObject({
+  kind: Type.Literal("participant-session-grant"),
+  participant: Type.String({ minLength: 1, maxLength: 128 }),
+  tool: Type.String({ minLength: 1, maxLength: 128 }),
+});
+
 export const ApprovalScopeSchema = Type.Union([
   MessageSendApprovalScopeSchema,
   PaymentApprovalScopeSchema,
@@ -94,7 +88,14 @@ export const ApprovalScopeSchema = Type.Union([
   StandingGrantApprovalScopeSchema,
 ]);
 
-/** Reviewer-safe projection of a plugin-owned external verification choice. */
+export const PluginApprovalPresentationScopeSchema = Type.Union([
+  MessageSendApprovalScopeSchema,
+  PaymentApprovalScopeSchema,
+  ExternalPostApprovalScopeSchema,
+  StandingGrantApprovalScopeSchema,
+  ParticipantSessionGrantApprovalScopeSchema,
+]);
+
 export const PluginApprovalExternalResolutionSchema = closedObject({
   label: Type.String({ minLength: 1, maxLength: 80 }),
   decisions: Type.Array(ApprovalAllowDecisionSchema, {
@@ -118,14 +119,12 @@ const SystemAgentApprovalAllowedDecisionsSchema = Type.Tuple([
   Type.Literal("deny"),
 ]);
 
-/** Native automation proposal identity for display; never approval authority. */
 const StreamApprovalProposalSchema = closedObject({
   jobId: NonEmptyString,
   name: NonEmptyString,
   operation: Type.Union([Type.Literal("add"), Type.Literal("update")]),
 });
 
-/** Redacted exec details safe to persist and render outside the requesting runtime. */
 export const ExecApprovalPresentationSchema = Type.Object(
   {
     kind: Type.Literal("exec"),
@@ -146,22 +145,21 @@ export const ExecApprovalPresentationSchema = Type.Object(
   },
 );
 
-/** Plugin-supplied reviewer text safe to persist and render across surfaces. */
 export const PluginApprovalPresentationSchema = closedObject({
   kind: Type.Literal("plugin"),
   title: Type.String({ minLength: 1, maxLength: 80 }),
   description: Type.String({ minLength: 1, maxLength: 512 }),
   detail: Type.Optional(Type.String({ minLength: 1, maxLength: 16_384 })),
+  hasReviewEvidence: Type.Optional(Type.Boolean()),
   severity: PluginApprovalSeveritySchema,
   pluginId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   toolName: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
   agentId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
-  scope: Type.Optional(ApprovalScopeSchema),
+  scope: Type.Optional(PluginApprovalPresentationScopeSchema),
   allowedDecisions: ApprovalAllowedDecisionsSchema,
   externalResolution: Type.Optional(PluginApprovalExternalResolutionSchema),
 });
 
-/** Reviewer-safe OpenClaw system change. Exact operation stays host-local. */
 export const SystemAgentApprovalPresentationSchema = closedObject({
   kind: Type.Literal("system-agent"),
   title: Type.String({ minLength: 1, maxLength: 80 }),
@@ -177,7 +175,10 @@ export const ApprovalPresentationSchema = Type.Union([
   SystemAgentApprovalPresentationSchema,
 ]);
 
+const ApprovalTurnActorSchema = closedObject({ id: NonEmptyString, label: NonEmptyString });
+
 const ApprovalRecordCommonFields = {
+  turnActor: Type.Optional(ApprovalTurnActorSchema),
   id: ApprovalIdSchema,
   urlPath: NonEmptyString,
   createdAtMs: Type.Integer({ minimum: 0 }),
@@ -185,13 +186,11 @@ const ApprovalRecordCommonFields = {
   presentation: ApprovalPresentationSchema,
 };
 
-/** Reviewer-safe origin attribution for terminal approval history. */
 const ApprovalHistorySourceAttributionSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
 });
 
-/** Reviewer attribution recorded by the durable approval ledger. */
 const ApprovalHistoryResolverAttributionSchema = closedObject({
   kind: stringLiteralUnion(["device", "channel", "runtime", "system"]),
   id: Type.Optional(NonEmptyString),
@@ -206,11 +205,10 @@ const ApprovalResolutionFields = {
 export const PendingApprovalSnapshotSchema = closedObject({
   ...ApprovalRecordCommonFields,
   status: Type.Literal("pending"),
-  /** Canonical raising session when projected into a session-scoped reviewer surface. */
+  canDecide: Type.Optional(Type.Boolean()),
   sourceSessionKey: Type.Optional(NonEmptyString),
 });
 
-/** Approval whose first recorded reviewer decision allows the operation. */
 export const AllowedApprovalSnapshotSchema = closedObject({
   ...ApprovalRecordCommonFields,
   ...ApprovalResolutionFields,
@@ -219,7 +217,6 @@ export const AllowedApprovalSnapshotSchema = closedObject({
   reason: ApprovalAllowedReasonSchema,
 });
 
-/** Approval whose first recorded reviewer decision denies the operation. */
 export const DeniedApprovalSnapshotSchema = closedObject({
   ...ApprovalRecordCommonFields,
   ...ApprovalResolutionFields,
@@ -228,7 +225,6 @@ export const DeniedApprovalSnapshotSchema = closedObject({
   reason: ApprovalDeniedReasonSchema,
 });
 
-/** Approval that reached its deadline and therefore failed closed. */
 export const ExpiredApprovalSnapshotSchema = closedObject({
   ...ApprovalRecordCommonFields,
   ...ApprovalResolutionFields,
@@ -236,7 +232,6 @@ export const ExpiredApprovalSnapshotSchema = closedObject({
   reason: ApprovalExpiredReasonSchema,
 });
 
-/** Approval cancelled by its runtime owner before a reviewer decision. */
 export const CancelledApprovalSnapshotSchema = closedObject({
   ...ApprovalRecordCommonFields,
   ...ApprovalResolutionFields,
@@ -244,7 +239,6 @@ export const CancelledApprovalSnapshotSchema = closedObject({
   reason: ApprovalCancelledReasonSchema,
 });
 
-/** Durable approval projection returned identically to every authorized surface. */
 export const ApprovalSnapshotSchema = Type.Union([
   PendingApprovalSnapshotSchema,
   AllowedApprovalSnapshotSchema,
@@ -253,7 +247,6 @@ export const ApprovalSnapshotSchema = Type.Union([
   CancelledApprovalSnapshotSchema,
 ]);
 
-/** Durable terminal approval state returned after a resolution attempt. */
 export const TerminalApprovalSnapshotSchema = Type.Union([
   AllowedApprovalSnapshotSchema,
   DeniedApprovalSnapshotSchema,
@@ -261,9 +254,17 @@ export const TerminalApprovalSnapshotSchema = Type.Union([
   CancelledApprovalSnapshotSchema,
 ]);
 
-export const ApprovalGetParamsSchema = closedObject({ id: ApprovalRecordCommonFields.id });
+export const ApprovalGetParamsSchema = closedObject({
+  id: ApprovalRecordCommonFields.id,
+  includeReviewEvidence: Type.Optional(Type.Boolean()),
+  includeParticipation: Type.Optional(Type.Boolean()),
+});
 
-export const ApprovalGetResultSchema = closedObject({ approval: ApprovalSnapshotSchema });
+export const ApprovalGetResultSchema = closedObject({
+  approval: ApprovalSnapshotSchema,
+  reviewEvidence: Type.Optional(Type.String()),
+  canDecide: Type.Optional(Type.Boolean()),
+});
 
 export const ApprovalHistoryParamsSchema = closedObject({
   cursor: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
@@ -271,31 +272,27 @@ export const ApprovalHistoryParamsSchema = closedObject({
   kind: Type.Optional(ApprovalKindSchema),
 });
 
-/** Newest-first page from the retained terminal approval ledger. */
 export const ApprovalHistoryResultSchema = closedObject({
   items: Type.Array(TerminalApprovalSnapshotSchema),
   nextCursor: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
 });
 
-/** Reviewer decision for one approval identified by its exact full id. */
 export const ApprovalChannelReviewerSchema = closedObject({
   channel: NonEmptyString,
   accountId: NonEmptyString,
   senderId: NonEmptyString,
+  conversationId: Type.Optional(NonEmptyString),
 });
 
 export const ApprovalResolveParamsSchema = closedObject({
   id: ApprovalRecordCommonFields.id,
   kind: ApprovalKindSchema,
   decision: ApprovalDecisionSchema,
+  note: Type.Optional(Type.String({ maxLength: 500 })),
   reviewer: Type.Optional(ApprovalChannelReviewerSchema),
-  // Per-grant expiry override for allow-always on automation (exec) approvals:
-  // days from resolution. Absent defers to tools.exec.grantExpiryDays; unset
-  // config keeps the grant valid until revoked. Ignored for other kinds.
   grantExpiresInDays: Type.Optional(Type.Integer({ minimum: 1, maximum: 3650 })),
 });
 
-/** First-answer outcome plus the canonical recorded state returned to all contenders. */
 export const ApprovalResolveResultSchema = closedObject({
   applied: Type.Boolean(),
   approval: TerminalApprovalSnapshotSchema,
@@ -307,7 +304,6 @@ const SessionApprovalEventCommonFields = {
   updatedAtMs: Type.Integer({ minimum: 0 }),
 };
 
-/** Sanitized pending transition delivered only to an opted-in session audience. */
 export const PendingSessionApprovalEventSchema = withSince(
   "2026.7",
   closedObject({
@@ -317,7 +313,6 @@ export const PendingSessionApprovalEventSchema = withSince(
   }),
 );
 
-/** Sanitized terminal transition delivered only to an opted-in session audience. */
 export const TerminalSessionApprovalEventSchema = withSince(
   "2026.7",
   closedObject({
@@ -327,31 +322,44 @@ export const TerminalSessionApprovalEventSchema = withSince(
   }),
 );
 
-/** Sanitized approval transition delivered only to an opted-in session audience. */
+const ParticipantSessionApprovalEventSchema = closedObject({
+  sessionKey: NonEmptyString,
+  updatedAtMs: Type.Integer({ minimum: 0 }),
+  phase: Type.Literal("participant"),
+  approvalId: ApprovalIdSchema,
+  runId: NonEmptyString,
+  participantId: NonEmptyString,
+  status: stringLiteralUnion(["pending", "terminal"]),
+  expiresAtMs: Type.Integer({ minimum: 0 }),
+});
+
 export const SessionApprovalEventSchema = withSince(
   "2026.7",
-  Type.Union([PendingSessionApprovalEventSchema, TerminalSessionApprovalEventSchema]),
+  Type.Union([
+    PendingSessionApprovalEventSchema,
+    TerminalSessionApprovalEventSchema,
+    ParticipantSessionApprovalEventSchema,
+  ]),
 );
 
-/** Authoritative pending approval set returned when a session stream subscribes. */
 export const SessionApprovalReplaySchema = withSince(
   "2026.7",
   closedObject({
     sessionKey: NonEmptyString,
     updatedAtMs: Type.Integer({ minimum: 0 }),
     approvals: Type.Array(PendingApprovalSnapshotSchema),
+    participantApprovals: Type.Optional(Type.Array(ParticipantSessionApprovalEventSchema)),
     truncated: Type.Boolean(),
   }),
 );
 
-// Owner-local wire types derived directly from local schema consts so the
-// public plugin-sdk declaration graph never pulls in the ProtocolSchemas registry.
 export type ApprovalKind = Static<typeof ApprovalKindSchema>;
 export type ApprovalDecision = Static<typeof ApprovalDecisionSchema>;
 export type ApprovalAllowDecision = Static<typeof ApprovalAllowDecisionSchema>;
 export type ApprovalTerminalReason = Static<typeof ApprovalTerminalReasonSchema>;
 export type PluginApprovalSeverity = Static<typeof PluginApprovalSeveritySchema>;
 export type ApprovalScope = Static<typeof ApprovalScopeSchema>;
+export type PluginApprovalPresentationScope = Static<typeof PluginApprovalPresentationScopeSchema>;
 export type PluginApprovalExternalResolution = Static<
   typeof PluginApprovalExternalResolutionSchema
 >;

@@ -71,8 +71,6 @@ export function resolveArgs(
   if (Array.isArray(configArgs)) {
     return normalizeTrimmedStringList(configArgs);
   }
-  // v2026.9.1 string overrides preserve backslashes and accept unfinished quotes;
-  // applying shell escaping or strict quote validation would change existing argv.
   return splitCommandArgs(configArgs ?? envArgs ?? "", {
     allowUnclosedQuotes: true,
   });

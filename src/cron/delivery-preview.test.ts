@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import {
   replaceSessionEntry,
   replaceSessionEntrySync,
@@ -19,6 +20,7 @@ import {
   resolveOpenClawAgentSqlitePath,
 } from "../state/openclaw-agent-db.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createDirectOutboundTestAdapter,
@@ -107,7 +109,6 @@ async function withCurrentOrigin(
       agents: { entries: { main: { workspace: state.workspaceDir } } },
       session: { store: storePath },
     };
-    // Keep fixture maintenance outside the preview read counter.
     replaceSessionEntrySync(
       { agentId: "main", sessionKey, storePath },
       sessionEntry(
@@ -127,6 +128,24 @@ async function withCurrentOrigin(
     await check({ cfg, job, preview: () => resolveCronDeliveryPreview({ cfg, job }) });
   });
 }
+
+it("previews the outgoing Telegram topic when an automation keeps a separate thread ID", () =>
+  withCurrentOrigin({}, async ({ job, preview }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    for (const [to, expected] of [
+      ["-100123:topic:222", "-100123:topic:111"],
+      ["-100123:direct-topic:222", "-100123:direct-topic:222"],
+    ] as const) {
+      job.delivery = { mode: "announce", channel: "telegram", to, threadId: 111 };
+      expect(await preview()).toEqual(externalPreview(expected));
+    }
+  }));
 
 it("prefers the persistent target over the creator's route", () =>
   withCurrentOrigin({ source: sourceRoute }, async ({ cfg, job, preview }) => {
@@ -209,8 +228,27 @@ it("lists a refused agent's repair reason beside a healthy preview", () =>
     }
   }));
 
+it("previews webhook and opt-out jobs in one batch", () =>
+  withCurrentOrigin({ delivery: { mode: "none" } }, async () => {
+    const payload: CronJob["payload"] = {
+      kind: "command",
+      argv: [process.execPath, "-e", "process.exit(0)"],
+    };
+    const jobs = [
+      makeCronJob({
+        id: "webhook",
+        payload,
+        delivery: { mode: "webhook", to: "https://hooks.example.test/cron" },
+      }),
+      makeCronJob({ id: "none", payload, delivery: { mode: "none" } }),
+    ];
+    expect(await resolveCronDeliveryPreviews({ cfg: {}, jobs })).toEqual({
+      webhook: { label: "webhook:https://hooks.example.test/cron", detail: "webhook" },
+      none: { label: "not requested", detail: "not requested" },
+    });
+  }));
+
 it.each([
-  [{ mode: "none" }, 1, "not requested", "not requested"],
   [
     { mode: "none", channel: "telegram", to: "recipient", accountId: "ops", threadId: 42 },
     1,
@@ -348,7 +386,6 @@ it("shares alias reads across a preview batch and refreshes routes on the next r
     };
     try {
       await checkBatch("announce -> current session");
-      // One store-sized read scope, independent of the number of repeated jobs.
       expect(reads.rowCounts.sessions).toBeLessThanOrEqual(4 * 65);
     } finally {
       reads.restore();
@@ -395,7 +432,7 @@ it("uses the creating conversation route without a public session key", () =>
     },
   ));
 
-it("batches creating-conversation reads while preserving each generation and refreshing next list", () =>
+it("batches creating-conversation reads and refreshes the next list", () =>
   withCurrentOrigin({ sessionTarget: "isolated" }, async ({ cfg, job }) => {
     const jobs = Array.from({ length: 12 }, (_, index) => {
       const sessionKey = `agent:main:dashboard:source-${index}`;
@@ -419,9 +456,10 @@ it("batches creating-conversation reads while preserving each generation and ref
         ),
       ).toHaveLength(1);
       jobs[0]!.sourceConversation.sessionId = "superseded-session";
+      jobs[1]!.sessionKey = jobs[1]!.sourceConversation.sessionKey = "agent:main:dashboard:gone";
       const next = await resolveCronDeliveryPreviews({ cfg, jobs });
-      expect(next[jobs[0]!.id]).toMatchObject(blockedPreview("original session generation"));
-      expect(next[jobs[1]!.id]).toEqual(conversationPreview("creating conversation"));
+      expect(next[jobs[0]!.id]).toEqual(conversationPreview("creating conversation"));
+      expect(next[jobs[1]!.id]).toMatchObject(blockedPreview("original session generation"));
     } finally {
       reads.mockRestore();
     }
@@ -457,18 +495,16 @@ it.each(["file", "memory"] as const)(
         ),
       );
       const releases: Array<() => void> = [];
-      const prepare = sessionGenerations.prepareSessionGenerationFactsBatch;
-      vi.spyOn(sessionGenerations, "prepareSessionGenerationFactsBatch").mockImplementation(
-        async (inputs) => {
-          const generations = await prepare(inputs);
-          for (const generation of generations) {
-            if (generation.ok) {
-              releases.push(vi.spyOn(generation.value, "release"));
-            }
+      const prepare = sessionGenerations.prepareChatLeaseBatch;
+      vi.spyOn(sessionGenerations, "prepareChatLeaseBatch").mockImplementation(async (inputs) => {
+        const generations = await prepare(inputs);
+        for (const generation of generations) {
+          if (generation.ok) {
+            releases.push(vi.spyOn(generation.value, "release"));
           }
-          return generations;
-        },
-      );
+        }
+        return generations;
+      });
       try {
         expect(await resolveCronDeliveryPreviews({ cfg, jobs })).toEqual({
           first: conversationPreview("creating conversation"),
@@ -501,7 +537,7 @@ it("does not rebind implicit delivery when the public session key changes", () =
   }));
 
 it.each(["replacement-session", "source-session"])(
-  "rejects a replacement conversation's external route with sessionId=%s",
+  "follows the creating conversation's current route after it changes to sessionId=%s",
   (sessionId) =>
     withCurrentOrigin({ sessionTarget: "isolated" }, async ({ cfg, job, preview }) => {
       const sessionKey = job.sessionKey!;
@@ -514,6 +550,6 @@ it.each(["replacement-session", "source-session"])(
           lifecycleRevision: "replacement-generation",
         }),
       });
-      expect(await preview()).toMatchObject(blockedPreview("original session generation"));
+      expect(await preview()).toEqual(externalPreview("replacement-recipient"));
     }),
 );

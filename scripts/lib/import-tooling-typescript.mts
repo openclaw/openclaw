@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 
-/** Keep TypeScript tooling imports on the current runtime and its supported loader. */
 export async function importToolingTypeScript(
   moduleUrl: string,
   parentUrl: string,

@@ -168,8 +168,10 @@ describe("Code Mode guest source validation", () => {
       error = cause;
     }
     const message = error instanceof Error ? error.message : "";
-    expect(message).toContain(`Identifier '${"a".repeat(227)}`);
-    expect(message.includes("\uD835")).toBe(false);
+    const header = message.split("\n")[0] ?? "";
+    expect(header).toContain(`Identifier '${"a".repeat(227)}`);
+    expect(header.includes("\uD835")).toBe(false);
+    expect(message.isWellFormed()).toBe(true);
   });
 
   it("bounds diagnostics containing long duplicate identifiers", () => {
@@ -192,7 +194,41 @@ describe("Code Mode guest source validation", () => {
       message: "Unexpected token",
       line: 1,
       column: 10,
+      endsEarly: false,
     });
+  });
+
+  it("shows a caret excerpt for an error deep in a one-line program", () => {
+    const code = `const patch = "${"x".repeat(900)}"; return patch);`;
+    const column = code.indexOf(");");
+    expect(() => prepareSource(code)).toThrow(
+      `SyntaxError at openclaw-code-mode:user.js:1:${column + 1}: Unexpected token.\n…${code.slice(column - 30)}\n${" ".repeat(31)}^\n`,
+    );
+  });
+
+  it.each([
+    ["return await exec({command:", "1:28", "return await exec({command:\n" + " ".repeat(27)],
+    [
+      'const cmd = "ls";\nreturn await exec({ command: cmd, workdir:\n\n',
+      "2:43",
+      "… exec({ command: cmd, workdir:\n" + " ".repeat(31),
+    ],
+  ])("reports a program that ends mid-statement %j", (code, location, excerpt) => {
+    expect(() => prepareSource(code)).toThrow(
+      `SyntaxError at openclaw-code-mode:user.js:${location}: the program ends unexpectedly after line ${location.split(":")[0]}, mid-statement:\n${excerpt}^\n`,
+    );
+  });
+
+  it("aligns the caret under the token after wide characters", () => {
+    expect(() => prepareSource("const 文 = ;")).toThrow(
+      `SyntaxError at openclaw-code-mode:user.js:1:11: Unexpected token.\nconst 文 = ;\n${" ".repeat(11)}^\n`,
+    );
+  });
+
+  it("locates an extra closing brace instead of reporting an early end", () => {
+    expect(() => prepareSource("return 1;\n}")).toThrow(
+      "SyntaxError at openclaw-code-mode:user.js:2:1: Unexpected token.\n}\n^\n",
+    );
   });
 
   it.each([
@@ -217,7 +253,6 @@ describe("Code Mode guest source validation", () => {
   });
 
   it.each([
-    "return require('node:fs');",
     "return import('node:fs');",
     "return require /* hidden */ ('node:fs');",
     String.raw`return r\u0065quire('node:fs');`,
@@ -227,26 +262,13 @@ describe("Code Mode guest source validation", () => {
     "return `${`nested ${import('node:fs')}`}`;",
     "return `${({ value: import('node:fs') }).value}`;",
     "const value = { if() { return 1; } }; return value?.if() / import('node:fs');",
+    "const value = { return: 1 }; return value?.return / import('node:fs') / 1;",
+    "const value = { return: 1 }; return value?.return / require('node:fs') / 1;",
     "class Guest { #return = 1; run() { return this.#return / (globalThis.pending = import('node:fs')); } } new Guest().run(); return globalThis.pending;",
     `const label = "${"😀".repeat(96)}"; return import('node:fs');`,
     `const label = "${"😀".repeat(96)}"; return require('node:fs');`,
   ])("rejects %s", (code) => {
     expect(() => prepareSource(code)).toThrow("code mode module access is disabled");
-  });
-
-  it.each([
-    [
-      "existing parser limitation: dynamic import after an optional keyword property",
-      "const value = { return: 1 }; return value?.return / import('node:fs') / 1;",
-      "SyntaxError at openclaw-code-mode:user.js:1:51: Unexpected token. No tools were dispatched; correct the JavaScript source and submit it again.",
-    ],
-    [
-      "existing parser limitation: require after an optional keyword property",
-      "const value = { return: 1 }; return value?.return / require('node:fs') / 1;",
-      "SyntaxError at openclaw-code-mode:user.js:1:51: Unexpected token. No tools were dispatched; correct the JavaScript source and submit it again.",
-    ],
-  ])("rejects %s", (_name, code, expectedError) => {
-    expect(() => prepareSource(code)).toThrow(expectedError);
   });
 
   it("names the replacement tool path in the module access rejection", () => {

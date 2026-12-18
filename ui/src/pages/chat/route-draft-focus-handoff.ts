@@ -1,3 +1,4 @@
+import { composerInputHasFocus, focusComposerInput } from "../../lib/composer-input.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
@@ -74,8 +75,6 @@ export class RouteDraftComposerFocus {
     if (!data.focusComposer) {
       return;
     }
-    // Draft cleanup remounts the route page; carry the one-shot focus fact
-    // to that final owner so focus does not die with this page instance.
     pendingHandoff = {
       expiresAt: Date.now() + HANDOFF_TTL_MS,
       sessionKey: data.sessionKey,
@@ -98,13 +97,11 @@ export class RouteDraftComposerFocus {
       stopEvents.forEach((stop) => stop());
       this.cancelMaintenance = undefined;
     };
-    const onFocus = (event: FocusEvent) => {
-      if (event.target !== ownedComposer) {
+    const onFocus = () => {
+      if (!composerInputHasFocus(ownedComposer)) {
         cancel();
       }
     };
-    // A brief menu interaction can return focus to body between maintenance ticks.
-    // Once the user takes focus, this handoff must not reclaim it.
     const stopEvents = [
       listen(doc, "pointerdown", cancel, true),
       listen(doc, "keydown", cancel, true),
@@ -117,7 +114,6 @@ export class RouteDraftComposerFocus {
         cancel();
         return;
       }
-      // Route replacement remounts pane bridges; resolve their current composer for this handoff.
       const pane = chatPanesWithin(this.host).find(
         (candidate) =>
           candidate.active &&
@@ -127,13 +123,13 @@ export class RouteDraftComposerFocus {
       const composer = pane?.composerElement;
       const activeElement = doc.activeElement;
       const focusStillOwned =
-        activeElement === ownedComposer ||
+        composerInputHasFocus(ownedComposer) ||
         activeElement === doc.body ||
         (activeElement instanceof HTMLElement && !activeElement.isConnected);
 
       if (composer && (!ownedComposer || focusStillOwned)) {
         ownedComposer = composer;
-        composer.focus({ preventScroll: true });
+        focusComposerInput(composer, { preventScroll: true });
       } else if (ownedComposer && !focusStillOwned) {
         cancel();
         return;

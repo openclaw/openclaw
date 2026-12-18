@@ -332,7 +332,7 @@ suite.define(() => {
     const projectTrigger = page.locator("#new-session-project-trigger");
     await choosePackagesFolder(page);
     await placeTrigger.click();
-    await button(page, "New worktree Isolated copy of the repo", true).click();
+    await button(page, "New worktree", true).click();
     await checkoutBaseRefInput(page).fill("release/next");
     await page.getByLabel("Name", { exact: true }).fill("remembered-task");
     await page.keyboard.press("Escape");
@@ -518,7 +518,7 @@ suite.define(() => {
     await choosePackagesFolder(page);
     const placeTrigger = page.locator("#new-session-checkout-trigger");
     await placeTrigger.click();
-    await button(page, "New worktree Isolated copy of the repo", true).click();
+    await button(page, "New worktree", true).click();
     await page.keyboard.press("Escape");
     const newSession = page.locator("openclaw-new-session-page");
     const modelSelect = newSession.locator('[data-chat-model-select="true"]');
@@ -536,7 +536,6 @@ suite.define(() => {
     await page.locator(".new-session-page__message").fill("keep both remembered choices");
     const start = button(page, "Start session");
     await expect.poll(() => start.isDisabled()).toBe(true);
-    // Discovery failure must preserve isolation intent while keeping submission gated.
     await gateway.rejectDeferred("worktrees.branches", {
       code: "UNAVAILABLE",
       message: "branch lookup unavailable",
@@ -547,7 +546,6 @@ suite.define(() => {
     expect(await gateway.getRequests("chat.metadata")).toHaveLength(metadataRequests);
     await waitForCommittedNewSessionDraft(page, "keep both remembered choices", 0);
     await page.reload();
-    // Refilling would race persisted-draft restoration; wait for its actual value.
     await expectValue(page.locator(".new-session-page__message"), "keep both remembered choices");
     await expectAttribute(modelSelect, "data-chat-select-value", "anthropic/claude-sonnet-4-6");
     await expectAttribute(placeTrigger, "data-worktree", "true");

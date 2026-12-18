@@ -1,4 +1,3 @@
-// Synthetic, compiled-Gateway route census; never connects to an operator Gateway.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
@@ -131,7 +130,6 @@ const routes = (
   });
 const output = path.resolve(values.output);
 const entry = path.resolve(values.entry);
-// Offline writers must use the schema owners that built this arm's Gateway.
 const fixtureSourceRoot = path.resolve(
   values["fixture-source-root"] ?? path.dirname(path.dirname(entry)),
 );
@@ -219,8 +217,6 @@ const token = "synthetic-rpc-payloads-token";
 const url = `http://127.0.0.1:${values.profile === "local" ? port : proxyPort}`;
 config.gateway = {
   ...config.gateway,
-  // Authored auth marks onboarding complete. First-run auth belongs only to
-  // this isolated launch environment so the real setup consent still appears.
   ...(values["first-run"] ? {} : { auth: { mode: "token", token } }),
   trustedProxies: ["127.0.0.1"],
   controlUi: { enabled: true, root: path.resolve(values["bundle-dir"]), allowedOrigins: [url] },
@@ -231,7 +227,6 @@ config.diagnostics = {
 };
 if (values["empty-plugin-installation"]) {
   values["first-run-plugins"] = true;
-  // Activate the on-demand X UI without credentials or a configured account.
   config.channels = { x: { enabled: true } };
   config.plugins = {
     enabled: true,
@@ -244,7 +239,6 @@ if (values["empty-plugin-installation"]) {
         enabled: true,
         config: { stores: { fresh: { label: "Fresh knowledge", agents: ["main"] } } },
       },
-      // Even this opt-in installation must never dial the public relay.
       "mcp-relay": { enabled: true, config: { relayUrl: `http://127.0.0.1:${providerPort}` } },
     },
   };
@@ -289,7 +283,6 @@ if (!values["first-run"]) {
       `---\nname: ${name}\ndescription: Synthetic RPC inventory skill ${index}.\n---\n\n# ${name}\n\nSynthetic procedure.\n`,
     );
   }
-  // Keep repository discovery inside the synthetic workspace, even when output is .artifacts/.
   execFileSync("git", ["init", "--quiet", path.join(root, "workspace")]);
 }
 await writeFile(configPath, JSON.stringify(config));
@@ -297,7 +290,6 @@ const cacheRoot = await mkdtemp(path.join(output, "cache-"));
 const env = createGatewayBenchEnv(path.join(root, "home"), configPath, {
   startupTrace: false,
   caseEnv: {
-    // Exclude PATH-installed AI CLIs; macOS app-bundle probes still run normally.
     ...(values["first-run"] ? { PATH: "/usr/bin:/bin:/usr/sbin:/sbin" } : {}),
     XDG_CACHE_HOME: cacheRoot,
     OPENCLAW_STATE_DIR: root,
@@ -308,7 +300,6 @@ const env = createGatewayBenchEnv(path.join(root, "home"), configPath, {
     OPENCLAW_BENCH_RPC_PARENT: String(process.pid),
     OPENCLAW_BENCH_RPC_ENTRY: entry,
     OPENCLAW_GATEWAY_TOKEN: token,
-    // Fresh homes must not discover the checkout containing the proof directory.
     ...(values["first-run"] ? { GIT_CEILING_DIRECTORIES: output } : {}),
     ...(values["server-profile"]
       ? {
@@ -359,7 +350,6 @@ try {
     (await approveDevicePairing(pairing.request.requestId, { callerScopes: scopes }))?.status,
     "approved",
   );
-  // Keep host account names and portraits out of synthetic first-run captures.
   const {
     ensureCanonicalGatewayOwnerProfile,
     setCanonicalUserProfileAvatar,
@@ -395,7 +385,6 @@ try {
       fixtureModule("src/cron/store/key.ts")
     );
     const storeKey = cronStoreKey(path.join(root, "cron", "jobs.json"));
-    // Exclusive offline fixture custody; the compiled Gateway has not started.
     runOpenClawStateWriteTransaction(({ db }) => {
       for (let i = 0; i < Number(values.cron) * 5; i++) {
         const jobId = `team-shape-cron-${i % Number(values.cron)}`;
@@ -498,7 +487,6 @@ const interrupt = () => {
   interrupted = true;
   process.exitCode = 130;
   commands?.close();
-  // Closing the browser releases pending Playwright waits into the teardown below.
   void activeBrowser?.close();
 };
 process.on("SIGINT", interrupt);
@@ -591,7 +579,6 @@ async function ready(page: Page, route?: RouteId) {
     await application.dispose();
   }
   if (route && selectors[route]) {
-    // Locator waits back off to 500 ms, which turns readiness into polling latency.
     await page.waitForFunction(
       (selector) => {
         const element = document.querySelector(selector);
@@ -611,7 +598,6 @@ async function ready(page: Page, route?: RouteId) {
   if (values["no-rpc-observer"]) {
     return readyAt;
   }
-  // Readiness is route-specific above; settle records the remaining admitted RPC work separately.
   await page.waitForFunction(
     () => {
       const rows = window.openclawRpcPayloads!;
@@ -801,7 +787,6 @@ async function installFirstRunReadiness(page: Page) {
     Reflect.set(window, "firstRunLayouts", layouts);
     sample();
   }, values["first-run-layout"]);
-  // The first measured step navigates; its new document starts at time origin.
   await page.evaluate(() => Reflect.set(window, "firstRunReadiness", { start() {} }));
 }
 const report: {
@@ -902,8 +887,6 @@ try {
             ? { hasTouch: true, ...(engine !== "firefox" ? { isMobile: true } : {}) }
             : {}),
           serviceWorkers: "block",
-          // First-run's RTT profile is still a localhost operator. A remote
-          // identity correctly cannot open the local custom-provider wizard.
           ...(values.profile === "remote" && !values["first-run"]
             ? { extraHTTPHeaders: { "x-forwarded-for": "198.51.100.10" } }
             : {}),
@@ -1152,7 +1135,6 @@ try {
           try {
             await action();
             readyAt = await ready(page, route);
-            // Minimum window from action start; first readiness remains a separate metric.
             const remaining = Number(values["observe-ms"]) - (performance.now() - start);
             if (remaining > 0) {
               await page.waitForTimeout(remaining);
@@ -1364,9 +1346,6 @@ try {
               try {
                 await stopGateway();
               } catch (error) {
-                // The owned process tree was terminated by stopGateway's finally.
-                // Retain failed graceful shutdown as a failure, then restore the
-                // independent cold seed for the next sample.
                 report.errors.push({ engine, sample, stage: "shutdown", error: String(error) });
                 await writeFile(path.join(output, "report.json"), JSON.stringify(report, null, 2));
                 console.error(`${engine} shutdown: ${String(error)}`);
@@ -1402,7 +1381,6 @@ if (report.errors.length > 0) {
   process.exitCode = 1;
 }
 
-/** Three isolated Gateway workers, one active sample at a time, rotating all positions. */
 async function compare() {
   assert(values.output && values["compare-bundle-dir"]);
   const destination = path.resolve(values.output);

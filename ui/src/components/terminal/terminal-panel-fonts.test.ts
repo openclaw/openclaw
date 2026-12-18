@@ -79,8 +79,6 @@ it("adopts the newest font after asynchronous recovery without another panel ren
   family = '"New Font"';
   updateTerminalFont(boot.tab.controller, family);
   expect(original.terminal.options.fontFamily).toBe(family);
-  // Replay precedes the replacement's deferred publication. A preference
-  // changed here must also beat the font captured at renderer creation.
   replacement.write.mockImplementation(() => {
     family = '"Newest Font"';
   });

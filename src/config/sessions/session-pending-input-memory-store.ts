@@ -9,7 +9,6 @@ import type {
   PendingInputRead,
 } from "./session-pending-input-operations.types.js";
 
-/** Handle-local drainage; pending input and completion state stay in the actor. */
 export function prepareMemoryPendingInputStore(
   binding: SessionActorStorageBinding,
   assertCurrent: () => void,
@@ -64,6 +63,7 @@ export function prepareMemoryPendingInputStore(
   return {
     sessionActor: binding,
     assertCurrent: assertOpen,
+    assertReadCurrent: assertOpen,
     withAdmission<T>(operation: () => Promise<T>, _reentrant: boolean): Promise<T> {
       assertOpen();
       return operation();

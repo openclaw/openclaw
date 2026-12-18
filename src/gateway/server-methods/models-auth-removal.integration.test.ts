@@ -1,12 +1,16 @@
 import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { Command } from "commander";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { upsertAuthProfile } from "../../agents/auth-profiles.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerConfigCli } from "../../cli/config-cli.js";
 import { readConfigFileSnapshot } from "../../config/config.js";
 import * as configLock from "../../config/write-lock.js";
+import { acquireGatewayLock } from "../../infra/gateway-lock.js";
+import { setLoggerOverride } from "../../logging/logger.js";
+import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
@@ -98,6 +102,12 @@ describe("models.authLogout with a concurrent registered config set", () => {
         },
       };
       const hotReloadRecovery = vi.fn(() => ({ status: "emitted" as const }));
+      const custody = await acquireGatewayLock({
+        env: process.env,
+        allowInTests: true,
+        timeoutMs: 0,
+      });
+      onTestFinished(async () => await custody?.release());
       await using gateway = await startModelsGateway(state, cfg, token, { hotReloadRecovery });
       const { client } = gateway;
       const logoutProvider = (selection: Record<string, unknown> = {}) =>
@@ -108,8 +118,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
           apiKey: "synthetic-held-run-key",
           agentId: "main",
         });
-      const acquired = createDeferredCore();
-      const save = createDeferredCore();
+      const acquiredGate = createEnteredGate();
       const attempted = createDeferredCore();
       let performSave = false;
       let writer: Promise<void> | undefined;
@@ -121,8 +130,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
         });
         const withConfigWriteLock = configLock.withConfigWriteLock;
         writer = withConfigWriteLock(state.configPath, async () => {
-          acquired.resolve();
-          await save.promise;
+          await acquiredGate.hold();
           if (!performSave) {
             return;
           }
@@ -143,7 +151,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
             models: { providers: { [updatedProvider]: { apiKey: replacement } } },
           });
         });
-        await withTimeout(acquired.promise, 10_000, "fixture config lock");
+        await withTimeout(acquiredGate.entered, 10_000, "fixture config lock");
         const observation = vi
           .spyOn(configLock, "withConfigWriteLock")
           .mockImplementation(
@@ -154,12 +162,11 @@ describe("models.authLogout with a concurrent registered config set", () => {
               return await withConfigWriteLock<T>(...args);
             },
           );
-        // Observe scheduling only; both registered commands retain the real write owners.
         logout = settleModelsWork(logoutProvider({ credentialType: "api_key" }));
         await withTimeout(attempted.promise, 10_000, "pending removal config lock");
         observation.mockRestore();
         performSave = true;
-        save.resolve();
+        acquiredGate.release();
         await writer;
         const outcome = await logout;
         expect(outcome).toMatchObject(
@@ -283,20 +290,36 @@ describe("models.authLogout with a concurrent registered config set", () => {
             ] as const) {
               upsertAuthProfile({ agentDir, profileId, credential });
             }
-            await expect(logoutProvider({ credentialType: "api_key" })).resolves.toMatchObject({
-              removedProfiles: [saved.profileId],
-              abortedRunIds: [],
-            });
-            expect(turns.get("fixture")!.signal?.aborted).toBe(false);
-            const status = await client.request<{
-              providers: Array<{ provider: string; profiles: Array<{ profileId: string }> }>;
-            }>("models.authStatus", { agentId: "main" });
-            expect(
-              status.providers
-                .find((provider) => provider.provider === "fixture")
-                ?.profiles.map((profile) => profile.profileId)
-                .toSorted(),
-            ).toEqual(["fixture:oauth", "fixture:ref", "fixture:token"]);
+            const warnings = createWarnLogCapture("models-auth-removal");
+            try {
+              const apiKeyLogout = await logoutProvider({ credentialType: "api_key" });
+              expect(apiKeyLogout).toMatchObject({
+                removedProfiles: [saved.profileId],
+                abortedRunIds: [],
+              });
+              expect(turns.get("fixture")!.signal?.aborted).toBe(false);
+              const status = await client.request<{
+                providers: Array<{ provider: string; profiles: Array<{ profileId: string }> }>;
+              }>("models.authStatus", { agentId: "main" });
+              expect(
+                status.providers
+                  .find((provider) => provider.provider === "fixture")
+                  ?.profiles.map((profile) => profile.profileId)
+                  .toSorted(),
+                JSON.stringify({ logout: apiKeyLogout, status }),
+              ).toEqual(["fixture:oauth", "fixture:ref", "fixture:token"]);
+            } catch (error) {
+              if (error instanceof Error) {
+                const warning = await warnings.findText(
+                  "credential change saved but auth refresh failed:",
+                );
+                error.message += `\nAuth refresh warning: ${warning?.replaceAll(state.root, "<test-state>").slice(0, 6000) ?? "not captured"}`;
+              }
+              throw error;
+            } finally {
+              warnings.cleanup();
+              setLoggerOverride({ level: "silent", consoleLevel: "silent" });
+            }
             await expect(
               logoutProvider({ profileIds: [" fixture:token ", "fixture:oauth", "fixture:token"] }),
             ).resolves.toMatchObject({
@@ -312,8 +335,6 @@ describe("models.authLogout with a concurrent registered config set", () => {
             await turns.get("fixture")!.cancelled.promise;
             expect(turns.get("other-fixture")!.signal?.aborted).toBe(false);
             expect(turns.get("writer")!.signal?.aborted).toBe(false);
-            // The remaining config-owned reference is enough for admission;
-            // full logout must revoke inference even with no saved profiles.
             await client.request("agent", {
               agentId: "main",
               sessionKey: "agent:main:dashboard:auth-external",
@@ -337,7 +358,7 @@ describe("models.authLogout with a concurrent registered config set", () => {
           }
         }
       } finally {
-        save.resolve();
+        acquiredGate.release();
         await writer?.catch(() => undefined);
         await logout?.catch(() => undefined);
         vi.restoreAllMocks();

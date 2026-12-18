@@ -7,6 +7,7 @@ import {
   handleChatScroll,
   handleChatScrollTakeover,
 } from "../scroll.ts";
+import { contact } from "../test-helpers/chat-transcript-native.tsx";
 import { TranscriptEndAnchor } from "./chat-transcript-end-anchor.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import {
@@ -16,13 +17,105 @@ import {
   scrollTranscriptToEnd,
   TranscriptOffsetState,
 } from "./chat-transcript-offset-observer.ts";
-import { TranscriptPrependAnchor } from "./chat-transcript-prepend-anchor.ts";
+import { publishTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
   resizeObservers,
 } from "./chat-transcript.test-support.ts";
+
+function offsetVirtualizer(element: HTMLDivElement, estimate: number) {
+  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    count: 0,
+    getScrollElement: () => element,
+    estimateSize: () => estimate,
+    scrollToFn: () => {},
+    observeElementRect: () => () => {},
+    observeElementOffset: () => () => {},
+  });
+  virtualizer.scrollElement = element;
+  return virtualizer;
+}
+
+type OffsetOwner = Parameters<typeof observeTranscriptOffset>[0];
+
+function offsetOwner(
+  state: TranscriptOffsetState,
+  element: HTMLDivElement,
+  overrides: Partial<OffsetOwner> = {},
+): OffsetOwner {
+  return {
+    state,
+    getScrollElement: () => element,
+    endAnchor: new TranscriptEndAnchor(() => {}),
+    hasPrepend: () => false,
+    readerMoved: () => {},
+    releaseAnchor: () => {},
+    motionSettled: () => {},
+    canFollowEnd: () => false,
+    isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
+    cancelScroll: () => {},
+    onLayoutCorrection: () => {},
+    invalidate: () => {},
+    onOffset: () => {},
+    onReaderScroll: () => {},
+    onComposerLayout: () => {},
+    ...overrides,
+  };
+}
+
+it.each(["instant", "smooth", "cancelled", "end"] as const)(
+  "hands a revealed message to the reader only on arrival: %s",
+  (arrival) => {
+    const element = document.createElement("div");
+    Object.defineProperties(element, {
+      clientHeight: { value: 300 },
+      scrollHeight: { value: 1000 },
+    });
+    const state = new TranscriptOffsetState();
+    const virtualizer = offsetVirtualizer(element, 100);
+    virtualizer.targetWindow = window;
+    const pinMessage = vi.fn();
+    const onReaderScroll = vi.fn();
+    onTestFinished(
+      observeTranscriptOffset(
+        offsetOwner(state, element, { pinMessage, onReaderScroll }),
+        virtualizer,
+        () => {},
+      ),
+    );
+    const anchor = { messageKey: "original", rowKey: "original-row", top: 150 };
+    const offset = arrival === "end" ? 700 : 400;
+    state.scrollCommand = {
+      target: "message-offset",
+      behavior: arrival === "smooth" ? "smooth" : "auto",
+      offset,
+      anchor,
+    };
+    state.recordProgrammaticScroll?.(0, 0, false);
+    expect(pinMessage).not.toHaveBeenCalled();
+    if (arrival === "cancelled") {
+      state.scrollCommand = null;
+    }
+    element.scrollTop = offset;
+    if (arrival === "smooth") {
+      element.dispatchEvent(new Event("scroll"));
+    } else {
+      state.recordProgrammaticScroll?.(0, offset, false);
+    }
+    expect(state.scrollCommand).toBeNull();
+    if (arrival === "instant" || arrival === "smooth") {
+      expect(pinMessage).toHaveBeenCalledExactlyOnceWith(anchor);
+      expect(onReaderScroll).toHaveBeenCalledWith(false);
+    } else {
+      expect(pinMessage).not.toHaveBeenCalled();
+      if (arrival === "end") {
+        expect(onReaderScroll).toHaveBeenCalledWith(true);
+      }
+    }
+  },
+);
 
 it("waits for measured rows before renewing a growing end destination", () => {
   const element = document.createElement("div");
@@ -33,15 +126,7 @@ it("waits for measured rows before renewing a growing end destination", () => {
   const state = new TranscriptOffsetState();
   const command = { target: "end", behavior: "smooth", offset: 1000 } as const;
   state.scrollCommand = command;
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 120,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 120);
   const scroll = vi.spyOn(virtualizer, "scrollToEnd").mockImplementation(() => {});
   const prepare = vi.fn<Parameters<typeof scrollTranscriptToEnd>[6]>();
   const cancel = vi.fn();
@@ -68,6 +153,25 @@ it("waits for measured rows before renewing a growing end destination", () => {
   expect(isCurrent()).toBe(false);
 });
 
+it("keeps a shorter end request smooth while the native viewport is still travelling", () => {
+  const element = document.createElement("div");
+  element.scrollTop = 921;
+  const nativeScroll = vi.fn();
+  element.scrollTo = nativeScroll;
+  const virtualizer = offsetVirtualizer(element, 120);
+  const state = new TranscriptOffsetState();
+  state.scrollCommand = { target: "end", behavior: "smooth", offset: 960 };
+  scrollTranscriptOffset(
+    state,
+    { layout: new TranscriptLayoutOwner(vi.fn()), contentElement: null },
+    0,
+    943,
+    { behavior: "auto" },
+    virtualizer,
+  );
+  expect(nativeScroll).toHaveBeenCalledExactlyOnceWith({ top: 943, behavior: "smooth" });
+});
+
 function createWheelForecastObserver() {
   const element = document.createElement("div");
   Object.defineProperties(element, {
@@ -76,40 +180,17 @@ function createWheelForecastObserver() {
   });
   element.scrollTop = 1000;
   const state = new TranscriptOffsetState();
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 120,
-    scrollToFn: () => {},
-    observeElementRect: () => () => {},
-    observeElementOffset: () => () => {},
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 120);
   virtualizer.scrollOffset = 1000;
   virtualizer.targetWindow = window;
   const onWheel = vi.fn();
   const onOffset = vi.fn();
   onTestFinished(
     observeTranscriptOffset(
-      {
-        state,
-        getScrollElement: () => element,
-        endAnchor: new TranscriptEndAnchor(() => {}),
-        prependAnchor: new TranscriptPrependAnchor(
-          new Map(),
-          () => {},
-          () => false,
-        ),
-        canFollowEnd: () => false,
-        isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-        cancelScroll: () => {},
-        onLayoutCorrection: () => {},
-        invalidate: () => {},
+      offsetOwner(state, element, {
         onOffset,
         onWheel,
-        onReaderScroll: () => {},
-        onComposerLayout: () => {},
-      },
+      }),
       virtualizer,
       (offset) => {
         virtualizer.scrollOffset = offset;
@@ -118,8 +199,33 @@ function createWheelForecastObserver() {
   );
   onWheel.mockClear();
   onOffset.mockClear();
-  return { element, virtualizer, onWheel, onOffset };
+  return { element, state, virtualizer, onWheel, onOffset };
 }
+
+it("releases detached contacts without losing another contact on the same target", () => {
+  const { element, state } = createWheelForecastObserver();
+  document.body.append(element);
+  onTestFinished(() => element.remove());
+  const target = element.appendChild(document.createElement("p"));
+  const first = contact(1, target);
+  const last = contact(2, target);
+  target.dispatchEvent(
+    new TouchEvent("touchstart", {
+      touches: [first, last],
+      changedTouches: [first, last],
+      bubbles: true,
+    }),
+  );
+  target.remove();
+  target.dispatchEvent(
+    new TouchEvent("touchend", { touches: [last], changedTouches: [first], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(true);
+  target.dispatchEvent(
+    new TouchEvent("touchcancel", { touches: [], changedTouches: [last], bubbles: true }),
+  );
+  expect(state.touchActive).toBe(false);
+});
 
 it.each([
   { name: "pixel", options: {}, expected: true },
@@ -236,35 +342,17 @@ it.each([undefined, 1000])(
     const state = new TranscriptOffsetState();
     const command = { target: "end" as const, behavior: "smooth" as const, offset };
     state.scrollCommand = command;
-    const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-      count: 0,
-      getScrollElement: () => element,
-      estimateSize: () => 40,
-      scrollToFn: vi.fn(),
-      observeElementRect: vi.fn(),
-      observeElementOffset: vi.fn(),
-    });
-    virtualizer.scrollElement = element;
+    const virtualizer = offsetVirtualizer(element, 40);
     virtualizer.targetWindow = window;
     const cancelScroll = vi.fn(() => {
       state.scrollCommand = null;
     });
     onTestFinished(
       observeTranscriptOffset(
-        {
-          state,
-          getScrollElement: () => element,
-          endAnchor: new TranscriptEndAnchor(() => {}),
-          prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
+        offsetOwner(state, element, {
           canFollowEnd: () => true,
-          isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
           cancelScroll,
-          onLayoutCorrection: vi.fn(),
-          invalidate: vi.fn(),
-          onOffset: vi.fn(),
-          onReaderScroll: vi.fn(),
-          onComposerLayout: vi.fn(),
-        },
+        }),
         virtualizer,
         vi.fn(),
       ),
@@ -309,15 +397,7 @@ it.each([
       },
     });
   }
-  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 0,
-    getScrollElement: () => element,
-    estimateSize: () => 40,
-    scrollToFn: vi.fn(),
-    observeElementRect: vi.fn(),
-    observeElementOffset: vi.fn(),
-  });
-  virtualizer.scrollElement = element;
+  const virtualizer = offsetVirtualizer(element, 40);
   virtualizer.targetWindow = window;
   const state = new TranscriptOffsetState();
   const endAnchor = new TranscriptEndAnchor(() => {});
@@ -343,22 +423,15 @@ it.each([
   });
   onTestFinished(
     observeTranscriptOffset(
-      {
-        state,
-        getScrollElement: () => element,
+      offsetOwner(state, element, {
         endAnchor,
-        prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
-        canFollowEnd: () => false,
-        isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
         cancelScroll,
-        onLayoutCorrection: vi.fn(),
-        invalidate: vi.fn(),
         onOffset,
         onReaderScroll,
         onRequestEnd,
         onComposerLayout: () => order.push("composer"),
         onNativeScroll,
-      },
+      }),
       virtualizer,
       deliver,
     ),
@@ -376,7 +449,6 @@ it.each([
   expect(recordedEnd).toEqual([true]);
   expect(paneRecordedEnd).toEqual([true]);
   expect(geometryReads).toEqual([false, false]);
-  // Earlier PageUp motion can arrive while a newer Latest prepares its destination.
   state.scrollCommand = { target: "end", behavior: "smooth" };
   element.scrollTop = 12;
   element.dispatchEvent(new Event("scroll"));
@@ -432,7 +504,6 @@ it.each([
   element.dispatchEvent(new Event("scroll"));
   onOffset.mockClear();
   state.scrollCommand = { target: "end", behavior: "smooth", offset: 20 };
-  // Native smooth settling can move backward without new reader input.
   element.scrollTop = 10;
   element.dispatchEvent(new Event("scroll"));
   expect(cancelScroll).not.toHaveBeenCalled();
@@ -442,7 +513,6 @@ it.each([
   expect(isTranscriptProgrammaticScroll(state, element)).toBe(false);
   element.dispatchEvent(new Event("scroll"));
   expect(onOffset).toHaveBeenCalledExactlyOnceWith(0);
-  // Actual input retires the command before its native movement reaches the observer.
   virtualizer.scrollOffset = 19;
   element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1, bubbles: true, cancelable: true }));
   expect(state.nativeInputActive).toBe(true);
@@ -469,7 +539,45 @@ it.each([
   expect(state.nativeInputActive).toBe(false);
   element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1, bubbles: true, cancelable: true }));
   expect(state.nativeInputActive).toBe(true);
+  element.scrollTop = 20;
+  element.dispatchEvent(new Event("scroll"));
   element.dispatchEvent(new Event("scrollend"));
+  expect(state.nativeInputActive).toBe(false);
+});
+
+it("keeps a scroll key's native input until its own scroll goes idle", () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const element = document.createElement("div");
+  Object.defineProperties(element, {
+    clientHeight: { value: 200 },
+    scrollHeight: { value: 1000 },
+  });
+  const virtualizer = offsetVirtualizer(element, 40);
+  virtualizer.targetWindow = window;
+  const state = new TranscriptOffsetState();
+  onTestFinished(
+    observeTranscriptOffset(
+      offsetOwner(state, element, {
+        onRequestEnd: vi.fn(),
+        onNativeScroll: vi.fn(),
+      }),
+      virtualizer,
+      vi.fn(),
+    ),
+  );
+  element.scrollTop = 800;
+  element.dispatchEvent(new Event("scroll"));
+  element.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }),
+  );
+  vi.advanceTimersByTime(1_000);
+  expect(state.nativeInputActive).toBe(true);
+  element.scrollTop = 0;
+  element.dispatchEvent(new Event("scroll"));
+  vi.advanceTimersByTime(1_000);
   expect(state.nativeInputActive).toBe(false);
 });
 
@@ -492,7 +600,6 @@ it.each([
     chatScrollElement: () => element,
     chatLastScrollTop: 400,
     chatHasAutoScrolled: true,
-    chatUserNearBottom: false,
     chatFollowLocked: false,
     chatReadingHistory: false,
     chatNewMessagesBelow: false,
@@ -512,20 +619,12 @@ it.each([
     observeElementRect: (_, callback) => callback({ width: 800, height: 200 }),
     observeElementOffset: (instance, callback) =>
       observeTranscriptOffset(
-        {
-          state,
-          getScrollElement: () => element,
+        offsetOwner(state, element, {
           endAnchor,
-          prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
           canFollowEnd: () => canAutoFollowChat(policy),
-          isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-          cancelScroll: vi.fn(),
           onLayoutCorrection: (before, after) => endAnchor.recordLayoutCorrection(before, after),
-          invalidate: vi.fn(),
-          onOffset: vi.fn(),
           onReaderScroll: (towardEnd) => handleChatScrollTakeover(policy, towardEnd),
-          onComposerLayout: vi.fn(),
-        },
+        }),
         instance,
         callback,
       ),
@@ -538,7 +637,6 @@ it.each([
   onTestFinished(() => element.removeEventListener("scroll", onScroll));
   element.dispatchEvent(new Event("scroll"));
 
-  // ResizeObserver can synchronize physical movement before the native scroll event.
   scrollHeight += testCase.growthBeforeArrival;
   element.scrollTop = testCase.offset;
   state.syncNativeOffset?.();
@@ -593,24 +691,7 @@ it.each([
       scrollTranscriptOffset(state, host, 0, offset, options, instance),
     observeElementRect: (_, callback) => callback({ width: 800, height: 100 }),
     observeElementOffset: (instance, callback) =>
-      observeTranscriptOffset(
-        {
-          state,
-          getScrollElement: () => element,
-          endAnchor: new TranscriptEndAnchor(() => {}),
-          prependAnchor: new TranscriptPrependAnchor(new Map(), vi.fn(), () => false),
-          canFollowEnd: () => false,
-          isProgrammaticScroll: () => isTranscriptProgrammaticScroll(state, element),
-          cancelScroll: vi.fn(),
-          onLayoutCorrection: vi.fn(),
-          invalidate: vi.fn(),
-          onOffset: vi.fn(),
-          onReaderScroll: vi.fn(),
-          onComposerLayout: vi.fn(),
-        },
-        instance,
-        callback,
-      ),
+      observeTranscriptOffset(offsetOwner(state, element), instance, callback),
     measureElement: (row, entry) => presentation.measureElement(row, entry),
   });
   const presentation = createTranscriptPresentation(
@@ -623,6 +704,7 @@ it.each([
   const dispose = mount();
   onTestFinished(() => {
     dispose();
+    expect(state.readNativeOffset).toBeNull();
     resetTranscriptTestDom();
   });
   update();
@@ -634,8 +716,8 @@ it.each([
   }
   expect(virtualizer.scrollOffset).toBe(400);
   expect(element.scrollTop).toBe(300);
+  expect(state.readNativeOffset?.()).toBe(300);
 
-  // Separate observer deliveries must retain compensation until the sizer commits.
   await Promise.resolve();
   if (command) {
     virtualizer.scrollToOffset(300, { behavior: "instant" });
@@ -651,4 +733,13 @@ it.each([
     update();
     expect(element.scrollTop).toBe(expected);
   }
+  expect(state.readNativeOffset?.()).toBe(expected);
+  scrollHeight = 100;
+  element.scrollTop = 0;
+  publishTranscriptScroll(element, {
+    type: "resize",
+    viewport: { clientHeight: 100, scrollHeight: 100, scrollTop: 0 },
+    scrollCorrection: { before: expected, after: 0 },
+  });
+  expect(state.readNativeOffset?.()).toBe(0);
 });

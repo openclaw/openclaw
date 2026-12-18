@@ -5,7 +5,7 @@ import { runStartupTasks, type StartupTask } from "../../../gateway/startup-task
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { dedupeByKey } from "../../../shared/dedupe-by-key.js";
 import type { HookHandler } from "../../hooks.js";
-import { isGatewayStartupEvent } from "../../internal-hooks.js";
+import { isGatewayStartupEvent } from "../../internal-hook-types.js";
 
 const log = createSubsystemLogger("hooks/boot-md");
 
@@ -20,8 +20,6 @@ const runBootChecklist: HookHandler = async (event) => {
 
   const cfg = event.context.cfg;
   const deps = event.context.deps ?? createDefaultDeps();
-  // Multiple agents may share a workspace. Startup tasks are keyed by workspace
-  // so BOOT.md is not executed repeatedly for the same files.
   const tasks: StartupTask[] = dedupeByKey(
     listAgentIds(cfg).map((agentId) => {
       const workspaceDir = resolveAgentWorkspaceDir(cfg, agentId);

@@ -42,7 +42,6 @@ export function buildBoardFilterOptions(
   const summarizedBoardIds = new Set(uniqueBoards.keys());
   for (const card of cards) {
     const id = workboardCardBoardId(card);
-    // A page cannot replace or be added to the full-store summary.
     if (!cardsComplete && summarizedBoardIds.has(id)) {
       continue;
     }

@@ -34,8 +34,6 @@ import {
 } from "./handler.test-helpers.js";
 import { createMatrixIngressMonitor } from "./ingress.js";
 
-// Provisioning is a separate ACP contract. The real shared dispatch guard and
-// registered terminal hook below exercise the configured route's observation.
 vi.mock("openclaw/plugin-sdk/acp-binding-runtime", () => ({
   ensureConfiguredAcpBindingReady: vi.fn(async () => ({ ok: true })),
 }));
@@ -236,6 +234,7 @@ it.each([
           client: new MatrixClient("https://example.org", "synthetic-token"),
           startupMs: 0,
           queue,
+          shouldAwaitDecryption: async () => true,
           dispatch: handler,
         });
       const firstIngress = createIngress();

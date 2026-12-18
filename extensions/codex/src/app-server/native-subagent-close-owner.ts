@@ -173,8 +173,6 @@ export class CodexNativeSubagentCloseOwner {
       return;
     }
     if (childState.pendingCompletion && !this.callbacks.isParentRetired(state)) {
-      // Closing the native child does not discard its already accepted result.
-      // Keep its delivery owner, but never warm the closed subscription later.
       childState.subscriptionClosed = true;
       releaseNativeDirectChild(childState);
       this.callbacks.clearRecoveryTimers(childState);
@@ -203,8 +201,6 @@ export class CodexNativeSubagentCloseOwner {
       this.callbacks.knownChild(threadId) === receiver &&
       !this.callbacks.currentChild(threadId)
     ) {
-      // Parent pruning has settled accepted writes and removed child owners.
-      // The captured receiver must still own the subscription being released.
       releaseSubscription();
     }
   }
@@ -223,7 +219,6 @@ export class CodexNativeSubagentCloseOwner {
     if (!this.callbacks.isParentCurrent(state) || !this.hasCallOwner(state, call, false)) {
       return Promise.resolve();
     }
-    // Accepted cleanup has one settlement promise, shared with ordinary shutdown.
     call.settlement = this.confirmChildClose(state, key, call);
     return call.settlement;
   }
@@ -246,8 +241,6 @@ export class CodexNativeSubagentCloseOwner {
         (childState === undefined || childState === target.childState)
       );
     };
-    // A matching native completion admits local confirmation. Ordinary parent
-    // detachment lets it settle; explicit retirement still invalidates this call.
     let retiring = false;
     try {
       const forgetters = await Promise.all(
@@ -256,8 +249,6 @@ export class CodexNativeSubagentCloseOwner {
       if (!isCurrent()) {
         return;
       }
-      // Collab status describes the child's previous state, even when close
-      // fails. One complete runtime snapshot also covers Code Mode and ephemeral children.
       const loaded = await this.client.request("thread/loaded/list", {}, { timeoutMs: 10_000 });
       if (!isCurrent()) {
         return;
@@ -275,8 +266,6 @@ export class CodexNativeSubagentCloseOwner {
         if (loaded.data.includes(target.childThreadId) || !isTargetCurrent(target)) {
           continue;
         }
-        // Native shutdown owns execution. A later ID-only unsubscribe could
-        // stop a resumed runtime whose start notification has not arrived yet.
         const forget = forgetters[index];
         if (childState) {
           retiring = true;

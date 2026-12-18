@@ -259,6 +259,16 @@ or a unique case-insensitive name; ambiguous names produce an error listing
 candidates. Without `--yes`, removal asks once in an interactive terminal;
 noninteractive removal requires `--yes`.
 
+For a saved Gateway at a Tailscale Serve address (`wss://<host>.<tailnet>.ts.net`),
+**Settings → Gateways** shows **Sign in with my Tailscale account**. When it is
+on, that Gateway's chat windows and Dashboard stop sending the saved token or
+password, and the Gateway admits you as your verified Tailscale user (the Mac
+must already be paired with that Gateway). If the Gateway refuses, the window
+shows its error; the app does not retry with the shared secret. The choice is
+saved per Gateway and survives Reconnect. To act as yourself on the Gateway that
+runs on this Mac, add this Mac's own Serve address as a saved Gateway and turn
+the setting on; the primary connection keeps using loopback.
+
 ### Secrets, profiles, and app launch
 
 On `primary set` and `gateway add`, pass secrets only with `--token-file`,
@@ -348,7 +358,7 @@ A setup code imports its address and any supplied TLS certificate pin automatica
 
 Existing configured connections remain in place on upgrade. This setup flow does not require the Mac app and Gateway to have identical release versions; their Gateway protocol and the features you use must still be compatible. Explicit `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD` values in the app's launch environment continue to override the form's credentials. Update that environment before connecting to a different Gateway.
 
-Direct connections no longer use discovered SSH details for silent node-pairing approval; use the existing approval panel. This does not revoke existing pairings. Configured SSH connections and the app's own local node keep their existing approval policy.
+Direct connections do not use discovered SSH details for silent node-pairing approval; approve new nodes in the approval panel. Existing pairings stay in place. Configured SSH connections and the app's own local node keep their existing approval policy.
 
 <a id="web-chat" />
 

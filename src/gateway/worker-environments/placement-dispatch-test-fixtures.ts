@@ -1,6 +1,7 @@
 import {
   WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
   WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
+  WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   type WorkerAdmissionHandshake,
 } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-exec-approval.js";
@@ -56,7 +57,7 @@ export async function seedProvisioningPlacement(
   });
 }
 
-export async function seedSyncingPlacement(
+async function seedSyncingPlacement(
   store: PlacementStore,
   environmentId: string,
   executionMode: WorkerDispatchRequest["executionMode"] = REQUEST.executionMode,
@@ -120,6 +121,7 @@ export function createDispatchEnvironmentFixtures(generation = 1) {
     protocolFeatures: [
       WORKER_EXECUTION_CONTEXT_PROTOCOL_FEATURE,
       WORKER_EXECUTION_AUTHORITY_PROTOCOL_FEATURE,
+      WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
       WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE,
       WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
     ],

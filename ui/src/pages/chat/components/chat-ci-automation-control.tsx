@@ -37,7 +37,6 @@ import {
 import { createCiDisclosure, type ChatCiDisclosureProps } from "./chat-ci-disclosure.ts";
 import { subscribeCiGatewayUpdates } from "./chat-ci-gateway-updates.ts";
 
-/** Cron owns durable settings and execution; this element retains only the visible projection. */
 type Props = ChatCiDisclosureProps & {
   sessionId: string;
   menuPresentation?: boolean;
@@ -84,14 +83,12 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
   let targetKey = "";
   let sessionKey = "";
   let sessionId = "";
-  // Revision admission reads this synchronous snapshot; the store only presents it.
   let accepted: Inventory | undefined;
   const [receipt, setReceipt] = createSignal(Promise.resolve<Inventory | undefined>(undefined));
   const read = createMemo(() => receipt());
   const [presentationScope, setPresentationScope] = createSignal({});
   const completions = new Set<Promise<void>>();
   const [attempt, setAttempt] = createSignal<{ result: Promise<null> }>();
-  // Synchronous admission is separate from Solid's deferred presentation writes.
   const writes = new Set<CiAutomationOption>();
   const disclosure = createCiDisclosure(host, handleVisibility, () => {
     inputHandlers.set(host, handleInputsChanged);
@@ -112,7 +109,6 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
     stopEvents?.();
     const source = host.gateway;
     reset();
-    // Retire request authority on every connection transition, before subsequent events.
     stopGateway = source
       ? subscribeCiGatewayUpdates(source, "automation", () => {
           syncConnection();
@@ -120,7 +116,7 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
         })
       : undefined;
     stopEvents = source?.subscribeEvents((event) => {
-      if (isCronInventoryInvalidation(event, source.snapshot)) {
+      if (isCronInventoryInvalidation(event)) {
         invalidate();
       }
     });
@@ -244,7 +240,6 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
   }
 
   function invalidate(): void {
-    // One trailing authoritative read absorbs event bursts and in-flight writes.
     refreshPending = true;
     queueRefresh();
   }
@@ -292,7 +287,6 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
     const current = () => owner.current() && disclosure.visible() && readController === controller;
     const result = request();
     void setReceipt(result);
-    // The boundary owns the visible error; cancellation may retire its reader first.
     void result.catch(() => {});
 
     async function request(): Promise<Inventory | undefined> {
@@ -348,16 +342,13 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
     }
     const admitted = owner;
     const currentJob = accepted?.jobs[option];
-    // A pre-click inventory must never overwrite newer intent or its acknowledged revision.
     cancelRead();
     writes.add(option);
-    // Same-turn actions share a transaction. Keep per-option settlement independent.
     setState((draft) => {
       draft.pending[option] = enabled;
     });
     const completion = commit();
     completions.add(completion);
-    // Keep the first concurrent failure visible through the remaining sibling completions.
     const result = Promise.all(completions).then(() => null);
     setAttempt({ result });
     void result.catch(() => {});
@@ -388,8 +379,6 @@ function createCiAutomation(props: Props, host: SolidBridgeElement<Props>) {
         });
       } catch (error) {
         if (admitted.current()) {
-          // A rejected acknowledgement may hide an accepted write. Never mutate again
-          // until a complete authoritative inventory has reconciled the actual outcome.
           inventoryVersion = -1;
           setState((draft) => {
             draft.inventoryReady = false;
@@ -484,6 +473,12 @@ function ChatCiAutomationContent(props: Props, host: SolidBridgeElement<Props>) 
         </Show>
       }
       loading={loading || isPending(model.read)}
+      reading={
+        !error &&
+        !model.attempt() &&
+        !model.view().disabledReason &&
+        (loading || (isPending(model.read) && !model.hasInventory()))
+      }
       disabled={loading || Boolean(error) || model.view().disabled || !model.hasInventory()}
       error={error ? error() : null}
       onRetry={retry ?? model.view().onRetry}

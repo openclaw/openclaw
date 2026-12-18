@@ -13,6 +13,7 @@ import {
   consumeSelectedSystemEventEntries,
   enqueueSystemEventEntry,
 } from "../infra/system-events.js";
+import { wrapExternalContent } from "../security/external-content.js";
 import { resolveAgentHarnessSessionContextError } from "../sessions/agent-harness-session-key.js";
 import {
   captureNodeEventConfig,
@@ -31,6 +32,7 @@ import type {
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 const MAX_NOTIFICATION_EVENT_TEXT_CHARS = 120;
+const latestPostedUpdates = new Map<string, string | undefined>();
 
 export async function handleNodeNotificationEvent(
   ctx: NodeEventContext,
@@ -89,17 +91,17 @@ export async function handleNodeNotificationEvent(
     MAX_NOTIFICATION_EVENT_TEXT_CHARS,
   );
 
-  let summary = `Notification ${change} (node=${nodeId} key=${key}`;
+  const header = `Notification ${change} (node=${nodeId})`;
+  let details = `key=${JSON.stringify(key)}`;
   if (packageName) {
-    summary += ` package=${packageName}`;
+    details += ` package=${JSON.stringify(packageName)}`;
   }
-  summary += ")";
-  if (change === "posted") {
-    const messageParts = [title, text].filter(Boolean);
-    if (messageParts.length > 0) {
-      summary += `: ${messageParts.join(" - ")}`;
-    }
+  const message = change === "posted" ? [title, text].filter(Boolean).join(" - ") : "";
+  if (message) {
+    details += `: ${message}`;
   }
+  const summary = `${header}:\n${wrapExternalContent(details, { source: "device_notification" })}`;
+  const dedupeText = `${header}: ${details}`;
 
   const assertAcceptanceCurrent = () => {
     config.assertCurrent();
@@ -114,16 +116,34 @@ export async function handleNodeNotificationEvent(
     return pairingChangedResult(evt.event);
   }
   assertAcceptanceCurrent();
+  const posted = change === "posted";
+  const hex = (value: string) => Buffer.from(value, "utf8").toString("hex");
   const eventOptions = withSystemEventOwner(
     {
       sessionKey,
-      contextKey: `notification:${key}`,
+      contextKey: posted ? `notification:${hex(nodeId)}:${hex(key)}` : `notification:${key}`,
       deliveryContext: expectedTarget.deliveryContext,
+      replace: posted,
+      dedupeText,
     },
     agentId,
   );
   const occurrence = enqueueSystemEventEntry(summary, eventOptions);
   if (occurrence) {
+    const latestKey = [
+      sessionKey,
+      occurrence.contextKey,
+      JSON.stringify(occurrence.deliveryContext ?? null),
+    ].join("\u0000");
+    if (posted) {
+      latestPostedUpdates.set(latestKey, occurrence.id);
+    }
+    const replaced = () => posted && latestPostedUpdates.get(latestKey) !== occurrence.id;
+    const forget = () => {
+      if (posted && !replaced()) {
+        latestPostedUpdates.delete(latestKey);
+      }
+    };
     try {
       const receipt = enqueueSessionEventForHost(summary, {
         agentId,
@@ -134,18 +154,27 @@ export async function handleNodeNotificationEvent(
         occurrences: [occurrence],
         createIfMissing: true,
         assertAcceptanceCurrent,
+        replyExpectation: "optional",
       });
       source?.pending.push(receipt.settled);
       const accepted = await receipt.accepted;
       if (!accepted.ok) {
+        if (!accepted.cause && replaced()) {
+          return undefined;
+        }
         throw new Error(accepted.error);
       }
       void receipt.settled.then((outcome) => {
-        if (outcome.status !== "completed") {
+        const quiet =
+          outcome.status === "completed" ||
+          (outcome.status === "cancelled" && !outcome.executionStarted && replaced());
+        forget();
+        if (!quiet) {
           ctx.logGateway.warn(`notification event not delivered node=${nodeId}: ${outcome.status}`);
         }
       });
     } catch (error) {
+      forget();
       consumeSelectedSystemEventEntries(eventOptions.sessionKey, [occurrence]);
       throw error;
     }

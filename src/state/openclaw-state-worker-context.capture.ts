@@ -17,11 +17,14 @@ import { captureOpenClawStateSchemaReadAdmission } from "./openclaw-state-db-sch
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
-/** Capture read authority without constructing a worker environment. */
 export function captureOpenClawStateReadContextWithAdmission(
   pathname: string,
-  captureAdmission: (pathname: string) => OpenClawStateWorkerContext["admission"],
+  captureAdmission: (
+    pathname: string,
+    preparedIdentity?: DatabasePathIdentity,
+  ) => OpenClawStateWorkerContext["admission"],
   knownIdentity: (pathname: string) => DatabasePathIdentity | undefined,
+  preparedIdentity?: DatabasePathIdentity,
 ): Pick<
   OpenClawStateWorkerContext,
   | "admission"
@@ -35,7 +38,7 @@ export function captureOpenClawStateReadContextWithAdmission(
   | "liveStateReads"
 > & { assertPublicationCurrent: () => void } {
   const schema = captureOpenClawStateSchemaReadAdmission(pathname);
-  const capturedAdmission = captureAdmission(pathname);
+  const capturedAdmission = captureAdmission(pathname, preparedIdentity);
   const serviceInstallation = getGatewayServiceInstallation();
   const integrity = capturedAdmission.captureIntegrity?.();
   const assertPublicationCurrent = capturedAdmission.assertCurrent;
@@ -49,7 +52,11 @@ export function captureOpenClawStateReadContextWithAdmission(
       get identity() {
         return capturedAdmission.identity;
       },
+      get createdIdentity() {
+        return capturedAdmission.createdIdentity;
+      },
       captureIntegrity: capturedAdmission.captureIntegrity,
+      isCurrent: () => capturedAdmission.isCurrent() && schema.isCurrent(),
       assertCurrent() {
         capturedAdmission.assertCurrent();
         schema.assertCurrent();
@@ -67,8 +74,6 @@ export function captureOpenClawStateReadContextWithAdmission(
     admission,
     assertPublicationCurrent,
     existingSchemaPath: schema?.path,
-    // An unrelated installed service cannot change this database's worker policy.
-    // Admission already resolved its aliases; warm captures need no filesystem reads.
     gatewayServiceInstallation:
       serviceInstallation &&
       knownIdentity(serviceInstallation.databasePath)?.key === capturedAdmission.identity.key
@@ -81,7 +86,6 @@ export function captureOpenClawStateReadContextWithAdmission(
   };
 }
 
-/** Read-only workers need resolved runtime facts, not the initialization environment. */
 export function captureOpenClawStateReadWorkerContextWithAdmission(
   options: { path?: string; env?: NodeJS.ProcessEnv },
   captureAdmission: (pathname: string) => OpenClawStateWorkerContext["admission"],
@@ -103,7 +107,6 @@ export function captureOpenClawStateReadWorkerContextWithAdmission(
   };
 }
 
-/** Capture host facts before asynchronous work, without opening SQLite. */
 export function captureOpenClawStateWorkerContextWithAdmission(
   options: {
     path?: string;

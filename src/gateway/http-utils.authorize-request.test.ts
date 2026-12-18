@@ -1,7 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
-import { makeMockHttpResponse } from "./test-http-response.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 
 // mock-isolation: Control authentication outcomes while testing request-authority handoff.
 vi.mock("./auth.js", () => ({ authorizeHttpGatewayConnect: vi.fn() }));
@@ -15,8 +14,6 @@ vi.mock("../config/config.js", () => ({ getRuntimeConfig: vi.fn(() => defaultCon
 // mock-isolation: Keep config I/O isolated from request-auth fixtures.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: vi.fn(() => defaultConfig) }));
 
-// Export every binding http-auth-utils.js imports from http-common.js so this
-// factory stays safe under isolate:false regardless of which paths execute.
 vi.mock("./http-common.js", () => ({
   sendGatewayAuthFailure: vi.fn(),
   sendJson: vi.fn(),
@@ -80,8 +77,6 @@ const trustedProxyAuth = {
 const tokenAuth = { mode: "token", allowTailscale: false, token: "shared-secret" } as const;
 const authorityMethods = {
   hasCurrentClientAuthority: expect.any(Function),
-  assertCurrent: expect.any(Function),
-  revalidate: expect.any(Function),
 };
 const guestAuth = { ok: true, method: "trusted-proxy", user: "guest@example.test" } as const;
 const mockAuth = (result: Awaited<ReturnType<typeof authorizeHttpGatewayConnect>> = guestAuth) =>
@@ -95,6 +90,7 @@ const expectedGuestAuth = {
 function expectedProfileAuth(profile: typeof ownerProfile, aliases = [profile.profileId]) {
   return {
     ...expectedGuestAuth,
+    personProfileId: profile.profileId,
     hasCurrentProfileAuthority: expect.any(Function),
     operatorAccessAuthority: null,
     authenticatedUserProfile: profile,
@@ -178,49 +174,11 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
         }),
       ).resolves.toEqual({
         hasCurrentClientAuthority: expect.any(Function),
-        assertCurrent: expect.any(Function),
-        revalidate: expect.any(Function),
         authMethod: method,
         trustDeclaredOperatorScopes: false,
         authenticatedUserProfile: ownerProfile,
         operatorRoleActor: { kind: "system" },
       });
-    },
-  );
-
-  it.each([{ trustedProxies: undefined }, { trustedProxies: ["192.0.2.1"] }])(
-    "keeps trusted-proxy overrides current with runtime proxies $trustedProxies",
-    async ({ trustedProxies }) => {
-      mockAuth({ ok: true, method: "trusted-proxy", user: "operator" });
-      const originalConfig = getRuntimeConfig();
-      let currentConfig = {
-        ...originalConfig,
-        gateway: { ...originalConfig.gateway, trustedProxies },
-      };
-      const { res } = makeMockHttpResponse();
-      vi.mocked(getRuntimeConfig).mockImplementation(() => currentConfig);
-      try {
-        const admitted = await authorize({
-          req: createReq({ authorization: "Bearer upstream-idp-token" }),
-          res,
-          trustedProxies: ["127.0.0.1"],
-        });
-        expect(admitted).toMatchObject({
-          authMethod: "trusted-proxy",
-          user: "operator",
-          trustDeclaredOperatorScopes: true,
-        });
-        expect(admitted?.hasCurrentClientAuthority()).toBe(true);
-        await expect(admitted?.revalidate()).resolves.toBeUndefined();
-        currentConfig = {
-          ...currentConfig,
-          gateway: { ...currentConfig.gateway, trustedProxies: ["198.51.100.1"] },
-        };
-        expect(admitted?.hasCurrentClientAuthority()).toBe(false);
-        await expect(admitted?.revalidate()).rejects.toThrow("Unauthorized");
-      } finally {
-        res.destroy();
-      }
     },
   );
 
@@ -238,8 +196,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
   )(
     "keeps HTTP authorization pending on profile acquisition and revalidates before completion ($configSource policy, $outcome)",
     async ({ configSource, outcome }) => {
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const response = { destroyed: false };
       const originalConfig = getRuntimeConfig();
       let currentConfig =
@@ -273,8 +230,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
       });
       vi.mocked(profileWrites.ensureCanonicalUserProfileForEmail).mockImplementationOnce(
         async (_email, options) => {
-          started.resolve();
-          await release.promise;
+          await gate.hold();
           options?.assertCurrent?.();
           return guestProfile;
         },
@@ -296,7 +252,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
           return;
         }
         await Promise.race([
-          started.promise,
+          gate.entered,
           pending.then(() => {
             throw new Error("HTTP authorization completed before profile acquisition");
           }),
@@ -316,7 +272,7 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
         if (outcome === "identity-grants") {
           changeIdentityScopes("other@example.test");
         }
-        release.resolve();
+        gate.release();
         const result = await pending;
         if (outcome === "completed" || outcome === "identity-grants") {
           expect(result?.authenticatedUserProfile?.profileId).toBe("profile-guest");
@@ -324,16 +280,13 @@ describe("authorizeGatewayHttpRequestOrReply", () => {
             expect(resolveControlUiPluginAuthCookieGeneration("shared-auth", currentConfig)).toBe(
               cookieGeneration,
             );
-            changeIdentityScopes("guest@example.test");
-            expect(result?.hasCurrentClientAuthority()).toBe(true);
-            await expect(result?.revalidate()).resolves.toBeUndefined();
           }
         } else {
           expect(result).toBeNull();
           expect(profileAuthority.prepareUserProfileRoleAuthority).not.toHaveBeenCalled();
         }
       } finally {
-        release.resolve();
+        gate.release();
         await pending;
       }
     },

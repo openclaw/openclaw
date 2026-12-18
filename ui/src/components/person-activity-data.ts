@@ -4,14 +4,14 @@ import { readPresenceEntries } from "../app/user-profile.ts";
 import type { SessionListSnapshot } from "../lib/sessions/session-capability.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 
-export type PersonActivityData = Readonly<
-  Pick<SessionDataOwner, "sessionsResult" | "presencePayload">
->;
+type SessionPreview =
+  | { status: "loading" | "unavailable" }
+  | { status: "ready"; result: NonNullable<SessionListSnapshot["result"]> };
 
-type PersonPresenceData = Pick<PersonActivityData, "presencePayload">;
+type PersonPresenceData = Pick<SessionDataOwner, "presencePayload">;
+export type PersonActivityData = Readonly<PersonPresenceData & { sessions: SessionPreview }>;
 const sources = new WeakMap<ApplicationContext, PersonPresenceData>();
 
-/** Late-open cards read the current owner's snapshot, not the initial hello. */
 export function registerPersonActivityData(context: ApplicationContext, data: PersonPresenceData) {
   sources.set(context, data);
   return () => {
@@ -25,9 +25,9 @@ export function observePersonActivityData(context: ApplicationContext, changed: 
   const sessions = context.sessions;
   const scope = sessions.captureConnectionScope();
   let disposed = false;
-  let ready = false;
+  let initialReadSettled = false;
   let snapshot: SessionListSnapshot | undefined;
-  let result: PersonActivityData["sessionsResult"] = null;
+  let acceptedResult: SessionListSnapshot["result"] = null;
   const initialPresence = readPresenceEntries(context.gateway.snapshot.hello?.snapshot);
   const source = sources.get(context);
   let presencePayload = source
@@ -39,13 +39,13 @@ export function observePersonActivityData(context: ApplicationContext, changed: 
   const notify = () => {
     if (current()) {
       if (
-        ready &&
-        snapshot &&
+        initialReadSettled &&
+        snapshot?.result &&
         !snapshot.loading &&
         !snapshot.error &&
         snapshot.readSucceeded === true
       ) {
-        result = snapshot.result;
+        acceptedResult = snapshot.result;
       }
       changed();
     }
@@ -61,6 +61,7 @@ export function observePersonActivityData(context: ApplicationContext, changed: 
     ? sessions.observeList(
         {
           source: "activity",
+          excludeSystem: true,
           limit: SIDEBAR_SESSION_ROSTER_LIMIT,
           rowMode: "compact",
           includeDerivedTitles: true,
@@ -68,32 +69,36 @@ export function observePersonActivityData(context: ApplicationContext, changed: 
         },
         (next) => {
           snapshot = next;
-          if (ready) {
+          if (initialReadSettled) {
             notify();
           }
         },
       )
     : undefined;
   const settled = () => {
-    ready = true;
+    initialReadSettled = true;
     notify();
   };
-  // Do not freeze Recent sessions from a retained snapshot before this open's
-  // access-scoped refresh completes. The managed owner also handles live events.
-  // A resolved refresh may only report temporary Gateway unavailability.
-  // Admit membership from the owner's successful-read receipt, not settlement.
   void observation?.refresh().then(settled, () => {
     snapshot = undefined;
     settled();
   });
   return {
     get data(): PersonActivityData | undefined {
-      return current()
-        ? {
-            presencePayload,
-            sessionsResult: result,
-          }
-        : undefined;
+      if (!current()) {
+        return undefined;
+      }
+      return {
+        presencePayload,
+        sessions: acceptedResult
+          ? { status: "ready", result: acceptedResult }
+          : {
+              status:
+                !initialReadSettled || snapshot?.loading || snapshot?.startupPending
+                  ? "loading"
+                  : "unavailable",
+            },
+      };
     },
     dispose: () => {
       disposed = true;

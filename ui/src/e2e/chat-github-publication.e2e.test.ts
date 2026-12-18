@@ -45,7 +45,6 @@ function confirmationFixture(repository: string, pushRepository: string, branch:
     baseBranch: "main",
     branch,
     sourceHeadCommit: "1".repeat(40),
-    sourceIndexTree: "2".repeat(40),
     workspaceTree: "3".repeat(40),
   };
 }
@@ -85,8 +84,12 @@ async function newPublicationContext() {
 async function openPublicationPage(
   options: Parameters<typeof installPublicationGateway>[1] = {},
   branch?: string,
+  width?: number,
 ) {
   const page = await (await newPublicationContext()).newPage();
+  if (width) {
+    await page.setViewportSize({ width, height: width < 768 ? 844 : 800 });
+  }
   const gateway = await installPublicationGateway(page, options);
   await page.goto(
     options.sessionKey
@@ -99,6 +102,67 @@ async function openPublicationPage(
 }
 
 suite.define(() => {
+  it.each([1180, 390])("keeps publication status checks responsive at %ipx", async (width) => {
+    const requestId = "8c698e8a-bdc7-4927-a0f2-73a842c2d7b5";
+    const result = {
+      requestId,
+      status: "publishing",
+      publisher: sharedPublisher,
+      message: "The Gateway is publishing the reconciled workspace.",
+    };
+    const { page, gateway } = await openPublicationPage(
+      {
+        assistantName: "Lobster",
+        agentModel: "gpt-4.1",
+        workspace: "/synthetic/progress-audit",
+        communityInvite: false,
+        methodResponses: {
+          "sessions.github.options": {
+            ...publicationOptions,
+            latestShared: { result, confirmation: null },
+          },
+          "sessions.github.status": { result, confirmation: null },
+        },
+      },
+      "openclaw/publication-progress",
+      width,
+    );
+    const mobile = width === 390;
+    const surface = page.locator(
+      mobile ? ".github-publication-mobile" : ".chat-pr-branch-menu:popover-open",
+    );
+    const action = surface.locator("button.chat-pr__create");
+    if (!mobile) {
+      await surface.locator(".chat-pr__publication-status > summary").click();
+    }
+    const prior = await gateway.deferNext("sessions.github.status");
+    await action.click();
+    await gateway.waitForRequest("sessions.github.status", { after: prior });
+    await expect.poll(() => action.isDisabled()).toBe(true);
+    expect(await action.getAttribute("aria-busy")).toBe("true");
+    expect(await action.textContent()).toContain("Loading");
+    await action.locator(".btn__spinner").waitFor();
+    await gateway.rejectDeferred("sessions.github.status", {
+      code: "UNAVAILABLE",
+      message: "Synthetic status check unavailable.",
+    });
+    await expect.poll(() => action.isEnabled()).toBe(true);
+    await surface.getByText("Synthetic status check unavailable.", { exact: true }).waitFor();
+    await gateway.deferNext("sessions.github.status");
+    await action.click();
+    await expect.poll(() => action.isDisabled()).toBe(true);
+    await action.locator(".btn__spinner").waitFor();
+    await gateway.resolveDeferred("sessions.github.status", { result, confirmation: null });
+    await expect.poll(() => action.isEnabled()).toBe(true);
+    expect(await action.textContent()).toContain("Check publication");
+    expect(await action.getAttribute("aria-busy")).toBeNull();
+    expect(
+      await surface.getByText("Synthetic status check unavailable.", { exact: true }).count(),
+    ).toBe(0);
+    expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
+    expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
+  });
+
   it("carries the selected agent through the complete global publication flow", async () => {
     await suite.withPage(createLightDesktopControlUiContextOptions(), async ({ page }) => {
       const sessionKey = "global";
@@ -236,8 +300,6 @@ suite.define(() => {
     await publicationAction(second, "Create PR").waitFor();
     await openChatPublication(first);
     await publicationAction(first, "Create PR").waitFor();
-    // Only the focused pane's Details is open. Its sibling must still project the
-    // admitted publication state before another user interaction reconciles it.
     expect(await second.locator(".chat-details-toggle").getAttribute("aria-expanded")).toBe(
       "false",
     );
@@ -256,8 +318,6 @@ suite.define(() => {
     await expectHiddenProjection(second, "Retry publication");
 
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(1);
-    // Exercise the normal pointer/focus path separately: it may reconcile a
-    // stale pane, but it must never create another publication identity.
     await second.click({ position: { x: 20, y: 80 } });
     await openChatPublication(second);
     const retry = publicationAction(second, "Retry publication");
@@ -295,6 +355,7 @@ suite.define(() => {
     await openChatPublication(activePane);
     const retry = publicationAction(activePane, "Retry publication");
     await retry.waitFor();
+    await page.keyboard.press("Escape");
     const originalPane = await activePane.elementHandle();
     expect(originalPane).not.toBeNull();
 
@@ -561,7 +622,7 @@ suite.define(() => {
       details.locator(".chat-pr__publication-note details"),
       confirmation.workspaceTree,
     );
-    await expectText(details, "remote outcome may still be unknown");
+    expect(await details.getByText("remote outcome may still be unknown").count()).toBe(0);
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(0);
     expect(await gateway.getRequests("sessions.github.confirm")).toHaveLength(0);
 
@@ -607,7 +668,6 @@ suite.define(() => {
     await page
       .getByText("The original publication is still running.", { exact: true })
       .waitFor({ state: "attached" });
-    // The same profile's writer completes the request; this connection only reads it.
     await gateway.setMethodResponse("sessions.github.status", {
       result: published(requestId, "synthetic/publication-demo", "feature/original"),
       confirmation: null,
@@ -657,7 +717,6 @@ suite.define(() => {
     ).length;
     await gateway.setOperatorScopes(["operator.read"]);
     await gateway.closeLatest();
-    // The new subscription proves the replacement handshake has been applied.
     await gateway.waitForRequest(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, {
       after: previousSubscriptions,
     });

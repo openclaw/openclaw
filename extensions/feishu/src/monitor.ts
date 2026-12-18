@@ -14,11 +14,6 @@ export async function monitorFeishuProvider(opts: {
   channelRuntime?: PluginRuntime["channel"];
   abortSignal?: AbortSignal;
   accountId?: string;
-  /**
-   * Optional status sink for Feishu channel health. Connected state comes
-   * from transport lifecycle callbacks; transport activity is only published
-   * when Feishu provides a real activity signal.
-   */
   statusSink?: FeishuStatusSink;
 }): Promise<void> {
   const cfg = opts.config;
@@ -61,7 +56,6 @@ export async function monitorFeishuProvider(opts: {
       break;
     }
 
-    // Probe sequentially so large multi-account startups do not burst Feishu's bot-info endpoint.
     const { botOpenId, source } = await fetchBotIdentityForMonitor(account, {
       runtime: opts.runtime,
       abortSignal: opts.abortSignal,

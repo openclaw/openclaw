@@ -60,8 +60,6 @@ function projectAuthProfileAuthorization(
 
 type Observation = { revision: object; fact?: AuthProfileAuthorizationFact; references: number };
 type Publication = { profiles: Map<string, Observation>; pending: number; uncertain: boolean };
-// A token-free publication of the existing credential writer, retained only by active readers
-// and unresolved writes. Canonical rows and credential decisions remain with that writer.
 const publications = new Map<string, Publication>();
 function publication(databasePath: string): Publication {
   let owner = publications.get(databasePath);
@@ -91,7 +89,6 @@ export function publishAuthProfileAuthorization(inputPath: string, raw: unknown)
   }
 }
 
-/** Fence before native COMMIT admission; unknown settlement is never repaired by a plain read. */
 export function fenceAuthProfileAuthorizationWrite(inputPath: string) {
   const databasePath = resolvePathViaExistingAncestorSync(inputPath);
   const owner = publication(databasePath);
@@ -150,7 +147,6 @@ export function retainAuthProfileAuthorizationObservation(inputPath: string, pro
           throw new AuthProfileAuthorizationError("unavailable");
         }
         const fact = projectAuthProfileAuthorization(raw, profileId);
-        // Only credential writers invalidate concurrent reads.
         retained.fact = fact;
         return fact;
       };

@@ -1,11 +1,8 @@
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionReceiptV1 } from "../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createExecutionIdentityAdmissionToken } from "../audit/execution-identity-admission.js";
 import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-decision.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
@@ -99,7 +96,6 @@ describe("plugin node action receipts", () => {
     });
   });
   afterEach(async () => {
-    // Join the original scenario before removing its receipt sink and registry.
     await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
     authorityScenario = undefined;
     clearReceipts();
@@ -149,56 +145,39 @@ describe("plugin node action receipts", () => {
     expect(receipts).toEqual([]);
   });
 
-  it.for(["allowed", "denied", "throws"] as const)(
-    "does not attribute a late %s policy result after runtime authority closes",
-    (outcome, testContext) => {
-      const policyStarted = createDeferred();
-      const policyWait = createDeferred();
-      const lateError = new Error("late policy failure");
-      let authorityActive = true;
-      let operation: ReturnType<ReturnType<typeof fixture>["run"]> | undefined;
-      authorityScenario = runQaGatewayTestFixture(
-        testContext,
-        async () => {
-          registerPolicy(async () => {
-            policyStarted.resolve();
-            await policyWait.promise;
-            if (outcome === "throws") {
-              throw lateError;
-            }
-            return outcome === "allowed"
-              ? { ok: true, payload: "done" }
-              : { ok: false, code: "PLUGIN_DENIED", message: "denied" };
-          });
-          const { context, invoke, run } = fixture(undefined, `run-node-policy-${outcome}`);
-          context.validateAgentRuntimeApprovalAuthority = () => authorityActive;
-          operation = run();
-          await withinTest(
-            awaitGateBeforeSettlement(
-              policyStarted.promise,
-              operation,
-              "Plugin invocation ended before policy entry",
-            ),
-            testContext.signal,
-          );
-          authorityActive = false;
-          policyWait.resolve();
-          await withinTest(
-            outcome === "throws"
-              ? expect(operation).rejects.toBe(lateError)
-              : expect(operation).resolves.toMatchObject({ ok: outcome === "allowed" }),
-            testContext.signal,
-          );
-          expect(invoke).not.toHaveBeenCalled();
-          expect(receipts).toEqual([]);
-        },
-        () => {
-          authorityActive = false;
-          policyWait.resolve();
-        },
-        () => Promise.allSettled(operation ? [operation] : []),
-      );
-      return authorityScenario;
-    },
-  );
+  it("attributes a policy result that arrives after the run ended", (testContext) => {
+    const policyGate = createEnteredGate();
+    let authorityActive = true;
+    let operation: Promise<unknown> | undefined;
+    authorityScenario = runQaGatewayTestFixture(
+      testContext,
+      async () => {
+        registerPolicy(async () => {
+          await policyGate.hold();
+          return { ok: false, code: "PLUGIN_DENIED", message: "denied" };
+        });
+        const { context, invoke, run } = fixture(undefined, "run-node-policy-ended");
+        context.validateAgentRuntimeApprovalAuthority = () => authorityActive;
+        operation = run();
+        await withinTest(
+          policyGate.waitForEntry(operation, "Plugin invocation ended before policy entry"),
+          testContext.signal,
+        );
+        authorityActive = false;
+        policyGate.release();
+        await withinTest(
+          expect(operation).resolves.toMatchObject({ ok: false, code: "PLUGIN_DENIED" }),
+          testContext.signal,
+        );
+        expect(invoke).not.toHaveBeenCalled();
+        expect(receipts).toMatchObject([expectedReceipt("denied", "node_plugin_policy_denied")]);
+      },
+      () => {
+        authorityActive = false;
+        policyGate.release();
+      },
+      () => Promise.allSettled(operation ? [operation] : []),
+    );
+    return authorityScenario;
+  });
 });

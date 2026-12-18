@@ -11,7 +11,6 @@ const dirs = useAutoCleanupTempDirTracker(afterAll);
 let bin: string;
 beforeAll(() => {
   bin = dirs.make("mobile-store-routing-");
-  // The diagnostics wrapper spawns pnpm outside the workflow's Bash process.
   fs.writeFileSync(join(bin, "pnpm"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n", { mode: 0o755 });
 });
 
@@ -145,7 +144,6 @@ function assertAdmission(
   expect(Boolean(evaluate(workflow.jobs.qualify.if)), JSON.stringify(scenario)).toBe(
     scenario.qualify ?? false,
   );
-  // GitHub adds success() unless the condition includes a status function.
   const condition = workflow.jobs.release.if;
   const releaseCondition = /\b(always|cancelled|failure|success)\s*\(/u.test(condition)
     ? condition
@@ -201,7 +199,13 @@ it.each(["ios", "android"])("routes %s daily and qualified weekly/manual release
     );
   const upload = findStep(`Prepare and upload ${ios ? "iOS" : "Android"} release`);
   if (!ios) {
-    expect(release["runs-on"]).toBe("blacksmith-8vcpu-ubuntu-2404");
+    for (const backend of ["boat", "blacksmith", "hybrid", ""]) {
+      const runner = scenarioEvaluator(
+        {},
+        { OPENCLAW_CI_RUNNER_BACKEND: backend },
+      )(release["runs-on"]);
+      expect(runner).toBe(backend === "boat" ? "boat-xlarge" : "blacksmith-8vcpu-ubuntu-2404");
+    }
     expect(upload.env?.ANDROID_SCREENSHOT_DIAGNOSTICS).toBe("1");
     expect(workflow.on.workflow_dispatch.inputs.operation).toMatchObject({
       default: "release",

@@ -1,9 +1,10 @@
 import type { JSX } from "@solidjs/web";
-import { onSettled } from "solid-js";
+import { createSignal, createUniqueId, onSettled } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-management.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { createResizeObserver } from "../../lib/reactive/observers.ts";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
@@ -32,10 +33,63 @@ export function renderPluginDetailBreadcrumb(props: {
   );
 }
 
+export function PluginReadmeWell(props: {
+  children: JSX.Element;
+  expanded?: boolean;
+  alwaysExpandable?: boolean;
+  onToggle?: (expanded: boolean) => void;
+}): JSX.Element {
+  let body!: HTMLDivElement;
+  let well!: HTMLDivElement;
+  const [toggled, setExpanded] = createSignal<boolean>();
+  const expanded = () => toggled() ?? Boolean(props.expanded);
+  const [overflows, setOverflows] = createSignal(false);
+  const bodyId = `plugin-readme-${createUniqueId()}`;
+  createResizeObserver(
+    () => [body],
+    () => {
+      const limit = Number.parseFloat(
+        getComputedStyle(well).getPropertyValue("--plugin-readme-clamp"),
+      );
+      setOverflows(body.scrollHeight > limit + 24);
+    },
+  );
+  return (
+    <div
+      ref={(element) => (well = element)}
+      class={["plugin-catalog-detail__readme-well", { "is-clamped": overflows() && !expanded() }]}
+    >
+      <div
+        id={bodyId}
+        ref={(element) => (body = element)}
+        class="plugin-catalog-detail__readme-body"
+      >
+        {props.children}
+      </div>
+      <button
+        type="button"
+        class="plugin-catalog-detail__readme-toggle"
+        hidden={!expanded() && !overflows() && !props.alwaysExpandable}
+        aria-expanded={expanded() ? "true" : "false"}
+        aria-controls={bodyId}
+        onClick={() => {
+          const next = !expanded();
+          setExpanded(next);
+          props.onToggle?.(next);
+        }}
+      >
+        {t(expanded() ? "chat.messages.showLess" : "chat.messages.showMore")}
+        <Icon name={expanded() ? "chevronUp" : "chevronDown"} />
+      </button>
+    </div>
+  );
+}
+
 export function renderPluginDetailShell(props: {
-  registerRemovalHeading?: (heading: HTMLHeadingElement) => () => void;
+  registerHeading?: (heading: HTMLHeadingElement) => void | (() => void);
   id: string;
   name: string;
+  headingContent?: JSX.Element;
   summary?: string;
   backHref: string;
   backLabel: string;
@@ -47,13 +101,19 @@ export function renderPluginDetailShell(props: {
   sidebar?: JSX.Element;
   recommendations?: JSX.Element;
   panel: JSX.Element;
+  notices?: JSX.Element;
 }): JSX.Element {
   let heading!: HTMLHeadingElement;
-  onSettled(() => props.registerRemovalHeading?.(heading));
+  onSettled(() => props.registerHeading?.(heading));
   const titleId = () => `${props.id}-title`;
   return (
     <section
-      class={["plugin-catalog-detail", { "plugin-catalog-detail--no-sidebar": !props.sidebar }]}
+      class={[
+        "plugin-catalog-detail plugin-catalog-detail--rail",
+        {
+          "plugin-catalog-detail--no-sidebar": !props.sidebar,
+        },
+      ]}
       aria-labelledby={titleId()}
     >
       {renderPluginDetailBreadcrumb(props)}
@@ -66,20 +126,27 @@ export function renderPluginDetailShell(props: {
         <div class="plugin-catalog-detail__heading">
           <div class="plugin-catalog-detail__name">
             <div class="plugin-catalog-detail__title-row">
-              <h1 id={titleId()} ref={(element) => (heading = element)}>
-                {props.name}
+              <h1
+                id={titleId()}
+                ref={(element) => (heading = element)}
+                aria-label={props.headingContent ? props.name : undefined}
+              >
+                {props.headingContent ?? props.name}
               </h1>
             </div>
             {props.identity}
           </div>
-          {props.summary ? (
-            <p class="plugin-catalog-detail__summary">{props.summary}</p>
-          ) : undefined}
-          <div class="plugin-catalog-detail__actions">{props.titleAction ?? undefined}</div>
         </div>
+        <div class="plugin-catalog-detail__actions">{props.titleAction ?? undefined}</div>
       </div>
       <div class="plugin-catalog-detail__content">
         <div class="plugin-catalog-detail__main">
+          {props.notices ? (
+            <div class="plugin-catalog-detail__notices">{props.notices}</div>
+          ) : undefined}
+          {props.summary ? (
+            <p class="plugin-catalog-detail__summary">{props.summary}</p>
+          ) : undefined}
           {props.recommendations}
           <section class="plugin-catalog-detail__panel">{props.panel}</section>
           {props.readme ? (
@@ -87,7 +154,7 @@ export function renderPluginDetailShell(props: {
               <h2 class="settings-section__heading oc-settings-section-title">
                 {t("pluginsPage.detailTabs.readme")}
               </h2>
-              {props.readme}
+              <PluginReadmeWell>{props.readme}</PluginReadmeWell>
             </section>
           ) : undefined}
         </div>

@@ -1,4 +1,3 @@
-// Shared Vitest mock harness for channel command config and secret resolution.
 import { vi } from "vitest";
 import type { MockFn } from "../test-utils/vitest-mock-fn.js";
 
@@ -31,12 +30,6 @@ export const offsetMocks: {
   deleteTelegramUpdateOffset: MockFn;
 } = {
   deleteTelegramUpdateOffset: vi.fn().mockResolvedValue(undefined) as unknown as MockFn,
-};
-
-export const lifecycleMocks: {
-  onAccountConfigChanged: MockFn;
-} = {
-  onAccountConfigChanged: vi.fn().mockResolvedValue(undefined) as unknown as MockFn,
 };
 
 const secretMocks = {

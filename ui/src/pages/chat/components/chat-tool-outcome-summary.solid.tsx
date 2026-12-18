@@ -8,10 +8,6 @@ import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 
 registerEnglishCatalog(registerChatToolLabelsEnglish);
 
-/**
- * One operation's own outcome. Nested calls keep theirs on their own rows:
- * an agent recovers from routine failures, so a step or group never tallies them.
- */
 export function ToolOutcomeSummary(props: { card: ToolCard }) {
   const exitCode = () => props.card.exitCode;
   return (

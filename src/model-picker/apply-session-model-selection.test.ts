@@ -1,12 +1,13 @@
 import { beforeAll, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
-import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../agents/auth-profiles/path-resolve.async.js";
 import { loadProviderScopedThinkingCatalog } from "../agents/model-catalog.runtime.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { clearFollowupQueue, getFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { loadSessionEntryReadOnly } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import {
   createModelSelectionInputs,
@@ -124,7 +125,45 @@ it.each([false, true])(
       expect(thinking.level).toBeUndefined();
       expect(thinking.catalog).toContainEqual(pending ? observed : catalog[1]);
     } finally {
-      clearFollowupQueue(params.sessionKey);
+      clearFollowupQueue(params.sessionKey, "reset");
+    }
+  },
+);
+
+it.each([false, true])(
+  "looks up pending work only in the selected store (pending=%s)",
+  async (pending) => {
+    const sessionKey = "agent:main:dm:queued-model-selection";
+    const current = await persistedSession(createEntry(), sessionKey);
+    const other = await persistedSession(createEntry(), sessionKey);
+    const queueFor = (storeScope: string) => {
+      const queue = getFollowupQueue(
+        sessionKey,
+        { mode: "followup" },
+        captureSessionTarget({ sessionKey, storeScope, agentId: "main" }),
+      );
+      queue.droppedCount = 1;
+      return queue;
+    };
+    const foreign = queueFor(other.storePath);
+    const selected = pending ? queueFor(current.storePath) : undefined;
+    try {
+      expect(
+        await select({ ...current, cfg: { session: { store: other.storePath } } }),
+      ).toMatchObject({ status: "applied" });
+      expect(loadProviderScopedThinkingCatalog).toHaveBeenCalledTimes(pending ? 1 : 0);
+      expect(effects.refreshQueuedFollowupSession.mock.calls).toMatchObject([
+        [
+          {
+            target: { sessionKey, agentId: "main", storeScope: current.storePath },
+          },
+        ],
+      ]);
+    } finally {
+      clearFollowupQueue(sessionKey, "reset", foreign);
+      if (selected) {
+        clearFollowupQueue(sessionKey, "reset", selected);
+      }
     }
   },
 );
@@ -238,7 +277,9 @@ it("applies authorized selection effects once to the resolved target session", a
   await vi.waitFor(() => expect(effects.mutateConfigFileWithRetry).toHaveBeenCalledOnce());
   expect(draft.agents.defaults.model).toBe("anthropic/claude-opus-4-6");
   expect(draft.agents.entries.main.model).toBe("openai/gpt-4o");
-  expect(effects.refreshQueuedFollowupSession.mock.calls).toMatchObject([[{ key: sessionKey }]]);
+  expect(effects.refreshQueuedFollowupSession.mock.calls).toMatchObject([
+    [{ target: { sessionKey, agentId: "main" } }],
+  ]);
   expect(effects.enqueueSystemEvent).toHaveBeenCalledWith(
     "Model switched to Fast (openai/gpt-4o).",
     { sessionKey, contextKey: "model:openai/gpt-4o" },
@@ -268,12 +309,10 @@ it.each([undefined, "openclaw", "claude-cli"])(
       model: "gpt-4o",
       agentRuntime: "openclaw",
     });
-    const compatible = agentRuntimeOverride === "openclaw";
     const stored = loadSessionEntryReadOnly(target);
     expect(stored).toMatchObject({ providerOverride: "openai", modelOverride: "gpt-4o" });
-    expect([stored?.agentRuntimeOverride, stored?.nativeRuntimeConsent]).toEqual(
-      compatible ? ["openclaw", "openclaw"] : [undefined, undefined],
-    );
+    expect(stored).not.toHaveProperty("agentRuntimeOverride");
+    expect(stored).not.toHaveProperty("nativeRuntimeConsent");
     expect(effects.mutateConfigFileWithRetry).not.toHaveBeenCalled();
   },
 );

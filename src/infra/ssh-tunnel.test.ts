@@ -231,7 +231,6 @@ describe("startSshPortForward", () => {
   it.each(["PortInUseError", "EADDRINUSE", "EACCES", "EPERM"])(
     "falls back to an ephemeral port when the preferred port fails with %s",
     async (code) => {
-      // Reserve the preferred port so the OS cannot reissue it during fallback.
       const preferredPort = await listenOnPort();
 
       mocks.ensurePortAvailable.mockRejectedValueOnce(
@@ -272,7 +271,6 @@ describe("startSshPortForward", () => {
         return inspection.promise;
       });
     } else {
-      // The competing listener wins after preflight while the child stays alive.
       mocks.inspectPortUsage.mockResolvedValueOnce(busyPort(localPort, listeners));
     }
     const forwarding = startTunnel(localPort);
@@ -390,8 +388,6 @@ describe("startSshPortForward", () => {
       const retryScheduled = createDeferred();
       const connect = net.connect;
       const connectSpy = vi.spyOn(net, "connect").mockImplementation((...args) => {
-        // Real refusal exercises the retry; an unconnected Socket holds the other
-        // case at pending I/O without depending on network timing or a remote host.
         const socket = pending === "retry" ? connect(...args) : new net.Socket();
         socketCreated.resolve(socket);
         return socket;
@@ -446,7 +442,6 @@ describe("startSshPortForward", () => {
     vi.spyOn(Date, "now").mockImplementation(() => now() + offset);
     const connect = net.connect;
     vi.spyOn(net, "connect").mockImplementation((...args) => {
-      // Move wall time only after the owner's initial budget timestamp is captured.
       offset = 10_000;
       return connect(...args);
     });
@@ -483,6 +478,28 @@ describe("startSshPortForward", () => {
     ).rejects.toThrow(
       "ssh exited (255)\nWarning: file /tmp/qa clé name not found.\nFinal diagnostic without newline",
     );
+  });
+
+  it("releases the startup stderr collector and drains post-ready diagnostics", async () => {
+    const localPort = await listenOnPort();
+    spawnFakeSsh({ listen: false });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const tunnel = await startTunnel(localPort);
+    const child = spawnedChild();
+    cleanups.push(async () => {
+      await tunnel.stop();
+      child.stderr.destroy();
+    });
+
+    expect(child.stderr.listenerCount("data")).toBe(0);
+    const diagnostic = "post-ready diagnostic\n".repeat(4096);
+    for (let batch = 0; batch < 2; batch++) {
+      await new Promise<void>((resolve, reject) => {
+        child.stderr.write(diagnostic, (error) => (error ? reject(error) : resolve()));
+      });
+      expect(child.stderr.readableLength).toBe(0);
+      expect(tunnel.isActive()).toBe(true);
+    }
   });
 
   it.each(["active", "teardown"] as const)(

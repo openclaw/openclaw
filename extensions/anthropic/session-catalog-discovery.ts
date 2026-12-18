@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseDateFirstTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   isRecord,
@@ -36,12 +37,6 @@ const MAX_CATALOG_METADATA_SCAN_BYTES = 64 * 1024 * 1024;
 const CLI_ENTRYPOINTS = new Set(["cli", "sdk-cli", "sdk-ts"]);
 
 type CatalogDiscoveryCacheEntry = {
-  // The module-global cache is keyed by canonical transcript path, so an entry must also record the
-  // discovery context it was built in. `root` is the logical (unresolved) projects root: it scopes
-  // the entry to its homeDir even when the root itself is a symlink, so a different homeDir scan
-  // cannot reuse it and eviction can find it without re-resolving a now-missing root. mtime+size
-  // detect content changes; sessionId guards against a canonical path being
-  // reached under a different filename-derived id (e.g. an aliased/renamed symlink).
   root: string;
   mtimeMs: number;
   size: number;
@@ -57,9 +52,7 @@ type ClaudeSessionScanCacheEntry = {
   records: Promise<ClaudeCliScan>;
 };
 
-// Transcript discoveries are root/id/mtime/size-scoped and LRU-bounded.
 const catalogDiscoveryCache = new Map<string, CatalogDiscoveryCacheEntry>();
-// CLI scans are root-scoped and bounded; Desktop overlay expiry never invalidates their records.
 const claudeSessionScanCache = new Map<string, ClaudeSessionScanCacheEntry>();
 
 type ClaudeCliScan = Awaited<ReturnType<typeof scanClaudeSessions>>;
@@ -190,8 +183,6 @@ async function discoverCliRecords(
 ): Promise<boolean> {
   const { root } = context;
   if (!context.resolvedRoot) {
-    // The root (or a parent) is gone. Entries are tagged with the logical root, so evict by that
-    // rather than a lexical containment test the canonical cache keys would never satisfy.
     for (const [cachedPath, entry] of catalogDiscoveryCache) {
       if (entry.root === root) {
         catalogDiscoveryCache.delete(cachedPath);
@@ -225,8 +216,6 @@ async function discoverCliRecords(
     }
   }
   for (const { directory, name, sessionId } of candidates) {
-    // Snapshot signatures are prepared concurrently; semantic decisions retain serial directory
-    // order so duplicate precedence and the byte frontier match cold discovery.
     if (sidechainIds.has(sessionId)) {
       continue;
     }
@@ -235,14 +224,11 @@ async function discoverCliRecords(
       continue;
     }
     const { filePath } = fileStat;
-    // Enrich each indexed file once; unindexed duplicates only stop after an accepted record.
     if (records.has(sessionId) && !pendingIndexedFiles.delete(filePath)) {
       continue;
     }
     seenFilePaths.add(filePath);
     const cached = catalogDiscoveryCache.get(filePath);
-    // Claude appends transcripts. A replacement preserving size and mtime may
-    // retain metadata until the next edit/restart; cached bytes spend no disk-read budget.
     if (
       cached &&
       cached.root === root &&
@@ -290,7 +276,6 @@ async function discoverCliRecords(
           return false;
         }
         if (raw.type === "agent-color") {
-          // Preserve the last value, including clears; core owns palette normalization.
           color = readBoundedString(raw.agentColor, MAX_STRING_LENGTH);
           return false;
         }
@@ -349,7 +334,6 @@ async function discoverCliRecords(
     } finally {
       await handle.close();
     }
-    // Negative and sidechain-only results are cached too; unchanged files should not be reparsed.
     if (cacheable) {
       setBoundedCache(
         catalogDiscoveryCache,
@@ -372,7 +356,6 @@ async function discoverCliRecords(
     }
   }
   if (!truncated && !requestedId) {
-    // A complete scan is authoritative for this root: drop any of its entries not seen this pass.
     for (const [cachedPath, entry] of catalogDiscoveryCache) {
       if (entry.root === root && !seenFilePaths.has(cachedPath)) {
         catalogDiscoveryCache.delete(cachedPath);
@@ -385,7 +368,7 @@ async function discoverCliRecords(
 async function scanClaudeSessions(snapshot: ClaudeProjectsTreeSnapshot, requestedId?: string) {
   const context: ClaudeSessionScanContext = {
     ...snapshot,
-    complete: true,
+    complete: snapshot.complete ?? false,
     safeFiles: new Map(),
     directoriesByPath: new Map(snapshot.projectDirectories.map((dir) => [dir.directory, dir])),
   };
@@ -441,6 +424,19 @@ async function mergeClaudeSessions(
       filePath,
     });
   }
+  const occurrences = new Map<string, number>();
+  for (const directory of context.projectDirectories) {
+    for (const name of directory.childNames) {
+      if (name.endsWith(".jsonl")) {
+        occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
+      }
+    }
+  }
+  for (const [id, record] of records) {
+    if (context.complete && !cli.truncated && occurrences.get(`${id}.jsonl`) === 1) {
+      records.set(id, { ...record, sourceHomeId: sha256Hex(record.filePath) });
+    }
+  }
   return {
     truncated: cli.truncated,
     records: [...records.values()].toSorted((left, right) => {
@@ -477,7 +473,6 @@ async function readCliScan(
   try {
     const result = await entry.records;
     if (!result.context.complete) {
-      // Retry transient per-file I/O without waiting for the five-minute tree backstop.
       entry.hardExpiresAt = performance.now() + CLAUDE_PARTIAL_SCAN_TTL_MS;
     }
     return result;

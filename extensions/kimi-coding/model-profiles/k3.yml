@@ -1,0 +1,20 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: kimi-k3
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/0aaab52dd90e5eae107dd292978b06cff787e780/extensions/kimi-coding/openclaw.plugin.json
+      revision: 0aaab52dd90e5eae107dd292978b06cff787e780
+extends: openclaw/base
+appliesTo:
+  providers: [kimi, kimi-code, kimi-coding]
+  runtimes: [embedded]
+  tasks: [chat]
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: high

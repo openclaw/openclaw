@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -26,6 +26,7 @@ import { trimSessionCompanionExchanges } from "./session-companion-state.js";
 import { createSessionCompanion } from "./session-companion.js";
 import type { SessionObserverCompanionSnapshot } from "./session-observer-contract.js";
 import { notifyGatewaySessionReset } from "./session-reset-notifications.js";
+import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
 const runLoop = vi.hoisted(() =>
   vi.fn<
@@ -182,6 +183,7 @@ it("keeps hostile transcript delimiters and instructions out of system priority"
   ]) {
     expect(call?.extraSystemPrompt).toContain(instruction);
   }
+  expect(call?.extraSystemPrompt).not.toMatch(/english|language/i);
   expect(call?.extraSystemPrompt).not.toContain(hostile);
   expect(call?.extraSystemPrompt).not.toContain("inheritedSessionMessages");
   expect(call?.prompt).toBe("What happened?");
@@ -231,15 +233,13 @@ it("drops context when read authority changes during preparation", async () => {
 it.each(["execution", "reply"] as const)(
   "checks source authority after the awaited %s identity read",
   async (phase) => {
-    const reading = createDeferredCore();
-    const release = createDeferredCore();
+    const readingGate = createEnteredGate();
     let authorized = true;
     let reads = 0;
     const harness = createHarness({
       currentSessionId: async () => {
         if (++reads === (phase === "execution" ? 1 : 2)) {
-          reading.resolve();
-          await release.promise;
+          await readingGate.hold();
         }
         return "session-1";
       },
@@ -248,14 +248,14 @@ it.each(["execution", "reply"] as const)(
       .ask("What changed?", { assertSourceCurrent: sourceAuthority(() => authorized) })
       .catch((error: unknown) => error);
     try {
-      await reading.promise;
+      await readingGate.entered;
       authorized = false;
-      release.resolve();
+      readingGate.release();
       await expect(pending).resolves.toMatchObject({ reason: "session-missing" });
       expect(harness.run).toHaveBeenCalledTimes(phase === "execution" ? 0 : 1);
       expectEmpty(harness.service);
     } finally {
-      release.resolve();
+      readingGate.release();
       await pending;
     }
   },
@@ -292,7 +292,7 @@ it("discards an answer when the backing session identity changes", async () => {
   let sessionId = "session-1";
   let runCount = 0;
   const pending = createDeferredCore<string>();
-  const started = createDeferredCore();
+  const started = createTestCheckpoint();
   const harness = createHarness({
     currentSessionId: () => sessionId,
     readContext: async () => readyContext(`question for ${sessionId}`, sessionId),
@@ -305,7 +305,7 @@ it("discards an answer when the backing session identity changes", async () => {
     },
   });
   const active = harness.ask("Which session?");
-  await awaitGateBeforeSettlement(started.promise, active, "Side chat settled before model start");
+  await started.waitBefore(active, "Side chat settled before model start");
   expect(harness.run).toHaveBeenCalledOnce();
   sessionId = "session-2";
   pending.resolve("stale answer");
@@ -401,6 +401,27 @@ it("builds context once and advances observer note deltas across asks", async ()
   expectHistory(secondHistory[0], "second note", "third note");
 });
 
+it("returns and restores every link in a long side answer", async () => {
+  const links = Array.from(
+    { length: 28 },
+    (_, i) => "https://github.com/example/project/pull/" + (100000 + i),
+  ).join("\n");
+  expect(links.length).toBeGreaterThan(1200);
+  const harness = createHarness({ run: async () => links });
+  await expectAnswer(harness.ask("All the links?"), links);
+  expectSaved(harness.service, "All the links?", links);
+});
+
+it("marks an oversized answer without keeping part of the next URL", async () => {
+  const first = "🦞".repeat(12_000);
+  const harness = createHarness({
+    run: async () => first + "\nhttps://example.test/" + "x".repeat(2000),
+  });
+  const { answer: shortened } = await harness.ask("All links?");
+  expect(shortened).toBe(first + "\n\nSide chat shortened this answer. Ask for a smaller section.");
+  expectSaved(harness.service, "All links?", shortened);
+});
+
 it("caps replay by exchange count and UTF-8 bytes", () => {
   const exchanges = Array.from({ length: 30 }, (_, index) => ({
     question: `${index}:${"🦞".repeat(400)}`,
@@ -464,14 +485,32 @@ it("times out a pending context read and fences it from a replacement ask", asyn
   }
 });
 
+it("delivers an answer after the old one-minute deadline and keeps runner stalls retryable", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createHarness();
+  harness.run.mockImplementationOnce(async () => {
+    await vi.advanceTimersByTimeAsync(75_000);
+    return { meta: { durationMs: 75_000, finalAssistantVisibleText: answer } };
+  });
+  try {
+    await expectAnswer(harness.ask("Which pull requests?"));
+    expectSaved(harness.service, "Which pull requests?");
+  } finally {
+    vi.useRealTimers();
+  }
+  harness.run.mockResolvedValueOnce({
+    meta: { durationMs: 1, modelFallbackStopReason: "idle_timeout_circuit_breaker" },
+  });
+  await expectFailure(harness.ask("Another?"), "timeout");
+  expectSaved(harness.service, "Which pull requests?");
+});
+
 it("keeps the RPC source and busy slot through timed-out execution cleanup, then permits retry", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createHarness();
-  const started = createDeferredCore();
-  const finish = createDeferredCore();
+  const gate = createEnteredGate();
   harness.run.mockImplementationOnce(async () => {
-    started.resolve();
-    await finish.promise;
+    await gate.hold();
     return { meta: { durationMs: 1, finalAssistantVisibleText: "Late answer" } };
   });
   const respond = vi.fn();
@@ -482,13 +521,13 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
         sessionKey: target.sessionKey,
         question: "Will this time out?",
       },
-      client: { connId: "conn-1" },
+      client: { ...sharingPolicyClient({ scopes: [] }), connId: "conn-1" },
       context: { sessionCompanion: harness.service, getRuntimeConfig: () => cfg },
       respond,
     } as never),
   );
   try {
-    await awaitGateBeforeSettlement(started.promise, pending, "RPC settled before model start");
+    await gate.waitForEntry(pending, "RPC settled before model start");
     const run = harness.run.mock.calls[0]![1].runParams;
     const { agentId, sessionId, sessionKey, storePath } = run.sessionTarget ?? {};
     if (!agentId || !sessionId || !sessionKey || !storePath || !run.preparedRunAdmission) {
@@ -497,13 +536,13 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
     const internalTarget = { agentId, sessionId, sessionKey, storePath };
     expect(loadExactSessionEntry(internalTarget)).toBeDefined();
     await vi.advanceTimersByTimeAsync(60_000);
+    expect(run.abortSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(run.abortSignal?.aborted).toBe(true);
-    // A deadline cancels execution, but must not retire its source facts before settlement.
     expect(() => run.preparedRunAdmission?.assertSourceCurrent()).not.toThrow();
     expect(respond).not.toHaveBeenCalled();
-    // An unauthenticated RPC client owns the shared thread.
     await expectFailure(harness.ask("Too early?", shared), "busy");
-    finish.resolve();
+    gate.release();
     await pending;
     expect(respond).toHaveBeenCalledExactlyOnceWith(
       false,
@@ -523,17 +562,17 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
       savedExchange("Retry?"),
     ]);
   } finally {
-    finish.resolve();
+    gate.release();
     await pending;
   }
 });
 
-it.each(["reset", "backing-reset", "disposal", "request-abort"] as const)(
+it.each(["stop", "reset", "backing-reset", "disposal", "request-abort"] as const)(
   "%s cancels an active ask without committing its late result",
   async (cause) => {
     const pending = createDeferredCore<string>();
     const controller = new AbortController();
-    const started = createDeferredCore();
+    const started = createTestCheckpoint();
     let runCount = 0;
     const harness = createHarness({
       run: async () => {
@@ -547,15 +586,17 @@ it.each(["reset", "backing-reset", "disposal", "request-abort"] as const)(
     await harness.ask("What is already known?");
     const active = harness.ask("Will a disconnected request commit?", {
       signal: controller.signal,
+      askId: "active-ask",
     });
-    await awaitGateBeforeSettlement(
-      started.promise,
-      active,
-      "Side chat settled before model start",
-    );
+    await started.waitBefore(active, "Side chat settled before model start");
     expect(harness.run).toHaveBeenCalledTimes(2);
 
-    if (cause === "reset") {
+    if (cause === "stop") {
+      harness.service.reset({ ...target, cancelAskId: "old-ask" });
+      expect(harness.run.mock.calls[1]?.[1].runParams.abortSignal?.aborted).toBe(false);
+      harness.service.reset({ ...target, cancelAskId: "active-ask" });
+      expect(harness.run.mock.calls[1]?.[1].runParams.abortSignal?.aborted).toBe(true);
+    } else if (cause === "reset") {
       harness.service.reset(target);
     } else if (cause === "backing-reset") {
       notifyGatewaySessionReset(target.sessionKey, target.agentId);
@@ -566,8 +607,15 @@ it.each(["reset", "backing-reset", "disposal", "request-abort"] as const)(
     }
     pending.resolve("late answer");
 
-    await expectFailure(active, cause === "backing-reset" ? "context-unavailable" : "unavailable");
-    if (cause === "request-abort") {
+    await expectFailure(
+      active,
+      cause === "backing-reset"
+        ? "context-unavailable"
+        : cause === "stop"
+          ? "stopped"
+          : "unavailable",
+    );
+    if (cause === "request-abort" || cause === "stop") {
       expectSaved(harness.service, "What is already known?", "existing answer");
     } else {
       expectEmpty(harness.service);

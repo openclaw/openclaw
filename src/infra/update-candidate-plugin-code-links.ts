@@ -21,8 +21,6 @@ function targetIdentity(file: string): UpdateCandidatePluginCodeLink["target"] {
     const stat = statSync(target, { bigint: true });
     return { path: target, dev: stat.dev.toString(), ino: stat.ino.toString() };
   } catch (error) {
-    // The producer permits internal dangling links. Becoming reachable later is
-    // a changed binding, just as replacing an existing target is.
     if (["ENOENT", "ENOTDIR", "ELOOP"].some((code) => hasNodeErrorCode(error, code))) {
       return null;
     }
@@ -30,7 +28,6 @@ function targetIdentity(file: string): UpdateCandidatePluginCodeLink["target"] {
   }
 }
 
-/** Capture only after the plugin projection owner has validated this code edge. */
 export function captureUpdateCandidatePluginCodeLink(
   file: string,
   stat: BigIntStats,
@@ -47,7 +44,6 @@ export function captureUpdateCandidatePluginCodeLink(
   return fact;
 }
 
-/** Recheck both the link inode and its physical target; never traverse it as data. */
 export function assertUpdateCandidatePluginCodeLink(fact: UpdateCandidatePluginCodeLink): void {
   const stat = lstatSync(fact.path, { bigint: true });
   if (
@@ -66,7 +62,6 @@ export const UpdateCandidatePluginCodeLinkReceiptSchema = z.object({
   bytes: z.number().int().nonnegative(),
 });
 
-/** Reuse the consumed plan file; large dependency graphs must not fill worker stdout. */
 export async function sealUpdateCandidatePluginCodeLinks(
   file: string,
   links: readonly UpdateCandidatePluginCodeLink[],
@@ -77,7 +72,6 @@ export async function sealUpdateCandidatePluginCodeLinks(
   return { sha256: sha256Hex(data), bytes: Buffer.byteLength(data) };
 }
 
-/** The settled producer's stdout binds the private file, not caller-controlled JSON. */
 export async function readUpdateCandidatePluginCodeLinks(
   file: string,
   receipt: z.infer<typeof UpdateCandidatePluginCodeLinkReceiptSchema>,

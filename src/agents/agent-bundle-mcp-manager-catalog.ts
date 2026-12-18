@@ -1,4 +1,5 @@
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import type {
   McpCatalogTool,
   McpServerCatalog,
@@ -6,7 +7,10 @@ import type {
 } from "./agent-bundle-mcp-catalog.types.js";
 import { compareMcpCatalogTools, mcpCatalogToolsSignature } from "./agent-bundle-mcp-names.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
-import { SESSION_MCP_MAX_LIVE_RUNTIMES } from "./agent-bundle-mcp-runtime-shared.js";
+import {
+  SESSION_MCP_MAX_LIVE_RUNTIMES,
+  type ServerMcpCatalogs,
+} from "./agent-bundle-mcp-runtime-shared.js";
 import type {
   RequesterScopedMcpRuntimeHandle,
   SessionMcpRuntime,
@@ -27,9 +31,57 @@ type AdvertisedScopedCatalogEntry = SessionMcpCatalogBinding & {
   signaturesByServer: Map<string, string>;
 };
 export type SessionMcpCatalogStore = {
+  serverCatalogs: ServerMcpCatalogs;
   catalogByRuntimeKey: Map<string, RuntimeCatalogEntry>;
   advertisedScopedCatalogBySessionId: Map<string, AdvertisedScopedCatalogEntry>;
 };
+
+const SERVER_CATALOG_REFRESH_MS = 10 * 60_000;
+
+function createServerMcpCatalogs(): ServerMcpCatalogs {
+  const catalogs = new Map<string, { catalog: McpToolCatalog; listedAt: number }>();
+  const listings = new Map<string, Promise<McpToolCatalog>>();
+  const startListing = (identity: string, list: () => Promise<McpToolCatalog>) => {
+    const listing = list().finally(() => {
+      if (listings.get(identity) === listing) {
+        listings.delete(identity);
+      }
+    });
+    listings.set(identity, listing);
+    return listing;
+  };
+  return {
+    get: (identity) => catalogs.get(identity)?.catalog,
+    remember(identity, catalog) {
+      catalogs.delete(identity);
+      catalogs.set(identity, { catalog, listedAt: monotonicNow() });
+      if (catalogs.size > SESSION_MCP_MAX_LIVE_RUNTIMES) {
+        catalogs.delete(catalogs.keys().next().value!);
+      }
+    },
+    forget(identity) {
+      catalogs.delete(identity);
+    },
+    async discover(identity, list) {
+      const listed = catalogs.get(identity);
+      const joined = listings.get(identity);
+      if (listed) {
+        if (!joined && monotonicNow() - listed.listedAt >= SERVER_CATALOG_REFRESH_MS) {
+          void startListing(identity, list).catch(() => undefined);
+        }
+        return listed.catalog;
+      }
+      if (joined) {
+        await joined.catch(() => undefined);
+        return catalogs.get(identity)?.catalog ?? (await list());
+      }
+      return startListing(identity, list);
+    },
+    clear() {
+      catalogs.clear();
+    },
+  };
+}
 
 function matchesBinding(current: SessionMcpCatalogBinding, binding: SessionMcpCatalogBinding) {
   return (
@@ -41,12 +93,12 @@ function matchesBinding(current: SessionMcpCatalogBinding, binding: SessionMcpCa
   );
 }
 
-/** Catalog lifetime follows sessions, independently of transport eviction. */
 export function createSessionMcpCatalogStore(
   runtimes: ReadonlyMap<string, SessionMcpRuntime>,
   now: () => number,
 ) {
   const store: SessionMcpCatalogStore = {
+    serverCatalogs: createServerMcpCatalogs(),
     catalogByRuntimeKey: new Map(),
     advertisedScopedCatalogBySessionId: new Map(),
   };
@@ -77,7 +129,6 @@ export function createSessionMcpCatalogStore(
   ) => {
     const entry = advertisedScopedCatalogBySessionId.get(handle.runtime.sessionId);
     const runtimeKey = [...runtimes].find(([, runtime]) => runtime === handle.runtime)?.[0];
-    // Publish only the current owner's recorded discovery, never a pre-reload result.
     if (
       entry?.configFingerprint !== handle.advertisedCatalogConfigFingerprint ||
       runtimeKey === undefined ||
@@ -116,7 +167,6 @@ export function createSessionMcpCatalogStore(
     runtime.getCatalog = async () => {
       const publication = catalogByRuntimeKey.get(runtimeKey);
       const catalog = await getCatalog();
-      // A reset, replacement or reload must not resurrect a late discovery result.
       if (
         publication &&
         runtimes.get(runtimeKey) === runtime &&
@@ -151,7 +201,6 @@ export function createSessionMcpCatalogStore(
       advertisedScopedCatalogBySessionId.set(binding.sessionId, current);
       return;
     }
-    // Scope/config changes invalidate every requester partition's remembered schema.
     for (const [key, entry] of catalogByRuntimeKey) {
       if (key !== binding.sessionId && entry.sessionId === binding.sessionId) {
         catalogByRuntimeKey.delete(key);
@@ -171,8 +220,6 @@ export function createSessionMcpCatalogStore(
     ownedRuntimeKeys: ReadonlySet<string>,
     activeSessionIds: ReadonlySet<string>,
   ) => {
-    // Both catalogs use acquisition order, including refused reuse. Runtime keys
-    // bound retired requesters even when a different partition remains live.
     const pruneMap = <T>(
       entries: Map<string, T>,
       keep: (key: string, entry: T) => boolean,
@@ -217,7 +264,10 @@ export function createSessionMcpCatalogStore(
     getAdvertisedScopedCatalog,
     reconcileAdvertisedScopedCatalogConfig,
     prune,
-    clear: () => {
+    clear: (scope: "all" | "sessions" = "all") => {
+      if (scope === "all") {
+        store.serverCatalogs.clear();
+      }
       catalogByRuntimeKey.clear();
       advertisedScopedCatalogBySessionId.clear();
     },

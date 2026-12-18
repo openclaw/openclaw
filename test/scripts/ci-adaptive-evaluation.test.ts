@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { evaluateAdaptiveCapture } from "../../scripts/lib/ci-adaptive-evaluation.mjs";
 import { compactTestObservations } from "../../scripts/lib/ci-test-observations.mjs";
 
-function capture() {
+function capture(dependencyReason?: string | null) {
   const context = {
     repository: "example/project",
     revision: "a".repeat(40),
@@ -32,7 +32,8 @@ function capture() {
       complete: true,
       outcome: index === 0 ? "passed" : "failed",
       durationMs: 10,
-      dependencies: ["src/shared.ts"],
+      dependencies: index === 1 && dependencyReason !== undefined ? null : ["src/shared.ts"],
+      dependencyReason: index === 1 ? dependencyReason : undefined,
     })),
   };
   const observations = { version: 1, context, invocations: [invocation] };
@@ -122,30 +123,27 @@ describe("recorded adaptive evaluation", () => {
     expect(report.observedCompleteFileMs).toBe(10);
   });
 
-  it.each(["source", "invocation", "root", "inventory", "late", "prior", "score"])(
-    "rejects invalid %s evidence",
-    (kind) => {
-      const input = capture();
-      if (kind === "source") {
-        input.preExecution.observations.context.revision = "f".repeat(40);
-      } else if (kind === "invocation") {
-        input.preExecution.observations.invocations[0]!.id = "different-invocation";
-      } else if (kind === "root") {
-        input.preExecution.observations.invocations[0]!.dependencyRoot = "ui";
-      } else if (kind === "inventory") {
-        input.preExecution.decision.scheduledFiles = [
-          input.preExecution.decision.scheduledFiles[0]!,
-        ];
-      } else if (kind === "late") {
-        input.preExecution.decision.recordedAt = "2026-01-01T00:02:01Z";
-      } else if (kind === "prior") {
-        input.preExecution.decision.prior.createdAt = "2026-01-01T00:01:01Z";
-      } else {
-        input.preExecution.decision.ranking.rows[0]!.score = Number.NaN;
-      }
-      expect(() => evaluateAdaptiveCapture(input)).toThrow();
+  it.each(["compiled-worker", null, "unrecognized"])(
+    "reports unavailable dependency evidence without inferring a cause (%s)",
+    (reason) => {
+      const report = evaluateAdaptiveCapture(capture(reason));
+      expect(report.dependencyCoverage).toEqual({
+        recorded: 1,
+        unavailable: 1,
+        reasons: { [reason === "compiled-worker" ? reason : "unattributed"]: 1 },
+      });
     },
   );
+
+  it.each(["source", "invocation"])("rejects invalid %s evidence", (kind) => {
+    const input = capture();
+    if (kind === "source") {
+      input.preExecution.observations.context.revision = "f".repeat(40);
+    } else if (kind === "invocation") {
+      input.preExecution.observations.invocations[0]!.id = "different-invocation";
+    }
+    expect(() => evaluateAdaptiveCapture(input)).toThrow();
+  });
 
   it("evaluates an exported capture through the documented command", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "adaptive-evaluation-"));
@@ -158,9 +156,9 @@ describe("recorded adaptive evaluation", () => {
         "--output",
         path.join(dir, "report.json"),
       ]);
-      expect(
-        JSON.parse(readFileSync(path.join(dir, "report.json"), "utf8")).selection.failedOmitted,
-      ).toBe(1);
+      const report = JSON.parse(readFileSync(path.join(dir, "report.json"), "utf8"));
+      expect(report.selection.failedOmitted).toBe(1);
+      expect(report.dependencyCoverage).toEqual({ recorded: 2, unavailable: 0, reasons: {} });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

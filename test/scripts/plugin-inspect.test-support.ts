@@ -66,7 +66,6 @@ if (args.join(" ") === "plugins install --help") {
 `,
     { mode: 0o755 },
   );
-  // Keep Bash's executable fixture, but let Node callers use an absolute executable on Windows.
   const preloadPath = join(binDir, "plugin-inspect-preload.mjs");
   writeFileSync(
     preloadPath,

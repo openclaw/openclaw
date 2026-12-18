@@ -27,10 +27,15 @@ async function expectCached(run: () => Promise<Result>, result: Result, calls: n
   expect(mockFetch).toHaveBeenCalledTimes(calls);
 }
 
-vi.mock("node:dns/promises", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:dns/promises")>()),
-  lookup,
-}));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup,
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 // mock-isolation: Capture diagnostics without creating process-global log sinks.
 vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
@@ -321,7 +326,6 @@ describe("Brave preflight lifetime", () => {
       init?.signal?.throwIfAborted();
       return Response.json({ web: { results: [] }, ...contextPayload });
     });
-    // Keep real DNS/pinning and dispatcher lifecycle; replace only final network I/O.
     vi.stubGlobal("fetch", (...args: Parameters<typeof fetch>) => mockFetch(...args));
     vi.stubGlobal("__OPENCLAW_TEST_UNDICI_RUNTIME_DEPS__", { ...undici, fetch: mockFetch });
     for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
@@ -349,7 +353,6 @@ describe("Brave preflight lifetime", () => {
     }
     const { dns, caller, reason, ...operation } = await holdRequest(run);
     if (stop === "handoff") {
-      // Abort between DNS settlement and the validator continuation, before a cache hit.
       void dns.promise.then(() => caller.abort(reason));
       dns.resolve(privateAddress);
       await operation.settled;

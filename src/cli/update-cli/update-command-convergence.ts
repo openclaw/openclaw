@@ -10,6 +10,7 @@ import {
   retireDeferredUpdateStepWarnings,
 } from "../../infra/deferred-update-warnings.js";
 import { compareSemverStrings } from "../../infra/npm-registry-spec.js";
+import { readPackageReleaseSlotSync } from "../../infra/package-release-slot-path.js";
 import type { UpdateChannel } from "../../infra/update-channels.js";
 import {
   hasDeferredUpdateModelRetirement,
@@ -31,6 +32,7 @@ import { VERSION } from "../../version.js";
 import { readPackageVersion, type UpdateCommandOptions } from "./shared.js";
 import {
   capturePreUpdateSourceConfig,
+  persistRequestedUpdateChannel,
   persistValidatedDowngradeConfig,
   withUpdatePluginCohortConfigCapture,
 } from "./update-command-config.js";
@@ -47,12 +49,14 @@ import { convergePostCoreUpdatePlugins } from "./update-command-resume.js";
 import { completeSourceUpdateRuntime } from "./update-command-runtime.js";
 import { withOwnedManagedUpdateEnv, withUpdateEnv } from "./update-command-service-env.js";
 
+function isSwitchedGitRelease(result: UpdateRunResult): boolean {
+  return result.mode === "git" && readPackageReleaseSlotSync(result.root ?? "") !== null;
+}
+
 export async function convergeUpdatePlugins(params: {
   databaseBackup?: import("../../infra/update-database-backup.js").UpdateDatabaseBackup;
   coreAlreadyCurrent?: boolean;
-  /** Local running-code context, never installation state or mutation authority. */
   candidateRuntime?: boolean;
-  /** A shipped parent can transfer finalization before it supports cohort capture. */
   adoptedFinalization?: true;
   deferPostActivationInspections?: boolean;
   result: UpdateRunResult;
@@ -79,11 +83,26 @@ export async function convergeUpdatePlugins(params: {
   detail?: string;
   cancelled?: boolean;
 }> {
-  // The finalizer also fences replacement of the original run and executor objects.
   const assertCurrent = params.assertCurrent ?? params.opts.run?.executorFence?.assertCurrent;
   assertCurrent?.();
   const postUpdateRoot = params.result.root ?? params.root;
-  // Uncommitted target finalization cannot authorize a detached helper restart.
+  const gitRelease = isSwitchedGitRelease(params.result);
+  if (
+    params.requestedChannel &&
+    params.configSnapshot.valid &&
+    params.requestedChannel !== params.storedChannel
+  ) {
+    await params.opts.run?.captureOriginal?.();
+    assertCurrent?.();
+  }
+  if (gitRelease && params.opts.restart === false) {
+    const postUpdateConfigSnapshot = await persistRequestedUpdateChannel({
+      configSnapshot: params.configSnapshot,
+      requestedChannel: params.requestedChannel,
+      assertCurrent,
+    });
+    return { resultWithPostUpdate: params.result, postUpdateConfigSnapshot };
+  }
   const failedTargetRuntime = (result = params.result): UpdateRunResult => ({
     ...result,
     status: "error",
@@ -109,11 +128,10 @@ export async function convergeUpdatePlugins(params: {
     params.coreAlreadyCurrent === true &&
     (runtimeRootChanged || (versionComparison !== null && versionComparison !== 0));
   const shouldResumePostCoreInFreshProcess =
+    !gitRelease &&
     (!params.coreAlreadyCurrent || retainedDifferentRuntime) &&
     !params.candidateRuntime &&
     shouldResumePostCoreUpdateInFreshProcess({
-      // An already-current install can still differ from the retained updater.
-      // Route by that runtime transition without changing the reported core result.
       result: retainedDifferentRuntime
         ? {
             ...params.result,
@@ -139,8 +157,6 @@ export async function convergeUpdatePlugins(params: {
   }
 
   if (params.opts.run) {
-    // Track convergence without advancing the monotonic run phase past restart.
-    // The service verifier owns "verifying" after the final activation.
     recordUpdateRunStep(
       params.opts.run.runId,
       {
@@ -152,12 +168,12 @@ export async function convergeUpdatePlugins(params: {
     );
   }
 
-  const compatibilityHostVersion = params.candidateRuntime
-    ? (postUpdateInstalledVersion ?? VERSION)
-    : versionComparison != null && versionComparison > 0
-      ? postUpdateInstalledVersion
-      : null;
-  // Downgraded parents and candidate workers select the installed target version.
+  const compatibilityHostVersion =
+    params.candidateRuntime || gitRelease
+      ? (postUpdateInstalledVersion ?? VERSION)
+      : versionComparison != null && versionComparison > 0
+        ? postUpdateInstalledVersion
+        : null;
   const convergenceEnv = {
     ...(compatibilityHostVersion
       ? { OPENCLAW_COMPATIBILITY_HOST_VERSION: compatibilityHostVersion }
@@ -220,7 +236,12 @@ export async function convergeUpdatePlugins(params: {
           postCorePluginUpdate = freshProcessResult.pluginUpdate;
         }
 
-        if (retainedDifferentRuntime && !params.candidateRuntime && !targetRuntimeConverged) {
+        if (
+          retainedDifferentRuntime &&
+          !params.candidateRuntime &&
+          !targetRuntimeConverged &&
+          !gitRelease
+        ) {
           return {
             resultWithPostUpdate: failedTargetRuntime(),
             detail:
@@ -241,14 +262,13 @@ export async function convergeUpdatePlugins(params: {
         const runtimeDurationMs = Math.max(0, Date.now() - runtimeStartedAt);
         assertCurrent?.();
         if (!targetRuntimeConverged) {
-          // Both current-runtime and migrated finalization use the same producer.
-          // This caller owns completion; a candidate never delegates again.
           const phase = await convergePostCoreUpdatePlugins({
             root: postUpdateRoot,
             channel: params.channel,
             requestedChannel: params.requestedChannel,
             opts: params.opts,
-            requiresCohort: !params.coreAlreadyCurrent && params.adoptedFinalization !== true,
+            requiresCohort:
+              !params.coreAlreadyCurrent && params.adoptedFinalization !== true && !gitRelease,
             timeoutMs: params.updateStepTimeoutMs,
             preUpdateConfig,
             ...(params.candidateRuntime
@@ -266,12 +286,11 @@ export async function convergeUpdatePlugins(params: {
 
         if (
           postCorePluginUpdate &&
+          !gitRelease &&
           (!params.coreAlreadyCurrent ||
             postCorePluginUpdate.changed ||
             hasDeferredUpdateModelRetirement(params.opts.run?.env, params.opts.run?.runId))
         ) {
-          // Release the plugin lease before fresh Doctor. The finalizer either
-          // retains its stopped interval or parks an already-current core here.
           const producedPluginUpdate = postCorePluginUpdate;
           const completedPluginUpdate = await completePostCorePluginUpdate({
             root: postUpdateRoot,
@@ -287,7 +306,11 @@ export async function convergeUpdatePlugins(params: {
                 }
               : {}),
             pluginUpdate: producedPluginUpdate,
-            beforeDoctor: params.beforeDoctor,
+            beforeDoctor: async () => {
+              await params.opts.run?.captureOriginal?.();
+              assertCurrent?.();
+              await params.beforeDoctor?.();
+            },
             assertCurrent,
             yes: params.opts.yes === true,
             json: params.opts.json === true,
@@ -400,7 +423,7 @@ export async function convergeUpdatePlugins(params: {
             ...messages.map<UpdateStepResult>((message, index) => ({
               name: doctor
                 ? `post-plugin-doctor-warning-${index + 1}`
-                : `finalize:plugins:${index}`,
+                : `warning:finalize:plugins:${index}`,
               command: doctor ? "openclaw doctor --fix" : "openclaw plugins update",
               cwd: postUpdateRoot,
               durationMs: 0,
@@ -455,8 +478,6 @@ export async function convergeUpdatePlugins(params: {
             .flatMap(updateRunStepsFromResultStep)
             .filter((step) => step.step.startsWith("warning:"));
           const warningKeys = new Set(warnings.map((step) => step.step));
-          // Core/package progress already persisted these indices. Retire dropped
-          // rows before publishing the shortened list, including shifted indices.
           for (const step of params.result.steps.flatMap(updateRunStepsFromResultStep)) {
             if (step.step.startsWith("warning:") && !warningKeys.has(step.step)) {
               recordUpdateRunStep(

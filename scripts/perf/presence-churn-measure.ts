@@ -1,4 +1,3 @@
-// Synthetic viewer lifecycle and mixed presence workloads through the real Gateway transport.
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -83,7 +82,7 @@ if (values["presence-owner"]) {
   });
 }
 const root = path.resolve(values["state-dir"]);
-mkdirSync(root); // Refuse to reuse any existing state.
+mkdirSync(root);
 mkdirSync(path.join(root, "tmp"));
 const configPath = path.join(root, "openclaw.json");
 writeFileSync(
@@ -235,7 +234,6 @@ async function runTraffic(actor: (typeof peers)[number], keys: string[], session
   measured = false;
   const elapsedMs = performance.now() - started;
   const used = process.cpuUsage(cpu);
-  // Flush precise activity facts and a final departure before comparing the real UI reducer.
   await rpc(actor, "sessions.viewers.set", { sessionKeys: [] });
   await beacon(0, rounds + 1);
   const comparable = (rows: PresenceEntry[]) =>
@@ -503,7 +501,6 @@ try {
       },
     });
     peers[index] = peer;
-    // Node ws can deliver hello and the first reset in one synchronous receive batch.
     observer?.synchronize(peer);
     peer.ws.once("close", () => observer?.synchronize(null));
     await peer.waitOpen();
@@ -577,7 +574,6 @@ try {
           ]
         : ["operator.admin"]);
     if (nativeIdentity && !pairedDevices.has(index)) {
-      // Synthetic native fixtures still pass the normal signed-device admission boundary.
       const { requestDevicePairing } = await import("../../src/infra/device-pairing.js");
       const { approveDevicePairing } = await import("../../src/infra/device-pairing-approval.js");
       const pairing = await requestDevicePairing({
@@ -690,13 +686,11 @@ try {
     }
   };
   if (payloadScenario) {
-    // Preparation is outside pair timing; reconnects reuse the same signed devices.
     for (let index = 0; index <= clients; index++) {
       deviceKeys.set(index, generateKeyPairSync("ed25519"));
     }
     await connectPeer(clients, ["operator.read"]);
     const control = peers[clients]!;
-    // The first tick proves post-ready maintenance has installed the health broadcaster.
     const tickTimeout = setTimeout(
       () => maintenanceTick.reject(new Error("Gateway maintenance did not start")),
       120_000,
@@ -723,7 +717,6 @@ try {
       payloadWaves.push(payloadWave);
       const started = performance.now();
       await Promise.all(Array.from({ length: clients }, (_, index) => connectPeer(index)));
-      // Use the quarantine owner so the real health collector observes a changed diagnostic.
       const { recordContextEngineQuarantine } =
         await import("../../src/context-engine/registry-quarantine.ts");
       const engineId = `synthetic-health-${round}`;
@@ -845,7 +838,6 @@ try {
     if (values.scenario === "traffic") {
       await runTraffic(actor, keys, sessionIds[0]!);
     } else {
-      // Adapt the live transport to the same plain owner used by mounted chat pages.
       const gateway = {
         snapshot: {
           phase: "connected" as const,
@@ -867,7 +859,6 @@ try {
         },
         subscribe: () => () => {},
       };
-      // The selectable owner consumes this transport adapter, not the browser application.
       const { sessionViewerPresenceForGateway } = (await import(
         pathToFileURL(path.resolve(values["viewer-owner"])).href
       )) as {
@@ -889,7 +880,6 @@ try {
       const cpu = process.cpuUsage();
       measured = true;
       for (let round = 0; round < rounds; round++) {
-        // Real mount cleanup followed by a replacement owner with unchanged membership.
         store.unwatch(owner);
         owner = {};
         store.watch(owner, [keys[0]!]);
@@ -898,7 +888,6 @@ try {
       const churn = structuredClone(traffic);
       const churnRequests = requests;
       const churnElapsedMs = performance.now() - started;
-      // Positive control: a real session change and final departure must still publish.
       store.watch(owner, [keys[1]!]);
       await delay(500);
       store.unwatch(owner);

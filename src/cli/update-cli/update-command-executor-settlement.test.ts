@@ -51,7 +51,8 @@ vi.mock("../../infra/update-managed-service-handoff-database.js", () => ({
     parentIdentity: "directory",
   }),
 }));
-vi.mock("../../infra/update-install-root.js", () => ({
+vi.mock("../../infra/update-install-root.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-install-root.js")>()),
   resolveUpdateInstallRoot: (root: string) => root,
 }));
 vi.mock("./update-command-identity-warning.js", () => ({
@@ -162,8 +163,6 @@ beforeEach(() => {
     }
     return true;
   };
-  // Controlled lease boundary: these cases prove async executor settlement.
-  // Native store tests own physical identity, transactional CAS and v4 cancellation.
   const store: SettlementStore = {
     retainReadConnection: () => {
       const reader = {
@@ -523,7 +522,6 @@ it.each(cleanupCases)(
     let fence: UpdateRecoveryFence | undefined;
     const work = state.run(kind, async (current) => {
       fence = current;
-      // A cleanup admitted by the operation must join before preparation starts.
       retainCommandProcessCleanup(operationJoined.promise);
       registerUpdateCommandTerminalPreparation(current, "run", async (failure) => {
         expect(failure).toBe(original);
@@ -579,12 +577,10 @@ it("keeps the operation budget monotonic and the relay admission deadline epoch-
     })
     .catch((error: unknown) => error);
   await setImmediate();
-  // The relay subtracts Date.now(); a raw monotonic value would expire immediately.
   expect(admissionDeadline!).toBeGreaterThan(epoch);
   expect(admissionDeadline! - epoch).toBeLessThanOrEqual(budget);
   expect(deadline.signal.aborted).toBe(false);
   await vi.advanceTimersByTimeAsync(500);
-  // Rewinding wall time must not extend the operation's monotonic budget.
   vi.setSystemTime(Date.now() - 90_000);
   await vi.advanceTimersByTimeAsync(500);
   expect(deadline.signal.aborted).toBe(true);

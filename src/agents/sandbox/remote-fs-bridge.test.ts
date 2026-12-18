@@ -1,5 +1,3 @@
-// Remote filesystem bridge tests cover SSH-style sandbox file operations using
-// the pinned mutation helper and remote stat/path guards.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,8 +51,6 @@ function createStatRuntime(
 function createLocalRemoteRuntime(
   params: string | { remoteWorkspaceDir: string; remoteAgentWorkspaceDir: string },
 ) {
-  // Execute remote shell snippets locally so the bridge scripts are exercised
-  // without a real SSH host.
   const calls: Array<Parameters<RemoteShellSandboxHandle["runRemoteShellScript"]>[0]> = [];
   const roots =
     typeof params === "string"
@@ -147,7 +143,6 @@ describe("remote pinned read sources", () => {
         remoteWorkspaceDir: workspaceDir,
         remoteAgentWorkspaceDir: workspaceDir,
         async runRemoteShellScript(command) {
-          // Canonicalization has finished; the unmodified guest reader runs next.
           if (command.args?.[0] === "read" && !swapped) {
             swapped = true;
             if (swap === "alias") {
@@ -226,7 +221,6 @@ describe("remote sandbox fs bridge", () => {
     });
   });
 
-  // This composition executes the bridge's GNU stat/readlink scripts locally.
   it.runIf(process.platform === "linux")(
     "reads a remote-only agent root but denies ls",
     async () => {
@@ -374,8 +368,6 @@ describe("remote sandbox fs bridge", () => {
   );
 });
 
-// These fixtures execute remote GNU stat/readlink and the Python launcher
-// locally. Portable Python behavior stays in fs-bridge-mutation-helper.test.ts.
 describe.runIf(process.platform === "linux")("remote sandbox fs bridge (GNU shell)", () => {
   it("orders sandbox tools through one remote alias identity", async () => {
     const {
@@ -495,8 +487,6 @@ describe.runIf(process.platform === "linux")("remote sandbox fs bridge (GNU shel
   });
 
   it("rejects symlink escapes while reading", async () => {
-    // The remote helper uses no-follow file opens; symlinked final components
-    // must fail even when the local caller cannot inspect the remote inode.
     const stateDir = tempDirs.make("openclaw-remote-fs-bridge-");
     const workspaceDir = path.join(stateDir, "workspace");
     const outsideDir = path.join(stateDir, "outside");

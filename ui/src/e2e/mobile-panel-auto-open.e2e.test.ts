@@ -23,8 +23,6 @@ suite.define(() => {
           colorScheme: "dark",
         },
         async ({ page }) => {
-          // Model the existing iOS shared-auth WebView, which has no native embed flag.
-          // This exercises real Control UI code, not an installed native application.
           if (nativeMobile) {
             await page.addInitScript(() => {
               window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] = {

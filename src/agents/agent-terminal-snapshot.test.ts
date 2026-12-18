@@ -114,8 +114,18 @@ describe("selected agent terminal error observations", () => {
             { provider: "test", model: "model", reason: "rate_limit", error: selected.message },
           ],
           candidates: [
-            { provider: "test", model: "first" },
-            { provider: "test", model: "model" },
+            {
+              provider: "test",
+              model: "first",
+              routeOrigin: "requested",
+              routeResolution: "resolved",
+            },
+            {
+              provider: "test",
+              model: "model",
+              routeOrigin: "configured-fallback",
+              routeResolution: "resolved",
+            },
           ],
           lastError: normalized,
           label: "models",

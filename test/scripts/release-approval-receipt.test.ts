@@ -110,6 +110,42 @@ function fixture() {
 }
 
 describe("release approval receipt", () => {
+  it("binds explicit beta deferrals to source, version, package and failure job", () => {
+    const deferred = {
+      packageName: "@openclaw/demo",
+      version: releaseTag.slice(1),
+      sourceSha: targetSha,
+      reason: "npm-trusted-publisher-exchange-http-404",
+      evidence: "https://github.com/openclaw/openclaw/actions/runs/12/job/34",
+    };
+    const create = (entries: unknown, override = {}) =>
+      createReleaseApprovalReceipt(
+        {
+          ...env,
+          PUBLISH_OPENCLAW_NPM: "true",
+          PLUGIN_PUBLISH_SCOPE: "all-publishable",
+          PREPARED_NPM_ARTIFACT: "original-qualified-artifact",
+          PREPARED_PUBLICATION_INPUT: JSON.stringify({ corePluginDeferrals: entries }),
+          ...override,
+        },
+        () => [approved()],
+      );
+    expect(create([deferred])).toMatchObject({ version: 3, corePluginDeferrals: [deferred] });
+    for (const entries of [
+      [],
+      [deferred, deferred],
+      [{ ...deferred, sourceSha: sha }],
+      [{ ...deferred, reason: "HTTP 404" }],
+      [{ ...deferred, evidence: "https://example.com" }],
+    ]) {
+      expect(() => create(entries)).toThrow();
+    }
+    expect(() => create([deferred], { RELEASE_NPM_DIST_TAG: "latest" })).toThrow();
+    expect(() => create([deferred], { PUBLISH_OPENCLAW_NPM: "false" })).toThrow();
+    expect(() => create([deferred], { PLUGIN_PUBLISH_SCOPE: "selected" })).toThrow();
+    expect(() => create([deferred], { PREPARED_NPM_ARTIFACT: "" })).toThrow();
+  });
+
   it("carries a retirement decision only in an authenticated extended-stable v2 receipt", () => {
     const create = (override = {}) =>
       createReleaseApprovalReceipt(
@@ -287,7 +323,7 @@ console.log(${JSON.stringify(JSON.stringify([approved()]))});
 });
 
 describe("release approval artifact download", () => {
-  async function downloadFixture(count = 1) {
+  async function downloadFixture(count = 1, overrides: Record<string, unknown> = {}) {
     const input = fixture();
     const archive = await new JSZip()
       .file("approval.json", JSON.stringify(input.receipt, null, 2) + "\n")
@@ -308,6 +344,7 @@ describe("release approval artifact download", () => {
           : { ...input.parentRun, status: "completed", conclusion: "failure" },
       "actions/runs/10/attempts/2/jobs?per_page=100": input.parentJobs,
       "actions/runs/10/approvals": input.approvals,
+      ...overrides,
     };
     const download = () =>
       downloadReleaseApprovalReceipt({
@@ -336,6 +373,24 @@ describe("release approval artifact download", () => {
     const { download, receipt, artifact } = await downloadFixture();
     expect(await download()).toEqual({ receipt, artifact });
   });
+
+  it.each([
+    [3, undefined],
+    [2, /approver is not in/u],
+  ])(
+    "uses the receipt job when a rerun hides approvals (latest attempt %i)",
+    async (latestAttempt, error) => {
+      const { download, receipt, artifact } = await downloadFixture(1, {
+        "actions/runs/10": { id: 10, run_attempt: latestAttempt },
+        "actions/runs/10/approvals": [],
+      });
+      if (error) {
+        await expect(download()).rejects.toThrow(error);
+      } else {
+        expect(await download()).toEqual({ receipt, artifact });
+      }
+    },
+  );
 
   it.each([0, 2])(
     "rejects %i matching artifacts when the parent cannot supply a receipt",

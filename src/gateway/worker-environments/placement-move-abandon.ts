@@ -1,5 +1,6 @@
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { hasForcedWorkerEnvironmentAbandonment } from "./environment-errors.js";
 import {
   isUnavailableEnvironment,
   type WorkerDispatchPlacement,
@@ -39,6 +40,7 @@ export function createWorkerPlacementMoveAbandonment(
   const forceDestroyEnvironment = async (
     environmentId: string,
     onCleanupError?: (error: unknown) => void,
+    authorize?: () => void,
   ) =>
     await options.workspaceOperations.run(environmentId, async () => {
       const ownedPlacements = await placements.listForReconcileAsync();
@@ -53,7 +55,6 @@ export function createWorkerPlacementMoveAbandonment(
           "Device folders cannot be abandoned onto the Gateway; reconnect the device and stop its session instead.",
         );
       }
-      // Capture the selected owner before journal cleanup can yield to a replacement.
       const environment = environments.get(environmentId);
       const sessionId = environment?.attachedSessionIds[0];
       const abandonment =
@@ -65,16 +66,24 @@ export function createWorkerPlacementMoveAbandonment(
           ? { sessionId, ownerEpoch: environment.ownerEpoch }
           : undefined;
       try {
-        return await environments.destroy(environmentId, abandonment, async () => {
-          await forceAbandonWorkerEnvironment({
-            placements,
-            environmentId,
-            resolveWorkspace: options.resolveWorkspace,
-            onCleanupError,
-          });
-        });
+        return await environments.destroy(
+          environmentId,
+          abandonment,
+          async () => {
+            await forceAbandonWorkerEnvironment({
+              placements,
+              environmentId,
+              resolveWorkspace: options.resolveWorkspace,
+              onCleanupError,
+            });
+          },
+          authorize,
+        );
       } catch (error) {
         const current = environments.get(environmentId);
+        if (!current || !hasForcedWorkerEnvironmentAbandonment(current)) {
+          authorize?.();
+        }
         if (!current || !isUnavailableEnvironment(current)) {
           throw error;
         }
@@ -168,7 +177,6 @@ export function createWorkerPlacementMoveAbandonment(
           authorize: assertCurrent,
         });
       }
-      // The completion transaction compares this acknowledged generation after teardown.
       return failed;
     });
     authorize?.();

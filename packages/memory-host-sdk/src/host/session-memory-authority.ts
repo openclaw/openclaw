@@ -1,10 +1,8 @@
-// Capturing read authority must not acquire a session actor or load its runtime.
 import type { SessionTranscriptReadScope } from "../../../../src/config/sessions/session-accessor.types.js";
 import { captureSessionActorStorageOwner } from "../../../../src/config/sessions/session-actor-storage-binding.js";
 import { getAsyncWorkSignal } from "../../../../src/shared/async-work-scope.js";
 import { IncognitoSessionSyncAccessError } from "../../../../src/state/incognito-session-error.js";
 
-/** Synchronous SDK calls cannot open memory-only session storage. */
 export function assertBoundIncognitoMemorySyncAccess(
   scope: Pick<SessionTranscriptReadScope, "agentId" | "env" | "storePath" | "sessionKey">,
   method: string,

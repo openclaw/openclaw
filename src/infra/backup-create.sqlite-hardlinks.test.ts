@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { verifyBackupArchive } from "../commands/backup-verify.js";
@@ -12,7 +11,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import * as stateReadWorker from "../state/openclaw-state-read-worker.js";
-import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
+import { deleteTestEnvValue, resolveTestTempRoot, setTestEnvValue } from "../test-utils/env.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import { buildBackupArchivePath } from "./backup-archive-path-policy.js";
@@ -33,13 +32,11 @@ import { requireNodeSqlite } from "./node-sqlite.js";
 import { readMainDatabasePosixLocks } from "./sqlite-posix-locks.test-support.js";
 import * as sqliteSnapshot from "./sqlite-snapshot.js";
 
-const systemTempRoot = os.tmpdir();
+const systemTempRoot = resolveTestTempRoot();
 
 afterEach(() => vi.restoreAllMocks());
 
 it("preserves fixture inputs after a retained backup reader cannot close", async () => {
-  // Keep the real snapshot outside the parent under test so even the broken
-  // parent cleanup leaves its native owner available for supported retirement.
   const snapshots = createTempDirTracker();
   const cacheRoot = snapshots.make("backup-retained-reader-", systemTempRoot);
   const environment = { ...process.env };
@@ -63,8 +60,6 @@ it("preserves fixture inputs after a retained backup reader cannot close", async
         restore();
       }
       if (fixture) {
-        // The fixture caches its failed cleanup. Rejoin the real retained
-        // owner before removing any bytes or restoring its selectors.
         await cleanupSessionStateForTest({ rootPath: fixture.root, stateDir: fixture.stateDir });
         if (snapshotPath) {
           await expect(fs.stat(snapshotPath)).rejects.toMatchObject({ code: "ENOENT" });
@@ -72,7 +67,6 @@ it("preserves fixture inputs after a retained backup reader cannot close", async
         await fs.rm(fixture.root, { recursive: true, force: true });
       }
       snapshots.cleanup();
-      // Other keys already belong to the enclosing hooks' restoration.
       for (const key of Object.keys(fixture?.envVars ?? {})) {
         const value = environment[key];
         if (value === undefined) {
@@ -105,7 +99,6 @@ it("preserves fixture inputs after a retained backup reader cannot close", async
                 return outcome;
               });
             const close = transport.startClose;
-            // Keep the retained refusal active through the sibling mock-reset hook.
             transport.startClose = async () => {
               closeAttempts++;
               throw failure;
@@ -208,7 +201,7 @@ async function expectArchivedRecords(state: OpenClawTestState, archive: BackupCr
   ]);
   const extractDir = state.path("extract");
   await fs.mkdir(extractDir);
-  await tar.x({ file: archive.archivePath, gzip: true, cwd: extractDir });
+  await tar.x({ file: archive.archivePath, cwd: extractDir });
   for (const entry of entries) {
     inspectDatabase(path.join(extractDir, entry.path), (database) => {
       expect(database.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
@@ -229,11 +222,8 @@ describe.skipIf(process.platform === "win32")("backup SQLite hardlinks", () => {
   it(
     "copies undeclared hardlinks and sidecars as opaque bytes",
     hardlinkCase(async ({ state, ownerPath, aliasPath }) => {
-      const scratchRoot = os.tmpdir();
       onTestFinished(async () => {
-        for (const root of [state.root, scratchRoot]) {
-          await expect(fs.stat(root)).rejects.toMatchObject({ code: "ENOENT" });
-        }
+        await expect(fs.stat(state.root)).rejects.toMatchObject({ code: "ENOENT" });
       });
       await fs.copyFile(`${ownerPath}-wal`, `${aliasPath}-wal`);
       await fs.link(ownerPath, state.path("outside.sqlite"));
@@ -281,9 +271,7 @@ describe.skipIf(process.platform === "win32")("backup SQLite hardlinks", () => {
 
           const archive = await createArchive(state);
 
-          // Closing an in-process header probe would drop the writer's POSIX locks.
           expect(readMainDatabasePosixLocks(ownerPath)).toEqual(locksBefore);
-          // No opaque-copy warning: .db names were classified as SQLite too.
           expect(archive.warnings ?? []).toEqual([]);
           expect((await fs.stat(archive.archivePath)).size).toBeGreaterThan(0);
         },

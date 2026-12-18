@@ -2,7 +2,6 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, expect, vi } from "vitest";
 import type { MemoryWorkspaceMaintenance } from "../../../packages/memory-host-sdk/src/host/workspace-files.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import type { ShortTermDreamingStatsEntry } from "../../memory-host-sdk/dreaming-report-types.js";
 
 type Mock = ReturnType<typeof vi.fn>;
 type Maintenance = Pick<MemoryWorkspaceMaintenance, "stat" | "readFile" | "listDirectory">;
@@ -25,7 +24,7 @@ const resolveActiveMemoryBackendConfig = vi.hoisted(() =>
     backend: "builtin",
   })),
 );
-const captureGatewayOperatorRunAuthority = vi.hoisted(() => vi.fn());
+const prepareGatewayOperatorRunAuthority = vi.hoisted(() => vi.fn());
 const getAgentWorkspaceAccess = vi.hoisted(() =>
   vi.fn<(workspaceDir: string) => { memoryFiles?: { maintenance?: Maintenance } } | undefined>(),
 );
@@ -39,19 +38,11 @@ beforeEach(() => {
   getAgentWorkspaceAccess.mockReset();
   resolveActiveMemoryBackendConfig.mockReset().mockReturnValue({ backend: "builtin" });
   getActiveMemoryProviderCore.mockReset();
-  captureGatewayOperatorRunAuthority.mockReset().mockResolvedValue({
+  prepareGatewayOperatorRunAuthority.mockReset().mockResolvedValue({
     authority: { scopes: ["operator.read"], assertCurrent: vi.fn() },
     release: vi.fn(),
   });
 });
-
-const previewGroundedRemMarkdown = vi.hoisted(() => vi.fn());
-const dedupeDreamDiaryEntries = vi.hoisted(() => vi.fn());
-const writeBackfillDiaryEntries = vi.hoisted(() => vi.fn());
-const removeBackfillDiaryEntries = vi.hoisted(() => vi.fn());
-const removeGroundedShortTermCandidates = vi.hoisted(() => vi.fn());
-const repairDreamingArtifacts = vi.hoisted(() => vi.fn());
-const loadShortTermPromotionDreamingStats = vi.hoisted(() => vi.fn());
 
 export {
   getRuntimeConfig,
@@ -62,14 +53,6 @@ export {
   getMemorySearchManager,
   getActiveMemoryProviderCore,
   resolveActiveMemoryBackendConfig,
-  getAgentWorkspaceAccess,
-  previewGroundedRemMarkdown,
-  dedupeDreamDiaryEntries,
-  writeBackfillDiaryEntries,
-  removeBackfillDiaryEntries,
-  removeGroundedShortTermCandidates,
-  repairDreamingArtifacts,
-  loadShortTermPromotionDreamingStats,
 };
 
 // mock-isolation: Doctor fixtures use synthetic config, never the operator's config.
@@ -98,32 +81,13 @@ vi.mock("../../plugins/memory-runtime.js", () => ({
 }));
 
 // mock-isolation: Exercise fixture-owned authority without a running Gateway session.
-vi.mock("../operator-run-authority.js", () => ({ captureGatewayOperatorRunAuthority }));
-
-// mock-isolation: Exercise Doctor through the existing bundled-runtime module boundary.
-vi.mock("../../plugin-sdk/memory-core-bundled-runtime.js", () => ({
-  dedupeDreamDiaryEntries,
-  loadShortTermPromotionDreamingStats,
-  previewGroundedRemMarkdown,
-  writeBackfillDiaryEntries,
-  removeBackfillDiaryEntries,
-  removeGroundedShortTermCandidates,
-  repairDreamingArtifacts,
-}));
+vi.mock("../operator-run-authority.js", () => ({ prepareGatewayOperatorRunAuthority }));
 
 import { createDoctorHandlers } from "./doctor.js";
 
 const doctorHandlers = createDoctorHandlers();
 
-export const DOCTOR_MEMORY_TARGET_METHODS = [
-  "doctor.memory.status",
-  "doctor.memory.dreamDiary",
-  "doctor.memory.backfillDreamDiary",
-  "doctor.memory.resetDreamDiary",
-  "doctor.memory.resetGroundedShortTerm",
-  "doctor.memory.repairDreamingArtifacts",
-  "doctor.memory.dedupeDreamDiary",
-] as const;
+export const DOCTOR_MEMORY_TARGET_METHODS = ["doctor.memory.status"] as const;
 
 type DoctorMemoryMethod = (typeof DOCTOR_MEMORY_TARGET_METHODS)[number];
 
@@ -160,50 +124,6 @@ export function respondPayload(respond: Mock, callIndex = 0): Record<string, unk
   expect(call[0]).toBe(true);
   expect(call[2]).toBeUndefined();
   return call[1] as Record<string, unknown>;
-}
-
-export function makeDreamingStats(
-  overrides: Record<string, unknown> = {},
-): Record<string, unknown> {
-  return {
-    shortTermCount: 0,
-    recallSignalCount: 0,
-    dailySignalCount: 0,
-    groundedSignalCount: 0,
-    totalSignalCount: 0,
-    phaseSignalCount: 0,
-    lightPhaseHitCount: 0,
-    remPhaseHitCount: 0,
-    promotedTotal: 0,
-    promotedToday: 0,
-    storePath: "plugin-state:memory-core/short-term-recall/test",
-    phaseSignalPath: "plugin-state:memory-core/short-term-phase-signals/test",
-    shortTermEntries: [],
-    signalEntries: [],
-    promotedEntries: [],
-    ...overrides,
-  };
-}
-
-export function makeDreamingEntry(
-  entryPath: string,
-  overrides: Partial<ShortTermDreamingStatsEntry> = {},
-): ShortTermDreamingStatsEntry {
-  return {
-    key: `memory:${entryPath}:1:2`,
-    path: entryPath,
-    startLine: 1,
-    endLine: 2,
-    snippet: entryPath,
-    recallCount: 0,
-    dailyCount: 0,
-    groundedCount: 0,
-    totalSignalCount: 0,
-    lightHits: 0,
-    remHits: 0,
-    phaseHitCount: 0,
-    ...overrides,
-  };
 }
 
 type MemoryManagerFixtureOptions = {

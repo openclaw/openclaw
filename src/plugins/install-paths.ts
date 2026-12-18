@@ -1,7 +1,12 @@
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
+import fs from "node:fs/promises";
 import path from "node:path";
+import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
+import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
+import { readGitHead } from "../infra/git-root.js";
 import {
   resolveSafeInstallDir,
   safeDirName,
@@ -9,23 +14,19 @@ import {
   unscopedPackageName,
 } from "../infra/install-safe-path.js";
 import { resolveUserPath } from "../utils.js";
+import { formatGitPluginSpec } from "./git-source-spec.js";
 import { resolveActivePluginInstallDir } from "./install-root-context.js";
 
-/** Encodes arbitrary input as a safe plugin install filename. */
 export { safeDirName as safePluginInstallFileName };
 
-/** Encodes a plugin id for use as an install directory name. */
 export function encodePluginInstallDirName(pluginId: string): string {
   const trimmed = pluginId.trim();
   if (!trimmed.includes("/")) {
     return safeDirName(trimmed);
   }
-  // Scoped plugin ids need a reserved on-disk namespace so they cannot collide
-  // with valid unscoped ids that happen to match the hashed slug.
   return `@${safePathSegmentHashed(trimmed)}`;
 }
 
-/** Validates a plugin id for install path safety. */
 export function validatePluginId(pluginId: string): string | null {
   const trimmed = pluginId.trim();
   if (!trimmed) {
@@ -56,7 +57,6 @@ export function validatePluginId(pluginId: string): string | null {
   return null;
 }
 
-/** Checks whether an installed plugin id matches the expected id, including old npm keying. */
 export function matchesExpectedPluginId(params: {
   expectedPluginId?: string;
   pluginId: string;
@@ -69,9 +69,6 @@ export function matchesExpectedPluginId(params: {
   if (params.expectedPluginId === params.pluginId) {
     return true;
   }
-  // Backward compatibility: older install records keyed scoped npm packages by
-  // their unscoped package name. Preserve update-in-place for those records
-  // unless the package declares an explicit manifest id override.
   return (
     !params.manifestPluginId &&
     params.pluginId === params.npmPluginId &&
@@ -79,7 +76,6 @@ export function matchesExpectedPluginId(params: {
   );
 }
 
-/** Resolves the default directory for path-installed plugin extensions. */
 export function resolveDefaultPluginExtensionsDir(
   env: NodeJS.ProcessEnv = process.env,
   homedir?: () => string,
@@ -87,7 +83,6 @@ export function resolveDefaultPluginExtensionsDir(
   return resolveActivePluginInstallDir("extensions", env, homedir);
 }
 
-/** Resolves the default directory for managed npm plugin installs. */
 export function resolveDefaultPluginNpmDir(
   env: NodeJS.ProcessEnv = process.env,
   homedir?: () => string,
@@ -95,7 +90,6 @@ export function resolveDefaultPluginNpmDir(
   return resolveActivePluginInstallDir("npm", env, homedir);
 }
 
-/** Encodes an npm package name into a managed npm project directory name. */
 function encodePluginNpmProjectDirName(packageName: string): string {
   const trimmed = packageName.trim();
   if (!trimmed) {
@@ -104,13 +98,11 @@ function encodePluginNpmProjectDirName(packageName: string): string {
   return safePathSegmentHashed(trimmed);
 }
 
-/** Resolves the directory containing managed npm plugin projects. */
 export function resolvePluginNpmProjectsDir(npmDir?: string): string {
   const npmBase = npmDir ? resolveUserPath(npmDir) : resolveDefaultPluginNpmDir();
   return path.join(npmBase, "projects");
 }
 
-/** Resolves the managed npm project directory for a package name. */
 export function resolvePluginNpmProjectDir(params: {
   packageName: string;
   npmDir?: string;
@@ -128,12 +120,10 @@ const PLUGIN_NPM_GENERATION_KEY_DIR_NAME_PATTERN = new RegExp(
   "u",
 );
 
-/** Resolves the managed npm artifact-generation project directory prefix for a package. */
 export function resolvePluginNpmGenerationProjectDirPrefix(packageName: string): string {
   return `${encodePluginNpmProjectDirName(packageName)}${PLUGIN_NPM_GENERATION_PROJECT_SEPARATOR}`;
 }
 
-/** Checks that a managed path preserves its npm-root-relative real path. */
 export function isPluginNpmManagedPath(params: {
   managedPath: string;
   npmDir?: string;
@@ -157,7 +147,6 @@ export function isPluginNpmManagedPath(params: {
   }
 }
 
-/** Checks whether a project directory has the exact managed shape owned by a package. */
 export function isPluginNpmProjectDir(params: {
   packageName: string;
   projectDir: string;
@@ -186,13 +175,11 @@ export function isPluginNpmProjectDir(params: {
   );
 }
 
-/** Encodes a package generation fingerprint into a compact project directory suffix. */
 function encodePluginNpmGenerationKeyDirName(generationKey: string): string {
   const digest = createHash("sha256").update(generationKey).digest("hex");
   return `g-${digest.slice(0, PLUGIN_NPM_GENERATION_KEY_HASH_CHARS)}`;
 }
 
-/** Resolves an artifact-generation-specific managed npm project directory. */
 export function resolvePluginNpmGenerationProjectDir(params: {
   packageName: string;
   generationKey: string;
@@ -206,7 +193,6 @@ export function resolvePluginNpmGenerationProjectDir(params: {
   );
 }
 
-/** Resolves the installed node_modules package directory for a managed npm plugin. */
 export function resolvePluginNpmPackageDir(params: {
   packageName: string;
   npmDir?: string;
@@ -218,7 +204,6 @@ export function resolvePluginNpmPackageDir(params: {
   );
 }
 
-/** Resolves the default directory for git-installed plugins. */
 export function resolveDefaultPluginGitDir(
   env: NodeJS.ProcessEnv = process.env,
   homedir?: () => string,
@@ -226,7 +211,45 @@ export function resolveDefaultPluginGitDir(
   return resolveActivePluginInstallDir("git", env, homedir);
 }
 
-/** Resolves the safe install directory for one plugin id. */
+export function resolvePluginGitRepoDir(gitDir: string, normalizedSpec: string): string {
+  const digest = sha256HexPrefixCore(redactSensitiveUrlLikeString(normalizedSpec), 16);
+  return path.join(gitDir, `git-${digest}`, "repo");
+}
+
+export async function resolveRegisteredGitCheckout(
+  record: PluginInstallRecord,
+  env?: NodeJS.ProcessEnv,
+): Promise<string | null> {
+  if (
+    record.source !== "git" ||
+    !record.installPath?.trim() ||
+    !record.gitUrl ||
+    !record.gitCommit
+  ) {
+    return null;
+  }
+  try {
+    const gitDir = path.resolve(resolveDefaultPluginGitDir(env));
+    const expected = resolvePluginGitRepoDir(
+      gitDir,
+      formatGitPluginSpec(record.gitUrl, record.gitRef),
+    );
+    if (path.resolve(resolveUserPath(record.installPath, env)) !== expected) {
+      return null;
+    }
+    const [gitReal, checkout] = await Promise.all([fs.realpath(gitDir), fs.realpath(expected)]);
+    if (
+      checkout !== path.join(gitReal, path.relative(gitDir, expected)) ||
+      !(await fs.lstat(path.join(checkout, ".git"))).isDirectory()
+    ) {
+      return null;
+    }
+    return readGitHead(checkout, { maxDepth: 1 })?.value === record.gitCommit ? checkout : null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolvePluginInstallDir(pluginId: string, extensionsDir?: string): string {
   const extensionsBase = extensionsDir
     ? resolveUserPath(extensionsDir)

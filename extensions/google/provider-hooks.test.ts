@@ -66,6 +66,7 @@ describe("GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason", () => {
   it.each([
     { provider: "google", code: "UNAVAILABLE", expected: "overloaded" },
     { provider: "google-vertex", code: "DEADLINE_EXCEEDED", expected: "timeout" },
+    { provider: "google", code: "malformed_response", expected: "timeout" },
     { provider: "google-antigravity", code: "INTERNAL", expected: "server_error" },
     { provider: "google-vertex", code: "INSUFFICIENT_QUOTA", expected: undefined },
   ] as const)("classifies $provider $code as $expected", ({ provider, code, expected }) => {

@@ -6,9 +6,10 @@ import type { AgentMessage } from "../../types.js";
 import { isRuntimeContextCarrier } from "../messages.js";
 import { projectSessionEntryMessage } from "../session/session.js";
 import {
-  classifyToolUseResultPairing,
-  extractToolCallsFromAssistant,
-} from "../session/tool-result-pairing.js";
+  classifyToolPairingFacts,
+  type ToolPairingMessageFact,
+} from "../session/tool-pairing-facts.js";
+import { collectToolPairingMessageFact } from "../session/tool-result-pairing.js";
 import type { SessionTreeEntry } from "../types.js";
 import {
   formatCompactionUserLabel,
@@ -28,20 +29,25 @@ export function getMessageFromEntryForCompaction(
 export const IMAGE_BLOCK_TOKENS = 2_000;
 const IMAGE_BLOCK_CHARS = IMAGE_BLOCK_TOKENS * CHARS_PER_TOKEN_ESTIMATE;
 
-function countContentChars(
+function countCompactionContentChars(
   content: string | Array<{ type: string; content?: unknown; text?: string }>,
 ): number {
   const { text, omissionText } = getCompactionContent(content);
   const images =
     typeof content === "string" ? 0 : content.filter((block) => block.type === "image").length;
-  // Charge the largest role/separator even for mixed text. Any suppressed message's
-  // minimum 56-character charge also covers the serializer's single 55-character overflow.
-  const omissionChars = omissionText ? omissionText.length + "\n\n[Tool result]: ".length : 0;
-  return estimateStringChars(text) + images * IMAGE_BLOCK_CHARS + omissionChars;
+  return countCompactionContentCharsFromParts(estimateStringChars(text), images, omissionText);
 }
 
-/** Estimate token count for one message using a conservative character heuristic. */
-export function estimateTokens(message: AgentMessage): number {
+function countCompactionContentCharsFromParts(
+  textChars: number,
+  images: number,
+  omissionText?: string,
+): number {
+  const omissionChars = omissionText ? omissionText.length + "\n\n[Tool result]: ".length : 0;
+  return textChars + images * IMAGE_BLOCK_CHARS + omissionChars;
+}
+
+function estimateCompactionChars(message: AgentMessage): number {
   if ("excludeFromContext" in message && message.excludeFromContext === true) {
     return 0;
   }
@@ -63,14 +69,13 @@ export function estimateTokens(message: AgentMessage): number {
       break;
     }
     case "user": {
-      chars = countContentChars(message.content);
-      // User text is the baseline; charge the exact added source and sender label.
+      chars = countCompactionContentChars(message.content);
       chars += estimateStringChars(formatCompactionUserLabel(message)) - "User".length;
       break;
     }
     case "custom":
     case "toolResult": {
-      chars = countContentChars(message.content);
+      chars = countCompactionContentChars(message.content);
       break;
     }
     case "bashExecution": {
@@ -84,7 +89,11 @@ export function estimateTokens(message: AgentMessage): number {
     }
   }
 
-  return Math.ceil(chars / CHARS_PER_TOKEN_ESTIMATE);
+  return chars;
+}
+
+export function estimateTokens(message: AgentMessage): number {
+  return Math.ceil(estimateCompactionChars(message) / CHARS_PER_TOKEN_ESTIMATE);
 }
 function isCutPointMessage(message: AgentMessage): boolean {
   return message.role === "assistant" || isTurnStartMessage(message);
@@ -105,15 +114,24 @@ function isTurnStartEntry(entry: SessionTreeEntry): boolean {
   return message ? isTurnStartMessage(message) : false;
 }
 
-/** Find the user-visible message that starts the turn containing an entry. */
 export function findTurnStartIndex(
   entries: SessionTreeEntry[],
   entryIndex: number,
   startIndex: number,
 ): number {
+  return findPreviousTurnStart(entryIndex, startIndex, (index) => {
+    const entry = entries[index];
+    return entry ? isTurnStartEntry(entry) : false;
+  });
+}
+
+function findPreviousTurnStart(
+  entryIndex: number,
+  startIndex: number,
+  isTurnStart: (index: number) => boolean,
+): number {
   for (let i = entryIndex; i >= startIndex; i--) {
-    const entry = entries[i];
-    if (entry && isTurnStartEntry(entry)) {
+    if (isTurnStart(i)) {
       return i;
     }
   }
@@ -121,12 +139,16 @@ export function findTurnStartIndex(
 }
 
 export interface CompactionRetentionConstraints {
-  /** Identifies the active request and whether its unprocessed entry must remain verbatim. */
+  storedHistory?: {
+    maxBytes: number;
+    maxEvents: number;
+    entryBytes: ReadonlyMap<string, number>;
+    emptyTailEntryId: string;
+  };
   requestBoundary?: {
     entryId: string;
     preserve: boolean;
   };
-  /** Automatic callers supply the remaining foreground budget and its message estimator. */
   budget?: {
     maxTokens: number;
     reserveTokens: number;
@@ -134,7 +156,30 @@ export interface CompactionRetentionConstraints {
   };
 }
 
-function createToolPairCutResolver(messages: AgentMessage[], entryIndexes: number[]) {
+export type CompactionCutEntryFact = {
+  id: string;
+  type: SessionTreeEntry["type"];
+  hasMessage: boolean;
+  isCutPoint: boolean;
+  isTurnStart: boolean;
+  pairing?: ToolPairingMessageFact;
+};
+
+export function collectCompactionCutEntryFact(
+  entry: SessionTreeEntry,
+  message = getMessageFromEntryForCompaction(entry),
+): CompactionCutEntryFact {
+  return {
+    id: entry.id,
+    type: entry.type,
+    hasMessage: message !== undefined,
+    isCutPoint: message ? isCutPointMessage(message) : false,
+    isTurnStart: message ? isTurnStartMessage(message) : false,
+    pairing: message ? collectToolPairingMessageFact(message) : undefined,
+  };
+}
+
+function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryIndexes: number[]) {
   const ranges: Array<{ start: number; end: number }> = [];
   const entryIndexAt = (messageIndex: number): number => {
     const entryIndex = entryIndexes[messageIndex];
@@ -143,12 +188,12 @@ function createToolPairCutResolver(messages: AgentMessage[], entryIndexes: numbe
     }
     return entryIndex;
   };
-  for (const frame of classifyToolUseResultPairing(messages)) {
+  for (const frame of classifyToolPairingFacts(messages)) {
     const start = entryIndexAt(frame.startIndex);
     let end = start;
     for (const occurrence of frame.occurrences) {
-      if (occurrence.sourceResultIndex !== undefined) {
-        end = Math.max(end, entryIndexAt(occurrence.sourceResultIndex));
+      if (occurrence.result) {
+        end = Math.max(end, entryIndexAt(occurrence.result.index));
       }
     }
     if (end === start) {
@@ -162,8 +207,6 @@ function createToolPairCutResolver(messages: AgentMessage[], entryIndexes: numbe
     }
   }
 
-  // A result can arrive after another assistant fragment or tool batch. Keep
-  // its actual owning occurrence on the same side of the compaction boundary.
   return (index: number): number => {
     let low = 0;
     let high = ranges.length;
@@ -184,31 +227,64 @@ function createToolPairCutResolver(messages: AgentMessage[], entryIndexes: numbe
   };
 }
 
-/** Find the compaction cut point that keeps approximately the requested recent-token budget. */
 export function findCutPoint(
-  entries: SessionTreeEntry[],
+  entries: readonly SessionTreeEntry[],
   startIndex: number,
   endIndex: number,
   keepRecentTokens: number,
   constraints?: CompactionRetentionConstraints,
 ): {
-  /** Index of the first entry retained after compaction. */
   firstKeptEntryIndex: number;
-  /** Index of the turn-start entry when the cut splits a turn, otherwise -1. */
   turnStartIndex: number;
-  /** Whether the selected cut point splits an in-progress turn. */
   isSplitTurn: boolean;
 } {
+  const facts: Array<CompactionCutEntryFact | undefined> = [];
+  for (let index = startIndex; index < endIndex; index++) {
+    const entry = entries[index];
+    if (entry) {
+      facts[index] = collectCompactionCutEntryFact(entry);
+    }
+  }
+  return findCutPointFromFacts(
+    facts,
+    startIndex,
+    endIndex,
+    keepRecentTokens,
+    constraints,
+    (index) => {
+      const entry = entries[index];
+      const message = entry ? getMessageFromEntryForCompaction(entry) : undefined;
+      return message
+        ? (constraints?.budget?.estimateTokens(message) ?? estimateTokens(message))
+        : 0;
+    },
+  );
+}
+
+export function findCutPointFromFacts(
+  entries: readonly (CompactionCutEntryFact | undefined)[],
+  startIndex: number,
+  endIndex: number,
+  keepRecentTokens: number,
+  constraints:
+    | {
+        requestBoundary?: CompactionRetentionConstraints["requestBoundary"];
+        storedHistory?: CompactionRetentionConstraints["storedHistory"];
+        budget?: Pick<
+          NonNullable<CompactionRetentionConstraints["budget"]>,
+          "maxTokens" | "reserveTokens"
+        >;
+      }
+    | undefined,
+  estimateEntryTokens: (index: number) => number,
+): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
-  // Projection validates persisted custom/branch timestamps even outside the
-  // retained tail. Keep that eager validation without storing every cut point.
   let cutIndex: number | undefined;
   let lastAllowedCut = endIndex - 1;
-  const toolMessages: AgentMessage[] = [];
+  const toolMessages: ToolPairingMessageFact[] = [];
   const toolEntryIndexes: number[] = [];
   for (let i = startIndex; i < endIndex; i++) {
     const entry = entries[i];
-    const message = entry ? getMessageFromEntryForCompaction(entry) : undefined;
     if (
       entry &&
       constraints?.requestBoundary?.preserve &&
@@ -216,14 +292,15 @@ export function findCutPoint(
     ) {
       lastAllowedCut = i;
     }
-    if (message && isCutPointMessage(message)) {
+    if (entry?.isCutPoint) {
       cutIndex = i;
     }
+    const pairing = entry?.pairing;
     if (
-      message?.role === "toolResult" ||
-      (message?.role === "assistant" && extractToolCallsFromAssistant(message).length > 0)
+      pairing?.role === "toolResult" ||
+      (pairing?.role === "assistant" && pairing.calls.length > 0)
     ) {
-      toolMessages.push(message);
+      toolMessages.push(pairing);
       toolEntryIndexes.push(i);
     }
   }
@@ -235,21 +312,15 @@ export function findCutPoint(
   lastAllowedCut = resolveCutPoint(lastAllowedCut);
   let accumulatedTokens = 0;
 
-  // The latest valid cut also handles an oversized trailing tool result that
-  // exhausts the budget before the reverse walk reaches its preceding boundary.
   for (let i = endIndex - 1; i >= startIndex; i--) {
     const entry = entries[i];
-    if (!entry) {
+    if (!entry?.hasMessage) {
       continue;
     }
-    const message = getMessageFromEntryForCompaction(entry);
-    if (!message) {
-      continue;
-    }
-    if (isCutPointMessage(message)) {
+    if (entry.isCutPoint) {
       cutIndex = resolveCutPoint(i);
     }
-    accumulatedTokens += retention?.estimateTokens(message) ?? estimateTokens(message);
+    accumulatedTokens += estimateEntryTokens(i);
     if (accumulatedTokens >= keepRecentTokens) {
       break;
     }
@@ -261,20 +332,12 @@ export function findCutPoint(
     let tailLimit = retention.maxTokens;
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
-      const message = entry ? getMessageFromEntryForCompaction(entry) : undefined;
-      retainedTokens += message ? retention.estimateTokens(message) : 0;
+      retainedTokens += entry?.hasMessage ? estimateEntryTokens(i) : 0;
       if (retainedTokens > tailLimit) {
         break;
       }
-      if (
-        i <= lastAllowedCut &&
-        message &&
-        isCutPointMessage(message) &&
-        resolveCutPoint(i) === i
-      ) {
+      if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {
         if (fittingCut === endIndex) {
-          // The summary maximum is a reservation, not a minimum: small windows
-          // retain one complete atom and give the summary the remaining room.
           tailLimit = Math.max(retainedTokens, retention.maxTokens - retention.reserveTokens);
         }
         fittingCut = i;
@@ -285,13 +348,36 @@ export function findCutPoint(
     }
     cutIndex = fittingCut;
   }
-  // Decide the split from the selected message, before retaining the metadata in front of it:
-  // a bootstrap marker before a user message must not make the previous turn a split-turn prefix.
+  let storedTailBytes = 0;
+  let storedTailEvents = 0;
+  if (constraints?.storedHistory) {
+    const stored = constraints.storedHistory;
+    let retainedBytes = 0;
+    let retainedEvents = 0;
+    let fittingCut = endIndex;
+    for (let i = endIndex - 1; i >= cutIndex; i--) {
+      const entry = entries[i];
+      retainedBytes += entry ? (stored.entryBytes.get(entry.id) ?? 0) : 0;
+      retainedEvents++;
+      if (retainedBytes > stored.maxBytes || retainedEvents > stored.maxEvents) {
+        break;
+      }
+      if (i <= lastAllowedCut && entry?.isCutPoint && resolveCutPoint(i) === i) {
+        fittingCut = i;
+        storedTailBytes = retainedBytes;
+        storedTailEvents = retainedEvents;
+      }
+    }
+    cutIndex = fittingCut;
+    if (cutIndex === endIndex) {
+      return { firstKeptEntryIndex: endIndex, turnStartIndex: -1, isSplitTurn: false };
+    }
+  }
   const cutEntry = entries[cutIndex];
   if (!cutEntry) {
     throw new Error("compaction cut point does not reference a session entry");
   }
-  const startsTurn = isTurnStartEntry(cutEntry);
+  const startsTurn = cutEntry.isTurnStart;
   while (cutIndex > startIndex) {
     const prevEntry = entries[cutIndex - 1];
     if (!prevEntry) {
@@ -300,13 +386,23 @@ export function findCutPoint(
     if (prevEntry.type === "compaction" || prevEntry.type === "reset") {
       break;
     }
-    // Metadata can follow the cut, but private persisted messages cannot become its boundary.
-    if (prevEntry.type === "message" || getMessageFromEntryForCompaction(prevEntry)) {
+    if (prevEntry.type === "message" || prevEntry.hasMessage) {
       break;
+    }
+    if (constraints?.storedHistory) {
+      const stored = constraints.storedHistory;
+      const bytes = storedTailBytes + (stored.entryBytes.get(prevEntry.id) ?? 0);
+      if (bytes > stored.maxBytes || storedTailEvents + 1 > stored.maxEvents) {
+        break;
+      }
+      storedTailBytes = bytes;
+      storedTailEvents++;
     }
     cutIndex--;
   }
-  const turnStartIndex = startsTurn ? -1 : findTurnStartIndex(entries, cutIndex, startIndex);
+  const turnStartIndex = startsTurn
+    ? -1
+    : findPreviousTurnStart(cutIndex, startIndex, (index) => entries[index]?.isTurnStart === true);
 
   return {
     firstKeptEntryIndex: cutIndex,

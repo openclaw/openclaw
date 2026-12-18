@@ -7,7 +7,6 @@ import {
   restoreBridgedRouteLocation,
   workboardBoardIdFromPath,
 } from "../../app-route-paths.ts";
-// Existing Workboard URLs persist this value for the all-boards route.
 const WORKBOARD_ALL_BOARDS_FILTER = "__all__";
 
 export type WorkboardRouteData = {
@@ -17,8 +16,6 @@ export type WorkboardRouteData = {
 };
 
 export function workboardRouteLocation(location: RouteLocation): RouteLocation {
-  // The router's private bridge must not masquerade as the public legacy
-  // `board` query, or its canonical redirect survives after the real path wins.
   return restoreBridgedRouteLocation(location, INTERNAL_WORKBOARD_PATH_PARAM);
 }
 
@@ -30,11 +27,13 @@ export function resolveWorkboardRouteLocation(
   const pathBoardId = workboardBoardIdFromPath(location.pathname, basePath);
   const params = new URLSearchParams(location.search);
   const hadLegacyBoard = params.has("board");
-  if (!pathBoardId && !hadLegacyBoard) {
+  const emptyCard = params.has("p.cardId", "");
+  if (!pathBoardId && !hadLegacyBoard && !emptyCard) {
     return { boardFilter: WORKBOARD_ALL_BOARDS_FILTER, search: location.search };
   }
   const legacyBoardValue = params.get("board")?.trim() ?? "";
   params.delete("board");
+  params.delete("p.cardId", "");
   const search = params.toString();
   const boardFilter =
     pathBoardId ??
@@ -43,7 +42,7 @@ export function resolveWorkboardRouteLocation(
     boardFilter,
     search: search ? `?${search}` : "",
   };
-  if (hadLegacyBoard) {
+  if (hadLegacyBoard || emptyCard) {
     route.canonicalLocation = {
       pathname:
         boardFilter === WORKBOARD_ALL_BOARDS_FILTER

@@ -1,9 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/schema/sessions.js";
-import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
-import type { CliDeps } from "../cli/outbound-send-deps.js";
-import type { SessionEntry } from "../config/sessions/types.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
@@ -17,120 +12,8 @@ import type {
   InternalHookEventType,
   InternalHookHandler,
 } from "./internal-hook-types.js";
-import type { MessageHookMediaFact } from "./message-hook-media.js";
 export type { InternalHookEvent, InternalHookEventType, InternalHookHandler };
 
-export type AgentBootstrapHookContext = {
-  workspaceDir: string;
-  bootstrapFiles: WorkspaceBootstrapFile[];
-  cfg?: OpenClawConfig;
-  sessionKey?: string;
-  sessionId?: string;
-  agentId?: string;
-};
-
-export type AgentBootstrapHookEvent = InternalHookEvent & {
-  type: "agent";
-  action: "bootstrap";
-  context: AgentBootstrapHookContext;
-};
-
-export type GatewayStartupHookContext = {
-  cfg?: OpenClawConfig;
-  deps?: CliDeps;
-  workspaceDir?: string;
-};
-
-export type GatewayStartupHookEvent = InternalHookEvent & {
-  type: "gateway";
-  action: "startup";
-  context: GatewayStartupHookContext;
-};
-
-export type MessageReceivedHookContext = {
-  /** Sender identifier (e.g., phone number, user ID) */
-  from: string;
-  content: string;
-  /** Unix timestamp when the message was received */
-  timestamp?: number;
-  channelId: string;
-  /** Provider account ID for multi-account setups */
-  accountId?: string;
-  conversationId?: string;
-  /** Message ID from the provider */
-  messageId?: string;
-  /** Staged, locally usable attachments in stable source order. */
-  media?: MessageHookMediaFact[];
-  /** Original attachment facts when local staging has not completed yet. */
-  originalMedia?: MessageHookMediaFact[];
-  /** True when originalMedia is present but media is withheld pending staging. */
-  mediaStagingPending?: boolean;
-  /** Additional provider-specific metadata */
-  metadata?: Record<string, unknown>;
-};
-
-export type MessageSentHookContext = Pick<
-  MessageReceivedHookContext,
-  "content" | "channelId" | "accountId" | "conversationId" | "messageId"
-> & {
-  to: string;
-  success: boolean;
-  error?: string;
-  isGroup?: boolean;
-  groupId?: string;
-};
-
-type MessageEnrichedBodyHookContext = Pick<
-  MessageReceivedHookContext,
-  | "timestamp"
-  | "channelId"
-  | "conversationId"
-  | "messageId"
-  | "media"
-  | "originalMedia"
-  | "mediaStagingPending"
-> & {
-  /** Sender identifier (e.g., phone number, user ID) */
-  from?: string;
-  to?: string;
-  /** Original raw message body (e.g., "🎤 [Audio]") */
-  body?: string;
-  /** Enriched body shown to the agent, including transcript */
-  bodyForAgent?: string;
-  senderId?: string;
-  senderName?: string;
-  senderUsername?: string;
-  provider?: string;
-  surface?: string;
-  /** @deprecated Use `media?.[0]?.path`. */
-  mediaPath?: string;
-  /** @deprecated Use `media?.[0]?.contentType` or `.kind`. */
-  mediaType?: string;
-};
-
-export type MessageTranscribedHookContext = MessageEnrichedBodyHookContext & {
-  transcript: string;
-};
-
-export type MessagePreprocessedHookContext = MessageEnrichedBodyHookContext & {
-  transcript?: string;
-  isGroup?: boolean;
-  groupId?: string;
-};
-
-export type SessionPatchHookContext = {
-  sessionEntry: SessionEntry;
-  patch: SessionsPatchParams;
-  cfg: OpenClawConfig;
-};
-
-export type SessionPatchHookEvent = InternalHookEvent & {
-  type: "session";
-  action: "patch";
-  context: SessionPatchHookContext;
-};
-
-// Share registrations across copies of this module emitted into separate bundle chunks.
 const INTERNAL_HOOK_HANDLERS_KEY = Symbol.for("openclaw.internalHookHandlers");
 const handlers = resolveGlobalSingleton<Map<string, InternalHookHandler[]>>(
   INTERNAL_HOOK_HANDLERS_KEY,
@@ -158,7 +41,6 @@ function clearLegacyPluginInternalHooks(): void {
   (context?.registry ?? requireActivePluginRegistry()).legacyInternalHooks.length = 0;
 }
 
-/** Register for a family (e.g. "command") or an exact action (e.g. "command:new"). */
 export function registerInternalHook(eventKey: string, handler: InternalHookHandler): void {
   if (!handlers.has(eventKey)) {
     handlers.set(eventKey, []);
@@ -200,12 +82,10 @@ export function hasInternalHookListeners(type: InternalHookEventType, action: st
   );
 }
 
-/** Dispatch family handlers before exact-action handlers, in registration order; isolate errors. */
 export async function triggerInternalHook(event: InternalHookEvent): Promise<void> {
   if (!internalHooksEnabledState.enabled) {
     return;
   }
-  // An admitted event finishes its snapshot even if a handler awaits across a reload or disable.
   const specificKey = `${event.type}:${event.action}`;
   const allHandlers = [
     ...(handlers.get(event.type) ?? []),
@@ -243,7 +123,6 @@ export function createInternalHookEvent(
   };
 }
 
-/** Hook listeners receive session entries, never their recorded authentication sources. */
 export function omitHookSessionOperatorSources<T>(entry: T): T {
   if (!isRecord(entry) || !Object.hasOwn(entry, "operatorSources")) {
     return entry;
@@ -261,29 +140,4 @@ function omitHookContextOperatorSources(context: Record<string, unknown>): Recor
     }
   }
   return next;
-}
-
-function hasHookEventContext(
-  event: InternalHookEvent,
-  type: InternalHookEventType,
-  action: string,
-): boolean {
-  return (
-    event.type === type &&
-    event.action === action &&
-    event.context !== null &&
-    typeof event.context === "object"
-  );
-}
-
-export function isAgentBootstrapEvent(event: InternalHookEvent): event is AgentBootstrapHookEvent {
-  return (
-    hasHookEventContext(event, "agent", "bootstrap") &&
-    typeof event.context.workspaceDir === "string" &&
-    Array.isArray(event.context.bootstrapFiles)
-  );
-}
-
-export function isGatewayStartupEvent(event: InternalHookEvent): event is GatewayStartupHookEvent {
-  return hasHookEventContext(event, "gateway", "startup");
 }

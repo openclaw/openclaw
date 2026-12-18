@@ -78,6 +78,8 @@ describe("resolveAuthHintKind", () => {
   it.each([
     [Codes.AUTH_TOKEN_MISSING, {}, "required"],
     [Codes.AUTH_DEVICE_TOKEN_MISMATCH, {}, "required"],
+    [Codes.AUTH_DEVICE_TOKEN_STALE, {}, "required"],
+    [Codes.AUTH_DEVICE_TOKEN_LEGACY, {}, "required"],
     [Codes.AUTH_TOKEN_MISMATCH, { hasToken: true }, "failed"],
     [Codes.AUTH_BOOTSTRAP_TOKEN_INVALID, {}, "failed"],
     [Codes.AUTH_DEVICE_TOKEN_MISMATCH, { hasToken: true }, "failed"],
@@ -134,7 +136,8 @@ describe("resolveAuthHintKind", () => {
 });
 
 it.each([
-  ["BROWSER_WEBSOCKET_SECURITY_ERROR", true],
+  [Codes.CONTROL_UI_DEVICE_IDENTITY_REQUIRED, true],
+  ["BROWSER_WEBSOCKET_SECURITY_ERROR", false],
   ["BROWSER_WEBSOCKET_CONSTRUCTOR_ERROR", false],
 ] as const)("shows an insecure-context hint for %s: %s", (code, expected) => {
   expect(shouldShowInsecureContextHint("connect failed", code)).toBe(expected);

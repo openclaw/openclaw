@@ -1,3 +1,4 @@
+import syncFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -18,7 +19,6 @@ import { createInstalledSkillTools } from "../tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../workspace-access.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
 
-// The skill-workshop plugin's manifest `agentSkillsDir`.
 const resolveWorkshopSkillsDir = (config: OpenClawConfig, agentId: string) =>
   resolveAgentSkillsRoot({ config, agentId, dirName: "workshop-skills" });
 
@@ -113,7 +113,6 @@ it("keeps Code Mode file ownership despite an unavailable same-name pin", async 
     description: "Unavailable Library guide",
     metadata: JSON.stringify({ openclaw: { os: ["unsupported-test-platform"] } }),
   });
-  // Resolve the fixture pin without a Library database; instruction reads still use real files.
   libraryFixture.entries = loadWorkspaceSkills(library, { workspaceOnly: true });
   const config = {
     plugins: { allow: ["skill-workshop"] },
@@ -340,6 +339,16 @@ it.each([
     expect(await readText(target, range)).toContain(
       fileName === "SKILL.md" ? "Host instructions" : "Host instructions support",
     );
+    await fs.rm(logical, { recursive: true });
+    {
+      using exists = vi.spyOn(syncFs, "existsSync");
+      expect(await readText(path.join(skill.baseDir, fileName))).toContain(
+        fileName === "SKILL.md" ? "Host instructions" : "Host instructions support",
+      );
+      expect(
+        exists.mock.calls.filter(([file]) => file === path.join(skill.baseDir, fileName)),
+      ).toEqual([]);
+    }
     expect(await readText(gatewaySkill.filePath)).toContain("Gateway Library instructions");
     expect(await readText("local.txt")).toContain("Local project file");
     if (workspaceOnly) {

@@ -24,7 +24,6 @@ const criteriaByQuestionType = {
   score: { type: "array", minItems: 2, items: entry },
 };
 
-/** Provider-neutral request contract. Provider-specific translation stays in the provider plugin. */
 export const DecisionEvaluateInput = Type.Unsafe({
   type: "object",
   additionalProperties: false,

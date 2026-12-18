@@ -21,7 +21,6 @@ export function filterUnsupportedManagedNpmRootOverrides(
   const filtered: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(overrides)) {
     if (
-      // Match pnpm's delimiter without confusing npm ranges such as pkg@>1.
       /[^ |@]>/u.test(key) ||
       (omitNpmAliases && typeof raw === "string" && raw.trim().startsWith("npm:"))
     ) {
@@ -37,4 +36,14 @@ export function filterUnsupportedManagedNpmRootOverrides(
     filtered[key] = raw;
   }
   return filtered;
+}
+
+export function readRootOverrideSpec(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (isRecord(value) && typeof value["."] === "string") {
+    return value["."];
+  }
+  return undefined;
 }

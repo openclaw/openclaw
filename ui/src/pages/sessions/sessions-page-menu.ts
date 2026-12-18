@@ -1,15 +1,12 @@
-import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../../src/gateway/control-ui-contract.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { togglePinnedSession } from "../../app/bootstrap-navigation-preferences.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasSessionArchiveDescendants } from "../../components/session-menu-descendants.ts";
+import { moveSessionFromMenu } from "../../components/session-menu-move.ts";
 import { fetchSessionMenuWork } from "../../components/session-menu-work.ts";
-import { moveSessionFromMenu } from "../../components/session-placement-action.ts";
 import { t } from "../../i18n/index.ts";
-import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
-import { sessionPullRequestsForGateway } from "../../lib/session-pull-requests.ts";
-import { scopedSessionArtifactKey } from "../../lib/sessions/session-key.ts";
-import { requestSessionInvolvement } from "../../lib/sessions/session-requests.ts";
+import { expectedSessionPlacement } from "../../lib/sessions/placement-guards.ts";
+import { setSessionInvolvement as writeSessionInvolvement } from "../../lib/sessions/session-involvement-write.runtime.ts";
 import { sessionAgentId, sessionPathAgentId } from "./agent-scope.ts";
 import type { createSessionsArchive } from "./archive-actions.ts";
 import type { createSessionGroups } from "./custom-groups.ts";
@@ -22,7 +19,6 @@ import {
 import type { createSessionsPageMutations } from "./sessions-page-mutations.ts";
 import type { SessionsPageState } from "./sessions-page-state.types.ts";
 
-/** One menu lifetime owns its anchor, optional destinations, and management dispatch. */
 export function createSessionsPageMenu(host: {
   context: ApplicationContext;
   state: Pick<
@@ -48,12 +44,7 @@ export function createSessionsPageMenu(host: {
   publishError: (scope: SessionsPageRequestScope, error: unknown) => SessionsPageMutationResult;
 }) {
   const { context, state, groups, mutations } = host;
-  const menuOwner = {};
   let menuTrigger: HTMLElement | null = null;
-
-  function dispose() {
-    sessionPullRequestsForGateway(context.gateway).unwatch(menuOwner);
-  }
 
   function open(
     row: GatewaySessionRow,
@@ -74,7 +65,6 @@ export function createSessionsPageMenu(host: {
   }
 
   function close() {
-    dispose();
     state.sessionMenu = null;
     menuTrigger = null;
     state.sessionMenuWork = null;
@@ -90,20 +80,8 @@ export function createSessionsPageMenu(host: {
       state.sessionMenuWork = null;
       return;
     }
-    const store = sessionPullRequestsForGateway(scope.context.gateway);
-    const pullRequestKey = scopedSessionArtifactKey(
-      row.key,
-      sessionAgentId(row.key, scope.context),
-    );
     state.sessionMenuWork = fetchSessionMenuWork({
       client: scope.client,
-      loadPullRequests: canCallGatewayMethod(
-        scope.context.gateway.snapshot,
-        SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
-        "operator.read",
-      )
-        ? () => store.load(menuOwner, pullRequestKey)
-        : undefined,
       worktreeId: row.worktree.id,
       execNode: row.execNode,
     }).then((work) => (host.isCurrent(scope) ? work : null));
@@ -150,14 +128,18 @@ export function createSessionsPageMenu(host: {
               state.error = t("sessionsView.actionRequiresConnection");
               break;
             }
-            return requestSessionInvolvement(scope.client, {
-              key: row.key,
-              expectedSessionId: row.sessionId,
-              agentId: row.agentId ?? sessionAgentId(row.key, scope.context),
-              hidden: !row.hiddenFromInvolvingMe,
-            })
-              .then(async () => {
-                if (host.isCurrent(scope)) {
+            return scope.sessions
+              .setInvolvement(
+                {
+                  key: row.key,
+                  expectedSessionId: row.sessionId,
+                  agentId: row.agentId ?? sessionAgentId(row.key, scope.context),
+                  hidden: !row.hiddenFromInvolvingMe,
+                },
+                writeSessionInvolvement,
+              )
+              .then(async (latest) => {
+                if (latest && host.isCurrent(scope)) {
                   await host.refresh(scope);
                 }
               })
@@ -177,9 +159,19 @@ export function createSessionsPageMenu(host: {
             void host.rename(row);
             break;
           case "set-color":
-            return mutations.patchSession(row.key, { color: action.color });
           case "set-icon":
-            return mutations.patchSession(row.key, { icon: action.icon });
+          case "reset-appearance":
+            return mutations.patchSession(
+              row.key,
+              action.kind === "set-color"
+                ? { color: action.color }
+                : action.kind === "set-icon"
+                  ? { icon: action.icon }
+                  : { icon: null, color: null },
+              undefined,
+              row.sessionId,
+              { sessionScope: true },
+            );
           case "set-communication":
             return mutations.patchSession(
               row.key,
@@ -187,8 +179,6 @@ export function createSessionsPageMenu(host: {
               undefined,
               row.sessionId,
             );
-          case "reset-appearance":
-            return mutations.patchSession(row.key, { icon: null, color: null });
           case "move-session": {
             const scope = host.captureScope();
             if (!scope) {
@@ -217,7 +207,7 @@ export function createSessionsPageMenu(host: {
           case "move-to-top-level":
             return mutations.patchSession(
               row.key,
-              { sidebarRoot: true },
+              { ...expectedSessionPlacement(row), sidebarRoot: true },
               undefined,
               row.sessionId,
               {
@@ -256,5 +246,5 @@ export function createSessionsPageMenu(host: {
     };
   }
 
-  return { open, close, props, dispose };
+  return { open, close, props };
 }

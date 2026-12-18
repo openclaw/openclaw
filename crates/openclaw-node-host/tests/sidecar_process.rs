@@ -21,10 +21,6 @@ const SESSION_KEY: [u8; 32] = [0x5a; 32];
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the parent transcript intentionally keeps the full ordered process exchange visible"
-)]
 async fn authenticated_sidecar_crosses_a_real_process_boundary() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

@@ -36,7 +36,6 @@ const drain = async () => {
 
 beforeEach(async () => {
   vi.resetModules();
-  // The store, provider and cleanup must share the same module generation.
   fixture = await import("./worker-turn-launcher.test-support.js");
   await fixture.setupWorkerTurnLauncherTest();
 });
@@ -200,7 +199,6 @@ it("keeps required-profile execution current during workspace result publication
       stage.mockImplementationOnce((...args) => {
         const publication = stageResult(...args);
         try {
-          // Exercise the launcher's effect guard while the real writer awaits its commit.
           params.assertRunCurrent();
           setRuntimeConfigSnapshot({
             ...config,
@@ -308,7 +306,7 @@ it.each(["current", "revoked"] as const)(
         });
         expectCalls(1, createSandbox);
       } else {
-        await expect(sandbox).rejects.toThrow("placement authority changed");
+        await expect(sandbox).rejects.toThrow("placement changed");
         expectCalls(0, createSandbox);
       }
     } finally {

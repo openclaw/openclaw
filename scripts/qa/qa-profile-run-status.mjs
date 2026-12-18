@@ -1,4 +1,3 @@
-// The trusted workflow owns this diagnostic projection; it never attests QA evidence.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -9,7 +8,6 @@ const MAX_MATRIX_BYTES = 256 * 1024;
 const outcomes = new Set(["success", "failure", "cancelled", "skipped"]);
 const timeoutOutcomes = new Set(["none", "term", "kill"]);
 const compareText = (left, right) => (left < right ? -1 : left > right ? 1 : 0);
-// This CLI must run before candidate dependencies are available.
 const record = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const exitCode = (value) => (Number.isInteger(value) && value >= 0 && value <= 255 ? value : null);
 const timestamp = (value) =>
@@ -107,7 +105,6 @@ function collect() {
       for (let entry; (entry = directory.readSync()) !== null;) {
         entries.push(entry);
         if (entries.length > MAX_ARTIFACTS) {
-          // Never publish an enumeration-order-dependent partial inventory.
           entries = [];
           add(null, "artifact-limit");
           break;
@@ -120,12 +117,9 @@ function collect() {
     add(null, "input-unavailable");
   }
   entries.sort((left, right) => compareText(left.name, right.name));
-  // download-artifact extracts one match at the root without an artifact-name directory.
-  // Treat the whole root as one artifact; its status supplies the shard ID.
   const rootFiles = new Set(["qa-evidence.json", "qa-profile-run-status.json"]);
   const artifacts = entries.some((entry) => rootFiles.has(entry.name)) ? [null] : entries;
   for (const [index, entry] of artifacts.entries()) {
-    // Artifact names and payload prose are untrusted; publish only an ordinal and known IDs.
     const source = `artifact-${String(index + 1).padStart(3, "0")}`;
     if (entry && !entry.isDirectory()) {
       add(source, "invalid-artifact-directory");
@@ -257,7 +251,6 @@ function collect() {
     profile: env.QA_PROFILE,
     run: { id: env.GITHUB_RUN_ID, attempt: Number(env.GITHUB_RUN_ATTEMPT) },
     shards,
-    // Only the existing aggregate step owns this exit code. Missing output stays unknown.
     exitCode: /^(0|[1-9][0-9]{0,2})$/u.test(env.QA_EXIT_CODE ?? "")
       ? exitCode(Number(env.QA_EXIT_CODE))
       : null,
@@ -309,7 +302,6 @@ function collect() {
 try {
   collect();
 } catch {
-  // Raw parser/filesystem errors can contain downloaded names or payloads.
   console.error("::warning::QA profile diagnostics could not be retained.");
   console.error("[qa-profile-run-status] FAILED (exit 1)");
   process.exitCode = 1;

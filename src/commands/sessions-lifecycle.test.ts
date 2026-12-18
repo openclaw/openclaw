@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ExpectedCliError } from "../cli/expected-cli-error.js";
 import { getMockCallOutput } from "../cli/test-runtime-capture.js";
+import { createAbortError } from "../infra/abort-signal.js";
+import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createNonExitingRuntimeEnv } from "../test-utils/plugin-runtime-env.js";
 import { sessionsCompactCommand } from "./sessions-compact.js";
 import { sessionsLifecycleCommand } from "./sessions-lifecycle.js";
@@ -181,6 +183,27 @@ describe("sessions lifecycle commands", () => {
     },
   );
 
+  it("recovers only the requested missing session's pending archive without claiming a deletion", async () => {
+    const key = "agent:work:recover";
+    const archived = ["/state/recover.jsonl.deleted.123"];
+    respond({ session: null }, { ok: true, key, deleted: false, archived });
+
+    await run("delete", { keys: [key], agent: "work", json: true, yes: true });
+
+    expectMutation(2, "sessions.delete", { key, agentId: "work", expectedSessionId: null });
+    expectSuccess("delete", [result(key, "archive_recovered", { archived })]);
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  it("rejects an archive recovery reply that omits the deletion outcome", async () => {
+    const key = "agent:main:recover";
+    respond({ session: null }, { ok: true, key, archived: ["/state/recovered.jsonl"] });
+
+    await run("delete", { keys: [key], yes: true, json: true });
+
+    expectJson(failedDelete([failure(key, expect.stringContaining("archive-only recovery"))]));
+  });
+
   it("deletes archived sessions once with the Control UI gates", async () => {
     const key = "agent:main:archived";
     const worktreePreserved = {
@@ -333,6 +356,7 @@ describe("sessions lifecycle commands", () => {
       .mockResolvedValueOnce({ session: null })
       .mockResolvedValueOnce(described("agent:main:last", "session-2"))
       .mockResolvedValueOnce(described("agent:main:vanished", "session-3"))
+      .mockResolvedValueOnce({ ok: true, key: "agent:main:missing", deleted: false, archived: [] })
       .mockResolvedValueOnce(
         deleted("agent:main:first", { archived: ["/state/session-1.jsonl.deleted.123"] }),
       )
@@ -369,12 +393,13 @@ describe("sessions lifecycle commands", () => {
         failure("agent:main:vanished", expect.stringContaining("choose a valid key"), "not_found"),
       ]),
     );
-    expect(mocks.callGateway).toHaveBeenCalledTimes(9);
+    expect(mocks.callGateway).toHaveBeenCalledTimes(10);
+    expectMutation(7, "sessions.delete", { key: "agent:main:missing", expectedSessionId: null });
     expect(
       mocks.callGateway.mock.calls
         .filter(([method]) => method === "sessions.delete")
         .map((call) => call[2].key),
-    ).toEqual(["agent:main:first", "agent:main:last", "agent:main:vanished"]);
+    ).toEqual(["agent:main:missing", "agent:main:first", "agent:main:last", "agent:main:vanished"]);
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 
@@ -421,26 +446,22 @@ describe("sessions lifecycle commands", () => {
             },
           });
         }
-        await compact({ key });
-        expect(mocks.callGateway.mock.calls[0]?.[2]).toEqual({ key });
+        await compact({ key, agent: "work", maxLines: 200 });
+        const rpcParams = mocks.callGateway.mock.calls[0]?.[2];
+        expect(rpcParams).toEqual({ key, agentId: "work", maxLines: 200 });
         expect(mocks.callGateway.mock.calls[0]?.[1]).toMatchObject({ timeout: null });
         const output = `${joinedArgs("log")}${joinedArgs("error")}`;
-        for (const control of ["\u0007", "\u001b", "\r"]) {
-          expect(output).not.toContain(control);
-        }
+        const hasControl = ["\u0007", "\u001b", "\r"].some((c) => output.includes(c));
+        expect(hasControl).toBe(false);
         expect(output).not.toContain("\nnext");
-        if (outcome !== "degraded") {
-          expect(output).not.toContain("\n");
-        }
+        expect(output.includes("\n")).toBe(outcome === "degraded");
         if (outcome === "compacted" || outcome === "degraded") {
           expect(runtime.exit).not.toHaveBeenCalled();
           expect(output).toContain("243868");
           expect(output).toContain("34941");
           expect(output.includes("degraded summary")).toBe(outcome === "degraded");
         }
-        if (outcome !== "throw") {
-          expect(output).toContain("agent:main:notes\\nnext");
-        }
+        expect(output.includes("agent:main:notes\\nnext")).toBe(outcome !== "throw");
         if (["noop", "failed", "throw"].includes(outcome)) {
           expect(output).toContain("detail\\rnext");
         }
@@ -498,15 +519,16 @@ describe("sessions lifecycle commands", () => {
       expect(joinedArgs("error")).toContain("Compaction failed");
     });
 
-    it("forwards agentId and maxLines to the RPC params", async () => {
-      respond({ ok: true, key: "agent:work:main", compacted: true, kept: 200 });
-      await compact({ key: "agent:work:main", agent: "work", maxLines: 200 });
-      expect(mocks.callGateway).toHaveBeenCalledExactlyOnceWith(
-        "sessions.compact",
-        expect.anything(),
-        { key: "agent:work:main", agentId: "work", maxLines: 200 },
-        expect.anything(),
-      );
+    it("settles an interrupted wait with the canonical abort and no failure output", async () => {
+      const scope = new AsyncWorkScope();
+      const reason = new Error("interrupted");
+      mocks.callGateway.mockImplementationOnce(async () => {
+        scope.beginClose(reason);
+        throw createAbortError("gateway request aborted for sessions.compact");
+      });
+      await expect(scope.run(() => compact())).rejects.toBe(reason);
+      expect(joinedArgs("log") + joinedArgs("error")).toBe("");
+      await scope.drain();
     });
   });
 });

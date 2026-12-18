@@ -43,6 +43,7 @@ actor GatewayConnection: Observable {
     nonisolated static let operatorClientCaps = [
         OpenClawGatewayClientCapability.agentKind,
         OpenClawGatewayClientCapability.inlineWidgets,
+        OpenClawGatewayClientCapability.personalSessionPins,
         OpenClawGatewayClientCapability.modelSelectionPolicy,
         OpenClawGatewayClientCapability.ultrafast,
         OpenClawGatewayClientCapability.usageRefreshing,
@@ -57,6 +58,8 @@ actor GatewayConnection: Observable {
         let deviceAuthGatewayID: String?
         let revision: UInt64?
         let browserSession: GatewayBrowserSession?
+        /// The OpenClaw ID operator tunnel serving this route; its generation is `routeAuthority`.
+        let openClawIDSession: WebSocketSessionBox?
 
         init(
             config: Config,
@@ -64,7 +67,8 @@ actor GatewayConnection: Observable {
             routeAuthority: UInt64?,
             deviceAuthGatewayID: String? = nil,
             revision: UInt64? = nil,
-            browserSession: GatewayBrowserSession? = nil)
+            browserSession: GatewayBrowserSession? = nil,
+            openClawIDSession: WebSocketSessionBox? = nil)
         {
             self.config = config
             self.tls = tls
@@ -72,6 +76,7 @@ actor GatewayConnection: Observable {
             self.deviceAuthGatewayID = deviceAuthGatewayID
             self.revision = revision
             self.browserSession = browserSession
+            self.openClawIDSession = openClawIDSession
         }
     }
 
@@ -87,6 +92,7 @@ actor GatewayConnection: Observable {
         let tls: GatewayTLSRoute?
         let deviceAuthGatewayID: String?
         let browserSession: GatewayBrowserSession?
+        let isOpenClawIDTunnel: Bool
         let activationOwnershipFingerprint: String?
 
         fileprivate init(
@@ -103,6 +109,7 @@ actor GatewayConnection: Observable {
             self.tls = endpoint.tls
             self.deviceAuthGatewayID = endpoint.deviceAuthGatewayID
             self.browserSession = endpoint.browserSession
+            self.isOpenClawIDTunnel = endpoint.openClawIDSession != nil
             self.activationOwnershipFingerprint = GatewayConnection.activationOwnershipFingerprint(
                 config: endpoint.config,
                 browserSession: endpoint.browserSession,
@@ -253,13 +260,26 @@ actor GatewayConnection: Observable {
     /// that epoch prevents delayed pushes from entering a replacement socket.
     private(set) var socketGenerationState = GatewaySocketGenerationState()
 
-    private var subscribers: [UUID: AsyncStream<PushDelivery>.Continuation] = [:]
+    private struct Subscriber {
+        let continuation: AsyncStream<PushDelivery>.Continuation
+        let matches: @Sendable (EventFrame) -> Bool
+        var droppedCount = 0
+    }
+
+    private var subscribers: [UUID: Subscriber] = [:]
     #if DEBUG
     private var subscriberWaitersForTesting: [CheckedContinuation<Void, Never>] = []
     #endif
     var realtimeTalkSubscribers: [UInt64: [UUID: AsyncStream<PushDelivery>.Continuation]] = [:]
     var lastSnapshot: HelloOk? {
         didSet { self.publishConnectedServerLease() }
+    }
+
+    /// Whether the connected Gateway granted `scope` (admin grants all). A hello without a scope
+    /// list predates scope reporting and is treated as granting it, as before.
+    func grantsScope(_ scope: String) -> Bool {
+        guard let scopes = self.lastSnapshot?.advertisedOperatorScopes() else { return true }
+        return scopes.contains(scope) || scopes.contains("operator.admin")
     }
 
     nonisolated var connectedEndpointRevision: UInt64? {
@@ -393,6 +413,7 @@ actor GatewayConnection: Observable {
         params: [String: AnyCodable]?,
         timeoutMs: Double? = nil,
         retryTransportFailures: Bool = true,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> Data
     {
         let shutdownGeneration = shutdownGeneration
@@ -410,11 +431,18 @@ actor GatewayConnection: Observable {
             generation: self.routeGeneration,
             activationBindingKey: self.configuredConnection?.activationBindingKey)
 
+        if retryRejectedConnection, await client.rejectedCredentialsAreFinal {
+            try await client.connect()
+            try self.requireCurrentShutdownGeneration(shutdownGeneration)
+        }
         do {
             return try await client.request(method: method, params: params, timeoutMs: timeoutMs)
         } catch {
             try Task.checkCancellation()
             if GatewayCompatibilityIssue(error: error) != nil { throw error }
+            // Rejected credentials are not a transport failure: retries and local recovery would
+            // resend them into the gateway's auth rate limit.
+            if await client.rejectedCredentialsAreFinal { throw error }
             if let tlsError = error as? GatewayTLSValidationError,
                let replacement = try await self.renewLearnedPin(
                    after: tlsError.failure, route: route, shutdownGeneration: shutdownGeneration)
@@ -570,10 +598,18 @@ actor GatewayConnection: Observable {
                 // Preserve the authoritative rejection before a later retry can
                 // replace update guidance with an unrelated transport failure.
                 if GatewayCompatibilityIssue(error: error) != nil { throw error }
+                if await self.configuredClientRejectedCredentials() { throw error }
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    /// True while the configured channel holds a final token or password rejection. It clears
+    /// when new credentials replace the channel or an explicit connect succeeds.
+    func configuredClientRejectedCredentials() async -> Bool {
+        guard let client = self.configuredConnection?.client else { return false }
+        return await client.rejectedCredentialsAreFinal
     }
 
     /// Route-bound requests never reconfigure or retry on another endpoint.
@@ -770,8 +806,11 @@ extension GatewayConnection {
     /// socket. The read-only health preflight intentionally uses the ordinary
     /// recovery path so a fresh local Gateway can start and a remote tunnel can
     /// recover before onboarding freezes the successful physical connection.
-    func acquireServerLease() async throws -> ServerLease {
-        try await self.acquireServerLease(timeoutMs: 15000, retryTransportFailures: true)
+    func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> ServerLease {
+        try await self.acquireServerLease(
+            timeoutMs: 15000,
+            retryTransportFailures: true,
+            retryRejectedConnection: retryRejectedConnection)
     }
 
     /// Captures the currently connected physical socket without probing or
@@ -793,6 +832,7 @@ extension GatewayConnection {
     func acquireServerLease(
         timeoutMs: Double,
         retryTransportFailures: Bool,
+        retryRejectedConnection: Bool = false,
         preflightRoute: Route? = nil) async throws -> ServerLease
     {
         let shutdownGeneration = self.shutdownGeneration
@@ -801,6 +841,7 @@ extension GatewayConnection {
             params: nil,
             timeoutMs: timeoutMs,
             retryTransportFailures: retryTransportFailures,
+            retryRejectedConnection: retryRejectedConnection,
             preflightRoute: preflightRoute)
         try self.requireCurrentShutdownGeneration(shutdownGeneration)
         let endpoint = try await currentEndpoint()
@@ -1022,13 +1063,14 @@ extension GatewayConnection {
             throw CancellationError()
         }
         let activationBindingKey = self.activationBindingKeyProvider()
-        let sessionBox = self.sessionProvider(browserSession == nil ? endpoint.tls : nil) ?? browserSession.map { _ in
-            WebSocketSessionBox(session: GatewayTLSPinningSession(
-                params: GatewayTLSParams(
-                    required: true, expectedFingerprint: nil, allowTOFU: false, storeKey: nil),
-                allowsRedirects: false,
-                allowsStoredCredentials: false))
-        }
+        let sessionBox = endpoint.openClawIDSession ??
+            self.sessionProvider(browserSession == nil ? endpoint.tls : nil) ?? browserSession.map { _ in
+                WebSocketSessionBox(session: GatewayTLSPinningSession(
+                    params: GatewayTLSParams(
+                        required: true, expectedFingerprint: nil, allowTOFU: false, storeKey: nil),
+                    allowsRedirects: false,
+                    allowsStoredCredentials: false))
+            }
         let client = GatewayChannelActor(
             url: config.url,
             token: browserSession == nil ? config.token : nil,
@@ -1198,15 +1240,17 @@ extension GatewayConnection {
         }
     }
 
+    @discardableResult
     func _test_handlePush(
         _ push: GatewayPush,
         routeGeneration: UInt64? = nil,
-        socketGeneration: UInt64)
+        socketGeneration: UInt64) -> [Int]
     {
         self.handle(
             push: push,
             routeGeneration: routeGeneration ?? self.routeGeneration,
             socketGeneration: socketGeneration)
+        return self.subscribers.values.map(\.droppedCount).sorted()
     }
 
     func _test_handleDisconnect(
@@ -1378,15 +1422,19 @@ extension GatewayConnection {
         return self.cachedGatewayVersion()
     }
 
-    func subscribe(bufferingNewest: Int = 100) -> AsyncStream<PushDelivery> {
+    func subscribe(
+        bufferingNewest: Int = 100,
+        matching: @escaping @Sendable (EventFrame) -> Bool = { _ in true }) -> AsyncStream<PushDelivery>
+    {
         let id = UUID()
         let snapshot = self.lastSnapshot
         let connection = self
         return AsyncStream(bufferingPolicy: .bufferingNewest(bufferingNewest)) { continuation in
+            let subscriber = Subscriber(continuation: continuation, matches: matching)
+            self.subscribers[id] = subscriber
             if let snapshot, let delivery = self.makePushDelivery(.snapshot(snapshot)) {
-                continuation.yield(delivery)
+                self.yield(delivery, to: id, subscriber: subscriber)
             }
-            self.subscribers[id] = continuation
             #if DEBUG
             let waiters = self.subscriberWaitersForTesting
             self.subscriberWaitersForTesting.removeAll()
@@ -1401,7 +1449,29 @@ extension GatewayConnection {
     }
 
     private func removeSubscriber(_ id: UUID) {
-        self.subscribers[id] = nil
+        guard let subscriber = self.subscribers.removeValue(forKey: id),
+              subscriber.droppedCount > 0 else { return }
+        // At most two content-free records per subscriber: first drop and lifetime total.
+        gatewayConnectionLogger.warning("push subscriber ended; dropped=\(subscriber.droppedCount, privacy: .public)")
+    }
+
+    private func yield(_ delivery: PushDelivery, to id: UUID, subscriber: Subscriber) {
+        switch subscriber.continuation.yield(delivery) {
+        case .dropped:
+            break
+        case .terminated:
+            self.removeSubscriber(id)
+            return
+        case .enqueued:
+            return
+        @unknown default:
+            return
+        }
+        // Only overflow mutates diagnostics; ordinary delivery does no logging work.
+        if subscriber.droppedCount < Int.max { self.subscribers[id]?.droppedCount += 1 }
+        if subscriber.droppedCount == 0 {
+            gatewayConnectionLogger.warning("push subscriber buffer overflow; further drops counted until termination")
+        }
     }
 
     func makePushDelivery(_ push: GatewayPush) -> PushDelivery? {
@@ -1451,8 +1521,8 @@ extension GatewayConnection {
             currentOwner: { [weak self] in
                 self?.publicationIsCurrent(lease, connected: false) == true
             })
-        for continuation in self.subscribers.values {
-            continuation.yield(delivery)
+        for (id, subscriber) in self.subscribers {
+            self.yield(delivery, to: id, subscriber: subscriber)
         }
     }
 
@@ -1476,8 +1546,11 @@ extension GatewayConnection {
             }
         }
         guard let delivery = self.makePushDelivery(push) else { return }
-        for (_, continuation) in self.subscribers {
-            continuation.yield(delivery)
+        for (id, subscriber) in self.subscribers {
+            // Filter only server events, before buffering. Snapshots, sequence gaps,
+            // and route/disconnect publications retain their delivery contracts.
+            if case let .event(event) = push, !subscriber.matches(event) { continue }
+            self.yield(delivery, to: id, subscriber: subscriber)
         }
         if case .event = push, let socketGeneration = self.socketGenerationState.activeGeneration {
             for (id, continuation) in self.realtimeTalkSubscribers[socketGeneration] ?? [:] {
@@ -1649,8 +1722,10 @@ extension GatewayConnection {
         thinking: String?,
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload],
+        useTalkSettings: Bool = false,
         runTimeoutMs: Int? = nil,
         requestTimeoutMs: Int? = nil,
+        replyToId: String? = nil,
         ifCurrentRoute route: Route? = nil,
         distinguishPreDispatchRouteChange: Bool = false) async throws -> OpenClawChatSendResponse
     {
@@ -1664,6 +1739,11 @@ extension GatewayConnection {
         guard expectedSessionSettings == nil || supportsSettingsCAS else {
             throw OpenClawChatTransportSendError.notDispatched
         }
+        let supportsTalkSettings = if useTalkSettings, let route {
+            await self.supportsServerCapability(.talkChatSettings, ifCurrentRoute: route) == true
+        } else {
+            false
+        }
         let request = OpenClawChatGatewayRequests.sendMessage(
             sessionKey: self.canonicalizeSessionKey(sessionKey),
             agentID: agentID,
@@ -1675,8 +1755,10 @@ extension GatewayConnection {
             thinking: thinking,
             idempotencyKey: idempotencyKey,
             attachments: attachments,
+            useTalkSettings: supportsTalkSettings,
             runTimeoutMs: runTimeoutMs,
-            requestTimeoutMs: requestTimeoutMs)
+            requestTimeoutMs: requestTimeoutMs,
+            replyToId: replyToId)
 
         let data = try await self.request(
             request,

@@ -6,12 +6,26 @@ import {
   cronRunLogEntryToDetail,
   cronRunRecordToRunLogEntry,
   cronRunRecordToTriggerEval,
+  cronRunStorageStatus,
   parseCronRunLogEntryObject,
   parseCronRunDetailJson,
 } from "./run-history-detail.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronRunRecord } from "./store/run-history.types.js";
 const BASE = { ts: 100, jobId: "history-job", action: "finished" } as const;
+
+it.each([
+  "cron: isolated agent setup timed out before runner start",
+  "cron: isolated agent run stalled before execution start",
+  "cron: agent setup timed out before runner start",
+  "cron: agent run stalled before execution start",
+])("retains timeout status in run history for %s", (error) => {
+  expect(cronRunStorageStatus({ status: "error", error })).toBe("timed_out");
+  expect(cronRunStorageStatus({ status: "error", error: `${error} (last phase: workspace)` })).toBe(
+    "timed_out",
+  );
+  expect(cronRunStorageStatus({ status: "error", error: `${error}-unrelated` })).toBe("failed");
+});
 
 it.each([
   { outcome: "no_change" },
@@ -90,6 +104,15 @@ it.each([
   expect(parse({ status, completionStatus: "partial", deliveryStatus })?.completionStatus).toBe(
     expected,
   );
+});
+
+it("keeps a failed condition check's unfired trigger through persisted history", () => {
+  const entry = cronRunLogEntryFromEvent(
+    { jobId: BASE.jobId, action: "finished", status: "error", error: "boom", triggerFired: false },
+    100,
+    undefined,
+  );
+  expect(cronRunRecordToRunLogEntry(recordFromEntry(entry))?.triggerFired).toBe(false);
 });
 
 it("keeps quiet-trigger recovery detail out of run history", () => {

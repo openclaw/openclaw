@@ -1,10 +1,3 @@
-/**
- * Session capability summary for `session_status`.
- *
- * The Gateway's `tools.effective` owner decides which tools a session exposes and why the
- * rest are missing; this module only asks it and renders the answer for the model, so an
- * absent tool reads as a session limit rather than a product limit.
- */
 import type { EffectiveToolInventoryResult } from "../tools-effective-inventory.types.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 
@@ -32,7 +25,13 @@ function summarizeSessionCapabilities(
     if (available.has(tool.id)) {
       continue;
     }
-    const reason = tool.reasons.map((entry) => entry.label).join("; ") || "Not loaded";
+    const reasons = tool.reasons.map((entry) =>
+      entry.kind === "profile" && entry.source ? `${entry.label} (${entry.source})` : entry.label,
+    );
+    if (tool.alsoAllowPath) {
+      reasons.push(`to allow one, add it to ${tool.alsoAllowPath}`);
+    }
+    const reason = reasons.join("; ") || "Not loaded";
     byReason.set(reason, [...(byReason.get(reason) ?? []), tool.id]);
   }
   const notices = inventory.notices?.map((notice) => notice.message);
@@ -58,7 +57,6 @@ export async function resolveSessionCapabilities(params: {
     });
     return summarizeSessionCapabilities(inventory);
   } catch (error) {
-    // Status stays useful without the inventory; the model sees that the check failed.
     return {
       checked: "unavailable",
       available: [],

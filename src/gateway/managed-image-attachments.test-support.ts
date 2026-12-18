@@ -150,7 +150,6 @@ export async function replaceTestSessionEntry(
   entry: { sessionId: string; updatedAt: number },
 ): Promise<void> {
   const { replaceSessionEntrySync } = await import("../config/sessions/session-accessor.js");
-  // Fixture seeding does not need the async entry writer's background maintenance.
   replaceSessionEntrySync(scope, entry);
 }
 
@@ -230,7 +229,6 @@ export function usePreparedManagedImageState(params: {
   beforeEach(() => params.resetMocks(stateDir));
   afterEach(async () => {
     await params.cleanupRecords({ stateDir, forceDeleteSessionRecords: true });
-    // Keep both database identities and their workers; discard only case-owned artifacts.
     const retained = new Set([
       "state",
       "sessions.sqlite",

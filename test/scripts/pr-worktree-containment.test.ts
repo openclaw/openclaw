@@ -17,6 +17,10 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  gitPathShimShellPrelude,
+  resolveGitOutsideFixtures,
+} from "./git-path-shim.test-support.js";
 import { createIndependentPrFixtureEnv } from "./pr-wrapper.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -26,10 +30,8 @@ const scripts = ["common", "worktree", "review"].map((name) =>
   join(process.cwd(), `scripts/pr-lib/${name}.sh`),
 );
 const describePosix = process.platform === "win32" ? describe.skip : describe;
-// Directly sourced helpers need the same Darwin heredoc protection as scripts/pr.
 const bash = process.platform === "darwin" ? "/bin/bash" : "bash";
 const execFileAsync = promisify(execFile);
-// Inject Git failures below the locked adapter covered by pr-worktree-provision.test.ts.
 const provisionWorktreeFixture =
   'provision_pr_worktree() { pr_git -C "$1" worktree add -- "$1/.worktrees/pr-$2" "temp/pr-$2"; }';
 
@@ -53,7 +55,6 @@ function commitFiles(root: string, message: string, files: Record<string, string
 function createFixture() {
   const template = (reviewFixtureTemplate ??= createReviewFixtureTemplate());
   const root = tempDirs.make("openclaw-pr-worktree-containment-");
-  // Copy complete history before worktrees exist; each case owns its fetch and refs.
   cpSync(template.root, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   git(root, "remote", "add", "origin", root);
   git(root, "fetch", "origin");
@@ -449,7 +450,6 @@ describePosix("scripts/pr worktree containment", () => {
     if (damage === "missing") {
       rmSync(backlink);
     } else {
-      // Inject EACCES so this guard is also exercised when tests run as root.
       writeFileSync(
         join(fixture.root, "deny-backlink.cjs"),
         [
@@ -798,13 +798,12 @@ describePosix("scripts/pr worktree containment", () => {
     const tools = join(fixture.root, "tools");
     const commandLog = join(fixture.root, "git-commands.log");
     mkdirSync(tools);
-    const realGit = spawnSync("bash", ["-c", "command -v git"], {
-      encoding: "utf8",
-    }).stdout.trim();
+    const realGit = resolveGitOutsideFixtures();
     writeFileSync(
       join(tools, "git"),
       [
         "#!/usr/bin/env bash",
+        gitPathShimShellPrelude(),
         'printf "%s\\n" "$1" >> "$GIT_COMMAND_LOG"',
         'if [ "${1:-}" = ls-files ] && [ "${3:-}" = --ignored ]; then',
         '  printf "ignored-query\\n" >> "$GIT_COMMAND_LOG"',

@@ -10,14 +10,12 @@ import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { fetchWithSsrFGuard, withStrictGuardedFetchMode } from "../infra/net/fetch-guard.js";
 import { normalizeHostname } from "../infra/net/hostname.js";
 import { isBlockedHostnameOrIp } from "../infra/net/ssrf.js";
-import { createImageProcessor, readImageMetadataFromHeader } from "../media/image-ops.js";
+import { readImageMetadataFromHeader } from "../media/image-header-metadata.js";
+import { createImageProcessor } from "../media/image-ops.js";
 import { monotonicNow } from "../shared/monotonic-time.js";
 import type { ControlUiLinkPreview } from "./control-ui-contract.js";
 
 const HTML_MAX_BYTES = 64 * 1024;
-// How many leading bytes to scan for a charset declaration (BOM, <meta
-// charset>, XML encoding, or Content-Type). Mirrors web-shared's scan width so
-// a decoder is chosen from a bounded, cross-chunk prefix while streaming.
 const CHARSET_SNIFF_SCAN_BYTES = 4096;
 const IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 const ICON_MAX_BYTES = 64 * 1024;
@@ -35,7 +33,6 @@ const principals = new WeakMap<object, number>();
 let nextPrincipal = 0;
 const cache = new Map<string, CacheEntry>();
 
-/** Public presentation only: never reuse browser credentials or private-network policy. */
 export function parseControlUiLinkPreviewUrl(value: unknown, base?: string): URL | null {
   if (typeof value !== "string" || !value.trim() || value.length > 2_048) {
     return null;
@@ -55,7 +52,6 @@ export function parseControlUiLinkPreviewUrl(value: unknown, base?: string): URL
   return url;
 }
 
-// A partial BOM must not let a contradictory HTTP charset pin the decoder.
 function isPartialBomPrefix(bytes: Uint8Array): boolean {
   if (bytes.byteLength === 1) {
     return bytes[0] === 0xef || bytes[0] === 0xff || bytes[0] === 0xfe;
@@ -83,9 +79,7 @@ interface PreviewExtractionState {
   parser: Parser;
 }
 
-// Recreate extraction when a declared charset requires replaying the sniff prefix.
 function createPreviewExtraction(): PreviewExtractionState {
-  // Parser callbacks run only after construction, once state is initialized.
   const state: PreviewExtractionState = {
     metadata: new Map<string, string>(),
     links: [],
@@ -147,9 +141,6 @@ async function readPageMetadata(
         onTimeout: undefined,
         cancel: (error) => reader.cancel(error),
         read: async (refreshTimeout) => {
-          // Parse immediately for early head completion, retaining a bounded prefix
-          // to replay if a charset declaration arrives after non-ASCII content.
-          // Keep fallback decoder state across chunks for split UTF-8 sequences.
           const sniffParts: Uint8Array[] = [];
           let sniffLen = 0;
           let decoder: TextDecoder | undefined;
@@ -174,14 +165,12 @@ async function readPageMetadata(
               sniffLen += take;
               const prefix = concatBytes(sniffParts, sniffLen);
               const charset = sniffCharset(response.headers.get("content-type"), prefix);
-              // A split BOM takes precedence over a contradictory HTTP header.
               if (charset && !isPartialBomPrefix(prefix)) {
                 try {
                   decoder = new TextDecoder(charset);
                 } catch {
                   decoder = new TextDecoder("utf-8");
                 }
-                // Discard metadata decoded under the earlier UTF-8 guess.
                 state = createPreviewExtraction();
                 state.parser.write(decoder.decode(prefix, { stream: true }));
                 feed = bounded.subarray(take, bounded.byteLength);
@@ -196,12 +185,10 @@ async function readPageMetadata(
         },
       });
     } finally {
-      // Do not await cancellation: a response-capture tee may still own its other branch.
       void reader.cancel().catch(() => undefined);
       reader.releaseLock();
     }
   }
-  // Resolve after parsing: the first base can follow the metadata it governs.
   const baseUrl = URL.parse(state.baseHref ?? "", finalUrl)?.href ?? finalUrl;
   const title =
     state.metadata.get("og:title") ?? state.metadata.get("twitter:title") ?? state.titleText;
@@ -225,7 +212,6 @@ async function readPageMetadata(
       continue;
     }
     const url = parseControlUiLinkPreviewUrl(attrs.href, baseUrl)?.href;
-    // Link previews carry raster/ICO only; the favicon proxy also sanitizes SVG icons.
     if (url && (allowSvgIcons || attrs.type !== "image/svg+xml") && !icons.includes(url)) {
       icons.push(url);
       if (icons.length === 2) {
@@ -259,14 +245,12 @@ async function fetchPreviewResource<T>(
         timeoutMs: REQUEST_TIMEOUT_MS,
         signal,
         init: { headers: { Accept: accept }, credentials: "omit" },
-        // This callback runs after DNS/transport preparation, immediately before every hop.
         beforeRequest: () => {
           signal.throwIfAborted();
           if (!isEnabled()) {
             throw new Error("Link previews disabled");
           }
         },
-        // Preserve the anonymous public URL contract on redirects as well as initial requests.
         resolveDispatcherPolicy: (target) => {
           if (
             !parseControlUiLinkPreviewUrl(target.href) ||
@@ -284,7 +268,6 @@ async function fetchPreviewResource<T>(
       await release();
     }
   } catch {
-    // Presentation failure never turns a usable browser-tab link into a failed tool result.
     return undefined;
   }
 }
@@ -362,7 +345,6 @@ async function loadPreview(
     ...(page?.icons ?? []),
     new URL("/favicon.ico", page?.finalUrl ?? url.href).href,
   ]);
-  // A page may advertise the same resource as its social image and favicon.
   const images = new Map<string, Promise<Buffer | undefined>>();
   const imageBytes = (target: string) => {
     let pending = images.get(target);
@@ -401,7 +383,6 @@ async function loadPreview(
     : {};
 }
 
-/** Anonymous requests, isolated to the requesting principal and owner revision. */
 export async function loadControlUiLinkPreview(
   url: URL,
   isEnabled: () => boolean,
@@ -425,7 +406,6 @@ export async function loadControlUiLinkPreview(
   if (loads.activeCount + loads.pendingCount >= 32) {
     return {};
   }
-  // Queue time belongs to the same deadline as network and image work.
   const signal = AbortSignal.timeout(PREVIEW_TIMEOUT_MS);
   const entry = {
     expiresAt: Number.POSITIVE_INFINITY,

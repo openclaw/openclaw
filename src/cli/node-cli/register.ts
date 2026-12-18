@@ -3,6 +3,7 @@ import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { loadDeviceIdentityIfPresentAsync } from "../../infra/device-identity-async.js";
 import { publicKeyRawBase64UrlFromPem } from "../../infra/device-identity.js";
+import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
 import { loadNodeHostConfig } from "../../node-host/config.js";
 import { defaultRuntime, writeRuntimeJson } from "../../runtime.js";
 import { inheritOptionFromParent } from "../command-options.js";
@@ -52,11 +53,13 @@ export function registerNodeCli(program: Command) {
   )
     .argument("<link>", "openclaw-node:// invitation link")
     .option("--service", "Install and run the node host as an OS service")
-    .option("--discovery-url <url>", "Discovery API origin (separate from the invitation link)")
+    .option(
+      "--discovery-url <url>",
+      "Discovery API origin (overrides the origin carried by the invitation link)",
+    )
     .option("--display-name <name>", "Override node display name")
     .action(async (link: string, opts, command: Command) => {
       try {
-        // Enrollment owns approval, saved-target persistence, and foreground/service startup.
         const { runNodeJoin } = await import("../../node-host/openclaw-id-join.js");
         await runNodeJoin(link, {
           service: opts.service,
@@ -113,6 +116,9 @@ export function registerNodeCli(program: Command) {
         const existing = await loadNodeHostConfig();
         gatewayOptions = resolveNodeGatewayOptions(opts, existing, pair);
       } catch (error) {
+        if (findStartupMaintenanceRequiredError(error)?.kind === "newer-schema") {
+          throw error;
+        }
         defaultRuntime.error(error instanceof Error ? error.message : String(error));
         defaultRuntime.exit(1);
         return;
@@ -179,7 +185,6 @@ export function registerNodeCli(program: Command) {
     .option("--identity <key>", "Identity key: primary, node, or shareExtension", "primary")
     .option("--json", "Output JSON", false)
     .action(async (opts: { json?: boolean; identity?: string }) => {
-      // SSH pairing probes must never mint an identity on a host that has not run the node host.
       const identityKey = opts.identity ?? "primary";
       if (!["primary", "node", "shareExtension"].includes(identityKey)) {
         const message = "identity must be primary, node, or shareExtension";

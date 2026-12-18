@@ -259,7 +259,6 @@ it("joins nested maintenance work before releasing the actual durable lease", as
   try {
     const outer = await withTestTimeout(entered.promise, 10_000, "maintenance child entry");
     expect(settled).not.toHaveBeenCalled();
-    // Drain admitted children without allowing new work through the escaped parent.
     await setImmediate();
     expect(() => outer.renew?.()).toThrow(/closed/);
     await expect(

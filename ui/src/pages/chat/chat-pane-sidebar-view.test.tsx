@@ -13,13 +13,12 @@ import { SidebarRegionView } from "./chat-pane-sidebar-view.tsx";
 import { getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { fitSidebarLayout, openSlot, setSidebarOpen } from "./sidebar-layout.ts";
 
-// The lazy region separately owns the successful right outlet's contents.
 afterEach(cleanupSolid);
 
 it("releases each mobile details mount when its host is replaced or removed", () => {
   const host = () => {
     const { pane } = createMountedPanes([]);
-    getPaneTestRuntime(pane).mergedChrome = true;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: true };
     const read = () => pane.render().layout!.region.mobileHost!;
     read().navigate({ area: "details" });
     return read;
@@ -92,7 +91,7 @@ it("retains loading contents, primary input and outlet through resize and collap
   expect(panel.querySelector("openclaw-panel-loading-skeleton")).toBe(placeholder);
   expect(placeholder.querySelector(".rows")).toBe(contents);
   const region = mounted.container.querySelector<HTMLElement>(".sidebar-region")!;
-  expect(region.style.getPropertyValue("--side-panel-width")).toBe("382px");
+  expect(region.style.getPropertyValue("--side-panel-width")).toBe("376px");
   const outlet = mounted.container.querySelector(".sidebar-region__right-runtime")!;
   const retainedPanel = document.createElement("iframe");
   outlet.append(retainedPanel);

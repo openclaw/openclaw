@@ -39,7 +39,6 @@ beforeAll(() => fs.appendFileSync(${JSON.stringify(receipt)}, JSON.stringify({
 }) + "\\n"));
 `,
     );
-    // Real extension setup, explicit order, and one worker reproduce cross-file cache reuse.
     fs.writeFileSync(
       config,
       `import { BaseSequencer } from "vitest/node";
@@ -60,7 +59,6 @@ export default extensions;
 `,
     );
     const env = testRunnerFixtureEnv({
-      // Reuse this runtime instead of staging Bun again under the fixture's isolated HOME.
       OPENCLAW_VITEST_RUNTIME: process.versions.bun ? "bun" : "node",
       ...(process.versions.bun ? { OPENCLAW_BUN_PATH: process.execPath } : {}),
       OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: local("module-cache"),

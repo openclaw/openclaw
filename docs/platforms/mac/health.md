@@ -42,6 +42,11 @@ still take precedence over a ready-looking connection.
 A missing HTTP status does not by itself mean a timeout. The app preserves
 the Gateway's reported check error.
 
+In **Debug**, the **Gateway** card shows **Ready** when the local Gateway
+confirms it can accept chat. A running Gateway that reports it cannot accept
+chat shows **Unavailable**. If startup timed out, **Gateway startup** in the
+details still shows that timeout after the Gateway recovers.
+
 ## How health refresh works
 
 The app calls the Gateway's `health` RPC over its existing WebSocket

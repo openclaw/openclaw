@@ -162,7 +162,7 @@ describe("parseSlashCommand", () => {
         textAliases: ["/inspect-session", "/inspect_session"],
         source: "native",
       }),
-      remoteCommand("dreaming"),
+      remoteCommand("maintenance"),
       remoteCommand("draft", {
         source: "skill",
         skillModelVisible: true,
@@ -173,7 +173,7 @@ describe("parseSlashCommand", () => {
       aliases: ["inspect_session"],
       executeLocal: false,
     });
-    expectParsedSlash("/dreaming", { name: "dreaming", executeLocal: false }, "");
+    expectParsedSlash("/maintenance", { name: "maintenance", executeLocal: false }, "");
     expectParsedSlash("/inspect_session", { name: "inspect-session" }, "");
     expect(getSkillCommandCompletions("dra").map((command) => command.name)).toEqual(["draft"]);
   });
@@ -190,6 +190,7 @@ describe("parseSlashCommand", () => {
     const expected = [{ name: "release_notes", skillDisplayName: "Mu\u0308nchen Notes" }];
     expect(getSkillCommandCompletions("M\u00dcNCHEN")).toMatchObject(expected);
     expect(getSkillCommandCompletions("release_n")).toMatchObject(expected);
+    expect(getSlashCommandCompletions("M\u00dcNCHEN")).toMatchObject(expected);
   });
 
   it.each([false, undefined])(

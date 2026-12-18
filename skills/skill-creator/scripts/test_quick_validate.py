@@ -44,6 +44,11 @@ metadata: |
 """.replace("\n---\n", "\n--- \t\n")
         with patch.object(quick_validate, "yaml", None):
             cases = [
+                ('"First line\n  second line" # comment', True),
+                ("'First line\n  it''s done' # comment", True),
+                ('|\n  "Literal opening quote', True),
+                ('"First line\n  # second line"', True),
+                ('"Done"\n  # plain comment', True),
                 ("Works without pyyaml\n  Use for notes.", True),
                 *[
                     (f"{header}\n  ---\n  Summarize meetings.\n  Use for notes.", True)
@@ -112,6 +117,7 @@ metadata: |
         content = """---
 name: invocable-skill
 description: A manually invoked skill
+version: 1.0.0
 user-invocable: true
 disable-model-invocation: true
 command-dispatch: tool

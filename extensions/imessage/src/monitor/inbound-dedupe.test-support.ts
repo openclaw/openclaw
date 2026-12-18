@@ -1,4 +1,3 @@
-// Imessage test support covers stale-backlog age fence behavior.
 import { describe, expect, it } from "vitest";
 import { IMESSAGE_STALE_INBOUND_THRESHOLD_MS, isStaleIMessageBacklog } from "./inbound-dedupe.js";
 import type { IMessagePayload } from "./types.js";

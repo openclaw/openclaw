@@ -10,7 +10,6 @@ import {
 } from "./config-runtime.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 
-/** Resolves connection and auth ownership exclusively from the private thread binding. */
 export async function resolveCodexBindingAppServerConnection(
   params: CodexBindingAppServerConnectionParams,
   discoverHomes: CodexCatalogHomeDiscovery | null,
@@ -29,8 +28,6 @@ export async function resolveCodexBindingAppServerConnection(
     : resolveCodexAppServerRuntimeOptions;
   let appServer = resolveRuntimeOptions(runtimeParams);
   if (usesSupervisionConnection) {
-    // Thread ids are connection-local. Every binding-owned operation must reject
-    // config drift before a copied id can reach another native Codex store.
     const persistedFingerprint =
       binding.pendingSupervisionBranch?.connectionFingerprint ??
       binding.appServerRuntimeFingerprint;
@@ -52,7 +49,6 @@ export async function resolveCodexBindingAppServerConnection(
       if (home) {
         home.assertCurrent();
         assertCurrent?.();
-        // A miss stays rejected; a match keeps current policy and selects only its native store.
         appServer = resolveRuntimeOptions(runtimeParams);
         appServer = {
           ...appServer,

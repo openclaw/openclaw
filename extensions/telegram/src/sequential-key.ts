@@ -1,4 +1,4 @@
-import type { Message, UserFromGetMe } from "grammy/types";
+import type { BotFullInfo, Message } from "grammy/types";
 import { parseExecApprovalCommandText } from "openclaw/plugin-sdk/approval-reply-runtime";
 import {
   listChatCommands,
@@ -19,6 +19,7 @@ import {
 } from "./bot/helpers.js";
 import { getPreparedTelegramPollAnswer } from "./poll-answer-context.js";
 import { hasTelegramQuestionCallbackPrefix } from "./question-callback-data.js";
+import { getPreparedTelegramWidgetQuery } from "./widgets/widget-query-context.js";
 
 const TELEGRAM_READ_ONLY_COMMAND_KEYS = new Set([
   "agents",
@@ -33,16 +34,11 @@ const TELEGRAM_READ_ONLY_COMMAND_KEYS = new Set([
   "whoami",
 ]);
 
-// Control-lane admission is an inspection/interrupt privilege, not a restatement of
-// `activeRunSafe`. `activeRunSafe` only says a command may execute while a turn is
-// active; it also covers session-mutating commands (`/new`, `/reset`, `/think`) whose
-// writes must stay ordered behind their own topic's pending input. `/approve` belongs
-// here because the run that requested the approval is holding its own lane.
 const TELEGRAM_ACTIVE_RUN_CONTROL_COMMAND_KEYS = new Set(["approve", "queue", "steer"]);
 
 type TelegramSequentialKeyContext = {
   chat?: { id?: number };
-  me?: UserFromGetMe;
+  me?: BotFullInfo;
   message?: Message;
   channelPost?: Message;
   editedMessage?: Message;
@@ -53,6 +49,7 @@ type TelegramSequentialKeyContext = {
     channel_post?: Message;
     edited_channel_post?: Message;
     callback_query?: { message?: Message; data?: string };
+    widget_query?: { chat?: { id?: number } };
     message_reaction?: {
       chat?: { id?: number; type?: string; is_forum?: boolean; is_direct_messages?: boolean };
       message_id?: number;
@@ -110,8 +107,6 @@ export function isTelegramControlLaneText(params: {
   rawText?: string;
   botUsername?: string;
 }): boolean {
-  // Live polling and webhook admission already have bot identity. In defensive pre-identity
-  // paths, accepting every @target admits foreign-bot commands; only canonical aborts fence.
   const abortCommandOptions = params.botUsername
     ? { botUsername: params.botUsername }
     : { targetedCommandMode: "pre-identity" as const };
@@ -154,14 +149,12 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
         ? `telegram:${entry.chat.id}`
         : `telegram:${entry.chat.id}:topic:${threadId}`;
     }
-    // Missing historical registry entries do no work, but keep duplicate answers
-    // for the same unknown poll together while the handler records the miss.
     return `telegram:poll:${pollId}`;
   }
   const msg = getTelegramSequentialMessage(ctx) ?? ctx.update?.callback_query?.message;
-  const chatId = msg?.chat?.id ?? ctx.chat?.id;
+  const chatId = msg?.chat?.id ?? ctx.chat?.id ?? ctx.update?.widget_query?.chat?.id;
   const chatLane = typeof chatId === "number" ? `telegram:${chatId}` : "telegram";
-  const rawText = msg?.text ?? msg?.caption;
+  const rawText = msg?.forward_origin ? undefined : (msg?.text ?? msg?.caption);
   const botUsername = ctx.me?.username;
   if (isTelegramControlLaneText({ rawText, botUsername })) {
     return `${chatLane}:control`;
@@ -182,8 +175,6 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
   ) {
     return `${chatLane}:approval`;
   }
-  // Partial ingress updates use the unknown lane. General-topic messages can
-  // omit both forum flags; retain the cached hint to prevent a base-lane/topic:1 race.
   const forumHint = msg?.chat
     ? resolveTelegramMessageForumFlagHint({
         chatType: msg.chat.type,
@@ -198,13 +189,19 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
   const threadSpec = msg?.chat
     ? resolveTelegramMessageThreadSpec(msg, forumHint ?? cachedForumFlag)
     : undefined;
-  const threadId =
+  const dmThreadId =
     threadSpec?.scope === "dm"
+      ? threadSpec.id
+      : !msg && update?.widget_query
+        ? getPreparedTelegramWidgetQuery(update)?.messageThreadId
+        : undefined;
+  const threadId =
+    threadSpec?.scope === "dm" || dmThreadId !== undefined
       ? shouldUseTelegramDmThreadSession({
-          dmThreadId: threadSpec.id,
+          dmThreadId,
           botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(ctx.me),
         })
-        ? threadSpec.id
+        ? dmThreadId
         : undefined
       : threadSpec?.id;
   if (typeof chatId === "number") {
@@ -221,7 +218,5 @@ export function getTelegramSequentialConstraints(
   if (ctx.update?.message_reaction && messageKey) {
     return messageKey;
   }
-  // Scoped reactions read the topic fact recorded by the message update they target.
-  // Bridge that exact message without serializing unrelated topics.
   return messageKey ? [key, messageKey] : key;
 }

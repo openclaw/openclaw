@@ -80,7 +80,7 @@ suite.define(() => {
       });
       await expect
         .poll(() =>
-          picker.locator(".header-search__toggle").evaluate((element) => element.matches(":focus")),
+          picker.locator(".header-search__input").evaluate((element) => element.matches(":focus")),
         )
         .toBe(true);
       const profile = picker.locator('[data-value="cloud:aws"]');
@@ -127,7 +127,7 @@ suite.define(() => {
 
     await model.click();
     await selectChatModelOption(page, "openai/gpt-5.6-luna");
-    await pollText(model).toContain("GPT-5.6 Luna");
+    await pollText(model.locator(".chat-controls__inline-select-label")).toBe("5.6 Luna");
     await pollAttribute(where, "data-cloud-profile").toBe("aws");
     await pollAttribute(where, "data-machine-class").toBe("fast");
     await pollDisabled(start).toBe(true);

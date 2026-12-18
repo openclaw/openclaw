@@ -1,5 +1,4 @@
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
-// Setup command registration: system-agent chat for configured systems, onboarding otherwise.
 import type { Command } from "commander";
 import { formatDocsLink } from "../../../packages/terminal-core/src/links.js";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
@@ -42,11 +41,11 @@ function addSystemAgentOptions(command: Command): Command {
     .option("--json", "Output system overview or onboarding summary as JSON", false);
 }
 
-/** Register the canonical `setup` command and its hidden retired-name alias. */
 export function registerSetupCommand(program: Command): void {
   const command = program
     .command("setup")
     .description("Chat with OpenClaw; onboard when setup is incomplete")
+    .option("--explain-error <text>", "Explain a redacted error locally without a model")
     .addHelpText(
       "after",
       () =>
@@ -67,6 +66,10 @@ export function registerSetupCommand(program: Command): void {
     .option("--team", "Create a coordinator with researcher, writer, and reviewer specialists")
     .option("--wizard", "Run interactive onboarding", false)
     .option(
+      "--terminal-path <launcher>",
+      "Expose an app-managed CLI in new terminals; do not run setup",
+    )
+    .option(
       "--baseline",
       "Create baseline config/workspace/session folders without onboarding",
       false,
@@ -85,9 +88,45 @@ export function registerSetupCommand(program: Command): void {
   registerOnboardRemoteOptions(command);
 
   addSystemAgentOptions(command).action(async (rawOptions, commandRuntime: Command) => {
-    const { defaultRuntime } = await import("../../runtime.js");
+    const { defaultRuntime, writeRuntimeJson } = await import("../../runtime.js");
     await runCommandWithRuntime(defaultRuntime, async () => {
       const options = rawOptions as Record<string, unknown>;
+      if (typeof options.explainError === "string") {
+        const unsupported = listExplicitOptionFlagsExcept(
+          commandRuntime,
+          new Set(["explainError", "json"]),
+        );
+        if (unsupported.length > 0) {
+          throw new Error(
+            "--explain-error cannot be combined with: " + unsupported.join(", ") + ".",
+          );
+        }
+        const { explainSystemAgentError } = await import("../../system-agent/error-explanation.js");
+        const reply = explainSystemAgentError(options.explainError);
+        if (options.json) {
+          writeRuntimeJson(defaultRuntime, { reply });
+        } else {
+          defaultRuntime.log(reply);
+        }
+        return;
+      }
+      if (options.terminalPath !== undefined) {
+        if (typeof options.terminalPath !== "string") {
+          throw new Error("--terminal-path requires an app-managed launcher path.");
+        }
+        const unsupported = listExplicitOptionFlagsExcept(
+          commandRuntime,
+          new Set(["terminalPath"]),
+        );
+        if (unsupported.length > 0) {
+          throw new Error(
+            "--terminal-path cannot be combined with: " + unsupported.join(", ") + ".",
+          );
+        }
+        const { installDesktopTerminalPath } = await import("../../daemon/terminal-cli.js");
+        defaultRuntime.log(await installDesktopTerminalPath(options.terminalPath, process.env));
+        return;
+      }
       const hasOnboardingFlag =
         listExplicitOptionFlagsExcept(commandRuntime, SYSTEM_AGENT_OPTION_NAMES).length > 0;
       const hasSystemAgentRequest = hasExplicitOptions(commandRuntime, ["message", "yes"]);
@@ -131,9 +170,7 @@ export function registerSetupCommand(program: Command): void {
   });
 
   addSystemAgentOptions(
-    program
-      .command("crestodian", { hidden: true }) // hidden alias
-      .description("Deprecated: use openclaw setup"),
+    program.command("crestodian", { hidden: true }).description("Deprecated: use openclaw setup"),
   ).action(async (options) => {
     const { defaultRuntime } = await import("../../runtime.js");
     await runCommandWithRuntime(defaultRuntime, async () => {

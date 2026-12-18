@@ -1,4 +1,3 @@
-// Covers process respawn behavior across supervisors.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -47,6 +46,7 @@ vi.mock("./container-environment.js", () => ({
 
 import {
   respawnGatewayProcessForUpdate,
+  resolveGatewayRestartDecision,
   restartGatewayProcessWithFreshPid,
 } from "./process-respawn.js";
 
@@ -76,6 +76,23 @@ it("does not respawn or schedule a launchd handoff while Doctor owns maintenance
     owner.release();
   }
 });
+
+it.each([undefined, "1"])(
+  "leaves launcher replacements to the launcher (NO_RESPAWN=%s)",
+  (noRespawn) => {
+    process.env.OPENCLAW_STATE_DIR = tempDirs.make("openclaw-respawn-launcher-");
+    if (noRespawn) {
+      process.env.OPENCLAW_NO_RESPAWN = noRespawn;
+    } else {
+      delete process.env.OPENCLAW_NO_RESPAWN;
+    }
+    process.env.OPENCLAW_LAUNCHER_IPC = "1";
+    expect(resolveGatewayRestartDecision()).toEqual({ mode: "supervised", supervisor: "launcher" });
+    expect(restartGatewayProcessWithFreshPid()).toEqual({ mode: "supervised", exitCode: 0 });
+    expect(respawnGatewayProcessForUpdate()).toEqual({ mode: "supervised", exitCode: 0 });
+    expect(spawnMock).not.toHaveBeenCalled();
+  },
+);
 
 afterEach(() => {
   envSnapshot.restore();
@@ -141,6 +158,7 @@ describe("restartGatewayProcessWithFreshPid", () => {
       LAUNCH_JOB_LABEL: "ai.openclaw.gateway",
     });
 
+    expect(resolveGatewayRestartDecision()).toEqual({ mode: "disabled", reason: "no-respawn" });
     expect(restartGatewayProcessWithFreshPid()).toEqual({ mode: "disabled" });
     expect(triggerOpenClawRestartMock).not.toHaveBeenCalled();
     expect(spawnMock).not.toHaveBeenCalled();

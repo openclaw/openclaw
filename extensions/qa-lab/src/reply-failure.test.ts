@@ -1,4 +1,3 @@
-// Qa Lab tests cover typed reply failure markers and independent leak detection.
 import { describe, expect, it } from "vitest";
 import { extractQaFailureReplyText, extractQaVisibleReplyLeakText } from "./reply-failure.js";
 

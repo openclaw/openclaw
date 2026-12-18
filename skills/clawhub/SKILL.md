@@ -1,6 +1,6 @@
 ---
 name: clawhub
-description: "Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
+description: "Find an integration when asked to install, connect, or set up an app. Search ClawHub for plugins by default, or skills and agent Templates when requested; add Templates; install, verify, update, uninstall, publish, or sync skills."
 ---
 
 # ClawHub
@@ -25,6 +25,23 @@ unavailable, use the CLI:
 openclaw plugins search "notion"
 ```
 
+For a named app in Control UI chat, ask ClawHub for its app recommendation.
+For example, for “install Gmail” use
+`message(action: "send", clawhub: {query: "Gmail", kind: "app"})`. Pass the app
+name, not the whole request; omit channel and target. Use
+`kind: "plugin"` for broad capabilities like “email automation”, even if the
+user says “install”. The card and verified outcome go to the chat. Omit `message` unless
+you have other information to share; don't guess or repeat the lookup result.
+
+An official plugin is offered only when its **title** names the requested
+app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions
+Gmail only in its description doesn't. Don't substitute a broad search hit
+or guess a package name.
+
+If an installed plugin needs its own sign-in, use the existing plugin card in this chat.
+If there is no card, show that plugin's exact package card once. Do not ask for app
+consent before provider sign-in succeeds.
+
 A discovery request does not authorize installation. Install only when the user
 asks.
 
@@ -36,17 +53,32 @@ When the user explicitly asks for a skill, search skills instead of plugins:
 openclaw skills search "postgres backups"
 ```
 
-Install when the user asks. Verify the selected skill first and report the result.
+Install only when the user asks. Copy the exact reference from the search
+result into both commands. Verify first and report the result. For an external
+`skills-sh:owner/repo/slug` reference, keep the repository in the reference
+and omit `--version` and `--tag`. Report an unscanned result as unscanned.
+
+For a new native ClawHub skill with no version requested, use the owner and slug.
 
 ```bash
-openclaw skills verify my-skill
-openclaw skills install my-skill
-openclaw skills install my-skill --version 1.2.3
+openclaw skills verify @owner/my-skill
+openclaw skills install @owner/my-skill
 ```
+
+For a specific native ClawHub release, use the same version in both commands.
+
+```bash
+openclaw skills verify @owner/my-skill --version 1.2.3
+openclaw skills install @owner/my-skill --version 1.2.3
+```
+
+For native skills, `verify` defaults to the installed version if present. For a
+new skill it checks the latest release, which can change before installation.
 
 ## Discover and add Templates
 
-Use **Pages → Templates** or fetch the public ClawHub registry:
+Use **Customize → Templates** (find **Customize** in **Pages** if unpinned),
+or fetch the public ClawHub registry:
 
 ```text
 GET https://clawhub.ai/api/v1/packages?family=template&limit=100
@@ -60,16 +92,18 @@ categories and representative entries with package names and short descriptions;
 distinguish category filters from categories with published entries. Discovery
 is read-only; the `plugins` tool searches plugins, not Templates.
 
-When asked to install a Template, select its published release in **Pages →
-Templates → Add**. The page requires **Settings → Labs → Templates**; public
-registry reads do not. Explain that prerequisite if disabled. Review workspace
+When asked to install a Template, select its published release in **Customize →
+Templates → Add**. Templates are available by default, without a Labs switch.
+An explicit `gateway.controlUi.experimental.templates: false` remains an advanced
+opt-out; ask the administrator to enable it if disabled. Public registry reads
+are independent of that setting. Review workspace
 files, skills/plugins, MCP servers, and automations, and complete required
 trust/capability consent. Verify the new agent and report any remaining setup.
 
 For a reviewed local package, use `openclaw templates inspect <path>`, then
 `openclaw templates add <path> --dry-run --json` to preview and
 `openclaw templates add <path>` to apply. The CLI accepts a local package directory
-or `CLAW.md` path, not ClawHub package coordinates. See
+or `CLAW.md` path, or a ClawHub Template reference (`@publisher/slug`). See
 [Template review and Add details](https://docs.openclaw.ai/cli/templates).
 
 ## Manage installed skills
@@ -81,8 +115,8 @@ openclaw skills update my-skill
 openclaw skills update --all
 ```
 
-Use `--global` with `install` or `update` to manage skills shared by all local
-agents.
+For skills shared by all local agents, use `--global` with `verify`, `install`
+and `update`.
 
 ## Remove an installed skill
 

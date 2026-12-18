@@ -1,5 +1,6 @@
 import {
   ErrorCodes,
+  GatewayErrorDetailCodes,
   GatewayProtocolRequestError,
   GatewayProtocolRequestTimeoutError,
   readMissingScopeError,
@@ -24,13 +25,27 @@ function hasGatewayErrorDetail(err: unknown, expectedCode: string, detailCode: s
   return code === expectedCode && asRecord(error.details)?.code === detailCode;
 }
 
-/** Identifies an expired process-local wizard session without parsing public copy. */
 export function isWizardNotFoundError(err: unknown): boolean {
   return hasGatewayErrorDetail(err, ErrorCodes.INVALID_REQUEST, WIZARD_NOT_FOUND_ERROR_CODE);
 }
 
 export function isSetupAdmissionBusyError(err: unknown): boolean {
   return hasGatewayErrorDetail(err, ErrorCodes.UNAVAILABLE, SETUP_ADMISSION_BUSY_ERROR_CODE);
+}
+
+export function isArchivedSessionLabelInUseError(error: unknown): boolean {
+  return hasGatewayErrorDetail(
+    error,
+    ErrorCodes.INVALID_REQUEST,
+    GatewayErrorDetailCodes.ARCHIVED_SESSION_LABEL_IN_USE,
+  );
+}
+
+export function isGatewayAccessDeniedError(error: unknown): boolean {
+  return (
+    Boolean(readMissingScopeError(error)) ||
+    (error instanceof GatewayProtocolRequestError && error.gatewayCode === ErrorCodes.FORBIDDEN)
+  );
 }
 
 export function isMissingOperatorReadScopeError(err: unknown): boolean {
@@ -51,12 +66,22 @@ export async function formatMissingOperatorReadScopeMessage(
     const errors = await import("./permission-error.ts");
     return errors.formatMissingOperatorReadScopeMessage(feature);
   } catch {
-    // Keep the Gateway denial visible if the optional error catalog cannot load.
     return fallback;
   }
 }
 
-/** Retry only a typed deadline or an explicitly retryable rejection of this read. */
+export function isGatewaySessionTargetChangedError(
+  error: GatewayProtocolRequestError,
+  method: string,
+): boolean {
+  const details = asRecord(error.details);
+  return (
+    error.gatewayCode === ErrorCodes.INVALID_REQUEST &&
+    details?.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED" &&
+    details.method === method
+  );
+}
+
 export function isRetryableGatewayReadError(
   error: unknown,
   method: string,

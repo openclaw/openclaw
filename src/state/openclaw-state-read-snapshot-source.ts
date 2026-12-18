@@ -42,6 +42,7 @@ import {
   captureOpenClawStateDatabaseReadAdmission,
   openClawStateDatabaseCache,
 } from "./openclaw-state-db-cache.js";
+import { isStatePostgres } from "./openclaw-state-db-engine.js";
 import { existingPathOrUndefined } from "./openclaw-state-db.paths.js";
 import { recoverOpenClawStateRollbackJournal } from "./openclaw-state-ownership.js";
 import { captureOpenClawStateReadWorkerContext } from "./openclaw-state-worker-context.js";
@@ -54,7 +55,6 @@ export type StateReadSnapshotSource = {
   postgresSnapshot?: string;
 };
 
-/** Own physical snapshot preparation until the enclosing read scope drains its readers. */
 export async function prepareOpenClawStateReadSnapshotSource({
   pathname,
   env,
@@ -96,7 +96,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
   const retainSource = (location: AsyncPreparedSqliteReadOnlyLocation) => {
     prepared = location;
     family = location.privateFamily;
-    // Callers key prepared reads and discovery caches by this scope's source identity.
     source = {
       location: location.location,
       cleanupRoot: location.cleanupRoot,
@@ -125,7 +124,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
         expectedSourceIdentity: preserveSourceArtifacts ? captured.identity : undefined,
         reuse: true,
       });
-      // Sync readers must publish the same source without waiting for a Promise reaction.
       materialization = mapRetainedOperation(preparation, (location) => {
         retainSource(location);
         admissionSignal.throwIfAborted();
@@ -140,7 +138,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
     const admissionDeadline = performance.now() + (admissionTimeoutMs ?? 0);
     let nextWaitLog = 0;
     try {
-      // Wait only before capturing private bytes; callbacks and cleanup must never replay.
       admission = await acquireWithWait({
         acquire: capture,
         shouldRetry: (error) => {
@@ -202,7 +199,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
             path: filePath,
             fingerprint: statSync(filePath, { bigint: true }),
           }));
-          // Crash recovery on DELETE-journal filesystems writes before ownership checks; inspect a copy first.
           preparation = startSqliteReadOnlyLocationAsync(pathname, {
             preserveSourceArtifacts: true,
             signal: admissionSignal,
@@ -221,10 +217,8 @@ export async function prepareOpenClawStateReadSnapshotSource({
           expectedSourceIdentity: admission.identity,
           reuse: true,
         });
-        // A borrowed image settles at once, so cancellation has not been observed yet.
         admissionSignal.throwIfAborted();
       } else if (artifactPreserving) {
-        // Share only the retained read producer, never a generic mutable snapshot lease.
         preparation = startSqliteReadOnlyLocationAsync(pathname, {
           preserveSourceArtifacts: true,
           signal: admissionSignal,
@@ -232,7 +226,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
           reuse: true,
         });
         prepared = await preparation.result;
-        // A borrowed image settles at once, so cancellation has not been observed yet.
         admissionSignal.throwIfAborted();
       } else {
         prepared = await prepareSqliteReadOnlyLocation(pathname, {
@@ -248,7 +241,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
       try {
         releaseSource?.();
         if (preparation) {
-          // A rejected retained producer still owns its child and unpublished directory.
           await preparation.startClose().result;
         } else if (prepared && !(await prepared.cleanupAsync())) {
           throw new SqliteSnapshotCleanupError("Shared-state snapshot preparation cleanup failed");
@@ -260,10 +252,9 @@ export async function prepareOpenClawStateReadSnapshotSource({
           error,
         );
       }
-      throw new Error(
-        `Cannot read shared state for discovery: ${pathname}. Retry after the current state operation completes. ${String(error)}`,
-        { cause: error },
-      );
+      throw new Error(`Cannot read shared state for discovery: ${pathname}. ${String(error)}`, {
+        cause: error,
+      });
     }
   }
   return {
@@ -277,6 +268,9 @@ export async function prepareOpenClawStateReadSnapshotSource({
     },
     readSource: (): StateReadSnapshotSource | undefined => {
       if (lazy) {
+        if (isStatePostgres()) {
+          return undefined;
+        }
         const pending = startLazySource();
         if (pending) {
           const pause = new Int32Array(new SharedArrayBuffer(4));
@@ -308,13 +302,14 @@ export async function prepareOpenClawStateReadSnapshotSource({
     },
     prepareSource: lazy
       ? async () => {
-          await startLazySource()?.result;
+          if (!isStatePostgres()) {
+            await startLazySource()?.result;
+          }
         }
       : undefined,
     forkSource: async (signal?: AbortSignal) => {
       const forkSignal = signal ? AbortSignal.any([signal, admissionSignal]) : admissionSignal;
       forkSignal.throwIfAborted();
-      // Join an accepted capture, but do not force unused lazy reports to acquire bytes.
       await materialization?.result;
       forkSignal.throwIfAborted();
       if (!prepared || !family) {
@@ -336,7 +331,6 @@ export async function prepareOpenClawStateReadSnapshotSource({
         admissionSignal.throwIfAborted();
         assertHostAdmission();
         admission?.assertCurrent();
-        // The private ownership verdict belongs only to this unchanged crashed source.
         for (const file of recoverySource) {
           if (
             !sameFileMutationFingerprint(file.fingerprint, statSync(file.path, { bigint: true }))

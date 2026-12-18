@@ -27,7 +27,152 @@ const telegramRegistry = createTestRegistry([
   { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
 ]);
 
+it("preserves the remembered channel's priority for global-only owner lists", async () => {
+  const { discordPlugin } = await loadBundledPluginFacade<{ discordPlugin: ChannelPlugin }>({
+    pluginId: "discord",
+    artifactBasename: "api.ts",
+  });
+  const cfg: OpenClawConfig = {
+    commands: { ownerAllowFrom: ["telegram:123456789", "discord:user:987654321098765432"] },
+    channels: {
+      telegram: { botToken: "telegram-token" },
+      discord: { token: "discord-token" },
+    },
+  };
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
+      { pluginId: "discord", plugin: discordPlugin, source: "test" },
+    ]),
+  );
+  expect(
+    await resolveProactiveDeliveryTargetWithSessionRoute({
+      cfg,
+      agentId: "main",
+      entry: {
+        sessionId: "remembered-discord-owner",
+        updatedAt: 1,
+        chatType: "direct",
+        delivery: {
+          kind: "external",
+          route: {
+            channel: "discord",
+            accountId: "default",
+            target: { to: "user:987654321098765432" },
+          },
+          context: { channel: "discord", accountId: "default", to: "user:987654321098765432" },
+          origin: { provider: "discord", accountId: "default", to: "user:987654321098765432" },
+        },
+      },
+    }),
+  ).toMatchObject({ channel: "discord", to: "user:987654321098765432", chatType: "direct" });
+});
+
 afterEach(() => restoreActivePluginRegistrySnapshot(registrySnapshot));
+
+it("routes a configured owner through the selected account without reusing another account's DM", async () => {
+  const cfg: OpenClawConfig = {
+    commands: { ownerAllowFrom: ["account:telegram:secondary:1234567890"] },
+    channels: {
+      telegram: {
+        accounts: {
+          primary: { botToken: "primary-token" },
+          secondary: { botToken: "secondary-token" },
+        },
+      },
+    },
+  };
+  setActivePluginRegistry(telegramRegistry);
+  expect(
+    await resolveProactiveDeliveryTargetWithSessionRoute({ cfg, agentId: "main" }),
+  ).toMatchObject({
+    channel: "telegram",
+    accountId: "secondary",
+    to: "telegram:1234567890",
+    chatType: "direct",
+  });
+  expect(await hasResolvableProactiveOwnerRoute({ cfg, policy: { accountId: "primary" } })).toBe(
+    false,
+  );
+});
+
+it.each([
+  {
+    name: "earlier account owner",
+    owners: ["account:telegram:secondary:222", "telegram:111"],
+    accountId: "secondary",
+    to: "telegram:222",
+  },
+  {
+    name: "earlier global owner",
+    owners: ["telegram:111", "account:telegram:secondary:222"],
+    accountId: "primary",
+    to: "telegram:111",
+  },
+  {
+    name: "explicit account policy",
+    owners: ["account:telegram:secondary:222", "telegram:111"],
+    policy: { accountId: "primary" },
+    accountId: "primary",
+    to: "telegram:111",
+  },
+  {
+    name: "global owner without a session",
+    owners: ["telegram:111", "account:telegram:secondary:222"],
+    session: false,
+    accountId: "primary",
+    to: "telegram:111",
+  },
+  {
+    name: "account owner without a session",
+    owners: ["account:telegram:secondary:222", "telegram:111"],
+    session: false,
+    accountId: "secondary",
+    to: "telegram:222",
+  },
+])(
+  "preserves configured owner order for $name",
+  async ({ owners, policy, session, accountId, to }) => {
+    const cfg: OpenClawConfig = {
+      commands: { ownerAllowFrom: owners },
+      channels: {
+        telegram: {
+          defaultAccount: "primary",
+          accounts: {
+            primary: { botToken: "primary-token" },
+            secondary: { botToken: "secondary-token" },
+          },
+        },
+      },
+    };
+    setActivePluginRegistry(telegramRegistry);
+    expect(
+      await resolveProactiveDeliveryTargetWithSessionRoute({
+        cfg,
+        agentId: "main",
+        policy,
+        entry:
+          session === false
+            ? undefined
+            : {
+                sessionId: "owner-route-primary",
+                updatedAt: 1,
+                chatType: "direct",
+                delivery: {
+                  kind: "external",
+                  route: {
+                    channel: "telegram",
+                    accountId: "primary",
+                    target: { to: "telegram:111" },
+                  },
+                  context: { channel: "telegram", accountId: "primary", to: "telegram:111" },
+                  origin: { provider: "telegram", accountId: "primary", to: "telegram:111" },
+                },
+              },
+      }),
+    ).toMatchObject({ channel: "telegram", accountId, to, chatType: "direct" });
+  },
+);
 
 it.each([
   { scope: "active", name: "prefixed owner", ownerAllowFrom: ["telegram:1234567890"] },

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
 import type {
   ModelAuthStatusProvider,
@@ -9,6 +10,7 @@ import type {
 import {
   buildModelProviderCards,
   buildUnconfiguredProviderOptions,
+  listAgentUtilityOverrides,
   type DefaultModelSelection,
   modelCatalogRef,
   readModelProviderConfig,
@@ -312,6 +314,27 @@ it.each([
     ],
   },
   {
+    name: "filters an unselected model by global base readiness without alternatives",
+    models: [
+      model("global-ready", {
+        available: false,
+        defaultModelRuntimes: {
+          base: { agentRuntime: { id: "openclaw", source: "model" }, available: true },
+          alternatives: [],
+        },
+      }),
+      model("scoped-only-ready", {
+        available: true,
+        defaultModelRuntimes: {
+          base: { agentRuntime: { id: "openclaw", source: "model" }, available: false },
+          alternatives: [],
+        },
+      }),
+    ],
+    selection: modelSelection("openai/saved"),
+    expected: ["openai/global-ready", "openai/saved"],
+  },
+  {
     name: "preserves alias-valued and bare model defaults",
     models: [model("claude-opus", { provider: "anthropic", alias: "Opus", available: true })],
     selection: modelSelection("opus", ["unknown-model"]),
@@ -408,6 +431,9 @@ it("reads string and object defaults and preserves disabled utility", () => {
   });
   expect(read({ model: "openai/main" }).defaults).toEqual(modelSelection("openai/main"));
   expect(read({ utilityModel: "" }).defaults.utilityModel).toBe("");
+  expect(read({ subagents: { model: "openai/runner" } }).defaults.subagentModel).toBe(
+    "openai/runner",
+  );
 });
 
 it("offers only unconfigured providers with quick API-key setup", () => {
@@ -467,4 +493,54 @@ it("uses Gateway presentation ahead of auth and usage labels, retaining provider
     providerIcon,
     modelCount: 1,
   });
+});
+
+it("prefers the selected key’s presentation over the first model and first config", () => {
+  const configProviders = [
+    { key: "anthropic", hasApiKey: false, providerName: "First config" },
+    { key: "claude-cli", hasApiKey: true, providerName: "Second config" },
+  ];
+  const models = [
+    model("first", { provider: "claude-cli", providerName: "First model" }),
+    model("second", { provider: "anthropic", providerName: "Second model" }),
+  ];
+  const providerPresentations = {
+    anthropic: { providerName: "Canonical" },
+    "claude-cli": { providerName: "Selected" },
+  };
+  expect(build([], { configProviders, models, providerPresentations })).toMatchObject([
+    { id: "anthropic", configKey: "claude-cli", displayName: "Selected" },
+  ]);
+  expect(build([], { configProviders, models })).toMatchObject([{ displayName: "First model" }]);
+  expect(build([], { configProviders })).toMatchObject([{ displayName: "First config" }]);
+});
+
+it("keeps the auth label when the first model has no presentation", () => {
+  const providerIcon = { source: "asset", url: "/provider-icon/later" } as const;
+  const cards = build([provider("openai", { displayName: "Auth label" })], {
+    models: [model("first"), model("second", { providerName: "Later", providerIcon })],
+    configProviders: [{ key: "openai", hasApiKey: false, providerName: "Config", providerIcon }],
+  });
+  const card = expectDefined(cards[0], "Expected the OpenAI provider card");
+  expect(card.displayName).toBe("Auth label");
+  expect(card.providerIcon).toBeUndefined();
+});
+
+it("lists agents with their own utility model or fallbacks and what they select", () => {
+  const config = {
+    agents: {
+      defaults: { utilityModel: "openai/gpt-5-mini" },
+      entries: {
+        forge: { utilityModel: { primary: "anthropic/claude-sonnet-4-6", fallbacks: ["a/b"] } },
+        quiet: { utilityModel: "" },
+        backup: { utilityModel: { fallbacks: ["a/b", "c/d"] } },
+      },
+    },
+  };
+  const agents = ["forge", "quiet", "backup", "scout"].map((id) => ({ id, name: id }));
+  expect(listAgentUtilityOverrides(config, agents)).toEqual([
+    { agentId: "forge", label: "forge", model: "anthropic/claude-sonnet-4-6", fallbacks: ["a/b"] },
+    { agentId: "quiet", label: "quiet", model: "", fallbacks: [] },
+    { agentId: "backup", label: "backup", model: undefined, fallbacks: ["a/b", "c/d"] },
+  ]);
 });

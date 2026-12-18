@@ -28,7 +28,7 @@ afterEach(resetTranscriptTestDom);
 const settings = {
   thinking: ["thinkingLevel", { thinkingLevel: "high" }, { thinking: "high" }],
   speed: ["fastMode", { fastMode: true, effectiveFastMode: true }, { fast: "true" }],
-  context: ["contextWindow", { contextWindow: "128k" }, { context: "true" }],
+  context: ["contextWindow", { contextWindow: "128k" }, { context: "Context window: 128K" }],
 } as const;
 const model: ModelCatalogEntry = {
   id: "fixture-model",
@@ -117,8 +117,8 @@ it.each([
         thinking: effort?.dataset.chatThinkingValue,
         fast: effort?.dataset.chatFastMode,
         context: container
-          .querySelector("[data-chat-context-window-toggle]")
-          ?.getAttribute("aria-checked"),
+          .querySelector(".chat-controls__context-trigger")
+          ?.getAttribute("aria-label"),
       };
     };
     const draw = () => {
@@ -145,7 +145,12 @@ it.each([
     );
     const effort = container.querySelector<HTMLElement>("[data-chat-thinking-select]");
     const initialThinking = initialState === "placeholder" ? "low" : "";
-    const initialValues = { thinking: initialThinking, fast: "false", context: "false" };
+    const initialValues = {
+      thinking: initialThinking,
+      fast: "false",
+      context: "Context window: 64K",
+    };
+    await waitForSolid(() => expect(controlValues()).toEqual(initialValues));
     expect(effort?.dataset).toMatchObject({
       chatThinkingValue: initialThinking,
       chatThinkingDisabled: "false",
@@ -161,11 +166,10 @@ it.each([
       );
     if (setting === "context") {
       expect(
-        container.querySelector<HTMLButtonElement>("[data-chat-context-window-toggle]")?.disabled,
+        container.querySelector<HTMLButtonElement>(".chat-controls__context-trigger")?.disabled,
       ).toBe(false);
     }
     operation = select(props);
-    // The RPC is still held; a real render must keep the admitted selection.
     const pendingProps = draw();
     expect.soft(controlValues()).toMatchObject(pending);
     expect(selectedChatSessionRow(pane.state)?.sessionId).toBeUndefined();
@@ -178,7 +182,6 @@ it.each([
       expect(patch).toHaveBeenCalledOnce();
       draw();
       expect.soft(controlValues()).toEqual(initialValues);
-      // The first write creates the row; its ACK alone authorizes the queued target.
       rows.splice(0, rows.length, materialized);
       reply.resolve(ack(materialized));
       await expect(operation).resolves.toBe(true);
@@ -198,7 +201,7 @@ it.each([
       await expect(operation).resolves.toBe(false);
     }
     draw();
-    expect(controlValues()).toEqual(initialValues);
+    await waitForSolid(() => expect(controlValues()).toEqual(initialValues));
     expect(pane.state.chatError).toEqual(
       returnToInitial
         ? null

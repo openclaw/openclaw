@@ -175,6 +175,8 @@ class ConnectionManagerTest {
         ConnectionManager.MODEL_SELECTION_POLICY_CLIENT_CAPABILITY,
         "presence-deltas",
         "health-summary",
+        "question-form-message",
+        "personal-session-pins",
       ),
       options.caps,
     )
@@ -191,6 +193,8 @@ class ConnectionManagerTest {
         ConnectionManager.MODEL_SELECTION_POLICY_CLIENT_CAPABILITY,
         "presence-deltas",
         "health-summary",
+        "question-form-message",
+        "personal-session-pins",
       ),
       options.caps,
     )
@@ -424,11 +428,10 @@ class ConnectionManagerTest {
     params: GatewayTlsParams?,
     expectedFingerprint: String? = null,
   ) {
-    assertEquals(expectedFingerprint, params?.expectedFingerprint)
+    assertEquals(expectedFingerprint, requireNotNull(params).expectedFingerprint)
   }
 
   private fun assertTlsRequired(params: GatewayTlsParams?) {
-    assertTrue(params != null)
     assertTls(params)
   }
 

@@ -9,7 +9,6 @@ export function getPluginBunConditions(requireMode: boolean): Set<string> {
   return conditions;
 }
 
-/** Keep explicit conditions distinct from runtime defaults when binding persisted source. */
 export function getPluginConfiguredConditions(): Set<string> {
   const conditions = new Set<string>();
   for (let index = 0; index < process.execArgv.length; index += 1) {
@@ -29,7 +28,6 @@ export function getPluginConfiguredConditions(): Set<string> {
 
 export function createPluginNativeImportPattern(imports: unknown) {
   const importKeys = imports && typeof imports === "object" ? Object.keys(imports) : [];
-  // import-meta-resolve cannot match wildcard trailers; Bun must select those requests.
   return (specifier: string) =>
     !importKeys.includes(specifier) &&
     importKeys.some((key) => {

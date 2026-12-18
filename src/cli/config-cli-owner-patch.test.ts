@@ -8,10 +8,9 @@ import { bindConfigOwner } from "./config-cli-owner-patch.js";
 
 let lastCommitted: unknown;
 
-// Commits one change through a synthetic owner and returns the config.patch request it sent.
 async function commitThroughOwner(
   change: { previous: OpenClawConfig; next: OpenClawConfig },
-  hash?: string,
+  owner: { hash?: string; config?: unknown } = {},
   patchResponse: Record<string, unknown> = {},
 ) {
   const env = { OPENCLAW_CONFIG_PATH: path.resolve("synthetic-owner", "openclaw.json") };
@@ -21,7 +20,9 @@ async function commitThroughOwner(
       sent.push(params);
     }
     // SAFETY: both synthetic responses match the fields the binder reads.
-    return (method === "config.get" ? { path: resolveConfigPath(env), hash } : patchResponse) as R;
+    return (
+      method === "config.get" ? { path: resolveConfigPath(env), ...owner } : patchResponse
+    ) as R;
   };
   const commit = await withDatabaseEngineSelection(
     { effectiveEngines: resolveDatabaseFamilyEngines({}) },
@@ -36,7 +37,7 @@ describe("bindConfigOwner", () => {
     const warning = "Billing route changed for agents.defaults.subagents.model (agent main).";
     await commitThroughOwner(
       { previous: {}, next: { gateway: { reload: { mode: "off" } } } },
-      "base-hash",
+      { hash: "base-hash" },
       { restart: { scheduled: true }, billingRouteWarnings: [warning] },
     );
     expect(lastCommitted).toEqual({
@@ -56,8 +57,12 @@ describe("bindConfigOwner", () => {
       agents: { entries: {} },
       tools: { toolSearch: false },
     };
-    const request = await commitThroughOwner({ previous, next }, "base-hash");
-    // v2026.10.7 Gateways accept routed writes but close config.patch over these fields.
+    const config = {
+      ...previous,
+      agents: { entries: { main: { skills: ["notes"], tools: { allow: ["read"] } } } },
+      models: { providers: { ollama: { models: [] } } },
+    };
+    const request = await commitThroughOwner({ previous, next }, { hash: "base-hash", config });
     const stableConfigPatchFields = new Set([
       "raw",
       "baseHash",
@@ -77,6 +82,7 @@ describe("bindConfigOwner", () => {
     expect(request.replacePaths).toEqual([
       "gateway.nodes.commands.allow",
       "agents.entries.main.skills",
+      "agents.entries.main.tools.allow",
       "tools.toolSearch.include",
     ]);
   });
@@ -85,7 +91,6 @@ describe("bindConfigOwner", () => {
     await expect(
       commitThroughOwner({
         previous: {},
-        // An authored null is not a value a merge patch can carry; null means delete.
         next: JSON.parse('{"gateway":{"remote":{"url":null}}}'),
       }),
     ).rejects.toThrow("cannot be expressed as a Gateway config patch");

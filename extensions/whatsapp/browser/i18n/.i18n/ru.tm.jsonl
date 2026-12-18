@@ -1,1 +1,4 @@
-{"cache_key":"d1326bd0e5f91d9a3b28bc2ace411bf5c07ddb4e086605afdd62d745bf8b63c7","segment_id":"common.details","source_path":"extensions/whatsapp/browser/i18n/locales/en.ts","src_lang":"en","text":"Details","text_hash":"45989de49fb7f66dfe17a8fc26f3a02c7abcd74f7e8e6cf9f39fa0e3775780df","tgt_lang":"ru","translated":"Подробности","updated_at":"2026-11-03T21:11:59.210Z"}
+{"source_path":"extensions/whatsapp/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"ru"}
+["channels.whatsapp.logoutNamedTitle","Log out of {name} on WhatsApp?","Выйти из аккаунта {name} в WhatsApp?","2026-11-30T03:20:08.737Z"]
+["channels.whatsapp.waitingForScan","Waiting for a scan. The code refreshes on its own.","Ожидание сканирования. Код обновляется автоматически.","2026-12-06T01:14:19.655Z"]
+["common.details","Details","Подробности","2026-11-03T21:11:59.210Z"]

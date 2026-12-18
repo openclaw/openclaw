@@ -21,7 +21,10 @@ import { redactSupportDiagnosticLine } from "../logging/diagnostic-support-redac
 import { runExec } from "../process/exec.js";
 import { shortenHomePath } from "../utils.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
-import { confirmDoctorServiceRepair } from "./doctor-service-repair-policy.js";
+import {
+  confirmDoctorServiceRepair,
+  hasOperatorDisabledGateway,
+} from "./doctor-service-repair-policy.js";
 
 const DOCTOR_LAUNCHCTL_TIMEOUT_MS = 5_000;
 
@@ -42,23 +45,50 @@ function collectMacLaunchAgentOverrideWarning(): string | null {
   ].join("\n");
 }
 
-/** Diagnose persistent disablement without taking activation authority from update or Doctor. */
-export async function noteMacDisabledGatewayLaunchAgent(env: NodeJS.ProcessEnv = process.env) {
+async function isDisabledMacGateway(env: NodeJS.ProcessEnv): Promise<boolean> {
+  return (
+    process.platform === "darwin" &&
+    (await launchAgentPlistExists(env)) &&
+    !(await isLaunchAgentLoaded({ env })) &&
+    !(await isLaunchAgentEnabled({ env }))
+  );
+}
+
+export async function offerToStartDisabledMacGateway(prompter: DoctorPrompter) {
+  const { canPrompt, shouldRepair, updateInProgress } = prompter.repairMode;
+  if (!canPrompt || shouldRepair || updateInProgress) {
+    return;
+  }
   if (
-    process.platform !== "darwin" ||
-    !(await launchAgentPlistExists(env)) ||
-    (await isLaunchAgentLoaded({ env })) ||
-    (await isLaunchAgentEnabled({ env }))
+    (await hasOperatorDisabledGateway(process.env)) &&
+    (await isDisabledMacGateway(process.env)) &&
+    (await prompter.confirmRuntimeRepair({
+      message: "The Gateway is off. Turn it back on?",
+      initialValue: false,
+      requiresInteractiveConfirmation: true,
+    }))
   ) {
+    const { runDaemonStart } = await import("../cli/daemon-cli/lifecycle.js");
+    await runDaemonStart();
+  }
+}
+
+export async function noteMacDisabledGatewayLaunchAgent(env: NodeJS.ProcessEnv = process.env) {
+  if (!(await isDisabledMacGateway(env))) {
     return;
   }
   const label = resolveLaunchAgentLabel(env);
   const labelEnv = env.OPENCLAW_LAUNCHD_LABEL?.trim() ? `OPENCLAW_LAUNCHD_LABEL=${label} ` : "";
+  const start = `${labelEnv}${formatCliCommand("openclaw gateway start", env)}`;
+  if (await hasOperatorDisabledGateway(env)) {
+    note(`You turned the Gateway off. To start it again, run ${start}.`, "Gateway (macOS)");
+    return;
+  }
   note(
     [
       `Gateway LaunchAgent ${label} is installed but unloaded and disabled in launchd.`,
       "A terminated update helper can leave it disabled across logins. Doctor does not automatically re-enable it.",
-      `After verifying the installation is safe to run, use ${labelEnv}${formatCliCommand("openclaw gateway start", env)} to re-enable and start it. Keep the same state/config overrides.`,
+      `After verifying the installation is safe to run, use ${start} to re-enable and start it. Keep the same state/config overrides.`,
       `If an update was interrupted or installation safety is uncertain, run ${formatCliCommand("openclaw update", env)} or ${formatCliCommand("openclaw doctor", env)} and ${formatCliCommand("openclaw triage", env)} before starting it.`,
     ].join("\n"),
     "Gateway (macOS)",
@@ -219,8 +249,6 @@ export async function collectGatewayPlatformWarnings(
     }
     const { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } =
       await import("../daemon/service-audit.js");
-    // Unit-only audit keeps effective settings and file fallback at their owner;
-    // no executable or Gateway credentials need to be resolved for this check.
     const audit = await auditGatewayServiceConfig({ env: process.env, command: null });
     return audit.issues
       .filter(
@@ -234,8 +262,6 @@ export async function collectGatewayPlatformWarnings(
           ? `${issue.message} (${issue.detail})`
           : [
               issue.detail ? `${issue.message} (${issue.detail})` : issue.message,
-              // Structured Doctor keeps this second line in fixHint, so triage
-              // message truncation cannot discard the supported repair command.
               `Run ${formatCliCommand("openclaw gateway install --force")} only after verification; inspect drop-ins separately.`,
             ].join("\n"),
       );
@@ -264,7 +290,6 @@ export function noteStartupOptimizationHints(env: NodeJS.ProcessEnv = process.en
 
   const compileCache = normalizeOptionalString(env.NODE_COMPILE_CACHE) ?? "";
   const disableCompileCache = normalizeOptionalString(env.NODE_DISABLE_COMPILE_CACHE) ?? "";
-  const noRespawn = normalizeOptionalString(env.OPENCLAW_NO_RESPAWN) ?? "";
   const lines: string[] = [];
 
   if (!compileCache) {
@@ -281,21 +306,14 @@ export function noteStartupOptimizationHints(env: NodeJS.ProcessEnv = process.en
     lines.push("- NODE_DISABLE_COMPILE_CACHE is set; startup compile cache is disabled.");
   }
 
-  if (noRespawn !== "1") {
-    lines.push(
-      "- OPENCLAW_NO_RESPAWN is not set to 1; set it when you want routine gateway restarts to stay in-process instead of handing off to a managed supervisor.",
-    );
-  }
-
   if (lines.length === 0) {
     return;
   }
 
   const suggestions = [
-    "- Suggested env for low-power hosts:",
+    "- Optional cache for CLI commands only (not Gateway services):",
     "  export NODE_COMPILE_CACHE=/var/tmp/openclaw-compile-cache",
     "  mkdir -p /var/tmp/openclaw-compile-cache",
-    "  export OPENCLAW_NO_RESPAWN=1",
     disableCompileCache ? "  unset NODE_DISABLE_COMPILE_CACHE" : undefined,
   ].filter((line): line is string => Boolean(line));
 

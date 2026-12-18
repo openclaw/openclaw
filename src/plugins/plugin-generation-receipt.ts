@@ -1,10 +1,15 @@
 import { createHash, type Hash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import {
   createRootFileOpenBatchSync,
   type RootFileOpenBatchSync,
 } from "@openclaw/fs-safe/advanced";
+import { isPathInside } from "../infra/path-guards.js";
 import { getPluginGenerationMetrics } from "./plugin-generation-metrics.js";
-import { hashPluginSourceFile } from "./plugin-source-file.js";
+import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
+import { hashPluginSourceFile, pluginSourceStatIdentity } from "./plugin-source-file.js";
 import type { PluginCapturedSourceFact as PluginSourceContent } from "./plugin-source-verification.js";
 
 type PluginGenerationReceipt = { signature: string; sourceDigest: string };
@@ -14,13 +19,39 @@ type PluginReceiptFile = {
   sizeBytes: number;
   native: boolean;
   onContent: (fact: PluginSourceContent) => void;
+  onSource?: (source: string) => void;
   content?: PluginSourceContent;
 };
 
-/** Reuse the initial raw-byte receipt only when its complete ordered inputs still match. */
 export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt) {
   const events: Array<string | PluginReceiptFile> = [];
   let finished: PluginGenerationReceipt | undefined;
+  const canonicalDirectories = new Map<string, boolean>();
+  // A copy keeps the identity of the descriptor its bytes were hashed through. An unchanged
+  // single-link file under a canonical directory inside the boundary is admitted without a reread.
+  // Directory checks hold only within one synchronous batch; each batch revalidates them.
+  const isUnchangedCapture = (file: PluginReceiptFile) => {
+    const identity = file.content?.capturedIdentity;
+    if (identity === undefined || file.onSource) {
+      return false;
+    }
+    const parent = path.dirname(file.target);
+    const key = `${file.boundary}\0${parent}`;
+    let canonical = canonicalDirectories.get(key);
+    if (canonical === undefined) {
+      try {
+        canonical =
+          isPathInside(file.boundary, parent) && fs.realpathSync.native(parent) === parent;
+      } catch {
+        canonical = false;
+      }
+      canonicalDirectories.set(key, canonical);
+    }
+    const stat = canonical
+      ? fs.lstatSync(file.target, { bigint: true, throwIfNoEntry: false })
+      : undefined;
+    return stat?.nlink === 1n && pluginSourceStatIdentity(stat) === identity;
+  };
   const publishContent = (file: PluginReceiptFile, content: PluginSourceContent) => {
     if (content.sizeBytes !== file.sizeBytes) {
       throw new Error(
@@ -38,12 +69,19 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
     expected = file.content,
     openFile?: RootFileOpenBatchSync["openFile"],
   ) => {
+    const decoder = file.onSource ? new StringDecoder("utf8") : undefined;
+    let source = "";
     const content = hashPluginSourceFile(
       file.target,
       file.boundary,
       receipt,
       file.native ? file.content : undefined,
       openFile,
+      decoder
+        ? (chunk) => {
+            source += decoder.write(chunk);
+          }
+        : undefined,
     );
     if (!file.native && expected && content.contentHash !== expected.contentHash) {
       throw new Error(
@@ -56,6 +94,9 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
       metrics.receiptReadBytes += content.sizeBytes;
     }
     publishContent(file, content);
+    if (decoder) {
+      file.onSource!(source + decoder.end());
+    }
   };
   const inputSignature = () => {
     if (events.some((event) => typeof event !== "string" && !event.content)) {
@@ -99,6 +140,9 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
       }
     },
     finish(): PluginGenerationReceipt {
+      return drainPluginGenerationSteps(this.finishSteps());
+    },
+    *finishSteps(): Generator<void, PluginGenerationReceipt, void> {
       if (finished) {
         return finished;
       }
@@ -111,16 +155,20 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
         signature !== undefined && prepared?.signature === signature
           ? undefined
           : createHash("sha256");
-      using opened = createRootFileOpenBatchSync();
-      const openFile = opened.openFile.bind(opened);
-      for (const event of events) {
-        if (typeof event === "string") {
-          receipt?.update(event);
-        } else if (receipt || !event.content || !event.native) {
-          // Copied descriptors supply bytes, not pathname admission. Recheck ordinary
-          // destinations even on a receipt hit; misses also replay native raw bytes.
-          readContent(event, receipt, event.content, openFile);
+      for (let offset = 0; offset < events.length; offset += 32) {
+        {
+          canonicalDirectories.clear();
+          using opened = createRootFileOpenBatchSync();
+          const openFile = opened.openFile.bind(opened);
+          for (const event of events.slice(offset, offset + 32)) {
+            if (typeof event === "string") {
+              receipt?.update(event);
+            } else if (receipt || !event.content || (!event.native && !isUnchangedCapture(event))) {
+              readContent(event, receipt, event.content, openFile);
+            }
+          }
         }
+        yield;
       }
       finished = {
         signature: signature ?? inputSignature()!,

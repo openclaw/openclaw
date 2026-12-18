@@ -1,7 +1,5 @@
 import { pathToFileURL } from "node:url";
 
-// The consumer pins the executed SHA. Protected main may advance after checkout;
-// admission still verifies that exact SHA against main ancestry below.
 export async function assertRequestWorkflowRef({ repository, ref, sha, token, fetchImpl = fetch }) {
   if (
     repository !== "openclaw/openclaw" ||

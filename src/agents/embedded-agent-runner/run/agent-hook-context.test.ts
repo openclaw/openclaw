@@ -7,6 +7,7 @@ import {
 } from "../../../plugins/memory-provider-runtime.audience.test-support.js";
 import type { MemoryAudience } from "../../../plugins/memory-provider-types.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
+import { createAgentTurnTaintState } from "./turn-taint-state.js";
 
 const build = (memoryAudience?: MemoryAudience, sessionKey = AUDIENCE_CHILD_KEY) =>
   buildEmbeddedAgentHookContext(
@@ -35,4 +36,47 @@ it("omits the audience fields when the embedded run has none", () => {
   const context = build();
   expect(context).not.toHaveProperty("memoryAudience");
   expect(context).not.toHaveProperty("assertMemoryAudienceCurrent");
+  expect(context).not.toHaveProperty("turnTainted");
+});
+
+it("reports the turn taint that memory provenance reads", () => {
+  const taint = createAgentTurnTaintState();
+  const run = {
+    runId: "run",
+    sessionId: "session",
+    workspaceDir: "/w",
+    isTurnTainted: taint.isTainted,
+  };
+  expect(buildEmbeddedAgentHookContext(run, "main", undefined).turnTainted).toBe(false);
+
+  const observation = { toolName: "read", argsHash: "a", resultHash: "a" };
+  taint.observe(observation);
+  expect(buildEmbeddedAgentHookContext(run, "main", undefined).turnTainted).toBe(false);
+
+  taint.observe({
+    ...observation,
+    toolName: "web_fetch",
+    resultContentSource: "network",
+  });
+  expect(buildEmbeddedAgentHookContext(run, "main", undefined).turnTainted).toBe(true);
+});
+
+it("keeps cancelled hook settlement read-only without consulting retired authority", () => {
+  const controller = new AbortController();
+  const run = {
+    runId: "run",
+    sessionId: "session",
+    workspaceDir: "/w",
+    permissionMode: "full" as const,
+    abortSignal: controller.signal,
+  };
+  expect(buildEmbeddedAgentHookContext(run, "main", undefined).readOnly).toBe(false);
+  controller.abort();
+  const retired = {
+    ...run,
+    get admittedRunContext(): never {
+      throw new Error("retired operator authority");
+    },
+  };
+  expect(buildEmbeddedAgentHookContext(retired, "main", undefined).readOnly).toBe(true);
 });

@@ -1,4 +1,3 @@
-// JSON-mode metadata for Commander commands; distinguishes JSON output from parse-only flags.
 import type { Command } from "commander";
 import { hasFlag } from "../argv.js";
 import type { MachineOutputResolverParams } from "../machine-output-argv.js";
@@ -49,7 +48,6 @@ function getCommandJsonMode(
   return null;
 }
 
-/** Mark a command as having a special JSON mode beyond ordinary `--json` output. */
 export function setCommandJsonMode(
   command: Command,
   mode: CommandJsonMode,
@@ -59,7 +57,6 @@ export function setCommandJsonMode(
   return command;
 }
 
-/** Return true when the command's active mode owns machine-readable JSON stdout. */
 export function isCommandJsonOutputMode(command: Command, argv: string[] = process.argv): boolean {
   return getCommandJsonMode(command, argv) === "output";
 }

@@ -202,6 +202,9 @@ it.runIf(process.platform !== "win32")("merges login-shell PATH for host=gateway
     "/usr/bin",
   ]);
   expect(mocks.shellPath).toHaveBeenCalledTimes(1);
+  expect(mocks.gatewayParams[0]).toMatchObject({
+    shellPathBaseline: "/custom/bin:/opt/bin:/usr/bin",
+  });
 });
 
 it("runs exact no-pager requests with empty rather than executable pager values", async () => {

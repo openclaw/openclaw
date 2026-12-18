@@ -31,7 +31,6 @@ type ReplyOperationRecoveryContext = {
   settleOwner: () => void;
 };
 
-/** Recovery acts on the operation's live custody; all state changes stay with that owner. */
 export function createReplyOperationRecovery(context: ReplyOperationRecoveryContext) {
   const cleanupAndFenceOwner = async (params: {
     cleanups: Iterable<() => Promise<void>>;
@@ -41,7 +40,6 @@ export function createReplyOperationRecovery(context: ReplyOperationRecoveryCont
   }): Promise<boolean> => {
     const operation = context.readOperation();
     for (const cleanupOwner of params.cleanups) {
-      // Stop may close the attempt synchronously; captured cleanup custody survives it.
       if (context.isOwnerSettled()) {
         break;
       }
@@ -63,7 +61,6 @@ export function createReplyOperationRecovery(context: ReplyOperationRecoveryCont
       });
       params.failures.push(...failures);
       if (fenced && canFence()) {
-        // Revoked writers cannot commit; raw producer cleanup remains independently retained.
         context.settleResult();
         context.clearState();
         context.settleOwner();
@@ -142,7 +139,6 @@ export function createReplyOperationRecovery(context: ReplyOperationRecoveryCont
     if (!fenced || !canRetire()) {
       return false;
     }
-    // Clear only admission. The raw execution and its error remain owned until complete().
     context.clearState();
     context.closeWatchdog();
     if (capturedOwner.lifecycle) {
@@ -204,7 +200,6 @@ export function createReplyOperationRecovery(context: ReplyOperationRecoveryCont
       if (context.isOwnerSettled()) {
         return "settled";
       }
-      // Preserve the failure in watchdog diagnostics; its producer still owns cleanup.
       throw new Error(workerFailure);
     }
     const cleanups = [...context.executionCleanups];
@@ -223,11 +218,13 @@ export function createReplyOperationRecovery(context: ReplyOperationRecoveryCont
       }
       assertCurrent();
       if (cleanup) {
-        // After committed output, only this captured owner may retire native resources.
         context.preserveCleanupOutcome();
         context.detachUpstreamAbort();
         backend?.cancel("superseded");
       } else {
+        if (operation.recoveryClassification === undefined) {
+          operation.recoveryClassification = effect.reason;
+        }
         stopSession({
           capture: captureSessionControllerStop({ operations: [operation] }),
           source: "watchdog",

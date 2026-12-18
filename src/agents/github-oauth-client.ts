@@ -17,7 +17,6 @@ const GITHUB_OAUTH_DEVICE_CODE_URL = "https://github.com/login/device/code";
 const GITHUB_OAUTH_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const GITHUB_OAUTH_VERIFICATION_URL = "https://github.com/login/device";
 
-// Request repository/workflow publication and the existing device-flow scopes.
 const GITHUB_OAUTH_SCOPE = "repo workflow read:org gist offline_access";
 const GITHUB_OAUTH_REQUEST_TIMEOUT_MS = 30_000;
 const GITHUB_OAUTH_RESPONSE_MAX_BYTES = 16 * 1024;
@@ -28,8 +27,6 @@ const GITHUB_OAUTH_SCOPE_MAX_LENGTH = 64;
 const GITHUB_OAUTH_MAX_DURATION_SECONDS = 366 * 24 * 60 * 60;
 const GITHUB_OAUTH_MAX_INTERVAL_SECONDS = 60 * 60;
 
-// Writes wait for expired verification. Display reads may reuse account facts while
-// the bounded probe refreshes; token rotation and profile retirement stay live.
 const GITHUB_CREDENTIAL_VERIFICATION_TTL_MS = 60_000;
 const GITHUB_CREDENTIAL_VERIFICATION_MAX_ENTRIES = 32;
 type GitHubCredentialVerificationResult =
@@ -254,7 +251,6 @@ async function readGitHubResponse(response: Response, surface: string, timeoutMs
   return parseJsonObject(bytes, surface);
 }
 
-/** Public credentials use their fixed issuer; other issuers require an explicit endpoint. */
 export async function verifyGitHubCredential(
   token: string,
   options: GitHubOAuthRequestOptions & { allowStale?: boolean } = {},
@@ -308,7 +304,6 @@ export async function verifyGitHubCredential(
       Object.freeze(result);
       return result;
     };
-    // Caller-owned deadlines cannot cancel another reader's shared verification.
     if (options.signal || options.timeoutMs !== undefined) {
       return await create();
     }
@@ -317,7 +312,6 @@ export async function verifyGitHubCredential(
     });
     return stale && value.status === "available" ? { ...value, stale: true } : value;
   } catch {
-    // Network errors, response bodies, and abort reasons can contain credentials.
     return { status: "unverified" };
   }
 }
@@ -423,8 +417,6 @@ export async function requestGitHubOAuthDeviceCode(
   };
 }
 
-// Each call performs one poll. The lifecycle owner schedules the next attempt and
-// applies GitHub's cumulative slow_down floor using the returned interval.
 export async function pollGitHubOAuthDeviceToken(
   params: GitHubOAuthRequestOptions & { deviceCode: string },
 ): Promise<
@@ -479,8 +471,6 @@ export async function refreshGitHubOAuthToken(
   | { status: "error"; code: GitHubOAuthErrorCode; failure?: Error }
 > {
   const refreshToken = readBoundedString(params.refreshToken, "token refresh");
-  // Device-flow refresh is a public-client exchange. Sending a bundled client
-  // secret would not make it confidential and is not required by GitHub.
   const result = await exchangeGitHubOAuthToken(
     {
       grant_type: "refresh_token",

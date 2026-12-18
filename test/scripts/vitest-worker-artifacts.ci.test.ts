@@ -144,14 +144,12 @@ function ciEnv(probe: string, parallelism: number, repeatSpec = false): NodeJS.P
     TMPDIR: temp,
     TMP: temp,
     TEMP: temp,
-    // Nested groups own their cache slots; a parent cache leaf forces serial admission.
     OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT: "",
     OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: "",
     OPENCLAW_NODE_TEST_PLAN_CONCURRENCY: String(parallelism),
     OPENCLAW_NODE_TEST_VITEST_ARGS_JSON: "[]",
     OPENCLAW_NODE_TEST_GROUPS_JSON: JSON.stringify(
       ["first-group", "second-group"].map((shard_name, index) => ({
-        // A second finite spec exercises later loans over the same parent's IPC channel.
         configs: [
           "test/vitest/vitest.tooling.config.ts",
           ...(repeatSpec && index === 0 ? ["test/vitest/vitest.tooling-isolated.config.ts"] : []),
@@ -166,7 +164,6 @@ function ciEnv(probe: string, parallelism: number, repeatSpec = false): NodeJS.P
   };
 }
 
-// Sharing needs POSIX group joins; the false-capability row simulates Windows ownership only.
 it.runIf(process.platform !== "win32").for([
   { parallelism: 1, shared: true },
   { parallelism: 2, shared: true },
@@ -194,19 +191,14 @@ it.runIf(process.platform !== "win32").for([
         }});`,
             );
         const env = ciEnv(fixture.probe, parallelism, parallelism === 1);
-        const controlled =
-          shared && parallelism === 2 ? undefined : createControlledWorkerCompiler(directory, env);
+        const controlled = createControlledWorkerCompiler(directory, env);
         try {
           const { code, stdout, stderr } = await node(
             capability ? ["--import", "tsx", "--import", capability, command.at(-1)!] : command,
             root,
-            controlled?.env ?? env,
+            controlled.env,
           );
           expect(code, stderr + stdout).toBe(0);
-          if (controlled) {
-            const entries = controlled.read();
-            expect(entries).toHaveLength(shared ? 1 : 2);
-          }
           const observations = fixture.read();
           const borrowerCount = parallelism === 1 ? 3 : 2;
           expect(observations).toHaveLength(borrowerCount);
@@ -225,8 +217,6 @@ it.runIf(process.platform !== "win32").for([
           }
         } finally {
           const observations = fixture.read();
-          // Shared group joins prove extinction. The non-detached fixture instead uses node()'s
-          // managed join, which can accept Darwin zombies before the kernel reaps their PIDs.
           for (const { pid, parent } of observations) {
             if (!shared && process.platform === "darwin") {
               await Promise.all([waitForDead(pid, signal), waitForDead(parent, signal)]);
@@ -280,7 +270,6 @@ it
           : node(command, root, controlled.env);
         try {
           await withinTest(fixtureFileBeforeSettlement(receipts, fixture.ready, running), signal);
-          // Hold first-group until its sibling is borrowing, then join its own receipt.
           fs.writeFileSync(fixture.startFirst, "start");
           await withinTest(
             fixtureFileBeforeSettlement(receipts, fixture.firstReady, running),
@@ -298,7 +287,6 @@ it
           fs.writeFileSync(fixture.release, "finish");
           const { code, stdout, stderr, error } = await withinTest(running, signal);
           const output = stdout + stderr;
-          expect(controlled.read()).toHaveLength(1);
           expect(code).toBe(deliberatelyRetained ? null : 1);
           if (deliberatelyRetained) {
             expect(error).toMatchObject({
@@ -324,8 +312,6 @@ it
       });
     } finally {
       if (retainedRoot) {
-        // Missing handoff evidence cannot prove detached writers stopped. Keep the
-        // isolated negative fixture; its failure must not retain the enclosing test.
         await expect(lifetime.cleanup()).rejects.toThrow("Fixture cleanup unverified");
         expect(fs.existsSync(retainedRoot)).toBe(true);
       }

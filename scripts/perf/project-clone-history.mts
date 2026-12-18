@@ -1,5 +1,3 @@
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/project-clone-history.mts <scratch-root>
-// Warm A/A controls and interleaved baseline/candidate preparation on synthetic files.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
@@ -47,7 +45,6 @@ try {
   git(source, "commit", "--allow-empty", "-qm", "second");
   git(root, "clone", "--filter=blob:none", pathToFileURL(source).href, base);
   git(base, "worktree", "add", "--detach", linked);
-  // The owner has no file or session scan: unchanged 62k-file trees stress only fixture size.
   const run = async (variant: string) => {
     global.gc?.();
     await inspector.post("HeapProfiler.startSampling", {

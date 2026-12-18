@@ -27,7 +27,6 @@ const record = (
   valid: true,
   lifecycle: "active",
   revision: 1,
-  // Fixture metadata carries only the envelope fields link resolution reads.
   metadata: { aliases: [], lifecycle: "active", ...extra } as Envelope,
 });
 
@@ -145,8 +144,6 @@ it("backlink markers inside code do not suppress subsequent authored links", () 
   ).toStrictEqual(["#wiki=Alex"]);
 });
 it("links in one block longer than the regexp backtracking cap are still found", () => {
-  // About 120,000 lines without a blank line; JavaScriptCore stops matching one
-  // paragraph after roughly 49,000 lines.
   const lines = "Capacity needle paragraph with Unicode é.\n".repeat(120_000);
   expect(
     resolveLinks(
@@ -197,10 +194,12 @@ it("derived backlinks deduplicate passages, reflect edits, exclude unavailable r
   };
   const hidden = record("h", "Hidden", "people/hidden.md", "[[Alex]]", { record_class: "fixture" });
   const data: ScanResult = {
+    recall: new Map(),
     records: [a, s, edge, hidden],
     ontology: null,
     sources: [],
     issues: [],
+    verifiedOccurrenceExcerpts: new Map(),
     checkedAt: "",
   };
   const c = connections(data, { id: "a" });

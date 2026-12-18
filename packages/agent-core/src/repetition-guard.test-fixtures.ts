@@ -1,5 +1,20 @@
-// Captured seeded Ollama runs and the varied-row control from the local-model research corpus.
 export const recordedPhraseLoop = " Done, I will output it.".repeat(877) + " Done, I will output";
+export function irregularLineMixture(lineCount: number, lines: readonly string[]): string {
+  let seed = 42;
+  return Array.from({ length: lineCount }, () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return lines[Math.floor((seed / 2 ** 32) * lines.length)];
+  }).join("\n");
+}
+
+export const irregularPhraseLoop = irregularLineMixture(6000, [
+  "Let me do it now.",
+  "Let me write the response.",
+  "Let me write it now.",
+  "OK.",
+  "Let me finish this.",
+  "Now I will write it.",
+]);
 export const recordedVariedLoopTail = [
   "",
   "Okay, I think that's it.",
@@ -83,7 +98,6 @@ export const variedRows = Array.from(
   (_, index) => `${index + 1}. Verify service health and report status.`,
 ).join("\n");
 
-// Distinct records can share most of their markup without being a generation loop.
 export const distinctRecordOutputs = [
   {
     name: "HTML table with 150 distinct seven-line rows",

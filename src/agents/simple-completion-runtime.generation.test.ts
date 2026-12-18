@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
 // mock-isolation: generation assertions use a synthetic completion without provider I/O.
 vi.mock("../llm/stream.js", () => ({ completeSimple: mocks.complete }));
 // mock-isolation: injected registries own the test; do not install process-wide transport hooks.
-vi.mock("./ai-transport-runtime-host.js", () => ({}));
+vi.mock("./ai-transport-runtime-host.js", () => ({ configureAiTransportRuntimeHost: () => {} }));
 
 vi.mock("./prepared-model-runtime.js", () => ({
   acquireAgentRunPreparedModelRuntime: mocks.acquireRuntimeLease,
@@ -48,13 +48,17 @@ vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => ({
   resolvePluginMetadataSnapshot: mocks.resolvePluginMetadataSnapshot,
 }));
 
+// mock-isolation: the synthetic completion has no retained generation registry.
+vi.mock("../plugins/runtime/generation-state.js", () => ({
+  getPluginRuntimeGenerationRegistry: () => undefined,
+}));
+
 // mock-isolation: a private generation store records which generation each step reads.
 vi.mock("../plugins/runtime/generation-scope.js", async () => {
   const { AsyncLocalStorage } = await import("node:async_hooks");
   const generation = new AsyncLocalStorage<string>();
   mocks.readGeneration = () => generation.getStore() ?? mocks.publishedGeneration;
   return {
-    getPluginRuntimeGenerationRegistry: () => undefined,
     runOutsidePluginRuntimeGenerationScope: (run: () => unknown) => generation.exit(run),
     withPluginRuntimeGenerationScope: (snapshot: { testGeneration?: string }, run: () => unknown) =>
       generation.run(snapshot.testGeneration ?? "unknown", run),
@@ -87,13 +91,22 @@ import {
   completeWithPreparedSimpleCompletionModel,
 } from "./simple-completion-runtime.js";
 
-function createOllamaModelResolver(): SimpleCompletionModelResolver {
-  return vi.fn(async (provider, modelId, _agentDir, _cfg, options) => ({
+const resolveFixtureModel: SimpleCompletionModelResolver = async (
+  provider,
+  modelId,
+  _dir,
+  _cfg,
+  options,
+) => {
+  if (!options?.authStorage || !options.modelRegistry) {
+    throw new Error("prepared stores were not bound");
+  }
+  return {
     model: completionModel({ provider, id: modelId }),
-    authStorage: options?.authStorage ?? AuthStorage.inMemory({}),
-    modelRegistry: options?.modelRegistry ?? ModelRegistry.inMemory(AuthStorage.inMemory({})),
-  }));
-}
+    authStorage: options.authStorage,
+    modelRegistry: options.modelRegistry,
+  };
+};
 
 let preparedModelRuntime: PreparedModelRuntimeSnapshot & { testGeneration: string };
 const invocation = new InvocationStore<boolean>();
@@ -136,7 +149,7 @@ it("keeps acquired completion execution on its admitted generation until release
     cfg: {},
     agentId: "main",
     modelRef: "ollama/fixture-model",
-    modelResolver: createOllamaModelResolver(),
+    modelResolver: resolveFixtureModel,
   });
   assertPrepared(acquired);
   mocks.publishedGeneration = "B";
@@ -166,32 +179,21 @@ it("keeps acquired completion execution on its admitted generation until release
 it("keeps route rematerialization and runtime auth on the supplied generation", async () => {
   const observedModelGenerations: string[] = [];
   const observedRuntimeAuthGenerations: string[] = [];
-  const modelResolver: SimpleCompletionModelResolver = async (
-    provider,
-    modelId,
-    _agentDir,
-    cfg,
-    options,
-  ) => {
-    if (!options?.authStorage || !options.modelRegistry) {
-      throw new Error("prepared stores were not bound");
-    }
+  const modelResolver: SimpleCompletionModelResolver = async (...args) => {
     const generation = mocks.readGeneration();
     observedModelGenerations.push(generation);
     mocks.publishedGeneration = "B";
-    await Promise.resolve();
-    const configured = cfg?.models?.providers?.openai;
+    const resolved = await resolveFixtureModel(...args);
+    const configured = args[3]?.models?.providers?.openai;
     return {
+      ...resolved,
       model: completionModel({
-        provider,
-        id: modelId,
+        ...resolved.model,
         api: configured?.api ?? "openai-chatgpt-responses",
         baseUrl: configured?.baseUrl ?? "https://chatgpt.com/backend-api/codex",
         reasoning: true,
         params: { generation },
       }),
-      authStorage: options.authStorage,
-      modelRegistry: options.modelRegistry,
     };
   };
   mocks.getApiKeyForModel.mockImplementation(async () => {
@@ -238,7 +240,6 @@ it.each([false, true])(
         throw cleanupError;
       }
     });
-    const resolve = createOllamaModelResolver();
     const preparing = parent.run(() =>
       acquireSimpleCompletionModelForAgent({
         cfg: {},
@@ -248,7 +249,7 @@ it.each([false, true])(
         modelResolver: async (...args) => {
           entered.resolve();
           await release.promise;
-          return await resolve(...args);
+          return await resolveFixtureModel(...args);
         },
       }),
     );
@@ -293,18 +294,11 @@ it.each(["/", "entry"])(
       ],
     });
     mocks.resolvePluginMetadataSnapshot.mockReturnValue(metadataSnapshot);
-    const resolveModel = createOllamaModelResolver();
-    const modelResolver: SimpleCompletionModelResolver = async (...args) => {
-      const resolved = await resolveModel(...args);
-      return args[1] === "middle"
-        ? resolved
-        : { ...resolved, model: undefined, error: `Unexpected selected model: ${args[1]}` };
-    };
     const result = await acquireSimpleCompletionModelForAgent({
       cfg: { agents: { entries: { main: {} }, defaults: { model: "entry" } } },
       agentId: "main",
       modelRef,
-      modelResolver,
+      modelResolver: resolveFixtureModel,
     });
 
     assertPrepared(result);
@@ -358,7 +352,7 @@ it.each(["current", "credential lookup", "provider auth exchange"] as const)(
       cfg: required,
       provider: "ollama",
       modelId: "fixture-model",
-      modelResolver: createOllamaModelResolver(),
+      modelResolver: resolveFixtureModel,
       workerInferenceAuthority: {
         assertCurrent: () => {
           if (!current) {

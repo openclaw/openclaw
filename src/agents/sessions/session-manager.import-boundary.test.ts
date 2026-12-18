@@ -13,7 +13,6 @@ it("creates sessions and builds context without loading agent runtime facades", 
   const { uuidv7 } = await import("../../../packages/agent-core/src/harness/session/uuid.js");
   const now = vi.spyOn(Date, "now").mockReturnValue(Date.now());
   try {
-    // Hold the clock so ordering depends on the shared UUID sequence.
     const before = uuidv7();
     const manager = SessionManager.inMemory("/workspace");
     const sessionIds = [

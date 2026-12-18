@@ -1,4 +1,5 @@
 import { SqliteReadOnlyInspectionContentionError } from "../infra/sqlite-readonly-worker-protocol.js";
+import { isSqliteSnapshotCapacityError } from "../infra/sqlite-snapshot-capacity-error.js";
 import {
   describeRunningOpenClawBuild,
   isNewerSqliteWriterVersion,
@@ -14,7 +15,6 @@ import type {
 import { OPENCLAW_DATABASE_SCHEMA_DOCS_URL } from "./openclaw-state-db-contract.js";
 import type { StateSchemaPublicationBlocker } from "./openclaw-state-schema-publication.js";
 
-/** Fatal refusal when persisted schemas were written by a newer build. */
 export class OpenClawDatabaseSchemaPreflightError extends SqliteSchemaVersionError {
   constructor(
     readonly incompatibleDatabases: readonly IncompatibleOpenClawDatabase[],
@@ -61,7 +61,6 @@ export function createIndeterminateDatabaseReadinessError(
   causes: WeakMap<IndeterminateOpenClawDatabase, unknown>,
 ): unknown {
   const failures = indeterminate.flatMap((row) => (causes.has(row) ? [causes.get(row)] : []));
-  // Preserve a single strict inspection's typed refusal; multiple rows keep the complete report.
   if (operation === "gateway-startup" && indeterminate.length === 1 && failures.length === 1) {
     return failures[0];
   }
@@ -73,7 +72,9 @@ export function createIndeterminateDatabaseReadinessError(
           ? ""
           : causes.get(database) instanceof SqliteReadOnlyInspectionContentionError
             ? " Wait a moment for write activity to settle, then retry the inspection."
-            : " Stop OpenClaw processes, then restore the affected database from a verified backup.";
+            : isSqliteSnapshotCapacityError(causes.get(database))
+              ? " Free snapshot disk space or quota, then retry the inspection."
+              : " Stop OpenClaw processes, then restore the affected database from a verified backup.";
       return `${database.kind}${database.agentId ? ` ${database.agentId}` : ""} ${database.path}: ${database.reason}${guidance}`;
     });
   const action =

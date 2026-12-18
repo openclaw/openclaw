@@ -4,7 +4,6 @@ import { openEngineStore, readEngineAnchor } from "./open.js";
 import type { PortDescriptor } from "./port-descriptor.js";
 import { withLegacyPostgresIndexOrdering } from "./postgres-index-ordering.js";
 
-/** Restore the previous generated index policy without upgrading a recovery image. */
 export function historicalIndexOrderingPort(
   descriptor: PortDescriptor,
   version: number,

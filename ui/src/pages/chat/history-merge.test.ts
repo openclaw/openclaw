@@ -18,6 +18,7 @@ import {
   setChatRunOwner,
   publishChatSessionProjection as publish,
   publishChatSessionProjectionMessages as publishMessages,
+  retireChatPrivateDisplay,
 } from "./history-merge.ts";
 import type { CompactionStatus } from "./tool-stream-contract.ts";
 import { buildInitialChatSubmission } from "./user-message-content.ts";
@@ -155,6 +156,29 @@ function authoritativeMessage() {
   };
 }
 
+it("retains a private command through canonical history only in its requesting connection", () => {
+  const owner = emptyPane();
+  const scope = branchScope("reply");
+  const canonical = persistedMessage("assistant", "Setup code: [login code redacted]", "reply", 2);
+  const privateMessage = {
+    ...canonical,
+    content: [{ type: "text", text: "Setup code: synthetic-requester-code" }],
+    openclawPrivateCommand: {
+      content: canonical.content,
+      text: "Setup code: [login code redacted]",
+    },
+  };
+  projectLiveMessage(owner, privateMessage, scope);
+  snapshot(owner, [canonical], { scope });
+  expect(JSON.stringify(owner.chatMessages)).toContain("synthetic-requester-code");
+  const otherReader = emptyPane();
+  snapshot(otherReader, [canonical], { scope });
+  expect(JSON.stringify(otherReader.chatMessages)).not.toContain("synthetic-requester-code");
+  retireChatPrivateDisplay(owner);
+  snapshot(owner, [canonical], { scope });
+  expect(owner.chatMessages).toEqual([canonical]);
+});
+
 it.each(["message", "user", "imported", "session", "agent", "lifecycle"])(
   "does not transfer a pairing QR across a different %s identity",
   (change) => {
@@ -280,6 +304,46 @@ it("uses one canonical identity for an explicitly unbranched pane", () => {
     agentId: "main",
     activeLeafEntryId: "selected-leaf",
   });
+});
+
+function sendPendingCorrections(owner: Parameters<typeof reduceChat>[0]) {
+  return ["A", "B"].map((runId) => {
+    const edit = message("user", runId, {
+      idempotencyKey: runId + ":user",
+      steerTargetRunId: "original",
+      kind: "pending-send",
+      state: "sending",
+    });
+    reduceChat(owner, { type: "sendPending", runId, message: edit });
+    return edit;
+  });
+}
+
+it.each(["prompt", "reply"])(
+  "keeps visible corrections in order when only the %s remains in history",
+  (anchor) => {
+    const owner = emptyPane();
+    const prompt = message("user", "Prompt", { idempotencyKey: "original:user", seq: 1 });
+    const reply = message("assistant", "Reply", { runId: "original", id: "answer", seq: 2 });
+    const next = message("user", "Next", { idempotencyKey: "next:user", seq: 4 });
+    snapshot(owner, [prompt]);
+    const edits = sendPendingCorrections(owner);
+    const retained = anchor === "prompt" ? prompt : reply;
+    snapshot(owner, [retained, next]);
+    expect(owner.chatMessages).toEqual([retained, ...edits, next]);
+  },
+);
+
+it("preserves the order of corrections when a snapshot confirms the later one first", () => {
+  const owner = emptyPane();
+  const edits = sendPendingCorrections(owner);
+  const saved = message("user", "B", {
+    idempotencyKey: "B:user",
+    steerTargetRunId: "original",
+    seq: 3,
+  });
+  snapshot(owner, [saved]);
+  expect(owner.chatMessages).toEqual([edits[0], saved]);
 });
 
 it("does not revive a consumed delivered copy from the cache or consume foreign provenance", () => {

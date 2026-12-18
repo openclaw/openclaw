@@ -63,7 +63,6 @@ function mentionOverflow(
       .join(", ");
     people[0]!.style.maxWidth = `${Math.max(0, available - (more.hidden ? 0 : moreWidth + gap))}px`;
   };
-  // Re-observe after recipient changes; native resize delivery sees committed keyed rows.
   createResizeObserver(() => {
     readPeople();
     return element ? [element] : [];
@@ -114,7 +113,7 @@ export function SelectedHumanMentions(props: {
   return (
     <Show when={people().length > 0}>
       <div class="chat-reply-preview composer-context-strip" role="status">
-        <span class="composer-context-strip__label">
+        <span class="composer-context-strip__label" title={t("chat.mentions.invite")}>
           <span class="composer-context-strip__icon" aria-hidden="true">
             <ComposerContent>
               <Icon name="bell" />
@@ -123,6 +122,7 @@ export function SelectedHumanMentions(props: {
           <span class="composer-context-strip__label-text">{t("chat.mentions.selectedLabel")}</span>
         </span>
         <span class="sr-only">
+          {t("chat.mentions.invite")}{" "}
           {people()
             .map((person) => person.name)
             .join(", ")}
@@ -172,6 +172,7 @@ export function SelectedHumanMentions(props: {
           class="chat-reply-preview__dismiss composer-context-strip__dismiss"
           icon="x"
           label={t("chat.mentions.remove")}
+          tooltip={false}
           onClick={() => props.onRemove()}
         />
       </div>

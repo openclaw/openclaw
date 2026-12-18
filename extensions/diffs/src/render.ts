@@ -182,8 +182,6 @@ type FileNavEntry = {
   stats: FileDiffStats;
 };
 
-// Hunk.additionLines/deletionLines count only +/- lines (not context), so the
-// sums match the built-in per-file header counts rendered by @pierre/diffs.
 function computeFileDiffStats(fileDiff: FileDiffMetadata) {
   let additions = 0;
   let deletions = 0;
@@ -217,8 +215,6 @@ function renderNavEntryName(fileDiff: FileDiffMetadata): string {
     : escapeHtml(fileDiff.name);
 }
 
-// Multi-file patches render as stacked cards; this summary card gives per-file
-// stats plus anchor links so long diffs stay navigable without extra JS.
 function renderFileSummaryNav(entries: ReadonlyArray<FileNavEntry>): string {
   const totals = entries.reduce<FileDiffStats>(
     (sum, entry) => ({
@@ -334,7 +330,6 @@ export async function renderDiffDocument(
         renderSection({ fileDiff }, variants, languagePackAvailable, navEntries[index]?.anchorId),
       ),
     );
-    // Single-file patches skip the summary card; one file needs no navigation.
     leadingHtml = files.length > 1 ? renderFileSummaryNav(navEntries) : undefined;
   }
   const lead = leadingHtml ? [leadingHtml] : [];

@@ -1,8 +1,3 @@
-/**
- * Persistent sandbox registry storage.
- *
- * Tracks runtime and browser containers in the shared state DB.
- */
 import { createHash } from "node:crypto";
 import { withFileLock } from "../../infra/file-lock.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
@@ -56,16 +51,23 @@ async function executeRegistry<Key extends keyof SandboxRegistryOperations>(
   };
   const { runOpenClawStateWorkerOperation } =
     await import("../../state/openclaw-state-worker-store.js");
-  // Reservation checks stay outside grants; the worker checks its authoritative rows.
   guard?.beforeLegacyApply?.();
-  return runOpenClawStateWorkerOperation(context, (scope) => scope.execute(command), {
-    assertCurrent,
-    createAdmission: withSandboxRegistryPublication(
-      createSqliteWorkerWriteAdmission(assertCurrent, [context.admission.databasePath]),
-      () => context.admission.identity.key,
-      () => context.admission.assertCurrent(),
-    ),
-  });
+  return runOpenClawStateWorkerOperation(
+    context,
+    (scope) =>
+      scope.execute({
+        ...command,
+        input: { ...command.input, stateOwnerPath: guard?.stateOwnerPath },
+      }),
+    {
+      assertCurrent,
+      createAdmission: withSandboxRegistryPublication(
+        createSqliteWorkerWriteAdmission(assertCurrent, [context.admission.databasePath]),
+        () => context.admission.identity.key,
+        () => context.admission.assertCurrent(),
+      ),
+    },
+  );
 }
 
 function writeRegistry(
@@ -82,7 +84,6 @@ function writeRegistry(
   );
 }
 
-/** Reads registered sandbox runtime containers, optionally for one workspace. */
 export async function readRegistry(
   options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
 ): Promise<SandboxRegistry> {
@@ -99,7 +100,6 @@ export async function readRegistry(
   return { entries: install("container", reply.entries) };
 }
 
-/** Reads one registered sandbox runtime container by container name. */
 export async function readRegistryEntry(
   containerName: string,
   options: { path?: string; env?: NodeJS.ProcessEnv } = {},
@@ -117,14 +117,13 @@ export async function readRegistryEntry(
   return reply.entry ? install("container", [reply.entry])[0]! : null;
 }
 
-/** Reads registered runtime IDs for one backend-owned sandbox scope, newest first. */
 export async function readRegisteredSandboxRuntimeIds(params: {
   backendId: string;
   scopeKey: string;
 }): Promise<string[]> {
   const reply = await executeExistingOpenClawStateRead(
     {},
-    { type: "sandboxRegistry.runtimeIds", input: params },
+    { type: "sandboxRegistry.runtimeIds", input: { ...params } },
   );
   if (!reply) {
     return [];
@@ -132,24 +131,25 @@ export async function readRegisteredSandboxRuntimeIds(params: {
   return reply.runtimeIds;
 }
 
-/** Creates or updates one sandbox runtime registry entry, preserving immutable creation fields. */
 export async function updateRegistry(entry: SandboxRegistryEntry, guard?: WorkspaceStateGuard) {
   await writeRegistry({ operation: "update", entry }, guard);
 }
 
-/** Removes one sandbox runtime registry entry by container name. */
 export async function removeRegistryEntry(
   containerName: string,
   options: { preserveRemovalIntent?: boolean } = {},
+  guard?: WorkspaceStateGuard,
 ) {
-  await writeRegistry({
-    operation: "remove",
-    containerName,
-    preserveRemovalIntent: options.preserveRemovalIntent,
-  });
+  await writeRegistry(
+    {
+      operation: "remove",
+      containerName,
+      preserveRemovalIntent: options.preserveRemovalIntent,
+    },
+    guard,
+  );
 }
 
-/** Atomically select one generation for a backend/scope before provider allocation. */
 export async function reserveSandboxRegistryEntry(
   candidate: SandboxRegistryEntry,
   guard?: WorkspaceStateGuard,
@@ -165,12 +165,10 @@ export async function reserveSandboxRegistryEntry(
   return install("container", [entry])[0]!;
 }
 
-/** Validate the exact generation; retained handles cannot outlive removal intent. */
 export function assertSandboxRegistryEntryCurrent(entry: SandboxRegistryEntry): void {
   assertSandboxRegistryFactsCurrent(entry, "container");
 }
 
-/** Publish only a still-current reservation, or forget a provider-confirmed terminal generation. */
 export async function completeSandboxRegistryReservation(
   entry: SandboxRegistryEntry,
   retired = false,
@@ -179,7 +177,6 @@ export async function completeSandboxRegistryReservation(
   await writeRegistry({ operation: "complete", entry, retired }, guard);
 }
 
-/** Serialize provider operations across Gateway/CLI; only dead owners permit lock recovery. */
 export async function withSandboxRegistryEntryLock<T>(
   entry: SandboxRegistryEntry,
   operation: () => Promise<T>,
@@ -189,7 +186,6 @@ export async function withSandboxRegistryEntryLock<T>(
   return await withFileLock(
     `${databasePath}.sandbox-${key}`,
     {
-      // Cover provider warmup (10 minutes), inspection, and cleanup contention.
       retries: { retries: 9000, factor: 1, minTimeout: 100, maxTimeout: 100 },
       stale: 0,
       staleRecovery: "remove-if-definitely-stale",
@@ -198,7 +194,6 @@ export async function withSandboxRegistryEntryLock<T>(
   );
 }
 
-/** Persist removal intent before waiting for provisioning, and retain failed cleanup for retry. */
 export async function beginSandboxRegistryRemoval(
   entry: SandboxRegistryEntry,
   guard: WorkspaceStateGuard,
@@ -319,7 +314,6 @@ export async function removeSandboxRegistryRuntime(
   });
 }
 
-/** Reads registered browser sandbox containers, optionally for one workspace. */
 export async function readBrowserRegistry(
   options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
 ): Promise<SandboxBrowserRegistry> {
@@ -336,35 +330,33 @@ export async function readBrowserRegistry(
   return { entries: install("browser", reply.entries) };
 }
 
-/** Validate the exact browser workspace owner before local reconciliation effects. */
 export function assertSandboxBrowserRegistryEntryCurrent(entry: SandboxBrowserRegistryEntry): void {
   assertSandboxRegistryFactsCurrent(entry, "browser");
 }
 
-/** Creates or updates one browser sandbox registry entry, preserving immutable creation fields. */
 export async function updateBrowserRegistry(
   entry: SandboxBrowserRegistryEntry,
   assertCurrent?: () => void,
+  guard?: WorkspaceStateGuard,
 ) {
-  await writeRegistry({ operation: "updateBrowser", entry }, undefined, assertCurrent);
+  await writeRegistry({ operation: "updateBrowser", entry }, guard, assertCurrent);
 }
 
-/** Forget only the inspected allocation, under the caller's still-live settlement lease. */
 export async function removeSandboxRegistryGeneration(
   kind: SandboxRegistryKind,
   entry: SandboxRegistryEntry | SandboxBrowserRegistryEntry,
   assertCurrent?: () => void,
   options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  guard?: WorkspaceStateGuard,
 ): Promise<void> {
   await writeRegistry(
     { operation: "removeGeneration", kind, entry },
-    undefined,
+    guard,
     assertCurrent,
     captureOpenClawStateWorkerContext(options),
   );
 }
 
-/** Removes one browser sandbox registry entry by container name. */
 export async function removeBrowserRegistryEntry(containerName: string) {
   await writeRegistry({ operation: "removeBrowser", containerName });
 }

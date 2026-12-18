@@ -25,7 +25,7 @@ metadata:
 
 # OpenAI transcriptions API
 
-Transcribe audio through `/v1/audio/transcriptions`. Set `OPENAI_BASE_URL` for an OpenAI-compatible proxy or local gateway.
+Transcribe audio through `/v1/audio/transcriptions`. For a trusted compatible endpoint, set `OPENAI_BASE_URL` including its API prefix (usually `/v1`). The script sends the recording and bearer credential there.
 
 ## Quick start
 
@@ -36,7 +36,7 @@ Transcribe audio through `/v1/audio/transcriptions`. Set `OPENAI_BASE_URL` for a
 Defaults:
 
 - Model: `gpt-4o-transcribe`
-- Output: `<input>.txt`
+- Output: replaces the input filename extension with `.txt` (e.g. `audio.m4a` → `audio.txt`). Use `--out` to select another path.
 
 ## Useful flags
 
