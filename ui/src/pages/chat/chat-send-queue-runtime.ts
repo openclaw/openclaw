@@ -216,7 +216,10 @@ export async function prepareQueuedChatPayload(
     !sameQueuedDeliveryVersion(current, queued) ||
     isQueuedMessageBeingEdited(host, id)
   ) {
-    if (payload.status === "ready" && !queued.attachmentPayload) {
+    if (
+      payload.status === "ready" &&
+      payload.update.attachmentPayload?.key !== queued.attachmentPayload?.key
+    ) {
       retireOutboxPayload(payload.update);
     }
     return "pending";
@@ -241,10 +244,14 @@ export async function prepareQueuedChatPayload(
   const hydrated = chatOutboxOwner(host).adoptPayload(host, queued, payload.update);
   if (!hydrated || typeof hydrated === "string") {
     // Once adoption commits, the queue owns those bytes even if a listener replaces the input.
-    if (!queued.attachmentPayload && hydrated !== "superseded") {
+    if (
+      payload.update.attachmentPayload?.key !== queued.attachmentPayload?.key &&
+      hydrated !== "superseded" &&
+      hydrated !== "unverified"
+    ) {
       retireOutboxPayload(payload.update);
     }
-    return hydrated === "storage-failed"
+    return hydrated === "storage-failed" || hydrated === "unverified"
       ? reportChatQueueStorageFailure(
           host,
           sessionKey,

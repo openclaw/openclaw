@@ -57,6 +57,7 @@ import {
   captureOutboxPayloadOwner,
   failOutboxPayload,
   prepareOutboxPayload,
+  retireOutboxPayload,
 } from "./outbox-payloads.ts";
 
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
@@ -296,17 +297,25 @@ class ChatOutboxGatewayOwner {
       const isCurrent = captureOutboxPayloadOwner(host);
       void prepareOutboxPayload(host, item)
         .then((result) => {
+          const discardCopy = () => {
+            if (result.status === "ready" && result.update.attachmentPayload?.key !== key) {
+              retireOutboxPayload(result.update);
+            }
+          };
           if (!isCurrent()) {
+            discardCopy();
             return;
           }
           const outbox = this.durable(host, item.id);
           const current = outbox?.queue.find((row) => row.id === item.id);
           if (!outbox || current?.attachmentPayload?.key !== key) {
+            discardCopy();
             return;
           }
           if (result.status === "ready") {
             const adopted = this.adoptPayload(host, item, result.update);
             if (!adopted || typeof adopted === "string") {
+              if (!adopted || adopted === "storage-failed") discardCopy();
               return;
             }
           } else {
@@ -498,7 +507,7 @@ class ChatOutboxGatewayOwner {
     host: Host,
     source: ChatQueueItem,
     update: PayloadUpdate,
-  ): ChatQueueItem | "storage-failed" | "superseded" | null {
+  ): ChatQueueItem | "storage-failed" | "unverified" | "superseded" | null {
     if (this.ownerGatewayKey !== outboxOwnerKey(host)) {
       return null;
     }
@@ -514,6 +523,7 @@ class ChatOutboxGatewayOwner {
     const changed =
       durable.attachmentPayload?.key !== next.attachmentPayload?.key ||
       durable.attachmentStorageError !== next.attachmentStorageError;
+    let written = false;
     let committed = false;
     if (changed) {
       const committedItem = { ...durable, ...update };
@@ -537,18 +547,17 @@ class ChatOutboxGatewayOwner {
           [{ expected: durable, next: committedItem }],
           scope.agentId,
           undefined,
-          rebase,
+          {
+            beforeNotify: rebase,
+            afterCommit: () => {
+              written = true;
+            },
+          },
         )
       ) {
         if (committed) return "superseded";
+        if (written) return "unverified";
         const retained = this.durable(host, source.id)?.queue.find((item) => item.id === source.id);
-        // A successful write can outlive a failed verification read; its referenced bytes stay owned.
-        if (
-          retained?.attachmentPayload?.key === next.attachmentPayload?.key &&
-          next.attachmentPayload
-        ) {
-          return "superseded";
-        }
         // A concurrent edit rejects the old copy; unchanged custody means the write itself failed.
         return retained &&
           sameQueuedDeliveryVersion(retained, durable) &&

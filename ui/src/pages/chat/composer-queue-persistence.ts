@@ -199,7 +199,7 @@ export function updateStoredChatComposerQueueItems(
   updates: readonly { expected: ChatQueueItem; next: ChatQueueItem | null }[],
   agentId?: string,
   discardRejected?: true,
-  beforeNotify?: () => void,
+  lifecycle?: { beforeNotify?: () => void; afterCommit?: () => void },
 ): boolean {
   if (updates.length === 0) {
     return true;
@@ -268,14 +268,14 @@ export function updateStoredChatComposerQueueItems(
       });
     };
     writeStoredComposerSession(store, storeSessionKey, session, nextQueue);
-    writeStore(storage, target, store);
+    writeStore(storage, target, store, { afterCommit: lifecycle?.afterCommit });
     // Payload custody must rebase live receipts after a verified commit, before synchronous readers.
-    if (beforeNotify) {
+    if (lifecycle?.beforeNotify) {
       try {
         if (!isPersisted()) {
           return false;
         }
-        beforeNotify();
+        lifecycle.beforeNotify();
       } finally {
         notifyStoredChatOutboxChanges();
       }

@@ -121,44 +121,13 @@ async function preparePayload(
   };
 }
 
-const pendingPayloads = new Map<string, Promise<PayloadResult>>();
-export async function prepareOutboxPayload(
+export function prepareOutboxPayload(
   host: Host,
   item: ChatQueueItem,
   purpose: "send" | "handoff" = "send",
 ): Promise<PayloadResult> {
-  const reference = item.attachmentPayload;
-  const scope = payloadScope(host, item);
-  if (!reference || isIncognitoComposerScope(host, scope) || !readOfflineStorageScope(host)) {
-    return preparePayload(host, item, purpose);
-  }
-  const key = JSON.stringify([
-    item.id,
-    reference.key,
-    reference.tabId,
-    reference.recoveryScope,
-    scope,
-    host.settings?.gatewayUrl,
-    readOfflineStorageScope(host),
-    purpose,
-    item.attachments?.map(({ mimeType, fileName, sizeBytes, origin }) => [
-      mimeType,
-      fileName,
-      sizeBytes,
-      origin,
-    ]),
-  ]);
-  const isCurrent = captureOutboxPayloadOwner(host, scope);
-  let pending = pendingPayloads.get(key);
-  if (!pending) {
-    pending = preparePayload(host, item, purpose).finally(() => pendingPayloads.delete(key));
-    pendingPayloads.set(key, pending);
-  }
-  const result = await pending;
-  if (!isCurrent()) {
-    return { status: "failed", reason: "unavailable" };
-  }
-  return result;
+  // Each adopter owns its allocation; sharing a copied key lets a losing caller delete live bytes.
+  return preparePayload(host, item, purpose);
 }
 
 export function retireOutboxPayload(item: Pick<ChatQueueItem, "attachmentPayload">): void {

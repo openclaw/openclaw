@@ -329,7 +329,7 @@ it("does not invoke the payload commit hook after a failed version check", async
         [{ expected: { ...item, text: "Stale" }, next: item }],
         scope.agentId,
         undefined,
-        committed,
+        { beforeNotify: committed },
       ),
     ).toBe(false);
     expect(committed).not.toHaveBeenCalled();
@@ -351,8 +351,10 @@ it("still publishes a committed payload write if its pre-notify hook fails", asy
         [{ expected: item, next: { ...item, sendAttempts: 1 } }],
         scope.agentId,
         undefined,
-        () => {
-          throw new Error("Synthetic hook failure");
+        {
+          beforeNotify: () => {
+            throw new Error("Synthetic hook failure");
+          },
         },
       ),
     ).toBe(false);
@@ -382,7 +384,7 @@ it("does not rebase receipts when the payload write cannot be read back", async 
         [{ expected: item, next: { ...item, sendAttempts: 1 } }],
         scope.agentId,
         undefined,
-        committed,
+        { beforeNotify: committed },
       ),
     ).toBe(false);
     expect(committed).not.toHaveBeenCalled();
@@ -417,7 +419,7 @@ it("retains post-notification verification when a listener replaces the committe
         [{ expected: item, next }],
         scope.agentId,
         undefined,
-        () => {},
+        { beforeNotify: () => {} },
       ),
     ).toBe(false);
     expect(changed).toBe(true);
@@ -477,7 +479,7 @@ it("keeps a replacement made during payload adoption distinct from a storage fai
   }
 });
 
-it.each(["notification", "verification"])(
+it.each(["notification", "verification", "unavailable"])(
   "keeps newly adopted payload bytes after a %s interruption",
   async (interruption) => {
     const host = makeChatHost({
@@ -511,18 +513,22 @@ it.each(["notification", "verification"])(
         ),
       ).toBe(true);
     });
-    if (interruption === "verification") {
+    let releaseReads = () => {};
+    if (interruption !== "notification") {
       const key = storageTargetForComposer(host).key;
       const set = sessionStorage.setItem.bind(sessionStorage);
       const get = sessionStorage.getItem.bind(sessionStorage);
       let failRead = false;
+      releaseReads = () => {
+        failRead = false;
+      };
       vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
         set(target, value);
         if (target === key) failRead = true;
       });
       vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
         if (target === key && failRead) {
-          failRead = false;
+          if (interruption === "verification") failRead = false;
           throw new Error("Synthetic verification read failure");
         }
         return get(target);
@@ -530,7 +536,10 @@ it.each(["notification", "verification"])(
     }
     const remove = vi.spyOn(payloadStore, "removeOutboxPayloads");
     try {
-      expect(await prepareQueuedChatPayload(host, source, host.sessionKey)).toBe("pending");
+      expect(await prepareQueuedChatPayload(host, source, host.sessionKey)).toBe(
+        interruption === "notification" ? "pending" : "storage-failed",
+      );
+      releaseReads();
       const retained = expectDefined(owner.locate(host, item.id)?.item, "replacement input");
       const reference = expectDefined(retained.attachmentPayload, "replacement payload");
       expect(retained.text).toBe(
@@ -548,6 +557,110 @@ it.each(["notification", "verification"])(
       );
       expect(bytes.status).toBe("ready");
     } finally {
+      releaseReads();
+      stop();
+    }
+  },
+);
+
+it("releases each refused tab-local copy while preserving the foreign source", async () => {
+  const { host, owner, item, scope } = await copiedQueue("refused-foreign-copy");
+  const original = expectDefined(item.attachmentPayload, "foreign source");
+  const key = storageTargetForComposer(host).key;
+  const set = sessionStorage.setItem.bind(sessionStorage);
+  vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+    if (target === key) throw new DOMException("Storage unavailable", "QuotaExceededError");
+    set(target, value);
+  });
+  const remove = vi.spyOn(payloadStore, "removeOutboxPayloads");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    expect(await prepareQueuedChatPayload(host, item, scope.sessionKey)).toBe("storage-failed");
+  }
+  await Promise.all(
+    remove.mock.results.map((result) => (result.type === "return" ? result.value : undefined)),
+  );
+  const copies = remove.mock.calls.flatMap(([references]) => references);
+  expect(copies).toHaveLength(3);
+  expect(new Set(copies.map(({ key }) => key)).size).toBe(3);
+  expect(copies.every(({ key }) => key !== original.key)).toBe(true);
+  expect(owner.locate(host, item.id)?.item.attachmentPayload).toEqual(original);
+  const read = (reference: typeof original) =>
+    payloadRead.readOutboxPayload(
+      {
+        gatewayOwner: host.settings.gatewayUrl!,
+        recoveryScope: reference.recoveryScope,
+        tabId: reference.tabId,
+        queueId: item.id,
+      },
+      reference,
+    );
+  expect((await read(original)).status).toBe("ready");
+  for (const copy of copies)
+    expect(await read(copy)).toEqual({ status: "failed", reason: "missing" });
+});
+
+it.each(["hydration", "send"])(
+  "keeps the winning %s copy when payload preparation overlaps",
+  async (winner) => {
+    const { host, owner, item, scope } = await copiedQueue("overlapping-copy");
+    const original = expectDefined(item.attachmentPayload, "foreign original");
+    const write = payloadStore.writeOutboxPayload;
+    const allocated: Array<{
+      reference: NonNullable<ChatQueueItem["attachmentPayload"]>;
+      release: () => void;
+    }> = [];
+    vi.spyOn(payloadStore, "writeOutboxPayload").mockImplementation(async (...args) => {
+      const result = await write(...args);
+      if (result.status !== "ready") throw new Error("Expected a fresh local copy");
+      const gate = createDeferred();
+      allocated.push({ reference: result.value, release: () => gate.resolve() });
+      await gate.promise;
+      return result;
+    });
+    const remove = vi.spyOn(payloadStore, "removeOutboxPayloads");
+    const stop = owner.subscribe(host);
+    let sending: ReturnType<typeof prepareQueuedChatPayload> | undefined;
+    try {
+      await vi.waitFor(() => expect(allocated).toHaveLength(1));
+      sending = prepareQueuedChatPayload(host, item, scope.sessionKey);
+      await vi.waitFor(() => expect(allocated).toHaveLength(2));
+      const winning = allocated[winner === "hydration" ? 0 : 1]!;
+      const losing = allocated[winner === "hydration" ? 1 : 0]!;
+      expect(winning.reference.key).not.toBe(losing.reference.key);
+      winning.release();
+      await vi.waitFor(() =>
+        expect(owner.locate(host, item.id)?.item.attachmentPayload?.key).toBe(
+          winning.reference.key,
+        ),
+      );
+      losing.release();
+      await sending;
+      await vi.waitFor(() => expect(remove).toHaveBeenCalled());
+      await Promise.all(
+        remove.mock.results.map((result) => (result.type === "return" ? result.value : undefined)),
+      );
+      expect(
+        remove.mock.calls.flatMap(([references]) => references.map(({ key }) => key)),
+      ).toContain(losing.reference.key);
+      expect(
+        remove.mock.calls.flatMap(([references]) => references.map(({ key }) => key)),
+      ).not.toContain(winning.reference.key);
+      const read = (reference: typeof original) =>
+        payloadRead.readOutboxPayload(
+          {
+            gatewayOwner: host.settings.gatewayUrl!,
+            recoveryScope: reference.recoveryScope,
+            tabId: reference.tabId,
+            queueId: item.id,
+          },
+          reference,
+        );
+      expect((await read(winning.reference)).status).toBe("ready");
+      expect((await read(original)).status).toBe("ready");
+      expect(await read(losing.reference)).toEqual({ status: "failed", reason: "missing" });
+    } finally {
+      for (const allocation of allocated) allocation.release();
+      await sending;
       stop();
     }
   },

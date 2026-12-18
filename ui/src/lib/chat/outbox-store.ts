@@ -693,7 +693,11 @@ export function writeStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
   store: StoredComposerState,
-  options: { requiredSessionKey?: string; beforeCommit?: () => void } = {},
+  options: {
+    requiredSessionKey?: string;
+    beforeCommit?: () => void;
+    afterCommit?: () => void;
+  } = {},
 ): void {
   if (target.unavailable) {
     throw new Error("Offline account recovery is unavailable");
@@ -766,6 +770,7 @@ export function writeStoredOutboxStore(
   ) {
     options.beforeCommit?.();
     storage.removeItem(target.key);
+    options.afterCommit?.();
     retireRemovedOutboxPayloads(storage, target, previous, null);
     return;
   }
@@ -783,6 +788,7 @@ export function writeStoredOutboxStore(
   const payload = JSON.stringify(retainedStore);
   options.beforeCommit?.();
   storage.setItem(target.key, payload);
+  options.afterCommit?.();
   for (const source of pendingLegacyTransfers.get(store) ?? []) {
     if (storage.getItem(source.key) === source.raw) {
       try {

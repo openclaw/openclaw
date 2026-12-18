@@ -2866,7 +2866,7 @@ describe("handleSendChat", () => {
         expect(requestCalls(request, "chat.send")).toHaveLength(0);
         expect(joined).toMatchObject(expected);
         if (!reason) {
-          expect(read).toHaveBeenCalledTimes(1);
+          expect(read).toHaveBeenCalledTimes(2);
           expect(
             joined.status === "ready"
               ? joined.update.attachments?.map(getChatAttachmentDataUrl)
