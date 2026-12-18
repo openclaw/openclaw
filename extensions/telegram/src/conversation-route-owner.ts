@@ -43,7 +43,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   scope: "effective" | "explicit" = "effective",
 ) {
   const topicKeys = new Set<string>();
-  const unavailableFiles = new Set<string>();
+  const fileBotIds = new Map<string, number | undefined>();
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
@@ -72,7 +72,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       (threadSpec.scope === "forum" || isDmTopic)
     ) {
       const botId = isDmTopic
-        ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect", unavailableFiles)
+        ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect", fileBotIds)
         : undefined;
       if (!isDmTopic || botId) {
         deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);

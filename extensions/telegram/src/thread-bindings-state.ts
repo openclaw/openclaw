@@ -70,11 +70,10 @@ export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId
 export function selectActiveTelegramBinding(
   cfg: OpenClawConfig,
   binding: TelegramThreadBindingRecord | undefined,
-  unavailableFiles?: Set<string>,
+  fileBotIds?: Map<string, number | undefined>,
 ) {
   return binding?.botUserId !== undefined &&
-    binding.botUserId !==
-      resolveTelegramAccountBotId(cfg, binding.accountId, "inspect", unavailableFiles)
+    binding.botUserId !== resolveTelegramAccountBotId(cfg, binding.accountId, "inspect", fileBotIds)
     ? undefined
     : binding;
 }
@@ -83,11 +82,11 @@ export function listBindingsForAccount(
   accountId: string,
   cfg?: OpenClawConfig,
 ): TelegramThreadBindingRecord[] {
-  const unavailableFiles = new Set<string>();
+  const fileBotIds = new Map<string, number | undefined>();
   return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
     (entry) =>
       entry.accountId === accountId &&
-      (!cfg || selectActiveTelegramBinding(cfg, entry, unavailableFiles)),
+      (!cfg || selectActiveTelegramBinding(cfg, entry, fileBotIds)),
   );
 }
 

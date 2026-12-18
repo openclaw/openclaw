@@ -697,34 +697,28 @@ describe("inspectTelegramConversationRouteOwner", () => {
     }
   });
 
-  it("reuses the resolved private bot identity until account or config refresh", async () => {
-    const fileConfig = () => config({ tokenFile: "fixture.bot", threadBindings: unbound });
-    const cfg = fileConfig();
+  it("refreshes a private bot file between batches without an account refresh", async () => {
+    const cfg = config({ tokenFile: "fixture.bot", threadBindings: unbound });
     const read = tryReadSecretFileSyncMock.mockClear();
-    const file = (value: string) => read.mockReturnValueOnce({ status: "available", value });
+    const input = privateRoute(cfg);
     try {
       await openTelegramTopicProgress().register(
         telegramTopicDeletionKey("default", "456", 42, 123456),
         true,
       );
-      for (const [value, owner, expected] of [
-        ["123456:original", null, 1],
-        ["123456:rotated", null, 2],
-        ["654321:replacement", mainOwner, 3],
+      for (const [value, owner] of [
+        ["123456:original", null],
+        ["123456:rotated", null],
+        ["654321:replacement", mainOwner],
+        ["123456:restored", null],
       ] as const) {
-        file(value);
-        resolveTelegramAccount({ cfg, accountId: "default" });
-        expect(await inspectTelegramConversationRouteOwner(privateRoute(cfg))).toEqual(owner);
-        expect(await inspectTelegramConversationRouteOwner(privateRoute(cfg))).toEqual(owner);
-        expect(read).toHaveBeenCalledTimes(expected);
+        read.mockClear().mockReturnValueOnce({ status: "available", value });
+        expect(await inspectTelegramConversationRouteOwners([input, input])).toEqual([
+          owner,
+          owner,
+        ]);
+        expect(read).toHaveBeenCalledOnce();
       }
-      const refreshed = fileConfig();
-      file("123456:restored");
-      expect(
-        await inspectTelegramConversationRouteOwners([privateRoute(refreshed), privateRoute(cfg)]),
-      ).toEqual([null, mainOwner]);
-      expect(await inspectTelegramConversationRouteOwner(privateRoute(refreshed))).toBeNull();
-      expect(read).toHaveBeenCalledTimes(4);
     } finally {
       read.mockReset();
     }
@@ -992,6 +986,38 @@ describe("Telegram conversation bindings", () => {
     expect(mayPost(current, "-100500")).toBe(false);
     expect(mayPost(current, "-100500:topic:1")).toBe(false);
   });
+  it("refreshes active binding ownership after replacing a bot file in place", async () => {
+    const accountId = "default";
+    const cfg = config({ tokenFile: "fixture.bot", accounts: defaultAccounts });
+    const read = tryReadSecretFileSyncMock.mockReturnValue({
+      status: "available",
+      value: "123456:original",
+    });
+    try {
+      const manager = await fixture.createManager({ cfg, accountId, enableSweeper: false });
+      for (const conversationId of ["456:topic:77", "456:topic:78"]) {
+        await getSessionBindingService().bind({
+          conversation: { channel: "telegram", accountId, conversationId },
+          placement: "current",
+          targetKind: "session",
+          targetSessionKey: "agent:main:fork:private-topic",
+        });
+      }
+      for (const [value, count] of [
+        ["123456:rotated", 2],
+        ["654321:replacement", 0],
+        ["123456:restored", 2],
+      ] as const) {
+        read.mockClear().mockReturnValue({ status: "available", value });
+        expect(manager.listBindings()).toHaveLength(count);
+        expect(read).toHaveBeenCalledOnce();
+        expect(Boolean(manager.getByConversationId("456:topic:77"))).toBe(count > 0);
+      }
+    } finally {
+      read.mockReset();
+    }
+  });
+
   it("keeps an attributed private route inactive across bot replacement and reactivates it on return", async () => {
     const accountId = "default";
     const conversation = { channel: "telegram", accountId, conversationId: "456:topic:77" };
