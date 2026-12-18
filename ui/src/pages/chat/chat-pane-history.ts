@@ -44,6 +44,7 @@ import {
   captureChatSessionScrollPosition,
   readTranscriptViewport,
 } from "./components/chat-transcript-scroll-events.ts";
+import { captureChatComposerReplacement } from "./composer-draft-storage.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
@@ -531,8 +532,14 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     const agent = scopedAgentParamsForSession(state, key);
     const current = () =>
       this.ownsHeaderOutcomeScope(scope) && visibleSessionMatches(state, key, agent.agentId);
-    const draft = kind === "rewind" ? this.chatState.composerDraft.read() : undefined;
-    const reply = state.chatReplyTarget;
+    const rewind =
+      kind === "rewind"
+        ? {
+            draft: this.chatState.composerDraft.read(),
+            reply: state.chatReplyTarget,
+            ownsComposer: captureChatComposerReplacement(state, key, agent.agentId),
+          }
+        : undefined;
     try {
       const actions =
         ready ?? (await retryControlUiImport(() => import("./chat-history-actions.ts")));
@@ -545,8 +552,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
         state,
         this.chatState.attachmentReads,
         () => this.showIncompleteEditorRestore(),
-        draft,
-        reply,
+        rewind,
         (sessionKey) => current() && this.onPaneSessionChange?.(this.paneId, sessionKey) !== false,
         (sessionKey, handoff) =>
           preparePaneSessionHandoff(this.context, this.paneId, sessionKey, handoff),

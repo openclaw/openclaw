@@ -15,6 +15,7 @@ import { createApplicationContextProvider } from "../../test-helpers/application
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
@@ -39,6 +40,7 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { markChatComposerEdit } from "./composer-draft-storage.ts";
 import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
@@ -674,22 +676,39 @@ describe("chat pane message cuts", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
-  it("keeps a new draft when history actions load after rewind confirmation", async () => {
-    const { pane, state } = createForkPane(vi.fn());
-    const rewind = vi.fn(async () => ({ editorText: "old prompt" }));
-    Object.assign(state.sessions, { rewind });
-    const load = createDeferred<typeof historyActions>();
-    const importer = vi
-      .spyOn(chunkImports, "retryControlUiImport")
-      .mockReturnValueOnce(load.promise);
-    onTestFinished(() => importer.mockRestore());
-    const pending = pane.runHistoryAction("rewind", "user-entry");
-    state.chatMessage = "new draft";
-    load.resolve(historyActions);
-    expect(await pending).toBe(false);
-    expect(rewind).not.toHaveBeenCalled();
-    expect(state.chatMessage).toBe("new draft");
-  });
+  it.each(["local", "peer"])(
+    "keeps a new %s draft when history actions load after rewind confirmation",
+    async (edit) => {
+      vi.stubGlobal("sessionStorage", createStorageMock());
+      onTestFinished(() => vi.unstubAllGlobals());
+      const { pane, state } = createForkPane(vi.fn());
+      const rewind = vi.fn(async () => ({ editorText: "old prompt" }));
+      Object.assign(state.sessions, { rewind });
+      const load = createDeferred<typeof historyActions>();
+      const importer = vi
+        .spyOn(chunkImports, "retryControlUiImport")
+        .mockReturnValueOnce(load.promise);
+      onTestFinished(() => importer.mockRestore());
+      const pending = pane.runHistoryAction("rewind", "user-entry");
+      if (edit === "peer") {
+        markChatComposerEdit({
+          client: state.client,
+          hello: state.hello,
+          settings: state.settings,
+          sessionKey: state.sessionKey,
+          chatMessage: "new draft",
+          chatQueue: [],
+          selectedChatSessionIncognito: false,
+        });
+      } else {
+        state.chatMessage = "new draft";
+      }
+      load.resolve(historyActions);
+      expect(await pending).toBe(false);
+      expect(rewind).not.toHaveBeenCalled();
+      expect(state.chatMessage).toBe(edit === "peer" ? "" : "new draft");
+    },
+  );
 
   it("does not fork a replacement session while history actions load", async () => {
     const fork = vi.fn();

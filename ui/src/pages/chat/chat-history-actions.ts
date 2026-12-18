@@ -110,6 +110,7 @@ export async function rewindChatHistory(
   entryId: string,
   attachmentReads: Pick<ChatAttachmentReadLifecycle, "abortReads" | "readSignal">,
   onIncompleteRestore?: () => void,
+  owner?: () => boolean,
 ): Promise<{ editorText?: string } | null> {
   if (!state.client || !state.connected) {
     return null;
@@ -126,7 +127,8 @@ export async function rewindChatHistory(
     );
   const composerSignature = readComposer();
   const attachmentReadSignal = attachmentReads.readSignal;
-  const ownsComposer = captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
+  const ownsComposer =
+    owner ?? captureChatComposerReplacement(state, sessionKey, agentParams.agentId);
   try {
     const result = await state.sessions.rewind(sessionKey, entryId, agentParams);
     const editorText = result.editorText ?? "";
@@ -218,8 +220,13 @@ export async function changeHistory(
     },
   reads: ChatAttachmentReadLifecycle,
   onIncomplete: () => void,
-  before: ReturnType<ComposerDraftSource["read"]> | undefined,
-  reply: ChatState["chatReplyTarget"],
+  rewind:
+    | {
+        draft: ReturnType<ComposerDraftSource["read"]>;
+        reply: ChatState["chatReplyTarget"];
+        ownsComposer: () => boolean;
+      }
+    | undefined,
   select: (sessionKey: string) => boolean,
   handoff: (sessionKey: string, draft: ReturnType<typeof restoreChatEditorDraft>) => void,
 ) {
@@ -227,8 +234,11 @@ export async function changeHistory(
     return switchChatHistoryBranch(state, entryId);
   }
   if (kind === "rewind") {
+    if (!rewind?.ownsComposer()) {
+      return false;
+    }
+    const { draft: before, reply } = rewind;
     if (
-      !before ||
       before.attachmentReadRevision !== reads.revision ||
       chatAttachmentDraftSignature(
         before.draft,
@@ -247,7 +257,9 @@ export async function changeHistory(
     ) {
       return false;
     }
-    return Boolean(await rewindChatHistory(state, entryId, reads, onIncomplete));
+    return Boolean(
+      await rewindChatHistory(state, entryId, reads, onIncomplete, rewind.ownsComposer),
+    );
   }
   const key = state.sessionKey;
   const result = await state.sessions.forkAtMessage(
