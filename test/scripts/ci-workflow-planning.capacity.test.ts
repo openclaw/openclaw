@@ -179,7 +179,6 @@ describe("ci workflow guards", () => {
     it.each([
       { limit: 1, eventName: "push" as const },
       { limit: 20, eventName: "pull_request" as const },
-      { limit: 1, eventName: "workflow_dispatch" as const },
     ])(
       "keeps ordinary $eventName CI hosted around a $limit-start Boat allowance",
       ({ limit, eventName }) => {
@@ -250,19 +249,6 @@ describe("ci workflow guards", () => {
         const boatRows = rows.filter((row: { runner: string }) => row.runner.startsWith("boat"));
         expect(boatRows.length).toBeGreaterThan(0);
         expect(boatRows.length).toBeLessThanOrEqual(limit);
-        if (eventName === "workflow_dispatch") {
-          expect(boatRows).toHaveLength(1);
-          const baseName = boatRows[0].base_check_name;
-          const runtimeRows = rows.filter(
-            (row: { base_check_name: string }) => row.base_check_name === baseName,
-          );
-          expect(
-            runtimeRows.map((row: { test_runtime: string }) => row.test_runtime).toSorted(),
-          ).toEqual(["bun", "node"]);
-          expect(
-            runtimeRows.filter((row: { runner: string }) => !row.runner.startsWith("boat")),
-          ).toHaveLength(1);
-        }
         const hosted = emittedHostedRows(
           { ...routed.outputs, ...admitted.outputs },
           {
@@ -1808,7 +1794,6 @@ describe("ci workflow guards", () => {
           MOCK_PERMISSION: scenario.permission ?? "write",
           MOCK_API_FAILURE: scenario.apiFailure ?? "",
           MOCK_PR: JSON.stringify({
-            author: "pr-author",
             state: scenario.prState ?? "open",
             head: scenario.prHead ?? sha,
             repository: scenario.prRepository ?? "openclaw/openclaw",
@@ -1825,26 +1810,12 @@ describe("ci workflow guards", () => {
         scenario.admitted
           ? {
               eligible: "true",
-              source_author: scenario.releaseGate === false ? "maintainer" : "pr-author",
               ...((scenario.ciShape ?? "default") === "default"
                 ? { full_ui: String("fullUi" in scenario && scenario.fullUi === true) }
                 : {}),
             }
           : {},
       );
-      if (scenario.admitted) {
-        const profile = requiredWorkflowStep(
-          readCiWorkflow().jobs.preflight.steps,
-          "Resolve logical runner profile",
-        );
-        expect(
-          evaluateWorkflowExpression(expectDefined(profile.env, "profile env").SOURCE_AUTHOR, {
-            ...planningContext("workflow_dispatch"),
-            actor: "maintainer",
-            steps: { qualification_dispatch: { outputs } },
-          }),
-        ).toBe(outputs.source_author);
-      }
     }
   });
 
@@ -1875,11 +1846,9 @@ describe("ci workflow guards", () => {
 
   it.each([
     ...[
-      { author: "vincentkoc", starter: "vincentkoc", admitted: true },
-      { author: "jalehman", starter: "davemorin", admitted: true },
-      { author: "other-maintainer", starter: "vincentkoc", admitted: false },
-      { author: "vincentkoc", starter: "other-maintainer", admitted: false },
-      { author: "vincentkoc", starter: "vincentkoc", runAttempt: 2, admitted: false },
+      { author: "maintainer", starter: "automation", admitted: true },
+      { author: "", starter: "", admitted: true },
+      { author: "maintainer", starter: "automation", runAttempt: 2, admitted: false },
     ].map((scenario) =>
       Object.assign(scenario, {
         eventName: "workflow_dispatch" as const,
@@ -1889,18 +1858,22 @@ describe("ci workflow guards", () => {
         qualificationDispatch: true,
       }),
     ),
-    ...["davemorin", "jalehman", "joshavant", "steipete"].flatMap((owner) => [
-      { author: owner, starter: "vincentkoc", admitted: true },
-      { author: "vincentkoc", starter: owner, admitted: true },
-    ]),
-    { author: "vincentkoc", starter: "vincentkoc", admitted: true },
-    { author: "steipete", starter: "joshavant", admitted: true },
-    { author: "github-actions[bot]", starter: "vincentkoc", admitted: false },
-    { author: "vincentkoc", starter: "github-actions[bot]", admitted: false },
-    { author: "vincent", starter: "vincentkoc", admitted: false },
-    { author: "", starter: "steipete", eventName: "schedule" as const, admitted: false },
-    { author: "contributor", starter: "vincentkoc", admitted: false },
-    { author: "vincentkoc", starter: "contributor", admitted: false },
+    { author: "maintainer", starter: "automation", admitted: true },
+    { author: "", starter: "", eventName: "push" as const, admitted: true },
+    {
+      author: "vincentkoc",
+      starter: "vincentkoc",
+      eventName: "schedule" as const,
+      admitted: false,
+    },
+    {
+      author: "vincentkoc",
+      starter: "vincentkoc",
+      eventName: "pull_request_target" as const,
+      admitted: false,
+    },
+    { repository: "contributor/openclaw", admitted: false },
+    { repository: "openclaw-other/openclaw", admitted: false },
     { author: "vincentkoc", starter: "vincentkoc", runAttempt: 2, admitted: false },
     {
       author: "vincentkoc",
@@ -1908,12 +1881,21 @@ describe("ci workflow guards", () => {
       headRepository: "fork/openclaw",
       admitted: false,
     },
-    { author: "", starter: "vincentkoc", eventName: "workflow_dispatch" as const, admitted: false },
-  ])("admits the Boat backend only for the trusted author and starter: %j", (scenario) => {
+    { eventName: "workflow_dispatch" as const, admitted: false },
+  ])("routes Boat by workflow repository and admitted event, not user identity: %j", (scenario) => {
     const result = runRunnerProfileFixture({
       configuredProfile: "boat",
       eventName: "pull_request",
       targetSupportsContract: true,
+      boatLimits: {
+        teamId: "fixture-org",
+        canStart: true,
+        starts: {
+          day: { limit: 2400, used: 0, remaining: 2400 },
+          hour: { limit: 600, used: 0, remaining: 600 },
+          minute: { limit: 90, used: 0, remaining: 90 },
+        },
+      },
       ...scenario,
     });
     expect(result.status, result.output).toBe(0);
@@ -1924,9 +1906,9 @@ describe("ci workflow guards", () => {
       effective_runner_backend: scenario.admitted && fullBoat ? "boat" : "github",
       placement_runner_backend: scenario.admitted && fullBoat ? "hybrid" : "github",
     });
-    if (scenario.admitted && !fullBoat) {
-      expect(result.outputs.boat_node_job_limit).toBe("0");
-    }
+    expect(result.outputs.boat_node_job_limit).toBe(
+      scenario.admitted && !fullBoat ? "20" : undefined,
+    );
   });
 
   it.each([

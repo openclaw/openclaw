@@ -161,6 +161,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         });
       } else if (["approval", "approval-settle", "approval-deny-only"].includes(prompt)) {
         const denyOnly = prompt === "approval-deny-only";
+        // Tool name sized so the 80-UTF-16-unit title bound lands inside an astral pair.
+        const toolName = prompt === "approval-settle" ? `shell${"😀".repeat(40)}` : "shell";
         event("approval/requested", {
           approvalId: `approval-${turnId}`,
           currentRequirementId: { approvalId: `approval-${turnId}`, sourceIndex: 0 },
@@ -170,7 +172,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
           ],
           itemId: `tool-${turnId}`,
           toolCallId: `call-${turnId}`,
-          toolName: "shell",
+          toolName,
           rawArgs: '{"command":"pwd"}',
           subject: { kind: "command", command: "pwd" },
           judgeEscalated: false,
