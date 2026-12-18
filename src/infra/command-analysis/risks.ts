@@ -1,6 +1,7 @@
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { splitShellArgs } from "../../utils/shell-argv.js";
 import {
+  type EnvSplitInspection,
   isEnvAssignmentToken,
   parseEnvInvocationPrelude,
   resolveCarrierCommandArgv,
@@ -35,6 +36,7 @@ function commandArgvKey(argv: readonly string[]): string {
 export function buildCommandPayloadArgvCandidates(
   argv: string[],
   seenArgv = new Set<string>(),
+  envInspection: EnvSplitInspection = {},
 ): string[][] {
   const key = commandArgvKey(argv);
   if (seenArgv.has(key)) {
@@ -42,10 +44,10 @@ export function buildCommandPayloadArgvCandidates(
   }
   seenArgv.add(key);
   const assignmentStrippedArgv = stripLeadingEnvAssignments(argv);
-  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv);
+  const carriedArgv = resolveCarrierCommandArgv(assignmentStrippedArgv, envInspection);
   const executableArgv = carriedArgv ?? assignmentStrippedArgv;
   const carriedCandidates = carriedArgv
-    ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv)
+    ? buildCommandPayloadArgvCandidates(carriedArgv, seenArgv, envInspection)
     : [];
   const shellWrapperPayload = extractShellWrapperInlineCommand(executableArgv);
   const shellWrapperCandidates = shellWrapperPayload

@@ -189,6 +189,19 @@ describe("opaque interpreter programs", () => {
     expectTypeOf(detectOpaqueInterpreterProgram).returns.toEqualTypeOf<{ opaque: boolean }>();
   });
 
+  it.each(["env TAG=one\\ntwo python3 report.py", 'env TAG="one\\ntwo" python3 report.py'])(
+    "retains the interpreter after a decoded assignment in %s",
+    (payload) => {
+      const argv = ["env", "-S", payload];
+      const raw = `env -S '${payload}'`;
+      expect(opaque(`${raw} && true`, [[raw, argv], "true"])).toBe(true);
+      expectPayloads(argv, [
+        ["env", "TAG=one\ntwo", "python3", "report.py"],
+        ["python3", "report.py"],
+      ]);
+    },
+  );
+
   it.each([
     ["cd /tmp && python3 a.py", ["cd /tmp", "python3 a.py"]],
     ["cat a.py | python3", ["cat a.py", "python3"]],

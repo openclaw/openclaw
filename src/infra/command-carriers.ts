@@ -435,11 +435,14 @@ function resolveOptionCarrierArgv(argv: string[]): string[] | null {
   return null;
 }
 
-export function resolveCarrierCommandArgv(argv: string[]): string[] | null {
+export function resolveCarrierCommandArgv(
+  argv: string[],
+  envInspection?: EnvSplitInspection,
+): string[] | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   switch (executable) {
     case "env":
-      return inspectEnvInvocation(argv);
+      return inspectEnvInvocation(argv, envInspection);
     case "command":
     case "builtin":
       return resolveCommandBuiltinCarriedArgv(argv);
