@@ -21,6 +21,7 @@ export type TelegramThreadBindingRecord =
 
 export type TelegramThreadBindingManager = {
   accountId: string;
+  readonly topicEndpoint: string;
   currentBotUserId: () => number | undefined;
   shouldPersistMutations: () => boolean;
   getIdleTimeoutMs: () => number;

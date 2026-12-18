@@ -217,7 +217,14 @@ url is a continuation link, not an invitation; notice explains an explicit
 audience restriction. formatRecap may encode provider-native literal text and
 disable mentions/unfurls; it must not select different history or add media.
 
-Retain the supplied assertCurrent and call it after awaited preparation and
+Carry the receiving account and endpoint through preparation. Store the native
+delivery identity in the formatted payload so recovery can verify it after a
+restart. During recovery, `message.durableFinal.admitDeferredDelivery` can check
+`threadId`, `queued.sessionKey`, and the original `queued.payloads` before
+the first send. Return `permanent_rejection` with an actionable reason when the
+delivery cannot be safely resumed.
+
+Retain the supplied `assertCurrent` and call it after awaited preparation and
 immediately before native creation and binding publication. Respect cancellation
 and provider-owned account/access checks. Core closes this command capability
 when the invocation settles; do not retain it as a background service handle.

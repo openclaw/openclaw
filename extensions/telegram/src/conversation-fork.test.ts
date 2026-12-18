@@ -1,5 +1,6 @@
 import {
   clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,13 @@ vi.mock("openclaw/plugin-sdk/session-binding-runtime", () => ({
 // mock-isolation: Observe native topic creation without loading a live Telegram transport.
 vi.mock("./send-runtime.js", () => ({
   loadTelegramSendModule: async () => ({ createForumTopicTelegram: mocks.create }),
+}));
+// The in-memory binding service above has the same owner as the request.
+vi.mock("./thread-bindings.js", () => ({
+  getTelegramThreadBindingManager: () => ({
+    topicEndpoint: "telegram",
+    currentBotUserId: () => 123456,
+  }),
 }));
 const params = () => ({
   cfg: {
@@ -82,14 +90,15 @@ describe("Telegram conversation fork", () => {
     const input = {
       ...params(),
       isGroup: false,
-      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+      channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId: "telegram" } },
       source: { conversationId: "42:topic:7", parentConversationId: "42", threadId: "7" },
     };
     for (const invalid of [
       { ...input, channelContext: undefined },
-      { ...input, channelContext: { chat: { topicId: 7 } } },
-      { ...input, channelContext: { chat: { topicId: 7, botUserId: 654321 } } },
-      { ...input, channelContext: { chat: { topicId: 8, botUserId: 123456 } } },
+      { ...input, channelContext: { chat: { topicId: 7, botApiEndpointId: "telegram" } } },
+      { ...input, channelContext: { chat: { topicId: 7, botUserId: 123456 } } },
+      { ...input, channelContext: { chat: { ...input.channelContext.chat, botUserId: 654321 } } },
+      { ...input, channelContext: { chat: { ...input.channelContext.chat, topicId: 8 } } },
       { ...input, senderId: "43" },
       { ...input, source: { ...input.source, parentConversationId: "43" } },
       { ...input, source: { ...input.source, threadId: "43:topic:7" } },
@@ -132,12 +141,43 @@ describe("Telegram conversation fork", () => {
     );
   });
 
+  it.each([true, false])(
+    "rejects a fork delivered to a different API before preparation (group=%s)",
+    async (isGroup) => {
+      const request = params();
+      const account = request.cfg.channels.telegram.accounts.work;
+      setRuntimeConfigSnapshot(request.cfg);
+      try {
+        const cfg = getRuntimeConfigSnapshot({ capture: true })!;
+        setRuntimeConfigSnapshot({
+          channels: {
+            telegram: {
+              accounts: { work: { ...account, apiRoot: "https://api.telegram.org/test" } },
+            },
+          },
+        });
+        const prepared = await prepareTelegramConversationFork({
+          ...request,
+          cfg,
+          isGroup,
+          source: isGroup ? request.source : { conversationId: "42:topic:7" },
+          channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId: "telegram" } },
+        });
+        expect(prepared).toMatchObject({ ok: false, reason: expect.stringContaining("endpoint") });
+        expect(mocks.capabilities).not.toHaveBeenCalled();
+        expect(mocks.create).not.toHaveBeenCalled();
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
   it("reports the created private topic if the account switches bots before binding", async () => {
     const request = params();
     const prepared = await prepareTelegramConversationFork({
       ...request,
       isGroup: false,
-      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+      channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId: "telegram" } },
       source: { conversationId: "42:topic:7" },
     });
     if (!prepared.ok) {

@@ -139,7 +139,16 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       cfg: scoped,
       accountId: "default",
       source: { conversationId: "123:topic:7" },
-      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+      channelContext: {
+        chat: {
+          topicId: 7,
+          botUserId: 123456,
+          botApiEndpointId: createHash("sha256")
+            .update(new URL("/", scoped.channels.telegram.apiRoot).href)
+            .digest("hex")
+            .slice(0, 32),
+        },
+      },
       isGroup: false,
       senderId: "123",
       assertCurrent() {},
@@ -642,6 +651,43 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
+    // Exercise recovery of an existing queue-owned row. A live fork has
+    // its own authority check and owns its pre-dispatch failure.
+    async function queueForRecovery(
+      payload: PayloadOptions["payload"],
+      route: Pick<Parameters<typeof sendDurableMessageBatch>[0], "to" | "threadId" | "session">,
+    ) {
+      const result = await sendDurableMessageBatch({
+        cfg: actionCfg,
+        channel: "telegram",
+        accountId: "default",
+        ...route,
+        payloads: [payload],
+        onPlatformSendDispatch: async () => {
+          throw new PlatformMessageNotDispatchedError("transport busy", {
+            cause: new Error("not sent"),
+            retryable: true,
+          });
+        },
+      });
+      expect(result.status).toBe("failed");
+      expect(requests).toEqual([]);
+      return readQueuedDeliveryEntriesForTest(state.stateDir);
+    }
+
+    async function drainRecap() {
+      const warn = vi.fn();
+      await drainPendingDeliveries({
+        drainKey: "telegram:recap",
+        logLabel: "queued Telegram recap",
+        stateDir: state.stateDir,
+        cfg: actionCfg,
+        log: { info: () => {}, warn, error: () => {} },
+        selectEntry: () => ({ match: true, bypassBackoff: true }),
+      });
+      return warn;
+    }
+
     it.each(["renewed", "replacement", "unattributed", "changed endpoint"] as const)(
       "replays a queued Telegram recap with a %s bot identity",
       async (identity) => {
@@ -651,13 +697,16 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           unbindSupported: true,
           placements: ["current"],
         });
+        const account = actionCfg.channels!.telegram!;
+        const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
+        const botApiEndpointId = createHash("sha256").update(prefix).digest("hex").slice(0, 32);
         const prepare = telegramPlugin.conversationBindings?.prepareFork;
         assert(prepare);
         const prepared = await prepare({
           cfg: actionCfg,
           accountId: "default",
           source: { conversationId: "123:topic:7" },
-          channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+          channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId } },
           isGroup: false,
           senderId: "123",
           assertCurrent() {},
@@ -668,31 +717,11 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         if (identity === "unattributed") {
           payload.channelData = { telegram: { linkPreview: false } };
         }
-        // Exercise recovery of an existing queue-owned row. A live fork has
-        // its own authority check and owns its pre-dispatch failure.
-        const result = await sendDurableMessageBatch({
-          cfg: actionCfg,
-          channel: "telegram",
-          accountId: "default",
-          to: "123",
-          threadId: 89,
-          payloads: [payload],
-          onPlatformSendDispatch: async () => {
-            throw new PlatformMessageNotDispatchedError("transport busy", {
-              cause: new Error("not sent"),
-              retryable: true,
-            });
-          },
-        });
-        expect(result.status).toBe("failed");
-        expect(requests).toEqual([]);
-        const entries = readQueuedDeliveryEntriesForTest(state.stateDir);
+        const entries = await queueForRecovery(payload, { to: "123", threadId: 89 });
         expect(entries).toMatchObject([
           { preparedBatch: { entries: [{ payload: { channelData: payload.channelData } }] } },
         ]);
         const data = "preparedBatch.entries.0.payload.channelData.telegram.";
-        const account = actionCfg.channels!.telegram!;
-        const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
         if (identity === "unattributed") {
           expect(entries[0]).not.toHaveProperty(data + "expectedBotUserId");
           expect(entries[0]).not.toHaveProperty(data + "expectedApiEndpointId");
@@ -709,15 +738,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           account.botToken = identity === "renewed" ? "123456:renewed" : "654321:replacement";
           account.apiRoot = prefix;
         }
-        const warn = vi.fn();
-        await drainPendingDeliveries({
-          drainKey: "telegram:recap",
-          logLabel: "queued Telegram recap",
-          stateDir: state.stateDir,
-          cfg: actionCfg,
-          log: { info: () => {}, warn, error: () => {} },
-          selectEntry: () => ({ match: true, bypassBackoff: true }),
-        });
+        const warn = await drainRecap();
         if (identity === "replacement" || identity === "changed endpoint") {
           const message =
             identity === "replacement"
@@ -730,6 +751,56 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           expectFields({ chat_id: "123", message_thread_id: 89 });
           expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
         }
+      },
+    );
+
+    it.each(["old recap", "ordinary reply", "other session", "current recap"] as const)(
+      "checks a saved forum fork before Telegram recovery (%s)",
+      async (kind) => {
+        const account = actionCfg.channels!.telegram!;
+        const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
+        const key =
+          kind === "other session"
+            ? "agent:main:telegram:group:-1001:topic:89"
+            : "agent:main:fork:3aebec39-23f4-4a99-b77e-e53b8d5c4fdb";
+        const recap =
+          "[bot] ````\nForked from the original thread. Earlier context is copied; new messages stay here.\n\nRecent messages:\nUser: copied ```\n````";
+        const payload = {
+          text: kind === "ordinary reply" ? recap + "\nA reply about the recap." : recap,
+          channelData: {
+            telegram: {
+              linkPreview: false,
+              ...(kind === "current recap"
+                ? {
+                    expectedApiEndpointId: createHash("sha256")
+                      .update(prefix)
+                      .digest("hex")
+                      .slice(0, 32),
+                  }
+                : {}),
+            },
+          },
+        };
+        const entries = await queueForRecovery(payload, {
+          to: "-1001:topic:89",
+          threadId: "89",
+          session: { key, agentId: "main", conversationType: "group" },
+        });
+        expect(entries).toMatchObject([
+          { session: { key }, preparedBatch: { entries: [{ payload }] } },
+        ]);
+        if (kind === "old recap") {
+          account.apiRoot = prefix + "test";
+        }
+        const warn = await drainRecap();
+        if (kind === "old recap") {
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining("no saved Bot API endpoint"));
+          expect(requests).toEqual([]);
+        } else {
+          expectMethods("sendMessage");
+          expectFields({ chat_id: "-1001", message_thread_id: 89 });
+        }
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
       },
     );
 

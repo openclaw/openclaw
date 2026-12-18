@@ -243,6 +243,7 @@ async function initializeThreadBindingManager(
   const activeBindings = () => listBindingsForAccount(accountId, params.cfg, explicitOwner);
   const manager: TelegramThreadBindingManager = {
     accountId,
+    topicEndpoint: endpoint,
     currentBotUserId,
     shouldPersistMutations: () => persist,
     getIdleTimeoutMs: () => idleTimeoutMs,

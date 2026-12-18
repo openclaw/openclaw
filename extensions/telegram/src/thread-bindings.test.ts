@@ -81,41 +81,52 @@ describe("telegram thread bindings", () => {
   });
 
   it.each([
-    { rotation: "replacement", token: "654321:replacement" },
-    { rotation: "renewal", token: "123456:renewed" },
-  ])("checks the private fork manager after bot $rotation", async ({ rotation, token }) => {
-    const { prepareTelegramConversationFork } = await import("./conversation-fork.js");
-    const accountId = "default";
-    const original = await createManager({ accountId });
-    const prepared = await prepareTelegramConversationFork({
-      cfg: TELEGRAM_THREAD_BINDINGS_TEST_CFG,
-      accountId,
-      source: { conversationId: "456:topic:77" },
-      channelContext: { chat: { topicId: 77, botUserId: 123456 } },
-      isGroup: false,
-      senderId: "456",
-      assertCurrent: vi.fn(),
-    });
-    if (!prepared.ok) {
-      throw new Error(prepared.reason);
-    }
-    createForumTopicMock.mockImplementationOnce(async () => {
-      await original.stop();
-      await createManager({ accountId, cfg: { channels: { telegram: { botToken: token } } } });
-      return { chatId: "456", topicId: 89, name: "Forked conversation" };
-    });
-    const result = prepared.create("agent:main:fork:private");
-    if (rotation === "replacement") {
-      await expect(result).rejects.toThrow(/456:topic:89 was created.*Telegram bot changed/);
-      expect(await storedBindings()).toEqual([]);
-      expect(getTelegramThreadBindingManager(accountId)?.listBindings()).toEqual([]);
-      return;
-    }
-    await result;
-    const saved = await storedBindings();
-    expect(saved).toMatchObject([{ conversationId: "456:topic:89", botUserId: 123456 }]);
-    expect(saved[0]).not.toHaveProperty("metadata.expectedBotUserId");
-  });
+    { rotation: "replacement", token: "654321:replacement", apiRoot: undefined },
+    { rotation: "endpoint", token: "123456:renewed", apiRoot: "https://api.telegram.org/test" },
+    { rotation: "renewal", token: "123456:renewed", apiRoot: "https://API.Telegram.org:443/" },
+  ])(
+    "checks the private fork manager after bot $rotation",
+    async ({ rotation, token, apiRoot }) => {
+      const { prepareTelegramConversationFork } = await import("./conversation-fork.js");
+      const accountId = "default";
+      const original = await createManager({ accountId });
+      const prepared = await prepareTelegramConversationFork({
+        cfg: TELEGRAM_THREAD_BINDINGS_TEST_CFG,
+        accountId,
+        source: { conversationId: "456:topic:77" },
+        channelContext: { chat: { topicId: 77, botUserId: 123456, botApiEndpointId: "telegram" } },
+        isGroup: false,
+        senderId: "456",
+        assertCurrent: vi.fn(),
+      });
+      if (!prepared.ok) {
+        throw new Error(prepared.reason);
+      }
+      createForumTopicMock.mockImplementationOnce(async () => {
+        await original.stop();
+        await createManager({
+          accountId,
+          cfg: { channels: { telegram: { botToken: token, apiRoot } } },
+        });
+        return { chatId: "456", topicId: 89, name: "Forked conversation" };
+      });
+      const result = prepared.create("agent:main:fork:private");
+      if (rotation !== "renewal") {
+        await expect(result).rejects.toThrow(
+          rotation === "endpoint"
+            ? /456:topic:89 was created.*Telegram Bot API endpoint changed/
+            : /456:topic:89 was created.*Telegram bot changed/,
+        );
+        expect(await storedBindings()).toEqual([]);
+        expect(getTelegramThreadBindingManager(accountId)?.listBindings()).toEqual([]);
+        return;
+      }
+      await result;
+      const saved = await storedBindings();
+      expect(saved).toMatchObject([{ conversationId: "456:topic:89", botUserId: 123456 }]);
+      expect(saved[0]).not.toHaveProperty("metadata.expectedBotUserId");
+    },
+  );
 
   it.each(["queued", "dispatch"])(
     "rechecks inherited creation policy for a child at %s",

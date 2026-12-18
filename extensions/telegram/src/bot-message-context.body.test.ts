@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
@@ -266,8 +267,8 @@ it.each([
   async ({ enabled, native, expected }) => {
     const cfg = config();
     cfg.channels!.telegram!.direct = { "42001": { topics: { "77": { agentId: "support" } } } };
-    cfg.channels!.telegram!.botToken = "123456:command-bot";
-    await receive(await inputBot(cfg, enabled), {
+    const bot = await inputBot(cfg, enabled);
+    await receive(bot, {
       ...textMessage("/fork Invoices", false),
       message_thread_id: 77,
       ...(native ? { is_topic_message: true } : {}),
@@ -275,7 +276,10 @@ it.each([
     const input = agentInput();
     expect(input?.MessageThreadId).toBe(77);
     expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
-    expect(input?.ChannelContext?.chat?.botUserId).toBe(native ? 123456 : undefined);
+    expect(input?.ChannelContext?.chat?.botUserId).toBe(native ? bot.botInfo.id : undefined);
+    const api = new URL("/", cfg.channels!.telegram!.apiRoot);
+    const endpoint = createHash("sha256").update(api.href).digest("hex").slice(0, 32);
+    expect(input?.ChannelContext?.chat?.botApiEndpointId).toBe(native ? endpoint : undefined);
     expect(input?.SessionKey).toBe(
       enabled || native ? "agent:support:main:thread:42001:77" : "agent:support:main",
     );

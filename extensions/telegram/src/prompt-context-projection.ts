@@ -1,4 +1,5 @@
 import type { Message } from "grammy/types";
+import type { ChannelMessageDurableFinalAdapter } from "openclaw/plugin-sdk/channel-outbound";
 import {
   copyReplyPayloadMetadata,
   resolveSendableOutboundReplyParts,
@@ -199,6 +200,46 @@ export function resolveCompleteTelegramPromptContextProjectionIds(
   return complete;
 }
 
+// v2026.12.15 forum forks queued this fenced header without an endpoint.
+// A response prefix or a longer fence may precede it. Never infer ownership
+// from the destination, fork session, or disabled previews alone.
+function isUnattributedForkRecap(payload: ReplyPayload) {
+  const data = payload.channelData?.telegram;
+  const text = payload.text;
+  if (
+    !isRecord(data) ||
+    data.linkPreview !== false ||
+    data.expectedApiEndpointId !== undefined ||
+    !text
+  ) {
+    return false;
+  }
+  const fence = text.slice(text.lastIndexOf("\n") + 1);
+  return (
+    /^`{3,}$/u.test(fence) &&
+    text.includes(
+      fence +
+        "\nForked from the original thread. Earlier context is copied; new messages stay here.\n\nRecent messages:\n",
+    )
+  );
+}
+
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
-};
+  admitDeferredDelivery: ({ phase, threadId, queued }) => {
+    if (
+      phase === "recovery" &&
+      threadId != null &&
+      queued &&
+      /^agent:[^:]+:fork:[^:]+$/u.test(queued.sessionKey ?? "") &&
+      queued.payloads.some(isUnattributedForkRecap)
+    ) {
+      return {
+        status: "permanent_rejection",
+        reason:
+          "An older Telegram fork recap has no saved Bot API endpoint. Check the new topic and its copied session before sharing any history.",
+      };
+    }
+    return { status: "allowed" };
+  },
+} satisfies ChannelMessageDurableFinalAdapter;
