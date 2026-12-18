@@ -133,6 +133,14 @@ export const SendParamsSchema = closedObject({
 export const ConversationListParamsSchema = closedObject({
   agentId: NonEmptyString,
   channel: Type.Optional(NonEmptyString),
+  threads: Type.Optional(
+    closedObject({
+      accountId: NonEmptyString,
+      parent: Type.String({ minLength: 1, maxLength: 512 }),
+      pageToken: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+      notice: Type.Optional(stringLiteralUnion(["show", "acknowledge"])),
+    }),
+  ),
   query: Type.Optional(NonEmptyString),
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
 });
@@ -144,6 +152,21 @@ export const ConversationListItemSchema = closedObject({
   kind: stringLiteralUnion(["direct", "group", "channel"]),
   target: NonEmptyString,
   threadId: Type.Optional(NonEmptyString),
+  thread: Type.Optional(
+    closedObject({
+      source: stringLiteralUnion([
+        "configured",
+        "binding",
+        "session",
+        "registry",
+        "observed",
+        "imported",
+      ]),
+      observedAt: Type.Optional(Type.Integer({ minimum: 0 })),
+      closed: Type.Optional(Type.Boolean()),
+      hidden: Type.Optional(Type.Boolean()),
+    }),
+  ),
   label: Type.Optional(NonEmptyString),
   firstSeenAt: Type.Integer({ minimum: 0 }),
   lastSeenAt: Type.Integer({ minimum: 0 }),
@@ -151,6 +174,15 @@ export const ConversationListItemSchema = closedObject({
 
 export const ConversationListResultSchema = closedObject({
   conversations: Type.Array(ConversationListItemSchema),
+  threads: Type.Optional(
+    closedObject({
+      parent: NonEmptyString,
+      partial: Type.Boolean(),
+      hasMore: Type.Boolean(),
+      nextPageToken: Type.Optional(NonEmptyString),
+      notice: Type.Optional(NonEmptyString),
+    }),
+  ),
 });
 
 export const ConversationSendParamsSchema = closedObject({

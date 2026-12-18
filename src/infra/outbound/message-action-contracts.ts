@@ -85,6 +85,7 @@ export type MessageActionInput = Pick<
   requesterOrigin?: RequesterOrigin;
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
+  interactiveThreadListing?: boolean;
   workspaceDir?: string;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */
   workspaceReadiness?: AgentWorkspaceReadiness;
@@ -207,6 +208,7 @@ export type MessageActionResult =
       to?: string;
       accountId?: string;
       handledBy: "plugin" | "dry-run";
+      acknowledgeThreadNotice?: () => Promise<void>;
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;
       dryRun: boolean;

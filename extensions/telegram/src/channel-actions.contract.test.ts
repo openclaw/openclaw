@@ -273,9 +273,32 @@ describe("telegram actions contract", () => {
   it("declares the same thread operations that the CLI routes", () => {
     expect(pluginActions?.threadActions).toEqual({
       create: "topic-create",
+      list: "thread-list",
       edit: "topic-edit",
       reply: "send",
     });
+  });
+
+  it("explains the Telegram parent target for guild-only CLI lists", () => {
+    expect(() =>
+      pluginActions?.resolveCliActionRequest?.({ action: "thread-list", args: { guildId: "123" } }),
+    ).toThrow(/--target/);
+  });
+
+  it("routes listing by chat without exposing a delivery action", () => {
+    const list = (target: string) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "thread-list",
+        args: { target },
+      });
+    expect(list("telegram:-1001")).toMatchObject({
+      action: "thread-list",
+      args: { target: "-1001" },
+    });
+    expect(() => list("-1001:topic:23")).toThrow(/parent/);
+    expect(() => list("123:topic:2")).toThrow(/parent/);
+    expect(describeActions(telegramConfig({ botToken: "tok" }))?.actions).toContain("thread-list");
+    expect(pluginActions?.isToolDeliveryAction?.({ args: { action: "thread-list" } })).toBe(false);
   });
 
   it("requires a forum or bot DM address before a CLI edit", () => {

@@ -1,5 +1,9 @@
-import type { ConversationListResult } from "../../packages/gateway-protocol/src/schema/agent.js";
+import type {
+  ConversationListParams,
+  ConversationListResult,
+} from "../../packages/gateway-protocol/src/schema/agent.js";
 import { resolveChannelAccount } from "../channels/account-resolution.js";
+import type { ChannelDirectoryAdapter } from "../channels/plugins/types.adapters.js";
 import type { ChannelDirectoryEntry } from "../channels/plugins/types.core.js";
 import {
   buildConversationIdentity,
@@ -17,6 +21,7 @@ import { resolveOutboundChannelPlugin } from "../infra/outbound/channel-resoluti
 import { resolveOutboundSessionRoute } from "../infra/outbound/outbound-session.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { defaultRuntime } from "../runtime.js";
+import { ConversationInputError } from "./conversation-errors.js";
 import {
   resolveConversationRouteEligibilitiesForAgent,
   prepareConversationRouteEligibilitiesForAgent,
@@ -24,30 +29,129 @@ import {
 
 const log = createSubsystemLogger("gateway/conversations");
 
+type ThreadListing = Awaited<
+  ReturnType<NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>>
+>;
+
+function projectThreadPage(
+  rows: readonly ConversationRecord[],
+  listing: ThreadListing,
+  limit: number,
+  pageToken?: string,
+): ConversationListResult {
+  type ThreadAddress = NonNullable<ReturnType<ThreadListing["resolve"]>>;
+  const byTarget = new Map<string, { row: ConversationRecord; entry: ThreadAddress }>();
+  for (const row of rows) {
+    const entry = listing.resolve(row);
+    if (!entry) {
+      continue;
+    }
+    const previous = byTarget.get(entry.target)?.row;
+    if (
+      previous &&
+      (previous.observedFromSession === row.observedFromSession
+        ? previous.lastSeenAt >= row.lastSeenAt
+        : previous.observedFromSession)
+    ) {
+      continue;
+    }
+    byTarget.set(entry.target, { row, entry });
+  }
+  const sorted = [...byTarget.values()].toSorted(({ entry: a }, { entry: b }) =>
+    a.target < b.target ? -1 : a.target > b.target ? 1 : 0,
+  );
+  const start = pageToken
+    ? sorted.findIndex(({ row }) => row.conversationRef === pageToken) + 1
+    : 0;
+  if (pageToken && start === 0) {
+    throw new ConversationInputError(
+      "This thread page token is no longer valid here. Start a new thread listing.",
+    );
+  }
+  const conversations = sorted
+    .slice(start, start + limit)
+    .map<ConversationListResult["conversations"][number]>(({ row, entry }) => ({
+      conversationRef: row.conversationRef,
+      channel: row.channel,
+      accountId: row.accountId,
+      kind: row.kind,
+      target: entry.target,
+      threadId: entry.threadId,
+      label: entry.name ?? row.label,
+      firstSeenAt: row.firstSeenAt,
+      lastSeenAt: row.lastSeenAt,
+      thread: {
+        source: entry.source ?? (row.observedFromSession ? "session" : "registry"),
+        observedAt: row.observedFromSession
+          ? Math.max(row.lastSeenAt, entry.observedAt ?? row.lastSeenAt)
+          : entry.observedAt,
+        closed: entry.closed,
+        hidden: entry.hidden,
+      },
+    }));
+  const hasMore = start + limit < sorted.length;
+  return {
+    conversations,
+    threads: {
+      parent: listing.parent,
+      partial: true,
+      hasMore,
+      ...(hasMore ? { nextPageToken: conversations.at(-1)?.conversationRef } : {}),
+    },
+  };
+}
+
 export async function runGatewayConversationList(params: {
   config: OpenClawConfig;
   readCurrentConfig?: () => OpenClawConfig;
   agentId: string;
   channel?: string;
   query?: string;
+  threads?: ConversationListParams["threads"];
+  operatorId?: string;
+  assertMutationCurrent?: () => void;
   limit: number;
 }): Promise<ConversationListResult> {
-  const scope = await prepareConversationRegistryScope(params);
   const query = params.query?.trim() || undefined;
+  const threads = params.threads;
+  if (
+    threads &&
+    (!params.channel || query || !threads.accountId.trim() || !threads.parent.trim())
+  ) {
+    throw new ConversationInputError(
+      "Thread listings require a channel, account and parent. Omit the search query.",
+    );
+  }
+  const scope = await prepareConversationRegistryScope(params);
+  let listing: ThreadListing | undefined;
+  const assertScopeCurrent = () => {
+    if (params.readCurrentConfig && params.readCurrentConfig() !== params.config) {
+      throw new Error(
+        "The thread directory changed during discovery. Retry with the current account.",
+      );
+    }
+  };
+  const assertMutationCurrent = () => {
+    assertScopeCurrent();
+    params.assertMutationCurrent?.();
+  };
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
-  const discoveredConversationRefs = new Set<string>();
+  const discovery = { refs: new Set<string>(), routesComplete: true };
+  const plugin = params.channel
+    ? resolveOutboundChannelPlugin({ channel: params.channel, cfg: params.config })
+    : undefined;
+  const directory = plugin?.directory;
   if (params.channel) {
-    const plugin = resolveOutboundChannelPlugin({
-      channel: params.channel,
-      cfg: params.config,
-    });
-    discoveryChannel = plugin?.directory ? plugin.id : params.channel.trim().toLowerCase();
-    if (plugin?.directory) {
+    discoveryChannel = directory && plugin ? plugin.id : params.channel.trim().toLowerCase();
+    if (plugin && directory) {
       const identities = new Map<string, ConversationIdentity>();
       for (const accountId of new Set(
         plugin.config.listAccountIds(params.config).filter(Boolean),
       )) {
+        if (threads && threads.accountId !== accountId) {
+          continue;
+        }
         const account = await resolveChannelAccount({ plugin, cfg: params.config, accountId });
         if (plugin.config.isEnabled?.(account, params.config) === false) {
           continue;
@@ -65,7 +169,33 @@ export async function runGatewayConversationList(params: {
           limit: params.limit,
           runtime: defaultRuntime,
         };
-        const directory = plugin.directory;
+        if (threads) {
+          const request = {
+            cfg: params.config,
+            accountId,
+            parent: threads.parent,
+            assertCurrent: assertMutationCurrent,
+            // Construct the error here so a separately bundled plugin uses the Gateway's class.
+            inputError: (message: string) => new ConversationInputError(message),
+          };
+          if (threads.notice === "acknowledge") {
+            if (!params.operatorId || threads.pageToken || !directory.acknowledgeThreadNotice) {
+              throw new ConversationInputError(
+                "Acknowledge a thread notice as the same operator without a page token.",
+              );
+            }
+            assertMutationCurrent();
+            await directory.acknowledgeThreadNotice({ ...request, operatorId: params.operatorId });
+            return { conversations: [] };
+          }
+          listing = await directory.prepareThreadListing?.({ ...request, agentId: params.agentId });
+          assertScopeCurrent();
+          if (!listing) {
+            throw new ConversationInputError(
+              "This channel does not support listing known threads.",
+            );
+          }
+        }
         const listPeersLive = directory?.listPeersLive;
         const listGroupsLive = directory?.listGroupsLive;
         const listLiveDirectoryEntries = async (
@@ -84,24 +214,25 @@ export async function runGatewayConversationList(params: {
             return [];
           }
         };
-        const [configuredPeers, livePeers, configuredGroups, liveGroups] = await Promise.all([
-          directory?.listPeers?.(input) ?? [],
-          listPeersLive ? listLiveDirectoryEntries("peers", () => listPeersLive(input)) : [],
-          directory?.listGroups?.(input) ?? [],
-          listGroupsLive ? listLiveDirectoryEntries("groups", () => listGroupsLive(input)) : [],
-        ]);
+        const discovered =
+          listing?.entries ??
+          (
+            await Promise.all([
+              directory?.listPeers?.(input) ?? [],
+              listPeersLive ? listLiveDirectoryEntries("peers", () => listPeersLive(input)) : [],
+              directory?.listGroups?.(input) ?? [],
+              listGroupsLive ? listLiveDirectoryEntries("groups", () => listGroupsLive(input)) : [],
+            ])
+          ).flat();
         const entries = new Map<string, ChannelDirectoryEntry>();
-        for (const entry of [
-          ...configuredPeers,
-          ...livePeers,
-          ...configuredGroups,
-          ...liveGroups,
-        ]) {
+        for (const entry of discovered) {
           entries.set(`${entry.kind}\u0000${entry.id.trim()}`, entry);
         }
         for (const entry of entries.values()) {
           const target = entry.id.trim();
-          if (!target) {
+          const expected = target ? listing?.resolve({ target }) : undefined;
+          if (!target || (listing && !expected)) {
+            discovery.routesComplete = false;
             continue;
           }
           const display = entry.name?.trim() || entry.handle?.trim() || undefined;
@@ -121,6 +252,7 @@ export async function runGatewayConversationList(params: {
             },
           });
           if (!route) {
+            discovery.routesComplete = false;
             continue;
           }
           const identity = buildConversationIdentity({
@@ -133,14 +265,30 @@ export async function runGatewayConversationList(params: {
             ...(route.peer.kind === "direct"
               ? { nativeDirectUserId: route.peer.id }
               : { nativeChannelId: route.peer.id }),
-            ...(display ? { label: display } : {}),
+            ...(display && !listing ? { label: display } : {}),
           });
-          if (identity) {
-            identities.set(identity.conversationRef, identity);
+          if (!identity) {
+            discovery.routesComplete = false;
+            continue;
           }
+          if (listing && expected) {
+            const resolved = listing.resolve({
+              target: identity.deliveryTarget,
+              peerId: identity.peerId,
+              threadId: identity.threadId,
+            });
+            if (resolved?.target !== expected.target || resolved.threadId !== expected.threadId) {
+              discovery.routesComplete = false;
+              continue;
+            }
+          }
+          identities.set(identity.conversationRef, identity);
         }
       }
       const discoveredIdentities = [...identities.values()];
+      if (threads) {
+        assertScopeCurrent();
+      }
       const routeConfig = params.readCurrentConfig?.() ?? params.config;
       const prepared = await prepareConversationRouteEligibilitiesForAgent({
         config: routeConfig,
@@ -159,6 +307,7 @@ export async function runGatewayConversationList(params: {
           discoveredIdentities,
           Date.now(),
           (candidates) => {
+            params.assertMutationCurrent?.();
             if ((params.readCurrentConfig?.() ?? params.config) !== routeConfig) {
               return candidates.map(() => false);
             }
@@ -171,15 +320,20 @@ export async function runGatewayConversationList(params: {
             }
             return eligibility.map((value) => value === "eligible");
           },
-          { channel: discoveryChannel },
+          { query: { channel: discoveryChannel }, preserveExisting: Boolean(threads) },
         );
       } finally {
         prepared.dispose();
       }
       for (const identity of discoveredIdentities) {
-        discoveredConversationRefs.add(identity.conversationRef);
+        discovery.refs.add(identity.conversationRef);
       }
     }
+  }
+  if (threads && !listing) {
+    throw new ConversationInputError(
+      "Select a configured and enabled account with a thread directory.",
+    );
   }
   const conversations =
     registeredConversations ??
@@ -193,14 +347,22 @@ export async function runGatewayConversationList(params: {
     normalizedQuery.startsWith("@") && normalizedQuery.length > 1
       ? normalizedQuery.slice(1).normalize("NFC")
       : normalizedQuery.normalize("NFC");
-  const candidates = conversations.filter(
-    (entry) =>
+  const candidates = conversations.filter((entry) => {
+    if (threads) {
+      return (
+        entry.channel === discoveryChannel &&
+        entry.accountId === threads.accountId &&
+        Boolean(listing?.resolve(entry))
+      );
+    }
+    return (
       !query ||
-      discoveredConversationRefs.has(entry.conversationRef) ||
+      discovery.refs.has(entry.conversationRef) ||
       [entry.conversationRef, entry.target, entry.label].some((value) =>
         value?.toLowerCase().normalize("NFC").includes(searchQuery),
-      ),
-  );
+      )
+    );
+  });
   const eligibility = await resolveConversationRouteEligibilitiesForAgent({
     config: currentConfig,
     agentId: params.agentId,
@@ -209,9 +371,50 @@ export async function runGatewayConversationList(params: {
   if (eligibility.includes("unavailable")) {
     throw new Error("Conversation route ownership is temporarily unavailable");
   }
-  const selected = candidates
-    .filter((_, index) => eligibility[index] === "eligible")
-    .slice(0, params.limit);
+  const eligible = candidates.filter((_, index) => eligibility[index] === "eligible");
+  if (threads && listing) {
+    assertScopeCurrent();
+    const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
+    const reportFailure = (message: string, error: unknown) => {
+      assertMutationCurrent();
+      log.warn(message, {
+        channel: discoveryChannel,
+        accountId: threads.accountId,
+        error: formatErrorMessage(error),
+      });
+    };
+    const visible = new Set(eligible.map((row) => row.conversationRef));
+    if (
+      listing.onRegistered &&
+      discovery.routesComplete &&
+      [...discovery.refs].every((ref) => visible.has(ref))
+    ) {
+      try {
+        await listing.onRegistered();
+      } catch (error) {
+        reportFailure("Failed to save thread directory progress", error);
+      }
+    }
+    if (
+      threads.notice === "show" &&
+      params.operatorId &&
+      directory?.acknowledgeThreadNotice &&
+      listing.notice &&
+      result.threads
+    ) {
+      try {
+        const notice = await listing.notice({ operatorId: params.operatorId });
+        if (notice) {
+          result.threads.notice = notice;
+        }
+      } catch (error) {
+        reportFailure("Failed to claim thread directory notice", error);
+      }
+    }
+    assertScopeCurrent();
+    return result;
+  }
+  const selected = eligible.slice(0, params.limit);
   return {
     conversations: selected.map((conversation) => {
       const row: Omit<

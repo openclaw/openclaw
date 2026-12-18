@@ -1,20 +1,145 @@
 import { createHash } from "node:crypto";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js";
+import { getTelegramRuntime } from "./runtime.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import {
   getTopicMetadata,
-  resolveTelegramDirectTopicNameCacheScope,
+  readTelegramTopicSnapshot,
+  resolveTelegramAccountTopicCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
 describe("topic-name-cache", () => {
   beforeEach(setupTelegramTopicCacheForTest);
+
+  it("keeps the creator when reading cold observations fails and retries on the next message", async () => {
+    const chat = {
+      id: -100123,
+      type: "supergroup" as const,
+      title: "Chat",
+      is_forum: true as const,
+    };
+    const scope = resolveTelegramAccountTopicCacheScope("ops", "work");
+    await updateTopicMetadata(chat.id, 42, { creatorUserId: 9 }, "ops");
+    await updateTopicMetadata(chat.id, 42, { name: "Builds" }, scope);
+    resetTelegramTopicNameCacheForTest();
+    const inbound = () =>
+      resolveTelegramForumTopicMetadata({
+        msg: { message_id: 7, date: 2, chat, text: "Hello" },
+        scope,
+        threadId: 42,
+        observation: "observe",
+      });
+    const pluginState = getTelegramRuntime().state;
+    const original = pluginState.openKeyedStoreV2.bind(pluginState);
+    const open = vi.spyOn(pluginState, "openKeyedStoreV2");
+    const failNextRead = () =>
+      open.mockImplementationOnce((options) => {
+        const store = original(options);
+        vi.spyOn(store, "entries").mockRejectedValueOnce(new Error("Read unavailable"));
+        return store;
+      });
+    try {
+      await readTelegramTopicSnapshot(String(chat.id), "ops");
+      failNextRead();
+      await expect(inbound()).resolves.toMatchObject({ creatorUserId: 9, topicName: undefined });
+      await expect(inbound()).resolves.toMatchObject({ creatorUserId: 9, topicName: "Builds" });
+      expect(
+        (await readTelegramTopicSnapshot(String(chat.id), scope)).get(42)?.observedAt,
+      ).toBeGreaterThan(0);
+      resetTelegramTopicNameCacheForTest();
+      await readTelegramTopicSnapshot(String(chat.id), scope);
+      failNextRead();
+      await expect(inbound()).rejects.toThrow("Read unavailable");
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("serializes confirmed changes behind a delayed failed rename", async () => {
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    const snapshot = () => readTelegramTopicSnapshot("123", "ops");
+    const wait = createDeferred<void>();
+    const started = createDeferred<void>();
+    try {
+      await snapshot();
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const register = vi.spyOn(opened.value, "register").mockImplementationOnce(async () => {
+        started.resolve();
+        await wait.promise;
+        throw new Error("Write unavailable");
+      });
+      const first = expect(updateTopicMetadata(123, 42, { name: "Builds" }, "ops")).rejects.toThrow(
+        "Write unavailable",
+      );
+      await started.promise;
+      const second = updateTopicMetadata(123, 42, { name: "Releases" }, "ops");
+      await updateTopicMetadata(123, 42, { name: "Elsewhere" }, "work");
+      const beforeRelease = register.mock.calls.length;
+      wait.resolve();
+      await Promise.all([first, second]);
+      expect(beforeRelease).toBe(1);
+      expect((await snapshot()).get(42)?.name).toBe("Releases");
+      resetTelegramTopicNameCacheForTest();
+      expect((await snapshot()).get(42)?.name).toBe("Releases");
+    } finally {
+      wait.resolve();
+      open.mockRestore();
+    }
+  });
+
+  it("keeps inbound messages routable when writing an observation fails", async () => {
+    const chat = {
+      id: -100123,
+      type: "supergroup" as const,
+      title: "Chat",
+      is_forum: true as const,
+    };
+    const scope = resolveTelegramAccountTopicCacheScope("ops", "work");
+    const inbound = () =>
+      resolveTelegramForumTopicMetadata({
+        msg: { message_id: 7, date: 2, chat, text: "Hello" },
+        scope,
+        threadId: 42,
+        observation: "observe",
+      });
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    try {
+      const snapshot = () => readTelegramTopicSnapshot(String(chat.id), scope);
+      await snapshot();
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const write = vi.spyOn(opened.value, "register");
+      const failed = new Error("Write unavailable");
+      write.mockRejectedValueOnce(failed);
+      await expect(inbound()).resolves.toMatchObject({ topicName: undefined });
+      expect((await snapshot()).has(42)).toBe(false);
+      await updateTopicMetadata(chat.id, 42, { name: "Builds" }, scope);
+      write.mockRejectedValueOnce(failed);
+      await expect(inbound()).resolves.toMatchObject({ topicName: "Builds" });
+      expect((await snapshot()).get(42)?.observedAt).toBeUndefined();
+      await inbound();
+      expect((await snapshot()).get(42)?.observedAt).toBeGreaterThan(0);
+      write.mockRejectedValueOnce(failed);
+      await expect(updateTopicMetadata(chat.id, 42, { name: "Releases" }, scope)).rejects.toThrow(
+        "Write unavailable",
+      );
+    } finally {
+      open.mockRestore();
+    }
+  });
 
   it("retains status while waiting for a topic name", async () => {
     await updateTopicMetadata(-100123, 42, { name: "Deployments", creatorUserId: 7 });
@@ -267,10 +392,36 @@ describe("topic-name-cache", () => {
     await expect(getTopicMetadata(-100000, 9999)).resolves.toMatchObject({ name: "Newcomer" });
   });
 
+  it("refreshes an active forum creator across eviction without sharing legacy metadata", async () => {
+    const owner = "/state/sessions.json";
+    const scope = resolveTelegramAccountTopicCacheScope(owner, "work");
+    await updateTopicMetadata(
+      -100000,
+      1,
+      { name: "Previous", closed: true, creatorUserId: 7 },
+      owner,
+    );
+    await updateTopicMetadata(-100000, 1, { name: "Current" }, scope);
+    for (let id = 2; id <= 2048; id++) {
+      await updateTopicMetadata(-100000, id, { creatorUserId: 8 }, owner);
+    }
+    await getTopicMetadata(-100000, 1, scope, "observe");
+    await updateTopicMetadata(-100000, 2049, { creatorUserId: 9 }, owner);
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    const active = await getTopicMetadata(-100000, 1, scope);
+    expect(active).toMatchObject({ name: "Current", creatorUserId: 7 });
+    expect(active).not.toHaveProperty("closed");
+    await expect(getTopicMetadata(-100000, 2, scope)).resolves.toBeUndefined();
+    await expect(getTopicMetadata(-100000, 2049, scope)).resolves.toMatchObject({
+      creatorUserId: 9,
+    });
+  });
+
   it("isolates identical private bot topic coordinates by Telegram account", async () => {
     const sharedStore = "/state/sessions.json";
-    const firstAccount = resolveTelegramDirectTopicNameCacheScope(sharedStore, "first-account");
-    const secondAccount = resolveTelegramDirectTopicNameCacheScope(sharedStore, "second-account");
+    const firstAccount = resolveTelegramAccountTopicCacheScope(sharedStore, "first-account");
+    const secondAccount = resolveTelegramAccountTopicCacheScope(sharedStore, "second-account");
     await updateTopicMetadata(42001, 77, { name: "Work" }, firstAccount);
     await updateTopicMetadata(42001, 77, { name: "Personal" }, secondAccount);
     resetTelegramTopicNameCacheForTest();

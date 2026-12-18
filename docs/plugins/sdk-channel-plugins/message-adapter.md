@@ -116,6 +116,18 @@ Creation uses the parent returned by
 `conversationBindings.resolveConversationRef`. An explicit account
 selection still takes precedence.
 
+### Known threads
+
+Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Check the saved `peerId` and delivery `target` when a `threadId` could also identify a reply chain. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
+
+The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
+
+For a malformed parent or a disabled chat, throw `params.inputError(message)` from either directory callback. The Gateway returns `INVALID_REQUEST`. Let provider and storage failures propagate so callers receive `UNAVAILABLE` and can retry.
+
+Open plugin state stores inside `prepareThreadListing` and pass its `assertCurrent` guard to `openKeyedStoreV2`. The Gateway runs the returned callbacks after the plugin call ends. Use the prepared store in `onRegistered` to record successful backfill and in `notice` to claim a reminder for the authenticated operator. The Gateway calls `onRegistered` only after it resolves every in-scope candidate to the expected thread and verifies that the agent can see every address, including those beyond the current page.
+
+When a client sets `threads.notice` to `"show"`, display the returned notice privately. After display, send `"acknowledge"` for the same parent and account without a page token. The Gateway calls `directory.acknowledgeThreadNotice` directly. Open its store with the new request's guard and settle only an existing claim. This keeps retries independent of page changes and provider availability. Model calls stay on the channel's existing conversation read path.
+
 ### Progress visibility acceptance
 
 Progress callbacks report what the operator can see, not merely what a plugin queued. Return

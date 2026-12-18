@@ -36,7 +36,7 @@ export function resolveFirstBoundAccountId(params: {
   agentId: string;
   peerId?: string;
   exactPeerIdAliases?: string[];
-  canonicalPeerId?: (peerId: string) => string | undefined;
+  canonicalPeerId?: (peerId: string, accountId: string) => string | undefined;
   parentPeerIds?: ReadonlySet<string>;
   peerKind?: ChatType;
   groupSpace?: string | null;
@@ -99,7 +99,8 @@ export function resolveFirstBoundAccountId(params: {
       ) {
         continue;
       }
-      const peerId = params.canonicalPeerId?.(resolved.peerId) ?? resolved.peerId;
+      const peerId =
+        params.canonicalPeerId?.(resolved.peerId, resolved.accountId) ?? resolved.peerId;
       if (exactPeerIds.has(resolved.peerId) || exactPeerIds.has(peerId)) {
         return resolved.accountId;
       }

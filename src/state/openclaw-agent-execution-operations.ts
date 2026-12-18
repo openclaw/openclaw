@@ -1,4 +1,5 @@
 import { loadAgentAuthProfileOperations } from "../agents/auth-profiles/store-agent.worker.js";
+import type { ConversationRegistration } from "../config/sessions/conversation-registry.types.js";
 import type {
   SessionEntryReplacementCandidate,
   SessionEntryReplacementCommit,
@@ -498,17 +499,18 @@ async function loadConversationRegistryOperations() {
   const { readConversationDeliveryInDatabase } =
     await import("../config/sessions/conversation-delivery-store.kernel.js");
   return {
-    "conversation.register": (
-      input: {
-        identities: Parameters<typeof prepareConversationIdentities>[0];
-        discoveredAt: number;
-        query?: Parameters<typeof selectConversationRowsFromDatabase>[1];
-      },
-      { writeTransaction, admit },
-    ) => {
+    "conversation.register": (input: ConversationRegistration, { writeTransaction, admit }) => {
       const prepared = prepareConversationIdentities(input.identities);
+      const preserveExistingRefs = input.preserveExisting
+        ? input.identities.map((identity) => identity.conversationRef)
+        : undefined;
       return writeTransaction("conversation.register", "Conversation registration", (database) => {
-        const publication = upsertConversationIdentities(database, prepared, input.discoveredAt);
+        const publication = upsertConversationIdentities(
+          database,
+          prepared,
+          input.discoveredAt,
+          preserveExistingRefs,
+        );
         if (publication && typeof publication.source.identity === "string") {
           deferSqliteWorkerCommitReceipt(database.db, publication);
         }

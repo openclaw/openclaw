@@ -1,3 +1,5 @@
+import { normalizeAccountId } from "openclaw/plugin-sdk/account-id";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
 import type { TelegramRuntime } from "./runtime.types.js";
@@ -47,6 +49,19 @@ export function finishBindingMutationScope(manager: TelegramThreadBindingManager
 export function pendingBindingValue(manager: TelegramThreadBindingManager, conversationId: string) {
   return getThreadBindingsState().pendingMutations.get(manager)?.get(conversationId)
     ?.preparedValueJson;
+}
+
+export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId: string) {
+  for (const { match, type } of cfg.bindings ?? []) {
+    const allAccounts = match.accountId?.trim() === "*";
+    if (
+      match.channel.trim().toLowerCase() === "telegram" &&
+      (allAccounts || normalizeAccountId(match.accountId) === accountId) &&
+      match.peer?.id
+    ) {
+      yield { peer: match.peer, type, allAccounts };
+    }
+  }
 }
 
 export function listBindingsForAccount(accountId: string): TelegramThreadBindingRecord[] {

@@ -757,7 +757,7 @@ describe("message actions through the CLI parser", () => {
     await expectRejectedBeforeDispatch(
       parseAction(action, {
         ...baseSendOptions,
-        guildId: "g",
+        ...(action === "thread-list" ? {} : { guildId: "g" }),
         userId: "u",
         query: "hello",
         messageId: "m",

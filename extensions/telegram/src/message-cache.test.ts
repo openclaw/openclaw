@@ -5,6 +5,8 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { beforeEach, describe, expect, it } from "vitest";
+import { resolveTelegramMessageThreadSpec, withResolvedTelegramForumFlag } from "./bot/helpers.js";
+import { adoptTelegramDmTopicUpdate, createTelegramDmTopicAdoptState } from "./dm-topic-adopt.js";
 import {
   resolveTelegramMessageCachePersistentScopeKey,
   type PersistedTelegramMessageCacheValue,
@@ -96,6 +98,54 @@ describe("telegram message cache", () => {
     cache = createTelegramMessageCache();
   });
 
+  it.each([false, true])(
+    "keeps private topic history separate across reopen (topic=%s)",
+    async (isDmTopic) => {
+      const thread = { scope: "dm", id: 77 } as const;
+      const row = (id: number, topic: boolean) =>
+        message(id, "Ada", {
+          text: String(id),
+          message_thread_id: thread.id,
+          ...(topic ? { is_topic_message: true } : {}),
+        });
+      for (const id of [78, 79, 80, 81, 82, 83]) {
+        const local = id % 2 === 0;
+        const topic = local ? isDmTopic : !isDmTopic;
+        await record(
+          id === 80
+            ? botMessage(id, "Sent", {
+                message_thread_id: thread.id,
+                reply_to_message: row(79, !topic),
+              })
+            : row(id, topic),
+          { providerObservedThread: thread, ...(id === 80 ? { confirmedDmTopic: topic } : {}) },
+        );
+      }
+      const scope = { accountId, chatId, threadId: thread.id, isDmTopic };
+      const ids = (nodes: Awaited<ReturnType<Cache["around"]>>) =>
+        nodes.map((node) => node.messageId);
+      for (const restarted of [false, true]) {
+        if (restarted) {
+          reopen(true);
+        }
+        expect(ids(await cache.recentBefore({ ...scope, messageId: "84", limit: 1 }))).toEqual([
+          "82",
+        ]);
+        expect(ids(await cache.around({ ...scope, messageId: "80", before: 1, after: 1 }))).toEqual(
+          ["78", "80", "82"],
+        );
+        expect(await cache.around({ ...scope, messageId: "81", before: 1, after: 1 })).toEqual([]);
+        const linked = (target: number) =>
+          reply(84, "Ada", row(target, target === 80 ? isDmTopic : !isDmTopic), {
+            message_thread_id: thread.id,
+            ...(isDmTopic ? { is_topic_message: true } : {}),
+          });
+        expect(ids(await replyChain(linked(80)))).toEqual(["80"]);
+        expect(await replyChain(linked(81))).toEqual([]);
+      }
+    },
+  );
+
   it("keeps a same-second caption edit across restart and replay of the original", async () => {
     const original = message(8, "Ada", { caption: "Old", photo: photo("photo-1") });
     const edited = (caption: string) =>
@@ -153,6 +203,85 @@ describe("telegram message cache", () => {
     expect(await replyChain(reference(chat.id, 9), chat.id)).toMatchObject([
       { messageId: "9", body: "Local body" },
     ]);
+  });
+
+  it.each([true, false])(
+    "restores a v1 private receipt using the wire topic flag (%s)",
+    async (flagged) => {
+      const threadSpec = { scope: "dm", id: 77 } as const;
+      const fields = { message_thread_id: 77, ...(flagged && { is_topic_message: true }) };
+      const original = botMessage(80, "Sent", fields);
+      await store.register(key("80"), {
+        version: 1,
+        sourceMessage: original,
+        threadBinding: { kind: "provider-observed-v1", threadSpec },
+        historyEligible: true,
+        botUserId: 999,
+      });
+      reopen(true);
+      const scope = { accountId, chatId, threadId: 77, messageId: "80", before: 1, after: 1 };
+      const current = await cache.around({ ...scope, isDmTopic: flagged });
+      expect(current.map((node) => node.messageId)).toEqual(["80"]);
+      expect(await cache.around({ ...scope, isDmTopic: !flagged })).toEqual([]);
+      const linked = await replyChain(reply(81, "Ada", original, fields));
+      expect(linked.map((node) => node.messageId)).toEqual(["80"]);
+      const other = reply(82, "Ada", original, {
+        message_thread_id: 77,
+        ...(!flagged && { is_topic_message: true }),
+      });
+      expect(await replyChain(other)).toEqual([]);
+    },
+  );
+
+  it("retains an adopted DM root after the transient topic marker is gone", async () => {
+    const state = createTelegramDmTopicAdoptState();
+    const created = message(7, "Ada", {
+      message_thread_id: 7,
+      is_topic_message: true,
+      forum_topic_created: { name: "Builds", icon_color: 0 },
+    });
+    const root = message(8, "Ada", { text: "First" });
+    adoptTelegramDmTopicUpdate({ message: created }, state);
+    expect(adoptTelegramDmTopicUpdate({ message: root }, state)).toBe(7);
+    const normalized = withResolvedTelegramForumFlag(root, false);
+    const thread = resolveTelegramMessageThreadSpec(normalized);
+    expect(thread).toEqual({ scope: "dm", id: 7 });
+    await record(normalized, { providerObservedThread: thread });
+    expect(resolveTelegramMessageThreadSpec(normalized)).toEqual(thread);
+    const recovered = await reloadGet("8");
+    expect(recovered?.body).toBe("First");
+    expect(recovered?.sourceMessage.message_thread_id).toBeUndefined();
+    expect(recovered?.sourceMessage.is_topic_message).toBeUndefined();
+    expect(recovered?.threadBinding).toMatchObject({
+      threadSpec: { scope: "dm", id: 7 },
+      confirmedDmTopic: true,
+    });
+  });
+
+  it("keeps DM topic confirmation on the edited message without lending it to a quote", async () => {
+    const thread = { scope: "dm", id: 77 } as const;
+    const quote = message(7, "Ada", { message_thread_id: thread.id, text: "Earlier" });
+    await record(botMessage(8, "Sent", { message_thread_id: thread.id, reply_to_message: quote }), {
+      providerObservedThread: thread,
+      confirmedDmTopic: true,
+    });
+    await record(
+      botMessage(8, "Edited", { message_thread_id: thread.id, edit_date: 1_736_380_720 }),
+      {
+        providerObservedThread: thread,
+      },
+    );
+    const edited = await reloadGet("8");
+    expect(edited?.threadBinding?.confirmedDmTopic).toBe(true);
+    expect(edited?.sourceMessage.is_topic_message).toBeUndefined();
+    expect(edited?.body).toBe("Edited");
+    const quoted = await get("7");
+    expect(quoted?.threadId).toBe("77");
+    expect(quoted?.threadBinding?.confirmedDmTopic).toBeUndefined();
+    await record(botMessage(8, "Moved", { message_thread_id: 88, edit_date: 1_736_380_721 }), {
+      providerObservedThread: { scope: "dm", id: 88 },
+    });
+    expect((await reloadGet("8"))?.threadBinding?.confirmedDmTopic).toBeUndefined();
   });
 
   it("prefers exact stored ancestors over stale embedded content and topic metadata", async () => {

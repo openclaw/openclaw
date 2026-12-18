@@ -308,7 +308,36 @@ type ChannelDirectoryListParams = {
   runtime: RuntimeEnv;
 };
 
+type ChannelThreadDirectoryParams = {
+  cfg: OpenClawConfig;
+  accountId: string;
+  parent: string;
+  assertCurrent: () => void;
+  /** Throw the returned error for a request the caller must change. Let service failures propagate. */
+  inputError: (message: string) => Error;
+};
+
 export type ChannelDirectoryAdapter = {
+  prepareThreadListing?: (params: ChannelThreadDirectoryParams & { agentId: string }) => Promise<{
+    parent: string;
+    entries: readonly ChannelDirectoryEntry[];
+    resolve: (conversation: { target: string; peerId?: string; threadId?: string }) =>
+      | {
+          target: string;
+          threadId: string;
+          name?: string;
+          source?: "configured" | "binding" | "observed" | "imported";
+          observedAt?: number;
+          closed?: boolean;
+          hidden?: boolean;
+        }
+      | undefined;
+    onRegistered?: () => Promise<void>;
+    notice?: (params: { operatorId: string }) => Promise<string | undefined>;
+  }>;
+  acknowledgeThreadNotice?: (
+    params: ChannelThreadDirectoryParams & { operatorId: string },
+  ) => Promise<void>;
   self?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;

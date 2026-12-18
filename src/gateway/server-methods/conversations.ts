@@ -27,8 +27,17 @@ import {
   type GatewayInflightResult,
 } from "./inflight.js";
 import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import { resolveSystemAgentSessionOwnerKey } from "./system-agent-session-owner.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
+
+function conversationError(cause: unknown) {
+  return errorShape(
+    cause instanceof ConversationInputError ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE,
+    cause instanceof Error ? cause.message : String(cause),
+  );
+}
 
 async function handleConversationWrite(
   {
@@ -129,20 +138,14 @@ async function handleConversationWrite(
       cacheGatewayDedupeResult({ context, dedupeKey, requestIdentity, result });
       return result;
     } catch (cause) {
-      const isTerminalInputError = cause instanceof ConversationInputError;
-      const isOperationConflict = cause instanceof ConversationOperationConflictError;
-      const error = errorShape(
-        isTerminalInputError ? ErrorCodes.INVALID_REQUEST : ErrorCodes.UNAVAILABLE,
-        cause instanceof Error ? cause.message : String(cause),
-      );
       const result: GatewayInflightResult = {
         ok: false,
-        error,
+        error: conversationError(cause),
         meta: { error: formatForLog(cause) },
       };
-      if (isOperationConflict) {
+      if (cause instanceof ConversationOperationConflictError) {
         releaseRequestIdentity = true;
-      } else if (isTerminalInputError) {
+      } else if (cause instanceof ConversationInputError) {
         cacheGatewayDedupeResult({ context, dedupeKey, requestIdentity, result });
       }
       return result;
@@ -164,8 +167,10 @@ export const conversationHandlers: GatewayRequestHandlers = {
   "conversations.list": defineValidatedGatewayMethod(
     "conversations.list",
     validateConversationListParams,
-    async ({ params: request, respond, context }) => {
+    async (options) => {
+      const { params: request, respond, context, client } = options;
       const readCurrentConfig = () => context.getRuntimeConfig();
+      const owner = request.threads?.notice && resolveSystemAgentSessionOwnerKey({ client });
       respond(
         true,
         await runGatewayConversationList({
@@ -174,13 +179,19 @@ export const conversationHandlers: GatewayRequestHandlers = {
           agentId: request.agentId,
           ...(request.channel ? { channel: request.channel } : {}),
           ...(request.query ? { query: request.query } : {}),
+          ...(request.threads
+            ? {
+                threads: request.threads,
+                assertMutationCurrent: readGatewayRequestMutationAuthority(options).assertCurrent,
+                operatorId: owner?.startsWith("connection:") ? undefined : owner,
+              }
+            : {}),
           limit: request.limit ?? 50,
         }),
         undefined,
       );
     },
-    (cause) =>
-      errorShape(ErrorCodes.UNAVAILABLE, cause instanceof Error ? cause.message : String(cause)),
+    conversationError,
   ),
   "conversations.send": defineValidatedGatewayMethod(
     "conversations.send",

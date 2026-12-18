@@ -9,6 +9,8 @@ import type {
   ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
+import { readSnakeCaseParamRaw } from "../../param-key.js";
+import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   isDeliverableMessageChannel,
@@ -173,6 +175,20 @@ export function normalizeMessageActionInput(params: {
     throw new Error(`Action ${action} received conflicting target and delivery alias values.`);
   }
 
+  if (
+    action === "thread-list" &&
+    (explicitTarget ||
+      deliveryAliasTarget ||
+      readSnakeCaseParamRaw(normalizedArgs, "pageToken") != null) &&
+    (normalizedArgs.guildId != null ||
+      normalizedArgs.guild_id != null ||
+      normalizedArgs.channelId != null ||
+      readBooleanParam(normalizedArgs, "includeArchived") ||
+      normalizedArgs.before != null)
+  ) {
+    throw new Error("Choose a conversation target and pageToken or guild filters for thread-list.");
+  }
+
   if (explicitTarget && hasLegacyTargetFields) {
     delete normalizedArgs.to;
     delete normalizedArgs.channelId;
@@ -216,10 +232,10 @@ export function normalizeMessageActionInput(params: {
   }
 
   if (target) {
-    if (mode === "none") {
+    if (mode === "none" && !facts?.optionalTarget) {
       throw new Error(`Action ${action} does not accept a target.`);
     }
-    normalizedArgs[mode] = target;
+    normalizedArgs[mode === "none" ? "to" : mode] = target;
   }
   const hasCanonicalTarget = [
     normalizedArgs.target,

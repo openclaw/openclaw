@@ -156,6 +156,7 @@ describe("telegram session route", () => {
         chatId: 12345,
         isGroup: false,
         threadSpec: { id: 21, scope: "dm" },
+        isDmTopic: true,
         senderId: 12345,
       });
       const inboundSessionKey = resolveTelegramTargetSession({
@@ -334,10 +335,226 @@ describe("inspectTelegramConversationRouteOwner", () => {
   );
 
   const tokenConfig = { botToken: "123456:synthetic", threadBindings: unbound };
-  const binding = (agentId: string) => [
+  const accountBindings = (agentId: string) => [
     { agentId, match: { channel: "telegram", accountId: "bot-main" } },
   ];
   const mainOwner = { kind: "agent", agentId: "main" } as const;
+  it("resolves an outbound DM topic with the same peer binding as an inbound DM", async () => {
+    const cfg = config(tokenConfig, {
+      agents: { entries: { main: {}, invoices: {} } },
+      bindings: [
+        {
+          agentId: "invoices",
+          match: { channel: "telegram", peer: { kind: "direct", id: "456" } },
+        },
+      ],
+    });
+    const inspect = (peerId: string, target = "telegram:456:topic:77") =>
+      inspectTelegramConversationRouteOwner({
+        cfg,
+        accountId: "default",
+        conversation: { kind: "direct", peerId, threadId: "77", target },
+      });
+    expect(await inspect("456")).toEqual({ kind: "agent", agentId: "invoices" });
+    expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
+    expect(await inspect("456:topic:78")).toBeNull();
+    expect(await inspect("987:topic:77")).toBeNull();
+    expect.soft(await inspect("987")).toBeNull();
+    expect.soft(await inspect("tg:default:987")).toBeNull();
+    expect.soft(await inspect("tg:other:456")).toBeNull();
+    expect.soft(await inspect("tg:default:topic:456")).toBeNull();
+    expect.soft(await inspect("tg:default:456")).toEqual({ kind: "agent", agentId: "invoices" });
+    const reply = await inspect("456", "telegram:987");
+    expect.soft(reply).toEqual({ kind: "agent", agentId: "invoices" });
+    expect.soft(await inspect("456:direct-topic:77")).toBeNull();
+  });
+
+  it.each(["456:topic:77", "tg:staff:456:77"])(
+    "routes an exact private topic before its parent through %s",
+    async (id) => {
+      const binding = (agentId: string, peer: string) => ({
+        agentId,
+        match: {
+          channel: "telegram",
+          accountId: "staff",
+          peer: { kind: "direct" as const, id: peer },
+        },
+      });
+      const cfg = config(
+        { accounts: { staff: { ...tokenConfig } } },
+        {
+          agents: { ownership: "explicit", entries: { main: {}, invoices: {}, finance: {} } },
+          bindings: [
+            binding("main", "456"),
+            { ...binding("invoices", id), session: { dmScope: "per-account-channel-peer" } },
+            binding("invoices", "tg:other:456:78"),
+            binding("invoices", "456:direct-topic:79"),
+          ],
+        },
+      );
+      const chat = {
+        cfg,
+        accountId: "staff",
+        chatId: 456,
+        isGroup: false,
+        isDmTopic: true,
+      };
+      const topic = { ...chat, threadSpec: { scope: "dm" as const, id: 77 } };
+      const inspect = (target: string) =>
+        inspectTelegramConversationRouteOwner({
+          cfg,
+          accountId: "staff",
+          conversation: { kind: "direct", peerId: "456", target },
+        });
+      const reply = await resolveTelegramConversationRoute({
+        ...topic,
+        senderId: 456,
+        isDmTopic: false,
+      });
+      expect(reply.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer" });
+      const inbound = await resolveTelegramConversationRoute({ ...topic, senderId: 456 });
+      expect(inbound.route).toMatchObject({ agentId: "invoices", matchedBy: "binding.peer" });
+      const baseSessionKey = "agent:invoices:telegram:staff:direct:456";
+      const sessionKey = `${baseSessionKey}:thread:456:77`;
+      expect(
+        resolveTelegramTargetSession({
+          ...chat,
+          ...inbound,
+          dmThreadId: 77,
+          botHasTopicsEnabled: true,
+        }),
+      ).toBe(sessionKey);
+      const outbound = { cfg, accountId: "staff", agentId: "invoices" };
+      expect(await resolveRoute("456", { ...outbound, threadId: 77 })).toMatchObject({
+        baseSessionKey,
+        sessionKey,
+        threadId: 77,
+      });
+      expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
+      for (const sibling of [78, 79]) {
+        const parent = await resolveTelegramConversationRoute({
+          ...chat,
+          threadSpec: { scope: "dm", id: sibling },
+        });
+        expect(parent.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer.parent" });
+        expect(await inspect(`456:topic:${sibling}`)).toEqual(mainOwner);
+      }
+      const bare = await resolveTelegramConversationRoute({ ...chat, threadSpec: { scope: "dm" } });
+      expect(bare.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer" });
+      const override = config(
+        {
+          accounts: {
+            staff: {
+              ...tokenConfig,
+              direct: { "456": { topics: { "77": { agentId: "finance" } } } },
+            },
+          },
+        },
+        { agents: cfg.agents, bindings: cfg.bindings },
+      );
+      expect(
+        await resolveRoute("456:topic:77", { ...outbound, cfg: override, agentId: "finance" }),
+      ).toMatchObject({
+        sessionKey: "agent:finance:telegram:staff:direct:456:thread:456:77",
+      });
+    },
+  );
+
+  it("matches the configured topic alias before the parent for inbound and saved routes", async () => {
+    const binding = (agentId: string, id: string, accountId = "staff") => ({
+      agentId,
+      match: { channel: "telegram", accountId, peer: { kind: "group" as const, id } },
+    });
+    const cfg = config(
+      { accounts: { staff: { ...tokenConfig } } },
+      {
+        agents: { ownership: "explicit", entries: { main: {}, ops: {} } },
+        bindings: [
+          binding("main", "-100123"),
+          binding("ops", "tg:staff:group:-100123:7"),
+          binding("ops", "tg:other:group:-100123:8"),
+          binding("ops", "telegram:staff:channel:-100123:10"),
+          binding("main", "-100123:topic:10"),
+          binding("ops", "tg:other:channel:-100123:11"),
+          binding("ops", "tg:staff:group:-100123:9", "*"),
+        ],
+      },
+    );
+    const route = (id: number) =>
+      resolveTelegramConversationRoute({
+        cfg,
+        accountId: "staff",
+        chatId: "-100123",
+        isGroup: true,
+        threadSpec: { scope: "forum", id },
+      });
+    const inspect = (target: string) =>
+      inspectTelegramConversationRouteOwner({
+        cfg,
+        accountId: "staff",
+        conversation: { kind: "group", peerId: "-100123", target },
+      });
+    expect
+      .soft((await route(7)).route)
+      .toMatchObject({ agentId: "ops", matchedBy: "binding.peer" });
+    expect.soft(await inspect("-100123:topic:7")).toEqual({ kind: "agent", agentId: "ops" });
+    expect(await inspect("-100123:direct-topic:7")).toEqual(mainOwner);
+    expect(await inspect("-100123:topic:8")).toEqual(mainOwner);
+    expect(await inspect("-100123:topic:9")).toEqual(mainOwner);
+    expect
+      .soft((await route(10)).route)
+      .toMatchObject({ agentId: "ops", matchedBy: "binding.peer" });
+    expect
+      .soft(await inspect("channel:-100123:topic:10"))
+      .toEqual({ kind: "agent", agentId: "ops" });
+    expect
+      .soft(await inspect("tg:staff:channel:-100123:10"))
+      .toEqual({ kind: "agent", agentId: "ops" });
+    expect(await inspect("tg:other:channel:-100123:10")).toBeNull();
+    expect(await inspect("-100123:topic:11")).toEqual(mainOwner);
+    expect(cfg.bindings?.[3]?.match.peer?.id).toBe("telegram:staff:channel:-100123:10");
+    expect(cfg.bindings?.[1]?.match.peer?.id).toBe("tg:staff:group:-100123:7");
+    cfg.bindings = [binding("main", "-100123")];
+    expect((await route(7)).route.agentId).toBe("main");
+  });
+
+  it("uses the account-qualified Telegram topic for route ownership", async () => {
+    const cfg = config(
+      {
+        accounts: { staff: { ...tokenConfig } },
+        groups: { "-100123": { topics: { "7": { agentId: "invoices" } } } },
+      },
+      { agents: { entries: { main: {}, invoices: {} } } },
+    );
+    const inspect = (target: string) =>
+      inspectTelegramConversationRouteOwner({
+        cfg,
+        accountId: "staff",
+        conversation: { kind: "group", peerId: "-100123", threadId: "7", target },
+      });
+    expect
+      .soft(await inspect("telegram:staff:-100123:topic:7"))
+      .toEqual({ kind: "agent", agentId: "invoices" });
+    expect
+      .soft(await inspect("tg:staff:group:-100123:7"))
+      .toEqual({ kind: "agent", agentId: "invoices" });
+    expect(await inspect("telegram:other:-100123:topic:7")).toBeNull();
+    const inbound = (threadId: number, topicAgentId?: string) =>
+      resolveTelegramConversationRoute({
+        cfg,
+        accountId: "staff",
+        chatId: "-100123",
+        isGroup: true,
+        threadSpec: { scope: "forum", id: threadId },
+        topicAgentId,
+      });
+    expect((await inbound(7, "invoices")).route).toMatchObject({
+      agentId: "invoices",
+      sessionKey: "agent:invoices:telegram:group:-100123:topic:7",
+    });
+    await expect(inbound(8)).rejects.toThrow("no explicit owner");
+  });
+
   const accountCases: [string, OpenClawConfig, Owner, string?, boolean?][] = [
     ["temporary adapter gap", configured(), { kind: "unavailable" }],
     ["disabled thread bindings", configured({ threadBindings: unbound }), mainOwner],
@@ -353,7 +570,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
       "binding-created account with inherited credentials",
       config(tokenConfig, {
         agents: { ownership: "explicit", entries: { main: {}, specialist: {} } },
-        bindings: binding("specialist"),
+        bindings: accountBindings("specialist"),
       }),
       { kind: "agent", agentId: "specialist" },
       "bot-main",
@@ -361,7 +578,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
     ["removed account with remaining credentials", config(tokenConfig), null, "retired", false],
     [
       "binding-only account in explicit multi-account config",
-      config({ ...tokenConfig, accounts: defaultAccounts }, { bindings: binding("main") }),
+      config({ ...tokenConfig, accounts: defaultAccounts }, { bindings: accountBindings("main") }),
       null,
       "bot-main",
     ],
@@ -575,6 +792,44 @@ describe("Telegram conversation bindings", () => {
     expect(mayPost(current, "-100500:topic:1")).toBe(false);
   });
   it.each([false, true])(
+    "uses an active private topic binding without a default agent for inspection=%s",
+    async (inspect) => {
+      await fixture.createManager({ accountId: "default", persist: false });
+      const accountId = "default";
+      const cfg = config(
+        { accounts: defaultAccounts },
+        {
+          agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+        },
+      );
+      const targetSessionKey = "agent:invoices:acp:private-topic";
+      await getSessionBindingService().bind({
+        conversation: { channel: "telegram", accountId, conversationId: "456:topic:77" },
+        placement: "current",
+        targetKind: "session",
+        targetSessionKey,
+      });
+      const resolve = inspect
+        ? inspectTelegramConversationRouteAsync
+        : resolveTelegramConversationRoute;
+      const input = {
+        cfg,
+        accountId,
+        chatId: 456,
+        senderId: 456,
+        isGroup: false,
+        threadSpec: { scope: "dm" as const, id: 77 },
+      };
+      await expect(resolve({ ...input, isDmTopic: true })).resolves.toMatchObject({
+        bindingMode: { kind: "runtime-bound", sessionKey: targetSessionKey },
+        route: { agentId: "invoices", sessionKey: targetSessionKey },
+      });
+      await expect(resolve({ ...input, isDmTopic: false })).rejects.toMatchObject({
+        code: "AGENT_SELECTION_REQUIRED",
+      });
+    },
+  );
+  it.each([false, true])(
     "keeps the bound ACP target for private-topic inspection=%s",
     async (inspect) => {
       await fixture.createManager({ accountId: "default", persist: false });
@@ -611,7 +866,20 @@ describe("Telegram conversation bindings", () => {
         const resolve = inspect
           ? inspectTelegramConversationRouteAsync
           : resolveTelegramConversationRoute;
-        const resolved = await resolve({ ...params, threadSpec });
+        if (topic === 42) {
+          const reply = await resolve({ ...params, threadSpec, isDmTopic: false });
+          expect(reply.bindingMode.kind).toBe("none");
+          expect(reply.route.sessionKey).toBe("agent:main:main");
+          expect(
+            resolveTelegramTargetSession({
+              ...params,
+              ...reply,
+              dmThreadId: topic,
+              botHasTopicsEnabled: true,
+            }),
+          ).toBe("agent:main:main:thread:1234:42");
+        }
+        const resolved = await resolve({ ...params, threadSpec, isDmTopic: true });
         expect(
           resolveTelegramTargetSession({
             ...params,

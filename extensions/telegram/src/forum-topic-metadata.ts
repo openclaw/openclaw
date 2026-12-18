@@ -26,6 +26,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
   scope: string;
+  observation?: "observe";
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
@@ -45,6 +46,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
         iconCustomEmojiId: creation.icon_custom_emoji_id,
       },
       scope,
+      "inbound",
     );
   const created = msg.forum_topic_created;
   if (created?.name) {
@@ -60,7 +62,9 @@ export async function resolveTelegramForumTopicMetadata(params: {
   const replyCreated =
     reply?.chat.id === chatId && replyTopicId === threadId ? reply.forum_topic_created : undefined;
   const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
-  const current = replyCreated ? await getTopicMetadata(chatId, threadId, scope) : undefined;
+  const current = replyCreated
+    ? await getTopicMetadata(chatId, threadId, scope, params.observation)
+    : undefined;
   let topic = current;
   if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.from?.id;
@@ -81,7 +85,7 @@ export async function resolveTelegramForumTopicMetadata(params: {
     topic = undefined;
   }
 
-  topic ??= await getTopicMetadata(chatId, threadId, scope);
+  topic ??= await getTopicMetadata(chatId, threadId, scope, params.observation);
   return {
     topicName: topic?.name,
     nameSource: historicalImplicit && !topic?.name ? ("quoted" as const) : topic?.nameSource,

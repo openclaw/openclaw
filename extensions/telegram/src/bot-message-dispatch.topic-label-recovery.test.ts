@@ -20,7 +20,7 @@ import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
   getTopicMetadata,
-  resolveTelegramDirectTopicNameCacheScope,
+  resolveTelegramAccountTopicCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -43,6 +43,25 @@ const replyWith = (text: string) =>
     return { queuedFinal: true };
   });
 
+async function dispatchAndSettle(
+  params: Parameters<typeof dispatchWithContext>[0],
+  turn?: AsyncWorkScope,
+) {
+  // The rename runs outside the reply turn. Finish that real write before
+  // checking title ownership or replacing this test's store and session spies.
+  using detached = vi.spyOn(
+    await import("openclaw/plugin-sdk/concurrency-runtime"),
+    "runInDetachedAsyncContext",
+  );
+  if (turn) {
+    await turn.track(() => dispatchWithContext(params));
+    await turn.drain();
+  } else {
+    await dispatchWithContext(params);
+  }
+  await Promise.all(detached.mock.results.map((task) => task.value));
+}
+
 describeTelegramDispatch("DM topic label recovery", () => {
   let sessionRuntime: typeof import("openclaw/plugin-sdk/session-store-runtime");
   beforeEach(async () => {
@@ -63,13 +82,12 @@ describeTelegramDispatch("DM topic label recovery", () => {
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     const command = topicContext("/model", "New Thread", "default", { CommandSource: "text" });
-    await dispatchWithContext({ context: command, bot, streamMode: "off" });
+    await dispatchAndSettle({ context: command, bot, streamMode: "off" });
     expect(generateTopicLabel).not.toHaveBeenCalled();
     const turn = new AsyncWorkScope();
     const real = topicContext("/tmp/report.csv summarize", "New Thread");
-    await turn.track(() => dispatchWithContext({ context: real, bot, streamMode: "off" }));
-    await turn.drain();
-    await vi.waitFor(() => expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }));
+    await dispatchAndSettle({ context: real, bot, streamMode: "off" }, turn);
+    expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" });
   });
   it.each([
     { label: "Pinned session", topicName: "New Thread" },
@@ -77,7 +95,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
   ])("preserves an existing title after reset for $topicName", async ({ label, topicName }) => {
     mockDefaultSessionEntry({ sessionId: "s1", systemSent: false, label, topicName });
     replyWith("Done");
-    await dispatchWithContext({
+    await dispatchAndSettle({
       context: createContext({
         topicNameSource: label ? "automatic" : undefined,
         ctxPayload: { ...createContext().ctxPayload, RawBody: "Continue" },
@@ -99,18 +117,15 @@ describeTelegramDispatch("DM topic label recovery", () => {
         },
       },
     };
-    const scope = resolveTelegramDirectTopicNameCacheScope(
-      createContext().turn.storePath,
-      "alerts",
-    );
+    const scope = resolveTelegramAccountTopicCacheScope(createContext().turn.storePath, "alerts");
     await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
     const context = () => topicContext("Review an invoice", "New Thread", "alerts");
     replyWith("Invoice details");
     generateTopicLabel.mockResolvedValueOnce(null).mockResolvedValue("Invoice review");
-    await dispatchWithContext({ context: context(), cfg, bot, streamMode: "off" });
-    await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
+    await dispatchAndSettle({ context: context(), cfg, bot, streamMode: "off" });
+    expect(generateTopicLabel).toHaveBeenCalledTimes(1);
     mockDefaultSessionEntry({ sessionId: "s1", systemSent: true });
     const skipLog = vi.spyOn(runtimeEnv, "logVerbose");
     dispatchReplyWithBufferedBlockDispatcher.mockImplementationOnce(
@@ -130,11 +145,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
         return { queuedFinal: true };
       },
     );
-    await dispatchWithContext({ context: context(), cfg, bot, streamMode: "off" });
-    await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(2));
-    await vi.waitFor(() =>
-      expect(skipLog).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename"),
-    );
+    await dispatchAndSettle({ context: context(), cfg, bot, streamMode: "off" });
+    expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+    expect(skipLog).toHaveBeenCalledWith("auto-topic-label: topic name changed, skipping rename");
     expect(http.requests).toEqual([
       {
         method: "editForumTopic",
@@ -163,7 +176,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
     "handles the $source after restart with a quoted creation of $quote",
     async ({ source, retry, quote }) => {
       const store = createContext().turn.storePath;
-      const scope = resolveTelegramDirectTopicNameCacheScope(store, "default");
+      const scope = resolveTelegramAccountTopicCacheScope(store, "default");
       const delayedCreation = source === "legacy manual title" || source === "legacy placeholder";
       const persisted = source === "v2026.12.13" || source === "cache only" || delayedCreation;
       const name = source === "legacy manual title" ? "Family" : "New Thread";
@@ -249,11 +262,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
           RawBody: "Resume",
         },
       });
-      await dispatchWithContext({ context, bot, streamMode: "off" });
+      await dispatchAndSettle({ context, bot, streamMode: "off" });
       if (retry) {
-        await vi.waitFor(() =>
-          expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" }),
-        );
+        expect(edit).toHaveBeenCalledWith(123, 777, { name: "Invoice review" });
       } else {
         expect(generateTopicLabel).not.toHaveBeenCalled();
       }
@@ -277,21 +288,19 @@ describeTelegramDispatch("DM topic label recovery", () => {
     const logged = vi.spyOn(runtimeEnv, "logVerbose");
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    await dispatchWithContext({
+    await dispatchAndSettle({
       context: topicContext("Review an invoice", "New Thread"),
       bot,
       streamMode: "off",
     });
     expect(appendAssistantMirrorMessageByIdentity).toHaveBeenCalledOnce();
     expect(generateTopicLabel).toHaveBeenCalledOnce();
-    await vi.waitFor(() =>
-      expect(
-        edit.mock.calls.length > 0 ||
-          logged.mock.calls.some(
-            ([message]) => message === "auto-topic-label: topic name changed, skipping rename",
-          ),
-      ).toBe(true),
-    );
+    expect(
+      edit.mock.calls.length > 0 ||
+        logged.mock.calls.some(
+          ([message]) => message === "auto-topic-label: topic name changed, skipping rename",
+        ),
+    ).toBe(true);
     expect(edit).not.toHaveBeenCalled();
   });
 
@@ -303,7 +312,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
       topicName: "Invoices",
       topicNameSource: "explicit",
     });
-    await dispatchWithContext({
+    await dispatchAndSettle({
       context: topicContext("Check the new invoice", "New Thread"),
       bot: createBot(),
       streamMode: "off",
@@ -330,24 +339,22 @@ describeTelegramDispatch("DM topic label recovery", () => {
       }
       generateTopicLabel.mockResolvedValue("Invoice review");
       replyWith("Done");
-      await dispatchWithContext({ context, bot, streamMode: "off" });
-      await vi.waitFor(() =>
-        expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith({
-          storePath: context.turn.storePath,
-          sessionKey: context.ctxPayload.SessionKey,
-          createIfMissing: false,
-          keepDeliveryRoute: true,
-          ctx: {
-            Provider: "telegram",
-            ChatType: "direct",
-            AccountId: "default",
-            To: "telegram:123",
-            MessageThreadId: 777,
-            ThreadLabel: "Invoice review",
-            ThreadLabelSource: "explicit",
-          },
-        }),
-      );
+      await dispatchAndSettle({ context, bot, streamMode: "off" });
+      expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith({
+        storePath: context.turn.storePath,
+        sessionKey: context.ctxPayload.SessionKey,
+        createIfMissing: false,
+        keepDeliveryRoute: true,
+        ctx: {
+          Provider: "telegram",
+          ChatType: "direct",
+          AccountId: "default",
+          To: "telegram:123",
+          MessageThreadId: 777,
+          ThreadLabel: "Invoice review",
+          ThreadLabelSource: "explicit",
+        },
+      });
       expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
         expect.objectContaining({
           ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
@@ -367,7 +374,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         topicNameSource: "automatic",
       });
       const context = topicContext("Review an invoice", "New Thread");
-      const scope = resolveTelegramDirectTopicNameCacheScope(context.turn.storePath, "default");
+      const scope = resolveTelegramAccountTopicCacheScope(context.turn.storePath, "default");
       const log = vi.spyOn(runtimeEnv, "logVerbose");
       const bot = createBot();
       vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
@@ -384,10 +391,8 @@ describeTelegramDispatch("DM topic label recovery", () => {
       });
       generateTopicLabel.mockResolvedValue("Invoice review");
       replyWith("Done");
-      await dispatchWithContext({ context, bot, streamMode: "off" });
-      await vi.waitFor(() =>
-        expect(log).toHaveBeenCalledWith(`auto-topic-label: ${owner} title changed during rename`),
-      );
+      await dispatchAndSettle({ context, bot, streamMode: "off" });
+      expect(log).toHaveBeenCalledWith(`auto-topic-label: ${owner} title changed during rename`);
       if (owner === "cached") {
         expect((await getTopicMetadata(123, 777, scope))?.name).toBe("Personal");
       }
@@ -413,16 +418,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
         {},
       ),
     );
-    const scope = resolveTelegramDirectTopicNameCacheScope(
-      createContext().turn.storePath,
-      "default",
-    );
+    const scope = resolveTelegramAccountTopicCacheScope(createContext().turn.storePath, "default");
     await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const context = topicContext("Review an invoice", "New Thread");
-    await dispatchWithContext({ context, bot, streamMode: "off" });
-    await vi.waitFor(async () =>
-      expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ nameSource: "explicit" }),
-    );
+    await dispatchAndSettle({ context, bot, streamMode: "off" });
+    expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ nameSource: "explicit" });
   });
 
   it.each(["empty", "model error", "Telegram error"])(
@@ -441,25 +441,23 @@ describeTelegramDispatch("DM topic label recovery", () => {
       if (failure === "Telegram error") {
         edit.mockRejectedValueOnce(new Error("edit unavailable"));
       }
-      const scope = resolveTelegramDirectTopicNameCacheScope(
+      const scope = resolveTelegramAccountTopicCacheScope(
         createContext().turn.storePath,
         "default",
       );
       await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
       const context = () => topicContext("Review an invoice", "New Thread");
-      await dispatchWithContext({ context: context(), bot, streamMode: "off" });
-      await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(1));
+      await dispatchAndSettle({ context: context(), bot, streamMode: "off" });
+      expect(generateTopicLabel).toHaveBeenCalledTimes(1);
       if (failure === "Telegram error") {
-        await vi.waitFor(() => expect(edit).toHaveBeenCalledTimes(1));
+        expect(edit).toHaveBeenCalledTimes(1);
       }
       mockDefaultSessionEntry({ sessionId: "s1", systemSent: true });
-      await dispatchWithContext({ context: context(), bot, streamMode: "off" });
-      await vi.waitFor(() => expect(generateTopicLabel).toHaveBeenCalledTimes(2));
-      await vi.waitFor(async () =>
-        expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ name: "Invoice review" }),
-      );
+      await dispatchAndSettle({ context: context(), bot, streamMode: "off" });
+      expect(generateTopicLabel).toHaveBeenCalledTimes(2);
+      expect(await getTopicMetadata(123, 777, scope)).toMatchObject({ name: "Invoice review" });
       const context2 = topicContext("Check the total", "Invoice review");
-      await dispatchWithContext({ context: context2, bot, streamMode: "off" });
+      await dispatchAndSettle({ context: context2, bot, streamMode: "off" });
       expect(generateTopicLabel).toHaveBeenCalledTimes(2);
       expect(edit).toHaveBeenLastCalledWith(123, 777, { name: "Invoice review" });
     },

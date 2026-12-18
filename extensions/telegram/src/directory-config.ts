@@ -11,7 +11,7 @@ import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
-function resolveTelegramDirectoryConfig(
+export function resolveTelegramDirectoryConfig(
   cfg: OpenClawConfig,
   accountId?: string | null,
 ): TelegramAccountConfig {
@@ -21,7 +21,7 @@ function resolveTelegramDirectoryConfig(
   return mergeTelegramAccountConfig(cfg, resolvedAccountId);
 }
 
-function configuredTopicIds(config: TelegramAccountConfig, chatId: string) {
+export function configuredTopicIds(config: TelegramAccountConfig, chatId: string) {
   const settings = (chatId.startsWith("-") ? config.groups : config.direct)?.[chatId];
   if (settings?.enabled === false) {
     return [];
@@ -97,21 +97,33 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   if (!ids.length) {
     return [];
   }
+  const scope = await resolveTelegramGroupThreadKind(params, chatId);
+  if (!scope) {
+    return [];
+  }
+  return ids
+    .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
+    .slice(0, params.limit ?? undefined)
+    .map((id) => ({ kind: "group" as const, id }));
+}
+
+export async function resolveTelegramGroupThreadKind(
+  params: Pick<DirectoryConfigParams, "cfg" | "accountId">,
+  chatId: string,
+  ownerAgentId?: string,
+) {
   const { withTelegramApiContext } = await import("./send-context.js");
   const chat = await withTelegramApiContext(
     { cfg: params.cfg, accountId: params.accountId ?? undefined },
     ({ api }) => api.getChat(chatId),
+    ownerAgentId,
   );
   if (
     String(chat.id) !== chatId ||
     chat.type !== "supergroup" ||
     (!chat.is_direct_messages && !chat.is_forum)
   ) {
-    return [];
+    return undefined;
   }
-  const scope = chat.is_direct_messages ? "direct-messages" : "forum";
-  return ids
-    .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
-    .slice(0, params.limit ?? undefined)
-    .map((id) => ({ kind: "group" as const, id }));
+  return chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const);
 }

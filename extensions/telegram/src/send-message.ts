@@ -70,6 +70,7 @@ export async function sendMessageTelegram(
       requestedThreadId,
       chatId,
       threadSpec,
+      promptThread,
       threadParams: preparedThreadParams,
       request: requestWithChatNotFound,
     } = await prepareTelegramOutbound({
@@ -122,7 +123,7 @@ export async function sendMessageTelegram(
         ...(botUserId !== undefined ? { botUserId } : {}),
         chatId,
         ...(threadSpec?.id !== undefined ? { messageThreadId: threadSpec.id } : {}),
-        ...(threadSpec ? { successfulSendThread: threadSpec } : {}),
+        ...promptThread,
         ...params,
         promptContextProjection: projection,
       });

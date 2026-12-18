@@ -270,6 +270,22 @@ describe("formatMessageCliText send results", () => {
   });
 });
 
+it("shows exact thread targets, statuses, pagination and a separate optional notice", () => {
+  const page = actionResult("thread-list", {
+    partial: true,
+    hasMore: true,
+    nextPageToken: "next",
+    threads: [{ target: "room:23", label: "Builds", thread: { closed: true } }],
+    notice: "Some rooms are missing.",
+  });
+  expect(formatMessageCliText(page).join("\n")).toMatch(
+    /room:23.*Builds.*closed\n.*--page-token next\n.*Some rooms are missing/,
+  );
+  expect(formatMessageCliText(actionResult("thread-list", { partial: true, threads: [] }))).toEqual(
+    ["No known threads in this conversation."],
+  );
+});
+
 it("shows the recovery instruction at the end of a long thread warning", () => {
   const warning =
     "The service applied the change, but the local topic directory could not be updated. Check the topic in Telegram before retrying.";

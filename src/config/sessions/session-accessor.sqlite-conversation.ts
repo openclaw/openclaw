@@ -210,6 +210,7 @@ export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
   encoded: string | undefined,
   updatedAt: number,
+  preserveExistingRefs?: readonly string[],
 ): ConversationPublication | undefined {
   if (encoded === undefined) {
     return undefined;
@@ -230,54 +231,54 @@ export function upsertConversationIdentities(
     "metadata_json",
   ] as const;
   const fields = sqliteStringSetEntries(encoded).as("field");
-  const rows = executeSqliteQuerySync(
-    database.db,
-    db
-      .insertInto("conversations")
-      .columns([...columns, "created_at", "updated_at"])
-      .expression((query) =>
-        query
-          .selectFrom(fields)
-          .select((eb) => [
-            ...columns.map((column, index) =>
-              eb.fn
-                .max<string>(
-                  eb
-                    .case()
-                    .when(eb("field.key", "%", columns.length), "=", index)
-                    .then(eb.ref("field.value"))
-                    .end(),
-                )
-                .as(column),
-            ),
-            eb.val(updatedAt).as("created_at"),
-            eb.val(updatedAt).as("updated_at"),
-          ])
-          .where("field.key", ">=", 0)
-          .groupBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"))
-          .orderBy((eb) =>
-            eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"),
+  const insert = db
+    .insertInto("conversations")
+    .columns([...columns, "created_at", "updated_at"])
+    .expression((query) =>
+      query
+        .selectFrom(fields)
+        .select((eb) => [
+          ...columns.map((column, index) =>
+            eb.fn
+              .max<string>(
+                eb
+                  .case()
+                  .when(eb("field.key", "%", columns.length), "=", index)
+                  .then(eb.ref("field.value"))
+                  .end(),
+              )
+              .as(column),
           ),
-      )
-      .onConflict((conflict) =>
-        conflict.column("conversation_id").doUpdateSet((eb) => ({
-          channel: eb.ref("excluded.channel"),
-          account_id: eb.ref("excluded.account_id"),
-          kind: eb.ref("excluded.kind"),
-          peer_id: eb.ref("excluded.peer_id"),
-          delivery_target: eb.ref("excluded.delivery_target"),
-          parent_conversation_id: eb.ref("excluded.parent_conversation_id"),
-          thread_id: eb.ref("excluded.thread_id"),
-          native_channel_id: eb.ref("excluded.native_channel_id"),
-          native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
-          label: eb.ref("excluded.label"),
-          metadata_json: eb.ref("excluded.metadata_json"),
-          updated_at: updatedAt,
-        })),
-      )
-      .returningAll(),
-  ).rows;
-  return conversationPublication.stageRows(database, { catalogues: rows });
+          eb.val(updatedAt).as("created_at"),
+          eb.val(updatedAt).as("updated_at"),
+        ])
+        .where("field.key", ">=", 0)
+        .groupBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer"))
+        .orderBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer")),
+    )
+    .onConflict((conflict) =>
+      preserveExistingRefs
+        ? conflict.column("conversation_id").doNothing()
+        : conflict.column("conversation_id").doUpdateSet((eb) => ({
+            channel: eb.ref("excluded.channel"),
+            account_id: eb.ref("excluded.account_id"),
+            kind: eb.ref("excluded.kind"),
+            peer_id: eb.ref("excluded.peer_id"),
+            delivery_target: eb.ref("excluded.delivery_target"),
+            parent_conversation_id: eb.ref("excluded.parent_conversation_id"),
+            thread_id: eb.ref("excluded.thread_id"),
+            native_channel_id: eb.ref("excluded.native_channel_id"),
+            native_direct_user_id: eb.ref("excluded.native_direct_user_id"),
+            label: eb.ref("excluded.label"),
+            metadata_json: eb.ref("excluded.metadata_json"),
+            updated_at: updatedAt,
+          })),
+    );
+  const rows = executeSqliteQuerySync(database.db, insert.returningAll()).rows;
+  return conversationPublication.stageRows(database, {
+    catalogues: rows,
+    preserveExistingRefs,
+  });
 }
 
 export function linkSessionConversation(params: {

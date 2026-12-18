@@ -151,6 +151,9 @@ it("reads current conversation bindings from the selected owner's catalog", asyn
       [{ ...identity, deliveryTarget: "reef:new-address" }],
       200,
     );
+    await registerConversationAddresses(root.scope, [identity], 300, undefined, {
+      preserveExisting: true,
+    });
     expect(await readBinding(root.scope, identity.conversationRef)).toMatchObject({
       target: "reef:new-address",
     });

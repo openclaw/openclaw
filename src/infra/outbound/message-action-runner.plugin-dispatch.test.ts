@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GatewayProtocolRequestError,
+  retainGatewayResponsePayload,
+} from "../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -114,6 +118,219 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it("rejects mixed directory and guild filters before removing the parent channel", async () => {
+    const channel = "discord";
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    setTestPlugin(createActionPlugin(channel, { actions: ["thread-list"], handleAction }), channel);
+    for (const fields of [
+      { guildId: "123", channelId: "456", target: "channel:456" },
+      { guildId: "123", target: "channel:456" },
+      { channel_id: "456", target: "channel:456" },
+      { guildId: "123", pageToken: "cursor" },
+      { guildId: "123", page_token: "cursor" },
+      { guild_id: "123", page_token: "cursor" },
+      { target: "channel:456", includeArchived: true },
+      { target: "channel:456", include_archived: true },
+      { target: "channel:456", includeArchived: "true" },
+      { target: "channel:456", before: "cursor" },
+    ]) {
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig(channel),
+          action: "thread-list",
+          params: { channel, ...fields },
+          conversationReadOrigin: "direct-operator",
+          gateway: { clientName: "cli", mode: "cli" },
+        }),
+      ).rejects.toThrow("guild filters");
+    }
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
+  });
+
+  it.each(["local", "directory only", "send only"])(
+    "requests a scoped Gateway page with %s actions",
+    async (mode) => {
+      const channel = "localchat";
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const plugin = createActionPlugin(channel, {
+        actions: mode === "send only" ? ["send"] : ["thread-list"],
+        handleAction,
+        messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
+      });
+      delete plugin.actions.resolveExecutionMode;
+      if (mode === "directory only") {
+        delete plugin.actions.handleAction;
+      }
+      const prepareThreadListing = vi.fn(async () => {
+        throw new Error("Only the Gateway prepares the directory");
+      });
+      setTestPlugin({ ...plugin, directory: { prepareThreadListing } }, channel);
+      mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({
+        conversations: [],
+        threads: { parent: "chat", partial: true, hasMore: false },
+      });
+      const input: ActionInput = {
+        cfg: createEnabledMessageActionConfig(channel),
+        action: "thread-list",
+        agentId: "main",
+        defaultAccountId: "default",
+        conversationReadOrigin: "direct-operator",
+        gateway: { clientName: "cli", mode: "cli" },
+        params: { channel, target: "chat" },
+      };
+      const result = await runMessageAction(input);
+      expect(result).toMatchObject({ payload: { parent: "chat", threads: [], partial: true } });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledWith(
+        expect.objectContaining({ method: "conversations.list" }),
+      );
+      if (mode === "send only") {
+        await expect(
+          runMessageAction({ ...input, conversationReadOrigin: "delegated" }),
+        ).rejects.toThrow(/thread-list not supported/);
+        await expect(
+          runMessageAction({ ...input, params: { channel, guildId: "guild" } }),
+        ).rejects.toThrow(/thread-list not supported/);
+        expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      }
+      expectUncalled(prepareThreadListing, handleAction);
+    },
+  );
+
+  function setupScopedThreadListing() {
+    const channel = "gatewaychat";
+    const plugin = createActionPlugin(channel, {
+      actions: ["thread-list"],
+      messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
+      handleAction: vi.fn(async () => jsonResult({ ok: true })),
+    });
+    const prepareThreadListing = vi.fn(async () => ({
+      parent: "chat",
+      entries: [],
+      resolve: () => undefined,
+    }));
+    setTestPlugin({ ...plugin, directory: { prepareThreadListing } }, channel);
+    const run = (
+      interactive: boolean,
+      dryRun = false,
+      scope: Record<string, unknown> = { target: "chat", limit: "2", pageToken: "cursor" },
+    ) =>
+      runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action: "thread-list",
+        agentId: "main",
+        defaultAccountId: "default",
+        conversationReadOrigin: "direct-operator",
+        interactiveThreadListing: interactive,
+        dryRun,
+        gateway: { clientName: "cli", mode: "cli" },
+        params: { channel, ...scope },
+      });
+    return { channel, prepareThreadListing, run };
+  }
+
+  it("suggests a Gateway update for an unsupported threads field", async () => {
+    const { run } = setupScopedThreadListing();
+    const message = "invalid conversations.list params: at root: unexpected property 'threads'";
+    const error = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message });
+    retainGatewayResponsePayload(error, undefined);
+    mocks.callGatewayLeastPrivilege.mockRejectedValueOnce(error);
+    await expect(run(false)).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+      message: `${message}. Update the Gateway and retry.`,
+    });
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+  });
+
+  it("preserves validation and provider failures when listing threads", async () => {
+    const { run } = setupScopedThreadListing();
+    const message = "invalid conversations.list params: at root: unexpected property 'threads'";
+    const local = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message });
+    const provider = new GatewayProtocolRequestError({ code: "UNAVAILABLE", message });
+    const invalid = new GatewayProtocolRequestError({
+      code: "INVALID_REQUEST",
+      message: "invalid conversations.list params: at /threads: unexpected property 'notice'",
+    });
+    retainGatewayResponsePayload(provider, undefined);
+    retainGatewayResponsePayload(invalid, undefined);
+    for (const error of [local, provider, invalid]) {
+      const original = error.message;
+      mocks.callGatewayLeastPrivilege.mockRejectedValueOnce(error);
+      await expect(run(false)).rejects.toBe(error);
+      expect(error.message).toBe(original);
+    }
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(3);
+  });
+
+  it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
+    const { channel, prepareThreadListing, run } = setupScopedThreadListing();
+    const page = { conversations: [], threads: { parent: "chat", partial: true, hasMore: false } };
+    mocks.callGatewayLeastPrivilege.mockResolvedValue(page);
+    await run(true, true);
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    const json = await run(false);
+    expect(json).not.toHaveProperty("acknowledgeThreadNotice");
+    const base = {
+      agentId: "main",
+      channel,
+      limit: 2,
+      threads: {
+        accountId: "default",
+        parent: "chat",
+        pageToken: "cursor",
+      },
+    };
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: "conversations.list",
+        params: base,
+      }),
+    );
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({
+      ...page,
+      threads: { ...page.threads, notice: "Missing topics" },
+    });
+    const view = await run(true);
+    expect(view).toMatchObject({
+      payload: { notice: "Missing topics", partial: true, threads: [] },
+    });
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
+    if (view.kind !== "action" || !view.acknowledgeThreadNotice) {
+      throw new Error("Expected a notice acknowledgement");
+    }
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ conversations: [] });
+    await view.acknowledgeThreadNotice();
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "conversations.list",
+        params: {
+          ...base,
+          limit: 1,
+          threads: { accountId: "default", parent: "chat", notice: "acknowledge" },
+        },
+      }),
+    );
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ conversations: [] });
+    await expect(run(true)).rejects.toThrow(/scoped thread page/);
+
+    const guild = { guildId: "guild", includeArchived: true, before: "cursor" };
+    const native = { threads: [{ id: "archived" }] };
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce(native);
+    const listed = await run(true, false, guild);
+    expect(listed).toMatchObject({ kind: "action", payload: native });
+    expect(listed).not.toHaveProperty("acknowledgeThreadNotice");
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "message.action",
+        params: expect.objectContaining({
+          action: "thread-list",
+          params: expect.objectContaining(guild),
+        }),
+      }),
+    );
+    expect(prepareThreadListing).not.toHaveBeenCalled();
+  });
+
   it("keeps an explicitly selected account during directory-based inheritance", async () => {
     const channel = "threadchat";
     const resolveAutoThreadId = vi.fn(() => "77");
@@ -301,6 +518,7 @@ describe("runMessageAction plugin dispatch", () => {
       expect(dispatched?.params.threadId).toBe(action === "topic-edit" ? "77" : undefined);
     }
   });
+
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const accountError = "requires the exact current conversation and account";

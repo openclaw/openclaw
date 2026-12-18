@@ -53,10 +53,7 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
-import {
-  resolveTelegramDirectTopicNameCacheScope,
-  updateTopicMetadata,
-} from "./topic-name-cache.js";
+import { resolveTelegramAccountTopicCacheScope, updateTopicMetadata } from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;
@@ -461,7 +458,7 @@ describe("Telegram recorded session destinations", () => {
           ThreadLabelSource: source,
         },
       });
-      const scope = resolveTelegramDirectTopicNameCacheScope(storePath, "default");
+      const scope = resolveTelegramAccountTopicCacheScope(storePath, "default");
       await updateTopicMetadata(chat.id, 77, { name: confirmed }, scope);
       await bot.stop();
       await closeOpenClawStateDatabaseAsync();

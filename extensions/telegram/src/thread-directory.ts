@@ -1,0 +1,195 @@
+import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contract";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
+import {
+  configuredTopicIds,
+  resolveTelegramDirectoryConfig,
+  resolveTelegramGroupThreadKind,
+} from "./directory-config.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
+import { telegramThreadParent } from "./targets.js";
+import {
+  configuredBindingPeersForAccount,
+  listBindingsForAccount,
+} from "./thread-bindings-state.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramStoredConversation,
+} from "./topic-conversation.js";
+import { openTelegramTopicProgress } from "./topic-discovery-state.js";
+import {
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
+
+type PrepareListing = NonNullable<ChannelDirectoryAdapter["prepareThreadListing"]>;
+
+const NOTICE_DISPLAY_WINDOW_MS = 60_000;
+
+function noticeKey(accountId: string, chatId: string, operatorId: string) {
+  return sha256Hex(`partial.v1\0${accountId}\0${chatId}\0${operatorId}`);
+}
+
+function resolveEnabledThreadParent(params: Omit<Parameters<PrepareListing>[0], "agentId">) {
+  const { cfg, accountId, parent, inputError } = params;
+  const chatId = telegramThreadParent(parent, inputError);
+  const config = resolveTelegramDirectoryConfig(cfg, accountId);
+  if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
+    throw inputError(
+      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
+    );
+  }
+  return { chatId, config };
+}
+
+export const acknowledgeTelegramThreadNotice: NonNullable<
+  ChannelDirectoryAdapter["acknowledgeThreadNotice"]
+> = async (params) => {
+  // A chat can be disabled between displaying the notice and acknowledging it.
+  const { chatId } = resolveEnabledThreadParent(params);
+  const { accountId, operatorId, assertCurrent } = params;
+  const key = noticeKey(accountId, chatId, operatorId);
+  const progress = openTelegramTopicProgress(assertCurrent);
+  const pending = await progress.lookup(key);
+  if (pending && pending !== true) {
+    await progress.register(key, true);
+  }
+};
+
+export const prepareTelegramThreadListing: PrepareListing = async (params) => {
+  const { chatId, config } = resolveEnabledThreadParent(params);
+  const { cfg, agentId, accountId, assertCurrent, inputError } = params;
+  const direct = !chatId.startsWith("-");
+  const ownerAgentId = resolveTelegramAccountOwnerAgentId({
+    cfg,
+    accountId,
+    defaultAgentId: agentId,
+  });
+  const kind = direct
+    ? "dm"
+    : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
+  if (!kind) {
+    throw inputError("Select a Telegram forum or a private chat with topics.");
+  }
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
+  // Opening captures runtime and request authority for callbacks after this call.
+  // Storage reads start at lookup or observe, where optional failures are handled.
+  const progress = openTelegramTopicProgress(assertCurrent);
+  const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
+  const allowed = (id: number) =>
+    resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
+  const address = (id: number) =>
+    buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
+  const sources = new Map<number, "binding" | "observed" | "configured">();
+  function match(target: string, threadId?: string, peerId?: string) {
+    const stored = resolveTelegramStoredConversation(
+      { target, threadId, peerId },
+      accountId,
+      direct,
+    );
+    if (
+      stored?.chatId !== chatId ||
+      stored.threadSpec.scope !== kind ||
+      (direct && !stored.isDmTopic)
+    ) {
+      return undefined;
+    }
+    const id = stored.threadSpec.id;
+    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
+      return undefined;
+    }
+    return allowed(id) ? id : undefined;
+  }
+  for (const id of configuredTopicIds(config, chatId)) {
+    sources.set(id, "configured");
+  }
+  const includeBoundTopic = (target: string) => {
+    const id = match(target);
+    if (id) {
+      sources.set(id, "binding");
+    }
+  };
+  for (const { peer, allAccounts } of configuredBindingPeersForAccount(cfg, accountId)) {
+    if (!allAccounts && (peer.kind === "direct") === direct) {
+      includeBoundTopic(peer.id);
+    }
+  }
+  for (const binding of listBindingsForAccount(accountId)) {
+    includeBoundTopic(binding.conversationId);
+  }
+  const legacy: number[] = [];
+  for (const [id, topic] of snapshot) {
+    if (topic.observedAt && allowed(id)) {
+      sources.set(id, "observed");
+    } else if (direct && !topic.observedAt) {
+      legacy.push(id);
+    }
+  }
+  // Backfill registers addresses once. Later pages still need the source of each saved name.
+  const entryIds = [...sources.keys()];
+  let onRegistered: (() => Promise<void>) | undefined;
+  if (legacy.length) {
+    const store = resolveStorePath(cfg.session?.store, { agentId });
+    const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
+    const registered = await progress.lookup(key).catch(() => {
+      assertCurrent();
+      logVerbose("telegram: could not read topic backfill progress, rechecking known topics");
+      return false;
+    });
+    if (!registered) {
+      const enabled = legacy.filter(allowed);
+      for (const id of enabled) {
+        if (!sources.has(id)) {
+          entryIds.push(id);
+        }
+      }
+      if (enabled.length === legacy.length) {
+        onRegistered = () => progress.register(key, true);
+      }
+    }
+  }
+  return {
+    parent: chatId,
+    entries: entryIds.map((id) => ({
+      kind: direct ? "user" : "group",
+      id: address(id),
+      name: snapshot.get(id)?.name,
+    })),
+    resolve({ target, threadId, peerId }) {
+      const id = match(target, threadId, peerId);
+      if (!id) {
+        return undefined;
+      }
+      const topic = snapshot.get(id);
+      return {
+        target: address(id),
+        threadId: String(id),
+        name: topic?.name,
+        source: sources.get(id) ?? (direct && topic ? "imported" : undefined),
+        observedAt: topic?.observedAt,
+        closed: topic?.closed,
+        hidden: topic?.hidden,
+      };
+    },
+    onRegistered,
+    async notice({ operatorId }) {
+      const key = noticeKey(accountId, chatId, operatorId);
+      const { value, comparison } = await progress.observe(key);
+      const now = Date.now();
+      if (value === true || (value && value.displayUntil > now)) {
+        return undefined;
+      }
+      const claim = await progress.compareAndApply(key, comparison, {
+        operation: "update",
+        action: "set",
+        value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
+      });
+      return claim.status === "applied"
+        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or add its ID to the chat configuration."
+        : undefined;
+    },
+  };
+};

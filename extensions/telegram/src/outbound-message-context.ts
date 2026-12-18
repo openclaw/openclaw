@@ -9,6 +9,7 @@ import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js
 import { createTelegramMessageCache } from "./message-cache.js";
 import type { TelegramPromptContextProjection } from "./prompt-context-projection.js";
 import { resolveTelegramProviderObservedThreadSpec } from "./provider-thread-proof.js";
+import { observeTelegramTopic } from "./topic-name-cache.js";
 
 type TelegramOutboundPromptContextUser = {
   id?: number;
@@ -29,6 +30,7 @@ export type TelegramOutboundPromptContextMessage = {
   text?: string;
   caption?: string;
   message_thread_id?: number;
+  is_topic_message?: boolean;
   direct_messages_topic?: { topic_id?: number };
 };
 
@@ -52,16 +54,39 @@ export async function recordOutboundMessageForPromptContext(params: {
   text?: string;
   messageThreadId?: number;
   successfulSendThread?: TelegramThreadSpec;
+  contextThread?: TelegramThreadSpec;
+  inboundDmTopicId?: number;
+  historyEligible?: false;
   promptContextProjection?: TelegramPromptContextProjection;
   ownerAgentId?: string;
 }): Promise<boolean> {
   try {
     const providerObservedThread = resolveTelegramProviderObservedThreadSpec({
       message: params.message,
-      successfulSendThread: params.successfulSendThread,
+      successfulSendThread: params.successfulSendThread ?? params.contextThread,
     });
     const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const chat = params.message.chat ?? {};
+    // Telegram may omit the topic flag on a bot reply. Only inherit the inbound
+    // topic when the receipt confirms its chat and thread. A reply ID alone is ambiguous.
+    const sameChat = String(chat.id) === String(params.chatId);
+    const confirmedDmTopic =
+      sameChat &&
+      providerObservedThread?.scope === "dm" &&
+      (params.message.is_topic_message === true ||
+        params.successfulSendThread?.scope === "dm" ||
+        (params.inboundDmTopicId !== undefined &&
+          params.inboundDmTopicId === providerObservedThread.id));
+    if (sameChat && providerObservedThread) {
+      await observeTelegramTopic({
+        cfg: params.cfg,
+        accountId: params.account.accountId,
+        chatId: params.chatId,
+        thread: providerObservedThread,
+        isDmTopic: confirmedDmTopic,
+        defaultAgentId: params.ownerAgentId,
+      });
+    }
     const text = params.message.text ?? params.message.caption ?? params.text;
     const rawSender = params.message.from;
     const stableSender = params.message.sender_chat ? undefined : rawSender;
@@ -107,12 +132,13 @@ export async function recordOutboundMessageForPromptContext(params: {
       accountId: params.account.accountId,
       chatId: params.chatId,
       msg: cacheMessage as Message,
-      historyEligible: true,
+      historyEligible: params.historyEligible ?? true,
       ...(params.botUserId !== undefined ? { botUserId: params.botUserId } : {}),
       ...(params.promptContextProjection
         ? { promptContextProjection: params.promptContextProjection }
         : {}),
       ...(providerObservedThread ? { providerObservedThread } : {}),
+      confirmedDmTopic,
       ...(messageThreadId !== undefined ? { threadId: messageThreadId } : {}),
     });
     return true;

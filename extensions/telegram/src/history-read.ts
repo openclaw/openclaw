@@ -1,4 +1,5 @@
 import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-core";
+import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import {
   jsonResult,
   readPositiveIntegerParam,
@@ -8,11 +9,13 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import {
+  assertTelegramDmListingAllowed,
   isTelegramHistoryNodeAllowed,
   isTelegramHistorySenderAllowed,
   readTelegramHistory,
@@ -20,6 +23,11 @@ import {
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
+import { buildTelegramConversationId } from "./topic-conversation.js";
+import {
+  readTelegramSessionTopic,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 type TelegramHistoryReadContext = Pick<
   ChannelMessageActionContext,
@@ -30,14 +38,20 @@ type TelegramHistoryReadContext = Pick<
   | "assertDirectAdapterHandoff"
 >;
 
-const HISTORY_SCOPE_ERROR =
-  "Telegram history read requires the authenticated current group session, account, chat, and exact topic.";
+function scopeError(listing: boolean) {
+  return new Error(
+    listing
+      ? "Telegram thread listing requires the authenticated account, chat, and exact topic. Omit the target to list the current topic."
+      : "Telegram history read requires the authenticated current group session, account, chat, and exact topic.",
+  );
+}
 
 function resolveReadScope(
   params: Record<string, unknown>,
   context: TelegramHistoryReadContext | undefined,
 ) {
   const toolContext = context?.toolContext;
+  const listing = params.action === "thread-list";
   const accountId = normalizeOptionalAccountId(context?.requesterAccountId);
   const requestedAccount = normalizeOptionalAccountId(readStringOrNumberParam(params, "accountId"));
   const senderId = context?.requesterSenderId?.trim();
@@ -48,9 +62,11 @@ function resolveReadScope(
     !senderId ||
     !/^\d+$/.test(senderId) ||
     toolContext?.currentChannelProvider?.trim().toLowerCase() !== "telegram" ||
-    (toolContext.currentChatType !== undefined && toolContext.currentChatType !== "group")
+    (toolContext.currentChatType !== undefined &&
+      toolContext.currentChatType !== "group" &&
+      !(listing && toolContext.currentChatType === "direct"))
   ) {
-    throw new Error(HISTORY_SCOPE_ERROR);
+    throw scopeError(listing);
   }
   const currentTargets = [toolContext.currentChannelId, toolContext.currentMessagingTarget]
     .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
@@ -58,41 +74,53 @@ function resolveReadScope(
   const chatId = currentTargets[0]?.chatId;
   const contextThread = parseStrictPositiveInteger(toolContext.currentThreadTs);
   if (toolContext.currentThreadTs != null && contextThread === undefined) {
-    throw new Error(HISTORY_SCOPE_ERROR);
+    throw scopeError(listing);
   }
-  const threadIds = [
-    ...currentTargets.map((target) => target.messageThreadId),
-    contextThread,
-  ].filter((value): value is number => value !== undefined);
-  const threadId = threadIds[0];
+  // A channel inbox and a forum can use the same numeric topic ID. Only an
+  // authenticated inbox address can select that scope, and only for listing.
+  const inboxId = listing
+    ? currentTargets.find((target) => target.directMessagesTopicId !== undefined)
+        ?.directMessagesTopicId
+    : undefined;
+  const direct = listing && chatId === senderId && toolContext.currentChatType === "direct";
+  // In a DM only the authenticated origin distinguishes a native topic
+  // from an ordinary reply chain with the same delivery ID.
+  const threadId =
+    inboxId ??
+    currentTargets.find((target) => target.messageThreadId !== undefined)?.messageThreadId ??
+    (direct ? undefined : contextThread);
+  const matches = (target: ReturnType<typeof parseTelegramTarget>) =>
+    target.chatId === chatId &&
+    (target.directMessagesTopicId === undefined || target.directMessagesTopicId === inboxId) &&
+    (target.messageThreadId === undefined ||
+      (inboxId === undefined && target.messageThreadId === threadId));
   if (
     !chatId ||
-    !/^-\d+$/.test(chatId) ||
-    currentTargets.some(
-      (target) => target.chatId !== chatId || target.directMessagesTopicId !== undefined,
-    ) ||
-    threadIds.some((id) => id !== threadId || id <= 0)
+    (!direct && !/^-\d+$/.test(chatId)) ||
+    (direct && inboxId !== undefined) ||
+    !currentTargets.every(matches) ||
+    (threadId !== undefined && threadId <= 0) ||
+    (contextThread !== undefined && threadId !== undefined && contextThread !== threadId)
   ) {
-    throw new Error(HISTORY_SCOPE_ERROR);
+    throw scopeError(listing);
   }
   for (const key of ["target", "to", "chatId", "channelId"]) {
     const requested = readStringOrNumberParam(params, key);
     if (requested === undefined) {
       continue;
     }
-    const target = parseTelegramTarget(requested);
-    if (
-      target.chatId !== chatId ||
-      target.directMessagesTopicId !== undefined ||
-      (target.messageThreadId !== undefined && target.messageThreadId !== threadId)
-    ) {
-      throw new Error(HISTORY_SCOPE_ERROR);
+    if (!matches(parseTelegramTarget(requested))) {
+      throw scopeError(listing);
     }
   }
-  for (const key of ["threadId", "messageThreadId"]) {
+  for (const [key, expected] of [
+    ["threadId", threadId],
+    ["messageThreadId", inboxId === undefined ? threadId : undefined],
+    ["directMessagesTopicId", inboxId],
+  ] as const) {
     const requested = readPositiveIntegerParam(params, key);
-    if (requested !== undefined && requested !== threadId) {
-      throw new Error(HISTORY_SCOPE_ERROR);
+    if (requested !== undefined && requested !== expected) {
+      throw scopeError(listing);
     }
   }
   return {
@@ -101,6 +129,9 @@ function resolveReadScope(
     threadId,
     senderId,
     sessionKey: context.sessionKey,
+    direct,
+    inbox: inboxId !== undefined,
+    listing,
     currentMessageId: parseStrictPositiveInteger(toolContext.currentMessageId),
   };
 }
@@ -135,12 +166,16 @@ export async function readTelegramHistoryAction(
       current?.currentThreadTs !== currentToolContext.currentThreadTs ||
       current?.currentMessageId !== currentToolContext.currentMessageId
     ) {
-      throw new Error(HISTORY_SCOPE_ERROR);
+      throw scopeError(scope.listing);
     }
   };
   const account = inspectTelegramAccount({ cfg: currentConfig, accountId: scope.accountId });
   if (!account.enabled || !account.configured || account.accountId !== scope.accountId) {
-    throw new Error("Telegram history is unavailable for the current account.");
+    throw new Error(
+      scope.listing
+        ? "Telegram thread listing is unavailable. Check that the current account is enabled and configured."
+        : "Telegram history is unavailable for the current account.",
+    );
   }
   const policy = {
     cfg: currentConfig,
@@ -150,8 +185,75 @@ export async function readTelegramHistoryAction(
     botUserId: parseStrictPositiveInteger(account.token.split(":", 1)[0]),
     assertCurrent,
   };
-  if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-    throw new Error("Telegram history read is not permitted by the current group policy.");
+  const assertAllowed = async () => {
+    if (scope.direct) {
+      await assertTelegramDmListingAllowed({
+        ...policy,
+        telegramCfg: account.config,
+        senderId: scope.senderId,
+      });
+    } else if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
+      throw new Error(
+        scope.listing
+          ? "Telegram thread listing is blocked by group policy. Try an allowed chat or topic."
+          : "Telegram history read is not permitted by the current group policy.",
+      );
+    }
+    assertCurrent();
+  };
+  await assertAllowed();
+  if (scope.listing) {
+    if (
+      ["pageToken", "pageSize", "around", "before", "after", "guildId"].some((key) =>
+        readStringOrNumberParam(params, key),
+      ) ||
+      readBooleanParam(params, "includeArchived") ||
+      readBooleanParam(params, "fromMe")
+    ) {
+      throw new Error(
+        "Telegram can only list your current topic in this session. Omit paging and guild filters. Remove fromMe if set.",
+      );
+    }
+    const cacheScope = resolveTelegramTopicNameCacheScope({
+      cfg: currentConfig,
+      accountId: scope.accountId,
+      defaultAgentId: parseAgentSessionKey(scope.sessionKey)?.agentId,
+    });
+    const kind = scope.inbox ? "direct-messages" : scope.direct ? "dm" : "forum";
+    const topic =
+      scope.threadId === undefined
+        ? undefined
+        : await readTelegramSessionTopic(scope.chatId, scope.threadId, cacheScope, kind);
+    assertCurrent();
+    return jsonResult({
+      ok: true,
+      parent: scope.chatId,
+      partial: true,
+      hasMore: false,
+      scope: "current",
+      threads:
+        scope.threadId === undefined
+          ? []
+          : [
+              {
+                threadId: String(scope.threadId),
+                target: buildTelegramConversationId({
+                  chatId: scope.chatId,
+                  thread: {
+                    id: scope.threadId,
+                    scope: kind,
+                  },
+                }),
+                label: topic?.name,
+                thread: {
+                  source: "session",
+                  closed: topic?.closed,
+                  hidden: topic?.hidden,
+                  observedAt: topic?.observedAt,
+                },
+              },
+            ],
+    });
   }
   const cache = createTelegramMessageCache({
     scope: resolveTelegramMessageCacheScope(
@@ -191,10 +293,7 @@ export async function readTelegramHistoryAction(
       limit,
     });
   }
-  if (!(await isTelegramHistorySenderAllowed({ ...policy, senderId: scope.senderId }))) {
-    throw new Error("Telegram history read is not permitted by the current group policy.");
-  }
-  assertCurrent();
+  await assertAllowed();
   return jsonResult({
     ok: true,
     chatId: scope.chatId,

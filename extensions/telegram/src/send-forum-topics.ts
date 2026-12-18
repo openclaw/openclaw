@@ -35,12 +35,11 @@ type TelegramCreateForumTopicParams = NonNullable<
   Parameters<TelegramApiContext["api"]["createForumTopic"]>[2]
 >;
 
-function topicScope(context: TelegramApiContext, chatId: string) {
+function topicScope(context: TelegramApiContext) {
   return resolveTelegramTopicNameCacheScope({
     cfg: context.cfg,
     accountId: context.account.accountId,
     ownerAgentId: context.ownerAgentId,
-    direct: resolveTelegramTargetChatType(chatId) === "direct",
   });
 }
 
@@ -61,6 +60,7 @@ async function recordPrivateTopicRename(
     ...peer,
     accountId: account.accountId,
     threadSpec: { scope: "dm", id },
+    isDmTopic: true,
     topicAgentId: topicConfig?.agentId,
   });
   const target = { ...peer, route, bindingMode, dmThreadId: id, botHasTopicsEnabled: true };
@@ -151,12 +151,17 @@ export async function editForumTopicTelegram(
         : {}),
     };
     let warning: string | undefined;
-    await updateTopicMetadata(chatId, messageThreadId, changes, topicScope(context, chatId)).catch(
-      (err: unknown) => {
-        warning = TOPIC_WRITE_WARNING;
-        logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
-      },
-    );
+    await updateTopicMetadata(
+      chatId,
+      messageThreadId,
+      changes,
+      topicScope(context),
+      "edit",
+      "observe",
+    ).catch((err: unknown) => {
+      warning = TOPIC_WRITE_WARNING;
+      logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
+    });
     if (trimmedName && resolveTelegramTargetChatType(chatId) === "direct") {
       await recordPrivateTopicRename(context, chatId, messageThreadId, trimmedName).catch(
         (err: unknown) => {
@@ -200,15 +205,11 @@ export async function controlForumTopicTelegram(
     const change = topicControlMetadata[action];
     const result = { ok: true, chatId, threadId, ...change };
     try {
-      await updateTopicMetadata(chatId, threadId, change, topicScope(context, chatId));
+      await updateTopicMetadata(chatId, threadId, change, topicScope(context), "edit", "observe");
       return result;
     } catch (err) {
       logVerbose(`telegram: topic state persistence failed after ${action}: ${String(err)}`);
-      return {
-        ...result,
-        warning:
-          "Change applied. Local state may be stale. Check the topic in Telegram before retrying.",
-      };
+      return { ...result, warning: TOPIC_WRITE_WARNING };
     }
   });
 }
@@ -242,6 +243,7 @@ type TelegramCreateForumTopicResult = {
   topicId: number;
   name: string;
   chatId: string;
+  warning?: string;
 };
 
 export async function createForumTopicTelegram(
@@ -285,6 +287,7 @@ export async function createForumTopicTelegram(
 
       const topicId = result.message_thread_id;
 
+      let warning: string | undefined;
       await recordTopicCreation(
         normalizedChatId,
         topicId,
@@ -294,8 +297,10 @@ export async function createForumTopicTelegram(
           iconColor: result.icon_color ?? opts.iconColor,
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
-        topicScope(context, normalizedChatId),
+        topicScope(context),
+        "outbound",
       ).catch((err: unknown) => {
+        warning = TOPIC_WRITE_WARNING;
         logVerbose(`telegram: topic metadata persistence failed after creation: ${String(err)}`);
       });
 
@@ -309,6 +314,7 @@ export async function createForumTopicTelegram(
         topicId,
         name: result.name ?? trimmedName,
         chatId: normalizedChatId,
+        ...(warning ? { warning } : {}),
       };
     },
   );

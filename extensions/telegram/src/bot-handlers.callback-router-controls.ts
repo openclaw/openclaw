@@ -50,7 +50,7 @@ import { buildInlineKeyboard } from "./send.js";
 
 export type TelegramCallbackMessageRuntime = Pick<
   TelegramMessagePipeline,
-  "processMessageWithReplyChain" | "resolveTelegramSessionState"
+  "processMessageWithReplyChain" | "resolveTelegramSessionState" | "resolveCachedMessageThreadSpec"
 >;
 
 export class TelegramRetryableCallbackError extends Error {

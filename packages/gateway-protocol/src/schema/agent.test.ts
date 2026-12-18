@@ -77,6 +77,41 @@ describe("Conversation schemas", () => {
     });
   });
 
+  it("accepts a bounded thread page without changing the ordinary list response", () => {
+    const parent = "room";
+    const scope = { parent, accountId: "work" };
+    const listing = { channel: "reef", agentId: "main" };
+    accepts(S.ConversationListParamsSchema, {
+      ...listing,
+      threads: { ...scope, notice: "show", pageToken: conversationRef },
+    });
+    for (const threads of [
+      { parent },
+      { ...scope, notice: "seen" },
+      { ...scope, pageToken: "x".repeat(257) },
+      { ...scope, operatorId: "other" },
+    ]) {
+      rejects(S.ConversationListParamsSchema, { ...listing, threads });
+    }
+    accepts(S.ConversationListResultSchema, { conversations: [] });
+    accepts(S.ConversationListResultSchema, {
+      conversations: [
+        {
+          conversationRef,
+          channel: "reef",
+          accountId: "work",
+          kind: "group",
+          target: "room/topic",
+          threadId: "topic",
+          firstSeenAt: 1,
+          lastSeenAt: 3,
+          thread: { source: "observed", observedAt: 2, closed: true },
+        },
+      ],
+      threads: { parent, partial: true, hasMore: false },
+    });
+  });
+
   it("accepts a Gateway-owned durable send", () => {
     accepts(S.ConversationSendParamsSchema, { ...request, operationId: "conversation-send-1" });
   });

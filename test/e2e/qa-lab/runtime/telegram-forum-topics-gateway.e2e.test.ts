@@ -19,7 +19,18 @@ test("a Telegram topic keeps its address through operator actions and a General 
   const bot = { id: 424242, is_bot: true, first_name: "QA", username: "qa_forum_bot" };
   const token = `${bot.id}:${"A".repeat(35)}`;
   const chat = { id: -1001, type: "supergroup", title: "QA forum", is_forum: true };
-  const api = createTelegramApi({ token, bot, chat, topicId: 77 });
+  const api = createTelegramApi({
+    token,
+    bot,
+    chat,
+    topicId: 77,
+    getChat(chatId) {
+      if (chatId === "-1004") {
+        throw new Error("Telegram unavailable");
+      }
+      return { ...chat, id: Number(chatId), is_forum: chatId === String(chat.id) };
+    },
+  });
   await withServer(telegramRequestHandler(api.handle), async (apiRoot) =>
     withTempDir("openclaw-telegram-forum-", async (workspace) => {
       const mock = await startQaMockOpenAiServer();
@@ -38,9 +49,47 @@ test("a Telegram topic keeps its address through operator actions and a General 
             telegram: telegramProofChannel(apiRoot, token, {
               commands: { native: false },
               actions: { manageForumTopics: true },
-              groups: { "-1001": {} },
+              groups: { "-1001": {}, "-1002": { enabled: false } },
             }),
-            mutateConfig: bindTelegramProof,
+            mutateConfig: (cfg) => {
+              bindTelegramProof(cfg);
+              cfg.agents!.entries!.ops = { workspace: path.join(workspace, "ops") };
+              cfg.bindings!.push(
+                {
+                  agentId: "qa",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "direct", id: "456" },
+                  },
+                },
+                {
+                  agentId: "ops",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "direct", id: "tg:proof:456:77" },
+                  },
+                },
+                {
+                  agentId: "qa",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "group", id: "-1001" },
+                  },
+                },
+                {
+                  agentId: "ops",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "group", id: "tg:proof:group:-1001:7" },
+                  },
+                },
+              );
+              return cfg;
+            },
           }),
         );
         let request = 0;
@@ -55,13 +104,56 @@ test("a Telegram topic keeps its address through operator actions and a General 
             idempotencyKey: `forum-${++request}`,
           });
         const to = String(chat.id);
+        const list = (agentId = "qa", parent = to) =>
+          gateway.call("conversations.list", {
+            agentId,
+            channel: "telegram",
+            threads: { accountId: "proof", parent },
+          });
+        const start = api.calls.length;
+        for (const parent of [`${to}:topic:7`, "-1002", "-1003"]) {
+          await expect(list("qa", parent)).rejects.toMatchObject({
+            cause: { gatewayCode: "INVALID_REQUEST" },
+          });
+        }
+        expect(
+          api.calls
+            .slice(start)
+            .filter(({ method }) => method === "getChat")
+            .map(({ body }) => String(body.chat_id)),
+        ).toEqual(["-1003"]);
+        await expect(list("qa", "-1004")).rejects.toMatchObject({
+          cause: { gatewayCode: "UNAVAILABLE" },
+        });
+        const bound = {
+          conversations: [
+            { target: "-1001:topic:7", threadId: "7", thread: { source: "binding" } },
+          ],
+        };
+        expect(await list("qa", "456")).toMatchObject({ conversations: [] });
+        expect(await list("ops", "456")).toMatchObject({
+          conversations: [
+            { target: "456:topic:77", threadId: "77", thread: { source: "binding" } },
+          ],
+        });
+        expect(await list()).toMatchObject({ conversations: [] });
+        expect(await list("ops")).toMatchObject(bound);
         const created = await act("topic-create", { to, name: "Builds" });
         expect(created).toMatchObject({ ok: true, topicId: 77 });
+        expect(await list("ops")).toMatchObject(bound);
+        expect(await list()).toMatchObject({
+          threads: { parent: to, partial: true, hasMore: false },
+          conversations: [{ accountId: "proof", target: "-1001:topic:77", label: "Builds" }],
+        });
         const topic = { to: `${to}:topic:77` };
         await act("topic-edit", { to, threadId: 77, name: "Deploys" });
         await act("send", { ...topic, message: "Ready" });
         await act("thread-close", topic);
+        expect(await list()).toMatchObject({
+          conversations: [{ target: "-1001:topic:77", label: "Deploys", thread: { closed: true } }],
+        });
         await act("thread-reopen", topic);
+        expect(await list()).toMatchObject({ conversations: [{ thread: { closed: false } }] });
         await expect(act("thread-hide", topic)).rejects.toThrow(/General/);
         await act("thread-hide", { to: `${to}:topic:1` });
         expect(await act("thread-unhide", { to: `${to}:topic:1` })).toMatchObject({

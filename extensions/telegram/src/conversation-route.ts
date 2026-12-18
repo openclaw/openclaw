@@ -4,7 +4,6 @@ import {
   getSessionBindingService,
   resolveConfiguredBindingRoute,
   inspectRuntimeConversationBindingRoute,
-  resolveRuntimeConversationBindingRouteAsync,
   type ConfiguredBindingRouteResult,
   type RuntimeConversationBindingRouteResult,
 } from "openclaw/plugin-sdk/conversation-binding-runtime";
@@ -18,14 +17,16 @@ import {
   sanitizeAgentId,
 } from "openclaw/plugin-sdk/routing";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import { buildTelegramParentPeer, shouldUseTelegramDmThreadSession } from "./bot/helpers.js";
 import {
   resolveTelegramDirectPeerId,
   resolveTelegramNamedAccountBaseSessionKey,
 } from "./dm-session-key.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import { buildTelegramConversationId, telegramBindingPeer } from "./topic-conversation.js";
 
 type TelegramResolvedRoute = ReturnType<typeof resolveAgentRoute>;
 type ConfiguredTelegramBinding = NonNullable<ConfiguredBindingRouteResult["bindingResolution"]>;
@@ -58,36 +59,84 @@ type ResolveTelegramConversationRouteParams = {
   threadSpec: TelegramThreadSpec;
   senderId?: string | number | null;
   topicAgentId?: string | null;
+  isDmTopic?: boolean;
 };
 
-function prepareTelegramConversationRoute(params: ResolveTelegramConversationRouteParams) {
-  const resolvedThreadId = params.threadSpec.id;
-  const conversationId = buildTelegramConversationId({
+const routeConfigs = new WeakMap<
+  OpenClawConfig,
+  { bindings: OpenClawConfig["bindings"]; config: OpenClawConfig }
+>();
+
+function telegramRouteConfig(cfg: OpenClawConfig) {
+  const bindings = cfg.bindings;
+  if (!bindings?.length) {
+    return cfg;
+  }
+  const cached = routeConfigs.get(cfg);
+  if (cached?.bindings === bindings) {
+    return cached.config;
+  }
+  let normalized: typeof bindings | undefined;
+  for (const [index, binding] of bindings.entries()) {
+    const { match } = binding;
+    const peer = match.peer;
+    if (
+      binding.type === "acp" ||
+      match.channel.trim().toLowerCase() !== "telegram" ||
+      match.accountId?.trim() === "*" ||
+      !peer ||
+      peer.id === "*"
+    ) {
+      continue;
+    }
+    const id = telegramBindingPeer(peer.id, match.accountId);
+    if (id && id !== peer.id) {
+      normalized ??= bindings.slice();
+      normalized[index] = { ...binding, match: { ...match, peer: { ...peer, id } } };
+    }
+  }
+  const config = normalized ? { ...cfg, bindings: normalized } : cfg;
+  routeConfigs.set(cfg, { bindings, config });
+  return config;
+}
+
+function resolveTelegramAgentRoute(
+  params: ResolveTelegramConversationRouteParams,
+  defaultAgentId?: string,
+  conversationId = buildTelegramConversationId({
     chatId: params.chatId,
     thread: params.threadSpec,
-  });
+  }),
+) {
+  const resolvedThreadId = params.threadSpec.id;
   const peerId = params.isGroup
     ? conversationId
     : resolveTelegramDirectPeerId({ chatId: params.chatId, senderId: params.senderId });
-  const parentPeer = buildTelegramParentPeer({
-    isGroup: params.isGroup,
-    resolvedThreadId,
-    chatId: params.chatId,
-  });
+  const dmTopic = !params.isGroup && params.threadSpec.scope === "dm" && resolvedThreadId != null;
+  // A configured topic can be the only owner in a multi-agent account.
+  // Supply it before routing asks for a channel-wide owner, preserving binding session scopes.
+  const rawTopicAgentId = params.topicAgentId?.trim();
+  const configuredAgentId = rawTopicAgentId ? sanitizeAgentId(rawTopicAgentId) : undefined;
   let route = resolveAgentRoute({
-    cfg: params.cfg,
+    cfg: telegramRouteConfig(params.cfg),
     channel: "telegram",
+    defaultAgentId: configuredAgentId ?? defaultAgentId,
     accountId: params.accountId,
     peer: {
       kind: params.isGroup ? "group" : "direct",
-      id: peerId,
+      id: dmTopic ? conversationId : peerId,
     },
-    parentPeer,
+    parentPeer: dmTopic
+      ? { kind: "direct", id: peerId }
+      : buildTelegramParentPeer({
+          isGroup: params.isGroup,
+          resolvedThreadId,
+          chatId: params.chatId,
+        }),
   });
 
-  const rawTopicAgentId = params.topicAgentId?.trim();
-  if (rawTopicAgentId) {
-    const topicAgentId = sanitizeAgentId(rawTopicAgentId);
+  if (dmTopic || (configuredAgentId && configuredAgentId !== route.agentId)) {
+    const topicAgentId = configuredAgentId ?? route.agentId;
     const sessionKey = normalizeLowercaseStringOrEmpty(
       buildAgentSessionKey({
         agentId: topicAgentId,
@@ -118,98 +167,100 @@ function prepareTelegramConversationRoute(params: ResolveTelegramConversationRou
     };
   }
 
-  const configuredRoute = resolveConfiguredBindingRoute({
-    cfg: params.cfg,
-    route,
-    conversation: {
-      channel: "telegram",
-      accountId: params.accountId,
-      conversationId: params.isGroup ? conversationId : peerId,
-      parentConversationId:
-        conversationId !== String(params.chatId) || params.isGroup
-          ? String(params.chatId)
-          : undefined,
+  return { route, peerId };
+}
+
+function resolveTelegramRouteInspection(
+  params: ResolveTelegramConversationRouteParams,
+  conversationId: string,
+  inspection: ConversationBindingInspection,
+): TelegramConversationRouteResult & { explicitlyBound: boolean } {
+  let bindingMode: TelegramConversationBindingMode = { kind: "none" };
+  let explicitlyBound = Boolean(params.topicAgentId?.trim());
+  // A live binding can be the only agent on an explicitly owned account.
+  // Use the SDK's selected owner without looking up the binding a second time.
+  const runtime = inspectRuntimeConversationBindingRoute({
+    inspection,
+    resolveRoute({ boundAgentId }) {
+      const { route, peerId } = resolveTelegramAgentRoute(params, boundAgentId, conversationId);
+      const configured = resolveConfiguredBindingRoute({
+        cfg: params.cfg,
+        route,
+        conversation: {
+          channel: "telegram",
+          accountId: params.accountId,
+          conversationId: params.isGroup ? conversationId : peerId,
+          parentConversationId:
+            conversationId !== String(params.chatId) || params.isGroup
+              ? String(params.chatId)
+              : undefined,
+        },
+      });
+      if (configured.bindingResolution) {
+        bindingMode = {
+          kind: "configured",
+          binding: configured.bindingResolution,
+          sessionKey: configured.boundSessionKey ?? configured.route.sessionKey,
+        };
+      }
+      explicitlyBound ||=
+        Boolean(configured.bindingResolution) ||
+        route.matchedBy === "binding.peer" ||
+        route.matchedBy === "binding.peer.parent" ||
+        route.matchedBy === "binding.peer.wildcard";
+      return configured.route;
     },
   });
-  route = configuredRoute.route;
-  const bindingMode: TelegramConversationBindingMode = configuredRoute.bindingResolution
-    ? {
-        kind: "configured",
-        binding: configuredRoute.bindingResolution,
-        sessionKey: configuredRoute.boundSessionKey ?? route.sessionKey,
-      }
-    : { kind: "none" };
-
+  if (runtime.bindingRecord) {
+    bindingMode = runtime.boundSessionKey
+      ? { kind: "runtime-bound", sessionKey: runtime.boundSessionKey }
+      : { kind: "plugin-owned-runtime", pluginId: runtime.pluginId ?? "" };
+  }
   return {
-    route,
+    route: runtime.route,
+    explicitlyBound,
     bindingMode,
-    conversation: {
-      channel: "telegram",
-      accountId: params.accountId,
-      conversationId,
-    },
+    bindingOwnerAvailable: runtime.bindingOwnerAvailable ?? true,
+    runtimeBinding: runtime.bindingRecord ?? undefined,
   };
 }
 
-function applyTelegramRuntimeRoute(
-  prepared: ReturnType<typeof prepareTelegramConversationRoute>,
-  runtimeRoute: RuntimeConversationBindingRouteResult,
-): TelegramConversationRouteResult {
-  const route = runtimeRoute.route;
-  let bindingMode: TelegramConversationBindingMode = prepared.bindingMode;
-  if (runtimeRoute.bindingRecord) {
-    bindingMode = runtimeRoute.boundSessionKey
-      ? { kind: "runtime-bound", sessionKey: runtimeRoute.boundSessionKey }
-      : { kind: "plugin-owned-runtime", pluginId: runtimeRoute.pluginId ?? "" };
-  }
-
+export function prepareTelegramConversationRouteInspection(
+  input: ResolveTelegramConversationRouteParams,
+) {
+  // A reply-chain ID can address delivery, but must not match a native topic
+  // binding. Explicit direct-chat routing policy still applies to the parent.
+  const params =
+    input.threadSpec.scope === "dm" && input.threadSpec.id != null && !input.isDmTopic
+      ? { ...input, threadSpec: { scope: "dm" as const } }
+      : input;
+  const conversationId = buildTelegramConversationId({
+    chatId: params.chatId,
+    thread: params.threadSpec,
+  });
   return {
-    route,
-    bindingMode,
-    bindingOwnerAvailable: runtimeRoute.bindingOwnerAvailable ?? true,
-    runtimeBinding: runtimeRoute.bindingRecord ?? undefined,
+    conversation: { channel: "telegram", accountId: params.accountId, conversationId },
+    resolve: (inspection: ConversationBindingInspection) =>
+      resolveTelegramRouteInspection(params, conversationId, inspection),
   };
 }
 
 export async function resolveTelegramConversationRoute(
   params: ResolveTelegramConversationRouteParams,
 ): Promise<TelegramConversationRouteResult> {
-  const prepared = prepareTelegramConversationRoute(params);
-  return applyTelegramRuntimeRoute(
-    prepared,
-    await resolveRuntimeConversationBindingRouteAsync(prepared),
-  );
-}
-
-export function prepareTelegramConversationRouteInspection(
-  params: ResolveTelegramConversationRouteParams,
-) {
-  const prepared = prepareTelegramConversationRoute(params);
-  return {
-    conversation: prepared.conversation,
-    explicitlyBound:
-      prepared.bindingMode.kind === "configured" ||
-      Boolean(params.topicAgentId?.trim()) ||
-      prepared.route.matchedBy === "binding.peer" ||
-      prepared.route.matchedBy === "binding.peer.parent" ||
-      prepared.route.matchedBy === "binding.peer.wildcard",
-    resolve(inspection: ConversationBindingInspection) {
-      return applyTelegramRuntimeRoute(
-        prepared,
-        inspectRuntimeConversationBindingRoute({ route: prepared.route, inspection }),
-      );
-    },
-  };
+  const inspected = await inspectTelegramConversationRouteAsync(params);
+  await touchTelegramConversationRoute(inspected);
+  return inspected;
 }
 
 export async function inspectTelegramConversationRouteAsync(
   params: ResolveTelegramConversationRouteParams,
 ): Promise<TelegramConversationRouteResult> {
-  const prepared = prepareTelegramConversationRoute(params);
-  return applyTelegramRuntimeRoute(
-    prepared,
-    await resolveRuntimeConversationBindingRouteAsync({ ...prepared, touchBinding: false }),
+  const prepared = prepareTelegramConversationRouteInspection(params);
+  const inspection = await getSessionBindingService().inspectByConversationAsync(
+    prepared.conversation,
   );
+  return prepared.resolve(inspection);
 }
 
 export async function touchTelegramConversationRoute(
@@ -227,14 +278,21 @@ export function resolveTelegramOutboundDirectBaseSessionKey(params: {
   cfg: OpenClawConfig;
   route: Pick<TelegramResolvedRoute, "agentId" | "accountId" | "sessionKey">;
   chatId: string;
+  threadSpec: TelegramThreadSpec;
 }): string {
-  const resolvedRoute = resolveAgentRoute({
-    cfg: params.cfg,
-    channel: "telegram",
-    defaultAgentId: params.route.agentId,
-    accountId: params.route.accountId,
-    peer: { kind: "direct", id: params.chatId },
-  });
+  const { cfg, route, chatId, threadSpec } = params;
+  const topicAgentId =
+    threadSpec.scope === "dm" && threadSpec.id != null
+      ? resolveTelegramScopedGroupConfig(
+          mergeTelegramAccountConfig(cfg, route.accountId),
+          chatId,
+          threadSpec.id,
+        ).topicConfig?.agentId
+      : undefined;
+  const { route: resolvedRoute } = resolveTelegramAgentRoute(
+    { cfg, accountId: route.accountId, chatId, isGroup: false, threadSpec, topicAgentId },
+    route.agentId,
+  );
   const isOwnBinding =
     normalizeAgentId(resolvedRoute.agentId) === normalizeAgentId(params.route.agentId);
   return resolveTelegramNamedAccountBaseSessionKey(resolveDefaultTelegramAccountId(params.cfg), {
