@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as ts from "typescript/ast";
+import { collectFilesSync, toPosixPath } from "./check-file-utils.ts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { toLine } from "./lib/ts-guard-utils.mts";
@@ -9,29 +10,11 @@ import { toLine } from "./lib/ts-guard-utils.mts";
 const repoRoot = resolveRepoRoot(import.meta.url);
 const SCAN_ROOTS = ["src", "extensions", "packages"];
 const SOURCE_FILE_RE = /\.(?:ts|tsx)$/;
+const SKIP_DIR_NAMES = new Set(["node_modules", "dist", "build", "protocol-generated"]);
 const SKIP_PATH_RE =
   /(?:^|\/)(?:node_modules|dist|build|protocol-generated)(?:\/|$)|(?:\.test|\.spec|\.e2e|\.generated)\.tsx?$/;
 const DEPRECATED_SURFACE_COMMENT_RE =
   /^(?:back-compat alias|backward-compatible alias(?:es)?|deprecated alias|legacy alias|legacy field|legacy:\s|kept for compatibility with existing imports|keep the legacy helper name exported)\b/i;
-
-function walk(dir: string, files: string[] = []) {
-  if (!fs.existsSync(dir)) {
-    return files;
-  }
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const filePath = path.join(dir, entry.name);
-    const relativePath = path.relative(repoRoot, filePath).replaceAll(path.sep, "/");
-    if (SKIP_PATH_RE.test(relativePath)) {
-      continue;
-    }
-    if (entry.isDirectory()) {
-      walk(filePath, files);
-    } else if (SOURCE_FILE_RE.test(entry.name)) {
-      files.push(filePath);
-    }
-  }
-  return files;
-}
 
 function leadingCommentText(sourceFile: ts.SourceFile, node: ts.Node) {
   return (ts.getLeadingCommentRanges(sourceFile.text, node.pos) ?? [])
@@ -121,7 +104,14 @@ function collectViolations(filePath: string, sourceFile: ts.SourceFile) {
 
 function scanViolations() {
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
-  const files = SCAN_ROOTS.flatMap((root) => walk(path.join(repoRoot, root)));
+  const files = SCAN_ROOTS.flatMap((root) =>
+    collectFilesSync(path.join(repoRoot, root), {
+      skipDirNames: SKIP_DIR_NAMES,
+      includeFile: (filePath) =>
+        SOURCE_FILE_RE.test(filePath) &&
+        !SKIP_PATH_RE.test(toPosixPath(path.relative(repoRoot, filePath))),
+    }),
+  );
   const candidates = files
     .map((fileName) => ({ fileName, text: fs.readFileSync(fileName, "utf8") }))
     .filter(({ text }) => text.includes("//") || text.includes("/*"));

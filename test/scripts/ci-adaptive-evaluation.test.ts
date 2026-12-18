@@ -150,7 +150,8 @@ describe("recorded adaptive evaluation", () => {
     try {
       writeFileSync(path.join(dir, "capture.json"), JSON.stringify(capture()));
       execFileSync(process.execPath, [
-        "scripts/ci-adaptive-evaluate.mjs",
+        "scripts/ci-adaptive.mjs",
+        "evaluate",
         "--input",
         path.join(dir, "capture.json"),
         "--output",

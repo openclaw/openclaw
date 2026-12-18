@@ -8,7 +8,6 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { testing as prompt } from "../../scripts/anthropic-prompt-probe.ts";
-import { testing as claude } from "../../scripts/debug-claude-usage.ts";
 import { testing as discord } from "../../scripts/dev/discord-acp-plain-language-smoke.ts";
 import { testing as realtime } from "../../scripts/dev/realtime-talk-live-smoke.ts";
 import { testing as tui } from "../../scripts/dev/tui-pty-test-watch.ts";
@@ -347,10 +346,6 @@ describe("script-specific dev tooling hardening", () => {
       ["--openai-audio-cycles", "11"],
       "--openai-audio-cycles must be <= 10",
     ],
-    [claude.parseArgs, ["--wat"], "Unknown argument: --wat"],
-    [claude.parseArgs, ["--agent"], "--agent requires a value"],
-    [claude.parseArgs, ["--session-key", "--reveal"], "--session-key requires a value"],
-    [claude.parseArgs, ["--session-key= "], "--session-key requires a value"],
   ] as const)("rejects malformed script arguments %j", (parse, args, error) => {
     expect(() => parse([...args])).toThrow(error);
   });
@@ -400,15 +395,6 @@ describe("script-specific dev tooling hardening", () => {
           fetchImpl: fetchResponse(stalledResponse()),
         }),
       /OpenAI Realtime client secret request exceeded timeout/u,
-    ],
-    [
-      "Claude usage",
-      () =>
-        claude.fetchAnthropicOAuthUsage("test-token", {
-          timeoutMs: 5,
-          fetchImpl: fetchResponse(stalledResponse({ "content-type": "application/json" })),
-        }),
-      /Anthropic OAuth usage request exceeded timeout/u,
     ],
   ] as const)("times out stalled %s response body reads", async (_name, request, error) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
@@ -529,12 +515,6 @@ describe("script-specific dev tooling hardening", () => {
       42,
       "2s",
       /OPENCLAW_REALTIME_OPENAI_HTTP_TIMEOUT_MS must be an integer/u,
-    ],
-    [
-      claude.resolveFetchTimeoutMs,
-      123,
-      "1.5",
-      /OPENCLAW_DEBUG_CLAUDE_USAGE_FETCH_TIMEOUT_MS must be an integer/u,
     ],
   ] as const)("validates timeout resolver %j", (resolve, expected, invalid, error) => {
     expect(resolve(String(expected))).toBe(expected);
@@ -939,27 +919,6 @@ describe("script-specific dev tooling hardening", () => {
     resolveWrite?.();
     await expect(stop).resolves.toBe(true);
     expect(order).toEqual(["write", "close"]);
-  });
-
-  it("uses exact Claude cookie host matchers instead of broad substring matches", () => {
-    expect(claude.CLAUDE_COOKIE_HOST_SQL).toContain("host_key = 'claude.ai'");
-    expect(claude.CLAUDE_COOKIE_HOST_SQL).toContain("LIKE '%.claude.ai'");
-    expect(claude.CLAUDE_COOKIE_HOST_SQL).not.toContain("%claude.ai%");
-  });
-
-  it("rejects malformed Claude usage args before reading auth or browser state", () => {
-    expect(claude.parseArgs(["--agent", "work", "--session-key=abc"])).toEqual({
-      agentId: "work",
-      help: false,
-      reveal: false,
-      sessionKey: "abc",
-    });
-    expect(claude.parseArgs(["--help"])).toEqual({
-      agentId: "main",
-      help: true,
-      reveal: false,
-      sessionKey: undefined,
-    });
   });
 
   it.each([

@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { listGitTrackedFilesSync, toPosixPath } from "./check-file-utils.ts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
@@ -84,17 +84,13 @@ const commonArgs = [
 const json = process.argv.includes("--json");
 const coverageOnly = process.argv.includes("--coverage");
 
-function normalizeRepoPath(value: string) {
-  return value.split(path.sep).join("/");
-}
-
 function isUnderPrefix(value: string, prefix: string) {
   return value === prefix.slice(0, -1) || value.startsWith(prefix);
 }
 
 function isCoveredByTargets(file: string) {
   return targets.some((target) => {
-    const normalizedTarget = normalizeRepoPath(target);
+    const normalizedTarget = toPosixPath(target);
     if (file === normalizedTarget) {
       return true;
     }
@@ -103,21 +99,11 @@ function isCoveredByTargets(file: string) {
 }
 
 function listTrackedSourceFiles() {
-  const result = spawnSync("git", ["ls-files", "-z"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  if (result.status !== 0) {
-    throw new Error(result.stderr || "git ls-files failed");
-  }
-  return result.stdout
-    .split("\0")
-    .filter(Boolean)
-    .map(normalizeRepoPath)
-    .filter((file) => sourceExtensions.has(path.extname(file)))
-    .filter((file) => !intentionallyUnscannedPrefixes.some((prefix) => isUnderPrefix(file, prefix)))
-    .toSorted((left, right) => left.localeCompare(right));
+  return listGitTrackedFilesSync(repoRoot).filter(
+    (file) =>
+      sourceExtensions.has(path.extname(file)) &&
+      !intentionallyUnscannedPrefixes.some((prefix) => isUnderPrefix(file, prefix)),
+  );
 }
 
 function assertTargetCoverage() {

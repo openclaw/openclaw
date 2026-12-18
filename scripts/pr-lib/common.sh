@@ -63,12 +63,6 @@ file_list_is_docsish_only() {
   [ "$saw_any" = "true" ]
 }
 
-changelog_required_for_changed_files() {
-  # Changelog artifacts are release-owned. Normal PRs carry release-note
-  # context in PR bodies and commit messages.
-  return 1
-}
-
 release_changelog_file_list_mode() {
   local helper_root
   helper_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd) || return 1

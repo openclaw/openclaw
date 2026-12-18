@@ -225,28 +225,49 @@ if (process.argv[1]) {
 
 if (invokedAsMain) {
   try {
-    const [operation, root, sha, relativePath, needle] = process.argv.slice(2);
+    const [operation, root, sha, ...rest] = process.argv.slice(2);
     const source = createFrozenTargetSource(root, sha);
-    let present = true;
-    switch (operation) {
-      case "validate":
-        break;
-      case "has":
-        present = source.hasPath(relativePath);
-        break;
-      case "directory":
-        present = source.hasDirectory(relativePath);
-        break;
-      case "contains":
+    const textCache = new Map();
+    const readTextCached = (rel) => {
+      if (!textCache.has(rel)) {
+        textCache.set(rel, source.readText(rel));
+      }
+      return textCache.get(rel);
+    };
+    const evaluate = (op, rel, needle) => {
+      if (op === "has") {
+        return source.hasPath(rel);
+      }
+      if (op === "directory") {
+        return source.hasDirectory(rel);
+      }
+      if (op === "contains") {
         if (!needle) {
           throw new Error("missing selected source text");
         }
-        present = source.readText(relativePath)?.includes(needle) ?? false;
-        break;
-      default:
-        throw new Error("unknown frozen source operation");
+        return readTextCached(rel)?.includes(needle) ?? false;
+      }
+      throw new Error("unknown frozen source operation");
+    };
+    if (operation === "validate") {
+      process.exitCode = 0;
+    } else if (operation === "batch") {
+      const lines = [];
+      for (let i = 0; i < rest.length;) {
+        const op = rest[i++];
+        const key = rest[i++];
+        const rel = rest[i++];
+        if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(key ?? "")) {
+          throw new Error("invalid batch result key");
+        }
+        const ok = evaluate(op, rel, op === "contains" ? rest[i++] : undefined);
+        lines.push(`${key}=${ok ? 1 : 0}`);
+      }
+      process.stdout.write(`${lines.join("\n")}\n`);
+      process.exitCode = 0;
+    } else {
+      process.exitCode = evaluate(operation, rest[0], rest[1]) ? 0 : 1;
     }
-    process.exitCode = present ? 0 : 1;
   } catch (error) {
     console.error(`frozen source: ${error.message}`);
     process.exitCode = 2;

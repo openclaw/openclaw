@@ -1099,7 +1099,6 @@ export function collectAppcastSparkleVersionErrors(xml: string): string[] {
 const requiredPluginSdkExports = [
   "isDangerousNameMatchingEnabled",
   "createAccountListHelpers",
-  "buildAgentMediaPayload",
   "createReplyPrefixOptions",
   "createTypingCallbacks",
   "logInboundDrop",

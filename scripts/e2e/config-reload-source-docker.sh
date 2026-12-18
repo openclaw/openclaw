@@ -44,15 +44,12 @@ exit \"\$last_status\"
 }
 
 echo "Starting gateway container..."
+docker_e2e_set_skip_env_args --cron --providers
 docker_e2e_run_detached_with_harness \
   --name "$CONTAINER_NAME" \
   -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
   -e GATEWAY_AUTH_TOKEN_REF="$TOKEN" \
-  -e OPENCLAW_SKIP_CHANNELS=1 \
-  -e OPENCLAW_SKIP_PROVIDERS=1 \
-  -e OPENCLAW_SKIP_GMAIL_WATCHER=1 \
-  -e OPENCLAW_SKIP_CRON=1 \
-  -e OPENCLAW_SKIP_CANVAS_HOST=1 \
+  "${DOCKER_E2E_SKIP_ENV_ARGS[@]}" \
   -e "OPENCLAW_TEST_STATE_SCRIPT_B64=$OPENCLAW_TEST_STATE_SCRIPT_B64" \
   "$IMAGE_NAME" \
   bash -lc "set -euo pipefail

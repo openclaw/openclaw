@@ -450,31 +450,56 @@ class PostpublishDiagnostics {
   }
 }
 
+function createDefaultReleaseVerifyBetaArgs(
+  version: string,
+  overrides?: Partial<ReleaseVerifyBetaArgs>,
+): ReleaseVerifyBetaArgs {
+  return {
+    version,
+    tag: `v${version}`,
+    distTag: "beta",
+    repo: DEFAULT_REPO,
+    registry: DEFAULT_CLAWHUB_REGISTRY,
+    releaseSha: undefined,
+    workflowRef: undefined,
+    clawHubWorkflowRef: undefined,
+    pluginSelection: [],
+    clawHubBootstrapPlugins: [],
+    evidenceOut: undefined,
+    postpublishVerifier: undefined,
+    skipPostpublish: false,
+    skipGitHubRelease: false,
+    skipClawHub: false,
+    rerunFailedClawHub: false,
+    workflowRuns: {},
+    ...overrides,
+  };
+}
+
 function recordReleasePublishDiagnostics(event: string): void {
   try {
     const env = process.env;
-    if (!env.POSTPUBLISH_EVIDENCE_DIR) {
+    const version = env.RELEASE_TAG?.replace(/^v/u, "") ?? "";
+    if (!env.POSTPUBLISH_EVIDENCE_DIR || !version || version.startsWith("-")) {
       return;
     }
-    const args = parseReleaseVerifyBetaArgs([
-      env.RELEASE_TAG?.replace(/^v/u, "") ?? "",
-      "--evidence-out",
-      resolve(env.POSTPUBLISH_EVIDENCE_DIR, "release-postpublish-evidence.json"),
-      "--skip-github-release",
-    ]);
-    args.repo = env.GITHUB_REPOSITORY ?? DEFAULT_REPO;
-    args.distTag = env.RELEASE_NPM_DIST_TAG ?? "";
-    args.releaseSha = env.TARGET_SHA;
-    args.pluginSelection = parsePluginReleaseSelection(env.PLUGINS);
-    args.workflowRef = env.CHILD_WORKFLOW_REF;
-    args.skipClawHub = true;
-    args.workflowRuns = {
-      openclawNpm: env.CHILD_OPENCLAW_NPM_RUN_ID,
-      pluginNpm: env.CHILD_PLUGIN_NPM_RUN_ID,
-      pluginClawHub: env.CHILD_PLUGIN_CLAWHUB_RUN_ID,
-      pluginClawHubBootstrap: env.CHILD_PLUGIN_CLAWHUB_BOOTSTRAP_RUN_ID,
-      npmTelegram: env.NPM_TELEGRAM_RUN_ID,
-    };
+    const args = createDefaultReleaseVerifyBetaArgs(version, {
+      evidenceOut: resolve(env.POSTPUBLISH_EVIDENCE_DIR, "release-postpublish-evidence.json"),
+      skipGitHubRelease: true,
+      repo: env.GITHUB_REPOSITORY ?? DEFAULT_REPO,
+      distTag: env.RELEASE_NPM_DIST_TAG ?? "",
+      releaseSha: env.TARGET_SHA,
+      pluginSelection: parsePluginReleaseSelection(env.PLUGINS),
+      workflowRef: env.CHILD_WORKFLOW_REF,
+      skipClawHub: true,
+      workflowRuns: {
+        openclawNpm: env.CHILD_OPENCLAW_NPM_RUN_ID,
+        pluginNpm: env.CHILD_PLUGIN_NPM_RUN_ID,
+        pluginClawHub: env.CHILD_PLUGIN_CLAWHUB_RUN_ID,
+        pluginClawHubBootstrap: env.CHILD_PLUGIN_CLAWHUB_BOOTSTRAP_RUN_ID,
+        npmTelegram: env.NPM_TELEGRAM_RUN_ID,
+      },
+    });
     const diagnostic = new PostpublishDiagnostics(
       args,
       ".",
@@ -673,25 +698,7 @@ export function parseReleaseVerifyBetaArgs(argv: string[]): ReleaseVerifyBetaArg
     );
   }
 
-  const parsed: ReleaseVerifyBetaArgs = {
-    version,
-    tag: `v${version}`,
-    distTag: "beta",
-    repo: DEFAULT_REPO,
-    registry: DEFAULT_CLAWHUB_REGISTRY,
-    releaseSha: undefined,
-    workflowRef: undefined,
-    clawHubWorkflowRef: undefined,
-    pluginSelection: [],
-    clawHubBootstrapPlugins: [],
-    evidenceOut: undefined,
-    postpublishVerifier: undefined,
-    skipPostpublish: false,
-    skipGitHubRelease: false,
-    skipClawHub: false,
-    rerunFailedClawHub: false,
-    workflowRuns: {},
-  };
+  const parsed = createDefaultReleaseVerifyBetaArgs(version);
 
   const valueFlag = (flag: string, key: string, transform?: (value: string) => unknown) =>
     stringFlag<ReleaseVerifyBetaArgs>(flag, key, {

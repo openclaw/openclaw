@@ -67,7 +67,13 @@ export function writeExecutable(dir: string, name: string, contents: string): vo
 export function installPreCommitFixture(dir: string): string {
   const at = (...names: string[]) => path.join(dir, ...names);
   const source = (...names: string[]) => path.join(process.cwd(), ...names);
-  for (const name of ["git-hooks", "scripts/pre-commit", "node_modules/.bin", "bin"]) {
+  for (const name of [
+    "git-hooks",
+    "scripts/pre-commit",
+    "scripts/lib",
+    "node_modules/.bin",
+    "bin",
+  ]) {
     fs.mkdirSync(at(name), { recursive: true });
   }
   fs.symlinkSync(source("git-hooks/pre-commit"), at("git-hooks/pre-commit"));
@@ -78,6 +84,14 @@ export function installPreCommitFixture(dir: string): string {
     "format-staged.sh",
   ]) {
     fs.copyFileSync(source("scripts/pre-commit", name), at("scripts/pre-commit", name));
+  }
+  for (const name of [
+    "tooling-dependencies.mjs",
+    "tsx-cli-shim.mjs",
+    "local-check-runtime.mts",
+    "managed-cleanup-handoff.mts",
+  ]) {
+    fs.copyFileSync(source("scripts/lib", name), at("scripts/lib", name));
   }
   fs.writeFileSync(at("scripts/pre-commit/check-staged-freshness.mts"), "");
   const privateRules = path.resolve(

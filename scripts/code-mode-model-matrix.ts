@@ -22,7 +22,7 @@ import {
 import type { CodeModeExecutorId } from "../src/agents/code-mode-executor-types.js";
 import type { AgentExecEnvelope } from "../src/commands/agent-exec-result.ts";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
-import { requireOptionArgument } from "./lib/arg-utils.mts";
+import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { summarizeGatewayMatrixOutcomes } from "./lib/code-mode-matrix-comparison.ts";
 import { createAgentExecMatrixConfig } from "./lib/code-mode-matrix-config.ts";
 import {
@@ -290,137 +290,125 @@ export function parseCodeModeMatrixOptions(
     thinking: "low",
     timeoutSeconds: DEFAULT_TIMEOUT_SECONDS,
   };
-  const seen = new Set<string>();
-  const recordOnce = (flag: string) => {
-    if (seen.has(flag)) {
-      throw new Error(`${flag} was provided more than once`);
-    }
-    seen.add(flag);
-  };
+  let executorSpecified = false;
+  const splitOption = { allowInline: false, rejectShortOptions: true } as const;
+  const resolveFromCwd = (value: string) => path.resolve(cwd, value);
+  const admissionFlags: Array<[string, keyof typeof DEFAULT_ADMISSION]> = [
+    ["--concurrency", "concurrency"],
+    ["--max-cells", "maxCells"],
+    ["--max-tokens", "maxTokens"],
+    ["--max-known-cost-usd", "maxKnownCostUsd"],
+    ["--max-wall-seconds", "maxWallSeconds"],
+  ];
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index] ?? "";
-    if (arg === "--model") {
-      const value = requireOptionArgument(argv, index, arg).trim();
-      if (!value.includes("/")) {
-        throw new Error(
-          `--model must use a provider/model reference; got ${JSON.stringify(value)}`,
-        );
-      }
-      collectUnique(models, value, arg);
-      index += 1;
-      continue;
-    }
-    const admissionKeys: Record<string, keyof typeof DEFAULT_ADMISSION> = {
-      "--concurrency": "concurrency",
-      "--max-cells": "maxCells",
-      "--max-tokens": "maxTokens",
-      "--max-known-cost-usd": "maxKnownCostUsd",
-      "--max-wall-seconds": "maxWallSeconds",
-    };
-    const admissionKey = Object.hasOwn(admissionKeys, arg) ? admissionKeys[arg] : undefined;
-    if (admissionKey) {
-      recordOnce(arg);
-      const raw = requireOptionArgument(argv, index, arg);
-      const value =
-        admissionKey === "maxKnownCostUsd"
-          ? Number(raw)
-          : parseIntegerOption(raw, arg, admissionKey === "concurrency" ? 3 : undefined);
-      if (!Number.isFinite(value) || value <= 0) {
-        throw new Error(`${arg} must be a positive number`);
-      }
-      options[admissionKey] = value;
-      index += 1;
-      continue;
-    }
-    switch (arg) {
-      case "--schedule":
-        recordOnce(arg);
-        options.schedulePath = path.resolve(cwd, requireOptionArgument(argv, index, arg));
-        break;
-      case "--mode":
-        collectUnique(modes, parseMode(requireOptionArgument(argv, index, arg)), arg);
-        break;
-      case "--executor": {
-        recordOnce(arg);
-        const value = requireOptionArgument(argv, index, arg);
-        if (value !== "node" && value !== "quickjs") {
-          throw new Error(`--executor must be node or quickjs; got ${JSON.stringify(value)}`);
-        }
-        options.gatewayExecutor = value;
-        break;
-      }
-      case "--expect-auto-tier": {
-        recordOnce(arg);
-        const value = requireOptionArgument(argv, index, arg);
-        if (value !== "preferred" && value !== "capable" && value !== "unflagged") {
-          throw new Error("--expect-auto-tier must be preferred, capable, or unflagged.");
-        }
-        options.expectedAutoTier = value;
-        break;
-      }
-      case "--task":
-        collectUnique(tasks, parseTask(requireOptionArgument(argv, index, arg)), arg);
-        break;
-      case "--repetitions":
-        recordOnce(arg);
-        options.repetitions = parseIntegerOption(
-          requireOptionArgument(argv, index, arg),
-          arg,
-          MAX_REPETITIONS,
-        );
-        break;
-      case "--timeout":
-        recordOnce(arg);
-        options.timeoutSeconds = parseIntegerOption(requireOptionArgument(argv, index, arg), arg);
-        break;
-      case "--thinking":
-        recordOnce(arg);
-        options.thinking = requireOptionArgument(argv, index, arg).trim();
-        break;
-      case "--output-dir":
-        recordOnce(arg);
-        options.outputDir = requireOptionArgument(argv, index, arg);
-        break;
-      case "--runtime-dir":
-      case "--baseline-results": {
-        recordOnce(arg);
-        const value = path.resolve(cwd, requireOptionArgument(argv, index, arg));
-        if (arg === "--runtime-dir") {
-          options.runtimeDir = value;
-        } else {
-          options.baselineResults = value;
-        }
-        break;
-      }
-      case "--allow-failures":
-        recordOnce(arg);
-        options.allowFailures = true;
-        continue;
-      case "--keep-state":
-        recordOnce(arg);
-        options.keepState = true;
-        continue;
-      case "--dry-run":
-        recordOnce(arg);
-        options.dryRun = true;
-        continue;
-      case "--help":
-      case "-h":
-        throw Object.assign(new Error(usage()), { code: "HELP" });
-      default:
+  parseFlagArgs(
+    argv,
+    options,
+    [
+      {
+        consume(rawArgv, index) {
+          if (rawArgv[index] === "--help" || rawArgv[index] === "-h") {
+            throw Object.assign(new Error(usage()), { code: "HELP" });
+          }
+          return null;
+        },
+      },
+      stringFlag("--model", "models", {
+        ...splitOption,
+        repeatable: true,
+        transform: (raw) => {
+          const value = raw.trim();
+          if (!value.includes("/")) {
+            throw new Error(
+              `--model must use a provider/model reference; got ${JSON.stringify(value)}`,
+            );
+          }
+          collectUnique(models, value, "--model");
+          return models;
+        },
+      }),
+      stringFlag("--mode", "modes", {
+        ...splitOption,
+        repeatable: true,
+        transform: (raw) => {
+          collectUnique(modes, parseMode(raw), "--mode");
+          return modes;
+        },
+      }),
+      stringFlag("--task", "tasks", {
+        ...splitOption,
+        repeatable: true,
+        transform: (raw) => {
+          collectUnique(tasks, parseTask(raw), "--task");
+          return tasks;
+        },
+      }),
+      ...admissionFlags.map(([flag, key]) =>
+        stringFlag(flag, key, {
+          ...splitOption,
+          transform: (raw) => {
+            const value =
+              key === "maxKnownCostUsd"
+                ? Number(raw)
+                : parseIntegerOption(raw, flag, key === "concurrency" ? 3 : undefined);
+            if (!Number.isFinite(value) || value <= 0) {
+              throw new Error(`${flag} must be a positive number`);
+            }
+            return value;
+          },
+        }),
+      ),
+      stringFlag("--schedule", "schedulePath", { ...splitOption, transform: resolveFromCwd }),
+      stringFlag("--executor", "gatewayExecutor", {
+        ...splitOption,
+        transform: (value) => {
+          if (value !== "node" && value !== "quickjs") {
+            throw new Error(`--executor must be node or quickjs; got ${JSON.stringify(value)}`);
+          }
+          executorSpecified = true;
+          return value;
+        },
+      }),
+      stringFlag("--expect-auto-tier", "expectedAutoTier", {
+        ...splitOption,
+        transform: (value) => {
+          if (value !== "preferred" && value !== "capable" && value !== "unflagged") {
+            throw new Error("--expect-auto-tier must be preferred, capable, or unflagged.");
+          }
+          return value;
+        },
+      }),
+      stringFlag("--repetitions", "repetitions", {
+        ...splitOption,
+        transform: (raw) => parseIntegerOption(raw, "--repetitions", MAX_REPETITIONS),
+      }),
+      stringFlag("--timeout", "timeoutSeconds", {
+        ...splitOption,
+        transform: (raw) => parseIntegerOption(raw, "--timeout"),
+      }),
+      stringFlag("--thinking", "thinking", { ...splitOption, transform: (raw) => raw.trim() }),
+      stringFlag("--output-dir", "outputDir", splitOption),
+      stringFlag("--runtime-dir", "runtimeDir", { ...splitOption, transform: resolveFromCwd }),
+      stringFlag("--baseline-results", "baselineResults", {
+        ...splitOption,
+        transform: resolveFromCwd,
+      }),
+      booleanFlag("--allow-failures", "allowFailures"),
+      booleanFlag("--keep-state", "keepState"),
+      booleanFlag("--dry-run", "dryRun"),
+    ],
+    {
+      ignoreDoubleDash: false,
+      onUnhandledArg(arg) {
         throw new Error(`Unknown argument: ${arg}`);
-    }
-    index += 1;
-  }
+      },
+    },
+  );
 
   if (models.length === 0) {
     throw new Error("At least one --model <provider/model> is required");
   }
-  if (
-    seen.has("--executor") &&
-    (tasks.length === 0 || tasks.some((task) => !isGatewayTask(task)))
-  ) {
+  if (executorSpecified && (tasks.length === 0 || tasks.some((task) => !isGatewayTask(task)))) {
     throw new Error("--executor requires only Gateway-backed tasks.");
   }
   if (tasks.some(isGatewayContractTask)) {
@@ -466,11 +454,7 @@ export function parseCodeModeMatrixOptions(
   ) {
     throw new Error("--expect-auto-tier requires a Gateway auto arm and only Gateway tasks.");
   }
-  if (
-    seen.has("--executor") &&
-    options.tasks.some(isGatewayTask) &&
-    options.modes.includes("auto")
-  ) {
+  if (executorSpecified && options.tasks.some(isGatewayTask) && options.modes.includes("auto")) {
     throw new Error("Gateway auto measures the default executor; omit --executor.");
   }
   return options;

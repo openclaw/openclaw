@@ -326,13 +326,14 @@ export async function compileStandaloneValidators(
     stringEnumsOnly ? removeStringEnumHashing(source) : source;
   let checks: string[];
   if (options.shareSchemaFunctions) {
-    if (entries.some(({ context }) => context !== undefined)) {
+    const sharedContext = entries[0]?.context;
+    if (entries.some(({ context }) => context !== sharedContext)) {
       throw new Error(
-        "Shared standalone checks require one schema scope without per-entry contexts",
+        "Shared standalone checks require one schema scope without distinct per-entry contexts",
       );
     }
     const shared = {
-      ...Intern({
+      ...Intern(sharedContext ?? {}, {
         type: "object",
         properties: Object.fromEntries(entries.map(({ name, schema }) => [name, schema])),
       }),
@@ -347,9 +348,9 @@ export async function compileStandaloneValidators(
     ResetUnique();
     ResetExternal();
     ResetFunctions();
-    const useUnevaluated = HasUnevaluated({}, shared);
+    const useUnevaluated = HasUnevaluated(sharedContext ?? {}, shared);
     const context = new BuildContext(useUnevaluated);
-    const stack = Stack({}, shared);
+    const stack = Stack(sharedContext ?? {}, shared);
     if (useUnevaluated) {
       imports.add(`import { CheckContext } from "typebox/schema";`);
     }

@@ -1,3 +1,5 @@
+import { booleanFlag, parseFlagArgs, stringFlag } from "./arg-utils.mts";
+
 export type SqliteBenchmarkProfileId = "smoke" | "default" | "large";
 
 export class CliUsageError extends Error {
@@ -21,36 +23,29 @@ export function parseSqliteBenchmarkCli(
   valueFlags: ReadonlySet<string>,
 ):
   | { help: true }
-  | {
-      help: false;
-      profile: SqliteBenchmarkProfileId;
-      values: ReadonlyMap<string, string>;
-    } {
-  const values = new Map<string, string>();
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index] ?? "";
-    if (arg === "--help") {
-      continue;
-    }
-    if (!valueFlags.has(arg)) {
-      throw new CliUsageError(`Unknown argument: ${arg}`);
-    }
-    if (values.has(arg)) {
-      throw new CliUsageError(`${arg} was provided more than once`);
-    }
-    const value = argv[index + 1];
-    if (!value || value.startsWith("-")) {
-      throw new CliUsageError(`${arg} requires a value`);
-    }
-    values.set(arg, value);
-    index += 1;
+  | { help: false; profile: SqliteBenchmarkProfileId; values: ReadonlyMap<string, string> } {
+  const raw: Record<string, string> = {};
+  const specs = [
+    booleanFlag("--help", "--help", "1", { repeatable: true }),
+    ...[...valueFlags].map((f) =>
+      stringFlag(f, f, { allowInline: false, rejectShortOptions: true }),
+    ),
+  ];
+  try {
+    parseFlagArgs(argv, raw, specs, {
+      ignoreDoubleDash: false,
+      onUnhandledArg: (arg) => {
+        throw new CliUsageError(`Unknown argument: ${arg}`);
+      },
+    });
+  } catch (error) {
+    throw error instanceof CliUsageError
+      ? error
+      : new CliUsageError(error instanceof Error ? error.message : String(error));
   }
-  if (argv.includes("--help")) {
+  if ("--help" in raw) {
     return { help: true };
   }
-  return {
-    help: false,
-    profile: parseProfile(values.get("--profile")),
-    values,
-  };
+  const values = new Map(Object.entries(raw));
+  return { help: false, profile: parseProfile(values.get("--profile")), values };
 }

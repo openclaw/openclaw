@@ -2,9 +2,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { expectDefined } from "../../packages/normalization-core/src/expect.js";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import { runTasksWithConcurrency } from "../../src/utils/run-with-concurrency.js";
+import { parseFlagArgs, stringFlag } from "./arg-utils.mts";
 import { resolveNpmJsonString } from "./npm-json-output.mts";
 import { fetchNpmRegistryPackumentWithRetry } from "./npm-publish-plan.mjs";
 import {
@@ -75,41 +75,55 @@ export function parsePluginReleaseSelectionMode(
   );
 }
 
-export function parsePluginReleaseArgs(argv: string[]) {
-  let selection: string[] = [];
-  let selectionMode: PluginReleaseSelectionMode | undefined;
-  let pluginsFlagProvided = false;
-  let baseRef: string | undefined;
-  let headRef: string | undefined;
+function parsePluginReleaseArgsInternal(argv: string[], allowNpmDistTag: boolean) {
+  const parsed: {
+    pluginsRaw?: string;
+    selectionMode?: PluginReleaseSelectionMode;
+    baseRef?: string;
+    headRef?: string;
+    npmDistTag?: "extended-stable";
+  } = {};
+  const required = (
+    flag: string,
+    key: string,
+    transform?: (v: string) => unknown,
+    repeatable = true,
+  ) =>
+    stringFlag(flag, key, {
+      allowInline: false,
+      repeatable,
+      missingValueMessage: `${flag} requires a value.`,
+      transform: (value) => {
+        if (!value.trim()) {
+          throw new Error(`${flag} requires a value.`);
+        }
+        return transform ? transform(value) : value;
+      },
+    });
+  const specs = [
+    stringFlag("--plugins", "pluginsRaw", {
+      allowInline: false,
+      allowEmpty: true,
+      repeatable: true,
+      missingValueMessage: "--plugins requires a value.",
+    }),
+    required("--selection-mode", "selectionMode", parsePluginReleaseSelectionMode),
+    required("--base-ref", "baseRef"),
+    required("--head-ref", "headRef"),
+    ...(allowNpmDistTag
+      ? [required("--npm-dist-tag", "npmDistTag", parsePluginNpmDistTagOverride, false)]
+      : []),
+  ];
+  parseFlagArgs(argv, parsed, specs, {
+    duplicateOptionMessage: (flag) => `${flag} must not be provided more than once.`,
+    onUnhandledArg: (arg) => {
+      throw new Error(`Unknown argument: ${arg}`);
+    },
+  });
 
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = expectDefined(argv[index], `plugin release argument at index ${index}`);
-    if (arg === "--") {
-      continue;
-    }
-    if (arg === "--plugins") {
-      selection = parsePluginReleaseSelection(readRequiredArgValue(argv, index, arg, true));
-      pluginsFlagProvided = true;
-      index += 1;
-      continue;
-    }
-    if (arg === "--selection-mode") {
-      selectionMode = parsePluginReleaseSelectionMode(readRequiredArgValue(argv, index, arg));
-      index += 1;
-      continue;
-    }
-    if (arg === "--base-ref") {
-      baseRef = readRequiredArgValue(argv, index, arg);
-      index += 1;
-      continue;
-    }
-    if (arg === "--head-ref") {
-      headRef = readRequiredArgValue(argv, index, arg);
-      index += 1;
-      continue;
-    }
-    throw new Error(`Unknown argument: ${arg}`);
-  }
+  const pluginsFlagProvided = parsed.pluginsRaw !== undefined;
+  const selection = parsePluginReleaseSelection(parsed.pluginsRaw);
+  const { selectionMode, baseRef, headRef, npmDistTag } = parsed;
 
   if (pluginsFlagProvided && selection.length === 0) {
     throw new Error("`--plugins` must include at least one package name.");
@@ -129,46 +143,22 @@ export function parsePluginReleaseArgs(argv: string[]) {
   if ((baseRef && !headRef) || (!baseRef && headRef)) {
     throw new Error("Both --base-ref and --head-ref are required together.");
   }
-  return { selection, selectionMode, pluginsFlagProvided, baseRef, headRef };
+  return { selection, selectionMode, pluginsFlagProvided, baseRef, headRef, npmDistTag };
+}
+
+export function parsePluginReleaseArgs(argv: string[]) {
+  const { npmDistTag: _npmDistTag, ...parsed } = parsePluginReleaseArgsInternal(argv, false);
+  return parsed;
 }
 
 export function parsePluginNpmReleaseArgs(argv: string[]) {
-  const baseArgs: string[] = [];
-  let npmDistTag: "extended-stable" | undefined;
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = expectDefined(argv[index], `plugin npm release argument at index ${index}`);
-    if (arg !== "--npm-dist-tag") {
-      baseArgs.push(arg);
-      continue;
-    }
-    if (npmDistTag !== undefined) {
-      throw new Error("--npm-dist-tag must not be provided more than once.");
-    }
-    npmDistTag = parsePluginNpmDistTagOverride(readRequiredArgValue(argv, index, arg));
-    index += 1;
-  }
-  const parsed = parsePluginReleaseArgs(baseArgs);
-  if (npmDistTag === "extended-stable" && parsed.selectionMode !== "all-publishable") {
+  const parsed = parsePluginReleaseArgsInternal(argv, true);
+  if (parsed.npmDistTag === "extended-stable" && parsed.selectionMode !== "all-publishable") {
     throw new Error(
       "extended-stable requires --selection-mode all-publishable without an explicit plugin list.",
     );
   }
-  return { ...parsed, npmDistTag };
-}
-
-function readRequiredArgValue(
-  argv: string[],
-  index: number,
-  flag: string,
-  allowBlank = false,
-): string {
-  const value = argv[index + 1];
-  const missingValue =
-    value === undefined || value.startsWith("--") || (!allowBlank && value.trim() === "");
-  if (missingValue) {
-    throw new Error(`${flag} requires a value.`);
-  }
-  return value;
+  return parsed;
 }
 
 export function collectPublishablePluginPackages(

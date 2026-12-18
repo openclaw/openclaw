@@ -34,6 +34,7 @@ import { projectModelProfileDefaultValue } from "../src/plugins/provider-manifes
 import { PROVIDER_MANIFEST_MODEL_DEFAULTS } from "../src/plugins/provider-manifest-defaults.generated.js";
 import type { ProfileDefaultSource } from "../src/plugins/provider-manifest-defaults.types.js";
 import { readObjectPath } from "../src/shared/dot-path.js";
+import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { sortJsonValueKeys } from "./lib/canonical-json.mjs";
 import { catalogRowCount, catalogSchemaVersion } from "./lib/catalog-compare-released-gate.mts";
 import { importToolingTypeScript } from "./lib/import-tooling-typescript.mts";
@@ -111,84 +112,76 @@ const NATIVE_CATALOG_PARSER_EXPORTS = {
   string
 >;
 
-function requireOptionValue(args: string[], index: number, flag: string): string {
-  const value = args[index + 1]?.trim();
-  if (!value || value.startsWith("--")) {
-    throw new Error(`${flag} requires a value`);
-  }
-  return value;
-}
-
 export function parsePublishModelCatalogArgs(args: string[]) {
-  let dryRun = false;
-  let pricing = false;
-  let out: string | undefined;
-  let outV2: string | undefined;
-  let outV3: string | undefined;
-  let skipOversizedV1 = false;
-  let allowShrink = false;
-  const previous: { v1?: string; v2?: string; v3?: string } = {};
-  const previousFlags = {
-    "--previous": "v1",
-    "--previous-v2": "v2",
-    "--previous-v3": "v3",
-  } as const;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === "--dry-run") {
-      dryRun = true;
-      continue;
+  const parsed = {
+    dryRun: false,
+    pricing: false,
+    out: undefined as string | undefined,
+    outV2: undefined as string | undefined,
+    outV3: undefined as string | undefined,
+    skipOversizedV1: false,
+    allowShrink: false,
+    previous: {} as { v1?: string; v2?: string; v3?: string },
+  };
+  const trimmedValue = (raw: string, flag: string) => {
+    const value = raw.trim();
+    if (!value || value.startsWith("--")) {
+      throw new Error(`${flag} requires a value`);
     }
-    if (arg === "--skip-oversized-v1") {
-      skipOversizedV1 = true;
-      continue;
-    }
-    if (arg === "--allow-shrink") {
-      allowShrink = true;
-      continue;
-    }
-    if (arg && Object.hasOwn(previousFlags, arg)) {
-      previous[previousFlags[arg as keyof typeof previousFlags]] = requireOptionValue(
-        args,
-        index,
-        arg,
-      );
-      index += 1;
-      continue;
-    }
-    if (arg === "--pricing") {
-      pricing = true;
-      continue;
-    }
-    if (arg === "--out") {
-      out = requireOptionValue(args, index, arg);
-      index += 1;
-      continue;
-    }
-    if (arg === "--out-v2") {
-      outV2 = requireOptionValue(args, index, arg);
-      index += 1;
-      continue;
-    }
-    if (arg === "--out-v3") {
-      outV3 = requireOptionValue(args, index, arg);
-      index += 1;
-      continue;
-    }
-    throw new Error(`unknown argument: ${arg}`);
-  }
-  if (!dryRun && !out) {
+    return value;
+  };
+  const valueFlag = (flag: string, key: string, transform?: (value: string) => unknown) =>
+    stringFlag(flag, key, {
+      allowInline: false,
+      repeatable: true,
+      transform: (raw) => {
+        const value = trimmedValue(raw, flag);
+        return transform ? transform(value) : value;
+      },
+    });
+  const previousFlags = [
+    ["--previous", "v1"],
+    ["--previous-v2", "v2"],
+    ["--previous-v3", "v3"],
+  ] as const;
+
+  parseFlagArgs(
+    args,
+    parsed,
+    [
+      booleanFlag("--dry-run", "dryRun", true, { repeatable: true }),
+      booleanFlag("--skip-oversized-v1", "skipOversizedV1", true, { repeatable: true }),
+      booleanFlag("--allow-shrink", "allowShrink", true, { repeatable: true }),
+      booleanFlag("--pricing", "pricing", true, { repeatable: true }),
+      ...previousFlags.map(([flag, version]) =>
+        valueFlag(flag, "previous", (value) => {
+          parsed.previous[version] = value;
+          return parsed.previous;
+        }),
+      ),
+      valueFlag("--out", "out"),
+      valueFlag("--out-v2", "outV2"),
+      valueFlag("--out-v3", "outV3"),
+    ],
+    {
+      ignoreDoubleDash: false,
+      onUnhandledArg(arg) {
+        throw new Error(`unknown argument: ${arg}`);
+      },
+    },
+  );
+  if (!parsed.dryRun && !parsed.out) {
     throw new Error("provide --out <file> or --dry-run");
   }
   return {
-    dryRun,
-    pricing,
-    skipOversizedV1,
-    allowShrink,
-    previous,
-    ...(out ? { out } : {}),
-    ...(outV2 ? { outV2 } : {}),
-    ...(outV3 ? { outV3 } : {}),
+    dryRun: parsed.dryRun,
+    pricing: parsed.pricing,
+    skipOversizedV1: parsed.skipOversizedV1,
+    allowShrink: parsed.allowShrink,
+    previous: parsed.previous,
+    ...(parsed.out ? { out: parsed.out } : {}),
+    ...(parsed.outV2 ? { outV2: parsed.outV2 } : {}),
+    ...(parsed.outV3 ? { outV3: parsed.outV3 } : {}),
   };
 }
 

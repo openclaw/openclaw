@@ -106,13 +106,8 @@ const repositoryScriptEntries = [
   "scripts/bench-mobile-release-dependencies.mjs!",
   "scripts/bench-duplicate-paragraphs.mts!",
   "scripts/bench-plugin-catalog.ts!",
-  "scripts/bench-template-detail.mts!",
-  "scripts/bench-session-source-notifications.mjs!",
-  "scripts/bench-pr-dependency-cache.mjs!",
   // scripts/pr injects this cache-lifetime preload through NODE_OPTIONS.
   "scripts/pr-lib/dependency-lifetime-inherit.cjs!",
-  // The Windows benchmark launches this observer with Node --import by exact path.
-  "scripts/lib/session-source-observer-preload.mjs!",
   "scripts/lib/usage-rollup-write-observer.cjs!",
   "scripts/lib/agent-planner-statistics-observer.cjs!",
   "scripts/perf/agent-exec-cgroup-proof.ts!",
@@ -177,11 +172,8 @@ const repositoryScriptEntries = [
   "scripts/render-proof-video.mts!",
   "scripts/ci-shard-timings-refresh.mts!",
   "scripts/ci-test-observations.mjs!",
-  "scripts/ci-adaptive-select.mjs!",
-  "scripts/ci-adaptive-evaluate.mjs!",
-  "scripts/ci-adaptive-jev.mjs!",
+  "scripts/ci-adaptive.mjs!",
   "scripts/ci-adaptive-priors.mjs!",
-  "scripts/ci-adaptive-costs.mjs!",
   // The scheduled-run execution context design invokes this development replay by path.
   "scripts/dev/cron-context-replay.mts!",
   // Standalone cron flake workload; invoke it by path for fresh-process samples.
@@ -222,12 +214,6 @@ const repositoryScriptEntries = [
   "scripts/bench-control-ui-interactions.ts!",
   // Its companion guide invokes the isolated RPC payload census by path.
   "scripts/bench-control-ui-rpc-payloads.ts!",
-  // scripts/README.md invokes the real-Gateway Usage benchmark; it spawns this exact child path.
-  "scripts/bench-usage-gateway.ts!",
-  "scripts/lib/usage-bench-child.ts!",
-  "scripts/lib/usage-bench-observer.mjs!",
-  // scripts/README.md invokes the trusted Usage route/open benchmark by path.
-  "scripts/bench-usage-open.ts!",
   // scripts/README.md invokes the Chromium/WebKit companion with shared scenarios.
   "scripts/bench-control-ui-engines.ts!",
   // The event-load guide invokes the isolated Gateway wire fixture directly.
@@ -237,10 +223,6 @@ const repositoryScriptEntries = [
   "scripts/bench-control-ui-aged-tab-compare.ts!",
   "scripts/bench-control-ui-tab-return.ts!",
   "scripts/bench-control-ui-tab-return-native.ts!",
-  // The opt-in projection benchmark builds its browser fixture through this CLI.
-  "scripts/build-control-ui-projection-fixture.mts!",
-  // The reactive graph guide invokes this isolated diagnostic build by path.
-  "scripts/build-control-ui-reactive-graph.mts!",
   // scripts/README.md invokes these exact memory-search benchmarks by path.
   "scripts/bench-memory-search.mjs!",
   "scripts/bench-memory-search-sqlite.mjs!",
@@ -255,8 +237,6 @@ const repositoryScriptEntries = [
   "scripts/bench-control-ui-history-depth.ts!",
   // The hosted Doctor benchmark guide invokes this opt-in CLI by path.
   "scripts/perf/hosted-doctor-measure.mts!",
-  // scripts/control-ui-retention/README.md invokes this opt-in production census.
-  "scripts/control-ui-retention/retention-suite.ts!",
   // scripts/README.md invokes this development-loop benchmark CLI by path.
   "scripts/bench-control-ui-dev-loop.mts!",
   // The Control UI development guide invokes this watcher/dispatch diagnostic.
@@ -265,7 +245,6 @@ const repositoryScriptEntries = [
   "scripts/bench-control-ui-document.ts!",
   // The channel-turn benchmark guide invokes this opt-in CLI by path.
   "scripts/bench-channel-turn.mts!",
-  "scripts/bench-provider-body-stream.mts!",
   // Opt-in append benchmark CLI documented in its source header.
   "scripts/perf/transcript-append-normalization-measure.ts!",
   "scripts/perf/transcript-plan-stats.ts!",
@@ -285,8 +264,6 @@ const repositoryScriptEntries = [
   "scripts/bench-channel-ingress-writer.ts!",
   // The performance guide and transcript driver invoke these tools and preloads by path.
   "scripts/lib/gateway-bench-transport-preload.ts!",
-  // Its source header documents this opt-in Node worker allocation preload.
-  "scripts/lib/gateway-bench-heap-profile.mjs!",
   // The performance guide and retained package-integrity rerun invoke these benchmarks by path.
   "scripts/bench-package-integrity.ts!",
   "scripts/perf/cron-delivery-gateway-entry.ts!",
@@ -312,11 +289,8 @@ const repositoryScriptEntries = [
   "scripts/bench-ingress-polling.mts!",
   "scripts/bench-lobster-validators.mts!",
   "scripts/bench-memory-keyword.mjs!",
-  "scripts/bench-session-cost-ready.mts!",
-  "scripts/bench-session-projection-ready.mts!",
   // Maintained source headers, guides, and recorded proof commands invoke these exact roots.
   "scripts/bench-control-ui-route-leaks.ts!",
-  "scripts/bench-plugin-views.ts!",
   "scripts/perf/long-lived-error-stacks-measure.ts!",
   "scripts/perf/mcp-http-dispatcher-measure.ts!",
   "scripts/perf/prepared-gateway-startup-measure.mjs!",
@@ -347,10 +321,6 @@ const repositoryScriptEntries = [
   "scripts/bench-binding-mismatch.mts!",
   "scripts/bench-cron-run.mts!",
   "scripts/bench-delivery-recovery.mts!",
-  "scripts/bench-reload-lease.mts!",
-  "scripts/bench-team-reports-snapshots.mts!",
-  // Maintainers invoke this isolated transcript-rewrite benchmark by path.
-  "scripts/bench-session-manager-rewrite.ts",
   // The standalone build guide invokes this builder by path.
   "scripts/build-bun-standalone.mjs!",
   // Maintainers invoke the isolated macOS standalone Doctor proof by path.
@@ -379,7 +349,6 @@ const repositoryScriptEntries = [
   // Invoked by the documented Gateway and macOS Computer Use live-proof commands.
   "scripts/dev/computer-use-gateway-live-proof.ts!",
   "scripts/dev/computer-use-macos-live-proof.ts!",
-  "scripts/dev/ios-node-e2e.ts!",
   "scripts/diffs-shiki-curated.ts!",
   // The Doctor migration guide invokes this source-checkout replay by path.
   "scripts/doctor-config-upgrade-replay.mjs!",
@@ -434,9 +403,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/muse-runtime/live.mjs!",
   // test:e2e:node-auto-update runs the installed-package proof against a frozen tarball.
   "scripts/e2e/lib/node-auto-update/scenario.mjs!",
-  // Installed-package authority proof runs by path and injects its worker preload via NODE_OPTIONS.
-  "scripts/e2e/lib/paired-node-skills-authority/scenario.mjs!",
-  "scripts/e2e/lib/paired-node-skills-authority/pause-worker.mjs!",
   "scripts/e2e/lib/npm-onboard-channel-agent/memory-fingerprint.mjs!",
   "scripts/e2e/lib/npm-telegram-live/prepare-package.mts!",
   "scripts/e2e/lib/onboard/assert-config.mjs!",
@@ -576,10 +542,6 @@ const repositoryScriptEntries = [
   "scripts/pre-commit/guard-staged-content.mjs!",
   // Frozen-target contract admission is invoked as a standalone Node CLI.
   "scripts/preflight-frozen-target-contracts.mjs!",
-  // The documented stable-to-candidate Goal upgrade proof runs as a standalone CLI.
-  "scripts/proof-control-ui-goal-upgrade.ts!",
-  // The agent-exec streaming proof runs as a standalone CLI.
-  "scripts/proof-final-answer-stream.mts!",
   // Generates the checked-in native protocol models from core descriptor metadata.
   "scripts/protocol-gen.ts!",
   "scripts/pr-lib/ci-dispatch.mjs!",
@@ -1532,7 +1494,6 @@ const config = {
           "vitest.config.{js,mjs,ts,cjs,mts,cts}",
           "vitest.{workspace,projects}.{js,mjs,ts,cjs,mts,cts,json}",
           "scripts/control-ui-parity/vitest.config.ts",
-          "scripts/control-ui-retention/vitest.config.ts",
           "test/vitest.codex-worker-authority.config.ts",
         ],
       },

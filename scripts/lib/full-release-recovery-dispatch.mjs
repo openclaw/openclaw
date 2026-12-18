@@ -28,6 +28,7 @@ import {
 import { restoreOriginalPublicationAdmission } from "../release-ci-summary.mjs";
 import { QUALIFICATION_ADMISSION_FILE } from "../release-qualification-admission.mjs";
 import { readBoundedRegularFile } from "./actions-artifact-archive.mjs";
+import { booleanFlag, parseFlagArgs, stringFlag } from "./arg-utils.runtime.mjs";
 import { assertRequestPath } from "./full-release-dispatch-request.mts";
 import {
   artifactJson,
@@ -54,8 +55,7 @@ function assertPolicySha(expected, actual) {
 }
 
 export function parseReceiptRecoveryArgs(args) {
-  const options = { command: "recover", repository: REPOSITORY, runId: "", json: false };
-  const names = {
+  const valueFlags = {
     "--run": "runId",
     "--workflow-sha": "workflowSha",
     "--request-file": "requestFile",
@@ -63,25 +63,25 @@ export function parseReceiptRecoveryArgs(args) {
     "--policy-sha": "policySha",
     "--policy-admission-run": "policyAdmissionRun",
   };
-  const seen = new Set();
-  for (let index = 0; index < args.length; index += 1) {
-    const flag = args[index];
-    requireValue(!seen.has(flag), "duplicate recovery option: " + flag);
-    seen.add(flag);
-    if (flag === "--prepare-policy-admission") {
-      options.preparePolicyAdmission = true;
-      continue;
-    }
-    if (flag === "--json") {
-      options.json = true;
-      continue;
-    }
-    requireValue(
-      Object.hasOwn(names, flag) && args[index + 1] && !args[index + 1].startsWith("--"),
-      "invalid recovery option: " + flag,
-    );
-    options[names[flag]] = args[++index];
-  }
+  const options = parseFlagArgs(
+    args,
+    { command: "recover", repository: REPOSITORY, runId: "", json: false },
+    [
+      booleanFlag("--prepare-policy-admission", "preparePolicyAdmission"),
+      booleanFlag("--json", "json"),
+      ...Object.entries(valueFlags).map(([flag, key]) =>
+        stringFlag(flag, key, {
+          allowInline: false,
+          missingValueMessage: `Receipt recovery: invalid recovery option: ${flag}`,
+        }),
+      ),
+    ],
+    {
+      ignoreDoubleDash: false,
+      duplicateOptionMessage: (flag) => `Receipt recovery: duplicate recovery option: ${flag}`,
+      onUnhandledArg: (arg) => requireValue(false, `invalid recovery option: ${arg}`),
+    },
+  );
   if (options.reconcileRequest) {
     requireValue(
       !options.runId &&

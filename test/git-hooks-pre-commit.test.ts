@@ -59,10 +59,22 @@ function packageFixture(root: string, name: string, manifest: Record<string, unk
 
 function installRunNodeToolFixture(dir: string): void {
   mkdirSync(path.join(dir, "scripts", "pre-commit"), { recursive: true });
+  mkdirSync(path.join(dir, "scripts", "lib"), { recursive: true });
   symlinkSync(
     path.join(process.cwd(), "scripts", "pre-commit", "run-node-tool.sh"),
     path.join(dir, "scripts", "pre-commit", "run-node-tool.sh"),
   );
+  for (const name of [
+    "tooling-dependencies.mjs",
+    "tsx-cli-shim.mjs",
+    "local-check-runtime.mts",
+    "managed-cleanup-handoff.mts",
+  ]) {
+    symlinkSync(
+      path.join(process.cwd(), "scripts", "lib", name),
+      path.join(dir, "scripts", "lib", name),
+    );
+  }
 }
 
 afterEach(() => cleanupTempDirs(tempDirs));

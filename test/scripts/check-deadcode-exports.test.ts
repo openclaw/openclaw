@@ -245,17 +245,13 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
       "scripts/e2e/lib/bundled-plugin-install-uninstall/runtime-smoke.mjs",
     );
     expect(scriptRootWorkspace.vitest).toEqual({
-      config: [
-        "scripts/control-ui-parity/vitest.config.ts",
-        "scripts/control-ui-retention/vitest.config.ts",
-      ],
+      config: ["scripts/control-ui-parity/vitest.config.ts"],
     });
     expect(knipConfig.workspaces["."].vitest).toEqual({
       config: [
         "vitest.config.{js,mjs,ts,cjs,mts,cts}",
         "vitest.{workspace,projects}.{js,mjs,ts,cjs,mts,cts,json}",
         "scripts/control-ui-parity/vitest.config.ts",
-        "scripts/control-ui-retention/vitest.config.ts",
         "test/vitest.codex-worker-authority.config.ts",
       ],
     });

@@ -1,21 +1,15 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { listGitTrackedFilesSync } from "./check-file-utils.ts";
 
 const WINDOW_LINES = 80;
 const READ_HELPER_RE = /\b(?:readRemoteMediaBuffer|fetchRemoteMedia)\s*\(/;
 const SAVE_BUFFER_RE = /(?:\.|\b)saveMediaBuffer\s*\(/;
 
 function listTrackedExtensionSources() {
-  return execFileSync("git", ["ls-files", "extensions/**/*.ts"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  })
-    .split("\n")
-    .filter(Boolean)
-    .filter((file) => file.includes("/src/"))
-    .filter((file) => existsSync(file))
-    .filter((file) => !isTestOrFixture(file));
+  return listGitTrackedFilesSync(process.cwd(), ["extensions/**/*.ts"]).filter(
+    (file) => file.includes("/src/") && existsSync(file) && !isTestOrFixture(file),
+  );
 }
 
 function isTestOrFixture(file: string) {

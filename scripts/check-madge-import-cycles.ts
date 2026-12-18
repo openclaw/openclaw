@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import { ChildProcess } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript/ast";
@@ -10,14 +8,9 @@ import {
   collectStronglyConnectedComponents,
 } from "./lib/import-cycle-graph.ts";
 import { formatNativeTypeScriptDiagnostics } from "./lib/native-typescript-diagnostics.mts";
-import {
-  createNativeTypeScriptProject,
-  resolveInstalledNativeTypeScriptCompiler,
-  type NativeTypeScriptProject,
-} from "./lib/native-typescript.mts";
+import { createNativeTypeScriptProjectAsync } from "./lib/native-typescript.mts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const children = channel("child_process");
 const scanRoots = ["src", "extensions", "ui"] as const;
 const sourceExtensions = [".ts", ".tsx"] as const;
 const ignoredPathPartPattern =
@@ -54,64 +47,21 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
       include: [],
       exclude: [],
     });
-  const executable = resolveInstalledNativeTypeScriptCompiler().executable;
-  const observed: ChildProcess[] = [];
-  const compilers: { child: ChildProcess; closed: Promise<void> }[] = [];
-  const observeCompiler = (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "process" in message &&
-      message.process instanceof ChildProcess
-    ) {
-      observed.push(message.process);
-    }
-  };
-  let session: NativeTypeScriptProject | undefined;
+  const session = await createNativeTypeScriptProjectAsync({
+    cwd: repoRoot,
+    configFileName,
+    fs: {
+      directoryExists: serverFS.useOS,
+      getAccessibleEntries: serverFS.useOS,
+      realpath: serverFS.useOS,
+      stat: serverFS.useOS,
+      writeFile: serverFS.useOS,
+      removeFile: serverFS.useOS,
+      readFile: (file) => (file === configFileName ? readConfig() : serverFS.useOS),
+      fileExists: (file) => (file === configFileName ? true : serverFS.useOS),
+    },
+  });
   try {
-    children.subscribe(observeCompiler);
-    try {
-      session = createNativeTypeScriptProject({
-        cwd: repoRoot,
-        configFileName,
-        fs: {
-          directoryExists: serverFS.useOS,
-          getAccessibleEntries: serverFS.useOS,
-          realpath: serverFS.useOS,
-          stat: serverFS.useOS,
-          writeFile: serverFS.useOS,
-          removeFile: serverFS.useOS,
-          readFile: (file) => (file === configFileName ? readConfig() : serverFS.useOS),
-          fileExists: (file) => (file === configFileName ? true : serverFS.useOS),
-        },
-      });
-    } finally {
-      children.unsubscribe(observeCompiler);
-      for (const child of observed.filter((candidate) => candidate.spawnfile === executable)) {
-        const closed = new Promise<void>((resolve, reject) => {
-          let failure: Error | undefined;
-          const onError = (error: Error) => {
-            failure ??= error;
-          };
-          child.on("error", onError);
-          child.once("close", () => {
-            child.off("error", onError);
-            if (failure && child.pid !== undefined) {
-              reject(failure);
-            } else {
-              resolve();
-            }
-          });
-        });
-        compilers.push({ child, closed });
-        if (child.pid !== undefined) {
-          child.ref();
-        }
-      }
-    }
-    if (compilers.length !== 1 || compilers[0]?.child.pid === undefined) {
-      throw new Error("Native TypeScript did not expose exactly one compiler process");
-    }
     let snapshot = session.snapshot;
     const repoPaths = new Map<string, string>();
     const importedPaths = new Map<string, string[]>();
@@ -119,23 +69,23 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
       if (offset > 0) {
         batchFiles = files.slice(offset, offset + batchSize);
         const previous = snapshot;
-        snapshot = previous.update({
+        snapshot = await previous.update({
           fileNotifications: { changed: [configFileName] },
           ensurePrograms: true,
         });
-        previous.dispose();
+        await previous.dispose();
         session.api.clearSourceFileCache();
       }
       const project = snapshot.getConfiguredProject(configFileName);
       if (!project) {
         throw new Error("Native TypeScript did not open the import-cycle batch");
       }
-      const diagnostics = project.program.getConfigFileParsingDiagnostics();
+      const diagnostics = await project.program.getConfigFileParsingDiagnostics();
       if (diagnostics.length) {
         throw new Error(formatNativeTypeScriptDiagnostics(diagnostics));
       }
       for (const file of batchFiles) {
-        const sourceFile = project.program.getSourceFile(path.resolve(repoRoot, file));
+        const sourceFile = await project.program.getSourceFile(path.resolve(repoRoot, file));
         if (!sourceFile) {
           throw new Error(`Native TypeScript did not load import-cycle input ${file}`);
         }
@@ -143,12 +93,9 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
         if (repoPath) {
           repoPaths.set(sourceFile.path, repoPath);
         }
-        const resolved = session.api.batch(
-          ...collectStaticModuleSpecifiers(sourceFile).map((specifier) =>
-            project.program.getResolvedModuleFromModuleSpecifier.gen(
-              specifier,
-              sourceFile.fileName,
-            ),
+        const resolved = await Promise.all(
+          collectStaticModuleSpecifiers(sourceFile).map((specifier) =>
+            project.program.getResolvedModuleFromModuleSpecifier(specifier, sourceFile.fileName),
           ),
         );
         importedPaths.set(
@@ -178,13 +125,7 @@ async function createImportGraph(files: readonly string[]): Promise<Map<string, 
       ]),
     );
   } finally {
-    try {
-      session?.close();
-    } finally {
-      await Promise.all(
-        compilers.filter(({ child }) => child.pid !== undefined).map(({ closed }) => closed),
-      );
-    }
+    await session.close();
   }
 }
 

@@ -42,9 +42,11 @@ export function collectFilesSync(
   options: {
     includeFile: (filePath: string) => boolean;
     skipDirNames?: ReadonlySet<string>;
+    fs?: Pick<typeof fs, "readdirSync">;
   },
 ): string[] {
   const skipDirNames = options.skipDirNames ?? DEFAULT_SKIPPED_DIR_NAMES;
+  const fsImpl = options.fs ?? fs;
   const files: string[] = [];
   const stack = [rootDir];
 
@@ -55,7 +57,7 @@ export function collectFilesSync(
     }
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(current, { withFileTypes: true });
+      entries = fsImpl.readdirSync(current, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -90,6 +92,24 @@ export function isGitWorktreeRoot(directory: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function listGitTrackedFilesSync(
+  repoRoot: string,
+  patterns: readonly string[] = [],
+): string[] {
+  const args = ["-C", repoRoot, "ls-files", "-z", ...(patterns.length ? ["--", ...patterns] : [])];
+  return execFileSync("git", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: GIT_LS_FILES_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: GIT_LS_FILES_MAX_BUFFER,
+  })
+    .split("\0")
+    .filter(Boolean)
+    .map(toPosixPath)
+    .toSorted((left, right) => left.localeCompare(right));
 }
 
 export function listRepoFilesSync(

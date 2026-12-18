@@ -1,6 +1,12 @@
 import { resolve } from "node:path";
 import { resolvePreparedClawHubMatrix } from "../clawhub-prepared-artifact.mjs";
 import {
+  booleanFlag,
+  parseFlagArgs,
+  stringFlag,
+  stripLeadingPackageManagerSeparator,
+} from "./arg-utils.mts";
+import {
   collectPluginClawHubReleasePlan,
   type PublishablePluginPackage,
 } from "./plugin-clawhub-release.ts";
@@ -110,61 +116,65 @@ function assertNoPackageOverlap(
 export function parseOpenClawReleaseClawHubPlanArgs(
   argv: string[],
 ): OpenClawReleaseClawHubPlanArgs {
-  const values = [...argv];
-  if (values[0] === "--") {
-    values.shift();
-  }
-
-  const stringFlags = new Set([
-    "--prepared-artifact",
-    "--bootstrap-workflow-ref",
-    "--bootstrap-workflow-sha",
-    "--release-tag",
-    "--release-sha",
-    "--release-publish-branch",
-    "--release-publish-full-ref",
-    "--release-publish-run-attempt",
-    "--release-publish-run-id",
-  ]);
-  const strings = new Map<string, string>();
-  let pluginPublishScope: PluginReleaseSelectionMode | undefined;
-  let plugins: string[] = [];
+  const values = stripLeadingPackageManagerSeparator(argv);
+  const stringFlags = [
+    ["--prepared-artifact", "preparedArtifact"],
+    ["--bootstrap-workflow-ref", "bootstrapWorkflowRef"],
+    ["--bootstrap-workflow-sha", "bootstrapWorkflowSha"],
+    ["--release-tag", "releaseTag"],
+    ["--release-sha", "releaseSha"],
+    ["--release-publish-branch", "releasePublishBranch"],
+    ["--release-publish-full-ref", "releasePublishFullRef"],
+    ["--release-publish-run-attempt", "releasePublishRunAttempt"],
+    ["--release-publish-run-id", "releasePublishRunId"],
+  ] as const;
+  const parsed = {
+    preparedArtifact: undefined as string | undefined,
+    bootstrapWorkflowRef: undefined as string | undefined,
+    bootstrapWorkflowSha: undefined as string | undefined,
+    releaseTag: undefined as string | undefined,
+    releaseSha: undefined as string | undefined,
+    releasePublishBranch: undefined as string | undefined,
+    releasePublishFullRef: undefined as string | undefined,
+    releasePublishRunAttempt: undefined as string | undefined,
+    releasePublishRunId: undefined as string | undefined,
+    pluginPublishScope: undefined as PluginReleaseSelectionMode | undefined,
+    plugins: [] as string[],
+    skipClawHub: false,
+  };
   let pluginsFlagProvided = false;
-  let skipClawHub = false;
+  const valueFlag = (flag: string, key: string, transform?: (value: string) => unknown) =>
+    stringFlag(flag, key, {
+      allowEmpty: true,
+      allowInline: false,
+      missingValueMessage: `${flag} requires a value.`,
+      rejectShortOptions: true,
+      repeatable: true,
+      ...(transform ? { transform } : {}),
+    });
 
-  for (let index = 0; index < values.length; index += 1) {
-    const arg = values[index];
-    const next = () => {
-      const value = values[index + 1];
-      if (value === undefined || value.startsWith("-")) {
-        throw new Error(`${arg} requires a value.`);
-      }
-      index += 1;
-      return value;
-    };
-
-    if (arg && stringFlags.has(arg)) {
-      strings.set(arg, next());
-      continue;
-    }
-    switch (arg) {
-      case "--plugin-publish-scope":
-        pluginPublishScope = parsePluginReleaseSelectionMode(next());
-        break;
-      case "--plugins":
-        plugins = parsePluginReleaseSelection(next());
+  parseFlagArgs(
+    values,
+    parsed,
+    [
+      ...stringFlags.map(([flag, key]) => valueFlag(flag, key)),
+      valueFlag("--plugin-publish-scope", "pluginPublishScope", parsePluginReleaseSelectionMode),
+      valueFlag("--plugins", "plugins", (value) => {
         pluginsFlagProvided = true;
-        break;
-      case "--skip-clawhub":
-        skipClawHub = true;
-        break;
-      default:
+        return parsePluginReleaseSelection(value);
+      }),
+      booleanFlag("--skip-clawhub", "skipClawHub", true, { repeatable: true }),
+    ],
+    {
+      ignoreDoubleDash: false,
+      onUnhandledArg(arg) {
         throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
+      },
+    },
+  );
 
-  const resolvedPluginPublishScope = pluginPublishScope ?? "all-publishable";
-  if (pluginsFlagProvided && plugins.length === 0) {
+  const resolvedPluginPublishScope = parsed.pluginPublishScope ?? "all-publishable";
+  if (pluginsFlagProvided && parsed.plugins.length === 0) {
     throw new Error("--plugins must include at least one package name.");
   }
   if (resolvedPluginPublishScope === "selected" && !pluginsFlagProvided) {
@@ -174,35 +184,22 @@ export function parseOpenClawReleaseClawHubPlanArgs(
     throw new Error("plugin-publish-scope=all-publishable must not be combined with --plugins.");
   }
 
-  const preparedArtifact = strings.get("--prepared-artifact");
   return {
-    bootstrapWorkflowRef: requireBootstrapWorkflowRef(strings.get("--bootstrap-workflow-ref")),
-    bootstrapWorkflowSha: requireCommitSha(
-      strings.get("--bootstrap-workflow-sha"),
-      "--bootstrap-workflow-sha",
-    ),
-    releaseTag: requireArg(strings.get("--release-tag"), "--release-tag"),
-    releaseSha: requireCommitSha(strings.get("--release-sha"), "--release-sha"),
-    releasePublishBranch: requireArg(
-      strings.get("--release-publish-branch"),
-      "--release-publish-branch",
-    ),
-    releasePublishFullRef: requireArg(
-      strings.get("--release-publish-full-ref"),
-      "--release-publish-full-ref",
-    ),
+    bootstrapWorkflowRef: requireBootstrapWorkflowRef(parsed.bootstrapWorkflowRef),
+    bootstrapWorkflowSha: requireCommitSha(parsed.bootstrapWorkflowSha, "--bootstrap-workflow-sha"),
+    releaseTag: requireArg(parsed.releaseTag, "--release-tag"),
+    releaseSha: requireCommitSha(parsed.releaseSha, "--release-sha"),
+    releasePublishBranch: requireArg(parsed.releasePublishBranch, "--release-publish-branch"),
+    releasePublishFullRef: requireArg(parsed.releasePublishFullRef, "--release-publish-full-ref"),
     releasePublishRunAttempt: requirePositiveInteger(
-      strings.get("--release-publish-run-attempt"),
+      parsed.releasePublishRunAttempt,
       "--release-publish-run-attempt",
     ),
-    releasePublishRunId: requireArg(
-      strings.get("--release-publish-run-id"),
-      "--release-publish-run-id",
-    ),
+    releasePublishRunId: requireArg(parsed.releasePublishRunId, "--release-publish-run-id"),
     pluginPublishScope: resolvedPluginPublishScope,
-    plugins,
-    skipClawHub,
-    ...(preparedArtifact ? { preparedArtifact } : {}),
+    plugins: parsed.plugins,
+    skipClawHub: parsed.skipClawHub,
+    ...(parsed.preparedArtifact ? { preparedArtifact: parsed.preparedArtifact } : {}),
   };
 }
 

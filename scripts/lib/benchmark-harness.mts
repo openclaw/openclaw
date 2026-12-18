@@ -97,8 +97,10 @@ export function parseBenchmarkOptions<T extends BenchmarkCliOptions>(
   return options;
 }
 
-function percentile(sorted: number[], ratio: number) {
-  return sorted[Math.max(0, Math.ceil(sorted.length * ratio) - 1)] ?? 0;
+export function percentile(sorted: readonly number[], ratio: number): number {
+  return (
+    sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil(sorted.length * ratio) - 1))] ?? 0
+  );
 }
 
 export function summarizeBenchmarkTimings(values: number[]): BenchmarkTimingSummary {

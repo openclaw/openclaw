@@ -161,7 +161,6 @@ describe("production lint suppressions", () => {
         "scripts/lib/control-ui-resource-counts.ts|typescript/unbound-method|8",
         "scripts/lib/control-ui-talk-fixture.ts|typescript/unbound-method|5",
         "scripts/lib/sqlite-reliability-process.ts|typescript/prefer-promise-reject-errors|1",
-        "scripts/lib/usage-bench-observer.mjs|typescript/unbound-method|1",
         "scripts/perf/agent-event-frame-census-preload.mjs|typescript/unbound-method|3",
         "scripts/perf/agent-fresh-array-copy-measure.ts|no-extend-native|2",
         "scripts/perf/attempt-prompt-context-measure.ts|typescript/no-implied-eval|1",

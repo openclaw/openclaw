@@ -241,3 +241,19 @@ docker_e2e_sample_stats_until_exit() {
     sleep 2
   done
 }
+
+docker_e2e_set_skip_env_args() {
+  DOCKER_E2E_SKIP_ENV_ARGS=(
+    -e OPENCLAW_SKIP_CHANNELS=1
+    -e OPENCLAW_SKIP_GMAIL_WATCHER=1
+    -e OPENCLAW_SKIP_CANVAS_HOST=1
+  )
+  local opt
+  for opt in "$@"; do
+    case "$opt" in
+      --cron) DOCKER_E2E_SKIP_ENV_ARGS+=(-e OPENCLAW_SKIP_CRON=1) ;;
+      --acpx) DOCKER_E2E_SKIP_ENV_ARGS+=(-e OPENCLAW_SKIP_ACPX_RUNTIME=1 -e OPENCLAW_SKIP_ACPX_RUNTIME_PROBE=1) ;;
+      --providers) DOCKER_E2E_SKIP_ENV_ARGS+=(-e OPENCLAW_SKIP_PROVIDERS=1) ;;
+    esac
+  done
+}

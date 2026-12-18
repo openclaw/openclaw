@@ -275,4 +275,40 @@ describe("standalone TypeBox checks", () => {
       "unsupported standalone external value",
     );
   });
+
+  it("shares schema functions when all entries reference the same context object and rejects distinct contexts", async () => {
+    const sharedContext: Record<string, XSchema> = {
+      SharedPayload: Type.Object(
+        { id: Type.String({ minLength: 1 }) },
+        { additionalProperties: false },
+      ),
+    };
+    const entries = [
+      { name: "first", schema: Type.Ref("SharedPayload"), context: sharedContext },
+      { name: "second", schema: Type.Ref("SharedPayload"), context: sharedContext },
+    ];
+    const sharedSource = await compileStandaloneValidators(entries, sharedOptions);
+    const unsharedSource = await compileStandaloneValidators(entries);
+    expect(sharedSource.length).toBeLessThan(unsharedSource.length);
+    const compiled = await transform(sharedSource, { format: "cjs", loader: "js" });
+    const sandbox = { module: { exports: {} }, TextEncoder, TextDecoder };
+    const ctx = vm.createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
+    new vm.Script(compiled.code).runInContext(ctx);
+    const first = Reflect.get(sandbox.module.exports, "first") as (value: unknown) => boolean;
+    const second = Reflect.get(sandbox.module.exports, "second") as (value: unknown) => boolean;
+    expect(first({ id: "a" })).toBe(true);
+    expect(second({ id: "b" })).toBe(true);
+    expect(first({ id: "" })).toBe(false);
+    expect(second({ id: "a", extra: 1 })).toBe(false);
+
+    await expect(
+      compileStandaloneValidators(
+        [
+          { name: "first", schema: Type.Ref("SharedPayload"), context: sharedContext },
+          { name: "second", schema: Type.Ref("SharedPayload"), context: { ...sharedContext } },
+        ],
+        sharedOptions,
+      ),
+    ).rejects.toThrow("without distinct per-entry contexts");
+  });
 });

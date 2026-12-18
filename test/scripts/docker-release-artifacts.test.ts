@@ -192,6 +192,7 @@ async function createPreparedRelease(
     ],
   };
   const attemptRun = structuredClone(run);
+  const jobReadAttempts: number[] = [];
   const readApi = (endpoint: string) => {
     if (endpoint.includes("/artifacts?")) {
       return { artifacts: artifacts.filter((artifact) => endpoint.includes(artifact.name)) };
@@ -210,6 +211,7 @@ async function createPreparedRelease(
     }
     if (endpoint.includes("/jobs?")) {
       const attempt = Number(endpoint.match(/\/attempts\/([0-9]+)\//u)?.[1]);
+      jobReadAttempts.push(attempt);
       const attemptJobs = architectureJobs.filter((candidate) => candidate.run_attempt === attempt);
       const jobs = [
         ...(job.run_attempt === attempt ? [job] : []),
@@ -263,6 +265,7 @@ async function createPreparedRelease(
     checkRunId: "7",
     readApi,
   });
+  expect(jobReadAttempts.length).toBe(new Set(jobReadAttempts).size);
   return { root, manifest, run, attemptRun, job, architectureJobs, artifacts, readApi };
 }
 

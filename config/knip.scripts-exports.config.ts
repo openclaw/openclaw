@@ -65,7 +65,6 @@ const config = {
       .readdirSync("packages")
       .filter((name) => name !== "gateway-protocol")
       .map((name) => `packages/${name}`),
-    "ui",
   ],
   ignore: [
     "scripts/**/*.d.{mts,cts,ts}",
@@ -109,18 +108,24 @@ const config = {
     // Object class by name from wrangler.jsonc; Knip cannot resolve either.
     "scripts/cloudflare/src/index.ts": ["exports"],
     "scripts/cloudflare/src/container.ts": ["exports"],
+    "extensions/**": [
+      "exports",
+      "nsExports",
+      "types",
+      "nsTypes",
+      "enumMembers",
+      "namespaceMembers",
+    ],
     "src/**": ["exports", "nsExports", "types", "nsTypes", "enumMembers", "namespaceMembers"],
     "test/**": ["exports", "nsExports", "types", "nsTypes", "enumMembers", "namespaceMembers"],
+    "ui/**": ["exports", "nsExports", "types", "nsTypes", "enumMembers", "namespaceMembers"],
   },
   workspaces: {
     ".": {
       // These opt-in commands pass non-default Vitest configs. Let Knip's
       // Vitest owner load the configs and their selected suites as real inputs.
       vitest: {
-        config: [
-          "scripts/control-ui-parity/vitest.config.ts",
-          "scripts/control-ui-retention/vitest.config.ts",
-        ],
+        config: ["scripts/control-ui-parity/vitest.config.ts"],
       },
       entry: [
         ...scriptEntries,
@@ -163,6 +168,11 @@ const config = {
     "packages/gateway-protocol": {
       entry: ["scripts/native-codegen.ts!"],
       project: ["scripts/native-codegen.ts!"],
+    },
+    ui: {
+      // UI E2E suites consume shared script fixture helpers directly.
+      entry: ["src/e2e/knowledge-raw-reader.e2e.test.ts!"],
+      project: ["src/e2e/knowledge-raw-reader.e2e.test.ts!"],
     },
   },
 };

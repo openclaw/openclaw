@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../src/config/sessions/session-accessor.sqlite-contract.js";
 import { runtimeNeedsTypeScriptLoader } from "../src/infra/runtime-worker-url.js";
+import { percentile } from "./lib/benchmark-harness.mts";
 import { parseStrictIntegerOption } from "./lib/strict-integer-option.ts";
 
 const profiles = {
@@ -117,13 +118,6 @@ function fixture(profile: Profile): TranscriptEvent[] {
     }
   }
   return events;
-}
-
-function percentile(numbers: number[], percent: number): number {
-  const ordered = numbers.toSorted((a, b) => a - b);
-  return Number(
-    (ordered[Math.max(0, Math.ceil((percent / 100) * ordered.length) - 1)] ?? 0).toFixed(3),
-  );
 }
 
 type Sample = { wallMs: number; cpuMs: number; heapDeltaBytes: number; rssBytes: number };
@@ -323,10 +317,12 @@ async function worker(stateDir: string, profile: Profile, operation: Operation) 
       const explain = database.db.prepare(`EXPLAIN QUERY PLAN ${record.sql}`);
       return { ...record, plan: Reflect.apply(explain.all.bind(explain), undefined, bindings) };
     });
-    const timingPercentile = (metric: keyof Sample, percent: number) =>
-      percentile(
-        timings.map((sample) => sample[metric]),
-        percent,
+    const timingPercentile = (metric: keyof Sample, ratio: number) =>
+      Number(
+        percentile(
+          timings.map((sample) => sample[metric]).toSorted((a, b) => a - b),
+          ratio,
+        ).toFixed(3),
       );
     process.stdout.write(
       JSON.stringify({
@@ -339,11 +335,11 @@ async function worker(stateDir: string, profile: Profile, operation: Operation) 
           elapsedMs: warmElapsedMs,
           cpuMs: warmCpuMs,
           readsPerSecond: samples / (warmElapsedMs / 1000),
-          p50Ms: timingPercentile("wallMs", 50),
-          p95Ms: timingPercentile("wallMs", 95),
-          cpuP50Ms: timingPercentile("cpuMs", 50),
-          cpuP95Ms: timingPercentile("cpuMs", 95),
-          heapDeltaP50Bytes: timingPercentile("heapDeltaBytes", 50),
+          p50Ms: timingPercentile("wallMs", 0.5),
+          p95Ms: timingPercentile("wallMs", 0.95),
+          cpuP50Ms: timingPercentile("cpuMs", 0.5),
+          cpuP95Ms: timingPercentile("cpuMs", 0.95),
+          heapDeltaP50Bytes: timingPercentile("heapDeltaBytes", 0.5),
           maxRssBytes: Math.max(...timings.map((sample) => sample.rssBytes)),
         },
         result: await read(),
