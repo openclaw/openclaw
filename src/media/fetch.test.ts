@@ -82,6 +82,47 @@ const documentFetch = (headers: Record<string, string> = {}) =>
     makeStreamResponse([1, 2, 3], { "content-type": "application/pdf", ...headers }),
   );
 
+function tricklingBodyFetch(
+  intervalMs: number,
+  onCancel: () => void = () => {},
+  contentLength?: number,
+  status = 200,
+  onStart: () => void = () => {},
+) {
+  return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const signal = init?.signal;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const failForAbort = () => controller.error(signal?.reason);
+          if (signal?.aborted) {
+            failForAbort();
+            return;
+          }
+          signal?.addEventListener("abort", failForAbort, { once: true });
+          const drip = () => {
+            controller.enqueue(new Uint8Array([1]));
+            timer = setTimeout(drip, intervalMs);
+          };
+          timer = setTimeout(drip, intervalMs);
+          onStart();
+        },
+        cancel() {
+          clearTimeout(timer);
+          onCancel();
+        },
+      }),
+      {
+        status,
+        ...(contentLength !== undefined
+          ? { headers: { "content-length": `${contentLength}` } }
+          : {}),
+      },
+    );
+  });
+}
+
 function abortableBodyFetch(onStart: () => void = () => {}, progressing = false) {
   return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
     const signal = init?.signal;
@@ -176,6 +217,145 @@ describe("readRemoteMediaBuffer", () => {
       await vi.advanceTimersByTimeAsync(80);
 
       await expect(result).resolves.toMatchObject({ buffer: Buffer.from([1, 2]) });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies the caller bodyTimeoutMs to a body that trickles within the idle window", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = tricklingBodyFetch(5_000);
+
+      const result = readMedia({
+        fetchImpl,
+        readIdleTimeoutMs: 10_000,
+        bodyTimeoutMs: 15 * 60_000,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
+
+      await expect(result).resolves.toMatchObject({
+        name: "MediaFetchError",
+        code: "fetch_failed",
+        cause: { name: "TimeoutError" },
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["readRemoteMediaBuffer", readMedia],
+    ["saveRemoteMedia", saveMedia],
+  ] as const)(
+    "applies the caller bodyTimeoutMs to trickled %s bodies and cancels the stream",
+    async (_name, consume) => {
+      vi.useFakeTimers();
+      try {
+        let canceled = false;
+        const fetchImpl = tricklingBodyFetch(
+          5_000,
+          () => {
+            canceled = true;
+          },
+          1_000,
+        );
+
+        const result = consume({
+          fetchImpl,
+          readIdleTimeoutMs: 10_000,
+          bodyTimeoutMs: 15 * 60_000,
+        }).catch((error: unknown) => error);
+
+        await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
+
+        await expect(result).resolves.toMatchObject({
+          name: "MediaFetchError",
+          code: "fetch_failed",
+          cause: { name: "TimeoutError" },
+        });
+        expect(canceled).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("keeps an unbounded body read when no caller budget is set", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingBodyFetch(5_000, () => {
+        canceled = true;
+      });
+      const controller = new AbortController();
+
+      const result = readMedia({
+        fetchImpl,
+        readIdleTimeoutMs: 10_000,
+        requestInit: { signal: controller.signal },
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(canceled).toBe(false);
+      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
+
+      controller.abort(new Error("caller stopped"));
+      await expect(result).resolves.toMatchObject({ name: "MediaFetchError" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses a caller timeoutMs as the body deadline instead of the default", async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = tricklingBodyFetch(20);
+
+      const result = readMedia({
+        fetchImpl,
+        readIdleTimeoutMs: 50,
+        timeoutMs: 200,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(150);
+      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
+
+      await vi.advanceTimersByTimeAsync(100);
+      await expect(result).resolves.toMatchObject({
+        name: "MediaFetchError",
+        code: "fetch_failed",
+        cause: { name: "TimeoutError" },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("applies the caller bodyTimeoutMs while reading an error response body", async () => {
+    vi.useFakeTimers();
+    try {
+      const { promise: bodyReady, resolve: bodyStarted } = createDeferred();
+      const fetchImpl = tricklingBodyFetch(5_000, undefined, undefined, 500, bodyStarted);
+
+      const result = readMedia({
+        fetchImpl,
+        readIdleTimeoutMs: 10_000,
+        bodyTimeoutMs: 15 * 60_000,
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      await bodyReady;
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
+
+      await expect(result).resolves.toMatchObject({
+        name: "MediaFetchError",
+        code: "http_error",
+        status: 500,
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

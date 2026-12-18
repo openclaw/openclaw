@@ -525,6 +525,9 @@ describe("CI observation export", () => {
           files.map((_, index) => (index === 1 ? "failed" : index === 2 ? "unknown" : "passed")),
         );
         for (const [index, row] of invocation.files.slice(0, -1).entries()) {
+          if (row.dependencies === null) {
+            expect(row).not.toHaveProperty("dependencySource");
+          }
           if (singleProjected && index > 0) {
             expect(row.dependencies).toEqual([row.file, "src/native.ts"]);
           } else if (projectedFiles === undefined || index < projectedFiles) {
@@ -925,6 +928,7 @@ export function compactTestObservations(observations) {
     expect(observation).toMatchObject({
       file: `ui/${file.file}`,
       dependencies: [`ui/${file.file}`, "ui/src/example.ts"],
+      dependencySource: "vitest-module-graph",
     });
   });
 
@@ -951,6 +955,7 @@ export function compactTestObservations(observations) {
       dependencies: null,
       dependencyReason: reason,
     });
+    expect(report.invocations[0]?.files[0]).not.toHaveProperty("dependencySource");
   });
 
   it.each(["run-fresh", "run-cache-0"])(
@@ -989,7 +994,9 @@ export function compactTestObservations(observations) {
           ...new Set(projection.inputs.toSorted((a, b) => a.localeCompare(b))),
         ],
         dependencyReason: undefined,
+        dependencySource: "vitest-with-compiler-build-inputs",
       });
+      expect(decodeTestObservations(compactTestObservations(projected))).toEqual(projected);
       for (const invalid of [
         { ...projection, outputs: [".artifacts/vitest-workers/run-other/dist/worker.js"] },
         { ...projection, inputs: ["../outside.ts"] },
