@@ -89,6 +89,7 @@ export async function startOperatorMcpOAuthLink(
         };
   } catch (error) {
     const failure = await describeMcpOAuthSignInFailure(error);
+    // oxlint-disable-next-line preserve-caught-error -- The SDK cause can contain the raw provider response and submitted client metadata.
     throw new Error(
       failure?.message ??
         "MCP sign-in could not be started. Check the MCP server settings and Gateway logs.",
@@ -138,6 +139,7 @@ export async function completeOperatorMcpOAuthLink(
     });
   } catch (error) {
     const failure = await describeMcpOAuthSignInFailure(error);
+    // oxlint-disable-next-line preserve-caught-error -- Keep token exchange details out of errors returned through chat and the Gateway.
     throw new Error(failure?.message ?? "MCP sign-in could not be completed. Start a new sign-in.");
   }
 }
