@@ -2047,6 +2047,31 @@ class WearRealtimeTalkControllerTest {
     }
 
   @Test
+  fun `rejects one oversized provider event even when the queue has room`() =
+    runTest {
+      var outputFrames = 0
+      val forcedChannelCloses = mutableListOf<String>()
+      val controller =
+        testTalkController(
+          sendWatchFrame = { _, type, _ ->
+            if (type == WearRealtimeAudioFrameType.OUTPUT_PCM) outputFrames += 1
+          },
+          onForceCloseWatchChannel = { forcedChannelCloses += it.nodeId },
+        )
+      assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
+      val audio = ByteArray(1024 * 1024 + 4)
+      controller.handleGatewayEvent(
+        "talk.event",
+        """{"relaySessionId":"relay-1","type":"audio","audioBase64":"${Base64.encodeToString(audio, Base64.NO_WRAP)}"}""",
+      )
+      runCurrent()
+
+      assertEquals(WearRealtimeTalkStatus.ERROR, controller.snapshot.value.status)
+      assertEquals(listOf("watch-a"), forcedChannelCloses)
+      assertEquals(0, outputFrames)
+    }
+
+  @Test
   fun `fails when queued provider output exceeds the byte budget`() =
     runTest {
       val outputStarted = CompletableDeferred<Unit>()
