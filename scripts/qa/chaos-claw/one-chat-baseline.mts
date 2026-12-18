@@ -254,6 +254,7 @@ async function once() {
     browserStep = "launch";
     left();
     browserP = chromium.launch({
+      channel: "chrome",
       headless: true,
       chromiumSandbox: true,
       timeout: Math.min(left(), 20_000),

@@ -36,7 +36,12 @@ try {
   const { chromium } =
     process.argv[2] === "core" ? await import("playwright-core") : await import("playwright");
   step = "launch";
-  browser = await chromium.launch({ headless: true, chromiumSandbox: true, timeout: 20000 });
+  browser = await chromium.launch({
+    channel: "chrome",
+    headless: true,
+    chromiumSandbox: true,
+    timeout: 20000,
+  });
   step = "context";
   const context = await browser.newContext({ locale: "en-US", serviceWorkers: "block" });
   step = "page";

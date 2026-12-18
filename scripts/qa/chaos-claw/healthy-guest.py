@@ -188,7 +188,18 @@ try:
             p=repo/name
             need(owned_digest(p)==digest,"input drift")
     verify()
-    # Bootstrap only the locked upstream browser before the workspace install.
+    # Use the hosted image's packaged Chrome with its OS sandbox policy.
+    # Do not change user namespace restrictions or install a fallback browser.
+    chrome=Path("/opt/google/chrome/chrome")
+    info=chrome.stat()
+    need(chrome.resolve()==chrome and stat.S_ISREG(info.st_mode) and info.st_uid==0
+         and not info.st_mode & 0o022 and os.access(chrome,os.X_OK),"untrusted Chrome path")
+    version=output("dpkg-query","-W","-f=${Version}","google-chrome-stable")
+    need(re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}-[0-9]+",version),"Chrome package version")
+    shell_digest=sha(chrome)
+    record("browser.json",dict(channel="chrome",package="google-chrome-stable",version=version,
+           sandbox=True,sha256=shell_digest))
+    # Bootstrap the locked Playwright driver before the workspace install.
     smoke=home/"smoke"
     root("-u",user,"mkdir",smoke)
     root("-u",user,"cp",repo/qa/"healthy-browser.mjs",smoke/"smoke.mjs")
@@ -197,9 +208,7 @@ try:
       curl --retry 1 -fsSL --max-time 40 https://registry.npmjs.org/playwright-core/-/playwright-core-1.64.1.tgz -o pw.tgz
       test "$(openssl dgst -sha512 -binary pw.tgz | openssl base64 -A)" = 'BC4s8y6SEVA6Q1rSxZTto8hI1KUI3xXlHGZgvGqP4IqPdI/a6FX9H29IDNz7vKo9l21b6LfYosScPL6M3xxyDQ=='
       tar -xzf pw.tgz --strip-components=1 -C node_modules/playwright-core
-      node node_modules/playwright-core/cli.js install --only-shell chromium
     """],isolated=False,cwd=smoke)
-    chrome=browser/"chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell"
     def browser_check(name,cwd,args):
         result=stage(name,35,args,cwd=cwd)
         label=(result.stdout or b"").strip()
@@ -208,14 +217,12 @@ try:
                 phase(label.decode())
             raise SystemExit("browser unavailable")
     browser_check("smoke",smoke,[node,"smoke.mjs","core"])
-    # The installed workspace uses the same pinned browser executable.
-    shell_digest=owned_digest(chrome)
-    record("browser.json",dict(revision="1248",sha256=shell_digest))
+    need(sha(chrome)==shell_digest,"Chrome changed during smoke")
     success("dependencies",480,["/bin/bash","-ec",'mkdir -p "$HOME/bin"; corepack enable --install-directory "$HOME/bin"; export PATH="$HOME/bin:$PATH"; pnpm install --frozen-lockfile'],isolated=False)
     browser_check("load",repo,[node,"--import","./scripts/tsx.mjs",str(qa/"healthy-browser.mjs")])
     success("build",600,["/bin/bash","-ec",'export PATH="$HOME/bin:$PATH"; pnpm build qaRuntime; pnpm run ui:build'],isolated=False)
     verify()
-    need(shell_digest==owned_digest(chrome),"browser drift")
+    need(shell_digest==sha(chrome),"browser drift")
     record("assets.json",{n:owned_digest(repo/n) for n in ["dist/index.js","dist/control-ui/index.html","dist/extensions/qa-lab/runtime-api.js","dist/extensions/qa-channel/runtime-api.js"]})
     need(not list(evidence.iterdir()),"reused evidence")
     trial_result=stage("chat",221,[node,"--import","./scripts/tsx.mjs",str(qa/"one-chat-baseline.mts")],
