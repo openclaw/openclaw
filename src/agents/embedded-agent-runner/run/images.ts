@@ -586,7 +586,11 @@ const VIDEO_OMISSION = {
   limit: "(video omitted: native video byte limit exceeded)",
 } as const;
 
-const UNSUPPORTED_AUDIO = "(audio omitted: model does not support audio input)";
+const unsupportedAudio = Object.freeze({
+  type: "text",
+  text: "(audio omitted: model does not support audio input)",
+} as const);
+const unsupportedVideo = Object.freeze({ type: "text", text: VIDEO_OMISSION.unsupported } as const);
 
 async function materializeAudioFact(
   fact: MediaFact,
@@ -598,7 +602,7 @@ async function materializeAudioFact(
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }
-    return { type: "text", text: UNSUPPORTED_AUDIO };
+    return unsupportedAudio;
   }
   if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
     if (current) {
@@ -723,15 +727,12 @@ async function materializePromptMediaMessages(
     const { images, imageFactIndexes } = result;
     const projectedContent = await (async (): Promise<ModelInputContent[]> => {
       const nativeAudio = resolvedMedia.some((fact) => fact.nativeAudio);
-      const generatedMarkers = new Set<string>(Object.values(VIDEO_OMISSION));
-      if (nativeAudio) {
-        generatedMarkers.add(UNSUPPORTED_AUDIO);
-      }
       const projected: ModelInputContent[] = content.filter(
-        (block): block is TextContent => block.type === "text" && !generatedMarkers.has(block.text),
+        (block): block is TextContent =>
+          block.type === "text" && block !== unsupportedAudio && block !== unsupportedVideo,
       );
       if (nativeAudio && !options.provider && !options.supportsNativeAudio) {
-        projected.push({ type: "text", text: UNSUPPORTED_AUDIO });
+        projected.push(unsupportedAudio);
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
@@ -766,7 +767,7 @@ async function materializePromptMediaMessages(
           projected.push(
             options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
-              : { type: "text", text: VIDEO_OMISSION.unsupported },
+              : unsupportedVideo,
           );
         }
       }

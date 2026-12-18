@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
+import { resolveAttemptProviderInput } from "../../agents/model-input.js";
 import { buildInboundMediaNoteProjection } from "../../auto-reply/media-note.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
@@ -29,7 +30,10 @@ it.each([false, true])(
         ],
       },
     });
-    expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/recording/i) });
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/remove.*record.*again/i),
+    });
   },
 );
 
@@ -155,6 +159,77 @@ it.each([
         undefined,
         expect.objectContaining({ message: expect.stringContaining(reason) }),
       );
+    });
+  },
+);
+
+it.each([true, false])(
+  "uses the discovered Responses endpoint when refreshed audio support is %s",
+  async (supported) => {
+    await withOpenClawTestState({ label: "refresh-recording" }, async (state) => {
+      const params = attachmentParams("discovery", "clip.wav", wav);
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const cfg = attachmentConfig(state, { mode: "off" });
+      const route = { api: "openai-responses" as const, baseUrl: "https://fixture.invalid/v1" };
+      const row = {
+        ...route,
+        provider: "fixture",
+        id: "fixture",
+        name: "fixture",
+        input: supported ? ["text" as const] : ["text" as const, "audio" as const],
+      };
+      const { result } = await prepareAttachmentFixture({
+        params,
+        session: { cfg },
+        abortCleanup: () => {},
+        context: {
+          logGateway: createSubsystemLogger("test/native-audio"),
+          loadGatewayModelCatalog: async () => [row],
+          loadGatewayModelCatalogSnapshot: async () => ({
+            agentId: "main",
+            agentDir: state.agentDir(),
+            catalogComplete: true,
+            workspaceDir: state.workspaceDir,
+            config: cfg,
+            entries: [row],
+            routeVariants: [],
+            acceptedDiscoveryOrigins: [{ provider: "fixture" }],
+          }),
+        },
+      });
+      assert(result.ok);
+      expect(result.value.mediaPathOffloads[0]?.nativeAudio).toBe(true);
+      const resolved = {
+        ...row,
+        input: ["text" as const],
+        [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+          ...route,
+          modalities: supported ? ["text", "audio"] : ["text"],
+        },
+      };
+      const input = resolveAttemptProviderInput(resolved, cfg);
+      const request = materializeProviderContext({
+        workspaceDir: state.workspaceDir,
+        supportsNativeAudio: input?.includes("audio"),
+        context: {
+          messages: [
+            buildPersistedUserTurnMessage({
+              text: "listen",
+              media: result.value.mediaPathOffloads,
+            }),
+          ],
+        },
+      });
+      if (supported) {
+        expect((await request).messages[0]?.content).toContainEqual({
+          type: "audio",
+          data: wav.toString("base64"),
+          mimeType: "audio/wav",
+        });
+      } else {
+        await expect(request).rejects.toThrow(/accepts audio input/);
+      }
     });
   },
 );

@@ -120,18 +120,30 @@ export async function prepareChatSendAttachments(params: {
           const parsedSupportsImages = imageSupport.value !== false;
           offloadedRefs = parsed.offloadedRefs;
           if (recordings.length) {
-            const model =
-              !explicitOriginTargets.acp &&
-              !explicitOriginTargetsPlugin &&
-              resolvedSessionModel?.model
-                ? findModelCatalogEntry(await context.loadGatewayModelCatalog({ agentId }), {
-                    provider: resolvedSessionModel.provider,
-                    modelId: resolvedSessionModel.model,
-                  })
-                : undefined;
+            const unsupported = "Choose a model that accepts audio input to send this recording.";
+            if (
+              explicitOriginTargets.acp ||
+              explicitOriginTargetsPlugin ||
+              !resolvedSessionModel?.model
+            ) {
+              throw new Error(unsupported);
+            }
+            const snapshot = await context.loadGatewayModelCatalogSnapshot?.({ agentId });
+            const catalog =
+              snapshot?.entries ?? (await context.loadGatewayModelCatalog({ agentId }));
             assertInputCurrent();
-            if (model?.api !== "openai-responses" || !model.input?.includes("audio")) {
-              throw new Error("Choose a model that accepts audio input to send this recording.");
+            const model = findModelCatalogEntry(catalog, {
+              provider: resolvedSessionModel.provider,
+              modelId: resolvedSessionModel.model,
+            });
+            if (
+              model?.api !== "openai-responses" ||
+              (!model.input?.includes("audio") &&
+                !snapshot?.acceptedDiscoveryOrigins?.some(
+                  ({ provider }) => provider === model.provider,
+                ))
+            ) {
+              throw new Error(unsupported);
             }
             for (const index of recordings) {
               const ref = offloadedRefs.find((entry) => entry.sourceIndex === index);
