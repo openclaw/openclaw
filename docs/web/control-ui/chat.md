@@ -143,13 +143,9 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Voice dictation
 
-Click the mic to dictate. **Stop and keep text** leaves a draft. **Escape** discards the recording. Select input under **+ → Microphone options** or the mic caret. Browsers may suspend background recording.
+Click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
 
-Your transcription service receives speech. Chat sends text by default. Enable **Settings → Labs → Transcript + audio** per browser, Gateway and profile. In an idle chat, start with an empty draft. **Send** shares the full recording, including background sounds, with supported models. [Final request hooks](/plugins/hooks/prompt-and-session#final-model-request-policy) and debug proxies keep dictation text-only.
-
-Edits, Rewind and Fork discard audio. Transcription sessions expire after 30 minutes. If audio won’t fit, choose **Keep draft** or **Send text only**. Hover, focus or tap the waveform for the delivery receipt. History never stores the recording.
-
-After disconnecting, reopen the chat in the same browser and account. The Gateway holds recovered text in memory for up to 30 minutes or until restart. Nothing sends automatically.
+If the connection drops while dictating in an existing chat, the Gateway can finish transcribing received audio. Reopen the conversation in the same browser and account to recover the text into the composer. The Gateway holds it in memory for up to 30 minutes; it does not survive a Gateway restart. Recovery never sends a message.
 
 <a id="talk-mode-browser-realtime" />
 

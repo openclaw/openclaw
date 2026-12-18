@@ -14,11 +14,7 @@ import {
   getFirstStreamEventTimeoutHandler,
   getFirstStreamEventTimeoutMs,
 } from "../utils/stream-first-event-timeout.js";
-import {
-  modelRequestBodyState,
-  prepareModelRequestBody,
-  registerAudioInputStream,
-} from "./model-request-body.js";
+import { modelRequestBodyState, prepareModelRequestBody } from "./model-request-body.js";
 import { emitModelTransportDebug } from "./model-transport-debug.js";
 import { formatModelTransportDebugBaseUrl } from "./model-transport-url.js";
 import { isOpenAICodexResponsesModel } from "./openai-completions-compat.js";
@@ -155,15 +151,6 @@ function createResponsesTransportExecutor(config: {
           model,
           persistent ? "sse" : responsesOptions?.transport,
         );
-        if (
-          (websocketMode || persistent) &&
-          options &&
-          modelRequestBodyState(options).requireHttp
-        ) {
-          throw new Error(
-            "This request requires the HTTP Responses transport without persistent reasoning.",
-          );
-        }
         const encodeBody = prepareModelRequestBody(
           websocketMode ? undefined : options,
           undefined,
@@ -680,7 +667,7 @@ function createResponsesTransportExecutor(config: {
 }
 
 export function createOpenAIResponsesTransportStreamFn(): StreamFn {
-  const stream = createResponsesTransportExecutor({
+  return createResponsesTransportExecutor({
     streamRequest: true,
     httpContinuation: true,
     createClient: async (...args) => {
@@ -695,7 +682,6 @@ export function createOpenAIResponsesTransportStreamFn(): StreamFn {
         applyResponsesServiceTierPricing(usage, serviceTier, model, baseUrl),
     }),
   });
-  return registerAudioInputStream(stream, "openai-responses");
 }
 
 export function createAzureOpenAIResponsesTransportStreamFn(): StreamFn {

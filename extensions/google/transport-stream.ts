@@ -46,7 +46,6 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { registerGoogleAudioInputStream } from "./audio-input-stream.js";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
@@ -500,10 +499,9 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             `${normalizeGoogleApiBaseUrl(model.baseUrl)}/${resolveGoogleModelPath(model.id)}:streamGenerateContent?alt=sse`;
         }
         const fetchImpl = (options as { fetch?: typeof fetch } | undefined)?.fetch;
-        const guardedFetch = buildGuardedModelFetch(canonicalModel, undefined, {
-          assertRewrittenBodySize: assertGoogleRequestSize,
-          ...(routedContinuation ? { sanitizeSse: false } : {}),
-        });
+        const guardedFetch = routedContinuation
+          ? buildGuardedModelFetch(canonicalModel, undefined, { sanitizeSse: false })
+          : buildGuardedModelFetch(canonicalModel);
         if (options?.googleContinuation && !routedContinuation) {
           throw new Error("Google continuation requires the original ClawRouter native route");
         }
@@ -639,7 +637,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
 }
 
 export function createGoogleGenerativeAiTransportStreamFn(): StreamFn {
-  return registerGoogleAudioInputStream(createGoogleTransportStreamFn("google-generative-ai"));
+  return createGoogleTransportStreamFn("google-generative-ai");
 }
 
 export function createGoogleVertexTransportStreamFn(): StreamFn {

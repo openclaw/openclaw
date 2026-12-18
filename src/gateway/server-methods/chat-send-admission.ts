@@ -163,12 +163,7 @@ export async function admitChatSend(
       }
       return undefined;
     }
-    const uploadAdmission = admitChatSendUploads({
-      params: request.hasDictationAudio ? { dictationAudio: true } : p,
-      client,
-      context,
-      respond,
-    });
+    const uploadAdmission = admitChatSendUploads({ params: p, client, context, respond });
     if (!uploadAdmission.ok) {
       return undefined;
     }
@@ -429,15 +424,6 @@ export async function admitChatSend(
             sessionKeys: [sessionKey],
           }) === undefined;
         localInputAdmission = localInput && idleForInput;
-        if (
-          request.hasDictationAudio &&
-          (!localInputAdmission ||
-            (!p.thinking && latestEntry?.thinkingLevel !== entry?.thinkingLevel))
-        ) {
-          throw new Error(
-            "Dictation requires an idle local chat with unchanged settings. Send again as text.",
-          );
-        }
         commitInitialInput = params.sessionCreate === true && idleForInput;
         if (initialSessionEntry && !localInputAdmission) {
           throw new SessionGoalOperationError(

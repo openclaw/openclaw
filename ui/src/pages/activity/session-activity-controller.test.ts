@@ -249,8 +249,8 @@ describe("Activity recap generation", () => {
     routeRunningReads(client, request);
   });
 
-  const replayKeyReads = async () => {
-    const published = controller.result!.sessions[0]!;
+  const replayKeyReads = async (index = 0) => {
+    const published = controller.result!.sessions[index]!;
     const key = published.key;
     const readKey = vi.fn(() => key);
     Object.defineProperty(published, "key", { get: readKey });
@@ -269,14 +269,39 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  it("checks tracked recap keys only for visibility", async () => {
+  it("stops checking visibility after finding every tracked recap", async () => {
     const source = row();
-    request.mockResolvedValueOnce(listing([source])).mockResolvedValueOnce(updating(source));
+    const current = row("agent:main:other", {
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    request
+      .mockResolvedValueOnce(listing([source, current]))
+      .mockResolvedValueOnce(updating(source));
     await controller.load(client, filters, "query", true);
     await waitForSummary(0, "updating");
 
     expect(await replayKeyReads()).toBe(1);
+    expect(await replayKeyReads(1)).toBe(0);
     expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets only the missing recap attempt when stale rows return unchanged", async () => {
+    const kept = row();
+    const returning = row("agent:main:returning");
+    request
+      .mockResolvedValueOnce(listing([kept, returning]))
+      .mockResolvedValueOnce(updating(kept, returning))
+      .mockResolvedValueOnce(listing([kept]))
+      .mockResolvedValueOnce(listing([kept, returning]))
+      .mockResolvedValueOnce(updating(returning));
+    await controller.load(client, filters, "query", true);
+    await waitForSummary(1, "updating");
+    await controller.load(client, filters, "refresh", true);
+    expect(request).toHaveBeenCalledTimes(3);
+    await controller.load(client, filters, "refresh", true);
+    await waitForSummary(1, "updating");
+    expectEnsure(returning);
+    expect(request).toHaveBeenCalledTimes(5);
   });
 
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {

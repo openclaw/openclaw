@@ -850,8 +850,9 @@ describe("CI observation export", () => {
       const graph = structuredClone(dependencies);
       graph.projects.unit.modules.push(
         `.artifacts/vitest-workers/${generation}/dist/infra/runtime-process-entrypoints.js`,
+        "src/é.ts",
       );
-      graph.projects.unit.files[file.file] = [0, 1];
+      graph.projects.unit.files[file.file] = [0, 1, 2];
       const report = collectTestObservations(receipts().join("\n"), context, graph);
       expect(report.invocations[0]?.files[0]).toMatchObject({
         complete: true,
@@ -860,16 +861,23 @@ describe("CI observation export", () => {
         dependencyReason: "compiled-worker",
       });
       const projection = {
-        inputs: ["src/worker.ts", "src/worker.sql", "src/optional-locale.json"],
+        inputs: [
+          "src/worker.ts",
+          "src/worker.sql",
+          "src/optional-locale.json",
+          "src/e\u0301.ts",
+          "src/example.ts",
+          "src/worker.ts",
+        ],
         outputs: [graph.projects.unit.modules[1]],
       };
       const projected = collectTestObservations(receipts().join("\n"), context, graph, projection);
       expect(projected.invocations[0]?.files[0]).toMatchObject({
         complete: true,
         outcome: "passed",
-        dependencies: [file.file, "src/example.ts", ...projection.inputs].toSorted((a, b) =>
-          a.localeCompare(b),
-        ),
+        dependencies: [
+          ...new Set([file.file, "src/example.ts", "src/é.ts", ...projection.inputs]),
+        ].toSorted((a, b) => a.localeCompare(b)),
         dependencyReason: undefined,
       });
       for (const invalid of [
