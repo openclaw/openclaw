@@ -1006,6 +1006,22 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           workerArtifacts.fixtureLifetime.run(async () => {
             const directory = workerArtifacts.fixtureDirectory();
             const { config } = workerBorrowingProbe(directory, undefined, true);
+            fs.appendFileSync(
+              path.join(directory, "child.test.ts"),
+              `
+import {createPublicSessionCardRenderer} from ${JSON.stringify(pathToFileURL(path.join(root, "src/gateway/control-ui-public-session-card.ts")).href)};
+import {resolveRuntimeProcessEntrypointUrl} from ${JSON.stringify(pathToFileURL(path.join(root, "src/infra/runtime-process-url.ts")).href)};
+it('renders through the compiled worker before exporting dependencies',async()=>{
+  expect(resolveRuntimeProcessEntrypointUrl('publicSessionCard').pathname.endsWith('/dist/gateway/control-ui-public-session-card.worker.js')).toBe(true);
+  const renderer=createPublicSessionCardRenderer();
+  try {
+    const png=await renderer.render({title:'Compiler dependency proof',messageCount:1,host:'example.invalid'});
+    expect(png.length).toBeGreaterThan(100);
+    expect(png.subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a');
+  } finally { await renderer.dispose(); }
+});
+`,
+            );
             const observationDirectory = path.join(directory, "observations");
             fs.mkdirSync(observationDirectory);
             const launcher = writeFixture(
@@ -1077,16 +1093,24 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
             const sourceInputs = expect.arrayContaining([
               "src/infra/runtime-process-entrypoints.ts",
               "src/infra/sqlite-readonly-location.worker.ts",
+              "src/gateway/control-ui-public-session-card.worker.ts",
+              "src/gateway/control-ui-public-session-card-render.ts",
+              "src/gateway/assets/session-card/Lato-Regular.ttf",
+              "src/gateway/assets/session-card/Lato-Bold.ttf",
+              "src/gateway/assets/session-card/InstrumentSerif-Regular.ttf",
+              "src/gateway/assets/session-card/IBMPlexMono-Regular.ttf",
             ]);
             expect(captured.invocations.flatMap((invocation) => invocation.files)).toEqual([
               expect.objectContaining({
                 complete: true,
                 outcome: "passed",
+                cases: { passed: 2, failed: 0, skipped: 0, pending: 0 },
                 dependencies: sourceInputs,
               }),
               expect.objectContaining({
                 complete: true,
                 outcome: "passed",
+                cases: { passed: 2, failed: 0, skipped: 0, pending: 0 },
                 dependencies: sourceInputs,
               }),
             ]);
