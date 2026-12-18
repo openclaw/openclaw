@@ -30,7 +30,7 @@ Transcribe audio through `/v1/audio/transcriptions`. For a trusted compatible en
 ## Quick start
 
 ```bash
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a
 ```
 
 Defaults:
@@ -41,13 +41,13 @@ Defaults:
 ## Useful flags
 
 ```bash
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model gpt-4o-transcribe --out /tmp/transcript.txt
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model gpt-4o-mini-transcribe
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model gpt-4o-transcribe-diarize --json
-{baseDir}/scripts/transcribe.sh /path/to/audio.ogg --model whisper-1
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a --language en
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a --prompt "Speaker names: Peter, Daniel"
-{baseDir}/scripts/transcribe.sh /path/to/audio.m4a --json --out /tmp/transcript.json
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-transcribe --out /tmp/transcript.txt
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-mini-transcribe
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model gpt-4o-transcribe-diarize --json
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.ogg --model whisper-1
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --language en
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --prompt "Speaker names: Peter, Daniel"
+"{baseDir}/scripts/transcribe.sh" /path/to/audio.m4a --json --out /tmp/transcript.json
 ```
 
 Notes:
