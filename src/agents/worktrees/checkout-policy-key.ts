@@ -5,7 +5,12 @@ import path from "node:path";
 import { normalizeGitPathForFilesystem, type GitCommandOptions } from "../../infra/git-exec.js";
 import { LruCache } from "../../infra/lru-cache.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { worktreeHasGitlinks, type WorktreeGitPolicy } from "./checkout-git-config.js";
+import {
+  withWorktreeGitConfig,
+  worktreeHasGitlinks,
+  type WorktreeGitPolicy,
+} from "./checkout-git-config.js";
+import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { requireGit, worktreePathExists } from "./git.js";
 import {
   recordWorktreeTemplateProbeFailure,
@@ -186,6 +191,28 @@ export async function validateWorktreeTemplateStatus(
     setWorktreePreparationTemplate(undefined, { validationFailure: failure });
   }
   return !failure;
+}
+
+export async function canPrepareOrdinaryTemplate(
+  repoRoot: string,
+  commonDir: string,
+  commit: string,
+  gitOptions: GitCommandOptions,
+): Promise<boolean> {
+  try {
+    return Boolean(
+      await withWorktreeGitConfig(repoRoot, false, gitOptions, (git) =>
+        resolveWorktreeCheckoutKey({ commonDir, destination: repoRoot, commit, git, gitOptions }),
+      ),
+    );
+  } catch (error) {
+    if (hasWorktreeUnknownOutcome(error)) {
+      throw error;
+    }
+    gitOptions.signal?.throwIfAborted();
+    gitOptions.beforeRun?.();
+    return false;
+  }
 }
 
 export async function resolveWorktreeCheckoutKey(

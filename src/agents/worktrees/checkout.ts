@@ -210,6 +210,19 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
     return undefined;
   }
   const commit = options.base;
+  const cacheKey = templateCacheKey(options);
+  const { repoRoot, commonDir, worktreeRoot, onColdTemplate } = options;
+  if (
+    backend.id === "btrfs" &&
+    (await onColdTemplate?.({
+      template: { cacheKey, repoRoot, commonDir, worktreeRoot, sourceCommit: commit },
+      initialBuild: true,
+      sourceOnly: false,
+    }))
+  ) {
+    setWorktreePreparationTemplate("unavailable", { reason: "background-check" });
+    return undefined;
+  }
   return await withWorktreeGitConfig(
     options.destination,
     options.sourceOnly === true,
@@ -224,19 +237,6 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
         git,
       });
       if (!contentKey) {
-        return undefined;
-      }
-      const cacheKey = templateCacheKey(options);
-      const { repoRoot, commonDir, worktreeRoot, onColdTemplate } = options;
-      if (
-        backend.id === "btrfs" &&
-        (await onColdTemplate?.({
-          template: { cacheKey, repoRoot, commonDir, worktreeRoot, sourceCommit: commit },
-          initialBuild: true,
-          sourceOnly: false,
-        }))
-      ) {
-        setWorktreePreparationTemplate("unavailable", { reason: "background-build" });
         return undefined;
       }
       const registerTemplate = async (

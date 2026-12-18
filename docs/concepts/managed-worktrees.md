@@ -144,9 +144,10 @@ attempts, including failures that retain a pause. `accepted=true` means
 synchronization returned successfully; it does not certify that resume succeeded.
 
 On Btrfs, the first eligible project chat on the default branch uses a normal
-Git checkout. The Gateway builds a separate source template in the background
-for later chats. While the first workspace and the template both exist, allow
-disk space for two copies of the tracked files.
+Git checkout. After the first turn ends, the Gateway checks whether Git filters
+apply and builds a separate source template for later chats when possible.
+While the first workspace and the template both exist, allow disk space for
+two copies of the tracked files.
 
 The Gateway refreshes the default branch after a successful accelerated
 checkout and again when idle. The Gateway remembers up to 32 active

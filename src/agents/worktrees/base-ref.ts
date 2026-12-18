@@ -23,7 +23,7 @@ import { fetchRemoteDefault } from "./base-fetch.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { estimateWorktreeGitBytes } from "./capacity.js";
 import { withWorktreeGitConfig, worktreeHasGitlinks } from "./checkout-git-config.js";
-import { resolveWorktreeCheckoutKey } from "./checkout-policy-key.js";
+import { canPrepareOrdinaryTemplate } from "./checkout-policy-key.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
@@ -178,26 +178,11 @@ export async function resolveTemplateBase(
   if (tip === commit) {
     return { commit, gitOperand: remoteRef, recordRef: defaultRef };
   }
-  if (params.provisionIgnoredFiles !== false) {
-    const canAdvance = await withWorktreeGitConfig(repoRoot, false, options, (git) =>
-      resolveWorktreeCheckoutKey({
-        commonDir,
-        destination: repoRoot,
-        commit: tip,
-        git,
-        gitOptions: options,
-      }),
-    ).catch((error: unknown) => {
-      if (hasWorktreeUnknownOutcome(error)) {
-        throw error;
-      }
-      options.signal?.throwIfAborted();
-      options.beforeRun?.();
-      return undefined;
-    });
-    if (!canAdvance) {
-      return undefined;
-    }
+  if (
+    params.provisionIgnoredFiles !== false &&
+    !(await canPrepareOrdinaryTemplate(repoRoot, commonDir, tip, options))
+  ) {
+    return undefined;
   }
   return { commit, gitOperand: commit, recordRef: defaultRef, upstream: defaultRef };
 }
