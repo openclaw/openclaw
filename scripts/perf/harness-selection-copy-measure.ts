@@ -1,22 +1,3 @@
-/**
- * Built-in harness handoff owner probe; synthetic state, no Gateway/provider.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/harness-selection-copy-measure.ts
- *   --source <saved-selection.ts> --mode timing|allocation|major|promotion|counts --iterations 3000
- * Alternate five base/candidate pairs per mode. Counts supports --expect-copies 1
- * as a regression check (the old owner retains two distinct full-width copies).
- * Counts also supports --expect-authority-properties 7 for the narrow authority handoff.
- * Executes the exact rest/handoff block, authority callback, and private helper from source;
- * does not export a production test seam. Plugin handoffs are outside this probe.
- * 205-property attempts, 40 plugin configs, 64 concurrent handoffs held across awaits.
- * Allocation includes collected samples; major excludes minor-collected samples
- * and collects young garbage after timing, before reading its endpoint profile.
- * Promotion requires --trace-gc-nvp; sum promoted= bytes only between
- * HARNESS_SELECTION_MEASURE_START and HARNESS_SELECTION_MEASURE_END. No forced GC
- * occurs within that trace window. Use 30000 or 100000 iterations for natural GC.
- * MiB/min is this owner workload's rate, NOT a production or whole-Gateway estimate.
- * Acceptance: equal handoff contents, preserved caller, one owned copy, lower
- * allocation/CPU. Timing is untraced; sampling passes do not gate latency or GC.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, writeSync } from "node:fs";

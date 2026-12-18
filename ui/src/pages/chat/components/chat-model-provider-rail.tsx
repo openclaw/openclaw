@@ -10,6 +10,15 @@ import { createTabList } from "../../../lib/tabs.ts";
 import { ChatModelProviderIcon, ChatModelTargetIcon } from "./chat-model-picker-options.tsx";
 import { loadModelProviderOrder, saveModelProviderOrder } from "./model-provider-order.ts";
 
+function mergeProviderOrder(saved: readonly string[], live: readonly string[]): string[] {
+  if (saved.length === 0) {
+    return [...live];
+  }
+  const liveIds = new Set(live);
+  const savedIds = new Set(saved);
+  return [...saved.filter((id) => liveIds.has(id)), ...live.filter((id) => !savedIds.has(id))];
+}
+
 export function ChatModelProviderRail(props: {
   providers: string[];
   favorites?: boolean;
@@ -21,10 +30,7 @@ export function ChatModelProviderRail(props: {
 }) {
   const horizontal = createMediaQuery("(max-width: 640px)");
   const [order, setOrder] = createSignal(loadModelProviderOrder());
-  const providers = createMemo(() => [
-    ...order().filter((id) => props.providers.includes(id)),
-    ...props.providers.filter((id) => !order().includes(id)),
-  ]);
+  const providers = createMemo(() => mergeProviderOrder(order(), props.providers));
   const items = createMemo(() => [
     ...(props.favorites
       ? [{ id: "$favorites", label: t("chat.modelFavorites.label"), draggable: false }]

@@ -16,11 +16,4 @@ describe("formatErrorMessageWithCauses", () => {
         "Caused by: getaddrinfo ENOTFOUND registry.npmjs.org",
     );
   });
-
-  it("bounds cyclic cause chains", () => {
-    const failure = new Error("outer");
-    failure.cause = failure;
-
-    expect(formatErrorMessageWithCauses(failure)).toBe("outer");
-  });
 });

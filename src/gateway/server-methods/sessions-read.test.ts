@@ -174,10 +174,8 @@ async function listAgentIdsViaRpc(
 
 async function setAgentsConfig(agentsConfig: Record<string, unknown> | undefined) {
   testState.agentsConfig = agentsConfig;
-  const { clearConfigCache, clearRuntimeConfigSnapshot, getRuntimeConfig } =
-    await getGatewayConfigModule();
+  const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await getGatewayConfigModule();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   return getRuntimeConfig();
 }
 
@@ -331,7 +329,7 @@ afterEach(async () => {
   await closeSessionSqliteDatabasesForTest();
 });
 
-async function configureFixedSessionStore(label = "default"): Promise<string> {
+async function configureFixedSessionStore(label: string): Promise<string> {
   const storePath = path.join(requireStateDir(), `shared-sessions-${label}`, "sessions.json");
   fs.mkdirSync(path.dirname(storePath), { recursive: true });
   fs.writeFileSync(storePath, "{}\n", "utf8");

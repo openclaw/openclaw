@@ -69,29 +69,35 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          action_path=".github/actions/setup-android-toolchain/action.yml"
-          read -r trusted_mode trusted_type trusted_oid trusted_path < <(
-            git -C .mobile-release-tooling ls-tree HEAD -- "$action_path"
-          )
-          read -r candidate_mode candidate_type candidate_oid candidate_path < <(
-            git -C candidate ls-tree HEAD -- "$action_path"
-          )
-          if [[ "$trusted_mode" != "100644" || "$trusted_type" != "blob" || "$trusted_path" != "$action_path" ]]; then
-            echo "::error::Trusted Android toolchain action is not a regular committed file"
-            exit 1
-          fi
-          if [[ "$candidate_mode" != "100644" || "$candidate_type" != "blob" || "$candidate_path" != "$action_path" ]]; then
-            echo "::error::Candidate Android toolchain action is not a regular committed file"
-            exit 1
-          fi
-          trusted_blob="$RUNNER_TEMP/trusted-setup-android-toolchain.yml"
-          candidate_blob="$RUNNER_TEMP/candidate-setup-android-toolchain.yml"
-          git -C .mobile-release-tooling cat-file blob "$trusted_oid" >"$trusted_blob"
-          git -C candidate cat-file blob "$candidate_oid" >"$candidate_blob"
-          if ! cmp -s "$trusted_blob" "$candidate_blob"; then
-            echo "::error::Candidate Android toolchain action differs from trusted workflow tooling"
-            exit 1
-          fi
+          for action_file in action.yml install-packages.sh; do
+            action_path=".github/actions/setup-android-toolchain/$action_file"
+            expected_mode=100644
+            if [[ "$action_file" == install-packages.sh ]]; then
+              expected_mode=100755
+            fi
+            read -r trusted_mode trusted_type trusted_oid trusted_path < <(
+              git -C .mobile-release-tooling ls-tree HEAD -- "$action_path"
+            )
+            read -r candidate_mode candidate_type candidate_oid candidate_path < <(
+              git -C candidate ls-tree HEAD -- "$action_path"
+            )
+            if [[ "$trusted_mode" != "$expected_mode" || "$trusted_type" != "blob" || "$trusted_path" != "$action_path" ]]; then
+              echo "::error::Trusted Android toolchain action is not a regular committed file: $action_file"
+              exit 1
+            fi
+            if [[ "$candidate_mode" != "$expected_mode" || "$candidate_type" != "blob" || "$candidate_path" != "$action_path" ]]; then
+              echo "::error::Candidate Android toolchain action is not a regular committed file: $action_file"
+              exit 1
+            fi
+            trusted_blob="$RUNNER_TEMP/trusted-android-toolchain-$action_file"
+            candidate_blob="$RUNNER_TEMP/candidate-android-toolchain-$action_file"
+            git -C .mobile-release-tooling cat-file blob "$trusted_oid" >"$trusted_blob"
+            git -C candidate cat-file blob "$candidate_oid" >"$candidate_blob"
+            if ! cmp -s "$trusted_blob" "$candidate_blob"; then
+              echo "::error::Candidate Android toolchain action differs from trusted workflow tooling: $action_file"
+              exit 1
+            fi
+          done
 
   diagnose:
     needs: validate-target
@@ -164,7 +170,7 @@ jobs:
         with:
           cache-mode: off
           install-bun: "true"
-          node-version: "24.22.1"
+          node-version: "24.24.0"
 
       - name: Setup Android toolchain
         uses: ./.mobile-release-tooling/.github/actions/setup-android-toolchain

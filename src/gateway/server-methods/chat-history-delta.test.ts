@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import path from "node:path";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -10,9 +11,12 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptDisplayDelta } from "../../config/sessions/session-accessor.sqlite-history-events.test-support.js";
 import { replaceTranscriptEvents } from "../../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { recordGatewaySessionRunFailure } from "../../sessions/session-run-error.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { chatHistoryActivityBytes } from "../chat-history-budget.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
+import { projectSessionMessagePayload } from "../session-transcript-message.js";
+import { readSessionMessagesAsync } from "../session-transcript-readers.js";
 import { readChatHistoryDelta } from "./chat-history-delta.js";
 import { readChatHistoryPage } from "./chat-history-pages.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
@@ -411,6 +415,181 @@ function readTail(scope: TranscriptScope, offset?: number, max = 20) {
     ignoreCliSessionImports: true,
   });
 }
+
+it.each([
+  ["OpenClaw couldn't check your sign-in.", "MCP_AUTHORIZATION_UNAVAILABLE"],
+  ["Another sign-in is still in progress.", "refresh_contention"],
+  ["Check this setup, then retry.", undefined],
+] as const)("projects terminal recovery for %s", async (title, code) => {
+  const { scope, cursor } = await createTranscript();
+  const description = "Wait a moment, then try again.";
+  const content = code ? title + " " + description : title;
+  const cause = { provider: "openai" };
+  const presentation = code ? { title, description, recoveries: ["retry"] } : { title };
+  await appendMessage(scope, { role: "user", content: "Please help." }, "question");
+  for (const oldShape of ["pre-pr", "published"] as const) {
+    const report = {
+      customType: "run-failed-before-reply",
+      content,
+      display: true,
+      excludeFromContext: true,
+      details: {
+        runId: oldShape,
+        error: "PRIVATE_DIAGNOSTIC",
+        summaryAsTitle: true,
+        cause,
+        ...(oldShape === "published" ? { presentation: { title: content } } : {}),
+      },
+    };
+    await expect(
+      appendSessionTranscriptReport(scope, {
+        kind: "custom",
+        customTypes: [report.customType],
+        selectReport: () => report,
+      }),
+    ).resolves.toMatchObject({ ok: true });
+    const { payload } = projectSessionMessagePayload({
+      sessionKey,
+      message: { role: "custom", ...report },
+      historyDelta: true,
+    });
+    expect(payload?.message).toHaveProperty("openclawRunError", {
+      runId: oldShape,
+      summary: content,
+      summaryAsTitle: true,
+      cause,
+      presentation,
+    });
+  }
+  if (code) {
+    await recordGatewaySessionRunFailure({
+      target: scope,
+      runId: "current",
+      error: "PRIVATE_DIAGNOSTIC",
+      errorObservation: { provider: "openai", providerErrorCode: code, failoverReason: "auth" },
+    });
+  }
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  const runIds = code ? ["pre-pr", "published", "current"] : ["pre-pr", "published"];
+  const expected = runIds.map((runId) => ({
+    openclawRunError: { runId, summary: content, summaryAsTitle: true, cause, presentation },
+  }));
+  expect(page.messages.slice(1)).toMatchObject(expected);
+  expect(delta.messages.slice(1).map((envelope) => envelope.message)).toMatchObject(expected);
+  expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
+it("preserves typed recovery without replacing the title of older rewritten receipts", async () => {
+  const { scope, cursor } = await createTranscript();
+  const title = "Please try this request again later.";
+  await appendMessage(scope, { role: "user", content: "Review the notes." }, "question");
+  const expected = [];
+  for (const [failoverReason, recoveries] of [
+    ["server_error", ["retry"]],
+    ["model_not_found", ["choose_model"]],
+    ["auth", ["open_models"]],
+    ["tls_certificate", []],
+  ] as const) {
+    for (const hasTitle of [false, true]) {
+      const runId = failoverReason + String(hasTitle);
+      const cause = { provider: "openai", failoverReason };
+      await expect(
+        appendSessionTranscriptReport(scope, {
+          kind: "custom",
+          customTypes: ["run-failed-before-reply"],
+          selectReport: () => ({
+            customType: "run-failed-before-reply",
+            content: title,
+            display: true,
+            excludeFromContext: true,
+            details: {
+              runId,
+              cause,
+              summaryAsTitle: true,
+              error: "PRIVATE_DIAGNOSTIC",
+              ...(hasTitle ? { presentation: { title } } : {}),
+            },
+          }),
+        }),
+      ).resolves.toMatchObject({ ok: true });
+      expected.push({
+        runId,
+        summary: title,
+        summaryAsTitle: true,
+        cause,
+        presentation: { title, recoveries },
+      });
+    }
+  }
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  expect(
+    page.messages.slice(1).map((message) => asOptionalRecord(message)?.openclawRunError),
+  ).toEqual(expected);
+  expect(
+    delta.messages.slice(1).map((entry) => asOptionalRecord(entry.message)?.openclawRunError),
+  ).toEqual(expected);
+  expect(JSON.stringify(page.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+  expect(JSON.stringify(delta.messages)).not.toContain("PRIVATE_DIAGNOSTIC");
+});
+
+it("projects saved-login guidance without a provider cause from old and new terminal receipts", async () => {
+  const { scope, cursor } = await createTranscript();
+  const title = "This saved login isn't available.";
+  const description =
+    "Choose another login under Models in the OpenClaw app or run `openclaw configure`.";
+  const summary = `${title} ${description}`;
+  await appendMessage(scope, { role: "user", content: "Check the example project." }, "question");
+  await expect(
+    appendSessionTranscriptReport(scope, {
+      kind: "custom",
+      customTypes: ["run-failed-before-reply"],
+      selectReport: () => ({
+        customType: "run-failed-before-reply",
+        content: summary,
+        display: true,
+        excludeFromContext: true,
+        details: { runId: "legacy", error: "PRIVATE_LOGIN_DIAGNOSTIC" },
+      }),
+    }),
+  ).resolves.toMatchObject({ ok: true });
+  await recordGatewaySessionRunFailure({
+    target: scope,
+    runId: "current",
+    error: "PRIVATE_LOGIN_DIAGNOSTIC",
+    notice: summary,
+  });
+  const expected = ["legacy", "current"].map((runId) => ({
+    runId,
+    summary,
+    presentation: { title, description },
+  }));
+  const raw = await readSessionMessagesAsync(scope, { mode: "full", reason: "recovery receipts" });
+  const receipts = raw.flatMap((message) => {
+    const receipt = asOptionalRecord(message);
+    return receipt?.customType === "run-failed-before-reply" ? [receipt] : [];
+  });
+  expect(receipts).toHaveLength(2);
+  expect(receipts[0]?.details).not.toHaveProperty("presentation");
+  expect(receipts[1]?.details).toHaveProperty("presentation", { title, description });
+  const live = receipts.map(
+    (message) =>
+      projectSessionMessagePayload({ sessionKey, message, historyDelta: true }).payload?.message,
+  );
+  const page = await readTail(scope);
+  const delta = await readDelta(scope, cursor);
+  for (const messages of [
+    live,
+    page.messages.slice(1),
+    delta.messages.slice(1).map((row) => row.message),
+  ]) {
+    expect(messages.map((message) => asOptionalRecord(message)?.openclawRunError)).toEqual(
+      expected,
+    );
+    expect(JSON.stringify(messages)).not.toContain("PRIVATE_LOGIN_DIAGNOSTIC");
+  }
+});
 
 it("delivers committed failure notices once across cursor refresh", async () => {
   const { scope } = await createTranscript();

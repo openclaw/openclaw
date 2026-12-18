@@ -1,23 +1,4 @@
-/**
- * Run unchanged on base/candidate in counterbalanced order:
- * node --import ./scripts/tsx.mjs scripts/perf/worker-lifecycle-message-measure.ts timing
- * node --import ./scripts/tsx.mjs scripts/perf/worker-lifecycle-message-measure.ts allocation
- *
- * Census: one real supervisor and 48 real synthetic echo workers, labeled with
- * Team's worker mix (7 transcript, 9 code-mode, 5 git, 3 sqlite-store, 24 other).
- * These labels do not load the corresponding domain implementations. Validate
- * 100 ordered 1-KiB echoes per worker, then capture actual terminal receipts.
- *
- * Owner replay: five 5k-retirement passes in waves of 48 fresh NativeWorker
- * handles. Replay the observed receipts through a real loopback MessageChannel
- * and synchronous native-port reads. Includes handle creation, cloning, sends,
- * owner receipt handling, and release; excludes real worker startup and event
- * callback wakeups. This is owner cost, not whole-Gateway throughput or a live
- * Team rate. Allocation sampling is a separate pass and includes collected
- * objects. GC timing is authoritative only in untraced timing mode.
- */
 import assert from "node:assert/strict";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { PerformanceObserver, type PerformanceNodeEntry } from "node:perf_hooks";
@@ -31,7 +12,7 @@ import type {
   NativeWorkerRequest,
   NativeWorkerRuntime,
 } from "../../src/infra/worker-native-lifecycle.types.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const mode = process.argv[2] ?? "timing";
 assert(mode === "timing" || mode === "allocation");
@@ -225,9 +206,6 @@ async function replay(count: number) {
   assert.equal(releases - before, count);
 }
 
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
 const inspector = new Session();
 const collections: { kind: number; ms: number }[] = [];
 const observer = new PerformanceObserver((entries) => {
@@ -267,7 +245,7 @@ try {
         runs,
         iterations: iterations * runs.length,
         terminalMessages: iterations * runs.length * observed.sequence.length,
-        sampledAllocatedBytes: profile ? allocated(profile.profile.head) : undefined,
+        sampledAllocatedBytes: profile ? sumSampledHeapBytes(profile.profile.head) : undefined,
         gc: {
           count: collections.length,
           totalMs: collections.reduce((sum, entry) => sum + entry.ms, 0),

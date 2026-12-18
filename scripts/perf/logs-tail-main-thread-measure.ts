@@ -1,5 +1,3 @@
-// node --import ./scripts/tsx.mjs scripts/perf/logs-tail-main-thread-measure.ts <new fixture directory>
-// Four isolated readers: interleaved A/A controls and A/B worker comparison, UI-sized cursor polls.
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { fork } from "node:child_process";

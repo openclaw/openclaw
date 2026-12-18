@@ -133,7 +133,6 @@ it("keeps schedule/manual orchestration read-only and delegates to the reusable 
       "${{ github.event_name == 'schedule' || inputs.run_bun_global_install_smoke }}",
     update_baseline_version: "${{ inputs.update_baseline_version || 'latest' }}",
   });
-  // The Bun-only lane is Full Release Validation only: never nightly or manual Install Smoke.
   expect(delegated.with).not.toHaveProperty("run_bun_only_runtime_smoke");
   expect(readFileSync(INSTALL_SMOKE, "utf8")).not.toContain("packages: write");
 });
@@ -247,7 +246,6 @@ installer_smoke_update installer_smoke_update_image root_dockerfile_image root_d
   expect(wrongRepository.stderr).toContain(
     "job.workflow_repository must exactly match github.repository",
   );
-  // The per-job resolver must work before any harness checkout exists.
   const validIdentity = runResolver("openclaw/openclaw", "c".repeat(40));
   expect(validIdentity.status, validIdentity.stderr).toBe(0);
   expect(readFileSync(identityOutput, "utf8")).toContain(`sha=${"c".repeat(40)}\n`);
@@ -678,7 +676,7 @@ verify-upload`);
   });
   expect(step(bunConsumer, "Setup trusted release harness for Bun smoke")).toMatchObject({
     uses: "./.release-harness/.github/actions/setup-release-harness",
-    with: { "node-version": "24.22.1" },
+    with: { "node-version": "24.24.0" },
   });
   const bunVerify = step(bunConsumer, "Verify candidate payload contents");
   expect(bunVerify.env).toMatchObject({

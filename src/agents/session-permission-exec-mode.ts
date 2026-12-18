@@ -30,6 +30,17 @@ export const SESSION_PERMISSION_BY_EXEC_MODE = {
   full: "full",
 } as const satisfies Record<ExecMode, PreparedSessionPermissionPolicy["mode"]>;
 
+export function resolveEffectiveSessionReadOnly(params: {
+  sessionPermissionPolicy?: Pick<PreparedSessionPermissionPolicy, "mode">;
+  participationCeiling?: ParticipationCeiling;
+}): boolean {
+  return (
+    params.sessionPermissionPolicy?.mode === "read-only" ||
+    (params.participationCeiling !== undefined &&
+      participationPermission(params.participationCeiling) === "read-only")
+  );
+}
+
 export function resolveSessionPermissionCoreToolPolicy(
   policy: Pick<PreparedSessionPermissionPolicy, "mode">,
 ) {

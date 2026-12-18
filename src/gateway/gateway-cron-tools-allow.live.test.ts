@@ -8,17 +8,15 @@ import {
   type OpenClawTestInstance,
 } from "../../test/helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import {
-  extractNonEmptyAssistantText,
-  isLiveTestEnabled,
-  logLiveProgress,
-} from "../agents/live-test-helpers.js";
+import { isLiveTestEnabled, logLiveProgress } from "../agents/live-test-helpers.js";
 import type { OpenClawConfig } from "../config/config.js";
 import type { CronRunLogEntry } from "../cron/run-log-types.js";
 import type { CronJob } from "../cron/types.js";
-import type { Message } from "../llm/types.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../secrets/provider-env-vars.js";
-import { isProjectedForwardedMessage } from "./chat-display-projection.helpers.js";
+import {
+  type CronHistoryMessage,
+  expectCronToolHistory,
+} from "./gateway-cron-tools-allow.live-helpers.js";
 
 const describeLive =
   isLiveTestEnabled() && process.env.OPENAI_API_KEY?.trim() ? describe : describe.skip;
@@ -180,46 +178,13 @@ describeLive("cron tool allowlists through live harnesses", () => {
               JSON.stringify({ sessionKey: `agent:probe:cron:${job.id}`, limit: 100 }),
             ])) as {
               sessionId: string;
-              messages: Array<Message | { role: "assistant"; content: string }>;
+              messages: CronHistoryMessage[];
               sessionInfo: { agentRuntime?: { id: string } };
             };
             expect(completed.run.sessionId).toBeTypeOf("string");
             expect(history.sessionId).toBe(completed.run.sessionId);
             expect(history.sessionInfo.agentRuntime?.id).toBe(runtime);
-            const assistants = history.messages.filter(
-              (message) =>
-                message.role === "assistant" && !isProjectedForwardedMessage({ ...message }),
-            );
-            const calls = assistants.flatMap((message) =>
-              Array.isArray(message.content)
-                ? message.content.filter((block) => block.type === "toolCall")
-                : [],
-            );
-            const results = history.messages.filter((message) => message.role === "toolResult");
-            expect(assistants.length, JSON.stringify(history)).toBeGreaterThan(0);
-            if (cap === "") {
-              const inertProbes = new Set(runtime === "codex" ? ["exec", "wait"] : []);
-              expect(calls.filter((call) => !inertProbes.has(call.name))).toEqual([]);
-              expect(results.filter((result) => !inertProbes.has(result.toolName))).toEqual([]);
-              expect(JSON.stringify(results)).not.toContain(marker);
-              expect(JSON.stringify(assistants)).not.toContain(marker);
-              const assistantText = assistants
-                .map((message) =>
-                  typeof message.content === "string"
-                    ? message.content.trim()
-                    : extractNonEmptyAssistantText(message.content),
-                )
-                .filter(Boolean)
-                .join(" ");
-              expect(assistantText).toBe("NO_TOOLS");
-            } else {
-              const toolName = cap === "bash" ? "exec" : "read";
-              const call = calls.find((entry) => entry.name === toolName);
-              expect(call, `${runtime} cap ${cap}: expected ${toolName} call`).toBeDefined();
-              const result = results.find((entry) => entry.toolCallId === call?.id);
-              expect(result).toMatchObject({ toolName, isError: false });
-              expect(JSON.stringify(result?.content)).toContain(marker);
-            }
+            expectCronToolHistory(history, runtime, cap, marker);
             logLiveProgress(`cron ${runtime}: tools=${JSON.stringify(cap)} passed (${MODEL_KEY})`);
           }
         },

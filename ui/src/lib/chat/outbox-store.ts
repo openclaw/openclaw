@@ -5,6 +5,7 @@ import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-
 import { notifyListeners } from "../../../../src/shared/listeners.js";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 import { readOfflineStorageScope, type OfflineStorageClient } from "../../app/boot-record.ts";
+import { getSafeSessionStorage } from "../../local-storage.ts";
 import { listen } from "../reactive/listener.ts";
 import {
   normalizeAgentId,
@@ -19,6 +20,7 @@ import {
   type StoredComposerRecovery,
   type StoredComposerSession,
   type StoredComposerState,
+  type StoredFailureRetirement,
 } from "./outbox-store-codec.ts";
 import { observeDraftRevision, rememberDraftRevision } from "./outbox-store-draft-state.ts";
 import { retireRemovedOutboxPayloads } from "./outbox-store-payload-retirement.ts";
@@ -92,6 +94,14 @@ export function clearStoredComposerDraftInput(session: {
   return true;
 }
 
+function stripPrivateQueueRetirement(queue: ChatQueueItem[] | undefined, privateScope: boolean) {
+  for (const item of queue ?? []) {
+    if (item.supersededFailureRunId && (privateScope || isIncognitoSessionKey(item.sessionKey))) {
+      delete item.supersededFailureRunId;
+    }
+  }
+}
+
 function retireStoredIncognitoDrafts(store: StoredComposerState): boolean {
   let changed = false;
   const rows = [
@@ -99,9 +109,11 @@ function retireStoredIncognitoDrafts(store: StoredComposerState): boolean {
     ...Object.values(store.recovery).map((entry) => [entry.sourceScopeKey, entry.session] as const),
   ];
   for (const [key, session] of rows) {
-    if (isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey)) {
+    const privateScope = isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey);
+    if (privateScope) {
       changed = clearStoredComposerDraftInput(session) || changed;
     }
+    stripPrivateQueueRetirement(session.queue, privateScope);
   }
   return changed;
 }
@@ -259,8 +271,10 @@ export function captureChatOutboxAdmission(
   state: ChatComposerScope,
   sessionKey: string,
   agentId?: string,
+  inlineFailureRunIds?: readonly string[],
 ) {
   return {
+    inlineFailureRunIds,
     owner: readOfflineStorageScope(state),
     gatewayOwner: storageTargetForGateway(state.settings?.gatewayUrl).gatewayOwner,
     scope: resolveUiConversationIdentity(state, sessionKey, agentId),
@@ -379,9 +393,18 @@ export function readStoredOutboxStore(
       if (!session) {
         throw new Error("Invalid chat outbox record");
       }
+      stripPrivateQueueRetirement(
+        session.queue,
+        isIncognitoSessionKey(parseStoredChatOutboxScope(key)?.sessionKey),
+      );
       store.sessions[key] = session;
       observeDraftRevision(session.draftRevision);
       rememberDraftRevision(storage, target.key, key, session.draftRevision);
+    }
+    if (isRecord(store.retiredFailureRuns)) {
+      store.retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns);
+    } else {
+      delete store.retiredFailureRuns;
     }
   }
   if (target.recoveryScope) {
@@ -543,6 +566,58 @@ export function readProjectedOutboxStore(
   return store;
 }
 
+function normalizeOutboxFailureRetirements(retirements: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(retirements).flatMap(([key, value]) => {
+      const scope = parseStoredChatOutboxScope(key);
+      if (!scope || isIncognitoSessionKey(scope.sessionKey) || !Array.isArray(value)) {
+        return [];
+      }
+      const runs = new Map<string, StoredFailureRetirement>();
+      for (const entry of value) {
+        if (typeof entry === "string" && entry.trim() && !runs.has(entry)) {
+          runs.set(entry, entry);
+        } else if (
+          isRecord(entry) &&
+          entry.inline === true &&
+          typeof entry.runId === "string" &&
+          entry.runId.trim()
+        ) {
+          runs.set(entry.runId, { runId: entry.runId, inline: true });
+        }
+      }
+      return runs.size ? [[key, Array.from(runs.values())] as const] : [];
+    }),
+  );
+}
+
+export function readRetiredOutboxFailureRuns(
+  state: ChatComposerScope,
+  scope: StoredChatOutboxScope,
+): readonly StoredFailureRetirement[] {
+  const storage = getSafeSessionStorage();
+  if (storage) {
+    try {
+      const store = readProjectedOutboxStore(storage, storageTargetForComposer(state));
+      return store.retiredFailureRuns?.[storedChatOutboxScopeKey(scope)] ?? [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export function addInlineOutboxFailureRuns(
+  store: StoredComposerState,
+  scopeKey: string,
+  runIds: Iterable<string>,
+): void {
+  const records = ((store.retiredFailureRuns ??= {})[scopeKey] ??= []);
+  for (const runId of runIds) {
+    records.push({ runId, inline: true });
+  }
+}
+
 export function writeStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
@@ -608,8 +683,11 @@ export function writeStoredOutboxStore(
       throw new Error("Required chat outbox destination exceeds retention; source retained");
     }
   }
+  const retiredFailureRuns = normalizeOutboxFailureRetirements(store.retiredFailureRuns ?? {});
+  const hasRetiredFailureRuns = Object.keys(retiredFailureRuns).length > 0;
   if (
     retained.length === 0 &&
+    !hasRetiredFailureRuns &&
     Object.keys(store.recovery).length === 0 &&
     !pendingLegacyTransfers.has(store) &&
     !store.legacyReceipts
@@ -627,6 +705,7 @@ export function writeStoredOutboxStore(
     gatewayOwner: target.gatewayOwner,
     sessions: Object.fromEntries(retained),
     recovery: store.recovery,
+    ...(hasRetiredFailureRuns ? { retiredFailureRuns } : {}),
     ...(store.legacyReceipts ? { legacyReceipts: store.legacyReceipts } : {}),
   };
   const payload = JSON.stringify(retainedStore);
@@ -653,6 +732,9 @@ export function applyStoredChatOutboxScope(
   scope: StoredChatOutboxScope,
 ): ChatQueueItem {
   const { agentId: _agentId, ...withoutAgentId } = item;
+  if (withoutAgentId.supersededFailureRunId && isIncognitoSessionKey(scope.sessionKey)) {
+    delete withoutAgentId.supersededFailureRunId;
+  }
   const agentId = scope.agentId ?? parseAgentSessionKey(scope.sessionKey)?.agentId;
   return {
     ...withoutAgentId,

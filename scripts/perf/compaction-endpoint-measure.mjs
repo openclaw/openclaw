@@ -1,16 +1,10 @@
-/**
- * Endpoint admission only: 768 synthetic messages, real serializer/transport, fixed HTTP 400.
- * No network or credentials. Client reduction/persistence is covered by compact.small-context.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/compaction-endpoint-measure.mjs
- *   --root <checkout> --expect sent|skipped --mode timing|allocation --iterations 5
- * Run fresh A/A controls and serial interleaved A/B processes; do not infer live latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -92,7 +86,6 @@ configureAiTransportHost({
   },
 });
 const params = {
-  // The mid-turn precheck supplies this already computed fact in production.
   estimatedInputTokens: inputTokens,
   trigger: "budget",
   model,
@@ -112,12 +105,7 @@ requests = requestBytes = 0;
 global.gc();
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 32768);
 }
 const hostLoad = loadavg();
 const cpuStart = process.threadCpuUsage();
@@ -131,9 +119,7 @@ const cpu = process.threadCpuUsage(cpuStart);
 let allocatedBytes;
 if (values.mode === "allocation") {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const bytes = (node) =>
-    node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-  allocatedBytes = bytes(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 samples.sort((a, b) => a - b);

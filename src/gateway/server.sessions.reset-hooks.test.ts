@@ -68,7 +68,7 @@ async function withGlobalAgentSessionStore(run: (storePath: string) => Promise<v
   const { dir } = await createSessionStoreDir();
   const storeTemplate = path.join(dir, "agents", "{agentId}", "sessions", "sessions.json");
   const configPath = expectStringValue(process.env.OPENCLAW_CONFIG_PATH, "OPENCLAW_CONFIG_PATH");
-  const { clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/config.js");
+  const { clearRuntimeConfigSnapshot } = await import("../config/config.js");
   testState.sessionStorePath = storeTemplate;
   testState.sessionConfig = { scope: "global" };
   await fs.writeFile(
@@ -84,7 +84,6 @@ async function withGlobalAgentSessionStore(run: (storePath: string) => Promise<v
     "utf-8",
   );
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   try {
     await run(storeTemplate.replace("{agentId}", "work"));
   } finally {
@@ -92,7 +91,6 @@ async function withGlobalAgentSessionStore(run: (storePath: string) => Promise<v
     testState.sessionConfig = undefined;
     await fs.writeFile(configPath, "{}\n", "utf-8");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   }
 }
 
@@ -123,7 +121,7 @@ async function writeStoredSession(
   return formatSqliteSessionFileMarker({ agentId: "main", sessionId, storePath });
 }
 
-async function resetSession(key = "main") {
+async function resetSession(key: string) {
   const reset = await directSessionReq<{ ok: true; key: string }>("sessions.reset", {
     key,
     reason: "new",
@@ -148,9 +146,11 @@ async function resetWithBroadcast(key: string, connId: string) {
   return { reset, broadcast };
 }
 
-function createFromMainSession(
-  params: { emitCommandHooks?: boolean; key?: string; agentId?: string } = {},
-) {
+function createFromMainSession(params: {
+  emitCommandHooks?: boolean;
+  key?: string;
+  agentId?: string;
+}) {
   return directSessionReq<{ key: string; sessionId: string; runStarted: boolean }>(
     "sessions.create",
     {

@@ -25,6 +25,7 @@ import { t } from "../lib/reactive/i18n.ts";
 import { observeResize } from "../lib/reactive/observers.ts";
 import { projectOwner } from "../lib/reactive/projection.ts";
 import { observeWindowResize } from "../lib/reactive/window-resize.ts";
+import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { resolveUiSelectedSessionAgentId } from "../lib/sessions/session-key.ts";
 import { registerToastContainer } from "../lib/toast.ts";
 import { PluginSurface } from "../plugins/control-ui-view.solid.tsx";
@@ -104,6 +105,7 @@ export function ApplicationShell(props: {
     return () => {
       stops.forEach((stop) => stop?.());
       releaseNavDrawer?.();
+      setShellSidebarWidth(0);
     };
   });
   onSettled(() => {
@@ -467,16 +469,7 @@ export function ApplicationShell(props: {
         <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
-        <Show
-          when={
-            view().runtime.readOnlyConfig &&
-            view().uiSettings.dismissedReadOnlyConfigNotice !==
-              JSON.stringify(view().runtime.readOnlyConfig)
-              ? view().runtime.readOnlyConfig
-              : undefined
-          }
-          keyed
-        >
+        <Show when={view().readOnlyConfigNotice} keyed>
           {(notice) => (
             <InlineAlert
               tone="info"
@@ -508,6 +501,7 @@ export function ApplicationShell(props: {
         </Show>
         <main
           id="control-ui-main"
+          style={view().contentStyle}
           class={[
             "content",
             {
@@ -614,6 +608,7 @@ export function ApplicationShell(props: {
         </ShellRequestedComponent>
         <Show when={!view().sessionRoute}>
           <ShellDocks
+            onBrowserError={props.host.finishBrowserRestore}
             host={props.host}
             elements={props.host.elements}
             context={view().context}
@@ -667,7 +662,8 @@ export function ApplicationShell(props: {
                 decision: Parameters<
                   NonNullable<ShellViewHost["context"]>["overlays"]["decideApproval"]
                 >[0],
-              ) => view().context.overlays.decideApproval(decision, approvalId),
+                note?: string,
+              ) => view().context.overlays.decideApproval(decision, approvalId, undefined, note),
             }}
           />
         </ShellRequestedComponent>
@@ -705,7 +701,18 @@ export function ApplicationShell(props: {
     <>
       <Show when={(props.host.navigationRevision(), view(), {})} keyed>
         {(_view) => {
-          onSettled(() => props.host.commitRenderedPresentation(view()));
+          onSettled(() => {
+            const shell = view();
+            setShellSidebarWidth(
+              shell.mobileNavLayout || shell.nativeEmbed || shell.onboarding
+                ? 0
+                : shell.navCollapsed
+                  ? shell.railWidth
+                  : shell.expandedNavWidth,
+              shell.browserRestoreWidth,
+            );
+            props.host.commitRenderedPresentation(shell);
+          });
           return null;
         }}
       </Show>

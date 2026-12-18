@@ -1,8 +1,5 @@
-// Catalog refresh owner microbenchmark: 40 plugins, native-admission overlays, 100 calls/batch.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/installed-plugin-index-fingerprint-measure.ts
-// [--allocation]. Run the same script on base/candidate; CPU and allocation passes are separate.
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { fingerprintPreparedModelCatalogPluginContext } from "../../src/agents/prepared-model-catalog-fingerprints.js";
 import { createPreparedModelCatalogWorkerInput } from "../../src/agents/prepared-model-catalog-worker.js";
@@ -11,7 +8,7 @@ import { captureRuntimeConfig } from "../../src/config/runtime-source-projection
 import { createPluginCache, withPluginCache } from "../../src/plugins/plugin-cache.js";
 import { finalizePluginMetadataSnapshot } from "../../src/plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const allocation = process.argv.includes("--allocation");
 const calls = 2000;
@@ -82,9 +79,7 @@ await withPluginCache(cache, async () => {
   let bytesPerCall: number | undefined;
   if (allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    bytesPerCall = sum(profile.head) / calls;
+    bytesPerCall = sumSampledHeapBytes(profile.head) / calls;
     inspector.disconnect();
   }
   console.log(

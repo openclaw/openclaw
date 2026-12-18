@@ -1,16 +1,6 @@
-/**
- * Whole-owner report benchmark; synthetic state, no provider calls or Gateway.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/quadratic-report-measure.ts \
- *   --case prompt --mode timing --iterations 2000
- * Use --case plugins for 40 decision providers; prompt uses 400 tools from 40 plugins.
- * Repeat alternating revisions, then use --mode allocation for a separate sampled pass.
- * --owner /absolute/path/to/owner.ts selects an alternate owner module (same export contract).
- * Allocation sampling includes collected objects. Sampled CPU/GC are context only.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -22,7 +12,7 @@ import type { buildSystemPromptReport } from "../../src/agents/system-prompt-rep
 import type { ToolSearchCatalogEntry } from "../../src/agents/tool-search-types.js";
 import type { AnyAgentTool } from "../../src/agents/tools/common.js";
 import type { buildAllPluginInspectReports } from "../../src/plugins/status.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const { values } = parseArgs({
@@ -148,9 +138,7 @@ try {
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     inspector.disconnect();
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   await nextTurn();
   await nextTurn();
@@ -182,7 +170,6 @@ try {
       memoryAfter,
       hostLoadBefore,
       hostLoadAfter,
-      // Host generation IDs and the isolated workspace path vary between processes.
       outputDigest: createHash("sha256")
         .update(
           JSON.stringify(output, (key, value: unknown) =>

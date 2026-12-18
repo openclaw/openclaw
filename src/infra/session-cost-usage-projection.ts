@@ -34,6 +34,7 @@ export type UsageCostRollupRowSource = {
   readBody: (row: SessionCostUsageRollupRow) => Uint8Array | null | Promise<Uint8Array | null>;
   onInvalidBody: (key: string) => void;
   readEntry?: (row: SessionCostUsageRollupRow) => Promise<UsageCostRollupEntry | null | undefined>;
+  readDirectEntry?: (filePath: string) => UsageCostRollupEntry | undefined;
   remainingRows: Iterable<SessionCostUsageRollupRow>;
   deferredPaths?: ReadonlySet<string>;
   deferredMetadata?: ReadonlyMap<string, SessionCostUsageDeferredMetadata>;
@@ -140,6 +141,30 @@ function createRollupProjectionReader(
       requests: readonly Request[],
       freshnessFile?: UsageCostTranscriptFile,
     ) {
+      const direct = params.readDirectEntry?.(filePath);
+      if (direct) {
+        const row = params.readRow(filePath);
+        latestScan = Math.max(latestScan, direct.scannedAt);
+        const fresh = freshnessFile
+          ? isUsageCostRollupFresh({ checkpoint: direct.checkpoint, file: freshnessFile })
+          : undefined;
+        const usable = requests.filter(({ file }) =>
+          canUseUsageCostRollupForPartial({ checkpoint: direct.checkpoint, file }),
+        );
+        const entry =
+          usable.length > 0
+            ? row && params.readEntry
+              ? await params.readEntry(row)
+              : direct
+            : undefined;
+        return {
+          fresh,
+          checkpoint: direct.checkpoint,
+          entry,
+          requests: usable,
+          invalidBody: false,
+        };
+      }
       const row = params.readRow(filePath);
       const envelope = readEnvelope(row);
       const metadata = envelope ?? params.deferredMetadata?.get(filePath);

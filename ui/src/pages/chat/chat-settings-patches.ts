@@ -1,5 +1,8 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
+import { t } from "../../i18n/index.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import type {
   SessionCapability,
   SessionPatch,
@@ -93,6 +96,11 @@ export function getPendingChatPickerPatch(
 ): Promise<boolean> | undefined {
   const patchKey = resolveChatPickerPatchKey(host, sessionKey, agentId);
   return pendingChatPickerPatches.get(host.sessions)?.get(patchKey)?.ready;
+}
+
+export function formatChatSettingError(key: string, error: unknown): string {
+  const message = formatUiError(error);
+  return message && isGatewayAccessDeniedError(error) ? message : t(key, { error: message });
 }
 
 export function patchChatSessionSettings(

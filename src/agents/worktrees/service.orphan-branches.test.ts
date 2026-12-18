@@ -21,6 +21,7 @@ import {
   makeWorktreeRecord,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
+  waitForRetiredCheckoutCleanup,
 } from "./service.test-support.js";
 
 describe("managed orphan branch cleanup", () => {
@@ -115,6 +116,64 @@ describe("managed orphan branch cleanup", () => {
     ]);
   });
 
+  const expiredSnapshotWithStrayBranch = async (retainAttached: boolean) => {
+    if (retainAttached) {
+      await materialize("attached");
+    }
+    const recoveryRefs = () => git(repo, "for-each-ref", "--format=%(refname)", "refs/openclaw/");
+    const baseline = await recoveryRefs();
+    const expired = await materialize("expired");
+    await service.remove({ id: expired.id, reason: "archive" });
+    await updateRegistryWorktree(env, expired.id, {
+      removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
+    });
+    await closeOpenClawStateDatabaseAsync();
+    expect(await recoveryRefs()).not.toBe(baseline);
+    await git(repo, "branch", "openclaw/orphan");
+    const writable = new ManagedWorktreeService({
+      env,
+      getConfig: () => ({
+        worktreeAcceleration: false,
+        agents: {
+          entries: {
+            main: { workspace: repo, sandbox: { mode: "all", workspaceAccess: "rw" } },
+          },
+        },
+      }),
+    });
+    const execute = vi.spyOn(gitExec, "executeGitCommand");
+    const inventoried = () =>
+      execute.mock.calls.some(
+        ([cwd, args]) =>
+          path.resolve(cwd) === path.resolve(repo) && args.includes("refs/heads/openclaw/"),
+      );
+    return { recoveryRefs, baseline, writable, inventoried };
+  };
+
+  it("skips automatic branch inventory but retires expired snapshots in a source a sandbox can write", async () => {
+    const { recoveryRefs, baseline, writable, inventoried } =
+      await expiredSnapshotWithStrayBranch(true);
+
+    expect((await writable.gc({ automatic: true })).snapshotsPruned).toBe(1);
+    expect(await recoveryRefs()).toBe(baseline);
+    expect(inventoried()).toBe(false);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("openclaw/orphan");
+
+    await writable.gc();
+    expect(inventoried()).toBe(true);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("");
+  });
+
+  it("cleans stray branches before retiring the last expired record of a source a sandbox can write", async () => {
+    const { recoveryRefs, baseline, writable, inventoried } =
+      await expiredSnapshotWithStrayBranch(false);
+
+    expect((await writable.gc({ automatic: true })).snapshotsPruned).toBe(1);
+    expect(await recoveryRefs()).toBe(baseline);
+    expect(inventoried()).toBe(true);
+    expect(await git(repo, "branch", "--list", "openclaw/orphan")).toBe("");
+  });
+
   it("revalidates caller authority after awaited Git admission", async () => {
     await git(repo, "branch", "openclaw/late");
     const reached = createDeferred();
@@ -202,12 +261,14 @@ describe("managed orphan branch cleanup", () => {
       const record = await materialize(`churn-${index}`);
       await service.remove({ id: record.id, reason: "archive" });
       expect(await git(repo, "branch", "--list", record.branch)).toBe("");
+      await waitForRetiredCheckoutCleanup(record);
       await updateRegistryWorktree(env, record.id, {
         removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
       });
     }
     expect((await refs()).split("\n").length).toBe(before.split("\n").length + 3);
-    expect((await service.gc()).snapshotsPruned).toBe(3);
+    const result = await service.gc();
+    expect(result.snapshotsPruned, JSON.stringify(result)).toBe(3);
     expect(await refs()).toBe(before);
   });
 

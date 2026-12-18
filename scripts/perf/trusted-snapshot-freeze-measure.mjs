@@ -1,15 +1,3 @@
-/**
- * Trusted snapshot owner cost, including a replica-style republished participant
- * array with one new tail, fresh decoded entries, and retained-root cache hits.
- * node --expose-gc scripts/perf/trusted-snapshot-freeze-measure.mjs \
- *   --owner ./src/shared/immutable-data.ts --mode timing --operations 5000
- * Repeat base/candidate then candidate/base, five times; repeat --mode allocation
- * separately (collected allocations included). Use unchanged tooling in both arms.
- * Accept less allocation/CPU with identical deep immutability, cycle handling,
- * and identity. Fresh decode must not regress. This measures the freezer, not RPC
- * latency or whole-Gateway throughput. Fixtures use 64 retained participant facts
- * and a 32 KiB skills prompt; setup and warmup are excluded from measurement.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -18,6 +6,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -67,12 +56,7 @@ for (const [workload, run] of Object.entries(workloads)) {
   await setImmediate();
   const profiler = values.mode === "allocation" ? new Session() : undefined;
   if (profiler) {
-    profiler.connect();
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(profiler, 1024);
   }
   const pauses = [];
   const observer = new PerformanceObserver((list) => pauses.push(...list.getEntries()));
@@ -90,8 +74,7 @@ for (const [workload, run] of Object.entries(workloads)) {
   observer.disconnect();
   let sampledBytes;
   if (profiler) {
-    const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await profiler.post("HeapProfiler.stopSampling"));
     profiler.disconnect();
   }
   console.log(

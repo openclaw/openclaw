@@ -6,6 +6,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -81,12 +82,7 @@ try {
     globalThis.gc();
     const inspector = values.mode === "allocation" ? new Session() : undefined;
     if (inspector) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 512,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 512);
     }
     const hostLoad = loadavg();
     const cpu = process.threadCpuUsage();
@@ -97,9 +93,7 @@ try {
     let sampledAllocationBytes;
     if (inspector) {
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      const sum = (node) =>
-        node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-      sampledAllocationBytes = sum(profile.head);
+      sampledAllocationBytes = sumSampledHeapBytes(profile.head);
       inspector.disconnect();
     }
     console.log(
