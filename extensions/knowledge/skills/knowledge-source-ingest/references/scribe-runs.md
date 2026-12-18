@@ -117,12 +117,17 @@ path. In a sandboxed session `knowledge_attach_file` is refused: retain with
      received.
    - **Threads.** Slack history does not show an old root again when it gets a
      new reply, so threads are read by root. Read every thread whose root is in
-     the history read and has `reply_count` above 0; every thread with an entry
-     whose newest reply is less than 14 days old; and up to 10 more threads
-     with entries, those read longest ago. On a channel's first read, read at
-     most 10 new-root threads in this run and record an unread-root placeholder
-     for every root left for later runs, as described in step 2. The channel
-     may be published and finished while those roots remain outstanding.
+     the history read, has `reply_count` above 0, and already has an ingested
+     entry with a `newest` reply; every thread with an ingested entry whose
+     newest reply is less than 14 days old; and up to 10 more threads with
+     ingested entries, those read longest ago. Roots without an ingested entry
+     are bounded to 10 per run on every run, not only a channel's first read:
+     new roots in the history read and unread-root placeholders from earlier
+     runs share that limit. Read at most 10 of them, those read longest ago
+     first (a root with no entry counts as never read), and record an
+     unread-root placeholder for every root left for later runs, as described
+     in step 2. The channel may be published and finished while those roots
+     remain outstanding.
      `read` with `threadId` set
      to the root `ts` and `after` set to 3 days before its newest ingested
      reply (or the root `ts` for a new thread). Replies come oldest first: while

@@ -329,5 +329,6 @@ it("keeps Slack scribe guidance safe for Slackbot DMs, workspace staging and ret
   expect(slackText).toContain("knowledge_attach_file");
   expect(slackText).toContain("Hidden helper sub-agents lose the `message` tool");
   expect(slackText).toContain("unread-root placeholder");
+  expect(slackText).toContain("unread-root placeholders from earlier runs share that limit");
   expect(slackText).toContain("`channel_not_found` or `not_in_channel`");
 });
