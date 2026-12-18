@@ -84,47 +84,69 @@ describe("supervised gateway lock recovery", () => {
     expect(clock.now()).toBe(300_000);
   });
 
-  it.each(["launchd", "systemd"] as const)(
-    "handles a healthy %s-supervised gateway",
-    async (supervisor) => {
-      const message =
-        supervisor === "launchd"
-          ? "gateway already running"
-          : "another gateway instance is already listening";
-      const startLoop = rejectLoop(new GatewayLockError(message));
-      const probeHealth = vi.fn(async () => true);
-      const failure = await recover({ startLoop, probeHealth, supervisor }).catch(
-        (error: unknown) => error,
-      );
-      if (supervisor === "systemd") {
-        expect(testing.resolveGatewayLockErrorExitCode(failure)).toBe(78);
-      } else {
-        expect(failure).toBeUndefined();
-      }
-    },
-  );
+  // The listener's EADDRINUSE cause marks a port collision on Node (real errno) and on Bun
+  // (errno 0, whose message names more than one possible cause).
+  const portCollision = (message: string, errno: number) =>
+    new GatewayLockError(
+      message,
+      Object.assign(new Error("listen"), { code: "EADDRINUSE", errno }),
+    );
+  it.each([
+    ["launchd", new GatewayLockError("gateway already running")],
+    [
+      "systemd",
+      portCollision("another gateway instance is already listening on ws://127.0.0.1:18789", -48),
+    ],
+    [
+      "systemd",
+      portCollision(
+        "gateway could not listen on ws://127.0.0.1:18789: the port is already in use, or 127.0.0.1 is not an address on this computer",
+        0,
+      ),
+    ],
+  ] as const)("handles a healthy %s-supervised gateway", async (supervisor, error) => {
+    const startLoop = rejectLoop(error);
+    const probeHealth = vi.fn(async () => true);
+    const failure = await recover({ startLoop, probeHealth, supervisor }).catch(
+      (failed: unknown) => failed,
+    );
+    if (supervisor === "systemd") {
+      expect(testing.resolveGatewayLockErrorExitCode(failure)).toBe(78);
+    } else {
+      expect(failure).toBeUndefined();
+    }
+  });
 
-  it.each(["embedded owner", "SQLITE_IOERR"])(
-    "does not retry or probe health for %s",
-    async (code) => {
-      const error =
-        code === "embedded owner"
-          ? new GatewayLockError(
-              "another embedded OpenClaw state writer is active (pid 123); lock timeout after 5000ms",
-            )
-          : new GatewayLockError(
-              "failed to acquire gateway state ownership",
-              Object.assign(new Error("storage unavailable"), { code }),
-            );
-      const startLoop = rejectLoop(error);
-      const probeHealth = vi.fn(async () => true);
-      const clock = createClock();
-      await expect(recover({ startLoop, probeHealth })).rejects.toBe(error);
-      expect(startLoop).toHaveBeenCalledOnce();
-      expectCallCount(0, probeHealth, clock.sleep);
-      expect(testing.resolveGatewayLockErrorExitCode(error)).toBe(1);
-    },
-  );
+  it.each([
+    [
+      "embedded owner",
+      new GatewayLockError(
+        "another embedded OpenClaw state writer is active (pid 123); lock timeout after 5000ms",
+      ),
+    ],
+    [
+      "SQLITE_IOERR",
+      new GatewayLockError(
+        "failed to acquire gateway state ownership",
+        Object.assign(new Error("storage unavailable"), { code: "SQLITE_IOERR" }),
+      ),
+    ],
+    [
+      "an MCP App sandbox port collision",
+      portCollision(
+        "MCP App sandbox could not listen on http://127.0.0.1:18790: the port is already in use, or 127.0.0.1 is not an address on this computer",
+        0,
+      ),
+    ],
+  ] as const)("does not retry or probe health for %s", async (_reason, error) => {
+    const startLoop = rejectLoop(error);
+    const probeHealth = vi.fn(async () => true);
+    const clock = createClock();
+    await expect(recover({ startLoop, probeHealth })).rejects.toBe(error);
+    expect(startLoop).toHaveBeenCalledOnce();
+    expectCallCount(0, probeHealth, clock.sleep);
+    expect(testing.resolveGatewayLockErrorExitCode(error)).toBe(1);
+  });
 
   it("bounds supervised retries when the existing gateway stays unhealthy", async () => {
     const clock = createClock();

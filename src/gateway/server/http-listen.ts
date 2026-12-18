@@ -56,11 +56,19 @@ export async function listenGatewayHttpServer(params: {
       });
       return;
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
+      const { code, errno } = err as NodeJS.ErrnoException;
       if (code === "EADDRINUSE" && attempt < maxRetries) {
         await closeServerQuietly(httpServer);
         await sleep(EADDRINUSE_RETRY_INTERVAL_MS);
         continue;
+      }
+      // Bun's http.Server reports EADDRINUSE with errno 0 both for a port in use and for an
+      // address this host does not have, so only a real OS errno names the cause.
+      if (code === "EADDRINUSE" && errno === 0) {
+        throw new GatewayLockError(
+          `${serviceName} could not listen on ${endpointScheme}://${bindHost}:${port}: the port is already in use, or ${bindHost} is not an address on this computer`,
+          err,
+        );
       }
       if (code === "EADDRINUSE") {
         throw new GatewayLockError(

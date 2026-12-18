@@ -9,14 +9,18 @@ const sleepMock = vi.hoisted(() => vi.fn(async (_ms: number) => {}));
 // mock-isolation: Control retry timing without loading unrelated utility dependencies.
 vi.mock("../../utils.js", () => ({ sleep: (ms: number) => sleepMock(ms) }));
 
-function createFakeHttpServer(errors: string[], closeFailure?: "callback" | "throw") {
+function createFakeHttpServer(
+  errors: string[],
+  closeFailure?: "callback" | "throw",
+  errno?: number,
+) {
   return new (class extends EventEmitter {
     public closeCalls = 0;
     listen() {
       const code = errors.shift();
       setImmediate(() => {
         if (code) {
-          this.emit("error", Object.assign(new Error(code), { code }));
+          this.emit("error", Object.assign(new Error(code), { code, errno }));
         } else {
           this.emit("listening");
         }
@@ -92,4 +96,22 @@ it.each([
   if (!retry) {
     expect(sleepMock).not.toHaveBeenCalled();
   }
+});
+
+it.each([
+  [
+    0,
+    "gateway could not listen on ws://192.0.2.1:18789: the port is already in use, or 192.0.2.1 is not an address on this computer",
+  ],
+  [-48, "another gateway instance is already listening on ws://192.0.2.1:18789"],
+] as const)("names the bind failure for EADDRINUSE errno %s", async (errno, message) => {
+  const fake = createFakeHttpServer(Array<string>(21).fill("EADDRINUSE"), undefined, errno);
+  await expect(
+    listenGatewayHttpServer({
+      httpServer: fake as unknown as HttpServer,
+      bindHost: "192.0.2.1",
+      port: 18789,
+    }),
+  ).rejects.toThrow(message);
+  expect(sleepMock).toHaveBeenCalledTimes(20);
 });

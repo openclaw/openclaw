@@ -73,7 +73,12 @@ it("releases the loopback alias when the selected bind fails", async () => {
       host: "192.0.2.1",
       auth: { mode: "token", token: "test-token" },
     }),
-  ).rejects.toThrow(`ws://192.0.2.1:${portClaim.port}`);
+  ).rejects.toThrow(
+    // Node reports the real EADDRNOTAVAIL; Bun's http.Server reports EADDRINUSE with errno 0.
+    process.versions.bun
+      ? `gateway could not listen on ws://192.0.2.1:${portClaim.port}: the port is already in use, or 192.0.2.1 is not an address on this computer`
+      : `failed to bind gateway socket on ws://192.0.2.1:${portClaim.port}`,
+  );
 
   await expect(
     tryListenOnPort({ host: "127.0.0.1", port: portClaim.port, exclusive: true }),
