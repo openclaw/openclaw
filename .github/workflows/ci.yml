@@ -4195,9 +4195,12 @@ jobs:
           shopt -s nullglob
           evaluation_status=0
           for capture in "$OBSERVATION_ROOT"/*/observations.json; do
-            if ! "${prefix[@]}" node scripts/ci-adaptive-evaluate.mjs --input "$capture" --output "${capture%/*}/evaluation.json"; then
-              evaluation_status=1
+            report="${capture%/*}/evaluation.json"
+            if "${prefix[@]}" node scripts/ci-adaptive-evaluate.mjs --input "$capture" --output "$report.tmp" && mv -- "$report.tmp" "$report"; then
+              continue
             fi
+            rm -f -- "$report.tmp"
+            evaluation_status=1
           done
           exit "$evaluation_status"
 

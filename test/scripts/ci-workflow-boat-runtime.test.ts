@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -94,6 +94,7 @@ it.each(
   writeExecutable(path.join(bin, "node"), [
     "#!/bin/bash",
     'printf "node %s\\n" "$*" >> "$CALLS"',
+    'if [[ "$1" == "scripts/ci-adaptive-evaluate.mjs" ]]; then printf partial > "${@: -1}"; fi',
     "exit 7",
   ]);
   writeExecutable(path.join(bin, "setpriv"), [
@@ -127,9 +128,11 @@ it.each(
   expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
     ...(route.boat ? ["setpriv --inh-caps=-dac_read_search --ambient-caps=-dac_read_search"] : []),
     evaluates
-      ? `node scripts/ci-adaptive-evaluate.mjs --input ${observationRoot}/node/observations.json --output ${observationRoot}/node/evaluation.json`
+      ? `node scripts/ci-adaptive-evaluate.mjs --input ${observationRoot}/node/observations.json --output ${observationRoot}/node/evaluation.json.tmp`
       : "node --import tsx scripts/ci-run-node-test-shard.mts",
   ]);
+  expect(readFileSync(path.join(observationRoot, "node/observations.json"), "utf8")).toBe("{}");
+  expect(readdirSync(path.join(observationRoot, "node"))).toEqual(["observations.json"]);
 });
 
 it.each(["extensions-batch", "extension-file-shard"])(
