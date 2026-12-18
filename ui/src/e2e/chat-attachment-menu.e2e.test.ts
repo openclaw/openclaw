@@ -193,7 +193,7 @@ suite.define(() => {
           message: "Keep this caption",
           attachments: [
             {
-              type: "audio",
+              type: "native-audio",
               origin: "file",
               fileName: expect.stringMatching(/\.wav$/u),
               mimeType: "audio/wav",

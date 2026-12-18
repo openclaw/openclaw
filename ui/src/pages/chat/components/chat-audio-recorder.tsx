@@ -1,3 +1,4 @@
+import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
 import { createSignal, onSettled, Show } from "solid-js";
 import { loadSettings } from "../../../app/settings.ts";
 import "../../../components/modal-dialog.tsx";
@@ -58,7 +59,7 @@ export function AudioRecorder(props: {
   const start = async () => {
     const limits = props.controls.attachmentLimits;
     const bytes = attachmentReservationBytes(
-      Infinity,
+      MAX_AUDIO_BYTES,
       "audio/wav",
       limits,
       (limits?.maxBatchBytes ?? Infinity) - stagedAttachmentBytes(props.controls),

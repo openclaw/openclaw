@@ -25,7 +25,7 @@ export function restoreChatApiAttachments(attachments?: readonly unknown[]): Cha
         id: generateUUID(),
         dataUrl: `data:${mimeType};base64,${content}`,
         mimeType,
-        ...(attachment.type === "audio" && mimeType === "audio/wav"
+        ...(attachment.type === "native-audio" && mimeType === "audio/wav"
           ? { recordedAudio: true as const }
           : {}),
         ...(attachment.origin === "paste" || attachment.origin === "file"

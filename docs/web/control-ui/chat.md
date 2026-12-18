@@ -142,7 +142,7 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Choose **+ → Record audio**. Select **Stop recording** to attach the clip to your draft. Play it back, remove it, or select **Send**. **Cancel** discards the recording. Recording stops at the attachment size limit.
+Choose **+ → Record audio**. Select **Stop recording** to attach the clip to your draft. Play it back, remove it, or select **Send**. **Cancel** discards the recording. Recording stops at 16 MiB or the remaining attachment limit, whichever is smaller.
 
 Choose a model whose Responses endpoint accepts audio input. The model receives the WAV file and any text you type, not a transcript. If you select a voice note transcriber, the chat can show a caption with the clip. You can send a recording without a transcriber.
 
