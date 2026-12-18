@@ -17,7 +17,7 @@ and write flow. Inputs retained for a deferred plugin migration remain untouched
 until their owner can migrate them.
 
 Routine imports use normal startup database admission. A current agent database
-with a usable clean-close seal can import legacy sessions during startup. If
+can import legacy sessions during startup. If
 verification is still needed, the Gateway logs the pending import and can serve
 while the background integrity check runs. The import leaves its source files
 in place until verification and settlement. An empty session index with no

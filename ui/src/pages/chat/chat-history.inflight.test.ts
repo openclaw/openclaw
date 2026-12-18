@@ -8,6 +8,7 @@ import {
   projectAgentToolActivity,
 } from "../../../../src/infra/agent-activity-events.js";
 import { jsonUtf8Bytes } from "../../../../src/infra/json-utf8-bytes.js";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import type { ChatHistoryDeltaResult, ChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -735,7 +736,10 @@ describe("chat history run ownership recovery", () => {
     };
   }
 
-  async function loadMissedTerminal(next: ChatHistoryResult) {
+  async function loadMissedTerminal(
+    next: ChatHistoryResult,
+    abortResponse: unknown = { aborted: false },
+  ) {
     const initial = activeSnapshot("run-missed-terminal", "The old response.");
     initial.sessionInfo!.sessionId = "same-session";
     initial.deltaCursor = "before";
@@ -747,7 +751,8 @@ describe("chat history run ownership recovery", () => {
     };
     const request = makeRequestMock({
       "chat.history": delta,
-      "chat.abort": { aborted: false },
+      "chat.abort": abortResponse,
+      "sessions.abort": abortResponse,
     }).mockResolvedValueOnce(initial);
     const state = createState(initial);
     state.client = createTestGatewayClient(request);
@@ -799,6 +804,103 @@ describe("chat history run ownership recovery", () => {
       ["chat.abort", { sessionKey: "main", runId: "run-missed-terminal", userInitiated: true }],
       ["chat.abort", { sessionKey: "main", runId: "run-current", userInitiated: true }],
     ]);
+  });
+
+  it.each(["completed", "replacement"] as const)(
+    "reconciles a session Stop without a run ID from %s history",
+    async (outcome) => {
+      const next =
+        outcome === "completed"
+          ? idleHistory("run-missed-terminal")
+          : activeSnapshot("run-current", "The current response.");
+      next.sessionInfo!.sessionId = "same-session";
+      const { state, request } = await loadMissedTerminal(next, {
+        ok: true,
+        status: "aborted",
+        abortedRunId: null,
+      });
+      state.chatMessage = "Keep this draft";
+      Object.assign(state, { refreshCurrentChat: () => loadChatHistory(state) });
+
+      await handleAbortChat(state, { preserveDraft: true, scope: "session" });
+
+      expect(request.mock.calls.filter(([method]) => method.endsWith(".abort"))).toEqual([
+        ["sessions.abort", { key: "main", userInitiated: true }],
+      ]);
+      expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(2);
+      expect(state.chatRunId).toBe(outcome === "completed" ? null : "run-current");
+      expect(state.chatStream).toBe(outcome === "completed" ? null : "The current response.");
+      expect(state.chatMessage).toBe("Keep this draft");
+    },
+  );
+
+  it("issues a post-Stop read without cancelling a sibling pane's older request", async () => {
+    const initial = activeSnapshot("run-missed-terminal", "Old response");
+    initial.sessionInfo!.sessionId = "same-session";
+    const stale = createDeferred<ChatHistoryResult>();
+    const refreshStarted = createDeferred();
+    let historyReads = 0;
+    const request = makeRequestMock({
+      "chat.history": () => {
+        historyReads++;
+        return historyReads <= 2
+          ? initial
+          : historyReads === 3
+            ? stale.promise
+            : idleHistory("run-missed-terminal");
+      },
+      "sessions.abort": { ok: true, status: "aborted", abortedRunId: null },
+    });
+    const client = createTestGatewayClient(request);
+    const first = createState(initial);
+    const second = createState(initial);
+    first.client = client;
+    second.client = client;
+    second.sessions = first.sessions;
+    await loadChatHistory(first);
+    await loadChatHistory(second);
+    second.chatMessage = "Keep this draft";
+    second.refreshCurrentChat = () => {
+      const pending = loadChatHistory(second, { supersedeInFlight: true, fresh: true });
+      refreshStarted.resolve();
+      return pending.then(() => undefined);
+    };
+    let firstReadFinished = false;
+    const olderRead = loadChatHistory(first).finally(() => {
+      firstReadFinished = true;
+    });
+    const stopped = handleAbortChat(second, { preserveDraft: true, scope: "session" });
+    try {
+      await refreshStarted.promise;
+      await vi.waitFor(() => expect(historyReads).toBe(4));
+      await stopped;
+      expect(firstReadFinished).toBe(false);
+      expect(first.chatRunId).toBe("run-missed-terminal");
+      expect(second.chatRunId).toBeNull();
+      expect(second.chatMessage).toBe("Keep this draft");
+      expect(request.mock.calls.filter(([method]) => method.endsWith(".abort"))).toEqual([
+        ["sessions.abort", { key: "main", userInitiated: true }],
+      ]);
+    } finally {
+      stale.resolve(initial);
+      await Promise.all([olderRead, stopped]);
+    }
+  });
+
+  it("shares concurrent ordinary refreshes across panes", async () => {
+    const history = idleHistory("run-missed-terminal");
+    const { state: first, request, response } = delayed(history);
+    const second = createState(history);
+    second.client = first.client;
+    second.sessions = first.sessions;
+    const firstRead = loadChatHistory(first, { supersedeInFlight: true });
+    const secondRead = loadChatHistory(second, { supersedeInFlight: true });
+    try {
+      expect(request).toHaveBeenCalledOnce();
+    } finally {
+      response.resolve(history);
+      await Promise.all([firstRead, secondRead]);
+    }
   });
 
   it.each([

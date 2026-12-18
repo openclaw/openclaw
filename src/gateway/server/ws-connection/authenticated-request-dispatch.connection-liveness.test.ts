@@ -1,5 +1,5 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createDeferredCore } from "../../../shared/deferred.js";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 import { createTestGatewayScheduler } from "../../../test-utils/gateway-scheduler-clock.js";
 import { createGatewayConnectionState } from "../../server-connection-state.js";
 import type { GatewayRequestOptions } from "../../server-methods/types.js";
@@ -38,11 +38,9 @@ it.each(["sessions.subscribe", "sessions.messages.subscribe", "sessions.observer
     const visibility = method === "sessions.observer.visibility";
     const messages = method === "sessions.messages.subscribe";
     const params = visibility ? { visible: true } : messages ? { key: "agent:main:main" } : {};
-    const held = createDeferredCore();
-    const started = createDeferredCore();
+    const gate = createEnteredGate();
     runtime.beforeHandler.mockReset().mockImplementation(() => {
-      started.resolve();
-      return held.promise;
+      return gate.hold();
     });
     const scheduler = createTestGatewayScheduler();
     const state = createGatewayConnectionState({ scheduler, bootId: "late", cfg: {} });
@@ -63,13 +61,13 @@ it.each(["sessions.subscribe", "sessions.messages.subscribe", "sessions.observer
     });
     const run = harness.dispatcher.dispatch({ type: "req", id: method, method, params }, client);
     try {
-      await started.promise;
+      await gate.entered;
       expect(runtime.beforeHandler).toHaveBeenCalledOnce();
       state.clients.delete(client);
       state.sessionEventSubscribers.unsubscribe(client.connId);
       state.sessionMessageSubscribers.unsubscribeAll(client.connId);
     } finally {
-      held.resolve();
+      gate.release();
       await run;
     }
     expect(await harness.awaitResponseFrame(method)).toMatchObject(

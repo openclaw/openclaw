@@ -4,7 +4,7 @@ import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js
 import type { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
-import { clearCronJobActive } from "../active-jobs.js";
+import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { cronEventPayload } from "../event-source.js";
 import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
@@ -357,6 +357,7 @@ export async function launchCronRun(
     [
       {
         ...result,
+        manualRun: options.source === "manual" && !options.event,
         unreadNoticeThroughMs: activeJobMarker?.unreadNoticeThroughMs,
         exposedNoticeThroughMs: activeJobMarker?.exposedNoticeThroughMs,
         jobId: entry.job.id,
@@ -389,7 +390,15 @@ export async function launchCronRun(
       },
     },
   );
-  if (!manual && finalized.length && !pending.batch.notified) {
+  if (
+    !manual &&
+    !pending.batch.notified &&
+    (finalized.length ||
+      (result.executionSettlement &&
+        result.isolatedAgentSetupTimeout &&
+        (!state.stopped || state.handedOver) &&
+        isCronActiveJobMarkerCurrent(activeJobMarker)))
+  ) {
     pending.batch.notified = maybeNotifyIsolatedAgentSetupTimeout(state, {
       ...result,
       jobId: entry.job.id,
@@ -397,5 +406,12 @@ export async function launchCronRun(
     });
   }
   pending.removeCancellation?.();
-  pending.completion.resolve({ ok: true, ran: true });
+  if (options.runId && !options.terminalTracker?.emitted && pending.receiptSettlement) {
+    void pending.receiptSettlement.then(
+      () => pending.completion.resolve({ ok: true, ran: true }),
+      (error: unknown) => pending.completion.reject(error),
+    );
+  } else {
+    pending.completion.resolve({ ok: true, ran: true });
+  }
 }
