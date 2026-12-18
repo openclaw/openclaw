@@ -1010,6 +1010,26 @@ EOF
 $expressions
 EOF
 }
+zero_context_show() {
+  [ "$command" = show ] || return 1
+  shift "$global_count"
+  shift
+  # Only opt in a single full object ID with an explicit zero-context patch.
+  # Unknown options may consume the next argument or suppress the patch.
+  show_zero=
+  show_oid=
+  for arg do
+    case $arg in
+      -U0|--unified=0) show_zero=1 ;;
+      --format=*|--pretty=*|--no-color|-p|--patch) ;;
+      *[!0-9a-fA-F]*) return 1 ;;
+      *)
+        [ -z "$show_oid" ] || return 1
+        case \${#arg} in 40|64) show_oid=1 ;; *) return 1 ;; esac ;;
+    esac
+  done
+  [ "$show_zero$show_oid" = 11 ]
+}
 detached_target() {
   shift "$global_count"
   [ "$#" = 3 ] || return 1
@@ -1104,7 +1124,7 @@ if ! is_probe "$@"; then
     log_max_parents=
     log_tips=
     if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
-    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || zero_context_show "$@"; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
         before_pack_defaults=$#
