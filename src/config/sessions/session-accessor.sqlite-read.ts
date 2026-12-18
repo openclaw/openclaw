@@ -629,7 +629,7 @@ export function findLatestTranscriptHistoryEventInDatabase(
         .where("active.session_id", "=", sessionId)
         .orderBy("active.active_position", "desc"),
     );
-    const readEventAtSeq = (seq: number): TranscriptEvent | undefined => {
+    const readEventAtSeq = (seq: number): TranscriptEvent => {
       const payload = executeSqliteQueryTakeFirstSync(
         database.db,
         db
