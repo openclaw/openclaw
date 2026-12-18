@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import plugin from "./index.js";
 
 describe("vercel ai gateway thinking profile", () => {
-  async function resolveThinkingProfile(modelId: string) {
+  async function resolveThinkingProfile(modelId: string, params?: Record<string, unknown>) {
     const { providers } = await registerProviderPlugin({
       plugin,
       id: "vercel-ai-gateway",
@@ -15,6 +15,7 @@ describe("vercel ai gateway thinking profile", () => {
     return requireRegisteredProvider(providers, "vercel-ai-gateway").resolveThinkingProfile?.({
       provider: "vercel-ai-gateway",
       modelId,
+      params,
     });
   }
 
@@ -36,6 +37,19 @@ describe("vercel ai gateway thinking profile", () => {
       levels: ["off", "minimal", "low", "medium", "high", "adaptive"].map((id) => ({ id })),
       defaultLevel: "adaptive",
     });
+  });
+
+  it("uses the configured Claude backing model instead of the route label", async () => {
+    expect(
+      await resolveThinkingProfile("anthropic/claude-opus-4.6", {
+        canonicalModelId: "claude-haiku-4-5",
+      }),
+    ).toBeUndefined();
+    expect(
+      await resolveThinkingProfile("anthropic/claude-haiku-4-5", {
+        canonicalModelId: "claude-opus-4-6",
+      }),
+    ).toMatchObject({ defaultLevel: "adaptive" });
   });
 
   it("falls through for unsupported OpenAI or untrusted namespaced refs", async () => {
