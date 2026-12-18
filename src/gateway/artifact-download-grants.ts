@@ -21,6 +21,7 @@ type DownloadSource =
       image: boolean;
       read: (
         request: ArtifactDownloadResponseRequest,
+        signal?: AbortSignal,
       ) => Promise<ArtifactDownloadResponse | undefined>;
     }
   | { kind: "managed"; path: string }
@@ -28,7 +29,7 @@ type DownloadSource =
       kind: "preview";
       binding: string;
       documentPath: string;
-      read: (path: string) => Promise<SessionFilePreviewResource | undefined>;
+      read: (path: string, signal?: AbortSignal) => Promise<SessionFilePreviewResource | undefined>;
     };
 
 type Download = {
@@ -40,8 +41,6 @@ type Download = {
   retired: boolean;
 };
 
-// Issuer buckets retain readers, never bytes. Managed grants survive socket loss;
-// the existing TTL sweep and Gateway teardown release their retained authority.
 const downloads = new Map<GatewayClient, Map<string, Download>>();
 
 function removeDownload(grants: Map<string, Download>, ticket: string) {
@@ -85,7 +84,6 @@ export function pruneExpiredArtifactDownloads(
   }
 }
 
-/** Gateway teardown clears grants; the HTTP lifetime owner cancels active transfers. */
 export function clearArtifactDownloads() {
   for (const grants of downloads.values()) {
     for (const ticket of grants.keys()) {
@@ -169,7 +167,6 @@ export function createArtifactDownload(
   return { url: `${ARTIFACT_DOWNLOAD_PATH}${grant.locator}`, expiresAt: grant.expiresAt };
 }
 
-/** Keep the managed media adapter's thumbnail and playback routes on the same grant lifetime. */
 export function createManagedArtifactDownload(params: DownloadAuthority & { path: string }) {
   const grant = createDownloadGrant({ ...params, source: { kind: "managed", path: params.path } });
   return {
@@ -187,7 +184,6 @@ export function sessionFilePreviewBinding(source: SessionsFilesGetParams): strin
   ]);
 }
 
-/** Preview locators share the existing reader lifetime, never a filesystem namespace. */
 export function createSessionFilePreviewGrant(
   params: DownloadAuthority & {
     binding: string;
@@ -269,7 +265,6 @@ export function assertArtifactDownloadGrantCurrent(
   grant.assertCurrent();
 }
 
-/** URL expiry closes admission, not an already admitted, backpressured transfer. */
 export function retainArtifactDownloadStream(
   clients: ReadonlySet<GatewayClient>,
   client: GatewayClient,

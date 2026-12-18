@@ -342,4 +342,66 @@ struct ControlChannelGatewayMessageTests {
         #expect(message.contains("check that the gateway is running"))
         #expect(!message.contains("SSH"))
     }
+
+    @Test(arguments: [
+        ("AUTH_VERIFIED_USER_REQUIRED", nil, true),
+        ("AUTH_PASSWORD_MISSING", nil, true),
+        ("AUTH_VERIFIED_USER_REQUIRED", "OPENCLAW_GATEWAY_PASSWORD", false),
+        ("AUTH_TOKEN_MISSING", nil, false),
+    ] as [(String, String?, Bool)])
+    func `remote password SecretRef failures name the setting`(
+        detailCode: String, envOverride: String?, namesSetting: Bool)
+    {
+        let ref = ["source": "exec", "provider": "vault", "id": "gateway-password"]
+        let root: [String: Any] = ["gateway": ["mode": "remote", "remote": ["password": ref]]]
+        // Without a password the operator connection gets a policy or missing-password rejection.
+        let error = GatewayConnectAuthError(
+            message: "rejected", detailCode: detailCode, canRetryWithDeviceToken: false)
+        let env = envOverride.map { [$0: "fixture"] } ?? [:]
+
+        let message = ControlChannel.friendlyGatewayMessage(error, configRoot: root, env: env)
+
+        #expect(message.contains("gateway.remote.password is a SecretRef") == namesSetting)
+        if detailCode == "AUTH_VERIFIED_USER_REQUIRED" {
+            #expect(message.contains("rejected"))
+        }
+    }
+
+    @Test(arguments: ["file", "store", "exec", "env", "plain", "remote"])
+    func `missing token explains only protected local sources`(source: String) {
+        let ref = ["source": source == "remote" ? "file" : source, "provider": "default", "id": "TOKEN"]
+        let token: Any = if source == "plain" {
+            "plain-token"
+        } else {
+            ref
+        }
+        let gateway: [String: Any] = ["mode": source == "remote" ? "remote" : "local", "auth": ["token": token]]
+        let error = GatewayConnectAuthError(
+            message: "token missing",
+            detailCode: GatewayConnectAuthDetailCode.authTokenMissing.rawValue,
+            canRetryWithDeviceToken: false)
+        let message = ControlChannel.friendlyGatewayMessage(error, configRoot: ["gateway": gateway])
+        if ["file", "store", "exec"].contains(source) {
+            #expect(message == ControlChannel.storedGatewayTokenMessage)
+        } else {
+            #expect(message.contains("openclaw gateway auth-token --show"))
+        }
+    }
+
+    @Test func `implicit protected token respects the selected Gateway's service credentials`() {
+        let ref = ["source": "file", "provider": "default", "id": "value"]
+        let root = ["gateway": ["auth": ["token": ref]]]
+        let service = LaunchAgentPlistSnapshot(
+            programArguments: [],
+            environment: [:],
+            stdoutPath: nil,
+            stderrPath: nil,
+            port: nil,
+            bind: nil,
+            token: nil,
+            password: "fixture")
+        #expect(!GatewayEndpointStore.localTokenIsUnreadableSecretRef(root: root, env: [:], launchdSnapshot: service))
+        #expect(GatewayEndpointStore.localTokenIsUnreadableSecretRef(
+            root: root, env: ["OPENCLAW_CONFIG_PATH": "/fixture/alternate.json"], launchdSnapshot: service))
+    }
 }

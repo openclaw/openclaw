@@ -5,7 +5,6 @@ import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { DraftSessionCreateSelection } from "./create-params.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 
-/** The registered project this draft would create its session in, if any. */
 export function selectedDraftProjectId(
   place: Pick<DraftPlaceState, "hostedEnvironment" | "browser">,
 ): string | undefined {
@@ -114,7 +113,6 @@ export function buildSelectedSessionCreateParams(
     ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
       ? {
           worktree: true,
-          // Passing the base explicitly also skips the create-time origin fetch.
           ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
           ...(worktreeName ? { worktreeName } : {}),
         }

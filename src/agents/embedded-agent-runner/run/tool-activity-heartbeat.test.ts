@@ -7,7 +7,6 @@ import {
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import {
   clearToolActivityRun,
-  getLastToolActivityMs,
   notifyToolActivity,
   onToolActivity,
 } from "../../../shared/tool-activity-heartbeat.js";
@@ -31,7 +30,7 @@ const wrap = (source: ReturnType<typeof createStubTool>) =>
 
 afterEach(() => clearToolActivityRun(RUN));
 
-it("notifies only the current run's listeners and clears its activity", () => {
+it("notifies only the current run's listeners and clears them", () => {
   const a = vi.fn();
   const b = vi.fn();
   const other = vi.fn();
@@ -42,9 +41,7 @@ it("notifies only the current run's listeners and clears its activity", () => {
   expect(a).toHaveBeenCalledOnce();
   expect(b).toHaveBeenCalledOnce();
   expect(other).not.toHaveBeenCalled();
-  expect(getLastToolActivityMs(RUN)).toBeGreaterThan(0);
   clearToolActivityRun(RUN);
-  expect(getLastToolActivityMs(RUN)).toBe(0);
   notifyToolActivity(RUN);
   expect(a).toHaveBeenCalledOnce();
   expect(b).toHaveBeenCalledOnce();
@@ -90,6 +87,8 @@ it("preserves execution and presentation metadata on heartbeat-wrapped tools", (
 });
 
 it("applies heartbeat ownership to private preparation and execution", async () => {
+  const listener = vi.fn();
+  onToolActivity(RUN, listener);
   const body = vi.fn(async () => ({ content: [], details: {} }));
   const source = attachInternalToolExecutionPreparer(createStubTool("test-tool"), async () => ({
     kind: "ready",
@@ -103,11 +102,12 @@ it("applies heartbeat ownership to private preparation and execution", async () 
   );
 
   const prepared = await preparer({ toolCallId: "heartbeat-call", args: {} });
+  expect(listener).toHaveBeenCalledTimes(2);
   expect(prepared.kind).toBe("ready");
   if (prepared.kind === "ready") {
     await prepared.execute();
   }
 
   expect(body).toHaveBeenCalledOnce();
-  expect(getLastToolActivityMs(RUN)).toBeTypeOf("number");
+  expect(listener).toHaveBeenCalledTimes(4);
 });

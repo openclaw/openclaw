@@ -1,6 +1,5 @@
 import { lazyModule } from "solid-js";
 
-/** Loaded presentation code is the pane's readiness fact for inline commands. */
 export type InlineCommandPresentation =
   typeof import("./components/chat-inline-command-presentation.tsx");
 
@@ -15,7 +14,6 @@ const presentationModule = lazyModule(
 
 export async function inlineCommandPresentation(): Promise<InlineCommandPresentation> {
   const presentation = await presentationModule();
-  // Prepare the existing row without replacing its identity when the preference changes.
   await presentation.ToolCardBody.preload();
   return presentation;
 }

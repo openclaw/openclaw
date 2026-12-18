@@ -59,6 +59,16 @@ beforeEach(() => {
 });
 
 describe("synology-chat core", () => {
+  it.each([
+    [{ dmPolicy: "pairing" }, ["dmPolicy"]],
+    [{ accounts: { work: { dmPolicy: "pairing" } } }, ["accounts", "work", "dmPolicy"]],
+  ])("rejects unsupported pairing in %j", (input, path) => {
+    expect(SynologyChatChannelConfigSchema.runtime?.safeParse(input)).toMatchObject({
+      success: false,
+      issues: [{ path, message: expect.stringContaining("allowedUserIds") }],
+    });
+  });
+
   it("masks incoming and public callback URLs that may contain credentials", () => {
     for (const key of ["url", "webhookUrl"]) {
       expect(

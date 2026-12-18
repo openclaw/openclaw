@@ -61,7 +61,6 @@ it("scopes references to their authenticated connection and releases native clai
       await request("release", { ref });
       await expect(request("cdp.open", { ref })).resolves.toHaveProperty("error");
 
-      // Give the first owner a real logical claimant before the Gateway drops its own.
       const { result: stream } = await request("cdp.open");
       const attached = receive(
         first.ws,

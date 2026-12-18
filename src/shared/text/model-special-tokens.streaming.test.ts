@@ -7,11 +7,7 @@ import { modelSpecialTokensTextFilter } from "./model-special-tokens.js";
 import { expectPrefixParity, regexWork, streamChunks } from "./streaming.test-support.js";
 import { applyTextFilters, createTextProjection, type TextFilter } from "./text-projection.js";
 
-function streamSource(
-  source: string,
-  chunkSize: number,
-  filters: readonly TextFilter[] = [modelSpecialTokensTextFilter],
-) {
+function streamSource(source: string, chunkSize: number, filters: readonly TextFilter[]) {
   return streamChunks(source, chunkSize, createTextProjection(filters), (result, end) => {
     if (chunkSize === 1) {
       expect(result.text).toBe(applyTextFilters(source.slice(0, end), filters));

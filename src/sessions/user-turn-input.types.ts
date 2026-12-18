@@ -32,14 +32,12 @@ export type PersistedUserTurnMediaInput = Pick<
 export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> & {
   display?: false;
   excludeFromContext?: true;
-  /** Private transcript correlation; never authorizes an execution. */
   idempotencyKey?: string;
   provenance?: InputProvenance;
   __openclaw?: Record<string, unknown> & {
     humanMentions?: readonly HumanMention[];
-    /** Addressed to the selected people: no agent turn, and transparent to an active turn. */
     humanAddressed?: true;
-    /** Accepted delivery intent; readmission still checks the sender's current authority. */
+    widgetPrompt?: true;
     chatSendDelivery?: {
       deliver?: boolean;
       originatingChannel?: string;
@@ -60,16 +58,12 @@ export type PersistedUserTurnMessage = Extract<AgentMessage, { role: "user" }> &
 export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeFromContext"> & {
   subagentCompletions?: readonly SubagentCompletion[];
   text?: string | null;
-  /** Display receipt of shared App references; never added to model text. */
   appContext?: ChatAppContextAttachment[];
-  /** Authored text and its captured reference; model content stays unchanged. */
   workContext?: AttachedChatWorkContext;
-  /** Explicit human selections bound to UTF-16 offsets in text. */
   mentions?: readonly HumanMention[];
-  /** The selected people are the recipients; no agent turn runs for this input. */
   humanAddressed?: true;
+  suggestedBy?: { id: string; name?: string };
   media?: readonly PersistedUserTurnMediaInput[] | null;
-  /** Restart-safe native image placement; model-visible prompt bytes remain separate. */
   mediaImageLayout?: {
     slots: readonly {
       kind: "inline" | "offloaded";
@@ -79,30 +73,25 @@ export type UserTurnInput = Pick<PersistedUserTurnMessage, "display" | "excludeF
   } | null;
   timestamp?: number;
   idempotencyKey?: string;
-  /** Durable transcript message reference used to render and hydrate replies. */
   replyToId?: string;
-  /** Bounded display fallback for replies whose target is outside loaded history. */
   replyToPreview?: { text: string; senderLabel?: string | null } | null;
   senderIsOwner?: boolean;
-  /** Host-captured requester facts; recovery still requires exact accepted-input custody. */
   requesterOrigin?: RequesterOrigin;
   provenance?: InputProvenance;
-  /** Identity is producer-owned attribution; labels remain editable display metadata. */
   sender?: {
     id?: string | null;
     name?: string | null;
     username?: string | null;
     identity?: TranscriptSenderIdentity;
-    /** The platform marked the message as a forward; its text is not the sender's own words. */
     forwarded?: boolean;
   } | null;
-  /** Durable transport correlation; stored privately and never rendered into model input. */
   transport?: {
-    /** Reported client sources retained through collection; never sender authority. */
     clients?: readonly MessageClientSource[];
+    senderTimeZone?: string | null;
     channel?: string;
     conversationRef?: string;
     messageId?: string;
+    messageIds?: readonly string[];
     replyToId?: string;
     threadId?: string;
   };

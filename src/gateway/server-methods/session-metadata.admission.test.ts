@@ -131,7 +131,6 @@ it.each([
       const retired = { ...scope, storePath: state.path("retired-store.sqlite") };
       const originalEntry = loadSessionEntry(scope)!;
       if (kind === "retired") {
-        // This copy joins discovery only after the config switch.
         await backup(requireNativeSqliteDatabase(database.db), replacement.storePath);
       }
       let cfg: OpenClawConfig =
@@ -172,7 +171,6 @@ it.each([
         await setImmediate();
         expect(request.respond).not.toHaveBeenCalled();
         if (kind === "retired") {
-          // Retiring externally must not inherit the waiting mutation's writer.
           cfg = { session: { store: replacement.storePath } };
           setRuntimeConfigSnapshot(cfg);
           expect(await disposeOpenClawAgentDatabaseByPath(options.path, { env: state.env })).toBe(

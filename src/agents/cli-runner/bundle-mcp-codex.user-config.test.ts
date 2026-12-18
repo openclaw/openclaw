@@ -1,4 +1,3 @@
-/** Tests projecting OpenClaw user MCP servers into Codex app-server config. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpServerConfig } from "../../config/types.mcp.js";
 import { buildCodexUserMcpServersThreadConfigPatchForRuntime } from "./bundle-mcp-codex.js";
@@ -7,7 +6,7 @@ const project = (
   servers: Record<string, McpServerConfig>,
   options?: Parameters<typeof buildCodexUserMcpServersThreadConfigPatchForRuntime>[1],
 ) => buildCodexUserMcpServersThreadConfigPatchForRuntime({ mcp: { servers } }, options);
-const http = (url: string, options: Partial<McpServerConfig> = {}): McpServerConfig => ({
+const http = (url: string, options: Partial<McpServerConfig>): McpServerConfig => ({
   transport: "streamable-http",
   url,
   ...options,

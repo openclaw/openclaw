@@ -4,7 +4,6 @@ import {
   setRetainedLegacyDefaultAgentId,
 } from "../../../config/legacy.default-agent-owner-state.js";
 
-/** Drop the retired discovery switch before validation, including malformed values. */
 export function removeLegacyCopilotDiscovery(
   config: Record<string, unknown>,
 ): Record<string, unknown> {

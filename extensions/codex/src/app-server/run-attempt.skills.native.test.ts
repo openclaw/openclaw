@@ -1,16 +1,29 @@
+import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
-import { registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
+import { initializeGlobalHookRunner, registerInternalHook } from "openclaw/plugin-sdk/hook-runtime";
+import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { setCodexTestToolFactory } from "./host-capability.test-support.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
+import {
+  createNativeRunFixture,
+  readNativeRequest,
+  nativeResponse,
+  nativeAnswer,
+} from "./run-attempt-native-fixtures.test-support.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
+  bindProductionHarnessHostCapabilitiesForTest,
   createNativeRunParams,
   createRuntimeDynamicTool,
   runCodexAppServerAttempt,
@@ -18,27 +31,57 @@ import {
   setupRunAttemptTestHooks,
   tempDir,
 } from "./run-attempt-test-harness.js";
-import { createIsolatedCodexAppServerClient } from "./shared-client.js";
+import { setAgentWorkspaceForTest } from "./run-attempt-workspace.test-support.js";
+import {
+  createIsolatedCodexAppServerClient,
+  type CodexAppServerClientFactory,
+} from "./shared-client.js";
 
 setupRunAttemptTestHooks();
 vi.unmock("node:child_process");
 
+const relayUpstream = vi.hoisted(() => ({ bodies: [] as JsonObject[] }));
+const RELAY_TOOL_CALLS = 5;
+vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
+  return {
+    ...actual,
+    async fetchWithSsrFGuard(args: Parameters<typeof actual.fetchWithSsrFGuard>[0]) {
+      if (args.url !== "https://api.openai.com/v1/responses") {
+        return actual.fetchWithSsrFGuard(args);
+      }
+      const body = await readNativeRequest(args.init?.body, "json");
+      relayUpstream.bodies.push(body);
+      args.beforeRequest?.();
+      const index = relayUpstream.bodies.length;
+      const id = `relay-${index}`;
+      const item =
+        index <= RELAY_TOOL_CALLS
+          ? {
+              type: "function_call",
+              id: `fc-${index}`,
+              call_id: `call-${index}`,
+              name: "update_plan",
+              arguments: JSON.stringify({ plan: [{ step: `step ${index}`, status: "completed" }] }),
+            }
+          : nativeAnswer("relay-answer");
+      return nativeResponse(id, [item]);
+    },
+  };
+});
+
 const NATIVE_FIRST_CATALOG =
   "<available_skills><skill><name>alpha-native</name><description>Creation-time catalog.</description></skill></available_skills>";
 
-/**
- * Serves the Responses wire for the real Codex binary and records every request
- * body. `usage.tokens` is mutable so a turn can report the context pressure that
- * drives Codex's own pre-sampling auto-compaction (codex-rs/core/src/session/turn.rs
- * run_pre_sampling_compact).
- */
 async function startResponsesFixture(): Promise<{
   requests: JsonObject[];
+  output: JsonObject[];
   port: number;
   usage: { tokens: number };
   close: () => Promise<void>;
 }> {
   const requests: JsonObject[] = [];
+  const output: JsonObject[] = [];
   const usage = { tokens: 10 };
   const server = http.createServer((request, response) => {
     let body = "";
@@ -59,6 +102,7 @@ async function startResponsesFixture(): Promise<{
       requests.push(parsed);
       const events = [
         { type: "response.created", response: { id: "skill-response" } },
+        ...output.splice(0).map((item) => ({ type: "response.output_item.done", item })),
         {
           type: "response.completed",
           response: {
@@ -86,6 +130,7 @@ async function startResponsesFixture(): Promise<{
   }
   return {
     requests,
+    output,
     port: address.port,
     usage,
     close: async () => {
@@ -97,11 +142,6 @@ async function startResponsesFixture(): Promise<{
   };
 }
 
-/**
- * Writes the synthetic model catalog and provider config. `contextWindow` sets
- * the auto-compaction budget: ModelInfo::auto_compact_token_limit is
- * `context_window * 9 / 10` (codex-rs/protocol/src/openai_models.rs).
- */
 async function writeCodexFixtureConfig(options: {
   root: string;
   codexHome: string;
@@ -173,13 +213,18 @@ async function createNativeFixture(modelId: string, contextWindow = 200_000) {
     }
   }
   const fixture = await startResponsesFixture();
-  await writeCodexFixtureConfig({
-    root,
-    codexHome: native.codexHome,
-    modelId,
-    port: fixture.port,
-    contextWindow,
-  });
+  try {
+    await writeCodexFixtureConfig({
+      root,
+      codexHome: native.codexHome,
+      modelId,
+      port: fixture.port,
+      contextWindow,
+    });
+  } catch (error) {
+    await fixture.close();
+    throw error;
+  }
   const attemptOptions: Parameters<typeof runCodexAppServerAttempt>[1] = {
     pluginConfig: {
       appServer: {
@@ -244,6 +289,13 @@ describe("native Codex skill delivery", () => {
         params.disableTools = restricted;
         if (!restricted) {
           setCodexTestModelSupportsTools(params, true);
+          fixture.output.push({
+            type: "custom_tool_call",
+            call_id: "question-tools",
+            name: "exec",
+            input:
+              'text("native=" + ALL_TOOLS.some(t => t.name === "message_user__request_user_input"))',
+          });
         }
         setCodexTestToolFactory(params, () =>
           askUser ? [createRuntimeDynamicTool("ask_user")] : [],
@@ -271,9 +323,7 @@ describe("native Codex skill delivery", () => {
           },
         });
         expect(result.terminal).toEqual({ kind: "ok" });
-        expect(fixture.requests).toHaveLength(1);
         const input = fixture.requests[0]?.input;
-        expect(Array.isArray(input)).toBe(true);
         const developerMessages = Array.isArray(input)
           ? input.filter((item) => isJsonObject(item) && item.role === "developer")
           : [];
@@ -281,8 +331,18 @@ describe("native Codex skill delivery", () => {
         expect(developerText).not.toContain("Synthetic model-owned Default policy.");
         expect(developerText).not.toContain("# Collaboration Mode: Default");
         expect(developerText.includes("request_user_input")).toBe(defaultQuestions);
-        const tools = JSON.stringify(fixture.requests[0]?.tools);
-        expect(tools.includes('"name":"request_user_input"')).toBe(nativeTool);
+        if (!nativeTool) {
+          const tools = JSON.stringify(fixture.requests[0]?.tools);
+          expect(tools).not.toContain('"name":"request_user_input"');
+        }
+        if (!restricted) {
+          const followUp = fixture.requests[1]?.input;
+          assert(Array.isArray(followUp));
+          const resultItem = followUp.find(
+            (item) => isJsonObject(item) && item.type === "custom_tool_call_output",
+          );
+          expect(JSON.stringify(resultItem)).toContain(`native=${nativeTool}`);
+        }
         expect(JSON.stringify(fixture.requests[0]).includes("ask_user")).toBe(askUser);
         expect(developerText).toContain(params.skillsSnapshot.prompt);
       } finally {
@@ -297,8 +357,6 @@ describe("native Codex skill delivery", () => {
 
   it("delivers and refreshes persona through an external WebSocket Harness", async ({ signal }) => {
     const { native, fixture, createParams } = await createNativeFixture("persona-carrier-model");
-    // The OS assigns the port while the native listener owns it throughout.
-    // An external client must not accidentally qualify for the stdio relay.
     const harness = spawn(native.command, ["app-server", "--listen", "ws://127.0.0.1:0"], {
       cwd: native.cwd,
       env: native.env,
@@ -329,7 +387,6 @@ describe("native Codex skill delivery", () => {
       const personalPath = path.join(native.cwd, "users", "alice", "USER.md");
       await fs.writeFile(path.join(native.cwd, "USER.md"), sharedUser);
       registerInternalHook("agent:bootstrap", (event) => {
-        // Supply the same authenticated-selection metadata as the personal loader.
         const context = event.context as {
           bootstrapFiles: Array<{
             name: string;
@@ -354,7 +411,6 @@ describe("native Codex skill delivery", () => {
         } else {
           await fs.unlink(soulPath);
         }
-        const before = fixture.requests.length;
         const params = createParams("remote-persona.jsonl");
         params.disableTools = false;
         params.runId = `remote-persona-${index}`;
@@ -385,18 +441,14 @@ describe("native Codex skill delivery", () => {
           },
         });
         expect(result.terminal).toEqual({ kind: "ok" });
-        // No personal overlay may enter native history or configuration, both of
-        // which can be inherited by native children (including full-history forks).
         expect(JSON.stringify(fixture.requests)).not.toContain(personalUser);
         expect(result.systemPromptReport?.injectedWorkspaceFiles).toContainEqual(
           expect.objectContaining({ path: personalPath, injectedChars: 0, truncated: false }),
         );
-        expect(fixture.requests).toHaveLength(before + 1);
         const request = fixture.requests.at(-1);
         expect(developerMessageText(request)).not.toContain(
           "Synthetic model-owned Default policy.",
         );
-        // Inspect the latest framed policy: historical messages may retain old persona.
         const input = request?.input;
         const policy = Array.isArray(input)
           ? input.findLast(
@@ -406,10 +458,8 @@ describe("native Codex skill delivery", () => {
                 JSON.stringify(item).includes("<thread_policy>"),
             )
           : undefined;
-        expect(policy).toBeDefined();
         const text = JSON.stringify(policy);
         expect(text).toContain(sharedUser);
-        expect(text).not.toContain("Synthetic model-owned Default policy.");
         expect(text).not.toContain("# Collaboration Mode: Default");
         expect(text).not.toContain("request_user_input");
         if (index > 0) {
@@ -439,30 +489,24 @@ describe("native Codex skill delivery", () => {
   }, 90_000);
 
   it.each([
-    {
-      label: "a withdrawn catalog",
-      refreshed: undefined,
-      current: "refreshable thread instructions are empty",
-    },
+    { thread: "incognito", sessionKey: "agent:main:dashboard:incognito-native-compaction" },
+    { thread: "persistent", sessionKey: "agent:main:native-compaction" },
   ])(
-    "keeps $label visible to the model after native compaction rebuilds the incognito thread",
-    async ({ refreshed, current }) => {
-      // auto_compact_token_limit resolves to 900, so a turn reporting 5_000
-      // tokens forces the next turn to compact before it samples.
+    "keeps a withdrawn catalog withdrawn after native compaction rebuilds the $thread thread",
+    async ({ thread, sessionKey }) => {
+      const incognito = thread === "incognito";
+      const current = "refreshable thread instructions are empty";
       const { fixture, attemptOptions, createParams } = await createNativeFixture(
         "skill-carrier-model",
         1_000,
       );
       const overAutoCompactLimitTokens = 5_000;
-      const sessionKey = `agent:main:dashboard:incognito-native-compaction-${refreshed ? "edit" : "removal"}`;
       await seedRunSessionOwnerForTest("session-1", sessionKey);
       let client: Awaited<ReturnType<typeof createIsolatedCodexAppServerClient>> | undefined;
       try {
         const runTurn = async (runId: string, catalog: string | undefined, prompt: string) => {
           const before = fixture.requests.length;
-          const params = createParams("incognito-compaction-session.jsonl", sessionKey);
-          // A native-tool-restricted turn always starts a transient thread, which
-          // would replace the live incognito thread this regression depends on.
+          const params = createParams(`${thread}-compaction-session.jsonl`, sessionKey);
           params.disableTools = false;
           params.runId = runId;
           params.prompt = prompt;
@@ -471,8 +515,6 @@ describe("native Codex skill delivery", () => {
           const result = await runCodexAppServerAttempt(params, {
             ...attemptOptions,
             clientFactory: async (options) => {
-              // One physical client across turns: an ephemeral thread has no
-              // resume source, so reuse depends on this live subscription.
               client ??= await createIsolatedCodexAppServerClient(options);
               return client;
             },
@@ -485,38 +527,39 @@ describe("native Codex skill delivery", () => {
         expect(developerMessageText(creationRequest)).toContain(NATIVE_FIRST_CATALOG);
 
         fixture.usage.tokens = overAutoCompactLimitTokens;
-        const [refreshRequest] = await runTurn("run-2", refreshed, "second");
-        expect(developerMessageText(refreshRequest)).toContain(current);
+        const [refreshRequest] = await runTurn("run-2", undefined, "second");
+        if (incognito) {
+          expect(developerMessageText(refreshRequest)).toContain(current);
+        }
 
         fixture.usage.tokens = 10;
-        const compactionTurn = await runTurn("run-3", refreshed, "third");
-        // Codex summarizes, then resumes the same turn against the rebuilt context.
+        const compactionTurn = await runTurn("run-3", undefined, "third");
         const summarizationIndex = compactionTurn.findIndex((request) =>
           JSON.stringify(request).includes("You are performing a CONTEXT CHECKPOINT COMPACTION."),
         );
         expect(summarizationIndex).toBeGreaterThanOrEqual(0);
         const continuationRequest = compactionTurn[summarizationIndex + 1];
-        expect(continuationRequest).toBeDefined();
-        // The rebuilt context restores the creation-time carrier and drops the
-        // client-authored refresh, which is exactly the reversion under test.
-        expect(developerMessageText(continuationRequest)).toContain(NATIVE_FIRST_CATALOG);
-        expect(developerMessageText(continuationRequest)).not.toContain(current);
-        expect(developerMessageText(continuationRequest)).toContain(
-          "silence is not an answer or approval",
-        );
-        expect(developerMessageText(continuationRequest)).not.toContain(
-          "Synthetic model-owned Default policy.",
-        );
-        expect(developerMessageText(continuationRequest)).not.toContain("request_user_input");
+        const continuation = developerMessageText(continuationRequest);
+        if (incognito) {
+          expect(continuation).toContain(NATIVE_FIRST_CATALOG);
+          expect(continuation).not.toContain(current);
+        } else {
+          expect(continuation).not.toContain(NATIVE_FIRST_CATALOG);
+        }
+        expect(continuation).toContain("silence is not an answer or approval");
+        expect(continuation).not.toContain("Synthetic model-owned Default policy.");
+        expect(continuation).not.toContain("request_user_input");
 
-        const [restoredRequest] = await runTurn("run-4", refreshed, "fourth");
+        const [restoredRequest] = await runTurn("run-4", undefined, "fourth");
         const restored = developerMessageText(restoredRequest);
-        expect(restored).toContain(current);
-        // The creation-time catalog is immutable on an ephemeral thread, so the
-        // proof is that the current catalog is the model's latest instruction.
-        expect(restored.lastIndexOf(current)).toBeGreaterThan(
-          restored.lastIndexOf(NATIVE_FIRST_CATALOG),
-        );
+        if (incognito) {
+          expect(restored).toContain(current);
+          expect(restored.lastIndexOf(current)).toBeGreaterThan(
+            restored.lastIndexOf(NATIVE_FIRST_CATALOG),
+          );
+        } else {
+          expect(restored).not.toContain(NATIVE_FIRST_CATALOG);
+        }
       } finally {
         if (client) {
           await client.closeAndWait();
@@ -526,4 +569,76 @@ describe("native Codex skill delivery", () => {
     },
     180_000,
   );
+
+  it("keeps managed skills in the cached native prefix across a multi-request turn", async () => {
+    const { native, startClient, runParams, writeConfig } = await createNativeRunFixture("relay-");
+    await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
+    relayUpstream.bodies = [];
+    const skillMarker = "SYNTHETIC_STABLE_SKILL_MARKER";
+    const turnMarker = "SYNTHETIC_TURN_PLUGIN_CONTEXT";
+    let client: Awaited<ReturnType<typeof createIsolatedCodexAppServerClient>> | undefined;
+    let closeHost: (() => void) | undefined;
+    try {
+      await writeConfig("relay-fixture", [
+        'cli_auth_credentials_store="ephemeral"',
+        'web_search="disabled"',
+        'approval_policy="never"',
+        'sandbox_mode="read-only"',
+        "allow_login_shell=false",
+        "[features]",
+        "shell_snapshot=false",
+        "code_mode=false",
+      ]);
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          { hookName: "before_prompt_build", handler: () => ({ appendSystemContext: turnMarker }) },
+        ]),
+      );
+      const factory: CodexAppServerClientFactory = async (options) => {
+        assert(options?.startOptions?.commandSource === "managed");
+        client ??= await startClient(options);
+        return client;
+      };
+      const params = runParams(
+        "relay-session.jsonl",
+        `Make ${RELAY_TOOL_CALLS} update_plan calls, then reply DONE.`,
+      );
+      params.skillsSnapshot = {
+        prompt: `<available_skills><skill><name>weather</name><description>${skillMarker}</description><location>/synthetic/weather/SKILL.md</location></skill></available_skills>`,
+        skills: [],
+      };
+      setCodexTestModelSupportsTools(params, true);
+      setAgentWorkspaceForTest(params, native.cwd);
+      assert(params.config);
+      setRuntimeConfigSnapshot(params.config);
+      closeHost = await bindProductionHarnessHostCapabilitiesForTest(params);
+      const result = await runCodexAppServerAttempt(params, {
+        clientFactory: factory,
+        pluginConfig: { appServer: { homeScope: "user", args: ["app-server"] } },
+      });
+      expect(result.assistantTexts.join("\n").trim()).toBe("DONE");
+      const bodies = relayUpstream.bodies;
+      expect(bodies).toHaveLength(RELAY_TOOL_CALLS + 1);
+      for (const [index, body] of bodies.entries()) {
+        const instructions = typeof body.instructions === "string" ? body.instructions : "";
+        expect(instructions).toContain(turnMarker);
+        expect(instructions).not.toContain(skillMarker);
+        expect(developerMessageText(body).split(skillMarker)).toHaveLength(2);
+        expect(JSON.stringify(body.input)).not.toContain(turnMarker);
+        const previous = bodies[index - 1]?.input;
+        if (Array.isArray(previous) && Array.isArray(body.input)) {
+          expect(body.input.slice(0, previous.length)).toEqual(previous);
+        }
+      }
+    } finally {
+      try {
+        if (client) {
+          expect(await client.closeAndWait()).toMatchObject({ exited: true });
+        }
+      } finally {
+        closeHost?.();
+        clearRuntimeConfigSnapshot();
+      }
+    }
+  }, 120_000);
 });

@@ -32,7 +32,7 @@ import {
   prepareProjectRegistration,
   registerPreparedProjectRegistry,
 } from "./project-registration.js";
-import { listProjectRegistry } from "./project-registry.js";
+import { findProjectsByCanonicalGitUrl } from "./project-registry.js";
 import type { ProjectRegistryIdentity, ProjectRegistryRecord } from "./project-registry.types.js";
 
 const PROJECT_CLONE_LEASE_MS = 30_000;
@@ -41,6 +41,7 @@ const PROJECT_CLONE_WAIT_MS = 30_000;
 type ProjectCloneOperationOptions = Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
   signal?: AbortSignal;
   timeoutMs?: number;
+  leaseWaitMs?: number;
   token?: string;
   assertCurrent?: () => void;
   startRun?: GitOperationStarter;
@@ -64,29 +65,9 @@ function projectLeaseStarter(
   };
 }
 
-async function existingCanonicalProject(
-  cfg: OpenClawConfig,
-  canonicalUrl: string,
-  options: OpenClawStateDatabaseOptions,
-): Promise<ProjectRegistryRecord | undefined> {
-  return (await listProjectRegistry(cfg, options)).find((project) => {
-    const origin = project.originUrl
-      ? parseProjectGitUrl(project.originUrl, resolveConfiguredGitHubHost(cfg))
-      : null;
-    return origin?.url === canonicalUrl;
-  });
-}
-
-/** Materializes and registers a project from an accepted GitHub remote. */
 export async function materializeProjectClone(
   input: { cfg: OpenClawConfig; gitUrl: string; name?: string; requiredCommit?: string },
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
-    signal?: AbortSignal;
-    timeoutMs?: number;
-    token?: string;
-    assertCurrent?: () => void;
-    startRun?: GitOperationStarter;
-  } = {},
+  options: ProjectCloneOperationOptions = {},
 ): Promise<ProjectRegistryRecord> {
   const { cfg, gitUrl, name, requiredCommit } = input;
   const { signal, timeoutMs, token, assertCurrent, startRun } = options;
@@ -106,7 +87,7 @@ export async function materializeProjectClone(
       scope: "projects.clone",
       key: fingerprint,
       leaseMs: PROJECT_CLONE_LEASE_MS,
-      waitMs: PROJECT_CLONE_WAIT_MS,
+      waitMs: options.leaseWaitMs ?? PROJECT_CLONE_WAIT_MS,
       ...(signal ? { signal } : {}),
       leaseLabel: "project clone lease",
       operationLabel: "projects.clone.lease",
@@ -118,10 +99,10 @@ export async function materializeProjectClone(
         assertCurrent?.();
       };
       const startCloneRun = projectLeaseStarter([lease], startRun);
-      // Keep clone as the outer lease and take one candidate checkout lease at a time. A row that
-      // moves roots while we wait must be retried under its new root instead of returned stale.
       while (true) {
-        const candidate = await existingCanonicalProject(cfg, parsed.url, databaseOptions);
+        const candidate = (
+          await findProjectsByCanonicalGitUrl(cfg, parsed.url, databaseOptions)
+        )[0];
         assertCloneCurrent();
         if (!candidate) {
           break;
@@ -130,7 +111,9 @@ export async function materializeProjectClone(
           candidate.repoRoot,
           { context, signal: lease.signal },
           async (checkoutLease) => {
-            const current = await existingCanonicalProject(cfg, parsed.url, databaseOptions);
+            const current = (
+              await findProjectsByCanonicalGitUrl(cfg, parsed.url, databaseOptions)
+            )[0];
             assertCloneCurrent();
             await checkoutLease.assertOwned();
             if (current?.repoRoot !== candidate.repoRoot) {
@@ -227,9 +210,7 @@ export async function materializeProjectClone(
               assertCloneCurrent();
               checkoutLease.assertCurrent();
               await fs.rm(target, { recursive: true, force: true });
-            } catch {
-              // Preserve the registration failure if ownership verification or cleanup fails.
-            }
+            } catch {}
             throw error;
           }
         },
@@ -238,7 +219,6 @@ export async function materializeProjectClone(
   );
 }
 
-/** Refreshes an existing project clone while holding its checkout lifecycle lease. */
 export async function refreshProjectClone(
   project: ProjectRegistryRecord,
   options: ProjectCloneOperationOptions = {},
@@ -249,7 +229,6 @@ export async function refreshProjectClone(
   await withCurrentProjectClone(project, options, refreshProjectCheckout);
 }
 
-/** Pin the current remote default through the same authenticated checkout owner as refresh. */
 export async function prepareProjectCloneDefaultBase(
   project: ProjectRegistryRecord,
   options: ProjectCloneOperationOptions,
@@ -283,8 +262,6 @@ async function withCurrentProjectClone<T>(
         assertCurrent?.();
       };
       const startCheckoutRun = projectLeaseStarter([lease], startRun);
-      // Removal and registration share this lease. Re-read now so a queued stale record cannot
-      // authorize network, object-store, or ref effects after checkout ownership changes.
       const { runWithOpenClawStateLeasesWorker } =
         await import("../state/openclaw-state-lease-worker-operation.js");
       const current = await runWithOpenClawStateLeasesWorker(
@@ -303,7 +280,6 @@ async function withCurrentProjectClone<T>(
           "This project is no longer a Gateway-managed clone. Reselect the repository and retry.",
         );
       }
-      // Materialization validates the source URL; retries retain that registry identity.
       const originUrl = current.originUrl;
       if (!originUrl) {
         throw new ProjectCloneError(
@@ -318,7 +294,6 @@ async function withCurrentProjectClone<T>(
         assertCurrent: assertCheckoutCurrent,
         startRun: startCheckoutRun,
       });
-      // The registry owns source identity; origin can be changed inside the shared checkout.
       const result = await run(
         { target: current.repoRoot, url: originUrl },
         {
@@ -336,7 +311,6 @@ async function withCurrentProjectClone<T>(
   );
 }
 
-/** Removes one cloned-project reference and deletes its checkout only after the final reference. */
 export async function removeClonedProjectCheckout(
   project: ProjectRegistryRecord,
   assertUnreferenced: () => void | Promise<void>,

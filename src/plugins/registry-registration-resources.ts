@@ -17,7 +17,6 @@ type RegistrationResources = {
   retire?: () => Promise<void>;
 };
 
-/** Physical registration custody, independent of registry execution authority. */
 export class PluginRegistrationResourceSource {
   readonly #registrations = new Map<string, RegistrationResources>();
   readonly #pending = new Set<Promise<void>>();
@@ -43,30 +42,23 @@ export class PluginRegistrationResourceSource {
           const last = --this.#claims === 0;
           this.#closed = last;
           let registrationsCompleted = false;
-          // Physical custody can outlive the releasing caller's captured work scope.
           const cleanup = this.#cleanupWork.track(async () => {
-            // Cache the release promise before cleanup can synchronously reenter it.
             await Promise.resolve();
-            const entries = [...this.#registrations]
-              // Construction owns rollback failures; the last claim owns successful entries.
-              .filter(([, entry]) => (entry.rolledBack ? owner === "inspection" : last));
-            // Queue the whole batch before any signal's awaited cleanup can reach disposal.
+            const entries = [...this.#registrations].filter(([, entry]) =>
+              entry.rolledBack ? owner === "inspection" : last,
+            );
             const disposals = entries.map(([pluginId, entry]) => this.#dispose(pluginId, entry));
             await this.#waitForRegistrations();
             const outcomes = await Promise.allSettled(disposals);
-            // Callback faults resolve as rows; rejection leaves a cleanup prerequisite unfinished.
             const failures = outcomes.flatMap((outcome) =>
               outcome.status === "fulfilled"
                 ? outcome.value
                 : [new PluginRuntimeCloseRetainedError(outcome.reason)],
             );
             if (last) {
-              // Rollback errors belong to construction; join its work before
-              // the final physical claim retires the shared instances and cache.
               const registrations = await Promise.allSettled(
                 [...this.#registrations].map(([pluginId, entry]) => this.#dispose(pluginId, entry)),
               );
-              // Earlier claims report rollback errors, but final custody still depends on them.
               registrationsCompleted = registrations.every(
                 (result) =>
                   result.status === "fulfilled" &&
@@ -85,7 +77,6 @@ export class PluginRegistrationResourceSource {
                   [...this.#registrations.values()].map(({ work }) => work.drain()),
                 );
               }
-              // Final instance cleanup can still use copied callbacks from these donors.
               for (const releaseDependency of this.#dependencies.splice(0)) {
                 try {
                   await releaseDependency();
@@ -107,7 +98,6 @@ export class PluginRegistrationResourceSource {
             } finally {
               if (last) {
                 await this.#cleanupWork.run(() => this.#cleanupWork.drain());
-                // This retained abort reason must not pin the completed cleanup's stack frames.
                 materializeErrorStack(this.#cleanupWork.signal.reason);
               }
             }
@@ -123,7 +113,6 @@ export class PluginRegistrationResourceSource {
     };
   }
 
-  /** Acquires custody before publication and relinquishes it after final physical disposal. */
   retainDependency(acquire: () => { release: () => Promise<void> }): void {
     if (this.#closed) {
       throw new Error("Plugin registration resources have been released");
@@ -146,7 +135,6 @@ export class PluginRegistrationResourceSource {
     try {
       entry.work.run(run);
     } finally {
-      // This fence includes registration descendants, never the later disposal phase.
       this.#trackRegistration(entry.work.runWhenIdle(() => undefined));
     }
   }
@@ -175,7 +163,6 @@ export class PluginRegistrationResourceSource {
     void this.#dispose(pluginId, entry);
   }
 
-  /** Move a completed registration together with its successor instance custody. */
   transferRegistrationTo(pluginId: string, target: PluginRegistrationResourceSource): void {
     const entry = this.#registrations.get(pluginId);
     if (entry) {
@@ -194,7 +181,6 @@ export class PluginRegistrationResourceSource {
   }
 
   #dispose(pluginId: string, entry: RegistrationResources): Promise<Error[]> {
-    // Physical cleanup owns its authority independently of the releasing caller.
     return (entry.disposal ??= pluginInvocationContext.exit(() =>
       Promise.resolve().then(async () => {
         const signalCleanup = async () => {
@@ -217,15 +203,12 @@ export class PluginRegistrationResourceSource {
             }
           });
           try {
-            // Instance cleanup can use the same captured tracker as raw disposal.
             await entry.work.runWhenIdle(() => entry.retire?.());
           } catch (cause) {
             failures.push(new Error(`Plugin inspection retirement failed: ${pluginId}`, { cause }));
           }
           return failures;
         } finally {
-          // Rollback owns its final drain. Successful instances remain owned by the
-          // last physical claim, so their captured cleanup scope must stay usable.
           if (entry.rolledBack) {
             await entry.work.drain();
           } else {

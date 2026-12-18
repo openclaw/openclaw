@@ -63,35 +63,14 @@ network alone does not share the PID namespace. Stopping or recreating the
 Gateway container also ends any running `openclaw-cli` container.
 You can also run the TUI inside the Gateway container with
 `docker compose exec openclaw-gateway openclaw tui`. A different PID namespace
-now refuses unverifiable ownership instead of reclaiming the running Gateway's
-lock. `tui --local` starts an embedded agent and is not a PID-namespace workaround
-for shared state. Missing or unreadable namespace identity also keeps ownership
-protected. A replacement container cannot verify that the previous owner died,
-even when its heartbeat is old; elapsed time never authorizes takeover.
+cannot inspect the original Gateway's processes. `tui --local` starts an embedded
+agent and is not a PID-namespace workaround for shared state.
 
-For a genuinely stopped or crashed foreign owner, stop the Gateway service and
-inspect its recorded holder using the same image and state mount:
-
-```bash
-docker compose stop openclaw-gateway
-docker compose run --rm --no-deps openclaw-gateway node openclaw.mjs gateway recover-lock
-```
-
-After confirming that the recorded holder has stopped, run the printed
-`gateway recover-lock --confirm <fingerprint>` command through the same one-off
-Gateway service:
-
-```bash
-docker compose run --rm --no-deps openclaw-gateway node openclaw.mjs gateway recover-lock --confirm <fingerprint>
-docker compose up -d openclaw-gateway
-```
-
-The one-off Gateway service has its own PID namespace and does not depend on the
-stopped service's network or PID namespace. Recovery removes only the unchanged
-lock records and matching SQLite owner lease from the inspection. A renewed
-heartbeat, replaced record, or locally verified live holder causes refusal.
-Same-namespace restarts still recover verified-dead processes automatically.
-See [Gateway lock recovery](/gateway/gateway-lock#recover-a-crashed-foreign-owner).
+A new Gateway container on the same state volume waits while the previous
+Gateway's heartbeat is fresh. If the previous owner crashed, the replacement
+automatically takes over once the heartbeat is more than 90 seconds old. A
+restart of the same container with its default hostname can take over
+immediately. See [Container restarts and replacements](/gateway/gateway-lock#container-restarts-and-replacements).
 
 Token setup belongs to the [Docker setup flow](/install/docker#containerized-gateway).
 If you need the Control UI token, read `OPENCLAW_GATEWAY_TOKEN` privately from the
@@ -149,11 +128,7 @@ does not reveal the full token.
   </Accordion>
 
   <Accordion title="Permissions and EACCES">
-    The image runs as `node` (uid 1000). If you see permission errors on `/home/node/.openclaw`, make sure your host bind mounts are owned by uid 1000:
-
-    ```bash
-    sudo chown -R 1000:1000 /path/to/openclaw-config /path/to/openclaw-workspace
-    ```
+    The image runs as `node` (UID 1000). For a first-run permission error, [prepare the host directories](/install/docker#prepare-the-host-directories), including the auth-profile secrets directory. If an existing installation still fails, check the owner and permissions of the specific OpenClaw file or directory named in the error. Do not recursively change ownership of a mounted project.
 
     The same mismatch can show up as `blocked plugin candidate: suspicious ownership (... uid=1000, expected uid=0 or root)` followed by `plugin present but blocked` — the process uid and the mounted plugin directory owner disagree. Prefer running as the default uid 1000 and fixing the bind mount ownership. Only chown `/path/to/openclaw-config/npm` to `root:root` if you intentionally run OpenClaw as root long term.
 
@@ -198,9 +173,50 @@ does not reveal the full token.
   </Accordion>
 
   <Accordion title="Base image metadata">
-    The runtime image uses `node:24.22.1-trixie-slim` (Debian 13) and runs `tini` as PID 1 so zombie processes are reaped and signals handled correctly in long-running containers. Node 24 stays aligned with Docker release CI. It publishes OCI base-image annotations including `org.opencontainers.image.base.name` and `org.opencontainers.image.source`. Dependabot refreshes the pinned Node base digest, and each build applies current Debian point-release updates. See [OCI image annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).
+    The runtime image uses `node:24.24.0-trixie-slim` (Debian 13) and runs `tini` as PID 1 so zombie processes are reaped and signals handled correctly in long-running containers. Node 24 stays aligned with Docker release CI. It publishes OCI base-image annotations including `org.opencontainers.image.base.name` and `org.opencontainers.image.source`. Dependabot refreshes the pinned Node base digest, and each build applies current Debian point-release updates. See [OCI image annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).
   </Accordion>
 </AccordionGroup>
+
+## CLI invocations against the Gateway
+
+CLI cost depends on the command: some commands load plugins and open database
+connections, while lightweight commands such as `config file` do less work.
+Running CLI jobs inside the Gateway container
+(`docker compose exec openclaw-gateway openclaw <command>`) or through the one-shot
+`openclaw-cli` service (`docker compose run --rm openclaw-cli <command>`) still
+competes for the same host resources and shared OpenClaw state. The supplied
+Compose file reserves no CPU or memory for those jobs. Avoid overlapping
+scheduled CLI polls on a busy host; use the Gateway's
+[HTTP probes](/install/docker#health-checks) for routine health checks.
+
+## Stop grace period
+
+The default Gateway shutdown budget is 325 seconds, and generated managed services
+allow 330 seconds before forced stop. An observed shorter supervisor deadline can
+reduce the effective budget. Once shutdown begins, the Gateway attempts to save
+restart markers, cancels active work, and waits for accepted persistence and
+resource cleanup. It does not wait for active model replies to finish.
+
+Give Docker enough time for that cleanup. For a deployment using the default
+budget, add this service setting to your existing Compose configuration:
+
+```yaml
+services:
+  openclaw-gateway:
+    stop_grace_period: 340s
+```
+
+A shorter external deadline can force termination before process cleanup and
+database close complete. Increasing this grace does not override another
+supervisor's shorter deadline. See
+[systemd stop deadlines](/gateway/restart-recovery#systemd-stop-deadlines).
+
+For SQLite-backed agent databases, an otherwise current-schema database uses
+bounded admission after a restart, including after interrupted cleanup; Gateway startup never runs a full integrity scan. Doctor
+migrations, repairs, and explicit verification keep their checks. A forced stop does not necessarily trigger a full
+foreground session scan, and this SQLite admission policy does not describe
+PostgreSQL-backed agent data. See
+[integrity and recovery](/reference/database-schemas/integrity-and-recovery).
 
 ## Image contents and security scanning
 

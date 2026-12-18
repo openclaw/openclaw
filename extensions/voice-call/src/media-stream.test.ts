@@ -95,20 +95,23 @@ function observeTalk(callSid: string, streamSid: string) {
 }
 
 describe("MediaStreamHandler security hardening", () => {
-  it("wraps malformed Twilio media stream JSON with an owned parser error", async () => {
+  it("closes a pre-start connection after logging its first malformed message", async () => {
     const errorSpy = captureConsole("error");
-    const handler = createHandler();
+    const handler = createHandler({ shouldAcceptStream: () => false });
     await withConnection(handler, async (ws) => {
-      ws.send("{not json");
+      const closed = waitForClose(ws);
+      for (let i = 0; i < 20; i += 1) {
+        ws.send("{not json");
+      }
+      sendStart(ws, "MZ-rejected", "CA-rejected");
+      const outcome = await closed;
 
-      await vi.waitFor(() => {
-        expect(errorSpy).toHaveBeenCalledWith(
-          "[MediaStream] Error processing message:",
-          expect.objectContaining({
-            message: "Twilio media stream message was malformed JSON",
-          }),
-        );
-      });
+      expect(errorSpy).toHaveBeenCalledExactlyOnceWith(
+        "[MediaStream] Error processing message:",
+        expect.objectContaining({
+          message: "Twilio media stream message was malformed JSON",
+        }),
+      );
       const error = errorSpy.mock.calls.find(
         ([message]) => message === "[MediaStream] Error processing message:",
       )?.[1];
@@ -116,7 +119,32 @@ describe("MediaStreamHandler security hardening", () => {
       expect(error).not.toBeInstanceOf(SyntaxError);
       expect((error as Error).cause).toBeInstanceOf(SyntaxError);
 
-      await closeWs(ws);
+      expect(outcome).toEqual({ code: 1008, reason: "Invalid message" });
+    });
+  });
+
+  it("logs connected once and ignores messages after rejecting a start", async () => {
+    const logSpy = captureConsole("log");
+    const errorSpy = captureConsole("error");
+    const shouldAcceptStream = vi.fn(() => false);
+    const handler = createHandler({ shouldAcceptStream });
+    await withConnection(handler, async (ws) => {
+      const closed = waitForClose(ws);
+      for (let i = 0; i < 20; i += 1) {
+        ws.send(JSON.stringify({ event: "connected" }));
+      }
+      sendStart(ws, "MZ-rejected", "CA-rejected");
+      for (let i = 0; i < 20; i += 1) {
+        sendStart(ws, "MZ-rejected", "CA-rejected");
+        ws.send("x");
+      }
+
+      expect(await closed).toEqual({ code: 1008, reason: "Unknown call" });
+      expect(
+        logSpy.mock.calls.filter(([message]) => message === "[MediaStream] Twilio connected"),
+      ).toHaveLength(1);
+      expect(shouldAcceptStream).toHaveBeenCalledTimes(1);
+      expect(errorSpy).not.toHaveBeenCalled();
     });
   });
 
@@ -645,6 +673,7 @@ describe("MediaStreamHandler security hardening", () => {
     await withConnection(handler, async (ws) => {
       try {
         sendStart(ws, "MZ-base64", "CA-base64");
+        ws.send("{not json");
         for (const payload of [42, true, {}, [], null]) {
           ws.send(JSON.stringify({ event: "media", media: { payload } }));
         }
@@ -659,7 +688,10 @@ describe("MediaStreamHandler security hardening", () => {
           expect(sentAudio).toEqual([Buffer.from([0xfb, 0xff]), Buffer.from("valid")]),
         );
         expect(ws.readyState).toBe(WebSocket.OPEN);
-        expect(errors).not.toHaveBeenCalled();
+        expect(errors).toHaveBeenCalledExactlyOnceWith(
+          "[MediaStream] Error processing message:",
+          expect.objectContaining({ message: "Twilio media stream message was malformed JSON" }),
+        );
       } finally {
         ws.terminate();
       }

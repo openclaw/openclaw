@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 
-/** A separate process keeps POSIX writer locks independent of snapshot file reads. */
 export async function startSqliteCheckpointWriter(databasePath: string) {
   const child = spawn(
     process.execPath,

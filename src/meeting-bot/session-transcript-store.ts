@@ -86,7 +86,6 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
         session: TSession,
         options?: { finalize?: boolean },
       ): Promise<MeetingTranscriptSnapshot | undefined>;
-      /** Observe every provider revision before the durable transcript cursor deduplicates lines. */
       onSnapshot?(session: TSession, snapshot: MeetingTranscriptSnapshot): void;
       onLines?(session: TSession, lines: MeetingTranscriptLine[]): Promise<void>;
     },
@@ -246,8 +245,6 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
         },
       });
     }
-    // Undelivered rows are the only copy once the browser rolls its caption buffer.
-    // Preserve them until durable delivery succeeds; retirement clears the queue.
     this.#pendingLines.set(sessionId, pending);
   }
 
@@ -350,8 +347,6 @@ export class MeetingSessionTranscriptStore<TSession extends MeetingSessionRecord
     const previousPageIndex = newEpoch ? 0 : retained.pageNextIndex;
     if (newEpoch || pageNextIndex > previousPageIndex) {
       if (snapshot.droppedLines > previousPageIndex) {
-        // A missing page prefix leaves a gap. Keep its contiguous tail without
-        // shifting older lines into the new cursor range, including across epochs.
         const pageOffset = retainedNextIndex - previousPageIndex;
         retained.droppedLines = pageOffset + snapshot.droppedLines;
         retained.lines = [...snapshot.lines];

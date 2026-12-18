@@ -4,6 +4,7 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import { collectConfiguredCatalogModels } from "./configured-model-entries.js";
 import { projectClaudeCliNativeCatalog } from "./model-catalog-cli-wildcard.js";
+import { loadManifestModelCatalog } from "./model-catalog.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import { getPreparedModelFullCatalogAuth } from "./prepared-model-runtime-auth.js";
 import type {
@@ -17,7 +18,6 @@ import type {
   PreparedModelCatalogInventory,
 } from "./prepared-model-runtime.types.js";
 
-/** Composes retained discovery with current configured metadata and runtime capabilities. */
 export function createPreparedModelCatalogProjection(params: {
   agentFacts: PreparedModelRuntimeAgentFacts;
   normalizeProvider: (provider: string) => string;
@@ -33,13 +33,16 @@ export function createPreparedModelCatalogProjection(params: {
     inventory: Pick<PreparedModelCatalogInventory, "catalog"> &
       Partial<Pick<PreparedModelCatalogInventory, "discoveryOrigins" | "providers">>,
     configuredRuntimeModels = params.catalogFacts.configuredRuntimeModels,
+    configured = prepareConfiguredRuntimeFacts({
+      agentFacts: params.agentFacts,
+      workspaceFacts: params.pluginGeneration,
+      templateModelRegistry: params.catalogFacts.templateModelRegistry,
+      configuredRuntimeModels,
+    }).modelCatalog,
   ) => {
     const { catalog, discoveryOrigins = [], providers: acquiredProviders } = inventory;
     let sourceCatalog = catalog;
     if (acquiredProviders) {
-      // Retained siblings cannot hide captured rows before this provider is acquired.
-      // Successful empty discovery still owns its chat inventory. Typed-only rows come
-      // from the manifest, never from chat discovery, so acquisition cannot replace them.
       const unacquired = (entries: typeof catalog.entries) =>
         entries.filter(
           (entry) =>
@@ -56,21 +59,19 @@ export function createPreparedModelCatalogProjection(params: {
         ],
       };
     }
-    const configured = prepareConfiguredRuntimeFacts({
-      agentFacts: params.agentFacts,
-      workspaceFacts: params.pluginGeneration,
-      templateModelRegistry: params.catalogFacts.templateModelRegistry,
-      configuredRuntimeModels,
-    }).modelCatalog;
     const current = materializePreparedModelCatalog(
       configured,
       params.agentFacts.runtimeCapabilityModels,
     );
-    // Retain source-owned rows before projecting native IDs onto their public provider.
     const nativeCatalog = projectClaudeCliNativeCatalog(
       sourceCatalog,
       !(getPreparedModelFullCatalogAuth(catalog)?.credentials ?? params.agentFacts.credentials)
         .anthropic,
+      () =>
+        loadManifestModelCatalog({
+          config: params.agentFacts.input.config,
+          metadataSnapshot: params.pluginGeneration.pluginMetadataSnapshot,
+        }),
     );
     const projected = materializePreparedModelCatalog(
       nativeCatalog,
@@ -79,7 +80,6 @@ export function createPreparedModelCatalogProjection(params: {
       new Set(discoveryOrigins.map(({ provider }) => params.normalizeProvider(provider))),
     );
     projected.acceptedDiscoveryOrigins = discoveryOrigins;
-    // Native discovery cannot replace the authentication facts of an API provider.
     const apiProviders = new Set(
       projected.providerOutcomes?.map(({ provider }) => params.normalizeProvider(provider)),
     );
@@ -89,7 +89,6 @@ export function createPreparedModelCatalogProjection(params: {
     if (nativeOutcomes.length) {
       projected.providerOutcomes = [...(projected.providerOutcomes ?? []), ...nativeOutcomes];
     }
-    // Server evidence survives config reload; advisory results belong to this config projection.
     projected.providerOutcomes = projected.providerOutcomes?.map((outcome) => {
       const listing = outcome.status === "ready" ? outcome.modelIdCatalog : undefined;
       if (!listing) {
@@ -129,7 +128,6 @@ export function createPreparedModelCatalogProjection(params: {
     });
     return projected;
   };
-  // Materialization and final identity deduplication resolve provider policies too.
   return (...args: Parameters<typeof project>) =>
     withPluginRuntimeGenerationScope(
       {

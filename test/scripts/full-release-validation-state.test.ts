@@ -253,7 +253,14 @@ describe("full release execution plan", () => {
 
     const root = tempDirs.make("release-reuse-plan-cli-");
     const gh = join(root, "gh");
-    writeFileSync(gh, "#!/bin/sh\nprintf '%s\\n' '{\"run_attempt\":3}'\n");
+    const calls = join(root, "gh-calls.txt");
+    writeFileSync(
+      gh,
+      `#!/bin/sh
+printf '%s\n' "$*" >> ${JSON.stringify(calls)}
+exit 1
+`,
+    );
     chmodSync(gh, 0o755);
     const { output, result } = runPlanSubprocess(
       { childPhaseVersion: 3, childReuse },
@@ -261,44 +268,15 @@ describe("full release execution plan", () => {
         PATH: `${root}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`,
       },
     );
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("could not bind reusable evidence");
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(calls)).toBe(false);
     expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({
       childReuse,
       children: expect.arrayContaining([
         expect.objectContaining({ key: "normalCi", runId: "999", source: "reused" }),
       ]),
-      blockers: [expect.objectContaining({ kind: "reused_evidence_invalid" })],
-    });
-    writeFileSync(gh, "#!/bin/sh\nprintf '%s\\n' 'HTTP 503: Service unavailable' >&2\nexit 1\n");
-    const clock = join(root, "retry-clock.mjs");
-    const sleeps = join(root, "retry-sleeps.txt");
-    writeFileSync(
-      clock,
-      `import { appendFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
-import timers from "node:timers/promises";
-let now = Date.now();
-Date.now = () => now;
-timers.setTimeout = async (delay) => {
-  now += delay;
-  appendFileSync(${JSON.stringify(sleeps)}, delay + "\\n");
-};
-syncBuiltinESMExports();
-`,
-    );
-    const unavailable = runPlanSubprocess(
-      { childPhaseVersion: 3, childReuse },
-      {
-        NODE_OPTIONS: `--import=${pathToFileURL(clock).href}`,
-        PATH: `${root}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`,
-      },
-    );
-    expect(unavailable.result.status).toBe(2);
-    expect(readFileSync(sleeps, "utf8")).toBe("2000\n4000\n8000\n");
-    expect(JSON.parse(readFileSync(unavailable.output, "utf8"))).toMatchObject({
       blockers: [],
-      errors: [expect.objectContaining({ kind: "api_error" })],
+      errors: [],
     });
   });
 
@@ -347,8 +325,6 @@ syncBuiltinESMExports();
       if (!includeVersion) {
         delete recorded.targetVersion;
       }
-      // Reproduce the shipped wire ordering, not the current writer's digest.
-      // Empty retired retry metadata is part of the recorded wire shape, not a grant.
       const digestPayload = {
         ...(coveragePolicy ? { targetVersion: recorded.targetVersion, coveragePolicy } : {}),
         knownFlakyJobs: [],
@@ -725,7 +701,13 @@ syncBuiltinESMExports();
       const forged = structuredClone(artifact);
       Object.assign(
         forged.children.find((entry) => entry.key === key)!,
-        { selected: true, required: true, runId: "900", runAttempt: 1, result: "success" },
+        {
+          selected: true,
+          required: true,
+          runId: "900",
+          runAttempt: 1,
+          result: "success",
+        },
       );
       forged.sha256 = releaseExecutionPlanSha256(forged);
       expect(() => validateReleaseExecutionPlanArtifact(forged)).toThrow(/coverage policy/u);
@@ -763,6 +745,12 @@ syncBuiltinESMExports();
       }
     },
   );
+
+  it("rejects a package-only request for an ordinary validation plan", () => {
+    const candidateRequest = canonicalCandidateRequest({ packageOnly: true });
+    const options = { attemptEvidenceVersion: 2, candidateRequest, candidate: null };
+    expect(() => executionPlan({}, options)).toThrow("requires a build-only execution plan");
+  });
 
   it.each([
     ["target", { targetSha: "c".repeat(40) }],
@@ -1157,8 +1145,6 @@ describe("release child attempt composition", () => {
   });
 
   describe("GitHub ghost rerun jobs", () => {
-    // Shapes observed on FRV reruns: queued copies have no runner beside the completed
-    // job. GitHub may either omit their steps or mirror the completed job's steps.
     const ghost = {
       completed_at: null,
       conclusion: null,
@@ -1366,12 +1352,6 @@ describe("release decision policy", () => {
   };
   const ciGate = { name: "openclaw/ci-gate", conclusion: "success", status: "completed" };
 
-  // In-process readChild calls compose child provenance expectations from the ambient
-  // process.env.GITHUB_REPOSITORY, while every GitHub run fixture in this suite describes
-  // the canonical openclaw/openclaw repository. Fork checkouts run these tests with their
-  // own GITHUB_REPOSITORY and would fail provenance validation, so pin the ambient
-  // repository to the fixture identity for this suite and restore it afterwards. The
-  // collector subprocess tests already pin the same identity via collectorEnv().
   let ambientRepository: string | undefined;
   beforeEach(() => {
     ambientRepository = process.env.GITHUB_REPOSITORY;
@@ -2631,8 +2611,6 @@ describe("collector subprocess", () => {
   }
 
   async function fixtureReadyBeforeSettlement(readyPath: string, operation: Promise<unknown>) {
-    // The readiness receipt and collector exit are unordered; the fixture writes this
-    // record before replying, so an exit that wins the race still sees readiness.
     await Promise.race([
       receipts.waitFor(readyPath, "ready"),
       operation.then(() => {
@@ -2644,8 +2622,6 @@ describe("collector subprocess", () => {
   }
 
   async function stopCollector(childProcess: ReturnType<typeof spawn>, closed: Promise<unknown>) {
-    // Plan cancellation kills its validator, which can leave fake-gh behind. The
-    // test's private process group owns that fixture even after the collector exits.
     try {
       if (process.platform !== "win32" && childProcess.pid) {
         process.kill(-childProcess.pid, "SIGKILL");
@@ -2791,7 +2767,7 @@ console.log(JSON.stringify({
           runId: "99",
           candidateSha: reuse.evidenceSha,
           ...(reuse.name === "wrong-purpose"
-            ? { validationPurpose: "diagnostic", publicationSelection: null }
+            ? { validationPurpose: "main-qualification", publicationSelection: null }
             : {}),
         })
       : undefined;
@@ -3272,8 +3248,6 @@ printf '%s\\n' '{"id":101,"event":"workflow_dispatch","path":".github/workflows/
         },
       );
 
-      // Earlier producers required this gate for regular releases too. A collector
-      // retry must preserve that recorded policy, including a failed gate.
       sealed.gates.push({
         name: "Verify Docker runtime image assets",
         required: true,

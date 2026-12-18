@@ -10,13 +10,124 @@ import * as chat from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { admitInitialTurnHandoff } from "./initial-turn-handoff-admission.ts";
 import { prepareInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { applyChatCacheSnapshot } from "./session-message-cache.ts";
 
 useChatSendBrowserFixture();
 afterEach(() => vi.useRealTimers());
+
+function startWithCachedHistory(
+  chatMessage: string,
+  followUpMode: "steer" | "interrupt",
+  reply: { status: string; messageSeq: number; runId?: string },
+) {
+  const sessionKey = "agent:main:main";
+  const history = createDeferred<ChatHistoryResult>();
+  const host = chat.makeChatHost({
+    sessionKey,
+    chatMessage,
+    requestHandlers: {
+      "chat.startup": () => history.promise,
+      "chat.send": reply,
+    },
+  });
+  applyChatCacheSnapshot(host, {
+    messages: [],
+    sessionId: "current-session",
+    displayedLeafEntryId: "cached-leaf",
+    pagination: { hasMore: false, completeSnapshot: true },
+  });
+  const loading = loadChatHistory(host, { startup: true, deferBranches: true });
+  const sending = handleSendChat(host, undefined, { followUpMode });
+  const resolveHistory = () =>
+    history.resolve({
+      messages: [],
+      sessionInfo: {
+        key: sessionKey,
+        sessionId: "current-session",
+        activeLeafEntryId: "current-leaf",
+        hasActiveRun: false,
+        status: "done",
+        kind: "direct",
+        updatedAt: 2,
+      },
+    });
+  return { host, loading, sending, resolveHistory };
+}
+
+it.each(["steer", "interrupt"] as const)(
+  "starts normally when initial history reveals an idle session with %s selected",
+  async (followUpMode) => {
+    const { host, loading, sending, resolveHistory } = startWithCachedHistory(
+      "Start the next task",
+      followUpMode,
+      { status: "started", messageSeq: 1 },
+    );
+    try {
+      await vi.waitFor(() => expect(host.chatQueue).toHaveLength(1));
+      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    } finally {
+      resolveHistory();
+      await loading;
+      await sending;
+    }
+    expect(chat.findChatSendPayload(host)).not.toHaveProperty("queueMode");
+    expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
+it.each(["storage failure", "newer run"] as const)(
+  "handles %s after durable admission while idle history settles",
+  async (scenario) => {
+    const { host, loading, sending, resolveHistory } = startWithCachedHistory(
+      "Keep this queued message",
+      "steer",
+      { status: "in_flight", runId: "newer-run", messageSeq: 1 },
+    );
+    try {
+      await vi.waitFor(() => expect(host.chatQueue).toHaveLength(1));
+      const id = host.chatQueue[0]!.id;
+      expect(chatOutboxOwner(host).durable(host, id)?.queue).toEqual([
+        expect.objectContaining({ id, queueMode: "steer", sendAttempts: 0 }),
+      ]);
+      expect(chat.requestCalls(host.request, "chat.send")).toEqual([]);
+      if (scenario === "storage failure") {
+        vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+          throw new DOMException("quota exceeded", "QuotaExceededError");
+        });
+      } else {
+        host.chatRunId = "newer-run";
+        host.chatStream = "Newer live reply";
+      }
+    } finally {
+      resolveHistory();
+      await loading;
+      await sending;
+    }
+    expect(getChatHistoryLoadState(host)).toMatchObject({
+      phase: "committed",
+      sessionInfo: { hasActiveRun: false },
+    });
+    if (scenario === "storage failure") {
+      expect(chat.requestCalls(host.request, "chat.send")).toEqual([]);
+      expect(host.chatQueue).toEqual([
+        expect.objectContaining({ text: "Keep this queued message", queueMode: "steer" }),
+      ]);
+      expect(host.chatError).toBe(chatOfflineQueueStorageError());
+      expect(host.lastError).toBe(chatOfflineQueueStorageError());
+    } else {
+      expect(chat.findChatSendPayload(host)).toMatchObject({ queueMode: "steer" });
+      expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(host.chatRunId).toBe("newer-run");
+      expect(host.chatStream).toBe("Newer live reply");
+    }
+  },
+);
 
 it.each([false, true])("rejects cross-account handoffs (owned: %s)", async (owned) => {
   vi.useFakeTimers();
@@ -109,7 +220,6 @@ it.each([false, true])("retries only confirmed versions (edited: %s)", async (ed
   admitInitialTurnHandoff(host, key);
   consent.resolve(true);
   await ownerChecked.promise;
-  // Edit after history's version check but before the handoff resumes.
   const edit = historyState.promise.then(() => {
     if (edited) {
       chatOutboxOwner(host).change(host, item.id, (row) => ({ ...row, text: newer }), true);

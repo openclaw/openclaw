@@ -2,7 +2,6 @@ import type { ChannelThreadingToolContext } from "openclaw/plugin-sdk/channel-co
 import { parseDiscordTarget } from "./target-parsing.js";
 
 export function normalizeDiscordMessagingTarget(raw: string): string | undefined {
-  // Default bare IDs to channels so routing is stable across tool actions.
   const target = parseDiscordTarget(raw, { defaultKind: "channel" });
   return target?.normalized;
 }
@@ -21,12 +20,6 @@ export function matchesDiscordToolContextTarget(params: {
   );
 }
 
-/**
- * Normalize a Discord outbound target for delivery. Bare numeric IDs are
- * prefixed with "channel:" to avoid the ambiguous-target error in
- * parseDiscordTarget, unless the ID is explicitly configured as an allowed DM
- * sender. All other formats pass through unchanged.
- */
 export function normalizeDiscordOutboundTarget(
   to?: string,
   allowFrom?: readonly string[],
@@ -64,7 +57,6 @@ function normalizeAllowFromDiscordUserId(entry: string): string | undefined {
   if (mentionMatch) {
     return mentionMatch[1];
   }
-  // Accept both current and legacy allowFrom forms for Discord user IDs.
   return /^(?:(?:discord:)?user:|discord:)?(\d+)$/.exec(trimmed)?.[1];
 }
 

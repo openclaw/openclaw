@@ -1,45 +1,27 @@
-/** Change schedule: the dialog that picks a new schedule for a scribe's automation. */
 import { button, choice, el } from "./page-dom.js";
 import { dialogFrame, scribeTile, show } from "./scribe-dialog.js";
-import {
-  SCHEDULE_CHOICES,
-  scheduleWords,
-  scribeLabel,
-  type ScribeDefinition,
-} from "./scribes-catalog.js";
+import { SCHEDULE_CHOICES, scheduleWords, type ScribeDefinition } from "./scribes-catalog.js";
 
-/** A cron schedule in a time zone, as Change schedule sets it. */
 type CronSchedule = { kind: "cron"; expr: string; tz: string };
 
-/** What Change schedule needs from the page. */
 export type ScheduleDialogInput = {
   scribe: ScribeDefinition;
-  /** The automation's schedule now. */
   schedule: { kind: string; expr?: string; tz?: string };
-  /** A schedule in the page's words. */
   describe: (schedule: CronSchedule) => string;
-  /** Asks for the new schedule; a rejection keeps the dialog open with the error. */
   save: (schedule: CronSchedule) => Promise<void>;
 };
 
 const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6].map((day) =>
-  // 2000-01-02 was a Sunday, so day N of the week is January 2 + N.
   new Date(2000, 0, 2 + day).toLocaleDateString(undefined, { weekday: "long" }),
 );
 const pad = (value: string) => value.padStart(2, "0");
 
-/**
- * Change schedule: the schedules the start dialog offers this scribe, its current one when it
- * is none of them, or a custom one (daily, weekdays or one day a week, at one time), in a time
- * zone. Saving hands the new schedule to the page, which asks the scribe's conversation for it.
- */
 export function openScheduleDialog(input: ScheduleDialogInput) {
   const { scribe, schedule } = input;
   const frame = dialogFrame(`Change schedule · ${scribe.title}`, scribeTile(scribe, 28));
   const currentExpr = schedule.kind === "cron" ? schedule.expr?.trim() : undefined;
   const currentTz = schedule.tz ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
   const offered = SCHEDULE_CHOICES[scribe.id] ?? [];
-  // A custom schedule starts from the current one when it is one time of day.
   const parsed = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5|[0-7])$/.exec(currentExpr ?? "");
   const custom = {
     repeat: !parsed || parsed[3] === "*" ? "daily" : parsed[3] === "1-5" ? "weekdays" : "weekly",
@@ -139,7 +121,6 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
   const dayField = field("On", day);
   customFields.append(field("Repeat", repeat), dayField, field("At", time));
 
-  // The supported list names regional zones only; UTC and the current zone are added to it.
   const zones = new Set([currentTz, "UTC", ...(Intl.supportedValuesOf?.("timeZone") ?? [])]);
   const tz = el("select", undefined, "scribe-select");
   for (const zone of zones) {
@@ -159,12 +140,11 @@ export function openScheduleDialog(input: ScheduleDialogInput) {
     preview,
     el(
       "p",
-      `${scribeLabel(scribe)} makes the change in a turn, so later runs keep your access. Its other settings stay as they are.`,
+      "Later runs follow the new schedule. The run message and other settings stay as they are.",
       "knowledge-muted scribe-dialog-blurb",
     ),
   );
 
-  // One save at a time: editing a field while one is sent must not enable another.
   let saving = false;
   const submit = button(
     "Save schedule",

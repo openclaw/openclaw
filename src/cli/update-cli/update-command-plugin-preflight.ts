@@ -37,7 +37,6 @@ function incompatibleRequirement(
   return !host.ok && host.kind === "incompatible" ? `OpenClaw ${host.requirement.raw}` : undefined;
 }
 
-/** Report unavailable replacements without vetoing the core package update. */
 export async function preflightConfiguredNpmPluginTargets(
   params: Omit<Parameters<typeof collectConfiguredNpmPluginTargets>[0], "targetVersion"> & {
     targetVersion: string | null;
@@ -69,7 +68,6 @@ export async function preflightConfiguredNpmPluginTargets(
           ? readInstalledPackageManifest(record.installPath)
           : undefined;
         const requirement = incompatibleRequirement(manifest?.openclaw, targetVersion, true);
-        // Availability and retention belong to post-core sync; a healthy plugin needs no network gate.
         if (!requirement || typeof manifest?.version !== "string") {
           continue;
         }

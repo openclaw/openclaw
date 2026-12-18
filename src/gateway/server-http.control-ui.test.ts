@@ -5,13 +5,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../config/config.js";
 import { saveMediaBuffer } from "../media/store.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import {
-  AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN,
-  buildRateLimitIdentityKey,
-  createGatewayAuthRateLimiter,
-} from "./auth-rate-limit.js";
 import {
   AUTH_NONE,
   AUTH_TOKEN,
@@ -82,6 +76,7 @@ it.each([
         ["POST", `${mediaPath}&allow=1`],
       ] as const) {
         await check(path, 401, { method });
+        await check(`${path}&token=${AUTH_TOKEN.token}`, 401, { method });
       }
       const metadata = await check(mediaPath, 200, {
         authorization: `Bearer ${AUTH_TOKEN.token}`,
@@ -102,16 +97,9 @@ it.each([
 );
 
 it.each(["token", "password", "trusted-proxy"] as const)(
-  "honors the browser lockout on media reads in %s mode",
+  "rejects query credentials but accepts bearer media reads in %s mode",
   async (mode) => {
-    const rateLimiter = createGatewayAuthRateLimiter(
-      { maxAttempts: 1, pruneIntervalMs: 0 },
-      { scheduler: createTestGatewayScheduler() },
-    );
-    onTestFinished(() => rateLimiter.dispose());
     const address = "127.0.0.1";
-    const browserKey = buildRateLimitIdentityKey("control-ui-url", address);
-    rateLimiter.recordFailure(browserKey, "control-ui-url-credential");
     const secret = "media-test-credential";
     await withUiServer(
       async (check) => {
@@ -121,22 +109,14 @@ it.each(["token", "password", "trusted-proxy"] as const)(
         }
         const file = await saveMediaBuffer(Buffer.from("preview"), "text/plain");
         const path = `/__openclaw__/assistant-media?meta=1&source=media://inbound/${file.id}`;
-        await check(`${path}&token=${secret}`, 429, { remoteAddress: address });
         const local = { remoteAddress: address };
+        await check(`${path}&token=${secret}`, 401, local);
         const bearer = { ...local, authorization: `Bearer ${secret}` };
         await check(`${path}&token=ignored`, 200, bearer);
         const preview = { ...local, headers: { "sec-fetch-site": "same-origin" } };
-        await check(`${path}&token=${secret}`, 200, preview);
-        await check(`${path}&token=retired-test-credential`, 401, preview);
-        rateLimiter.updateConfig({ exemptLoopback: false, maxAttempts: 1 });
-        await check(path, 429, bearer);
-        expect(rateLimiter.check(address, AUTH_RATE_LIMIT_SCOPE_DEVICE_TOKEN).allowed).toBe(
-          mode === "trusted-proxy",
-        );
-        await check(`${path}&token=${secret}`, 429, local);
-        await check(`${path}&token=${secret}`, 429, preview);
+        await check(`${path}&token=${secret}`, 401, preview);
       },
-      { rateLimiter },
+      {},
       mode === "trusted-proxy"
         ? {
             mode,

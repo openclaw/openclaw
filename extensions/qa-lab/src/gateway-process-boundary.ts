@@ -278,8 +278,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
     label: string,
     timeoutMs: number,
   ) {
-    // The proxy gets its own process group; the verified SUT identity and its
-    // UID-quiescence checks remain owned by the launcher, never this cleanup.
     const result = await runQaScenarioCommandLifecycle({
       command: params.launcherPath,
       args: [...args],
@@ -600,8 +598,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
       }
     } catch (error) {
       await terminateUidUntilQuiescent();
-      // The unique SUT UID is the terminal isolation boundary. The fallback only
-      // returns after repeated empty UID probes, so lease quarantine can end.
       await clearCredentialLeaseRetention();
       throw error;
     }
@@ -620,8 +616,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
 
   const markReady = async (identity: QaGatewayVerifiedProcessIdentity) => {
     const runtimeProof = await runBoundaryVerification(identity.identityFilePath, "live");
-    // The SUT invokes dist/index.js through the gateway fast path, which preserves
-    // argv. A changed digest means it exec'd or retitled before readiness.
     if (
       runtimeProof.generation !== identity.generation ||
       runtimeProof.pid !== identity.pid ||
@@ -642,8 +636,6 @@ export async function createQaGatewayProcessBoundaryController(params: {
   const markExited = async (identity: QaGatewayVerifiedProcessIdentity) => {
     const termination = await terminateWithRetry(identity.identityFilePath);
     if (termination) {
-      // Identity evidence degraded, but the unique SUT UID reached verified
-      // quiescence before this fallback result was returned.
       await clearCredentialLeaseRetention();
       throw termination;
     }

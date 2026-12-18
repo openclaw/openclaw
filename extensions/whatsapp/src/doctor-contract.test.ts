@@ -1,4 +1,3 @@
-// Whatsapp tests cover doctor contract plugin behavior.
 import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -54,8 +53,6 @@ describe("whatsapp normalizeCompatibilityConfig streaming aliases", () => {
     expect(whatsapp.chunkMode).toBeUndefined();
     expect(whatsapp.blockStreaming).toBeUndefined();
     const personal = (whatsapp.accounts as Record<string, Record<string, unknown>>).personal;
-    // WhatsApp's account merge replaces root streaming wholesale, so the
-    // migrated account object carries the inherited root delivery settings.
     expect(personal?.streaming).toEqual({
       chunkMode: "newline",
       block: { enabled: false, coalesce: { minChars: 20 } },
@@ -81,9 +78,6 @@ describe("whatsapp normalizeCompatibilityConfig streaming aliases", () => {
       chunkMode: "length",
       block: { enabled: true },
     });
-    // The old flat keys resolved per key across named > accounts.default >
-    // root, so the materialized work object must inherit the default
-    // account's block setting, not just the root chunk mode.
     expect(accounts.work?.streaming).toEqual({
       chunkMode: "newline",
       block: { enabled: true },
@@ -94,8 +88,6 @@ describe("whatsapp normalizeCompatibilityConfig streaming aliases", () => {
   });
 
   it("resolves the default account case-insensitively when seeding named accounts", () => {
-    // resolveAccountEntry matches account keys case-insensitively, so
-    // `accounts.Default` is the runtime default account too.
     const result = normalizeCompatibilityConfig({
       cfg: whatsappConfig({
         accounts: {

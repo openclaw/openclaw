@@ -1,7 +1,3 @@
-// Source-owner measurement: real subscriptions, replayed native event callbacks.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/owned-directory-events-measure.ts
-//   --state-dir <new-directory> [--owner <frozen-owner.ts>] [--allocations] [--event change|rename]
-// The synthetic host adapter measures owner delivery, not subprocess transport or filesystem throughput.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import type { HeapProfiler } from "node:inspector";
@@ -53,7 +49,6 @@ const batchDelayMs = parseStrictIntegerOption({
   min: 0,
   fallback: 1,
 });
-// Replay the owner boundary, independent of the subprocess transport used in production.
 const hooks = registerHooks({
   load(url, context, nextLoad) {
     if (url.endsWith("/directory-watch-host.ts") || url.endsWith("/directory-watch-host.js")) {
@@ -108,7 +103,6 @@ const native: {
 const originalWatch = native.watch;
 const callbacks: fs.WatchListener<string>[] = [];
 native.watch = (filename, options, listener) => {
-  // Replay alone drives delivery; incidental native events would corrupt the fixed work count.
   const watcher = originalWatch(filename, options, () => {});
   callbacks.push(listener);
   return watcher;
@@ -153,8 +147,6 @@ const run = () => {
   }
   callback("change", "missing");
 };
-// Measure the common direct-root case separately from the missing-directory filter.
-// Close the missing subscriber after proving that shared callbacks scoped it correctly.
 run();
 assert.equal(directNotifications, 65);
 assert.equal(descendantNotifications, 1);

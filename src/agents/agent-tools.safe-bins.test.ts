@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../config/config.js";
+import type { SpawnInput } from "../process/supervisor/types.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createRunExit } from "./bash-tools.exec-runtime.test-support.js";
@@ -25,20 +26,20 @@ const { mockExecApprovals, supervisorSpawnMock } = await vi.hoisted(async () => 
   });
   return {
     mockExecApprovals: approvals,
-    supervisorSpawnMock: vi.fn(
-      async (input: { argv?: string[]; onStdout?: (chunk: string) => void }) => {
-        input.onStdout?.(`${input.argv?.join(" ") ?? ""}\n`);
-        return {
-          activity: { resultSettled: true, lastOutputAtMs: Date.now() },
-          runId: "safe-bins-test-run",
-          pid: 1234,
-          startedAtMs: Date.now(),
-          stdin: undefined,
-          wait: async () => createRunExit(),
-          cancel: vi.fn(),
-        };
-      },
-    ),
+    supervisorSpawnMock: vi.fn(async (input: SpawnInput) => {
+      const command =
+        input.env?.OPENCLAW_EXEC_SCRIPT ?? ("argv" in input ? input.argv.join(" ") : "");
+      input.onStdout?.(`${command}\n`);
+      return {
+        activity: { resultSettled: true, lastOutputAtMs: Date.now() },
+        runId: "safe-bins-test-run",
+        pid: 1234,
+        startedAtMs: Date.now(),
+        stdin: undefined,
+        wait: async () => createRunExit(),
+        cancel: vi.fn(),
+      };
+    }),
   };
 });
 

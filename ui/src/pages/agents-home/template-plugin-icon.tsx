@@ -6,6 +6,9 @@ import { PluginIconOwner, pluginIconFetchContext } from "../plugins/plugin-icon-
 
 export type TemplatePluginPresentation = {
   name: string;
+  summary?: string;
+  publisher?: string;
+  publisherOfficial?: boolean;
   pluginId?: string;
   imageUrl?: string;
   installed?: true;
@@ -68,7 +71,6 @@ function Artwork(props: { source: string; catalog: boolean }) {
   );
 }
 
-/** Use the same authenticated icon transport as the Plugins page, never a remote image directly. */
 export function TemplatePluginIcon(props: { plugin?: TemplatePluginPresentation }) {
   const gateway = projectGateway(useApplication().gateway);
   const identity = createMemo(

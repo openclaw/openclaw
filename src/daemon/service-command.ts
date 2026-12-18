@@ -1,7 +1,6 @@
 import type { GatewayService } from "./service-types.js";
 
 export const readGatewayServiceCommand: GatewayService["readCommand"] = async (env, options) => {
-  // Keep the selected service identity stable while its platform reader loads.
   const serviceEnv = { ...env };
   const readOptions = options && {
     ...options,

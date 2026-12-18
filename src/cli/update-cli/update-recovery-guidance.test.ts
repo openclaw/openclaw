@@ -3,10 +3,11 @@ import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import * as ledger from "../../infra/update-run-ledger.js";
-import * as reports from "../../infra/update-run-report.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { defaultRuntime } from "../../runtime.js";
 import { cleanupUpdateCommandTest } from "./update-command-cleanup.test-support.js";
+import { resultFixture } from "./update-command-fixtures.test-support.js";
 import { createPostCorePluginUpdateResult } from "./update-command-plugins-internals.js";
 import { observeUpdateGatewayReadiness } from "./update-command-readiness.js";
 import { recordUpdateResultNextAction } from "./update-command-result.js";
@@ -48,16 +49,14 @@ function failure(overrides: Partial<UpdateRunResult> = {}): UpdateRunResult {
           ? foreignDetail
           : "EACCES: permission denied",
   });
-  return {
+  return resultFixture(undefined, {
     status: "error",
-    mode: "npm",
     reason: "global-install-failed",
     recovery: { serviceRestartSafe: true, version: "1.0.0" },
     steps: [failedStep],
     failedStep,
-    durationMs: 0,
     ...overrides,
-  };
+  });
 }
 
 function guidance(
@@ -114,7 +113,7 @@ function expectReportedAction(run: ReturnType<typeof createRun>) {
   expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]).toMatchObject({
     run: { origin: { nextAction: action } },
   });
-  expect(stored && reports.renderUpdateRunReport(stored).markdown).toContain(action);
+  expect(stored && renderUpdateRunSummary(stored)).toContain(action);
   return { stored, action };
 }
 
@@ -154,7 +153,6 @@ it.each(["not-needed", "not-attempted", "succeeded", "failed"] as const)(
       }),
     );
     expect(action).toContain("installed Gateway is healthy");
-    // `gateway stop` refuses a non-interactive shell without --force; repair names the same command.
     expect(action).toContain(
       "stop the Gateway through its service owner first (`openclaw gateway stop --force` for the managed service), then run `openclaw update repair`",
     );
@@ -209,15 +207,15 @@ it.each(["unsettled", "foreign"] as const)(
     const nextAction = guidance(result, {
       environment: { container: false, stateDir: "/fixture/state" },
     });
-    const input = reports.updateRunReportInputFromResult(result, { origin: { nextAction } });
-    const report = reports.renderUpdateRunReport(input, {
-      currentHealth: { kind: "responding", version: "2026.9.2" },
-    });
-    expect(report.lines.join("\n")).toContain(nextAction);
-    expect(report.markdown).not.toContain("saved runtime verification failure no longer applies");
     expect(nextAction).toContain("This update recorded possible data at risk (active-mutation)");
     if (unsettled) {
-      expect(report.lines.join("\n")).toContain("doctor-processes-unsettled");
+      expect(result.steps).toContainEqual(
+        expect.objectContaining({
+          failureFacts: expect.arrayContaining([
+            expect.objectContaining({ code: "doctor-processes-unsettled" }),
+          ]),
+        }),
+      );
     } else {
       expect(result.recovery).toMatchObject({ serviceRestartSafe: false });
     }
@@ -310,7 +308,6 @@ it.each(["stopped", "unsettled", "starting"])(
   },
 );
 
-// Each outcome renders what was observed when the failure was reported and one command.
 it.each([
   {
     observed: "running candidate",
@@ -474,10 +471,9 @@ it("preserves rollback refusal without recommending a replacement image", () => 
 });
 
 it("describes successful-update cleanup as permanent migration-original retirement", () => {
-  const action = guidance(
-    { status: "ok", mode: "git", steps: [], durationMs: 0 },
-    { env: { OPENCLAW_PROFILE: "work", OPENCLAW_STATE_DIR: "/fixture/state" } },
-  );
+  const action = guidance(resultFixture(undefined, { mode: "git" }), {
+    env: { OPENCLAW_PROFILE: "work", OPENCLAW_STATE_DIR: "/fixture/state" },
+  });
   expect(action).toBe(
     "After confirming the update and your conversations are healthy, preview retained migration originals eligible for permanent cleanup with `openclaw --profile work update cleanup --dry-run` for state `/fixture/state`. Before applying cleanup, stop the Gateway first (`openclaw --profile work gateway stop --force`). Use the same profile, state, and config settings.",
   );
@@ -489,13 +485,9 @@ it.each([false, true])(
     const run = createRun({ profile: "work" });
     await publish(
       run,
-      {
-        status: "ok",
-        mode: "npm",
+      resultFixture(undefined, {
         before: { version: coreAlreadyCurrent ? "2026.9.7" : "2026.9.6" },
         after: { version: "2026.9.7" },
-        steps: [],
-        durationMs: 0,
         postUpdate: {
           plugins: createPostCorePluginUpdateResult({
             status: "ok",
@@ -503,7 +495,7 @@ it.each([false, true])(
             npm: { changed: true, outcomes: [] },
           }),
         },
-      },
+      }),
       { restart: false, coreAlreadyCurrent },
     );
     const { action } = expectReportedAction(run);
@@ -535,7 +527,7 @@ it.each([undefined, "2026.9.2", "2026.9.4", "2026.10.4"])(
       http: undefined,
     });
     const verified = await verifyUpdatedGateway({
-      result: { status: "ok", mode: "npm", steps: [], durationMs: 0 },
+      result: resultFixture(undefined),
       opts: { json: true, run },
       serviceEnv: env,
       gatewayPort: 19123,

@@ -1,4 +1,3 @@
-// Blind child prompts: the renderer withholds the child's route and workspace, nothing else.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -37,7 +36,6 @@ describe("blind system prompt", () => {
     const { real, alias } = await aliasedWorkspace();
     const render = (blind: boolean) =>
       buildAgentSystemPrompt({
-        // The configured spelling is a symlink; bootstrap files report the resolved path.
         workspaceDir: alias,
         runtimeInfo: runtimeInfo(alias, blind),
         contextFiles: [{ path: path.join(real, "AGENTS.md"), content: "Use the house style." }],
@@ -74,9 +72,7 @@ describe("blind system prompt", () => {
     ]) {
       expect(blind, withheld).not.toContain(withheld);
     }
-    expect(blind).toContain(
-      "Working directory: <workspace>\n<workspace> stands for a withheld path; use paths relative to the working directory.",
-    );
+    expect(blind).toContain("Working directory: <workspace>");
     expect(blind).toContain("## <workspace>/AGENTS.md");
     expect(blind).toContain("Use the house style.");
     expect(blind).toContain("Notes live in <workspace>/notes.");

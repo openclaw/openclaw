@@ -9,7 +9,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { PluginDetailLoadingHero } from "../plugins/detail-loading-hero.tsx";
 
-/** A skill page's code arrives on demand: its header's space is held, and a failed load says so. */
 export function SkillPageBoundary(props: { onBack: () => void; children: JSX.Element }) {
   let active = true;
   onSettled(() => () => {
@@ -41,7 +40,6 @@ export function SkillPageBoundary(props: { onBack: () => void; children: JSX.Ele
   );
 }
 
-/** The page's header while what it shows is read, at the loaded header's size. */
 export function SkillPageLoading(props: { breadcrumb?: JSX.Element }) {
   return (
     <section

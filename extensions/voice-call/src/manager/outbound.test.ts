@@ -129,6 +129,35 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+it.each([
+  ["a callee turn of a group-placed call", "outbound", "agent:main:telegram:group:-1"],
+  ["a callee turn of an inbound call", "inbound", undefined],
+] as const)(
+  "records the originating conversation for a call placed from %s",
+  async (_name, direction, origin) => {
+    const callee = "agent:main:voice:15550001111";
+    const { ctx, place } = dial({});
+    const placing = createCall({
+      callId: "call-placing",
+      direction,
+      sessionKey: callee,
+      metadata: { requesterSessionKey: "agent:main:telegram:group:-1" },
+    });
+    ctx.activeCalls.set(placing.callId, placing);
+
+    const placed = (opts: OutboundCallOptions) => place(opts).then(expectPlaced);
+    const nested = ctx.activeCalls.get(
+      await placed({ requesterSessionKey: callee, placingCallId: placing.callId }),
+    );
+    // Another turn of the same session that is not answering that call keeps today's policy.
+    const sameSession = ctx.activeCalls.get(await placed({ requesterSessionKey: callee }));
+
+    expect(nested?.metadata?.requesterSessionKey).toBe(callee);
+    expect(nested?.metadata?.originRequesterSessionKey).toBe(origin);
+    expect(sameSession?.metadata?.originRequesterSessionKey).toBeUndefined();
+  },
+);
+
 it("guards initiateCall when provider, webhook, capacity, or fromNumber are missing", async () => {
   const { ctx } = dial({ maxConcurrentCalls: 1, fromNumber: "" });
   for (const [override, error] of [
@@ -309,6 +338,9 @@ it.each([
     providerCallId: "provider-1",
     text: "hello",
     voice,
+    tts: expect.objectContaining({
+      providers: provider === "telnyx" ? { telnyx: { voiceId: voice } } : { openai: { voice } },
+    }),
     listenAfterPlayback: true,
   });
   expect(call).toMatchObject({

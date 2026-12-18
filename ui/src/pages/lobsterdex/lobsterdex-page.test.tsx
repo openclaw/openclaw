@@ -186,8 +186,6 @@ describe("LobsterdexPage discovery", () => {
   `(
     "discovers $id by palette, preserving first visitor and shiny sightings",
     ({ id, name, hint, flavor }: Record<"id" | "name" | "hint" | "flavor", string>) => {
-      // Names are not palette identity. Remembered visitors must neither
-      // reveal the new palette nor be renamed by it.
       recordLobsterVisit("crimson", { name });
       const { container } = mountLobsterdex();
       flush();

@@ -6,9 +6,10 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { execNodeEvalSync } from "../test-utils/node-process.js";
 import { killPidIfAlive, waitForPidToExit } from "../test-utils/process-tree.js";
 import { createDirectoryWatchChannel, watchDirectory } from "./directory-watch-host.js";
 import { observeOwnedDirectory } from "./owned-directory-observation.js";
@@ -23,6 +24,29 @@ afterEach(() => {
 });
 
 describe("directory watch host", () => {
+  it("loads runtime resolvers only when the host starts a parent monitor thread", () => {
+    const loaded = execNodeEvalSync(
+      `import { writeSync } from "node:fs";
+      import { registerHooks } from "node:module";
+      const resolvers = new Set();
+      registerHooks({ load(url, context, nextLoad) {
+        const name = new URL(url).pathname.split("/").at(-1);
+        if (name === "runtime-process-url.ts" || name === "runtime-worker-url.ts") {
+          resolvers.add(name);
+        }
+        return nextLoad(url, context);
+      }});
+      process.argv[2] = String(process.ppid);
+      await import(${JSON.stringify(new URL("./directory-watch-host.worker.ts", import.meta.url).href)});
+      writeSync(1, JSON.stringify([...resolvers].sort()));
+      process.exit(0);`,
+      { imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href] },
+    );
+    expect(JSON.parse(loaded)).toEqual(
+      process.platform === "linux" ? [] : ["runtime-process-url.ts", "runtime-worker-url.ts"],
+    );
+  });
+
   it("forwards a stream burst in one worker message without losing ordered events or errors", async () => {
     const requests: Array<{ id: number; path?: string }> = [];
     const registered = Promise.withResolvers<void>();
@@ -82,6 +106,42 @@ describe("directory watch host", () => {
       child.emit("exit", 0);
       stdout.destroy();
     }
+  });
+
+  it.each([false, true])("retires a failed final watch unless readmitted (%s)", async (readmit) => {
+    const spawned = vi.spyOn(childProcess, "spawn");
+    syncBuiltinESMExports();
+    const root = tempDirs.make("directory-watch-failure-");
+    const failed = Promise.withResolvers<boolean>();
+    const ready = Promise.withResolvers<void>();
+    const missing = watchDirectory(path.join(root, "missing"), () => {});
+    const helper = spawned.mock.results[0]!.value;
+    const exited = once(helper, "exit");
+    let replacement: ReturnType<typeof watchDirectory> | undefined;
+    onTestFinished(async () => {
+      missing.close();
+      replacement?.close();
+      if (helper.exitCode === null && helper.signalCode === null) {
+        helper.kill("SIGKILL");
+      }
+      await exited;
+    });
+    missing.on("error", (_error, pathUnavailable) => {
+      missing.close();
+      if (readmit) {
+        replacement = watchDirectory(root, () => ready.resolve());
+      }
+      failed.resolve(pathUnavailable);
+    });
+    await expect(failed.promise).resolves.toBe(true);
+    if (readmit) {
+      await ready.promise;
+      expect(spawned).toHaveBeenCalledTimes(1);
+      expect(helper.stdin!.writableEnded).toBe(false);
+      replacement!.close();
+    }
+    expect(helper.stdin!.writableEnded).toBe(true);
+    await exited;
   });
 
   it("keeps observation recoverable when helper startup throws", async () => {
@@ -155,7 +215,6 @@ describe("directory watch host", () => {
       expected = { ...Promise.withResolvers(), filename };
       return expected.promise;
     };
-    // Registration is asynchronous, so the live watch first invalidates the whole directory.
     const registered = nextEvent();
     const watch = watchDirectory(
       watched,
@@ -178,7 +237,6 @@ describe("directory watch host", () => {
     synchronousOpen.mockClear();
     await expect(created).resolves.toEqual(["rename", path.join("nested", "profiles")]);
 
-    // macOS retires native watches; enough move the live watch to a fresh helper.
     const siblings = await Promise.all(
       Array.from({ length: 64 }, async (_, index) => {
         const sibling = path.join(root, `sibling-${index}`);
@@ -318,8 +376,6 @@ describe("directory watch host", () => {
     },
   );
 
-  // A watch close can hold the helper's loop on fseventsd long after its caller is
-  // gone. A process that keeps the helper's pipes open models that unread input.
   it.skipIf(Boolean(process.versions.bun) || process.platform === "win32")(
     "exits after its caller dies even while its pipes stay open",
     async () => {

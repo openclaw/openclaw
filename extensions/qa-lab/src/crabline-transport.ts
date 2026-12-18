@@ -63,8 +63,6 @@ function normalizeCrablineSignalGatewayConfig(config: OpenClawConfig): OpenClawC
     return config;
   }
 
-  // Crabline still emits the retired Signal transport fields. Keep that dependency detail at
-  // this adapter boundary so the Gateway receives only the account-owned canonical shape.
   const canonicalSignal = { ...signal };
   delete canonicalSignal.apiMode;
   delete canonicalSignal.autoStart;
@@ -119,7 +117,6 @@ export async function createQaCrablineTransportAdapter(params: {
     recorderPath,
   });
   let whatsappAuthDir: string | undefined;
-  // Readiness owns the startup probe; runtime transcripts may contain provider-specific API records.
   try {
     const readiness = await runOpenClawCrablineProviderReadiness({
       adapter,
@@ -142,7 +139,6 @@ export async function createQaCrablineTransportAdapter(params: {
     const targetByProviderTarget = new Map<string, QaCrablineTarget>();
     const telegramMessageByProviderId = new Map<string, QaBusMessage>();
     const pendingTelegramMessagesByChat = new Map<string, QaBusMessage[]>();
-    // Generic Crabline observations include sends only. Keep their bus identity for edits.
     const telegramSnapshotMessages = new WeakMap<QaBusMessage, { id: string; deleted?: true }>();
     const outboundEvents: QaTransportOutboundEvent[] = [];
     const discordTargets = new Map<string, QaCrablineTarget>();
@@ -160,7 +156,6 @@ export async function createQaCrablineTransportAdapter(params: {
       if (!isRecord(event) || event.type !== "api") {
         return null;
       }
-      // Rejected API calls are recorded too; they must not consume pending IDs or cursors.
       if (event.accepted !== true) {
         return null;
       }
@@ -377,7 +372,6 @@ export async function createQaCrablineTransportAdapter(params: {
             );
           }
           const ingress = { providerMessageId, response: result };
-          // Install the confirmed provider route before a webhook can produce an immediate reply.
           targetByProviderTarget.set(
             adapter.resolveInboundProviderTargetKey({
               inbound: providerInbound,
@@ -601,10 +595,6 @@ export async function createQaCrablineTransportAdapter(params: {
           conversation: { id: parsed.conversationId, kind: parsed.chatType },
           threadId: threadId ?? parsed.threadId,
         };
-        // Provider-native targets must retain their own classification (for example,
-        // Telegram negative group ids and Slack C/G conversation ids). Matrix and
-        // Mattermost also require OpenClaw to forward threads separately at the
-        // Gateway request boundary instead of passing them into Crabline delivery setup.
         const providerThreadId =
           selection.channel === "matrix" || selection.channel === "mattermost"
             ? undefined
@@ -686,7 +676,6 @@ export async function createQaCrablineTransportAdapter(params: {
 
       async cleanupAfterGatewayStop() {
         releaseDiscordQaApiBase?.();
-        // The same auth state must survive Gateway restarts and its final credential flush.
         await cleanupCrablineResources(() => state.cleanup(), whatsappAuthDir);
       },
     } satisfies QaTransportAdapter & { resetTransport: () => void };

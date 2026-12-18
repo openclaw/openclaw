@@ -59,7 +59,6 @@ export type ScheduledRestart = {
   mode: "emit" | "signal" | "supervisor";
   coalesced: boolean;
   cooldownMsApplied: number;
-  // Only one session owns acknowledgement hooks, independently of coalesced request authority.
   emitHooksQueued: boolean;
 };
 
@@ -77,7 +76,6 @@ export type RestartEmitHooks = {
   emitRestart?: GatewayRestartEmitter;
 };
 
-/** Captures one admitted requester independently of best-effort restart preparation. */
 export class GatewayRestartRequest {
   readonly #assertCurrent: (() => void) | undefined;
   #revoked = false;
@@ -100,11 +98,11 @@ export class GatewayRestartRequest {
   }
 }
 
-/** One scheduled cycle retains all accepted requests but only one session's acknowledgement. */
 export class PendingGatewayRestart {
   readonly #requests: GatewayRestartRequest[] = [];
   emitHooks: GatewayRestartRequest | undefined;
   sessionKey: string | undefined;
+  updateRunId: GatewayRestartIntent["updateRunId"];
 
   admit(hooks: RestartEmitHooks | undefined): GatewayRestartRequest {
     const request = new GatewayRestartRequest(hooks);

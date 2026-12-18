@@ -31,7 +31,6 @@ const modelPolicySnapshots = new WeakMap<
   { snapshot: OperatorModelPolicySnapshot; membership: string }
 >();
 
-/** Preserve resolved identities and wildcard predicates, not only discovered default choices. */
 export function captureOperatorModelPolicySnapshot(
   policy: PreparedOperatorModelPolicy | undefined,
 ) {
@@ -48,12 +47,17 @@ export function restoreOperatorModelPolicySnapshot(
   const captured = freezeJsonSnapshot(structuredClone(snapshot));
   const allowed = prepare(captured.allowed);
   const denied = prepare(captured.denied);
-  return recordPreparedPolicy(captured, (ref) => matches(allowed, ref) && !matches(denied, ref));
+  return recordPreparedPolicy(
+    captured,
+    (ref) => matches(allowed, ref) && !matches(denied, ref),
+    true,
+  );
 }
 
 function recordPreparedPolicy(
   captured: OperatorModelPolicySnapshot,
   allows: PreparedOperatorModelPolicy["allows"],
+  allowList: boolean,
 ): PreparedOperatorModelPolicy {
   const policy = Object.freeze({ models: captured.models, allows });
   modelPolicySnapshots.set(policy, {
@@ -63,25 +67,23 @@ function recordPreparedPolicy(
       captured.allowed.wildcards,
       captured.denied.exact,
       captured.denied.wildcards,
+      ...(allowList ? ["allow"] : []),
     ]),
   });
   return policy;
 }
 
-/** Comparison uses the original predicate, including models outside concrete discovery choices. */
 export function readOperatorModelPolicyMembership(
   policy: PreparedOperatorModelPolicy | undefined,
 ): string | undefined {
   return policy ? modelPolicySnapshots.get(policy)?.membership : "unrestricted";
 }
 
-/** Preserve the already-selected default when allowed, otherwise use the first compatible source choice. */
 export function resolveOperatorModelDefault(
   params: {
     cfg: OpenClawConfig;
     agentId?: string;
     policy: PreparedOperatorModelPolicy | undefined;
-    /** The configured or selected model; undefined when none is configured. */
     model: ModelRef | undefined;
     allows: (ref: ModelRef) => boolean;
   } & ModelManifestNormalizationContext,
@@ -120,8 +122,6 @@ function preparedConfigModels({
   cfg,
   manifestPlugins,
 }: { cfg: OpenClawConfig } & ModelManifestNormalizationContext): PreparedConfigModels | undefined {
-  // Owned metadata and published/frozen config identify stable selection facts.
-  // Caller-owned manifest arrays and unbound mutable configs remain live inputs.
   if (manifestPlugins && "owners" in manifestPlugins) {
     const current = runtimeConfigPublication.current;
     const publication = current?.config === cfg ? current.revision : undefined;
@@ -134,7 +134,6 @@ function preparedConfigModels({
       let prepared = cached.byMetadata.get(manifestPlugins);
       if (!prepared) {
         prepared = { byAgent: new Map(), byPolicy: new WeakMap() };
-        // Only config-owned role objects share this publication's lifetime.
         for (const { modelPolicy } of Object.values(cfg.gateway?.roles?.definitions ?? {})) {
           if (modelPolicy) {
             prepared.byPolicy.set(modelPolicy, undefined);
@@ -214,7 +213,6 @@ function matches(
   );
 }
 
-/** Prepare once per current role/config view; row and execution checks consume only these facts. */
 export function prepareOperatorModelPolicy(
   params: {
     cfg: OpenClawConfig;
@@ -246,7 +244,9 @@ export function prepareOperatorModelPolicy(
         }
       : prepareRefs(policy.allow, resolve);
   const denied = prepareRefs(policy.deny ?? [], resolve);
-  const allows = (ref: ModelRef) => matches(allowed, ref) && !matches(denied, ref);
+  const allows: PreparedOperatorModelPolicy["allows"] = (ref) =>
+    ((policy.allow === undefined && ref.configuredDefault === true) || matches(allowed, ref)) &&
+    !matches(denied, ref);
   const models = [
     ...new Map(
       [...sourceModels, ...allowed.exact.values()].map((ref) => [identity(ref), ref]),
@@ -259,9 +259,27 @@ export function prepareOperatorModelPolicy(
       denied: { exact: [...denied.exact.keys()].toSorted(), wildcards: denied.wildcards },
     }),
     allows,
+    policy.allow !== undefined,
   );
   if (cached?.byPolicy.has(policy)) {
     cached.byPolicy.set(policy, result);
   }
   return result;
+}
+
+export function intersectOperatorModelPolicy(
+  original: PreparedOperatorModelPolicy | undefined,
+  current: PreparedOperatorModelPolicy | undefined,
+): PreparedOperatorModelPolicy | undefined {
+  const membership = readOperatorModelPolicyMembership(original);
+  return original &&
+    current &&
+    original !== current &&
+    (membership === undefined || membership !== readOperatorModelPolicyMembership(current))
+    ? Object.freeze({
+        models: Object.freeze(current.models.filter(original.allows)),
+        allows: (ref: Parameters<typeof original.allows>[0]) =>
+          original.allows(ref) && current.allows(ref),
+      })
+    : (current ?? original);
 }

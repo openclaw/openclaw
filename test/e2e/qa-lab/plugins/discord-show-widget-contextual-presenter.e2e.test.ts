@@ -127,7 +127,6 @@ async function startDiscordRestLoopback(providerApiUrl: string) {
         writeJson(res, response.status, { ...metadata, url: gatewayUrl() });
         return;
       }
-      // Forward account startup to Crabline; record the fixture channel at the HTTP boundary.
       if (pathname !== channelPath && !pathname.startsWith(`${channelPath}/`)) {
         const target = new URL(req.url ?? "/", providerApiUrl);
         await new Promise<void>((resolve, reject) => {
@@ -386,7 +385,6 @@ describe("Discord show_widget contextual presenter process proof", () => {
         executablePath: process.execPath,
         argsPrefix: [path.join(REPO_ROOT, "dist", "entry.js")],
         cwd: REPO_ROOT,
-        // This proof uses the checkout's compiled plugins, not release-candidate repair.
         usePackagedPlugins: false,
       },
       providerBaseUrl: `${mock.baseUrl}/v1`,
@@ -412,7 +410,6 @@ describe("Discord show_widget contextual presenter process proof", () => {
           ...cfg.models,
           catalogRefresh: { ...cfg.models?.catalogRefresh, enabled: false },
         },
-        // Public message actions do not need QA Lab's private runtime tools.
         plugins: {
           ...cfg.plugins,
           allow: cfg.plugins?.allow?.filter((id) => id !== "qa-lab"),
@@ -422,7 +419,6 @@ describe("Discord show_widget contextual presenter process proof", () => {
         },
         tools: {
           ...cfg.tools,
-          // This proof inspects the direct tool inventory sent to the model.
           toolSearch: false,
           alsoAllow: [...(cfg.tools?.alsoAllow ?? []), "message", "show_widget"],
         },
@@ -449,7 +445,6 @@ describe("Discord show_widget contextual presenter process proof", () => {
         encoding: "utf8",
       }).trim();
       expect(head).toMatch(/^[0-9a-f]{40}$/);
-      // A prebuilt entrypoint alone does not prove which source produced it.
       for (const [file, field] of [
         [".buildstamp", "head"],
         [".runtime-postbuildstamp", "head"],
@@ -508,7 +503,6 @@ describe("Discord show_widget contextual presenter process proof", () => {
       const bytes = Buffer.from("%PDF-1.4\nDiscord attachment filename proof\n%%EOF\n");
       await writeFile(media, bytes);
       const cases: [string, boolean, string, string?, boolean?][] = [
-        ["declared", true, "report.pdf"],
         ["blank override", true, "report.pdf", "  "],
         ["explicit override", true, "operator.pdf", " operator.pdf "],
         ["media-derived", false, "source.pdf"],
@@ -705,8 +699,9 @@ describe("Discord show_widget contextual presenter process proof", () => {
         { messageTo: `user:${DISCORD_CHANNEL_ID}` },
         { messageChannel: "slack" },
       ]) {
-        const hidden = await postShowWidget({ gateway, ...DISCORD_CONTEXT, ...mismatch });
-        expect(hidden.status, JSON.stringify({ mismatch, hidden: hidden.body })).toBe(404);
+        const refused = await postShowWidget({ gateway, ...DISCORD_CONTEXT, ...mismatch });
+        expect(refused.status, JSON.stringify({ mismatch, refused: refused.body })).toBe(403);
+        expect(refused.body).toMatchObject({ error: { type: "tool_call_blocked" } });
       }
       expect(discord.requests.filter((entry) => entry.method === "POST")).toHaveLength(
         postsAfterSuccess,

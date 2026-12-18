@@ -12,7 +12,7 @@ Use the `message` tool with `channel: "slack"`. The tool schema lists the action
 ## Workflow
 
 - Prefer stable Slack IDs from context. Sends outside the current conversation use `channel:<id>` or `user:<id>` targets.
-- Keep replies in the current thread unless the user asks for a top-level post. For another thread, pass its Slack timestamp as `threadId`; use the same timestamp as `messageId` for message-specific actions.
+- Keep replies in the current thread unless the user asks for a top-level post. For another thread, pass its Slack timestamp as `threadId`; for message-specific actions, use the timestamp of the exact parent or reply being acted on as `messageId`.
 - Before editing, deleting, pinning, or reacting to an ambiguous message, read the conversation and resolve its exact ID.
 - When multiple Slack accounts are configured, pass `accountId` rather than guessing.
 - Confirm destructive deletes when the target or intent is unclear.

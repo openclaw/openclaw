@@ -123,7 +123,6 @@ describe("own-run exec approvals under a System launch client", () => {
       respond(true, { ok: true });
     });
     const context = createContext([[method, "operator.approvals", "approval-proof", handler]]);
-    // Subagent launches and settle wakes run their tools under a write-only System client.
     const client = createSyntheticPluginRuntimeClient({ operatorRoleActor: { kind: "system" } });
     await withPluginRuntimeGatewayRequestScope(
       { client, context, isWebchatConnect: () => false },

@@ -55,7 +55,14 @@ environment, stored-profile, and SecretRef credentials. Unsupported adapters fai
 before credential fallback. Responses, Azure OpenAI, and Anthropic-compatible
 endpoints without auth still need a placeholder key.
 
-`agents.defaults.models["provider/model"]` controls aliases and per-model metadata for agents. It neither restricts overrides nor registers a new runtime model by itself. For custom provider models, also add `models.providers.<provider>.models[]` with at least the matching `id`; use `agents.defaults.modelPolicy.allow` separately when you want an override restriction.
+With the Gateway running, use `openclaw models list --provider my-studio --refresh`
+to refresh the example above. For a custom provider without a plugin, OpenClaw
+can read the total parameter count from a positive integer `parameterCount` on
+the matching `/v1/models` chat row. The Gateway uses it for model profile selection
+and leaves your configured context window unchanged. Refresh again after
+switching weights under the same model ID.
+
+`agents.defaults.models["provider/model"]` controls aliases and per-model metadata for agents. It neither restricts overrides nor registers a new runtime model by itself. For custom provider models, also add a `models.providers.<provider>.models[]` row with at least the matching `id` and a `name`; use `agents.defaults.modelPolicy.allow` separately when you want an override restriction.
 
 ### Moonshot AI (Kimi)
 
@@ -270,12 +277,6 @@ The bundled `llama-cpp` plugin provides one local text provider with two setup c
 - **Managed local server** installs and supervises a verified llama-server and local GGUF files.
 - **Existing llama-server** connects to a server that you operate and discovers its models.
 
-Install the plugin once for either path:
-
-```bash
-openclaw plugins install @openclaw/llama-cpp-provider
-```
-
 Both use `llama-cpp/<model>` references. See [llama.cpp](/plugins/llama-cpp) for setup,
 discovery, authentication, and managed local embeddings.
 
@@ -283,7 +284,7 @@ discovery, authentication, and managed local embeddings.
 
 llmman is configured via `models.providers` as an OpenAI-compatible local server. It pulls models as OCI artifacts and serves them through upstream `llama-server`, `vllm`, or `mlx-lm`, and can pair a local model with a hosted one under a single model id:
 
-- Provider: `llmman` (custom; `api: "openai-completions"`)
+- Provider: `llmman` (bundled plugin; `api: "openai-completions"`)
 - Auth: none on loopback, so set `LLMMAN_API_KEY=llmman-local`; off loopback, set it to the daemon's key. Use `apiKey: "${LLMMAN_API_KEY}"`
 - Default base URL: `http://127.0.0.1:17434/v1`
 - Example model: `llmman/qwen3.8`

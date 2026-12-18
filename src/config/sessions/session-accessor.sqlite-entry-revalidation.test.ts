@@ -223,7 +223,6 @@ it.each(["none", "authority", "row", "connection"] as const)(
   async (changed) => {
     using other = new DatabaseSync(database.path);
     const valid = changed === "none";
-    // Bound the defective synchronous path without a timer or timing assertion.
     if (valid) {
       setSqliteBusyTimeout(requireNativeSqliteDatabase(database.db), 250);
     }
@@ -300,7 +299,6 @@ function currentFacts(native: OpenClawAgentReadOnlyDatabase) {
 it.each(["fresh", "sibling", "same-connection"] as const)(
   "refreshes owner facts after a %s write and discards rolled-back facts",
   (writer) => {
-    // Fresh admission must first install its lazy revision tracker inside the transaction.
     using fresh = writer === "fresh" ? openNodeSqliteDatabase(database.path) : undefined;
     if (fresh) {
       registerOpenClawAgentDatabaseIdentity(fresh);
@@ -448,7 +446,6 @@ it.each([
   } else {
     await expect(patched).rejects.toThrow("openclaw doctor --fix");
   }
-  // Invalid stores must be repaired without admission after host eviction.
   if (mode === "evict") {
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
     using cleanup = new DatabaseSync(database.path);

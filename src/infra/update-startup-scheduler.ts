@@ -14,7 +14,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { isTruthyEnvValue } from "./env.js";
 import type { GatewayActiveWorkInspectors } from "./gateway-active-work.js";
 import { isGatewayExternallySupervised } from "./gateway-supervision.js";
-import { isConstrainedProcessLowOnMemory } from "./host-memory.js";
+import { isMemoryPressureHigh } from "./host-memory.js";
 import type { UpdateCheckLifecycle } from "./update-check-lifecycle.js";
 import type { resolveStartupInstallStatus } from "./update-install-status.js";
 import { getUpdateSchedule } from "./update-status-state.js";
@@ -42,7 +42,7 @@ export function createGatewayUpdateCheck(params: {
   let policy = updatePolicy();
   let source = catalogSource();
   const check = async () => {
-    if (isConstrainedProcessLowOnMemory()) {
+    if (isMemoryPressureHigh()) {
       return 60_000;
     }
     let updateRuntime: typeof import("./update-startup.js") | undefined;
@@ -50,7 +50,6 @@ export function createGatewayUpdateCheck(params: {
       updateRuntime = await import("./update-startup.js");
       await updateRuntime.runGatewayUpdateCheck(params, lifecycle);
     } catch (error) {
-      // Discovery failures must not crash or retire the Gateway update loop.
       if (!lifecycle.signal.aborted) {
         params.log.info("update check failed; retrying at the next scheduled check", {
           error: String(error),
@@ -78,8 +77,7 @@ export function createGatewayUpdateCheck(params: {
     return next === undefined ? interval : Math.min(interval, Math.max(1, next - now));
   };
   const checkRemoteCatalog = async () => {
-    // Leave scarce cgroup memory to requests before allocating a new catalog generation.
-    if (isConstrainedProcessLowOnMemory()) {
+    if (isMemoryPressureHigh()) {
       return 60_000;
     }
     let nextCheckInMs = REMOTE_MODEL_CATALOG_TTL_MS;
@@ -124,10 +122,6 @@ export function createGatewayUpdateCheck(params: {
         return;
       }
       started = true;
-      // Config publication already emits these notifications after installing the
-      // live snapshot. Re-arm the existing owner, not a second polling scheduler.
-      // Jobs keep their registrant's async context, and a notification runs inside the
-      // publishing reload, whose plugin inventory retires when it ends. Re-arm as this owner.
       const asOwner = AsyncLocalStorage.snapshot();
       stopConfigListener = sessionChanges.subscribe((change) => {
         if (
@@ -138,7 +132,6 @@ export function createGatewayUpdateCheck(params: {
         ) {
           return;
         }
-        // A new catalog source applies now, not at the next 6-hour check.
         const nextSource = catalogSource();
         if (source !== nextSource) {
           source = nextSource;

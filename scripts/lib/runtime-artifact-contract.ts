@@ -1,4 +1,3 @@
-// Shared callable contract for compiled callers loading source-checkout writers.
 type PreparedBundledPluginRuntime = {
   changed: boolean;
   publish(assertCurrent: () => void | Promise<void>): Promise<void>;

@@ -1,11 +1,3 @@
-/**
- * Real Gateway graceful-drain fixture; synthetic provider, real Git and containers.
- * See the adjacent Markdown for setup and replay. Input repositories are cloned.
- * Validation pauses Git status; refresh pauses a real in-container prepare script.
- * Readiness is the first synthetic provider request for each accepted session,
- * not model quality or final-response latency. Child exit must be code 0, no signal.
- * CPU/allocation are Gateway process counters (exclude Git/container descendants).
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -183,8 +175,6 @@ const instance = await createOpenClawTestInstance({
     }),
   },
 });
-// Offline synthetic fixtures contain relative session identities; copy only database
-// trees plus their matching synthetic client identity; never copy fixture config.
 let stateShape: Record<string, unknown> | undefined;
 if (values["state-fixture"]) {
   const seed = path.resolve(values["state-fixture"]);
@@ -370,7 +360,6 @@ try {
   await waits(() => ready.has("seed"), "seed sandbox ready");
   rows.push({ phase: "seed", installs: await installs(), templates: templates() });
   if (values.case === "refresh") {
-    // The marker is inside node_modules, so idle-template validation ignores it.
     await fs.writeFile(
       path.join(repo, "drain-prepare.cjs"),
       "const fs=require('node:fs');fs.mkdirSync('node_modules',{recursive:true});fs.writeFileSync('node_modules/drain-entered','');const end=Date.now()+30000;while(Date.now()<end&&!fs.existsSync('node_modules/drain-release'))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50);\n",
@@ -479,7 +468,6 @@ try {
     await fs.writeFile(release, "");
     await client?.stopAndWait();
     await instance.stopGateway();
-    // Preserve state if native cleanup cannot prove resource retirement.
     await cleanupDrainFixtureContainers({
       env: instance.env,
       engine: actualEngine,

@@ -21,8 +21,6 @@ const DEFAULT_MAIN_SESSION_KEY = buildAgentMainSessionKey({
   mainKey: DEFAULT_MAIN_KEY,
 });
 
-// Normalization depends only on the input string. Bound retention across roster churn;
-// clearing at 4,096 entries needs no clock or session/config invalidation.
 const comparisonKeys = new Map<string, string>();
 const COMPARISON_KEY_CACHE_LIMIT = 4_096;
 
@@ -46,8 +44,6 @@ export function resolveUiSessionRowAgentId(
 export function parseAgentSessionKey(
   sessionKey: string | undefined | null,
 ): ParsedAgentSessionKey | null {
-  // Display ownership historically tolerates empty segments and folds the tail.
-  // Store identities and URL literals apply their own stricter policies.
   const normalized = normalizeLowercaseStringOrEmpty(sessionKey);
   return parseAgentSessionKeyParts(
     normalized.startsWith(":") || normalized.endsWith(":") || normalized.includes("::")
@@ -71,10 +67,9 @@ export function resolveUiSessionNavigationParentKey(
   return normalizeOptionalString(row?.parentSessionKey) ?? normalizeOptionalString(row?.spawnedBy);
 }
 
-// Mirrors the Gateway policy in src/config/sessions/session-pin-policy.ts.
-// Durable dashboard sessions auto-parent to the agent main root for flow-up
-// notices and sidebar threads; that lineage does not make them nested children.
 export function isPinnableUiSessionRow(row: {
+  sidebarParentKey?: string;
+  sidebarParentHidden?: boolean;
   key: string;
   parentSessionKey?: string | null;
   spawnedBy?: string | null;
@@ -86,7 +81,7 @@ export function isPinnableUiSessionRow(row: {
   if (row.sidebarRoot) {
     return true;
   }
-  if (normalizeOptionalString(row.spawnedBy)) {
+  if (row.sidebarParentKey || row.sidebarParentHidden || normalizeOptionalString(row.spawnedBy)) {
     return false;
   }
   const parentSessionKey = normalizeOptionalString(row.parentSessionKey);
@@ -98,6 +93,14 @@ export function isPinnableUiSessionRow(row: {
     return false;
   }
   return parentSessionKey === buildAgentMainSessionKey({ agentId: parsed.agentId });
+}
+
+export function canToggleSessionPin(row: {
+  pinnable?: boolean;
+  isChild?: boolean;
+  archived?: boolean;
+}): boolean {
+  return row.pinnable !== false && !row.isChild && !row.archived;
 }
 
 export function normalizeSessionKeyForUiComparison(sessionKey: string | undefined | null): string {
@@ -168,7 +171,6 @@ export function isUiGlobalSessionKey(sessionKey: string | undefined | null): boo
   return normalizeLowercaseStringOrEmpty(sessionKey) === "global";
 }
 
-/** True when the configured main session routes to the global stream (session.scope="global"). */
 export function isUiGlobalScopeConfigured(
   host: Pick<UiSessionDefaultsHost, "agentsList" | "hello">,
 ): boolean {
@@ -179,7 +181,6 @@ export function isUiGlobalScopeConfigured(
   return isUiGlobalSessionKey(readSessionDefaults(host)?.mainSessionKey);
 }
 
-/** Admission identity shared by browser outboxes and visible conversation matching. */
 export function resolveUiConversationIdentity(
   host: UiSessionDefaultsHost,
   sessionKey: string,
@@ -207,8 +208,6 @@ export function resolveUiConversationIdentity(
   if (isMain && knownDefaults) {
     const defaults = readSessionDefaults(host);
     const advertised = normalizeOptionalString(defaults?.mainSessionKey);
-    // Hello's explicit target owns default-agent aliases only while its routing
-    // facts still agree with the current roster. Never redirect another agent.
     const advertisedApplies =
       advertised &&
       agentId === resolveUiDefaultAgentId(host) &&
@@ -228,7 +227,6 @@ export function hasUiSessionDefaults(host: UiSessionDefaultsHost): boolean {
   return host.agentsList != null || readSessionDefaults(host) !== undefined;
 }
 
-/** Artifact snapshots and events retain global in their owner-qualified wire key. */
 export function scopedSessionArtifactKey(sessionKey: string, agentId?: string): string {
   const key = sessionKey.trim();
   if (!key || parseAgentSessionKey(key) || !agentId?.trim()) {
@@ -281,7 +279,6 @@ function createUiConversationMatcher(
   };
 }
 
-/** Compare selected conversation ownership, rejecting contradictory captured agent facts. */
 export function uiConversationMatches(
   host: UiSessionDefaultsHost,
   selectedKey: string | undefined | null,
@@ -296,7 +293,6 @@ export function uiConversationMatches(
   )(candidateKey, candidateAgentId);
 }
 
-/** Resolve the selected identity once when matching an entire list. */
 export function createUiSessionRowMatcher(
   host: UiSessionDefaultsHost,
   selectedSessionKey: string | undefined | null,
@@ -309,7 +305,6 @@ export function uiSessionEventMatches(
   eventSessionKey: string | undefined | null,
   eventAgentId?: string | null,
 ): boolean {
-  // Some broadcasts intentionally omit a target; their caller owns run/session fencing.
   return (
     !normalizeOptionalString(eventSessionKey) ||
     uiConversationMatches(host, host.sessionKey, eventSessionKey, eventAgentId)
@@ -385,8 +380,6 @@ function isProtectedSessionLifecycleKey(
   );
 }
 
-// Archive policy shared by the chat picker, sidebar recents, and Sessions
-// table: Gateway drains live work; main/global/unknown rows stay protected.
 export function canArchiveSessionRow(
   row: { key: string; kind?: string; sessionId?: string },
   configuredMainKey: string,
@@ -394,7 +387,6 @@ export function canArchiveSessionRow(
   return Boolean(row.sessionId?.trim() && !isProtectedSessionLifecycleKey(row, configuredMainKey));
 }
 
-/** Preserve Delete's prior all-idle-or-all-archived batch policy independently of Archive. */
 export function canDeleteSessionRows(
   rows: ReadonlyArray<{
     key: string;
@@ -412,7 +404,6 @@ export function canDeleteSessionRows(
   );
 }
 
-/** Native catalog adoptions retain their provider transcript outside OpenClaw's delete lifecycle. */
 export function isNativeCatalogAdoptionSessionKey(key: string): boolean {
   const rest = parseAgentSessionKey(key)?.rest ?? key;
   return (
@@ -447,16 +438,10 @@ export function isSubagentSessionKey(sessionKey: string | undefined | null): boo
   return hasSessionKeyPrefix(sessionKey, "subagent:");
 }
 
-/** ACP-backed sessions (`agent:<id>:acp:<uuid>`) belong to the Coding zone, not chat threads. */
 export function isAcpSessionKey(sessionKey: string | undefined | null): boolean {
   return hasSessionKeyPrefix(sessionKey, "acp:");
 }
 
-/**
- * Dashboard sessions (`agent:<id>:dashboard:<uuid>`) are opened in their own
- * right. A child with such a key was launched with `visible`; every other child
- * of a session runs hidden, as its subagent.
- */
 export function isDashboardSessionKey(sessionKey: string | undefined | null): boolean {
   return hasSessionKeyPrefix(sessionKey, "dashboard:");
 }

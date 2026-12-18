@@ -122,7 +122,22 @@ function recorder(excludeFromContext = false) {
   });
 }
 
-let hasUnjoinedOwner = false;
+let unjoinedOwners = 0;
+
+function assertFixtureJoined() {
+  if (unjoinedOwners > 0) {
+    throw new Error("prior worker fixture remains unjoined; retained state must not be replaced");
+  }
+}
+
+async function runFixtureModelFallback<T>(params: Parameters<typeof runWithModelFallback<T>>[0]) {
+  unjoinedOwners++;
+  try {
+    return await runWithModelFallback(params);
+  } finally {
+    unjoinedOwners--;
+  }
+}
 
 async function launchProbe(
   runId: string,
@@ -160,7 +175,6 @@ async function launchProbe(
         history: visible(plan.assignment.initialMessages),
       };
       await onLaunch?.(request);
-      // Never call onDispatchReady: no remote turn or credential delivery occurs.
       throw deliberateStop;
     },
   });
@@ -186,7 +200,7 @@ async function launchProbe(
     placements,
     ...(waitForInitialPlacement ? { waitForInitialPlacement } : {}),
   });
-  hasUnjoinedOwner = true;
+  unjoinedOwners++;
   const pending = provider
     .executeTurn(
       { sessionId: SESSION_ID, sessionKey: SESSION_KEY, agentId: "main", runId: input.runId },
@@ -203,7 +217,7 @@ async function launchProbe(
   try {
     outcome = await pending;
   } finally {
-    hasUnjoinedOwner = false;
+    unjoinedOwners--;
     input.preparedRunAdmission?.close();
   }
   expect(placements.get(SESSION_ID)?.turnClaim).toBeNull();
@@ -247,7 +261,6 @@ async function withAsyncReadHook<T>(
 }
 
 function afterNextModelContextSnapshot(afterSnapshot: () => Promise<void>) {
-  // The concurrent writer must not borrow the reader's transcript admission fence.
   const mutate = AsyncResource.bind(afterSnapshot);
   const run = contextWorker.readSessionTranscriptModelContextInWorker;
   const read = vi
@@ -262,18 +275,16 @@ function afterNextModelContextSnapshot(afterSnapshot: () => Promise<void>) {
 
 describe("worker detached model-context branch parity", () => {
   beforeEach(async () => {
-    if (hasUnjoinedOwner) {
-      throw new Error("prior worker fixture remains unjoined; retained state must not be replaced");
-    }
+    assertFixtureJoined();
     await setupWorkerTurnLauncherTest();
   });
   afterEach(async () => {
-    if (!hasUnjoinedOwner) {
+    if (unjoinedOwners === 0) {
       await cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true });
     }
   });
   afterAll(async () => {
-    if (!hasUnjoinedOwner) {
+    if (unjoinedOwners === 0) {
       await closeStateDatabaseForTest();
     }
   });
@@ -289,7 +300,6 @@ describe("worker detached model-context branch parity", () => {
       const runId = "worker-model-fallback";
       const inputRecorder = recorder();
       const committer = createWorkerTranscriptCommitter({
-        getConfig: () => ({ session: { store: sessionTarget.storePath } }),
         store: createWorkerTranscriptCommitStore({ database }),
       });
       const identity = { ...createTranscriptCommitIdentity(SESSION_ID, 3), runId };
@@ -316,7 +326,7 @@ describe("worker detached model-context branch parity", () => {
       let candidate = 0;
       let workerLaunches = 0;
       const commitComplete = new Error("synthetic worker commit complete");
-      const result = await runWithModelFallback({
+      const result = await runFixtureModelFallback({
         cfg: undefined,
         provider: "fixture-provider",
         model: "primary",
@@ -358,11 +368,11 @@ describe("worker detached model-context branch parity", () => {
               if (candidate === 1) {
                 throw new FailoverError("rate limit", { reason: "rate_limit" });
               }
-              // Stop this probe without asking the launcher to retry an offline transport.
               throw commitComplete;
             },
           );
           if (candidate === 1) {
+            expect.soft(assertFixtureJoined).toThrow("prior worker fixture remains unjoined");
             if (launched.outcome.kind !== "rejected") {
               throw new Error("expected primary failure");
             }
@@ -383,6 +393,7 @@ describe("worker detached model-context branch parity", () => {
           return "fallback completed";
         },
       });
+      expect(assertFixtureJoined).not.toThrow();
       expect(result.result).toBe("fallback completed");
       expect(candidate).toBe(2);
       expect(workerLaunches).toBe(2);
@@ -472,7 +483,6 @@ describe("worker detached model-context branch parity", () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const { result } = await withAsyncReadHook(
-          // Readiness may arrive after the former fixture deadline on a loaded host.
           async () => {
             await vi.advanceTimersByTimeAsync(5_001);
           },

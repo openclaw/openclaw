@@ -54,7 +54,6 @@ describe("dns-cli probe bounds", () => {
   let brewPrefix: string;
 
   beforeEach(() => {
-    // Real writes stay in a writable prefix, including on Linux CI.
     brewPrefix = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-dns-cli-test-"));
     testState.zonePath = path.join(brewPrefix, "test.zone");
     spawnSyncMock.mockReset();

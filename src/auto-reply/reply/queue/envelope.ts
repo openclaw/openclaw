@@ -15,14 +15,16 @@ import { buildCollectPrompt } from "../../../utils/queue-helpers.js";
 import { getFollowupOriginRouting, hasPreparedCurrentTurnImages } from "./delivery-context.js";
 import type { FollowupRun, InternalFollowupRun } from "./types.js";
 type OriginRoutingMetadata = Pick<
-  FollowupRun,
+  InternalFollowupRun,
   | "originatingChannel"
   | "originatingTo"
+  | "originatingDeliveryTo"
   | "originatingAccountId"
   | "originatingThreadId"
   | "originatingChatId"
   | "originatingReplyToId"
   | "originatingReplyToMode"
+  | "originatingReplyThreading"
   | "originatingChatType"
 >;
 
@@ -38,6 +40,7 @@ export function resolveOriginRoutingMetadata(items: FollowupRun[]): OriginRoutin
         item.originatingChatId ||
         item.originatingReplyToId ||
         item.originatingReplyToMode ||
+        item.originatingReplyThreading ||
         item.originatingChatType,
     );
   if (!source) {
@@ -144,8 +147,6 @@ export function buildCollectTranscriptInput(
     items,
     renderItem: (item, index) => {
       const message = messages?.[index] ?? item.userTurnTranscriptRecorder?.message;
-      // Staging may redact or rewrite a source. Collection must never restore
-      // its pre-approval text from the queue's display/runtime projection.
       const sourceText = resolveCollectedSourceText(message, item.transcriptPrompt ?? item.prompt);
       const block = renderCollectItemPrompt(item, index, sourceText);
       const sourceOffset = offset + 2 + buildCollectItemPrefix(item, index).length;
@@ -166,7 +167,7 @@ export function buildCollectTranscriptInput(
   return { text, mentions };
 }
 
-export async function resolveFollowupTranscriptTarget(source: FollowupRun) {
+async function resolveFollowupTranscriptTarget(source: FollowupRun) {
   const sessionKey = normalizeOptionalString(source.run.sessionKey) ?? source.run.sessionId;
   const storePath = resolveSessionStorePathCore(source.run.config.session?.store, {
     agentId: source.run.agentId,
@@ -247,8 +248,6 @@ export function createCollectUserTurnTranscriptRecorder(items: FollowupRun[]) {
 }
 
 export function resolveAggregateOwner(items: readonly FollowupRun[]): FollowupRun | undefined {
-  // Keep the latest cancelable source as the aggregate owner even when a
-  // later transport-only source has no cancellation identity.
   return (
     items.findLast((item) => item.abortSignal) ??
     items.findLast((item) => item.turnAdoptionLifecycle) ??
@@ -258,10 +257,9 @@ export function resolveAggregateOwner(items: readonly FollowupRun[]): FollowupRu
 
 export function requiresIndividualCollectDrain(item: FollowupRun): boolean {
   return (
-    // A definitive native rejection can return an already-committed source.
-    // Keep its original recorder/event; only unconsumed sources may regroup.
     item.userTurnTranscriptRecorder?.hasPersisted() === true ||
     item.disableCollectBatching === true ||
+    item.operatorAuthority?.participationCeiling !== undefined ||
     item.run.skillLibraryAuthoring !== undefined ||
     item.currentInboundEventKind === "room_event" ||
     item.currentInboundAudio === true
@@ -312,8 +310,6 @@ export function createAggregateCancellation(items: readonly FollowupRun[]): Aggr
   return {
     signal: controller.signal,
     admit: () => {
-      // Before admission every source remains independently cancellable. Once
-      // atomic, only the latest source owns aggregate client cancellation.
       for (const [signal, sourceOwners] of sourceSignals) {
         if (!owner || !sourceOwners.has(owner)) {
           disposeSignal(signal);

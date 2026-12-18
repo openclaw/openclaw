@@ -29,9 +29,8 @@ such as `dev`, `beta`, and `unknown`, and `0.0.0`, use the fallback. Listing doe
 not query npm or depend on the bundled or installed Codex version. An empty list
 from ChatGPT counts as a failed listing, so the last listed models stay.
 
-New OpenAI models can require a newer Codex version than the binary your
-Codex harness runs. For example, GPT-6.2 requires Codex `0.166.0`. A Codex-harness
-turn on such a model fails and tells you to update your global Codex with
+GPT-6.3 Astra requires Codex `0.177.0` or newer. A Codex-harness
+turn with an older version can fail and ask you to update Codex with
 `npm i -g @openai/codex` and restart the Gateway; OpenClaw then
 [selects the newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
 In Control UI, **Start a new session** on that failure opens a session on the
@@ -79,6 +78,11 @@ require the native owner's supported reload/restart and a catalog refresh;
 OpenClaw does not poll native home files for readiness. Authored host routes and
 explicit profile selections retain their existing auth and compatibility checks.
 
+When a local Codex app-server starts with a pinned `model_catalog_json` catalog
+and explicitly lists no faster tiers for a model, the composer hides the speed
+selector for that model on Codex. A missing tier list is not a Standard-only
+declaration. The same model can still offer Fast on the OpenClaw runtime.
+
 For the Codex runtime, the composer shows **Ultrafast** only when authenticated
 account discovery advertises that service tier for the selected model, account,
 route, and runtime.
@@ -117,6 +121,9 @@ reject arbitrary model overrides, so the broker must enforce allowed selectors
 on every request. Disable native session discovery with
 `sessionCatalog.enabled: false` when no native history should be imported.
 
+A model missing from the catalog keeps the normal native tool settings. If a specific
+Responses endpoint rejects grammar-format tools, see [Direct tools for a strict endpoint](/plugins/codex-harness-reference/dynamic-tools#direct-tools-for-a-strict-endpoint).
+
 A custom endpoint is not automatically a supported Codex route. Explicit
 `agentRuntime.id: "codex"` does not bypass prepared-route compatibility or the
 trusted-endpoint requirement for model-backed approval review. A workload API
@@ -140,35 +147,14 @@ response remains authoritative even if it contains no visible models; HTTP
 `401` and `403` return an empty catalog rather than exposing fallback models.
 
 <Note>
-The current bundled harness is `@openai/codex` `0.169.0`, which already meets
-the reported GPT-6.2 minimum version. The table below is a historical snapshot, not the
-current catalog: a `model/list` check against `0.162.1` in an isolated,
-unauthenticated Codex home returned these visible bundled catalog entries on
-October 18, 2026:
-
-| Model id        | Input modalities | Reasoning efforts                    | Default effort |
-| --------------- | ---------------- | ------------------------------------ | -------------- |
-| `gpt-6.1-sol`   | text, image      | low, medium, high, xhigh, max, ultra | low            |
-| `gpt-6-astra`   | text, image      | low, medium, high, xhigh, max, ultra | low            |
-| `gpt-6-sol`     | text, image      | low, medium, high, xhigh, max, ultra | medium         |
-| `gpt-6-luna`    | text, image      | low, medium, high, xhigh, max        | medium         |
-| `gpt-5.6-sol`   | text, image      | low, medium, high, xhigh, max, ultra | low            |
-| `gpt-5.6-terra` | text, image      | low, medium, high, xhigh, max, ultra | medium         |
-| `gpt-5.6-luna`  | text, image      | low, medium, high, xhigh, max        | medium         |
-| `gpt-5.5`       | text, image      | low, medium, high, xhigh             | medium         |
-
-The `gpt-6.1-sol` entry also advertises the `priority` service tier as Fast. This bundled
-snapshot does not establish account access: authenticated catalogs can differ,
-and native discovery still requires a current account. Run `/codex models`
-after starting or upgrading the gateway to inspect the actual public picker
-for your account. Existing configured model selections remain unchanged.
-
-OpenClaw reasoning controls preserve supported native levels, including `ultra`.
-Codex owns Ultra's proactive delegation and model-specific inference effort;
-Platform API effort metadata does not downgrade the selected runtime mode.
-Hidden models can also appear in the app-server catalog for internal or
-specialized flows without being normal model-picker choices.
+Bundled `@openai/codex` `0.177.3` returned 12 visible models from `model/list`
+while signed out, with GPT-6.3 Astra as its default. Check `/codex models`
+after signing in. Upgrades keep your configured model selections.
 </Note>
+
+Codex manages delegation for `ultra` and the turn budget for
+[`persistent`](/tools/thinking). Persistent appears only when Codex lists it.
+Like GPT-6.2, Astra starts at 272K with a 1M maximum. Account limits take precedence.
 
 Tune discovery under `plugins.entries.codex.config.discovery`:
 

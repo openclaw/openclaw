@@ -31,7 +31,7 @@ import {
 import * as exportOwnership from "../transcripts/store-export-ownership.js";
 import { TranscriptLibraryError } from "../transcripts/store-read.js";
 import { TranscriptsStore, transcriptSessionSelector } from "../transcripts/store.js";
-import { summarizeTranscripts } from "../transcripts/summary.js";
+import { summarizeTranscripts } from "../transcripts/summary.test-helpers.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "../transcripts/types.js";
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as workerAdmission from "./sqlite-worker-operation-admission.js";
@@ -505,8 +505,14 @@ it("returns complete stored reads and typed errors after existing-only status an
     expect(await store.readUtterancesForSession(session)).toEqual(
       storedUtterances(session, utterances),
     );
-    expect((await store.readSummarySnapshot(session, 3))?.utterances).toEqual(
-      storedUtterances(session, utterances.slice(-3)),
+    const snapshot = await store.readSummarySnapshot(session, 3);
+    expect(snapshot?.nextSequence).toBe(20);
+    expect(snapshot?.utteranceCount).toBe(3);
+    expect(snapshot?.turns).toEqual(
+      [17, 18, 19].map((index) => ({
+        speakerLabel: "Speaker",
+        text: `Meeting text ${index} 🦞\\n`,
+      })),
     );
     expect((await store.readSummary(session)).summary).toEqual(summary);
     const { transcript: _transcript, ...notes } = summary;

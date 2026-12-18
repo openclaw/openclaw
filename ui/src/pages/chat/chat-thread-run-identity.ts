@@ -5,6 +5,7 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
+import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import type { ChatProjection, TurnInsertionBounds } from "./chat-thread-items.ts";
 import { chatItemStartsUserTurn, isInterSessionMessage } from "./chat-turn-boundary.ts";
 import { knownStreamCausalInterval, persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
@@ -22,6 +23,24 @@ export function transcriptRunId(message: unknown): string | undefined {
     normalizeOptionalString(record?.runId) ??
     normalizeOptionalString(asRecord(record?.openclawStreamFallback)?.runId)
   );
+}
+
+export function createCompactionRunLookup(
+  messages: readonly unknown[],
+  activeRunId?: string | null,
+) {
+  const runs = new Set([activeRunId]);
+  for (const message of messages) {
+    const rawRole = asRecord(message)?.role;
+    const role = typeof rawRole === "string" ? normalizeRoleForGrouping(rawRole) : undefined;
+    if (role === "assistant" || role === "tool") {
+      runs.add(transcriptRunId(message));
+    }
+  }
+  return (candidate: unknown) => {
+    const runId = normalizeOptionalString(candidate);
+    return runId && runs.has(runId) ? { runId } : undefined;
+  };
 }
 
 export function isKeyedAssistantStreamFallbackMessage(message: unknown): boolean {
@@ -49,8 +68,6 @@ export function createToolCallLookup<Value>() {
       if (runId) {
         exact.set(buildToolStreamIdentity(runId, callId), value);
       }
-      // Ambiguity belongs to each fact, not the whole call. Even equal values
-      // from two occurrences cannot identify an unscoped owner.
       unique.set(callId, unique.has(callId) ? null : value);
     },
     get(runId: string | undefined, callId: string | undefined): Value | undefined {
@@ -88,11 +105,7 @@ export function createRunTurnLookup(items: ChatItem[]) {
       bounds = new Map();
       let previousInput: TurnInsertionBounds | undefined;
       const open = new Map<string, TurnInsertionBounds>();
-      // Accepted steers divide the transcript, not the run they continue.
-      // Keep that run open, but cap unrelated runs at every user boundary.
       for (const item of items) {
-        // Forwarded activity divides presentation, not the parent execution.
-        // Its projected assistant role must not cap that run's live output.
         if (!startsExecutionTurn(item)) {
           continue;
         }
@@ -131,8 +144,6 @@ export function createRunTurnLookup(items: ChatItem[]) {
     if (retainedInputBounds) {
       return retainedInputBounds;
     }
-    // One lookup owns one fixed transcript. Bursts repeat even missing causal
-    // intervals, but different observed inputs must keep independent bounds.
     let byInput = causalBounds.get(runId);
     if (byInput?.has(afterUserSendId)) {
       return byInput.get(afterUserSendId)!;
@@ -180,20 +191,15 @@ export function resolveRunInsertionBounds(
   if (runBounds || currentRunId == null) {
     return runBounds;
   }
-  // A resumed run may not have a history row yet. No older turn can precede
-  // the native opening request, even when the continuation has a different ID.
   if (firstHistoryItem && firstHistoryItem.key === currentTurnBounds?.afterKey) {
     const first = readSessionMessageIdentity(firstHistoryItem.message);
     if (first?.role === "user" && !first.isImported && first.sequence === 1) {
       return currentTurnBounds;
     }
   }
-  // Legacy rows may lack the user-run identity needed for exact bounds. Keep
-  // them ordered before the current prompt instead of attaching them to it.
   return currentTurnBounds?.afterKey ? { beforeKey: currentTurnBounds.afterKey } : null;
 }
 
-/** A persisted invocation owns its live echo's interval even without a user send key. */
 export function applyPersistedToolInvocationBounds(
   items: ChatItem[],
   tools: Array<ChatProjection<Extract<ChatItem, { kind: "message" }>>>,
@@ -204,10 +210,10 @@ export function applyPersistedToolInvocationBounds(
   const invocations = new Map<string, TurnInsertionBounds | null>();
   let bounds: TurnInsertionBounds = {};
   for (const item of items) {
-    if (item.kind === "divider") {
+    if (item.kind === "divider" || item.kind === "compaction") {
       invocations.clear();
     }
-    if (chatItemStartsUserTurn(item) || item.kind === "divider") {
+    if (chatItemStartsUserTurn(item) || item.kind === "divider" || item.kind === "compaction") {
       bounds.beforeKey = item.key;
       bounds = { afterKey: item.key };
     } else if (item.kind === "message") {
@@ -216,7 +222,6 @@ export function applyPersistedToolInvocationBounds(
           continue;
         }
         const key = buildToolStreamIdentity(ref.runId, ref.id);
-        // Reused identities on opposite sides of a user/reset remain ambiguous.
         invocations.set(
           key,
           invocations.has(key) && invocations.get(key) !== bounds ? null : bounds,

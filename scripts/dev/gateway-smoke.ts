@@ -129,7 +129,6 @@ export async function runGatewaySmoke(
   try {
     await waitOpen();
 
-    // Match iOS "operator" session defaults: token auth, no device identity.
     const connectRes = await request("connect", {
       minProtocol: MIN_CLIENT_PROTOCOL_VERSION,
       maxProtocol: PROTOCOL_VERSION,

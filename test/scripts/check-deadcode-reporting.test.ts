@@ -41,8 +41,6 @@ it.for([
   let completion: ReturnType<typeof runNodeScript> | undefined;
 
   try {
-    // Synthetic Knip output only: keep the real CLI, launcher and child processes.
-    // No child completes until all scopes start, so serial launch fails the barrier.
     writeFileSync(
       pnpm,
       `
@@ -102,7 +100,6 @@ sendReceipt(String(index), "completed");
           completed,
           "Fixture concurrency barrier timed out",
         ).catch((error: unknown) => {
-          // Scan output and receipts use different pipes; its durable marker wins the race.
           if (!existsSync(path.join(root, `${index}.${phase}`))) {
             throw error;
           }

@@ -111,7 +111,6 @@ function beginPendingResponse(response: ServerResponse) {
   response.flushHeaders();
 }
 
-/** Only the model provider is scripted. Gateway, exec, subagent, history and Stop are real. */
 export async function startBackgroundWorkProvider(options: { ordinaryExec?: boolean } = {}) {
   const childStarted = createDeferred();
   const childClosed = createDeferred();
@@ -140,7 +139,7 @@ export async function startBackgroundWorkProvider(options: { ordinaryExec?: bool
             response.writeHead(200, { "content-type": "text/plain" });
             response.write(backgroundWorkFixture.output + "\n");
             processConnected.resolve();
-            return; // The real exec process owns this open socket until Stop.
+            return;
           }
           if (request.method !== "POST" || request.url !== "/v1/responses") {
             request.resume();
@@ -170,7 +169,6 @@ export async function startBackgroundWorkProvider(options: { ordinaryExec?: bool
             expect(body.tools).toEqual(
               expect.arrayContaining([expect.objectContaining({ name: "exec" })]),
             );
-            // No timer or daemon: a live HTTP response keeps Node alive; killing its process closes it.
             const script = `require("node:http").get("http://127.0.0.1:${port}/process",r=>r.pipe(process.stdout)).on("error",()=>process.exit(1))`;
             writeOpenAiResponsesSse(
               response,
@@ -298,16 +296,17 @@ export async function startBackgroundWorkProvider(options: { ordinaryExec?: bool
 
 export type BackgroundWorkRpc = { request: RequestFrame; response: ResponseFrame };
 
-/** Passive observation, not routing/interception. Authentication frames are never retained. */
 export function observeBackgroundWorkRpc(page: Page, signal: AbortSignal) {
   const pending = new Map<string, RequestFrame>();
   const completed: BackgroundWorkRpc[] = [];
   const changed = new Set<() => void>();
   const methods = new Set([
+    "chat.startup",
     "chat.send",
     "chat.steerNow",
     "chat.history",
     "chat.startup",
+    "sessions.messages.subscribe",
     "sessions.list",
     "chat.abort",
     "sessions.abort",

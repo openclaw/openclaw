@@ -16,7 +16,6 @@ type Route = {
   controller: AbortController;
   onRequest: CodexThreadRequestHandler;
 };
-/** Subscope of the physical client router; there is no independent connection or registry. */
 export class CodexMcpRequestRoutes {
   private readonly routes = new Map<string, Route>();
   hasSiblingWork(threadId: string) {

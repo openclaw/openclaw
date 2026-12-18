@@ -13,7 +13,6 @@ export class GitHubCliUnavailableError extends Error {
 export async function assertGitHubCliAvailable(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-  // Installation can change executable availability without changing PATH; re-probe on each retry.
   if (!(await resolveExecutablePathAsync("gh", { env, useCache: false }))) {
     throw new GitHubCliUnavailableError();
   }

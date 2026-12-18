@@ -17,27 +17,20 @@ import type { ProviderModelAuthEvidence } from "./provider-model-auth-source-pla
 export type ModelAuthAvailability = boolean | undefined;
 export type ModelAuthAvailabilityEvidence = Exclude<ProviderModelAuthEvidence, "none">;
 export type ModelAuthAvailabilityRef = {
-  /** Concrete runtime selected by the model decision owner; absent means provider auth only. */
   runtimeId?: string;
   modelId?: string;
   api?: string | null;
   baseUrl?: unknown;
-  /** All physical route rows observed for this logical provider/model pair. */
   observedRoutes?: readonly ProviderModelRouteSource[];
-  /** Automatic session preference; considered before the configured profile order. */
   preferredProfileId?: string;
-  /** Explicit session preference, including profiles outside the shared order. */
   pinnedProfileId?: string;
-  /** Runtime-owned account boundary that forbids shared profile failover. */
   requiredProfileId?: string;
 };
 export type ModelAuthAvailabilityEvaluation = {
   requestedRuntimeId?: string;
   availability: ModelAuthAvailability;
-  /** A route/account or runtime-owned result must not fall back to provider-only registry auth. */
   availabilityAuthoritative?: true;
   unavailableReason?: "missing-auth" | "auth-failed" | "cooldown";
-  /** Earliest known retry time, in milliseconds since the Unix epoch. */
   unavailableUntil?: number;
   routeResolution: ProviderModelRouteResolution | null;
   selectedRoute?: ProviderModelRouteCandidate;
@@ -79,26 +72,18 @@ export type CreateModelAuthAvailabilityResolverParams = {
   syntheticAuthProviderRefs?: readonly string[];
   metadataSnapshot?: PluginMetadataSnapshot;
   externalCliProviderIds?: readonly string[];
-  /**
-   * Whether the loaded provider plugin owns OAuth refresh for this provider. Lets an expired
-   * plugin-owned OAuth profile with refresh material stay runnable, matching the runtime refresh path.
-   */
   canRefreshProviderOAuth?: (provider: string) => boolean;
   routeResolverFactory?: typeof createOpenAIModelRoutesResolver;
-  /** Config/source route facts only; account and credential decisions remain local. */
   resolveOpenAIProviderRoutes?: Parameters<typeof createOpenAIModelRoutesResolver>[1];
   preparedRuntimeAuthStore?: AuthProfileStore;
   preparedRuntimeAuthModes?: PreparedAgentCredentialModes;
   preparedRuntimeAuthMaterializations?: readonly RuntimeAuthMaterialization[];
   preparedSyntheticAuthComplete?: boolean;
-  /**
-   * Ids the credential's own ready account listing returned, including hidden rows; absent when
-   * that credential has no ready listing. Another account's listing says nothing about this one.
-   */
-  accountListedModelIds?: (
+  accountListsModel?: (
     provider: string,
     profileId: string | undefined,
-  ) => ReadonlySet<string> | undefined;
+    normalizedModelId: string,
+  ) => boolean | undefined;
 };
 
 export type AuthTarget = ModelAuthAvailabilityRef & {

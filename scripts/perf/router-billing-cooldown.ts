@@ -1,14 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/router-billing-cooldown.ts
- * Owner-only workload: one upstream rejection, then 2,000 distinct sessions
- * sharing the same inline key. Generic-only classification is the pre-hook
- * control. A/A controls and alternating A/B pairs run in separate timing and
- * sampled-allocation passes. No credentials, provider calls, or real data.
- * This measures admission and the health reducer, not SQLite persistence,
- * whole-Gateway latency, successful inference, or filesystem scaling.
- * Acceptance: zero collateral refusals with the provider hook; unchanged
- * router-auth/budget behavior is covered by the real HTTP integration test.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

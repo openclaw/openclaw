@@ -34,7 +34,6 @@ it.skipIf(!connection)(
           },
         });
         try {
-          // Fixture creation alone has explicit synchronous admission; tested writes do not.
           const seeded = withEngineStoreAdmission(() => {
             const value = boardFixture(state.stateDir, "agent:main:ci-duration");
             namespace = getPostgresPhysicalFacts(value.database.db)!.namespace;

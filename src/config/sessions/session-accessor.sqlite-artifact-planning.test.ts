@@ -6,6 +6,7 @@ import {
   isSessionNodePayloadSelect,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { SQLITE_BYTE_PAGE_ROWS } from "../../infra/sqlite-byte-page.js";
 import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -31,7 +32,7 @@ import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import * as workerReaders from "./session-transcript-worker-readers.js";
 import { promptReport } from "./system-prompt-report.test-support.js";
-import { prepareColdTranscriptPayload } from "./transcript-payload.js";
+import { prepareColdTranscriptPayload, prepareTranscriptPayload } from "./transcript-payload.js";
 import type { SessionEntry } from "./types.js";
 
 let state: OpenClawTestState;
@@ -79,8 +80,15 @@ it("skips unused candidate reads and observes a later matching entry", () => {
   const planWithReadCounts = () => {
     const reads = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(database.db),
-      ["entryPayload", "foreignOwners"],
+      ["inventory", "entryPayload", "foreignOwners"],
       (sql) => {
+        if (
+          sql.startsWith(
+            'select "session_key", "current_session_id", "updated_at" from "session_nodes"',
+          )
+        ) {
+          return "inventory";
+        }
         if (isSessionNodePayloadSelect(sql)) {
           return "entryPayload";
         }
@@ -92,8 +100,15 @@ it("skips unused candidate reads and observes a later matching entry", () => {
       },
     );
     try {
+      const diagnostics = { nodeRows: 0 };
+      const plan = artifactPlanning.planSessionLifecycleArtifactCleanup(database, {
+        ...input,
+        diagnostics,
+      });
       return {
-        plan: artifactPlanning.planSessionLifecycleArtifactCleanup(database, input),
+        plan,
+        nodeRows: diagnostics.nodeRows,
+        inventoryRows: reads.rowCounts.inventory,
         reads: { ...reads.counts },
       };
     } finally {
@@ -103,7 +118,9 @@ it("skips unused candidate reads and observes a later matching entry", () => {
 
   expect(planWithReadCounts()).toEqual({
     plan: { entries: [], deletePlans: [] },
-    reads: { entryPayload: 0, foreignOwners: 0 },
+    nodeRows: 1,
+    inventoryRows: 0,
+    reads: { inventory: 0, entryPayload: 0, foreignOwners: 0 },
   });
 
   const candidateKey = "agent:main:idle-cleanup-candidate";
@@ -117,7 +134,28 @@ it("skips unused candidate reads and observes a later matching entry", () => {
   expect(next.plan.entries).toHaveLength(1);
   expect(next.plan.entries).toMatchObject([{ sessionKey: candidateKey, expectedEntry: candidate }]);
   expect(next.plan.deletePlans.map((plan) => plan.sessionId)).toEqual([candidate.sessionId]);
-  expect(next.reads).toEqual({ entryPayload: 1, foreignOwners: 1 });
+  expect(next.nodeRows).toBe(2);
+  expect(next.inventoryRows).toBe(1);
+  expect(next.reads).toEqual({ inventory: 1, entryPayload: 1, foreignOwners: 1 });
+});
+
+it("keeps every matching session when cleanup exceeds one page of keys", () => {
+  const keys = Array.from({ length: SQLITE_BYTE_PAGE_ROWS + 1 }, (_, i) => `agent:main:bulk-${i}`);
+  runOpenClawAgentWriteTransaction((transaction) => {
+    for (const [index, key] of keys.entries()) {
+      writeRow(transaction, key, { sessionId: `bulk-${index}`, updatedAt: 1 });
+    }
+  }, options);
+
+  const diagnostics = { nodeRows: 0 };
+  const plan = artifactPlanning.planSessionLifecycleArtifactCleanup(database, {
+    ...planInput(),
+    sessionKeySegmentPrefix: "bulk-",
+    nowMs: Date.now(),
+    diagnostics,
+  });
+  expect(diagnostics.nodeRows).toBe(keys.length + 1);
+  expect(plan.entries.map((item) => item.sessionKey).toSorted()).toEqual(keys.toSorted());
 });
 
 it("hydrates only old scoped candidates while protecting out-of-scope history references", () => {
@@ -314,16 +352,38 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
       "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
     );
     const transcript = transaction.db.prepare(
-      "INSERT INTO transcript_events (session_id, seq, event_json, created_at) VALUES (?, 0, ?, 1)",
+      "INSERT INTO transcript_events (session_id, seq, event_json, created_at, event_zstd, event_utf8_bytes, navigation_json) VALUES (?, 0, ?, 1, ?, ?, ?)",
     );
+    const largePayload = prepareTranscriptPayload(
+      transaction.db,
+      JSON.stringify({
+        type: "message",
+        id: "large-marker",
+        message: { role: "user", content: marker + "x".repeat(2_000_000) },
+      }),
+    );
+    expect(largePayload.event_json).toBeNull();
+    expect(largePayload.event_zstd).not.toBeNull();
     for (const id of ids) {
       window.run(id, sessionKey);
+      const payload =
+        id === freshSessionId
+          ? largePayload
+          : {
+              event_json: JSON.stringify({
+                ...event,
+                runId: id === unrelatedSessionId ? "artifactXXplan-marker" : marker,
+              }),
+              event_zstd: null,
+              event_utf8_bytes: null,
+              navigation_json: null,
+            };
       transcript.run(
         id,
-        JSON.stringify({
-          ...event,
-          runId: id === unrelatedSessionId ? "artifactXXplan-marker" : marker,
-        }),
+        payload.event_json,
+        payload.event_zstd,
+        payload.event_utf8_bytes,
+        payload.navigation_json,
       );
     }
     window.run(coldSessionId, sessionKey);
@@ -343,7 +403,6 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
         payload.event_utf8_bytes,
         payload.navigation_json,
       );
-    // Marker cleanup never reads or validates the archive's payload artifact.
     transaction.db
       .prepare(`INSERT INTO session_transcript_cold_archives
       (session_id, generation, archive_name, archive_sha256, event_count, raw_bytes,
@@ -360,6 +419,21 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
         ? "transcriptSelection"
         : null,
   );
+  const nativeDatabase = requireNativeSqliteDatabase(database.db);
+  let largestDecodedBodyBytes = 0;
+  const registerFunction = nativeDatabase.function.bind(nativeDatabase);
+  nativeDatabase.function = ((
+    name: string,
+    functionOptions: object,
+    fn: (...args: unknown[]) => unknown,
+  ) =>
+    registerFunction(name, { ...functionOptions, varargs: true }, (...args: unknown[]) => {
+      const value = fn(...args);
+      if (name === "openclaw_transcript_payload_decode" && typeof value === "string") {
+        largestDecodedBodyBytes = Math.max(largestDecodedBodyBytes, Buffer.byteLength(value));
+      }
+      return value as never;
+    })) as typeof nativeDatabase.function;
   const nowMs = Date.now();
   const plan = () =>
     artifactPlanning.planSessionLifecycleArtifactCleanup(database, {
@@ -377,8 +451,8 @@ it("pages orphan marker reads while protecting fresh and retained history", () =
       ids.filter((id) => id !== unrelatedSessionId && id !== ids.at(-2)),
     );
     expect(reads.counts.transcriptSelection).toBe(2);
+    expect(largestDecodedBodyBytes).toBeLessThan(1_024);
 
-    // A later event must invalidate eligibility even when its payload has no marker.
     runOpenClawAgentWriteTransaction((transaction) => {
       transaction.db
         .prepare(

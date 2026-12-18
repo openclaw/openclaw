@@ -315,27 +315,74 @@ describe("Buzz bus lifecycle", () => {
     await start;
   });
 
-  it("bounds replay dispatch when a relay ignores the historical limit", async () => {
-    relayMocks.roomHistoryEvents = Array.from({ length: 1_033 }, (_, index) =>
-      relayEvent(9, {
-        id: index.toString(16).padStart(64, "0"),
-        pubkey: SENDER_PUBLIC_KEY,
-        created_at: 1_700_000_000 + index,
-        content: `historical message ${index}`,
-        tags: [["h", CHANNEL_ID]],
-      }),
-    );
-    const onMessage = vi.fn(async () => {});
-    const onFatalError = vi.fn();
-
-    await expect(startTestBus({ onMessage, onFatalError })).rejects.toThrow(
-      "Buzz inbound replay exceeded the 1024-message pending limit",
-    );
-    expectError(onFatalError, "Buzz inbound replay exceeded the 1024-message pending limit");
-    expect(onFatalError).toHaveBeenCalledOnce();
-    expect(onMessage).not.toHaveBeenCalled();
-    expect(relayMocks.close).toHaveBeenCalled();
-  });
+  it.each(["historical", "live"] as const)(
+    "recovers %s overflow without cancelling an admitted turn",
+    async (delivery) => {
+      const events = Array.from({ length: 1_033 }, (_, index) =>
+        relayEvent(9, {
+          id: index.toString(16).padStart(64, "0"),
+          pubkey: SENDER_PUBLIC_KEY,
+          created_at: 1_700_000_000 + index,
+          content: `message ${index}`,
+          tags: [["h", CHANNEL_ID]],
+        }),
+      );
+      const dropped = events.at(-1)!;
+      const turn = createDeferred<void>();
+      const completed = createDeferred<void>();
+      const failed = createDeferred<never>();
+      void failed.promise.catch(() => {});
+      const delivered = new Set<string>();
+      let turnSignal: AbortSignal | undefined;
+      const onMessage = vi.fn(
+        async (message: BuzzInboundMessage, _bus: unknown, signal: AbortSignal) => {
+          delivered.add(message.id);
+          if (delivered.size === events.length) {
+            completed.resolve();
+          }
+          if (message.id === events[0]!.id) {
+            turnSignal = signal;
+            await turn.promise;
+          }
+        },
+      );
+      const onFatalError = vi.fn((error: Error) => failed.reject(error));
+      const onHistoryError = vi.fn();
+      const options = { onMessage, onFatalError, onHistoryError, since: () => 1_700_000_000 };
+      relayMocks.roomHistoryQueryEvents = events;
+      try {
+        if (delivery === "historical") {
+          relayMocks.roomHistoryEvents = events;
+          await startTestBus(options);
+        } else {
+          await startTestBus(options);
+          events.forEach((event) => findSubscription(9)?.handlers.onevent(event));
+        }
+        await Promise.race([completed.promise, failed.promise]);
+        expect(onMessage).toHaveBeenCalledTimes(1_033);
+        expect(
+          relayMocks.subscriptions.find(({ filter }) => filter.until !== undefined)?.filter,
+        ).toMatchObject({
+          "#h": [CHANNEL_ID],
+          since: dropped.created_at,
+          until: dropped.created_at,
+        });
+        expect(onMessage).toHaveBeenCalledWith(
+          expect.objectContaining({ id: dropped.id }),
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+        );
+        expect(turnSignal?.aborted).toBe(false);
+        expect(onFatalError).not.toHaveBeenCalled();
+        expect(onHistoryError).not.toHaveBeenCalled();
+        expect(relayMocks.close).not.toHaveBeenCalled();
+      } finally {
+        turn.resolve();
+        relayMocks.roomHistoryQueryEvents = undefined;
+      }
+    },
+  );
 
   it.each(["queue", "dedupe claim"] as const)(
     "rejects revoked membership across the %s",

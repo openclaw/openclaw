@@ -40,7 +40,6 @@ export async function createPreparationPool(nativeSource: RetainedNativeWorkerSo
       return client.registerNativeRoot(root);
     },
   });
-  let retired = false;
   const workerUrl = resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.pluginGenerationPreparation);
   const pool = createOwnedWorkerTaskPool<GenerationWorkerInput, GenerationWorkerReply>(
     {
@@ -51,9 +50,6 @@ export async function createPreparationPool(nativeSource: RetainedNativeWorkerSo
       prepareWorker: () => ({
         options: { execArgv: resolvePluginPreparationExecArgv(workerUrl) },
         releaseResources: async () => {
-          retired = true;
-          // Captured handles cannot migrate to a replacement isolate. Stop queued
-          // captures before releasing roots they might otherwise still use.
           void pool.close(new Error("Plugin preparation worker has closed")).catch(() => {});
           const outcomes = await Promise.allSettled(
             [...clients.values()].map((client) => client.releaseRoot()),
@@ -82,14 +78,11 @@ export async function createPreparationPool(nativeSource: RetainedNativeWorkerSo
     captures,
     clients,
     get retired() {
-      return retired;
+      return pool.isClosed;
     },
     startTask(...args: Parameters<typeof pool.startTask>) {
-      // A sibling's owner-controlled capture must not consume this call's deadline.
       const task = pool.startTask(args[0], { ...args[1], timeoutFrom: "dispatch" });
       tasks.add(task);
-      // Physical task custody ends with its reply. Artifact custody continues until
-      // its own disposal, independently of host-side admission publication.
       void task.result
         .then(
           () => release(task).result,

@@ -14,14 +14,17 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { gunzipSync } from "node:zlib";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
   readBoundedRegularFile,
 } from "./lib/actions-artifact-archive.mjs";
+import { BUNDLED_DEVELOPMENT_FILE_PATTERN } from "./lib/bundled-development-files.mjs";
 import {
   collectPublishableCorePackages,
   CORE_PACKAGE_POLICY,
@@ -40,7 +43,6 @@ const BUILD_ONLY_VALIDATION = Object.freeze({
   skipped: Object.freeze(["source", "sdk", "dependencies", "contents"]),
 });
 
-// This marker describes missing validation, never publication authorization.
 export function isBuildOnlyNpmPreflight(manifest) {
   return (
     manifest?.version === 4 &&
@@ -71,8 +73,6 @@ const CALLER_WORKFLOWS = new Set([
 const CORE_PACKAGES = CORE_PACKAGE_POLICY.map((entry) => entry.name);
 const MAX_TARBALL_BYTES = 192 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
-// SDK evidence embeds complete declaration diffs, which have exceeded 16 MiB.
-// Qualified manifests carry that evidence; raw package descriptors do not.
 const MAX_SDK_EVIDENCE_BYTES = 32 * 1024 * 1024;
 
 function requireMatch(value, pattern, label) {
@@ -112,6 +112,27 @@ function readJson(path, maxBytes = MAX_MANIFEST_BYTES) {
 
 function writeJson(path, value) {
   writeFileSync(path, `${JSON.stringify(value)}\n`);
+}
+
+// The publisher authenticates the sealed manifest before checking the downloaded files.
+export function verifyBuildOnlyNpmLocks(directory, manifest, releaseTag, releaseSha) {
+  const dir = join(directory, "dependency-evidence");
+  const evidence = readJson(join(dir, "dependency-evidence-manifest.json"));
+  const lockDigest = hash(
+    readBoundedRegularFile(join(dir, "npm-package-locks.json"), {
+      label: "npm-package-locks.json",
+      maxBytes: MAX_SDK_EVIDENCE_BYTES,
+    }),
+  );
+  if (
+    evidence.mode !== "locks-only" ||
+    evidence.releaseTag !== releaseTag ||
+    evidence.releaseSha !== releaseSha ||
+    evidence.npmPackageLocksSha256 !== lockDigest ||
+    manifest.npmPackageLocksSha256 !== lockDigest
+  ) {
+    throw new Error("Invalid build-only npm lock evidence.");
+  }
 }
 
 function same(left, right, label) {
@@ -265,8 +286,6 @@ function githubResponse(raw) {
 }
 
 function readCurrentProducerJob(repository, jobId, runGh) {
-  // Fit one primary quota reset inside the producer's six-hour job / 350-minute
-  // artifact wait. Only this read retries; shared identity/mutation transport does not.
   const deadline = performance.now() + 65 * 60_000;
   for (let attempt = 0; ; attempt += 1) {
     try {
@@ -300,7 +319,6 @@ function readCurrentProducerJob(repository, jobId, runGh) {
       const delay = directives.length
         ? Math.max(1000, ...directives.map((at) => at - Date.now()))
         : 60_000 * 2 ** attempt;
-      // Never truncate a server delay to fit the budget or extend the 60s gh timeout.
       if (attempt >= 3 || delay + 60_000 > deadline - performance.now()) {
         throw new Error(
           `Current npm producer metadata rate-limit recovery exhausted (HTTP ${status}).`,
@@ -310,7 +328,6 @@ function readCurrentProducerJob(repository, jobId, runGh) {
       console.error(
         `Current npm producer metadata throttled (HTTP ${status}); retrying in ${Math.ceil(delay / 1000)}s.`,
       );
-      // This owner is a synchronous CLI; keep its producer validation synchronous too.
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     }
   }
@@ -333,8 +350,6 @@ function jobExecution(job) {
   ]);
 }
 
-// Failed-job reruns list each retained green job again under the new attempt
-// with a fresh job ID; the copy keeps the original execution timestamps.
 export function sameJobExecution(left, right) {
   return (
     Boolean(left.started_at && left.completed_at) && jobExecution(left) === jobExecution(right)
@@ -348,7 +363,6 @@ function readAttemptJobs(repository, producer, runGh) {
       repository,
       `actions/runs/${producer.runId}/attempts/${producer.runAttempt}/jobs?per_page=100&page=${page}`,
       runGh,
-      // Keep the execution fields sameJobExecution compares.
       "{total_count,jobs:[.jobs[] | {id,name,run_id,run_attempt,head_sha,status,conclusion,started_at,completed_at,steps:[(.steps // [])[] | {number,name,status,conclusion,started_at,completed_at}]}]}",
     );
     if (
@@ -442,7 +456,6 @@ export function verifyNpmBundleProducer({
     throw new Error("npm bundle requires its unique exact completed producer job.");
   }
   if (!requireCompletedParent) {
-    // Qualification retries can consume a successful job from a failed attempt.
     return { run, job };
   }
 
@@ -456,9 +469,6 @@ export function verifyNpmBundleProducer({
   ) {
     throw new Error("npm publication requires a successful producer parent.");
   }
-  // Failed-job reruns retain green jobs. A later receipt-only retry may make
-  // the parent successful without recreating this descriptor or package, but
-  // a later execution of this same job supersedes its earlier proof.
   for (let attempt = Number(producer.runAttempt) + 1; attempt <= currentAttempt; attempt += 1) {
     const jobs = readAttemptJobs(repository, { ...producer, runAttempt: String(attempt) }, runGh);
     if (
@@ -598,11 +608,9 @@ export async function downloadPreparedNpmBundle({
   if (npmDistTag !== undefined && manifest.npmDistTag !== npmDistTag) {
     throw new Error("Prepared npm bundle dist-tag mismatch.");
   }
-  // Candidate acceptance binds source bytes; qualification also pins the publication tag.
   if (releaseTag && manifest.releaseTag !== releaseTag) {
     throw new Error("Prepared npm bundle release tag mismatch.");
   }
-  // Validate the complete archive before any bytes become consumer input.
   mkdirSync(outputDir, { recursive: true });
   if (readdirSync(outputDir).length !== 0) {
     throw new Error("Prepared npm bundle destination must be empty.");
@@ -765,7 +773,6 @@ function resolveCurrentProducer(env, jobName, runGh = runReleaseToolingGh) {
     runAttempt: env.GITHUB_RUN_ATTEMPT,
     jobId: decimal(String(context.check_run_id ?? ""), "current job ID"),
     jobName,
-    // Job context names the reusable owner; github.workflow_ref names its caller.
     producerWorkflowPath: NPM_PACKAGE_PRODUCER_WORKFLOW,
   };
   validateProducer(producer, {
@@ -803,6 +810,99 @@ function normalizePackModes(directory) {
   }
 }
 
+function coreTarInventory(tar) {
+  const { Parser } = createRequire(import.meta.url)("tar/raw");
+  const parser = new Parser({ strict: true });
+  parser.push(tar);
+  parser.end();
+  const entries = new Map();
+  for (let event = parser.next(); event; event = parser.next()) {
+    if (event.type !== "entry") {
+      continue;
+    }
+    const { path, type, mode, size, linkpath, ignore } = event.entry;
+    if (ignore) {
+      throw new Error(`Unsupported tar entry: ${path}`);
+    }
+    if (entries.has(path)) {
+      throw new Error(`Duplicate tar entry: ${path}`);
+    }
+    const sha256 = hash(tar.subarray(parser.offset, parser.offset + size));
+    entries.set(path, { type, mode, size, linkpath, sha256 });
+  }
+  return entries;
+}
+
+// pnpm packs files in name order with its default gzip. Placing identical files next to each
+// other lets gzip store the repeats almost for free. Entries move whole, so contents never change.
+function compressCoreTarball(path, tarballName, gzip) {
+  const packed = readBoundedRegularFile(path, { label: tarballName, maxBytes: MAX_TARBALL_BYTES });
+  const limits = { maxOutputLength: 512 * 1024 * 1024 };
+  const tar = gunzipSync(packed, limits);
+  const original = coreTarInventory(tar);
+  const inventoryPath = "package/dist/bundled-content-inventory.json";
+  const listed = new Set(
+    original.has(inventoryPath)
+      ? JSON.parse(
+          execFileSync("tar", ["-xOf", path, inventoryPath], {
+            encoding: "utf8",
+            maxBuffer: MAX_MANIFEST_BYTES,
+          }),
+        ).map((file) => `package/${file.path}`)
+      : [],
+  );
+  // Older release branches still list these files, and their package checks require them.
+  const expected = new Map(
+    [...original].filter(
+      ([name]) =>
+        !name.startsWith("package/node_modules/") ||
+        !BUNDLED_DEVELOPMENT_FILE_PATTERN.test(name) ||
+        listed.has(name),
+    ),
+  );
+  const names = original.keys();
+  const groups = new Map();
+  let start = 0;
+  let offset = 0;
+  while (offset + 512 <= tar.length && tar[offset] !== 0) {
+    const size = Number.parseInt(tar.toString("latin1", offset + 124, offset + 136), 8);
+    const type = String.fromCharCode(tar[offset + 156]);
+    const body = offset + 512;
+    offset = body + Math.ceil(size / 512) * 512;
+    if (!(offset <= tar.length)) {
+      throw new Error(`Unreadable tar entry in ${tarballName}`);
+    }
+    if ("xLK".includes(type)) {
+      // Extended headers describe the entry after them and must stay in front of it.
+      continue;
+    }
+    if (!expected.has(names.next().value)) {
+      start = offset;
+      continue;
+    }
+    const key = type === "0" ? hash(tar.subarray(body, body + size)) : `entry ${offset}`;
+    const group = groups.get(key) ?? [];
+    group.push(tar.subarray(start, offset));
+    groups.set(key, group);
+    start = offset;
+  }
+  const ordered = Buffer.concat([...[...groups.values()].flat(), tar.subarray(start)]);
+  const optimized = gzip(ordered);
+  if (optimized.length >= packed.length) {
+    return;
+  }
+  if (!isDeepStrictEqual(expected, coreTarInventory(gunzipSync(optimized, limits)))) {
+    throw new Error(`Recompression changed core tarball entries in ${tarballName}`);
+  }
+  const { replaceFileAtomicSync } = createRequire(import.meta.url)("@openclaw/fs-safe/atomic");
+  replaceFileAtomicSync({
+    filePath: path,
+    content: optimized,
+    mode: lstatSync(path).mode & 0o777,
+    dirMode: "preserve",
+  });
+}
+
 function runPackagePack(directory, destination, releaseRef, prepareRoot) {
   const options = {
     cwd: directory,
@@ -821,8 +921,6 @@ function runPackagePack(directory, destination, releaseRef, prepareRoot) {
   }
   try {
     prepareRoot?.();
-    // Bundled dependencies require the hoisted linker. Root bytes are already
-    // sealed after prepack; other packages keep their pack hooks enabled.
     execFileSync(
       "pnpm",
       [
@@ -850,8 +948,6 @@ export function prepareNpmPackageBundle({
   producer,
   sanitizeRootDeclarations = (distRoot) => {
     const toolingScriptsDir = dirname(fileURLToPath(import.meta.url));
-    // Frozen candidates can own an older compiler API. The release tooling
-    // parses candidate text with its pinned parser, matching other frozen-target checks.
     execFileSync(
       process.execPath,
       [
@@ -886,12 +982,10 @@ export function prepareNpmPackageBundle({
       { cwd: sourceDir, stdio: "inherit" },
     );
   },
+  gzipCore = (tar) => createRequire(import.meta.url)("libdeflate").gzip(tar, 12),
   runPack = (directory, destination) => runPackagePack(directory, destination, releaseRef),
   runRootPack = (directory, destination) =>
     runPackagePack(directory, destination, releaseRef, () => {
-      // Frozen prepack hooks may rebuild dist even when preparation already ran.
-      // Sanitize the final declarations and refresh their hashes, then disable
-      // pack hooks so those exact bytes and inventory stay sealed.
       sanitizeRootDeclarations(join(directory, "dist"));
       refreshRootDistInventory(directory);
     }),
@@ -901,7 +995,6 @@ export function prepareNpmPackageBundle({
     releaseRef,
     releaseTag: requestedReleaseTag,
   });
-  // A correction may retain base-version bytes only at the exact published base source.
   if (
     baseTag &&
     execFileSync("git", ["-C", sourceDir, "rev-parse", "--verify", `${baseTag}^{commit}`], {
@@ -914,7 +1007,6 @@ export function prepareNpmPackageBundle({
   if (readdirSync(outputDir).length !== 0) {
     throw new Error("npm package output directory must be empty.");
   }
-  // Preserve non-root installs before hashing; qualified consumers never rewrite the archive.
   normalizePackModes(sourceDir);
   const pack = (directory, packageName, packer = runPack) => {
     const before = new Set(readdirSync(outputDir));
@@ -925,6 +1017,9 @@ export function prepareNpmPackageBundle({
     }
     const tarballName = fileName(added[0]);
     const path = join(outputDir, tarballName);
+    if (packageName === "openclaw") {
+      compressCoreTarball(path, tarballName, gzipCore);
+    }
     const manifest = JSON.parse(
       execFileSync("tar", ["-xOf", path, "package/package.json"], {
         encoding: "utf8",
@@ -1055,10 +1150,7 @@ export async function qualifyNpmPackageBundle({
     throw new Error("Unsupported npm bundle validation mode.");
   }
   const buildOnly = validationMode === "build-only";
-  if (
-    buildOnly &&
-    [sourceCheck, sdkProof, dependencyProof, contentsProof].some((value) => value !== undefined)
-  ) {
+  if (buildOnly && [sourceCheck, sdkProof, contentsProof].some((value) => value !== undefined)) {
     throw new Error("Build-only npm bundles must not claim validation proofs.");
   }
   validateProducer(producer, {
@@ -1094,27 +1186,38 @@ export async function qualifyNpmPackageBundle({
       runGh,
     });
   }
-  // Independent checks may overlap; only this join can mint publishable qualification.
-  // Authenticate every completed job and its exact bytes before creating the output.
-  const [sdkFiles, dependencyFiles] = buildOnly
-    ? []
-    : await Promise.all(
-        [
-          ["sdk", sdkProof],
-          ["dependencies", dependencyProof],
-          ["contents", contentsProof],
-        ].map(([kind, proof]) =>
-          verifyNpmQualificationProof({
-            proof,
-            kind,
-            descriptor,
-            manifest: prepared,
-            token,
-            runGh,
-            fetchImpl,
-          }),
-        ),
-      );
+  // Build-only skips dependency qualification, not the sealed lock inputs.
+  const verifyProof = (kind, proof) =>
+    verifyNpmQualificationProof({
+      proof,
+      kind,
+      descriptor,
+      manifest: prepared,
+      token,
+      runGh,
+      fetchImpl,
+    });
+  const [sdkFiles, dependencyFiles] = await Promise.all([
+    buildOnly ? undefined : verifyProof("sdk", sdkProof),
+    verifyProof("dependencies", dependencyProof),
+    buildOnly ? undefined : verifyProof("contents", contentsProof),
+  ]);
+  const lockBytes = buildOnly ? dependencyFiles.get("npm-package-locks.json") : undefined;
+  if (buildOnly) {
+    const report = lockBytes && JSON.parse(lockBytes.toString("utf8"));
+    if (
+      report?.schemaVersion !== 1 ||
+      report.lockfileVersion !== 3 ||
+      typeof report.generatedAt !== "string" ||
+      !Number.isFinite(Date.parse(report.generatedAt)) ||
+      report.sourceSha !== prepared.releaseSha ||
+      report.packageVersion !== prepared.packageVersion ||
+      !Array.isArray(report.packages) ||
+      report.packages.length === 0
+    ) {
+      throw new Error("Missing or mismatched npm lock report for build-only release.");
+    }
+  }
   const pluginSdkApi = buildOnly
     ? undefined
     : JSON.parse(sdkFiles.get("plugin-sdk-api-release-evidence.json"));
@@ -1140,7 +1243,17 @@ export async function qualifyNpmPackageBundle({
       }
     }
   }
-  if (!buildOnly) {
+  if (lockBytes) {
+    const dir = join(outputDir, "dependency-evidence");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "npm-package-locks.json"), lockBytes);
+    writeJson(join(dir, "dependency-evidence-manifest.json"), {
+      mode: "locks-only",
+      releaseTag: prepared.releaseTag,
+      releaseSha: prepared.releaseSha,
+      npmPackageLocksSha256: hash(lockBytes),
+    });
+  } else if (!buildOnly) {
     cpSync(
       join(inputDir, "qualification", "dependencies"),
       join(outputDir, "dependency-evidence"),
@@ -1156,7 +1269,10 @@ export async function qualifyNpmPackageBundle({
     preparedBundle: descriptor,
     ...identity,
     ...(buildOnly
-      ? { validation: BUILD_ONLY_VALIDATION }
+      ? {
+          validation: BUILD_ONLY_VALIDATION,
+          ...(lockBytes && { npmPackageLocksSha256: hash(lockBytes) }),
+        }
       : {
           qualificationProofs: {
             sourceCheck,
@@ -1273,7 +1389,7 @@ async function main() {
       validationMode: command === "seal" ? "build-only" : "full",
       sourceCheck: command === "seal" ? undefined : readJson(values["source-check"]),
       sdkProof: command === "seal" ? undefined : readJson(values["sdk-proof"]),
-      dependencyProof: command === "seal" ? undefined : readJson(values["dependency-proof"]),
+      dependencyProof: readJson(values["dependency-proof"]),
       contentsProof: command === "seal" ? undefined : readJson(values["contents-proof"]),
       token: process.env.GH_TOKEN,
     });

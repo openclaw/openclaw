@@ -200,10 +200,11 @@ it.each<[string, string, string, Record<string, string[]>]>([
     },
   ],
   [
-    "audits bundled Mistral and its transitives without unrelated development dependencies",
+    "audits the bundled archive and AI runtimes without unrelated development dependencies",
     `  .:
     devDependencies:
       '@mistralai/mistralai': {version: 3.0.0}
+      tar: {version: 7.5.22}
   packages/ai:
     devDependencies:
       '@mistralai/mistralai': {version: 2.7.0}
@@ -215,9 +216,19 @@ it.each<[string, string, string, Record<string, string[]>]>([
       telemetry: 2.0.0
   schema@1.0.0: {}
   telemetry@2.0.0: {}
+  tar@7.5.22:
+    dependencies:
+      minizlib: 3.1.0(patch_hash=abc123)
+  minizlib@3.1.0(patch_hash=abc123): {}
   '@mistralai/mistralai@3.0.0': {}
   build-tool@1.0.0: {}`,
-    { "@mistralai/mistralai": ["2.7.0"], schema: ["1.0.0"], telemetry: ["2.0.0"] },
+    {
+      "@mistralai/mistralai": ["2.7.0"],
+      minizlib: ["3.1.0"],
+      schema: ["1.0.0"],
+      tar: ["7.5.22"],
+      telemetry: ["2.0.0"],
+    },
   ],
 ])("%s", (_name, importers, snapshots, expected) => expectGraph(importers, snapshots, expected));
 

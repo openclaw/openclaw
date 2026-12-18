@@ -7,7 +7,6 @@ import type {
 import { expect, it, vi } from "vitest";
 import { streamAgentResponse } from "../../packages/agent-core/src/agent-stream-response.js";
 import { generateBranchSummary } from "../../packages/agent-core/src/harness/compaction/branch-summarization.js";
-import { generateSummary } from "../../packages/agent-core/src/harness/compaction/compaction.js";
 import { wrapAnthropicStreamWithRecovery } from "../agents/embedded-agent-runner/thinking.js";
 import {
   getModelRegistryRuntime,
@@ -50,13 +49,13 @@ const noTools = async () => ({
   terminateRun: false,
 });
 
-async function consume(kind: "agent" | "summary" | "branch" | "model-summary", streamFn: StreamFn) {
+async function consume(kind: "agent" | "branch" | "model-branch", streamFn: StreamFn) {
   const owner = {};
-  if (kind === "model-summary") {
+  if (kind === "model-branch") {
     initializeModelRegistryRuntime(owner);
   }
   const runtime =
-    kind === "model-summary" ? getModelRegistryRuntime(owner).llmRuntime : openClawAgentCoreRuntime;
+    kind === "model-branch" ? getModelRegistryRuntime(owner).llmRuntime : openClawAgentCoreRuntime;
   if (kind === "agent") {
     const result = await streamAgentResponse(
       { systemPrompt: "", messages: [user] },
@@ -74,43 +73,28 @@ async function consume(kind: "agent" | "summary" | "branch" | "model-summary", s
       .map((part) => part.text)
       .join("");
   }
-  const result =
-    kind !== "branch"
-      ? await generateSummary(
-          [user],
-          model,
-          1000,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          streamFn,
-          runtime,
-        )
-      : await generateBranchSummary(
-          [
-            {
-              type: "message",
-              id: "synthetic-entry",
-              parentId: null,
-              timestamp: "2026-09-06T00:00:00Z",
-              message: user,
-            },
-          ],
-          {
-            model,
-            apiKey: "synthetic",
-            signal: new AbortController().signal,
-            streamFn,
-            runtime,
-          },
-        );
+  const result = await generateBranchSummary(
+    [
+      {
+        type: "message",
+        id: "synthetic-entry",
+        parentId: null,
+        timestamp: "2026-09-06T00:00:00Z",
+        message: user,
+      },
+    ],
+    {
+      model,
+      apiKey: "synthetic",
+      signal: new AbortController().signal,
+      streamFn,
+      runtime,
+    },
+  );
   if (!result.ok) {
     throw result.error;
   }
-  return typeof result.value === "string" ? result.value : result.value.summary;
+  return result.value.summary;
 }
 
 it.each([
@@ -216,17 +200,17 @@ it("admits an async stream factory through recovery before retirement can finish
     return source;
   });
   const stream = wrapAnthropicStreamWithRecovery(factory, { id: "async-factory-fixture" });
-  const output = consume("summary", stream);
+  const output = consume("branch", stream);
   void output.catch(() => {});
   await factoryStarted.promise;
   const closing = instance.dispose();
   try {
     releaseFactory.resolve();
-    await expect(output).resolves.toBe("Synthetic summary");
+    await expect(output).resolves.toContain("Synthetic summary");
     await closing;
     iterator.mockClear();
     result.mockClear();
-    await expect(consume("summary", () => retainedSource)).rejects.toThrow(
+    await expect(consume("branch", () => retainedSource)).rejects.toThrow(
       /reloaded|disabled|retiring/,
     );
     expect(iterator).not.toHaveBeenCalled();
@@ -238,7 +222,7 @@ it("admits an async stream factory through recovery before retirement can finish
   }
 });
 
-it.each(["agent", "branch", "model-summary"] as const)(
+it.each(["agent", "branch", "model-branch"] as const)(
   "keeps %s iteration and decorated terminal work in one admission during disposal",
   async (kind) => {
     const instance = new PluginInstance("consumer-fixture");

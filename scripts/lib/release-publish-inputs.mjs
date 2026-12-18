@@ -1,5 +1,6 @@
 import { isBuildOnlyNpmPreflight, SEALED_NPM_PREFLIGHT_SCHEMA } from "../npm-prepared-bundle.mjs";
 import {
+  isPluginSdkApiAcknowledgement,
   selectPluginSdkApiReleaseEvidence,
   validatePluginSdkApiReleaseEvidence,
 } from "../plugin-sdk-api-release-evidence.mjs";
@@ -30,11 +31,10 @@ function selectedPackages(manifest) {
   return source.projection.packages.filter((pkg) => pkg.targets.includes("npm"));
 }
 
-/** Reads authenticated manifest facts; explicit nonempty operator inputs take precedence. */
 export function resolveReleasePublishInputs(manifest, overrides = {}) {
   const overrideAcknowledgement = (overrides.pluginSdkApiAcknowledgement ?? "").trim();
   requireValue(
-    overrideAcknowledgement === "" || /^[a-f0-9]{8}$/u.test(overrideAcknowledgement),
+    overrideAcknowledgement === "" || isPluginSdkApiAcknowledgement(overrideAcknowledgement),
     "SDK override",
   );
   const sealed = manifest?.publishInputs;
@@ -119,14 +119,16 @@ export function resolveReleasePublishInputs(manifest, overrides = {}) {
     );
   }
   const acknowledgement = overrideAcknowledgement || sealed.pluginSdkApiAcknowledgement;
-  requireValue(acknowledgement === "" || /^[a-f0-9]{8}$/u.test(acknowledgement), "SDK override");
+  requireValue(
+    acknowledgement === "" || isPluginSdkApiAcknowledgement(acknowledgement),
+    "SDK override",
+  );
   return {
     ...sealed,
     pluginSdkApiAcknowledgement: acknowledgement,
   };
 }
 
-/** Seal fresh registry planning facts without granting publication authority. */
 export async function createReleasePublishInputs({ manifest, npmManifest }) {
   const packages = selectedPackages(manifest);
   const npmDistTag = manifest.sourceAdmission.publicationSelection.npmDistTag;
@@ -156,7 +158,6 @@ export async function createReleasePublishInputs({ manifest, npmManifest }) {
         npmDistTag,
       });
   const npmDecisions = [];
-  // Bound concurrent registry requests independently of the selected plugin count.
   for (let offset = 0; offset < packages.length; offset += 8) {
     npmDecisions.push(
       ...(await Promise.all(
@@ -220,8 +221,6 @@ export async function createReleasePublishInputs({ manifest, npmManifest }) {
       version: 1,
       targetSha: manifest.targetSha,
       npmDistTag,
-      // The sealed digest is evidence only. SDK API changes still need an
-      // operator-supplied acknowledgement at publication.
       pluginSdkApiAcknowledgement: "",
       pluginSdkApiEvidenceDigest: sdk?.digest ?? null,
       npmDecisions,

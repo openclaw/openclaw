@@ -15,7 +15,6 @@ export async function prepareStateStream(
   onAdmitted: () => void,
 ): Promise<() => Promise<OpenClawStateReadReply>> {
   if (command.type === "subagents.restore") {
-    // A separate restore entry keeps mixed read/write adapters out of the lazy worker graph.
     const { streamSubagentRegistryInWorker } =
       await import("../agents/subagents/registry/subagent-registry.store.restore.worker.js");
     return async () => {

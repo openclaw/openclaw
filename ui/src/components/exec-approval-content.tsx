@@ -2,13 +2,33 @@ import { Show, createMemo, createUniqueId, onSettled } from "solid-js";
 import { formatApprovalDisplayPath } from "../../../src/infra/approval-display-paths.ts";
 import { normalizeCommandSpans } from "../../../src/shared/exec-approval-command-spans.ts";
 import { approvalHostLabel, summarizeApprovalScopeLabel } from "../app/approval-presentation.ts";
-import type { ExecApprovalRequest, ExecApprovalRequestPayload } from "../app/exec-approval.ts";
+import type {
+  ApprovalTurnActor,
+  ExecApprovalRequest,
+  ExecApprovalRequestPayload,
+} from "../app/exec-approval.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { shortenOpaqueIdRuns } from "../lib/session-display.ts";
 import type { JSX as SolidJSX } from "../types/solid-elements.d.ts";
+import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover } from "./solid/popover.tsx";
 import { useScrollState } from "./solid/scroll-state.ts";
+
+export function ApprovalTurnLabel(props: { actor?: ApprovalTurnActor; sidebar?: boolean }) {
+  return (
+    <Show when={props.actor}>
+      {(actor) => (
+        <div
+          class={props.sidebar ? "sidebar-approval-row__message" : "exec-approval-sub"}
+          role="note"
+        >
+          {t("execApproval.requestedDuringTurn", { name: actor().label })}
+        </div>
+      )}
+    </Show>
+  );
+}
 
 function ExecApprovalHost(props: {
   request: ExecApprovalRequestPayload;
@@ -60,6 +80,17 @@ function ExecApprovalHostDetails(props: {
   );
 }
 
+function hasRequestDetails(request: ExecApprovalRequestPayload) {
+  return Boolean(
+    request.host ||
+    request.resolvedPath ||
+    request.ask ||
+    request.security ||
+    request.envKeys?.length ||
+    request.scope?.kind === "standing-grant",
+  );
+}
+
 function ExecApprovalDetailRows(props: {
   request: ExecApprovalRequestPayload;
   lastError?: string;
@@ -67,6 +98,7 @@ function ExecApprovalDetailRows(props: {
   return (
     <>
       {renderMetaRow(t("execApproval.labels.resolved"), props.request.resolvedPath, { path: true })}
+      {renderMetaRow(t("execApproval.labels.envOverrides"), props.request.envKeys?.join(", "))}
       {renderMetaRow(t("execApproval.labels.security"), props.request.security)}
       {renderMetaRow(t("execApproval.labels.ask"), props.request.ask)}
       {props.request.scope?.kind === "standing-grant"
@@ -161,11 +193,7 @@ export function ExecApprovalBody(props: {
       <Show
         when={
           props.lastError ||
-          props.request.host ||
-          props.request.resolvedPath ||
-          props.request.ask ||
-          props.request.security ||
-          props.request.scope?.kind === "standing-grant" ||
+          hasRequestDetails(props.request) ||
           (props.variant === "modal" && props.request.sessionKey)
         }
       >
@@ -225,8 +253,6 @@ export function MobileExecApprovalBody(props: {
       return;
     }
     const end = disclosure.getBoundingClientRect().height;
-    // Keep the expanded content painted during exit; the native disclosure owns
-    // the settled state. Reversing starts at its current rendered height.
     disclosure.open = true;
     opening = open;
     animation = disclosure.animate([{ height: `${start}px` }, { height: `${end}px` }], {
@@ -243,45 +269,33 @@ export function MobileExecApprovalBody(props: {
   onSettled(() => () => animation?.cancel());
 
   return (
-    <>
-      <details class="exec-approval-mobile-disclosure" ref={(element) => (disclosure = element)}>
-        <summary
-          class={[
-            "exec-approval-mobile-summary",
-            { "exec-approval-mobile-summary--error": Boolean(props.lastError) },
-          ]}
-          onClick={toggle}
-        >
-          <Icon name="terminal" class="exec-approval-mobile-terminal" />
-          <ExecApprovalCommand request={props.request} scrollState={commandScrollState} />
-          <Icon name="chevronDown" class="exec-approval-mobile-chevron" />
-        </summary>
-        <div class="exec-approval-mobile-metadata" ref={(element) => (metadata = element)}>
-          <Show
-            when={
-              props.lastError ||
-              props.request.host ||
-              props.request.cwd ||
-              props.request.resolvedPath ||
-              props.request.security ||
-              props.request.scope?.kind === "standing-grant" ||
-              props.request.ask
-            }
-          >
-            <div class="exec-approval-meta">
-              <div class="exec-approval-mobile-host">
-                <ExecApprovalHostDetails
-                  request={props.request}
-                  nodeDisplayName={props.nodeDisplayName}
-                />
-              </div>
-              {renderMetaRow(t("execApproval.labels.directory"), props.request.cwd, { path: true })}
-              <ExecApprovalDetailRows request={props.request} lastError={props.lastError} />
+    <details class="exec-approval-mobile-disclosure" ref={(element) => (disclosure = element)}>
+      <summary
+        class={[
+          "exec-approval-mobile-summary",
+          { "exec-approval-mobile-summary--error": Boolean(props.lastError) },
+        ]}
+        onClick={toggle}
+      >
+        <Icon name="terminal" class="exec-approval-mobile-terminal" />
+        <ExecApprovalCommand request={props.request} scrollState={commandScrollState} />
+        <Icon name="chevronDown" class="exec-approval-mobile-chevron" />
+      </summary>
+      <div class="exec-approval-mobile-metadata" ref={(element) => (metadata = element)}>
+        <Show when={props.lastError || props.request.cwd || hasRequestDetails(props.request)}>
+          <div class="exec-approval-meta">
+            <div class="exec-approval-mobile-host">
+              <ExecApprovalHostDetails
+                request={props.request}
+                nodeDisplayName={props.nodeDisplayName}
+              />
             </div>
-          </Show>
-        </div>
-      </details>
-    </>
+            {renderMetaRow(t("execApproval.labels.directory"), props.request.cwd, { path: true })}
+            <ExecApprovalDetailRows request={props.request} lastError={props.lastError} />
+          </div>
+        </Show>
+      </div>
+    </details>
   );
 }
 
@@ -292,11 +306,7 @@ export function renderPluginBody(active: ExecApprovalRequest, variant: "inline" 
       {active.pluginDescription ? (
         <pre class="exec-approval-command mono">{active.pluginDescription}</pre>
       ) : undefined}
-      {active.pluginDetail ? (
-        <pre class="exec-approval-command mono" dir="ltr">
-          {active.pluginDetail}
-        </pre>
-      ) : undefined}
+      <PluginApprovalArguments approval={active} />
       {variant === "modal" && active.request.sessionKey
         ? renderDetails(renderMetaRow(t("execApproval.labels.session"), active.request.sessionKey))
         : undefined}

@@ -58,7 +58,6 @@ function createNodeHandoff(existingCanonical = false) {
       const fromSource = label === "source";
       const html = Buffer.from(`<p>${label} board: café 🦞</p>`);
       const sha256 = createHash("sha256").update(html).digest("hex");
-      // Interpolated values are fixed synthetic fixture data, never external input.
       db.exec(`INSERT INTO board_tabs
         (session_key, tab_id, title, position, chat_dock, created_by, revision)
         VALUES ('${target.key}', 'main', '${label} tab', 0, 'right', 'user', ${fromSource ? 2 : 3});
@@ -207,7 +206,6 @@ describe("legacy main session node artifact handoff", () => {
           return;
         }
         injected = true;
-        // The copy is committed and planning has released its transaction; the worker has not started.
         try {
           copiedArtifacts = f.artifacts(f.destination);
           expect(copiedArtifacts.widgets).toHaveLength(1);
@@ -255,7 +253,6 @@ describe("legacy main session node artifact handoff", () => {
             });
           }
         } catch (error) {
-          // Diagnostics subscribers report their errors here instead of throwing outside the awaited migration.
           mutationError = error;
         }
       };

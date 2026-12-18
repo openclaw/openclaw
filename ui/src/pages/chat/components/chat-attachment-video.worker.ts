@@ -32,8 +32,6 @@ async function compress(data: VideoCompressionRequest) {
     const scale = Math.min(1, 1920 / Math.max(width, height));
     const outputWidth = Math.max(2, Math.round((width * scale) / 2) * 2);
     const outputHeight = Math.max(2, Math.round((height * scale) / 2) * 2);
-    // Keep audio rather than silently dropping it. WebM is the fallback on
-    // browsers without an H.264/AAC encoder (notably Linux Chromium).
     const mp4 =
       (await canEncodeVideo("avc", { width: outputWidth, height: outputHeight })) &&
       (audios.length === 0 || (await canEncodeAudio("aac")));
@@ -51,8 +49,6 @@ async function compress(data: VideoCompressionRequest) {
     let videoBitrate = Math.floor(
       (data.maxBytes * 8 * 0.82) / duration - audios.length * audioBitrate,
     );
-    // Allow a measured retry without retaining unbounded encoder output. Reuse
-    // this capacity across attempts; bitrate is only an advisory codec target.
     const buffer = new Uint8Array(data.maxBytes * 2);
     for (let attempt = 0; attempt < 2; attempt += 1) {
       if (videoBitrate < 100_000) {
@@ -61,7 +57,6 @@ async function compress(data: VideoCompressionRequest) {
       }
       let size = 0;
       let exceeded = false;
-      // Stream targets also avoid MP4's default in-memory fast-start buffering.
       const target = new StreamTarget(
         new WritableStream({
           write({ data: chunk, position }) {
@@ -71,7 +66,6 @@ async function compress(data: VideoCompressionRequest) {
             const end = position + chunk.byteLength;
             if (end > buffer.length) {
               exceeded = true;
-              // Cancellation closes this stream, so the sink must not await it.
               void conversion?.cancel().catch(() => {});
               return;
             }
@@ -142,8 +136,6 @@ async function compress(data: VideoCompressionRequest) {
         });
         return;
       }
-      // Encoders treat bitrate as a target, not a cap. One measured retry is
-      // allowed; bytes are checked again by the attachment admission owner.
       videoBitrate = Math.floor(((videoBitrate * data.maxBytes) / size) * 0.8);
     }
     reply({ type: "error", reason: "too-large" });
@@ -160,5 +152,4 @@ function onMessage({ data }: MessageEvent<VideoCompressionRequest>) {
   void compress(data).catch(() => reply({ type: "error", reason: "failed" }));
 }
 
-// The dedicated worker accepts one job; onMessage detaches before encoding it.
 globalThis.addEventListener("message", onMessage);

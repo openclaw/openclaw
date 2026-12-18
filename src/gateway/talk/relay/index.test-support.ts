@@ -1,4 +1,3 @@
-// Shared relay test doubles for the talk realtime gateway relay suites.
 import { vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../../config/types.js";

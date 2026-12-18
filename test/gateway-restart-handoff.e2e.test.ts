@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -11,8 +11,6 @@ import { buildMockOpenAiResponsesProvider } from "../src/gateway/test-openai-res
 import { loadOrCreateDeviceIdentity } from "../src/infra/device-identity.js";
 import { openNodeSqliteDatabase } from "../src/infra/node-sqlite.js";
 import { writeGatewayRestartIntentSync } from "../src/infra/restart-intent.js";
-import { readSqliteCleanCloseSeal } from "../src/infra/sqlite-clean-close-seal.js";
-import { sqliteDatabaseSealSchemaFor } from "../src/state/openclaw-database-seal-schema.js";
 import { writeRestartPlugin, connectRestartClient } from "./gateway-restart.test-support.js";
 import {
   GATEWAY_RESTART_TEST_KILL_MS,
@@ -46,7 +44,6 @@ function journal(logs: string) {
   });
 }
 
-// The real CLI process, model transport, exec subprocesses, and native deadline belong in E2E.
 it.skipIf(process.platform !== "linux")(
   "hands off within five seconds of its clean-close receipt after plugin cleanup",
   { timeout: 180_000 },
@@ -124,7 +121,7 @@ it.skipIf(process.platform !== "linux")(
               entries: {
                 [SERVICE_ID]: { enabled: true },
                 browser: { enabled: false },
-                "memory-core": { config: { dreaming: { enabled: false } } },
+                "memory-core": { config: {} },
               },
             },
             tools: { codeMode: false, exec: { host: "gateway", security: "full", ask: "off" } },
@@ -207,7 +204,6 @@ it.skipIf(process.platform !== "linux")(
           exitedAt = Date.now();
         });
         const signaledAt = Date.now();
-        // Enforce the emulated native supervisor deadline independently of Gateway's own timer.
         nativeDeadline = setTimeout(() => child.kill("SIGKILL"), NATIVE_STOP_MS);
         expect(child.kill("SIGTERM")).toBe(true);
         const exit = await withinTest(closed, signal);
@@ -216,11 +212,9 @@ it.skipIf(process.platform !== "linux")(
           (row) => row.at >= signaledAt && row.at <= exitedAt,
         );
         const agentPath = path.join(instance.state.agentDir(), "openclaw-agent.sqlite");
-        // stdout and stderr are captured separately; accepted writes can also
-        // reopen an idle-closed database and invalidate an earlier receipt.
         const cleanReceipts = rows
           .filter(
-            (row) => row.path === agentPath && row.message.includes("clean-close receipt: written"),
+            (row) => row.path === agentPath && row.message.includes("clean-close receipt: clean"),
           )
           .toSorted((left, right) => left.at - right.at);
         const receipt = cleanReceipts.at(-1);
@@ -236,10 +230,8 @@ it.skipIf(process.platform !== "linux")(
         expect(deadline, instance.logs()).toBeUndefined();
         expect(serviceStop, instance.logs()).toBeDefined();
         expect(serviceStop!.at).toBeLessThanOrEqual(exitedAt);
-        // The Gateway and test runner use the same runtime and storage policy.
-        const artifactSchema = sqliteDatabaseSealSchemaFor("agent")?.schemaIdentity;
-        const seal = readSqliteCleanCloseSeal(agentPath, statSync(agentPath, { bigint: true }));
-        expect(seal).toMatchObject({ schemaIdentity: artifactSchema });
+        const agentWal = `${agentPath}-wal`;
+        expect(existsSync(agentWal) ? statSync(agentWal).size : 0).toBe(0);
         const shared = openNodeSqliteDatabase(
           instance.state.statePath("state", "openclaw.sqlite"),
           { readOnly: true },
@@ -271,8 +263,6 @@ it.skipIf(process.platform !== "linux")(
               throw new Error(`Restart lost persisted session ${sessionKey}`);
             }
             const entry: unknown = JSON.parse(row.entry_json);
-            // Queued input owns its pending row; the marker keeps the interrupted requester,
-            // which restart resume revalidates before admitting the replacement turn.
             expect(entry).toMatchObject({
               resumeAfterRestart: {
                 operatorSource: {

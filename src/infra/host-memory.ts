@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
-import path from "node:path";
+import path from "node:path/posix";
+import { decodeMountInfoPath } from "@openclaw/normalization-core/mountinfo-path";
 
-// <mach/host_info.h>: HOST_VM_INFO returns vm_statistics_data_t, 14 natural_t counters.
 const HOST_VM_INFO = 2;
 const HOST_VM_INFO_COUNT = 14;
 const FREE_COUNT_INDEX = 0;
@@ -16,13 +16,8 @@ type MachVmSymbols = {
   getpagesize: () => number;
 };
 
-// Bound once per process; every reading queries the kernel.
 let machVmSymbols: MachVmSymbols | undefined;
 
-/**
- * Node's macOS reading (libuv uv_get_available_memory): free, inactive and purgeable
- * pages. Bun's process.availableMemory() on macOS returns free pages only.
- */
 function readMachAvailableMemoryBytes(): number {
   if (!machVmSymbols) {
     // SAFETY: Bun's built-in FFI binds only these libSystem Mach VM statistics calls.
@@ -54,18 +49,12 @@ function readMachAvailableMemoryBytes(): number {
   );
 }
 
-/** process.availableMemory(), with Node's reclaimable-memory semantics on macOS under Bun. */
-export function readProcessAvailableMemoryBytes(): number {
+function readProcessAvailableMemoryBytes(): number {
   return process.platform === "darwin" && process.versions.bun
     ? readMachAvailableMemoryBytes()
     : process.availableMemory();
 }
 
-/**
- * Host memory that is free or reclaimable. On macOS, the available-memory reading
- * includes inactive and purgeable pages, unlike os.freemem(); other platforms
- * retain the host-wide os.freemem() reading.
- */
 export function readHostFreeMemoryBytes(): number {
   if (process.platform !== "darwin") {
     return os.freemem();
@@ -74,57 +63,275 @@ export function readHostFreeMemoryBytes(): number {
   return available > 0 ? available : os.freemem();
 }
 
-/** Defer optional background work before consuming the last 20% of a process limit. */
-export function isConstrainedProcessLowOnMemory(): boolean {
-  const limit = process.constrainedMemory();
-  return (
-    Number.isSafeInteger(limit) && limit > 0 && readProcessAvailableMemoryBytes() <= limit * 0.2
-  );
+let processCgroup: { membership: string; view: ReturnType<typeof readCgroupV2View> } | undefined;
+
+function readProcessCgroupV2View() {
+  if (process.platform !== "linux" || process.versions.bun) {
+    return undefined;
+  }
+  const membership = readCgroupV2Membership();
+  if (membership && processCgroup?.membership !== membership) {
+    processCgroup = { membership, view: readCgroupV2View(membership) };
+  }
+  return membership ? processCgroup?.view : undefined;
 }
 
-/** Visible cgroup-v2 directories from this process's group up to the mount root. */
-function listCgroupV2Directories(): string[] {
-  if (process.platform !== "linux") {
-    return [];
+export type ProcessMemory = { limitBytes: number; availableBytes: number | undefined };
+
+function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): ProcessMemory {
+  const leaf = view?.verified ? readLeafCgroupMemory(view) : undefined;
+  const memory =
+    leaf && (view?.delegated || leaf.availableBytes !== undefined)
+      ? leaf
+      : {
+          limitBytes: process.constrainedMemory(),
+          availableBytes: readProcessAvailableMemoryBytes(),
+        };
+  for (const directory of view?.verified ? view.directories : []) {
+    if (directory === view?.leaf) {
+      continue;
+    }
+    const limit = readCgroupV2Limit(directory, view?.overmounts);
+    if (!Number.isFinite(limit)) {
+      continue;
+    }
+    memory.limitBytes = Math.min(memory.limitBytes || Infinity, limit);
+    const current = readCgroupV2Number(directory, "memory.current", view?.overmounts);
+    memory.availableBytes =
+      current === undefined || memory.availableBytes === undefined
+        ? undefined
+        : Math.min(
+            memory.availableBytes,
+            Math.max(0, limit - cgroupV2WorkingSetBytes(directory, current, view?.overmounts)),
+          );
   }
-  let relative: string | undefined;
+  return memory;
+}
+
+export function readProcessMemory(): ProcessMemory {
+  return readProcessMemoryIn(readProcessCgroupV2View());
+}
+
+export function readProcessMemoryLimitBytes(): number {
+  const view = readProcessCgroupV2View();
+  if (!view?.verified) {
+    return process.constrainedMemory();
+  }
+  const processLimit = view.delegated ? readLibuvMemoryRlimit() : process.constrainedMemory();
+  let limit = processLimit || Infinity;
+  for (const directory of view.directories) {
+    limit = Math.min(limit, readCgroupV2Limit(directory, view.overmounts));
+  }
+  return Number.isFinite(limit) ? limit : processLimit;
+}
+
+export function isMemoryPressureHigh(): boolean {
+  const view = readProcessCgroupV2View();
+  const { limitBytes, availableBytes } = readProcessMemoryIn(view);
+  if (
+    Number.isSafeInteger(limitBytes) &&
+    limitBytes > 0 &&
+    availableBytes !== undefined &&
+    availableBytes <= limitBytes * 0.2
+  ) {
+    return true;
+  }
+  if (process.platform !== "linux" || process.versions.bun) {
+    return false;
+  }
+  const free = readHostFreeMemoryBytes();
+  return (free > 0 && free <= os.totalmem() * 0.2) || isCgroupV2AncestorPressured(view);
+}
+
+const CGROUP_V2_MOUNT = "/sys/fs/cgroup";
+
+function readCgroupV2Membership(): string | undefined {
   try {
-    relative = /^0::(\/.*)$/mu.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
+    return /^0::(\/.*)$/mu.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1];
   } catch {
-    return [];
+    return undefined;
   }
-  if (!relative) {
-    return [];
-  }
-  const mount = "/sys/fs/cgroup";
-  let directory = path.resolve(mount, `.${relative}`);
-  if (directory !== mount && !directory.startsWith(`${mount}/`)) {
-    return [];
-  }
+}
+
+function directoriesToMount(start: string): string[] {
+  let directory = start;
   const directories = [directory];
-  while (directory !== mount) {
+  while (directory !== CGROUP_V2_MOUNT) {
     directory = path.dirname(directory);
     directories.push(directory);
   }
   return directories;
 }
 
-function readCgroupV2Number(directory: string, file: string): number | undefined {
+function readCgroupV2View(
+  membership = process.platform === "linux" ? readCgroupV2Membership() : undefined,
+) {
+  if (!membership) {
+    return undefined;
+  }
+  const overmounts = new Set<string>();
+  let mountinfo: string;
   try {
-    const value = readFileSync(path.join(directory, file), "utf8").trim();
-    return /^\d+$/u.test(value) ? Number(value) : undefined;
+    mountinfo = readFileSync("/proc/self/mountinfo", "utf8");
   } catch {
-    // Missing controllers and inaccessible ancestors retain known limits.
+    if (membership.split("/").includes("..")) {
+      return undefined;
+    }
+    const leaf = path.resolve(CGROUP_V2_MOUNT, `.${membership}`);
+    return {
+      leaf,
+      directories: directoriesToMount(leaf),
+      overmounts,
+      verified: false,
+      delegated: false,
+    };
+  }
+  const views = [
+    ...mountinfo.matchAll(
+      /^(\d+) (\d+) (\d+:\d+) (\S+) (\/sys\/fs\/cgroup(?:\/\S*)?) .*? - (\S+) /gmu,
+    ),
+  ].map(([, id, parent, device, root, point, type]) => ({
+    id,
+    parent,
+    device,
+    root: decodeMountInfoPath(root!),
+    point: decodeMountInfoPath(point!),
+    type,
+  }));
+  const atMount = views.filter(({ point }) => point === CGROUP_V2_MOUNT);
+  const visible = atMount.filter(({ id }) => !atMount.some(({ parent }) => parent === id));
+  const controller = visible.length === 1 ? visible[0] : undefined;
+  if (
+    !controller ||
+    controller.type !== "cgroup2" ||
+    !controller.root.startsWith("/") ||
+    controller.root.split("/").includes("..")
+  ) {
+    return undefined;
+  }
+  const relative = path.relative(controller.root, membership);
+  const delegated = controller.root !== "/";
+  if (membership.split("/").includes("..") || relative.split("/")[0] === "..") {
+    return { leaf: undefined, directories: [], overmounts, verified: true, delegated };
+  }
+  const leaf = path.join(CGROUP_V2_MOUNT, relative);
+  const directories = directoriesToMount(leaf);
+  const visibleParents = [controller];
+  for (const current of visibleParents) {
+    const children = views.filter(({ parent, id }) => parent === current.id && id !== current.id);
+    const points = new Set(children.map(({ point }) => point));
+    for (const child of children) {
+      if (
+        directoriesToMount(child.point)
+          .slice(1)
+          .some((ancestor) => points.has(ancestor))
+      ) {
+        continue;
+      }
+      const expected = path.join(controller.root, path.relative(CGROUP_V2_MOUNT, child.point));
+      if (
+        child.type === "cgroup2" &&
+        child.device === controller.device &&
+        child.root === expected
+      ) {
+        visibleParents.push(child);
+      } else {
+        overmounts.add(child.point);
+      }
+    }
+  }
+  return {
+    leaf,
+    directories: directories.slice(
+      directories.findLastIndex((directory) => overmounts.has(directory)) + 1,
+    ),
+    overmounts,
+    verified: true,
+    delegated,
+  };
+}
+
+function readCgroupV2File(
+  directory: string,
+  file: string,
+  overmounts?: ReadonlySet<string>,
+): string | undefined {
+  const pathname = path.join(directory, file);
+  if (overmounts?.has(pathname)) {
+    return undefined;
+  }
+  try {
+    return readFileSync(pathname, "utf8");
+  } catch {
     return undefined;
   }
 }
 
-/** Read cgroup-v2 limits through visible ancestors, including a namespaced mount root. */
+function readCgroupV2Number(
+  directory: string,
+  file: string,
+  overmounts?: ReadonlySet<string>,
+): number | undefined {
+  const value = readCgroupV2File(directory, file, overmounts)?.trim();
+  return value !== undefined && /^\d+$/u.test(value) ? Number(value) : undefined;
+}
+
+function readCgroupV2Limit(directory: string, overmounts?: ReadonlySet<string>): number {
+  return Math.min(
+    readCgroupV2Number(directory, "memory.high", overmounts) ?? Infinity,
+    readCgroupV2Number(directory, "memory.max", overmounts) ?? Infinity,
+  );
+}
+
+function readLibuvMemoryRlimit() {
+  const [major = 0, minor = 0, patch = 0] = process.versions.uv.split(".").map(Number);
+  let limit = Infinity;
+  if (major < 1 || (major === 1 && (minor < 52 || (minor === 52 && patch < 1)))) {
+    return limit;
+  }
+  try {
+    const limits = readFileSync("/proc/self/limits", "utf8");
+    for (const match of limits.matchAll(/^Max (?:address space|data size)\s+(\d+)\s+/gmu)) {
+      const soft = Number(match[1]);
+      if (Number.isSafeInteger(soft) && soft > 0) {
+        limit = Math.min(limit, soft);
+      }
+    }
+  } catch {}
+  return limit;
+}
+
+function readLeafCgroupMemory(view: NonNullable<ReturnType<typeof readCgroupV2View>>) {
+  const leaf = view.leaf && view.directories.includes(view.leaf) ? view.leaf : undefined;
+  const high = leaf && readCgroupV2File(leaf, "memory.high", view.overmounts)?.trim();
+  const max = leaf && readCgroupV2File(leaf, "memory.max", view.overmounts)?.trim();
+  const limits = [high, max].map((value) =>
+    value === "max" ? Infinity : value && /^\d+$/u.test(value) ? Number(value) : undefined,
+  );
+  const limitBytes = Math.min(...limits.map((limit) => limit ?? Infinity));
+  let availableBytes: number | undefined;
+  if (leaf && limits.every((limit) => limit !== undefined) && limitBytes > 0) {
+    if (limitBytes > os.totalmem()) {
+      availableBytes = os.freemem();
+    } else {
+      const current = readCgroupV2Number(leaf, "memory.current", view.overmounts);
+      if (current !== undefined) {
+        availableBytes = Math.max(
+          0,
+          limitBytes - cgroupV2WorkingSetBytes(leaf, current, view.overmounts),
+        );
+      }
+    }
+  }
+  return { limitBytes: Math.min(limitBytes || Infinity, readLibuvMemoryRlimit()), availableBytes };
+}
+
 export function readCgroupV2MemoryLimits(files: readonly string[]): Record<string, number> {
   const limits: Record<string, number> = {};
-  for (const directory of listCgroupV2Directories()) {
+  const view = readCgroupV2View();
+  for (const directory of view?.directories ?? []) {
     for (const file of files) {
-      const value = readCgroupV2Number(directory, file);
+      const value = readCgroupV2Number(directory, file, view?.overmounts);
       if (value !== undefined) {
         limits[file] = Math.min(limits[file] ?? Infinity, value);
       }
@@ -133,38 +340,62 @@ export function readCgroupV2MemoryLimits(files: readonly string[]): Record<strin
   return limits;
 }
 
-/** The visible cgroup whose memory.max is the effective hard limit, if any. */
-export function findCgroupV2MemoryLimitDirectory(): string | undefined {
+export function captureCgroupV2WorkingSetReader(): (() => number | undefined) | undefined {
+  const view = readCgroupV2View();
+  if (!view) {
+    return undefined;
+  }
   let found: { directory: string; limit: number } | undefined;
-  for (const directory of listCgroupV2Directories()) {
-    const limit = readCgroupV2Number(directory, "memory.max");
+  for (const directory of view.directories) {
+    const limit = readCgroupV2Number(directory, "memory.max", view.overmounts);
     if (limit !== undefined && (!found || limit < found.limit)) {
       found = { directory, limit };
     }
   }
-  return found?.directory;
-}
-
-/**
- * memory.current minus inactive file cache: the part of the cgroup charge the kernel
- * cannot cheaply reclaim. Active file cache still counts, so this overstates anon use.
- */
-export function readCgroupV2WorkingSetBytes(directory: string): number | undefined {
-  const current = readCgroupV2Number(directory, "memory.current");
-  if (current === undefined) {
+  if (!found) {
     return undefined;
   }
-  let inactiveFile = 0;
-  try {
-    const stat = readFileSync(path.join(directory, "memory.stat"), "utf8");
-    inactiveFile = Number(/^inactive_file (\d+)$/mu.exec(stat)?.[1] ?? 0);
-  } catch {
-    // Without memory.stat, the whole charge counts as working set.
+  const { directory } = found;
+  return () => {
+    const current = readCgroupV2Number(directory, "memory.current", view.overmounts);
+    return current === undefined
+      ? undefined
+      : cgroupV2WorkingSetBytes(directory, current, view.overmounts);
+  };
+}
+
+function isCgroupV2AncestorPressured(view: ReturnType<typeof readCgroupV2View>): boolean {
+  if (!view?.verified) {
+    return false;
   }
+  return view.directories.some((directory) => {
+    if (directory === view.leaf) {
+      return false;
+    }
+    const limit = readCgroupV2Limit(directory, view.overmounts);
+    if (!Number.isFinite(limit)) {
+      return false;
+    }
+    const threshold = limit * 0.8;
+    const current = readCgroupV2Number(directory, "memory.current", view.overmounts);
+    return (
+      current !== undefined &&
+      current >= threshold &&
+      cgroupV2WorkingSetBytes(directory, current, view.overmounts) >= threshold
+    );
+  });
+}
+
+function cgroupV2WorkingSetBytes(
+  directory: string,
+  current: number,
+  overmounts?: ReadonlySet<string>,
+): number {
+  const stat = readCgroupV2File(directory, "memory.stat", overmounts);
+  const inactiveFile = Number(stat?.match(/^inactive_file (\d+)$/mu)?.[1] ?? 0);
   return Math.max(0, current - inactiveFile);
 }
 
-/** Hard memory allowance, not free memory or the cgroup's reclaim threshold. */
 export function readEffectiveMemoryLimit() {
   const total = os.totalmem();
   const cgroup = readCgroupV2MemoryLimits(["memory.max"])["memory.max"];

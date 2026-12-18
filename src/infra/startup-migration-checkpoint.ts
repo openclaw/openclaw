@@ -1,11 +1,7 @@
-// Serializes Doctor repair and current-state startup writes in shared state.
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { getFileLockProcessStartTime } from "../shared/pid-alive.js";
-import {
-  withExistingOpenClawStateDatabaseCurrentReadOnly,
-  withExistingOpenClawStateDatabaseReadOnly,
-} from "../state/openclaw-state-db-readonly.js";
+import { withExistingOpenClawStateDatabaseCurrentReadOnly } from "../state/openclaw-state-db-readonly.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../state/openclaw-state-db.generated.js";
 import { withOpenClawStateStartupMigrationCheckpointDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -21,17 +17,12 @@ import { VERSION } from "../version.js";
 import { acquireWithWait } from "./acquire-with-wait.js";
 import { withEngineStoreAdmission } from "./database-engine/admission-scope.js";
 import { readGatewayLockProcessNamespace } from "./gateway-lock-payload.js";
-import {
-  executeSqliteQuerySync,
-  executeSqliteQueryTakeFirstSync,
-  getNodeSqliteKysely,
-} from "./kysely-sync.js";
+import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { sqlitePrimaryResultCode } from "./sqlite-error-diagnostics.js";
 import { runSqliteImmediateTransactionSync } from "./sqlite-transaction.js";
 import {
   parseStateLeaseProcessOwner,
-  readStateLeaseProcessOwnerStatus,
   type StateLeaseProcessOwner,
 } from "./state-lease-process-owner.js";
 
@@ -42,7 +33,6 @@ type StartupMigrationCheckpointDatabase = Pick<
 
 const STARTUP_MIGRATION_META_KEY = "startup-migrations";
 const STATE_MIGRATION_META_KEY = "state-migrations";
-// Retain the shipped lease scope/key so older and current processes serialize together.
 const STARTUP_MIGRATION_LEASE = {
   scope: "startup-migrations",
   key: "global",
@@ -51,7 +41,6 @@ const STARTUP_MIGRATION_LEASE_POLL_INTERVAL_MS = 250;
 export const STARTUP_MIGRATION_LEASE_TTL_MS = 5 * 60_000;
 
 export type StartupMigrationLease = {
-  /** Publication guards may already hold the SQLite writer, so this check must stay read-only. */
   assertOwned: () => void;
   assertOwnedInTransaction: (database: EngineConnection, params?: { nowMs?: number }) => void;
   heartbeat: (params?: { nowMs?: number }) => void;
@@ -62,7 +51,6 @@ export type StartupMigrationLease = {
 type StartupMigrationLeaseParams = {
   env?: NodeJS.ProcessEnv;
   owner?: string;
-  /** Process id that owns the startup migration work. */
   ownerPid?: number;
 };
 
@@ -107,38 +95,6 @@ function assertStartupMigrationLeaseOwned(expiresAt: number | undefined): void {
   }
 }
 
-/** Returns whether the shared startup/Doctor lease has a live process owner. */
-export function hasActiveStartupMigrationLease(
-  params: { env?: NodeJS.ProcessEnv; nowMs?: number } = {},
-): boolean {
-  const env = params.env ?? process.env;
-  const nowMs = params.nowMs ?? Date.now();
-  return (
-    withExistingOpenClawStateDatabaseReadOnly(
-      ({ db }) => {
-        const stateDb = getNodeSqliteKysely<StartupMigrationCheckpointDatabase>(db);
-        const lease = executeSqliteQueryTakeFirstSync(
-          db,
-          stateDb
-            .selectFrom("state_leases")
-            .select("payload_json as payloadJson")
-            .where("scope", "=", STARTUP_MIGRATION_LEASE.scope)
-            .where("lease_key", "=", STARTUP_MIGRATION_LEASE.key)
-            .where("expires_at", ">", nowMs),
-        );
-        if (!lease) {
-          return false;
-        }
-        return (
-          readStateLeaseProcessOwnerStatus(parseStateLeaseProcessOwner(lease.payloadJson)) !==
-          "dead"
-        );
-      },
-      { env },
-    ) ?? false
-  );
-}
-
 function acquireStartupMigrationLease(
   params: StartupMigrationLeaseParams,
   now: () => number,
@@ -147,7 +103,6 @@ function acquireStartupMigrationLease(
   const owner = params.owner ?? randomUUID();
   return withOpenClawStateStartupMigrationCheckpointDatabase(
     (connection) => {
-      // Integrity verification may outlast a lease; start its lifetime at the actual claim.
       const nowMs = now();
       const ownerPid = params.ownerPid ?? process.pid;
       const leaseOwner: StateLeaseProcessOwner = {
@@ -255,14 +210,11 @@ export function acquireStartupMigrationLeaseWithWait(
     sleep: params.sleep,
     acquire: () =>
       acquireStartupMigrationLease({ env: params.env, owner, ownerPid: params.ownerPid }, now),
-    // A replacement host cannot prove the old owner dead. Wait within the same
-    // bound for release or expiry instead of adding supervisor restart backoff.
     shouldRetry: (error) =>
       error instanceof StartupMigrationLeaseConflictError || sqlitePrimaryResultCode(error) === 5,
   });
 }
 
-/** Unfinished owner work cannot retain an earlier successful aggregate checkpoint. */
 export function invalidateSuccessfulMigrationCheckpointsInTransaction(
   database: EngineConnection,
 ): void {

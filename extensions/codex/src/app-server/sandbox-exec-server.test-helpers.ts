@@ -85,9 +85,19 @@ export function createSandboxContext(overrides: {
 }
 
 export function createClient(options: { serverVersion?: string } = {}) {
+  const exitHandlers = new Set<() => void>();
   return {
     getServerVersion: vi.fn(() => options.serverVersion ?? CODEX_APP_SERVER_VERSION),
     request: vi.fn(async (_method: string, _params?: unknown) => ({})),
+    addTransportExitHandler: vi.fn((handler: () => void) => {
+      exitHandlers.add(handler);
+      return () => exitHandlers.delete(handler);
+    }),
+    close: () => {
+      for (const handler of exitHandlers) {
+        handler();
+      }
+    },
   };
 }
 

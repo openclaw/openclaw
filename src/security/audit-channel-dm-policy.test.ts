@@ -74,6 +74,48 @@ function dmBinding(id: string, dmScope: DmScope, accountId?: string) {
 }
 
 describe("security audit channel dm policy", () => {
+  it("uses the plugin's explicit allowlist path without recommending unsupported pairing", async () => {
+    const id = "synology-chat";
+    const scope = "channels.synology-chat.accounts.nas.";
+    const plugin = createDmPlugin({ nas: openAccount() });
+    const findings = await collectChannelSecurityFindingsCore({
+      mode: "audit",
+      cfg: {},
+      plugins: [
+        {
+          ...plugin,
+          id,
+          security: {
+            resolveDmPolicy: () => ({
+              policy: "open",
+              policyPath: scope + "dmPolicy",
+              allowFrom: ["42"],
+              allowFromPath: scope + "allowedUserIds",
+              approveHint: "Configure allowedUserIds",
+            }),
+          },
+        },
+      ],
+    });
+    expect(getFinding(findings, "channels.synology-chat.dm.open")?.remediation).toBe(
+      'Use allowlist; if you really need open DMs, check that channels.synology-chat.accounts.nas.allowedUserIds includes "*".',
+    );
+    expect(getFinding(findings, "channels.synology-chat.dm.open_invalid")?.detail).toBe(
+      '"open" requires channels.synology-chat.accounts.nas.allowedUserIds to include "*".',
+    );
+  });
+
+  it("does not advertise pairing codes for locked allowlist DMs", async () => {
+    const findings = await collectChannelSecurityFindingsCore({
+      mode: "audit",
+      cfg: {},
+      plugins: [createDmPlugin({ default: { policy: "allowlist", allowFrom: [] } })],
+    });
+    const finding = getFinding(findings, "channels.whatsapp.dm.locked");
+    expect(finding?.detail).toContain("unknown senders are blocked.");
+    expect(finding?.detail).not.toContain("pairing code");
+  });
+
   it("reports unowned DM routes without losing sibling findings in audit mode", async () => {
     const findings = await collectChannelSecurityFindingsCore({
       mode: "audit",

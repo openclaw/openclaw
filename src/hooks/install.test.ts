@@ -65,7 +65,7 @@ function writeArchiveFixture(fileName: string, contents: Buffer) {
   const stateDir = makeTempDir();
   const archivePath = path.join(stateDir, fileName);
   fs.writeFileSync(archivePath, contents);
-  return { stateDir, archivePath, hooksDir: path.join(stateDir, "hooks") };
+  return { archivePath, hooksDir: path.join(stateDir, "hooks") };
 }
 
 function expectFailure(result: Awaited<ReturnType<InstallHooksFromPath>>, snippet: string) {

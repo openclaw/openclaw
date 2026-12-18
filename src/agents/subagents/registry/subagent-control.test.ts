@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { mockSessionReplacementForStore } from "./subagent-control.leaf-mocks.test-support.js";
 // oxfmt-ignore
@@ -841,7 +840,7 @@ describe("controlled subagent cancellation races", () => {
     }
   });
 
-  it("does not abort or clear queues after the child session incarnation resets", async () => {
+  it("finishes the claimed original run after the child session incarnation resets", async () => {
     const {
       run: entry,
       storePath,
@@ -867,16 +866,16 @@ describe("controlled subagent cancellation races", () => {
     }, "after");
 
     await expect(controlledKill([entry], storePath)).resolves.toMatchObject({
-      status: "error",
-      error: "old session work: Subagent session changed while the kill was pending; retry.",
+      status: "ok",
+      killed: 1,
     });
 
-    expect(abort).not.toHaveBeenCalled();
-    expect(clearQueues).not.toHaveBeenCalled();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(clearQueues).toHaveBeenCalledOnce();
     expect(await latestRun(childSessionKey)).toMatchObject({
       runId: entry.runId,
       killIntent: undefined,
-      execution: { status: "running" },
+      execution: { status: "terminal" },
     });
   });
 
@@ -1112,7 +1111,6 @@ describe("controlled subagent cancellation races", () => {
           ? adminKill(runs[0]!.childSessionKey, storePath)
           : controlledKill([runs[0]!], storePath);
       try {
-        // The deadline starts after durable kill publication releases its mutation.
         await withinTest(
           awaitGateBeforeSettlement(
             mutationReleased.promise,
@@ -1365,4 +1363,3 @@ describe("killAllControlledSubagentRuns", () => {
 });
 
 registerControlledSubagentReadTests(addRun);
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

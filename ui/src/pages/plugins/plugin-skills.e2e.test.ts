@@ -17,10 +17,10 @@ import {
   teardownPluginsE2e,
 } from "./plugins.e2e.test-support.ts";
 
-const skillSummary = "Configure your calendar and plan your week.";
 const skill = {
   name: "Calendar guide",
-  description: skillSummary + " Use the included guide for calendar setup and troubleshooting.",
+  description:
+    "Configure your calendar and plan your week. Use the included guide to connect calendars, compare availability across time zones, and troubleshoot invitations. Check the organizer and guests before sending an update.",
 };
 const catalogId = "ch_Y2FsZW5kYXI";
 const readMethod = "plugins.skills.read";
@@ -77,7 +77,7 @@ async function setup(installed: boolean, route: string, options: GatewayOptions 
     read: (after = 0) => gateway.waitForRequest(readMethod, { after }),
   };
 }
-function responses(installed: boolean) {
+function responses(installed: boolean, previewSkill = skill) {
   const detail: PluginDiscoveryDetailResult = {
     plugin: {
       id: catalogId,
@@ -103,7 +103,7 @@ function responses(installed: boolean) {
       topics: [],
       configuration: [],
       mcpServers: [],
-      skills: [skill],
+      skills: [previewSkill],
       versions: [],
     },
   };
@@ -115,9 +115,13 @@ function responses(installed: boolean) {
       ...calendarInspection,
       plugin: calendarPlugin,
       catalog: detail,
-      components: { ...calendarInspection.components, skills: [skill.name], skillDetails: [skill] },
+      components: {
+        ...calendarInspection.components,
+        skills: [skill.name],
+        skillDetails: [previewSkill],
+      },
     },
-    [readMethod]: bundle(shortDocument),
+    [readMethod]: bundle(`---\nname: calendar\n---\n\tcalendar check\n\n${shortDocument}`),
   };
 }
 
@@ -143,9 +147,14 @@ describeControlUiE2e("Plugin skill document routes", () => {
         : { source: "catalog", catalogId, version: "2.1.0", skillName: skill.name },
     );
     await heading.waitFor();
+    expect(await dialog.locator("article pre code").textContent()).toBe("calendar check\n");
     const header = dialog.locator("header");
     expect(await header.getByRole("heading").textContent()).toBe(skill.name);
-    expect(await header.locator("p").textContent()).toBe(skillSummary);
+    const description = header.locator("p");
+    expect(await description.textContent()).toBe(skill.description);
+    expect(await description.evaluate((p) => p.scrollHeight - p.clientHeight)).toBeLessThanOrEqual(
+      1,
+    );
     expect(await header.getByText("@acme", { exact: true }).count()).toBe(installed ? 1 : 0);
     expect(await dialog.getByRole("link", { name: "Calendar help" }).getAttribute("href")).toBe(
       "https://example.com/calendar",
@@ -166,6 +175,28 @@ describeControlUiE2e("Plugin skill document routes", () => {
       .toBe(true);
     expect(new URL(page.url()).pathname).toBe("/" + route);
     expect(await gateway.getRequests("plugins.install")).toHaveLength(0);
+  });
+
+  it("keeps the document reachable when the full header is taller than the dialog", async () => {
+    const longDescription = skill.description.repeat(20);
+    const { page, dialog, trigger, heading } = await setup(false, catalogRoute, {
+      methodResponses: responses(false, { ...skill, description: longDescription }),
+    });
+    await page.setViewportSize({ width: 390, height: 680 });
+    await trigger.click();
+    await heading.waitFor();
+    const description = dialog.locator("header p");
+    expect(await description.textContent()).toBe(longDescription);
+    expect((await description.boundingBox())!.height).toBeGreaterThan(
+      (await dialog.boundingBox())!.height,
+    );
+    await heading.scrollIntoViewIfNeeded();
+    expect(
+      await heading.evaluate((h) => {
+        const { x, y, width, height } = h.getBoundingClientRect();
+        return h.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }),
+    ).toBe(true);
   });
 
   it("keeps one bounded reader through loading, unavailable entry, retry and a long document", async () => {

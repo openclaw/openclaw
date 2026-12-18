@@ -22,7 +22,6 @@ function fixture() {
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: os.devNull,
   };
-  // Captured BC038 commands, independent of the production argument builder.
   const guards = ["-c", `core.hooksPath=${os.devNull}`, "-c", "core.fsmonitor=false"];
   const prefix = ["git", ...guards, "-C", checkpointRoot];
   const init = [...prefix, ..."init --quiet --bare --object-format=sha1".split(" ")];
@@ -37,7 +36,6 @@ function fixture() {
   const bin = mkdtempSync(path.join(campaignRoot, "bin-"));
   const trace = path.join(campaignRoot, "git-starts");
   writeFileSync(trace, "");
-  // A denied command must never enter the traced real-Git executable.
   const realGit = resolveGitOutsideFixtures(env);
   writeFileSync(
     path.join(bin, "git"),
@@ -86,7 +84,6 @@ it.skipIf(process.platform === "win32")("denies writes, redirected and escaped r
   }
   denied({ argv: probe, cwd: request.checkpointRoot });
   denied({ env: { ...request.env, GIT_DIR: request.checkpointRoot } });
-  // Stale argv cannot authorize an old, still-owned campaign placement.
   const currentRoot = mkdtempSync(path.join(request.campaignRoot, "current.git-"));
   denied({ checkpointRoot: currentRoot });
   const alias = path.join(request.campaignRoot, "alias.git");

@@ -122,8 +122,6 @@ describe("tool result ordering", () => {
           meta: "Verify fixture …2633",
         }),
       );
-      // A real nested receipt replaced the dispatcher, not a second worker.
-      // This must happen while the provider is still composing/yielding, not at agent_end.
       expect(items).toContainEqual(
         expect.objectContaining({
           itemId: "tool:outer-spawn",
@@ -165,18 +163,14 @@ describe("tool result ordering", () => {
           return false;
         },
       });
-      if (outcome === "rejected") {
-        await expect(execution).rejects.toBe(failure);
-      } else {
-        await execution;
-      }
+      await expect(execution).resolves.toEqual(jsonResult({ done: true }));
       expect(lifecycleAtTerminal).toEqual({ startedCount: 1, completedCount: 1, activeCount: 0 });
       expect(h.subscription.getItemLifecycle()).toEqual(lifecycleAtTerminal);
       expect(
         onAgentEvent.mock.calls.some(
           ([event]) => event.stream === "item" && event.data.phase === "end",
         ),
-      ).toBe(false);
+      ).toBe(outcome === "rejected");
     },
   );
 
@@ -290,7 +284,6 @@ describe("tool result ordering", () => {
     async (outcome) => {
       const onAgentEvent = vi.fn<NonNullable<Params["onAgentEvent"]>>();
       const h = harness({ onAgentEvent });
-      // A completed wrapper stays the operation when its only call is routine or still active.
       const routine = outcome === "routine-child";
       const active = outcome === "active-child";
       h.start("exec", "outer");

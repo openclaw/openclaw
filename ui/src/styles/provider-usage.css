@@ -1,6 +1,3 @@
-/* Carapace data marks (sparkline, meter, usage rows) adapted from openclaw/carapace
- * at 5463792; roles resolve through carapace-control-ui.css. */
-
 .oc-sparkline {
   display: block;
   width: 100%;
@@ -14,7 +11,6 @@
   stroke-width: 1.5;
   stroke-linecap: butt;
   stroke-linejoin: miter;
-  /* preserveAspectRatio="none" stretches the viewBox; keep the stroke true. */
   vector-effect: non-scaling-stroke;
 }
 
@@ -60,14 +56,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Shared provider usage rows on Carapace data rows; each surface owns its padding. */
 .provider-usage {
   display: grid;
   gap: var(--oc-space-3);
   min-width: 0;
 }
 
-/* One column track for every row, so meters line up whatever the label length. */
 .provider-usage__rows {
   grid-template-columns: max-content minmax(0, 1fr) minmax(0, max-content);
   padding: 0;
@@ -88,8 +82,6 @@
   text-align: end;
 }
 
-/* One row per fact: label, then its mark and value on one fixed track so marks line up,
-   then when it comes back. The same two columns hold at every width. */
 .provider-usage__group {
   display: grid;
   gap: var(--oc-space-3);
@@ -180,7 +172,6 @@
   width: 7.5rem;
 }
 
-/* Phones: plan windows stay inside their card and long summaries wrap beside their label. */
 @media (max-width: 640px) {
   .provider-usage,
   .provider-usage__group {
@@ -195,11 +186,6 @@
     display: none;
   }
 
-  .provider-usage__row .oc-menu-panel-usage-value {
-    overflow-wrap: anywhere;
-  }
-
-  /* Phones have no room for the trend beside its totals; the totals keep their single line. */
   .provider-usage__trend .oc-sparkline {
     display: none;
   }

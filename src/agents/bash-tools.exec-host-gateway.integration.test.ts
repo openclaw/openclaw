@@ -12,6 +12,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { runtimeManagedRun } from "./bash-tools.exec-runtime.test-support.js";
+import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const spawn = vi.hoisted(() => vi.fn<ProcessSupervisor["spawn"]>());
@@ -29,6 +30,8 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
   let binDir: string;
 
   beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-dispatch-binding-"));
     binDir = path.join(root, "bin");
     fs.mkdirSync(binDir);
@@ -50,7 +53,6 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       risk: "low",
       rationale: "list fixture files",
     });
-    // Substitution cases never dispatch fixture files, including on the unfixed code.
     spawn.mockReset().mockImplementation(async (input) => runtimeManagedRun(input));
   });
 
@@ -71,9 +73,82 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       cwd: root,
       pathPrepend: [binDir, "/usr/bin", "/bin"],
       runId: "dispatch-binding-run",
+      sessionId: "dispatch-session",
       messageProvider: "webchat",
     });
   }
+
+  it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
+    const workdir = fs.realpathSync(root);
+    const subdir = path.join(workdir, "sub");
+    fs.mkdirSync(subdir);
+    const tool = createExecTool({
+      agentId: "main",
+      host: "gateway",
+      security: "allowlist",
+      ask: "on-miss",
+      safeBins: [],
+      cwd: workdir,
+    });
+    vi.mocked(callGatewayTool).mockImplementation(async (method) => {
+      if (method === "exec.approval.request") {
+        return { status: "accepted", id: "workdir-approval" };
+      }
+      if (method === "exec.approval.waitDecision") {
+        return { decision: "allow-once" };
+      }
+      return { ok: true };
+    });
+
+    const denied = await tool.execute("cwd-change", { command: "cd sub && ls" });
+    expect(denied.details).toMatchObject({ status: "failed", code: "SYSTEM_RUN_DENIED" });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(denied.content[0]).toMatchObject({
+      text: expect.stringMatching(/No approval request was created[^\n]*workdir/),
+    });
+
+    const approved = await tool.execute("workdir-retry", { command: "ls", workdir: "sub" });
+    expect(callGatewayTool).toHaveBeenCalledWith(
+      "exec.approval.request",
+      expect.anything(),
+      expect.objectContaining({ command: "ls", cwd: subdir }),
+      expect.anything(),
+    );
+    expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ cwd: subdir }));
+    expect(approved.details).toMatchObject({ status: "completed", exitCode: 0 });
+  });
+
+  it("keeps the exact reviewer trigger, denial and transcript ID without exposing the command", async () => {
+    using audit = collectToolAuditEvents();
+    autoReviewer.mockResolvedValue({ decision: "deny", risk: "high", rationale: "private reason" });
+    const tool = makeTool("auto");
+    const execute = () => tool.execute("review-id", { command: "ls private-marker" });
+    const result = await execute();
+    expect(audit.events).toMatchObject([
+      {
+        sessionId: "dispatch-session",
+        runId: "dispatch-binding-run",
+        data: {
+          name: "exec",
+          phase: "review",
+          toolCallId: "review-id",
+          reviewId: expect.any(String),
+          reviewTrigger: "allowlist-miss",
+          decision: "deny",
+        },
+      },
+    ]);
+    expect(result.details.approvalReviews?.[0]).toMatchObject({
+      id: audit.events[0]?.data.reviewId,
+      rationale: "private reason",
+    });
+    expect(JSON.stringify(audit.events[0]?.data)).not.toMatch(/private-marker|private reason/);
+    const repeated = await execute();
+    expect(audit.events[1]?.data.reviewId).toBe(repeated.details.approvalReviews?.[0]?.id);
+    expect(audit.events[1]?.data.reviewId).not.toBe(audit.events[0]?.data.reviewId);
+    expect(spawn).not.toHaveBeenCalled();
+  });
 
   it.each([
     { approval: "auto", executable: "env", command: "env ls *.txt" },
@@ -145,7 +220,7 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     const command = "env FOO=bar ls *.txt";
     vi.mocked(callGatewayTool).mockImplementation(async () => {
       fs.writeFileSync(path.join(binDir, "ls"), "", { mode: 0o755 });
-      return { decision: "deny" };
+      return { decision: "deny", note: "Use the report instead." };
     });
     const result = await makeTool("auto").execute("dispatch-human-call", {
       command,
@@ -163,6 +238,10 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
       expect.anything(),
     );
     expect(result.details.status).toBe("failed");
+    expect(result.content).toContainEqual({
+      type: "text",
+      text: expect.stringContaining("Use the report instead."),
+    });
     expect(spawn.mock.calls.length).toBe(0);
   });
 

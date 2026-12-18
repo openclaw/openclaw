@@ -271,7 +271,6 @@ describe("cron service run admission cleanup", () => {
         ).rejects.toThrow(errorText);
         expect(failureInjected).toBe(true);
         expect(activationPersisted).toBe(terminal);
-        // The stop observer runs before launch registration; join the later cleanup too.
         await state.schedulerDrain;
         await waitForCronRunQueue(state);
       } finally {

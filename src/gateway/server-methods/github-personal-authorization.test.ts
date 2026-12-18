@@ -52,7 +52,7 @@ vi.mock("../session-utils-store-worker.js", () => ({
 }));
 // mock-isolation: Admit the requester without opening profile or session stores.
 vi.mock("../github-publication-requester.js", () => ({
-  prepareGitHubPublicationRequesterV2: async () => ({
+  admitGitHubPublicationRequester: async () => ({
     requester: {
       signal: new AbortController().signal,
       prepareSource: () => {
@@ -238,9 +238,12 @@ it.each(["options", "shared-observation"] as const)(
       readCurrent: () => ({
         target: { ...replacement, storeKey: replacement.canonicalKey },
         membership: new Set(["profile-cache-test"]),
+        memberAccess: {},
         sourcePath: replacement.storePath,
         sourceAgentId: replacement.agentId,
       }),
+      bindCreation: () => {},
+      prepareRead: () => undefined,
       release,
     });
     const first = prepare(request, undefined, undefined, purpose);
@@ -317,10 +320,6 @@ it("reuses the worker result until publication metadata changes", async () => {
 it("captures client policy once for a publication options request", async () => {
   mocks.roleScopes = ["operator.read", "operator.write"];
   using read = await prepare();
-  // Owner benchmark: OPENCLAW_VITEST_RUNTIME=node OPENCLAW_BENCH_GITHUB_OPTIONS=both
-  // node scripts/run-vitest.mjs src/gateway/server-methods/github-personal-authorization.test.ts
-  // --maxWorkers=1 -t "checks live client policy". Use timing/allocation for separate runs.
-  // OPENCLAW_BENCH_GITHUB_OPTIONS_BASE may name a frozen adjacent copy of the source owner.
   const mode = process.env.OPENCLAW_BENCH_GITHUB_OPTIONS;
   if (mode === "timing" || mode === "allocation" || mode === "both") {
     const iterations = 5_000;

@@ -10,11 +10,15 @@ export function formatInvalidConfigRepairHint(
   >,
   doctorMessage: string,
 ): string {
-  return isConfigReadFailure(snapshot)
-    ? "Resolve the read error shown above, then retry."
-    : isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
-      ? formatPluginPackagingRuntimeOutputRecoveryHint()
-      : `Run \`${formatCliCommand("openclaw doctor --fix")}\` ${doctorMessage}`;
+  if (isConfigReadFailure(snapshot)) {
+    return "Resolve the read error shown above, then retry.";
+  }
+  if (snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")) {
+    return `Edit the config file to correct the reported error, then rerun \`${formatCliCommand("openclaw config validate")}\`. To try automatic recovery first, run \`${formatCliCommand("openclaw doctor --fix")}\`.`;
+  }
+  return isPluginPackagingRuntimeOutputInvalidConfigSnapshot(snapshot)
+    ? formatPluginPackagingRuntimeOutputRecoveryHint()
+    : `Run \`${formatCliCommand("openclaw doctor --fix")}\` ${doctorMessage}`;
 }
 
 export function formatInvalidConfigRecoveryHint(): string {

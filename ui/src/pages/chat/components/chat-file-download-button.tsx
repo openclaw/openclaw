@@ -3,7 +3,7 @@ import { Icon } from "../../../components/solid/icon.tsx";
 import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
-import { downloadBlobFile } from "../../../lib/download.ts";
+import { downloadBlobFile, downloadHref } from "../../../lib/download.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { showToast } from "../../../lib/toast.ts";
@@ -41,8 +41,6 @@ export function FileDownloadButton(props: {
     const controller = new AbortController();
     const scopeKey = props.scopeKey;
     request = controller;
-    // A windowed row must survive until save/error handling finishes. Retiring
-    // its real owner still aborts and releases even when an RPC never settles.
     const releaseOwner = props.onDownloadStart?.();
     let released = false;
     const release = () => {
@@ -73,11 +71,7 @@ export function FileDownloadButton(props: {
             downloadBlobFile(file.filename, file.blob);
             return;
           }
-          // The browser owns the byte stream and save progress, not a JavaScript Blob.
-          const link = document.createElement("a");
-          link.href = file.url;
-          link.download = file.filename;
-          link.click();
+          downloadHref(file.url, file.filename);
         }
       } catch (error) {
         failed(error);
@@ -85,7 +79,6 @@ export function FileDownloadButton(props: {
         release();
       }
     })();
-    // Download callbacks may select their file. Let that owner update land first.
     await Promise.resolve();
     if (current()) {
       await presentDownload(completion).catch(failed);

@@ -2,7 +2,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { signOutOfRemoteOpenClawId } from "./remote-sign-out.ts";
 
-// Model only the loader's public message/ack boundary; no live session is touched.
 function loader(ok: boolean | "never answers", logoutUrl?: string) {
   const assign = vi.fn();
   const close = vi.fn();
@@ -30,7 +29,7 @@ function loader(ok: boolean | "never answers", logoutUrl?: string) {
   vi.stubGlobal("MessageChannel", Channel);
   vi.stubGlobal("navigator", { serviceWorker: { controller: { postMessage } } });
   vi.stubGlobal("window", { setTimeout, clearTimeout, location: { assign } });
-  return { assign, close, postMessage };
+  return { assign, close };
 }
 
 describe("remote account sign-out", () => {

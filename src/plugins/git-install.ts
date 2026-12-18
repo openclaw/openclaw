@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
 import { pathExists } from "../infra/fs-safe.js";
 import { acquireGitSource } from "../infra/git-source.js";
 import {
@@ -22,13 +21,23 @@ import {
 } from "../infra/safe-package-install.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { resolveUserPath } from "../utils.js";
-import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
-import { resolveDefaultPluginGitDir } from "./install-paths.js";
+import {
+  formatLocalGitSpecForDisplay,
+  isImmutableGitCommitRef,
+  parseGitPluginSpec,
+} from "./git-source-spec.js";
+import {
+  scanAndLinkInstalledPackage,
+  validatePackagePluginInstallSource,
+} from "./install-installed-package.js";
+import { resolveDefaultPluginGitDir, resolvePluginGitRepoDir } from "./install-paths.js";
 import {
   preflightPluginGitInstallPolicy,
   type InstallSafetyOverrides,
 } from "./install-security-scan.js";
 import {
+  buildDirectoryInstallResult,
+  defaultLogger,
   ensureInstallTargetAvailableForMode,
   loadPluginInstallRuntime,
   reportBlockedPluginInstall,
@@ -37,13 +46,16 @@ import {
   attachPluginInstallTransaction,
   resolvePluginInstallTransactionRequest,
 } from "./install-transaction.js";
-import type { PluginInstallArtifactConsentHandler, PluginInstallLogger } from "./install-types.js";
-import { installPluginFromInstalledPackageDir, type InstallPluginResult } from "./install.js";
+import type {
+  PluginInstallArtifactConsentHandler,
+  PluginInstallArtifactConsentRequest,
+  PluginInstallLogger,
+} from "./install-types.js";
+import type { InstallPluginResult } from "./install.js";
 import { emitPluginInstallSecurityEvent } from "./security-events.js";
 
 const DEFAULT_GIT_TIMEOUT_MS = 120_000;
 
-/** Resolved Git source metadata persisted into plugin install records. */
 type GitPluginResolution = {
   url: string;
   ref?: string;
@@ -86,6 +98,7 @@ export async function installPluginFromGitSpec(
     mode?: "install" | "update";
     dryRun?: boolean;
     expectedPluginId?: string;
+    onPluginArtifactAccept?: PluginInstallArtifactConsentHandler;
     onBeforePluginArtifactCommit?: PluginInstallArtifactConsentHandler;
     beforePersistentApply?: () => void;
   },
@@ -100,12 +113,7 @@ export async function installPluginFromGitSpec(
 
   const { workTimeoutMs } = resolveTimedInstallModeOptions(params, {});
   const gitRoot = params.gitDir ? resolveUserPath(params.gitDir) : resolveDefaultPluginGitDir();
-  const redactedSpec = redactSensitiveUrlLikeString(parsed.normalizedSpec);
-  const persistentRepoDir = path.join(
-    gitRoot,
-    `git-${sha256HexPrefixCore(redactedSpec, 16)}`,
-    "repo",
-  );
+  const persistentRepoDir = resolvePluginGitRepoDir(gitRoot, parsed.normalizedSpec);
   const effectiveMode =
     params.mode === "update" && (await pathExists(persistentRepoDir)) ? "update" : "install";
   const availability = await ensureInstallTargetAvailableForMode({
@@ -117,11 +125,11 @@ export async function installPluginFromGitSpec(
     return availability;
   }
   const prepare = async (repoDir: string): Promise<GitPluginInstallResult> => {
-    params.logger?.info?.(
-      `Cloning ${sanitizeForLog(redactSensitiveUrlLikeString(parsed.label))}...`,
-    );
+    const label = formatLocalGitSpecForDisplay(parsed.input) ?? parsed.label;
+    params.logger?.info?.(`Cloning ${sanitizeForLog(redactSensitiveUrlLikeString(label))}...`);
     const acquired = await acquireGitSource({
       ...parsed,
+      label,
       repoDir,
       refMode: "resolve-remote",
       timeoutMs: params.timeoutMs,
@@ -162,8 +170,32 @@ export async function installPluginFromGitSpec(
       });
     }
 
+    const runtime = await loadPluginInstallRuntime();
+    const logger = params.logger ?? defaultLogger;
+    const validated = await validatePackagePluginInstallSource({
+      runtime,
+      packageDir: repoDir,
+      expectedPluginId: params.expectedPluginId,
+      onInstallPolicyWarning: params.onInstallPolicyWarning,
+      config: params.config,
+      installPolicyRequest,
+      logger,
+      mode: effectiveMode,
+    });
+    if (!validated.ok) {
+      return validated;
+    }
+    const { plugin } = validated;
+    const artifact: PluginInstallArtifactConsentRequest = {
+      pluginId: plugin.pluginId,
+      ...(effectiveMode === "update" ? { currentArtifactDir: persistentRepoDir } : {}),
+      stagedArtifactDir: repoDir,
+      mode: effectiveMode,
+    };
+
     if (!params.dryRun) {
-      params.logger?.info?.("Installing plugin dependencies with npm…");
+      await params.onPluginArtifactAccept?.(artifact);
+      logger.info?.("Installing plugin dependencies with npm…");
       const install = await runCommandWithTimeout(
         resolveNpmCommand(
           createSafeNpmInstallArgs({
@@ -192,29 +224,27 @@ export async function installPluginFromGitSpec(
       }
     }
 
-    const result = await installPluginFromInstalledPackageDir({
+    const dependencyError = await scanAndLinkInstalledPackage({
+      runtime,
+      installedDir: repoDir,
+      pluginId: plugin.pluginId,
+      peerDependencies: plugin.peerDependencies,
       onInstallPolicyWarning: params.onInstallPolicyWarning,
       config: params.config,
-      packageDir: repoDir,
-      dryRun: params.dryRun,
-      expectedPluginId: params.expectedPluginId,
-      logger: params.logger,
       mode: effectiveMode,
-      installPolicyRequest,
+      requestKind: installPolicyRequest.kind,
+      requestedSpecifier: installPolicyRequest.requestedSpecifier,
+      source: installPolicyRequest.source,
+      logger,
     });
-    if (!result.ok) {
-      return result;
+    if (dependencyError) {
+      return dependencyError;
     }
     if (!params.dryRun) {
-      await params.onBeforePluginArtifactCommit?.({
-        pluginId: result.pluginId,
-        ...(effectiveMode === "update" ? { currentArtifactDir: persistentRepoDir } : {}),
-        stagedArtifactDir: repoDir,
-        mode: effectiveMode,
-      });
+      await params.onBeforePluginArtifactCommit?.(artifact);
     }
     return {
-      ...result,
+      ...buildDirectoryInstallResult({ ...plugin, targetDir: repoDir }),
       git: {
         url: parsed.url,
         ref: parsed.ref,
@@ -261,7 +291,6 @@ export async function installPluginFromGitSpec(
     ok: false as const,
     error: `failed to replace managed git plugin repository: ${String(error)}`,
   }));
-  // The directory owner settles its stage before the preparation's original error escapes.
   const result = preparation ? await preparation : undefined;
   if (!published.ok) {
     return published;

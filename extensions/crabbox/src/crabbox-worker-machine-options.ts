@@ -68,7 +68,6 @@ function parseCrabboxMachineShapes(stdout: string): CrabboxMachineShapes {
           }
           const cpu = asPositiveSafeInteger(raw.primary.vcpu);
           const memory = raw.primary.memory;
-          // Crabbox's integer memoryGb summary accepts GB/GiB only, without rounding.
           const memoryGb =
             isRecord(memory) && (memory.unit === "GB" || memory.unit === "GiB")
               ? asPositiveSafeInteger(memory.value)
@@ -78,7 +77,6 @@ function parseCrabboxMachineShapes(stdout: string): CrabboxMachineShapes {
           ];
         });
       });
-      // Crabbox owns canonical IDs and aliases; both select the same catalog.
       const catalog = { operatingSystems, machines };
       const selectors = [provider, ...(Array.isArray(entry.aliases) ? entry.aliases : [])];
       return selectors.flatMap<[string, CrabboxCatalog]>((value) => {
@@ -94,8 +92,6 @@ export function createCrabboxMachineCatalogResolver(
 ) {
   const machineShapesByBinary = new Map<string, Promise<CrabboxMachineShapes>>();
   const loadMachineShapes = async (binary: string): Promise<CrabboxMachineShapes> => {
-    // The full provider matrix exceeds the lifecycle command's 64 KiB log cap.
-    // Keep catalog JSON intact or every provider loses its machine shapes.
     const result = await runCrabboxProcess([binary, "providers", "--json"], {
       maxOutputBytes: 1024 * 1024,
       killProcessTree: true,
@@ -111,8 +107,6 @@ export function createCrabboxMachineCatalogResolver(
 
   return async (provider: string, explicitBinary?: string): Promise<CrabboxCatalog | undefined> => {
     const binary = await dependencies.resolveBinary(explicitBinary);
-    // Cache successful metadata per binary; different builds may advertise different sizes.
-    // One rejection handler per load runs after insertion, including synchronous runner throws.
     let shapes = machineShapesByBinary.get(binary);
     if (!shapes) {
       shapes = loadMachineShapes(binary).catch((error: unknown) => {

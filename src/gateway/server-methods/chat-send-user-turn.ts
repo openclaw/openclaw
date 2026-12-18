@@ -39,7 +39,7 @@ import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js"
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { PreparedChatSendAttachments } from "./chat-send-attachments.js";
-import type { NormalizedChatSendRequest } from "./chat-send-request.js";
+import { isChatSendTextCommand, type NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { resolveChatSendCallerContext } from "./gateway-client-identity.js";
 import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
@@ -64,8 +64,6 @@ async function resolveChatUiTranscriptEcho(params: {
     params.clientInfo?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
     params.clientInfo?.id === GATEWAY_CLIENT_IDS.ANDROID_APP;
   const echoFormat = audio?.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT;
-  // A static/empty display format does not contain speech to persist. Leave
-  // the attachment for ordinary media processing instead of consuming it here.
   if (
     !transcriptEchoClient ||
     !audio?.echoTranscript ||
@@ -75,9 +73,6 @@ async function resolveChatUiTranscriptEcho(params: {
     return undefined;
   }
 
-  // Use the actual admitted turn context: audio scope rules depend on its
-  // channel, chat type, and session key, and transcribeAudioAttachments marks the
-  // same media facts later passed to agent dispatch as already transcribed.
   params.assertCurrent();
   const transcript = await audioPreflightLoader
     .load()
@@ -90,8 +85,6 @@ async function resolveChatUiTranscriptEcho(params: {
               workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
             }
           : {}),
-        // Gateway chat.send persists the echo in the canonical user turn;
-        // never also send an outbound transcript message.
         cfg: {
           ...params.cfg,
           tools: {
@@ -111,9 +104,6 @@ async function resolveChatUiTranscriptEcho(params: {
     return undefined;
   }
 
-  // Audio is marked transcribed before the normal media pipeline runs, so
-  // retain the result for the approval-aware agent context and canonical user
-  // turn. Do not add it to the prompt until the canonical text is approved.
   params.ctx.Transcript = transcript;
   return echoFormat.replace("{transcript}", () => transcript);
 }
@@ -154,11 +144,11 @@ function buildChatSendPromptMedia(
   return media.length > 0 ? media : undefined;
 }
 
-/** Assemble transcript media and the portable inbound context after attachment preparation. */
 export function prepareChatSendUserTurn(params: {
   request: Pick<
     NormalizedChatSendRequest,
     | "clientInfo"
+    | "participating"
     | "inboundMessage"
     | "suppressCommandInterpretation"
     | "systemInputProvenance"
@@ -219,14 +209,10 @@ export function prepareChatSendUserTurn(params: {
     );
   });
   void pluginBoundMediaPromise.catch(() => undefined);
-  // Generated media hints belong to the prompt and reset payload, not command arguments.
   const commandBody = request.inboundMessage;
-  const commandSource =
-    !request.suppressCommandInterpretation && commandBody.trim().startsWith("/")
-      ? "text"
-      : undefined;
+  const suppressCommands = request.suppressCommandInterpretation || Boolean(request.participating);
+  const commandSource = isChatSendTextCommand(request) ? "text" : undefined;
   const buildTextContext = (text: string) => {
-    // The attachment parser appends managed-media hints after the original input.
     const parsedMessage =
       text === request.inboundMessage
         ? attachments.parsedMessage
@@ -255,10 +241,12 @@ export function prepareChatSendUserTurn(params: {
   const creation = resolveOperatorSessionCreation(client);
   admission.assertWorkAdmissionCurrent?.();
   const sandbox = session.cfg ? resolveCreatorSandbox(session.cfg, creation) : undefined;
-  // Current and historical turns must reach the single LLM timestamp boundary
-  // with identical bare text. Stamping this live turn would bust the prompt cache.
   const ctx: MsgContext = {
     ...buildTextContext(commandBody),
+    SenderTimeZone: userTurn.baseInput.transport?.senderTimeZone,
+    ...(userTurn.baseInput.transport?.senderTimeZone
+      ? { Timestamp: userTurn.baseInput.timestamp }
+      : {}),
     InputProvenance: request.systemInputProvenance,
     ...(isProgressCardRefreshInputProvenance(request.systemInputProvenance)
       ? { InternalTurnSource: "progress-card-refresh" as const }
@@ -270,7 +258,7 @@ export function prepareChatSendUserTurn(params: {
     AccountId: accountId,
     MessageThreadId: messageThreadId,
     ...(commandSource ? { CommandSource: commandSource } : {}),
-    CommandAuthorized: !request.suppressCommandInterpretation,
+    CommandAuthorized: !suppressCommands,
     CommandTurn: commandSource
       ? {
           kind: "text-slash",
@@ -284,7 +272,7 @@ export function prepareChatSendUserTurn(params: {
           authorized: false,
           body: commandBody,
         },
-    ...(request.suppressCommandInterpretation ? { CommandInterpretationSuppressed: true } : {}),
+    ...(suppressCommands ? { CommandInterpretationSuppressed: true } : {}),
     MessageSid: session.clientRunId,
     SessionCreation: { ...creation, ...(sandbox ? { sandbox } : {}) },
     ...resolveChatSendCallerContext(client, request.clientInfo, originatingChannel),
@@ -292,6 +280,9 @@ export function prepareChatSendUserTurn(params: {
     TurnGrant: admission.operatorAuthority?.grant,
     GatewayUiCommandTarget: gatewayUiCommandTarget,
   };
+  if (request.participating) {
+    delete ctx.ApprovalReviewerDeviceId;
+  }
   const recoveredRequester = readQueuedChatInputAdmission(session.clientRunId)?.requesterProfile;
   const requester = client?.authenticatedUserProfile;
   const externalInput =
@@ -342,7 +333,6 @@ export function prepareChatSendUserTurn(params: {
     transferGatewayLocalUserIngress(client, ctx);
   }
   if (attachments.mediaPathOffloads.length > 0) {
-    // Carry durable originals into turn preparation, which owns workspace staging.
     ctx.media = attachments.mediaPathOffloads;
   }
   const mediaPathOffloadsIncludeImages = attachments.mediaPathOffloads.some((fact) =>
@@ -392,7 +382,6 @@ export function prepareChatSendUserTurn(params: {
       };
     }),
   );
-  // Only this exact replay admission can attribute a synthetic caller to a person.
   const participant =
     recoveredRequester && externalInput && recoveredRequester.isCurrent()
       ? { type: "profile" as const, id: recoveredRequester.id }
@@ -420,8 +409,6 @@ export function prepareChatSendUserTurn(params: {
       Object.assign(ctx, buildTextContext(text));
       let approvedCaption = text;
       if (machineTranscriptForAgent) {
-        // The durable omission note follows the display echo, but does not
-        // change which speech or caption the write hook approved.
         const omissionSuffix =
           inlineImageOmitted && text.endsWith("\n" + INLINE_IMAGE_DURABLE_OMISSION_MARKER)
             ? INLINE_IMAGE_DURABLE_OMISSION_MARKER
@@ -449,8 +436,6 @@ export function prepareChatSendUserTurn(params: {
         if (!retainedEcho) {
           ctx.Transcript = undefined;
         }
-        // Command/raw consumers receive the approved caption and its managed
-        // media hints; synthesized speech never becomes executable input.
         ctx.BodyForCommands = approvedContext.BodyForCommands;
         ctx.CommandBody = approvedContext.CommandBody;
         ctx.RawBody = approvedContext.RawBody;
@@ -467,8 +452,6 @@ export function prepareChatSendUserTurn(params: {
         (readPersistedMediaFacts(approved) ?? []).flatMap((fact) => [fact.url, fact.path]),
       );
       const prepared = await persistedMediaForTranscriptPromise;
-      // Re-admission retains the original approved files. Dispose only copies
-      // prepared by this request, after its live input consumer releases custody.
       await discardPreparedInboundMedia(
         prepared.entries.filter(
           (entry) => !retained.has(entry.fact.url) && !retained.has(entry.path),

@@ -119,7 +119,7 @@ it("emits the admitted publication artifact selection at the workflow entry poin
         PUBLICATION_INPUTS_JSON: JSON.stringify({
           trusted_workflow_json: JSON.stringify({
             trustedWorkflow: null,
-            validationPurpose: "diagnostic",
+            validationPurpose: "main-qualification",
             publicationSelection: null,
             laneInputs: { publication_artifact_source_json: selected },
           }),
@@ -266,7 +266,7 @@ function manifestWriterFixture(plan: unknown, drain: unknown = { children: {} })
         env: {
           ...Object.fromEntries(Object.keys(writer.env).map((key) => [key, ""])),
           PATH: process.env.PATH,
-          RELEASE_STATE_SCRIPT: resolve("scripts/full-release-validation-state.mjs"),
+          QUALIFICATION_VERIFIER_SUBDIR: resolve("."),
           RUNNER_TEMP: directory,
           RELEASE_EXECUTION_PLAN_PATH: planPath,
           DIAGNOSTIC_DRAIN_PATH: drainPath,
@@ -925,8 +925,6 @@ it("retains distinct root publication history in the actual reused manifest writ
       sourceManifest: { ...sourceManifest, ...largeRoot.record },
     },
   };
-  // Each receipt fits; the actual root/current enclosing writer must not drop
-  // the older one to appear under the cap.
   expect(() => serializeArtifact(largeRoot.record)).not.toThrow();
   expect(() => serializeArtifact(current.record)).not.toThrow();
   expect(() => buildManifest({ plan: combined, context })).toThrow(/size limit/u);
@@ -966,7 +964,6 @@ it("budgets compact retry plans with their revalidated root manifest", () => {
 it("reserves JSON escaping of pending bounded fields without truncating later job evidence", () => {
   const { plan, context } = registryBudgetFixture();
   expect(() => assertBudget(plan, context)).not.toThrow();
-  // These are actual carried bytes, not assumed headroom for unknown future jobs.
   const root = {
     ...registryEvidence("99").record,
     retainedDiagnostic: "\0".repeat(65_000),
@@ -1075,6 +1072,7 @@ it.each([false, true])(
       for (const id of [
         "normal_ci",
         "prepare_npm_package",
+        "npm_preflight_first",
         "prepare_docker_release",
         "candidate_acquisition",
         "performance",
@@ -1089,12 +1087,13 @@ it.each([false, true])(
         expect(
           runInNewContext(job.if.replace(/^\s*\$\{\{|\}\}\s*$/gu, "").trim(), {
             always: () => true,
+            cancelled: () => false,
             fromJSON: JSON.parse,
             contains: (values: unknown[], value: unknown) => values.includes(value),
             inputs: { rerun_group: "all" },
             github: { run_attempt: 1 },
             needs: {
-              resolve_target: { result: "success" },
+              resolve_target: { result: "success", outputs: { preflight_first: "false" } },
               plugin_compatibility_readiness: { result: "success" },
               evidence_reuse: { result: "failure" },
             },
@@ -1114,7 +1113,6 @@ it.each([false, true])(
 );
 
 function fullMatrixChildren() {
-  // Observed full-profile fanout from parent 33230733150, including both phases.
   const counts = {
     normalCi: 186,
     pluginPrereleaseIndependent: 38,
@@ -1393,7 +1391,6 @@ it.each([
     const request = sourceRequest(
       {
         provider: "openai",
-        // Pinned historical artifacts are admitted coverage the manifest must echo.
         trusted_workflow_json: publicationDispatchEnvelope(
           null,
           { validationPurpose: "publish", publicationSelection: publicationSelectionFixture() },

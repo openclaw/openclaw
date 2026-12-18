@@ -91,7 +91,8 @@ function previewStatus(preview: EffectivePreview) {
 export function ToolRuntime(props: {
   preview: EffectivePreview;
   sessionKey: string;
-  onJump?: (event: Event, anchorId: string) => void;
+  sessionTitle?: string;
+  resolveJump: (anchorId: string) => ((anchorId: string) => void) | undefined;
 }) {
   const uniqueEffectiveTools = () => [...(props.preview.facts?.available.values() ?? [])];
   const visibleEffectiveTools = () => uniqueEffectiveTools().slice(0, MAX_RUNTIME_TOOL_CHIPS);
@@ -109,8 +110,22 @@ export function ToolRuntime(props: {
       }
       description={
         <>
-          {t("agentTools.previewSubtitle")}{" "}
-          <span class="mono">{props.sessionKey || t("agentTools.noSession")}</span>
+          {t("agentTools.previewSubtitle")}
+          <Show when={props.preview.status !== "otherAgent"}>
+            <span
+              class="agent-tools-preview-session"
+              title={props.sessionTitle || props.sessionKey}
+            >
+              <Show when={props.sessionKey} fallback={t("agentTools.noSession")}>
+                {t(
+                  props.sessionTitle ? "agentTools.previewSession" : "agentTools.previewSessionKey",
+                )}{" "}
+                <bdi class={{ mono: !props.sessionTitle }} translate="no">
+                  {props.sessionTitle || props.sessionKey}
+                </bdi>
+              </Show>
+            </span>
+          </Show>
         </>
       }
     >
@@ -143,12 +158,24 @@ export function ToolRuntime(props: {
                 <For each={visibleEffectiveTools()} keyed={(tool) => tool.id}>
                   {(tool) => {
                     const anchorId = () => toToolAnchorId(tool().id);
+                    const jump = createMemo(() => props.resolveJump(anchorId()));
                     return (
                       <Dynamic
-                        component={props.onJump ? "a" : "span"}
+                        component={jump() ? "a" : "span"}
                         class="agent-tools-runtime-chip"
-                        href={props.onJump ? `#${anchorId()}` : undefined}
-                        onClick={(event: Event) => props.onJump?.(event, anchorId())}
+                        href={jump() ? `#${anchorId()}` : undefined}
+                        onClick={(event: Event) => {
+                          const reveal = jump();
+                          if (!reveal) {
+                            return;
+                          }
+                          event.preventDefault();
+                          const id = anchorId();
+                          reveal(id);
+                          const url = new URL(window.location.href);
+                          url.hash = id;
+                          window.history.replaceState(null, "", url);
+                        }}
                       >
                         <span class="mono" translate="no">
                           {tool().label}

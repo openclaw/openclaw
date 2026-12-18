@@ -26,21 +26,12 @@ import {
   sleepWithAbort,
 } from "openclaw/plugin-sdk/runtime-env";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
-
-export type MiniMaxRegion = "cn" | "global";
-
-const MINIMAX_OAUTH_CONFIG = {
-  cn: {
-    baseUrl: "https://api.minimaxi.com",
-    oauthBaseUrl: "https://account.minimaxi.com",
-    clientId: "78257093-7e40-4613-99e0-527b14b39113",
-  },
-  global: {
-    baseUrl: "https://api.minimax.io",
-    oauthBaseUrl: "https://account.minimax.io",
-    clientId: "78257093-7e40-4613-99e0-527b14b39113",
-  },
-} as const;
+import {
+  getOAuthEndpoints,
+  resolveMiniMaxRefreshRegion,
+  type MiniMaxRegion,
+} from "./oauth-region.js";
+export type { MiniMaxRegion } from "./oauth-region.js";
 
 const MINIMAX_OAUTH_SCOPE = "group_id profile model.completion";
 const MINIMAX_OAUTH_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:user_code";
@@ -48,17 +39,6 @@ const MINIMAX_RELATIVE_EXPIRY_SECONDS_THRESHOLD = 1_000_000_000;
 const MINIMAX_ABSOLUTE_EXPIRY_MS_THRESHOLD = 1_000_000_000_000;
 const MINIMAX_OAUTH_ERROR_BODY_LIMIT_BYTES = 8 * 1024;
 const MINIMAX_OAUTH_FETCH_TIMEOUT_MS = 30_000;
-
-function getOAuthEndpoints(region: MiniMaxRegion) {
-  const config = MINIMAX_OAUTH_CONFIG[region];
-  return {
-    codeEndpoint: `${config.oauthBaseUrl}/oauth2/device/code`,
-    tokenEndpoint: `${config.oauthBaseUrl}/oauth2/token`,
-    clientId: config.clientId,
-    baseUrl: config.baseUrl,
-    hostname: new URL(config.oauthBaseUrl).hostname,
-  };
-}
 
 async function withMiniMaxOAuthResponse<T>(
   endpoints: ReturnType<typeof getOAuthEndpoints>,
@@ -91,7 +71,6 @@ async function withMiniMaxOAuthResponse<T>(
   }
 }
 
-// Sign-in HTTP failures are typed; the provider's response body never reaches the message.
 function miniMaxSignInHttpFailure(status: number): ProviderAuthFailure {
   return new ProviderAuthFailure(
     status === 429 ? "rate_limited" : status >= 500 ? "provider_unavailable" : "grant_rejected",
@@ -112,7 +91,6 @@ type MiniMaxOAuthToken = {
   expires: number;
   resourceUrl?: string;
   notification_message?: string;
-  /** Regional token endpoint that issued the credential; refresh is bound to it. */
   tokenEndpoint?: string;
 };
 
@@ -172,7 +150,6 @@ async function parseMiniMaxOAuthTokenResponse(
     return { status: "pending" };
   }
 
-  // A refresh response may omit refresh_token when the server does not rotate it.
   const refresh = payload.refresh_token === undefined ? previousRefresh : payload.refresh_token;
   if (
     typeof payload.access_token !== "string" ||
@@ -204,47 +181,13 @@ async function parseMiniMaxOAuthTokenResponse(
   };
 }
 
-function resolveMiniMaxRegionFromBaseUrl(baseUrl: string | undefined): MiniMaxRegion | undefined {
-  let hostname: string;
-  try {
-    hostname = new URL(baseUrl ?? "").hostname.toLowerCase();
-  } catch {
-    return undefined;
-  }
-  if (hostname === "api.minimax.cn") {
-    return "cn";
-  }
-  const regions: MiniMaxRegion[] = ["global", "cn"];
-  return regions.find(
-    (region) => new URL(MINIMAX_OAUTH_CONFIG[region].baseUrl).hostname === hostname,
-  );
-}
-
-/**
- * Refresh a MiniMax Portal OAuth credential at the token endpoint its login
- * recorded. The refresh token is only sent back to that regional endpoint:
- * credentials without a recorded endpoint (saved before refresh existed) and
- * credentials whose configured base URL now names the other region are refused
- * before any request, since either could send the token across regions.
- */
 export async function refreshMiniMaxPortalOAuthCredential(
   credential: OAuthCredential,
   providerBaseUrl: string | undefined,
 ): Promise<OAuthCredential> {
-  const regions: MiniMaxRegion[] = ["global", "cn"];
-  const region = regions.find(
-    (candidate) => getOAuthEndpoints(candidate).tokenEndpoint === credential.tokenEndpoint,
-  );
-  if (!region) {
-    throw new ProviderAuthFailure("refresh_rejected", {
-      providerDetail: "This MiniMax sign-in does not record the account region it was issued for.",
-    });
-  }
-  const configuredRegion = resolveMiniMaxRegionFromBaseUrl(providerBaseUrl);
-  if (configuredRegion && configuredRegion !== region) {
-    throw new ProviderAuthFailure("refresh_rejected", {
-      providerDetail: `This MiniMax sign-in was issued for the ${region === "cn" ? "CN" : "Global"} region, but models.providers.minimax-portal.baseUrl now points to ${MINIMAX_OAUTH_CONFIG[configuredRegion].baseUrl}.`,
-    });
+  const binding = resolveMiniMaxRefreshRegion(credential.tokenEndpoint, providerBaseUrl);
+  if ("error" in binding) {
+    throw new ProviderAuthFailure("refresh_rejected", { providerDetail: binding.error });
   }
   if (!credential.refresh) {
     throw new ProviderAuthFailure("refresh_rejected", {
@@ -252,7 +195,7 @@ export async function refreshMiniMaxPortalOAuthCredential(
     });
   }
   ensureGlobalUndiciEnvProxyDispatcher();
-  const endpoints = getOAuthEndpoints(region);
+  const endpoints = getOAuthEndpoints(binding.region);
   const result = await withMiniMaxOAuthResponse(
     endpoints,
     "refresh",
@@ -286,12 +229,8 @@ export async function loginMiniMaxPortalOAuth(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<MiniMaxOAuthToken> {
-  // Ensure env-based proxy dispatcher is active before any outbound fetch calls.
-  // Without this, HTTP_PROXY/HTTPS_PROXY env vars are silently ignored (#51619).
   ensureGlobalUndiciEnvProxyDispatcher();
   const region = params.region ?? "global";
-  // Channel login authority can be revoked without aborting the signal, so check both
-  // before every request and after every await that can outlive that authority.
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
@@ -312,7 +251,6 @@ export async function loginMiniMaxPortalOAuth(params: {
     },
     async (response) => {
       if (!response.ok) {
-        // Release closes the dispatcher, so cancel the unread body first.
         await response.body?.cancel().catch(() => undefined);
         throw miniMaxSignInHttpFailure(response.status);
       }
@@ -352,9 +290,7 @@ export async function loginMiniMaxPortalOAuth(params: {
   ];
   try {
     await params.openUrl(verificationUrl);
-  } catch {
-    // Fall back to manual copy/paste if browser open fails.
-  }
+  } catch {}
   assertCurrent();
   if (params.deviceCode) {
     await params.deviceCode({
@@ -369,7 +305,6 @@ export async function loginMiniMaxPortalOAuth(params: {
   assertCurrent();
 
   let pollIntervalMs = resolvePositiveTimerTimeoutMs(oauth.interval, 2000);
-  // The authorization endpoint returns an absolute millisecond deadline.
   const expireTimeMs = oauth.expired_in;
 
   while (Date.now() < expireTimeMs) {

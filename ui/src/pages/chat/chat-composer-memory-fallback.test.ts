@@ -24,8 +24,8 @@ function storedAttachment(id: string, mimeType = "image/png"): ChatAttachment {
 
 function globalHost(
   sibling: ChatAttachment,
-  winning: ChatAttachment[] = [],
-  attachments: ChatAttachment[] = [],
+  winning: ChatAttachment[],
+  attachments: ChatAttachment[],
 ): ChatPageHost {
   return {
     agentsList: { defaultId: "main", mainKey: "main" },

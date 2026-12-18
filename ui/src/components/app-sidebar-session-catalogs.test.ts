@@ -5,12 +5,14 @@ import type {
   SessionCatalogSession,
 } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { projectSidebarArchiveVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
+import { formatSidebarTimestamp } from "./app-sidebar-session-catalog-row.ts";
 import {
   findCatalogSessionHovercardRow,
-  formatSidebarTimestamp,
   projectSidebarSessionCatalogs,
 } from "./app-sidebar-session-catalogs.ts";
+import { createSessionDataHost } from "./session-data-controller.test-support.ts";
+import { SessionDataOwner } from "./session-data.ts";
 
 const session = (
   threadId: string,
@@ -79,20 +81,17 @@ it.each([
 ] as const)("applies shared %s visibility to adopted rows only", (statusFilter, expected) => {
   const row: GatewaySessionRow = { key: "agent:main:adopted", kind: "direct", snoozedUntil: 200 };
   const local = catalog([session("native"), session("adopted", { sessionKey: row.key })]);
-  const visibility = projectSidebarArchiveVisibility({
-    sessionData: {
-      childSessionRowsByParent: {},
-      loadedChildSessionKeys: new Set(),
-      loadingChildSessionKeys: new Set(),
-      childSessionErrorsByParent: new Map(),
+  const visibility = projectSidebarAgentVisibility(
+    {
+      sessionData: new SessionDataOwner(createSessionDataHost(), () => undefined),
+      sessionDataContext: undefined,
+      sessionsStatusFilter: statusFilter,
+      sessionsShowSystem: false,
+      gatewayTimeForSavedPin: () => 100,
     },
-    sourceRows: [],
-    selectedAgentId: "main",
-    statusFilter,
-    now: 100,
-    deletionState: () => undefined,
-    archiveVisibility: () => undefined,
-  });
+    "main",
+    [],
+  );
   const projected = projectSidebarSessionCatalogs([local], null, [row], visibility.isSessionHidden);
   expect(
     projected.flatMap((entry) =>

@@ -28,12 +28,10 @@ const NodePendingWorkPrioritySchema = Type.String({
   enum: ["normal", "high"],
 });
 
-/** Reasons a node can report itself alive without implying an operator action. */
 export const NodePresenceAliveReasonSchema = Type.Enum(NODE_PRESENCE_ALIVE_REASONS, {
   type: "string",
 });
 
-/** Presence heartbeat payload sent by remote nodes to refresh gateway state. */
 export const NodePresenceAlivePayloadSchema = closedObject({
   trigger: NodePresenceAliveReasonSchema,
   sentAtMs: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -45,7 +43,6 @@ export const NodePresenceAlivePayloadSchema = closedObject({
   pushTransport: Type.Optional(NonEmptyString),
 });
 
-/** Recent operator input activity reported by an interactive node. */
 export const NodePresenceActivityPayloadSchema = Type.Union([
   closedObject({
     idleSeconds: Type.Integer({ minimum: 0, maximum: 2_592_000 }),
@@ -69,6 +66,10 @@ export const NodeHostStatsPayloadSchema = Type.Refine(
     memoryFreeBytes: Type.Integer({ minimum: 0 }),
     diskTotalBytes: Type.Optional(Type.Integer({ minimum: 0 })),
     diskAvailableBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+    cpuModel: Type.Optional(Type.String({ minLength: 1, maxLength: 256 })),
+    uptimeMs: Type.Optional(Type.Integer({ minimum: 0 })),
+    networkRxBytes: Type.Optional(Type.Integer({ minimum: 0 })),
+    networkTxBytes: Type.Optional(Type.Integer({ minimum: 0 })),
   }),
   hasValidNodeHostResources,
   () => "free resources must not exceed totals and disk values must be paired",
@@ -87,10 +88,8 @@ export const NodePairApproveParamsSchema = closedObject({ requestId: NonEmptyStr
 
 export const NodePairRejectParamsSchema = closedObject({ requestId: NonEmptyString });
 
-/** Removes an already paired node from the gateway trust set. */
 export const NodePairRemoveParamsSchema = closedObject({ nodeId: NonEmptyString });
 
-/** Renames a paired node while preserving its stable node id. */
 export const NodeRenameParamsSchema = closedObject({
   nodeId: NonEmptyString,
   displayName: NonEmptyString,
@@ -98,7 +97,6 @@ export const NodeRenameParamsSchema = closedObject({
 
 export const NodeListParamsSchema = closedObject({});
 
-/** Agent-visible tool descriptor advertised by a connected node. */
 export const NodePluginToolDescriptorSchema = closedObject({
   pluginId: NonEmptyString,
   name: NodePluginToolNameSchema,
@@ -113,24 +111,19 @@ export const NodePluginToolDescriptorSchema = closedObject({
   ),
 });
 
-/** Replaces the connected node's dynamic agent-visible plugin/MCP tool catalog. */
 export const NodePluginToolsUpdateParamsSchema = closedObject({
   tools: Type.Array(NodePluginToolDescriptorSchema),
 });
 
-// Plugin-SDK-reachable types export directly from this owner module; routing them
-// through the ProtocolSchemas registry retains the whole registry in public dts.
 export type NodePluginToolDescriptor = Static<typeof NodePluginToolDescriptorSchema>;
 export type NodePluginToolsUpdateParams = Static<typeof NodePluginToolsUpdateParamsSchema>;
 
-/** Agent-visible skill descriptor advertised by a connected node. */
 export const NodeSkillDescriptorSchema = closedObject({
   name: NodeSkillNameSchema,
   description: Type.String({ minLength: 1, maxLength: 1024 }),
   content: Type.String({ minLength: 1, maxLength: 64 * 1024 }),
 });
 
-/** Replaces the connected node's agent-visible skill catalog. */
 export const NodeSkillsUpdateParamsSchema = closedObject({
   skills: Type.Array(NodeSkillDescriptorSchema, { maxItems: 64 }),
 });
@@ -138,30 +131,25 @@ export const NodeSkillsUpdateParamsSchema = closedObject({
 export type NodeSkillDescriptor = Static<typeof NodeSkillDescriptorSchema>;
 export type NodeSkillsUpdateParams = Static<typeof NodeSkillsUpdateParamsSchema>;
 
-/** Acknowledges queued node work that the node has consumed. */
 export const NodePendingAckParamsSchema = closedObject({
   ids: Type.Array(NonEmptyString, { minItems: 1 }),
 });
 
 export const NodeDescribeParamsSchema = closedObject({ nodeId: NonEmptyString });
 
-/** Invokes a command on a paired node; idempotency allows safe retries. */
 export const NodeInvokeParamsSchema = closedObject({
   nodeId: NonEmptyString,
   command: NonEmptyString,
   params: Type.Optional(Type.Unknown()),
   timeoutMs: Type.Optional(Type.Integer({ minimum: 0 })),
   idempotencyKey: NonEmptyString,
-  // Gateway-only agent ownership metadata. Forwarded beside params, never inside them.
   sessionKey: Type.Optional(NonEmptyString),
-  // Gateway-only approval routing metadata. Node forwarding strips these fields.
   turnSourceChannel: Type.Optional(Type.String()),
   turnSourceTo: Type.Optional(Type.String()),
   turnSourceAccountId: Type.Optional(Type.String()),
   turnSourceThreadId: Type.Optional(Type.Union([Type.String(), Type.Number()])),
 });
 
-/** Native permission failure; capability IDs use the node's published vocabulary. */
 export const NodePermissionDetailsSchema = closedObject({
   capabilities: Type.Array(NonEmptyString, { minItems: 1, uniqueItems: true }),
   state: Type.Enum(NODE_PERMISSION_STATES),
@@ -184,12 +172,10 @@ export const NodeInvokeResultParamsSchema = closedObject({
   ),
 });
 
-/** Ordered UTF-8 output emitted while a node command invocation is running. */
 export const NodeInvokeProgressParamsSchema = closedObject({
   invokeId: NonEmptyString,
   nodeId: NonEmptyString,
   seq: Type.Integer({ minimum: 0 }),
-  // Empty chunks are liveness heartbeats for captured stderr or capped stdout.
   chunk: Type.String({ maxLength: 16 * 1024 }),
 });
 
@@ -199,7 +185,6 @@ export const NodeEventParamsSchema = closedObject({
   payloadJSON: Type.Optional(Type.String()),
 });
 
-/** Request for a bounded batch of queued work assigned to the calling node. */
 export const NodePendingDrainParamsSchema = closedObject({
   maxItems: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
 });
@@ -244,7 +229,6 @@ export const NodeInvokeRequestEventSchema = closedObject({
   idempotencyKey: Type.Optional(NonEmptyString),
 });
 
-/** Ordered input frame sent by the gateway to one long-lived node invoke. */
 export const NodeInvokeInputEventSchema = closedObject({
   id: NonEmptyString,
   nodeId: NonEmptyString,
@@ -257,8 +241,6 @@ export const NodeInvokeCancelEventSchema = closedObject({
   nodeId: NonEmptyString,
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type NodePairListParams = Static<typeof NodePairListParamsSchema>;
 export type NodePairApproveParams = Static<typeof NodePairApproveParamsSchema>;
 export type NodePairRejectParams = Static<typeof NodePairRejectParamsSchema>;

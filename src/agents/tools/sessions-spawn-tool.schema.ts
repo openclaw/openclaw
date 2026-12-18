@@ -11,7 +11,6 @@ import { SESSIONS_SPAWN_SESSION_SCHEMA } from "./sessions-spawn-visible.schema.j
 
 const SESSIONS_SPAWN_RUNTIMES = ["subagent", "acp"] as const;
 const SESSIONS_SPAWN_SANDBOX_MODES = ["inherit", "require"] as const;
-// ACP execution reaches the tools registry; schema metadata must not import that runtime.
 const SESSIONS_SPAWN_ACP_STREAM_TARGETS = ["parent"] as const;
 
 export const createSessionsSpawnToolSchema = createCachedToolSchema({
@@ -54,9 +53,7 @@ function buildSessionsSpawnToolSchema(params: {
           "Child run timeout in seconds; overrides the configured subagent default and is preserved on native continuations. Zero disables the timeout; requester wake turns use their own budget.",
       }),
     ),
-    thinking: Type.Optional(
-      Type.String({ description: "Thinking override; unavailable with visible=true." }),
-    ),
+    thinking: Type.Optional(Type.String({ description: "Thinking override." })),
     cyberAccessProgram: SESSIONS_SPAWN_CYBER_ACCESS_PROGRAM_SCHEMA,
     cwd: Type.Optional(
       Type.String({
@@ -115,7 +112,7 @@ function buildSessionsSpawnToolSchema(params: {
           collect: Type.Optional(
             Type.Boolean({
               description:
-                "Swarm collector child for large parallel fan-out or required in-turn result collection; collect with agents_wait, no completion notification.",
+                "Swarm collector child for large parallel fan-out or required in-turn result collection; collect with agents_wait using the returned runId in ids, no completion notification.",
             }),
           ),
           outputSchema: Type.Optional(

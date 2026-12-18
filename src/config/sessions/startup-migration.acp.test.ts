@@ -239,7 +239,10 @@ it.each(["retained-by-deletion", "unconfigured", "configured"] as const)(
         const pathname = resolveOpenClawAgentSqlitePath({ agentId: "retired", env });
         await closeOpenClawAgentDatabaseByPathAsync(pathname);
         const database = openNodeSqliteDatabase(pathname);
-        database.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1}`);
+        database.exec(`BEGIN IMMEDIATE;
+          PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+          UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1} WHERE meta_key = 'primary';
+          COMMIT;`);
         database.close();
         if (disposition !== "configured") {
           delete cfg.agents.entries.retired;
@@ -355,7 +358,6 @@ it("startup requires offline ACP repair before handing restored stores to runtim
     const nullScope = { agentId: "main", sessionKey: nullKey, env };
     const nullEntry = sessionEntry("null");
     replaceSessionEntrySync(nullScope, nullEntry);
-    // Keep the last-null row admitted so the ACP check sees JSON's last property value.
     const rawNull = writeRawAcpEntry(nullScope, nullEntry, [JSON.stringify(meta), "null"], true);
     const { db: agentDatabase } = openOpenClawAgentDatabase({ agentId: "main", env });
     await expect(startup()).resolves.toBeUndefined();

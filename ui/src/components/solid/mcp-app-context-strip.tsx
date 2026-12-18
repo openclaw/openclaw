@@ -87,7 +87,6 @@ export function McpAppContextStrip(props: McpAppContextStripProps) {
             publishMcpAppContext(client, { ...entry, state: result.state });
           }
         })
-        // A failed refresh does not revoke the accepted context.
         .catch(() => {});
     });
     return () => {

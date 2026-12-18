@@ -11,20 +11,16 @@ import {
   parseFastTrackRequest,
 } from "./release-fast-track-contract.mts";
 
-const runId = z.string().regex(/^[1-9][0-9]*$/u);
 const packetSchema = z.strictObject({
   request: z.unknown(),
   digest: z.string().regex(/^sha256:[a-f0-9]{64}$/u),
-  referenceRunId: runId.optional(),
-  referenceRunAttempt: runId.optional(),
 });
-// Evidence manifests exceed the 128 KiB source-admission input cap; digest their canonical JSON uncapped.
 export function releaseFastTrackDigest(value: unknown): string {
   return `sha256:${createHash("sha256")
     .update(JSON.stringify(canonicalizeJsonValue(value)))
     .digest("hex")}`;
 }
-export function parseFastTrackPacket(value: unknown) {
+function parseFastTrackPacket(value: unknown) {
   const packet = packetSchema.parse(typeof value === "string" ? JSON.parse(value) : value);
   const request = parseFastTrackRequest(packet.request);
   if (packet.digest !== fastTrackRequestDigest(request)) {
@@ -50,7 +46,6 @@ const manifestBindingSchema = z
   })
   .passthrough();
 
-/** Binds exception evidence. Publication authority comes only from the npm-release receipt. */
 export type FastTrackManifest = {
   targetSha: string;
   runId: string;
@@ -58,10 +53,6 @@ export type FastTrackManifest = {
   sourceAdmission?: PublicationSourceFact;
   publicationArtifacts?: { npmPreflight?: unknown; [key: string]: unknown };
   publicationAdmission?: unknown;
-};
-export type FastTrackReference = {
-  current: { targetSha: string; manifest: FastTrackManifest };
-  fastTrack?: unknown;
 };
 export function bindFastTrackPacket(value: unknown, inputManifest: unknown, now = Date.now()) {
   const packet = parseFastTrackPacket(value);
@@ -137,7 +128,14 @@ export async function authenticateFastTrackPolicy(input: {
   manifest: FastTrackManifest;
   jobs: FastTrackJob[];
   repositoryRoot: string;
-  loadReference: (runId: string, attempt: string) => Promise<FastTrackReference>;
+  readComparison: (
+    reference: string,
+    candidate: string,
+  ) => {
+    status: string;
+    ahead_by: number;
+    merge_base_commit: { sha: string };
+  };
   readPublishedRelease: (tag: string) => {
     draft?: boolean;
     published_at?: string;
@@ -152,43 +150,36 @@ export async function authenticateFastTrackPolicy(input: {
   );
   const { request } = packet;
   if (request.policy === "approved-fast-track-v1") {
-    if (
-      !packet.referenceRunId ||
-      !packet.referenceRunAttempt ||
-      packet.referenceRunId === request.run.id
-    ) {
-      throw new Error(
-        "Small-delta fast-track requires the original fully validated published reference run and attempt.",
-      );
+    if (request.reference) {
+      const release = input.readPublishedRelease(request.reference.releaseTag);
+      if (
+        release.draft !== false ||
+        !release.published_at ||
+        release.targetSha !== request.reference.targetSha ||
+        release.fastTracked
+      ) {
+        throw new Error(
+          "Fast-track baseline must be a published release that was not itself fast-tracked.",
+        );
+      }
+      const delta = collectFastTrackEligibility({
+        repositoryRoot: input.repositoryRoot,
+        request,
+        validatedReference: {
+          repository: request.repository,
+          ...request.reference,
+          published: true,
+        },
+      });
+      const comparison = input.readComparison(request.reference.targetSha, request.candidateSha);
+      if (
+        (comparison.status !== "ahead" && comparison.status !== "identical") ||
+        comparison.merge_base_commit?.sha !== request.reference.targetSha ||
+        comparison.ahead_by !== delta.commits
+      ) {
+        throw new Error("Fast-track delta does not match the complete GitHub comparison.");
+      }
     }
-    const reference = await input.loadReference(packet.referenceRunId, packet.referenceRunAttempt);
-    const release = input.readPublishedRelease(request.reference.releaseTag);
-    if (
-      release.draft !== false ||
-      !release.published_at ||
-      release.targetSha !== request.reference.targetSha ||
-      release.fastTracked ||
-      reference.current.targetSha !== request.reference.targetSha ||
-      reference.current.manifest.sourceAdmission?.projection?.version !==
-        request.reference.releaseTag.slice(1) ||
-      releaseFastTrackDigest(reference.current.manifest) !==
-        request.reference.validationEvidenceDigest ||
-      reference.fastTrack
-    ) {
-      throw new Error(
-        "Fast-track baseline must be a published fully validated release with matching original evidence.",
-      );
-    }
-    collectFastTrackEligibility({
-      repositoryRoot: input.repositoryRoot,
-      request,
-      validatedReference: {
-        repository: request.repository,
-        ...request.reference,
-        validationMode: "full-release-validation",
-        published: true,
-      },
-    });
   } else {
     const actual = fastTrackValidationSnapshot(input.manifest, input.jobs);
     const expected = request.validationSnapshot;
@@ -213,7 +204,6 @@ export async function authenticateFastTrackPolicy(input: {
   };
 }
 
-/** Expiry gates new admission, not completion of an already approved exact publication. */
 export async function fastTrackAdmissionTime(
   value: unknown,
   publication?: FastTrackPublication,

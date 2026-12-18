@@ -26,15 +26,8 @@ import type { UpdateRunRecord, UpdateRunStep } from "./update-run-record.js";
 import { recordUpdateRunStepAsync } from "./update-run-write.async.js";
 import type { UpdateRunResult } from "./update-runner-types.js";
 
-/**
- * Ledger receipt the delegated Doctor records at the native stop boundary.
- * The `finalize:` prefix keeps it through count eviction in both this codec and
- * the published parents'; the identity lives in the key because those parents
- * strip `detail` from retained steps under the byte limit.
- */
 const RECEIPT_PREFIX = "finalize:predecessor-stop:";
 
-/** Identity of the service the Doctor stopped; finalization adopts only a matching service. */
 type StoppedServiceIdentity = {
   pid?: number;
   fingerprint?: string;
@@ -58,7 +51,11 @@ function serviceIdentity(
 function encodeReceipt(identity: StoppedServiceIdentity): string {
   const field = (value: number | string | undefined) =>
     value === undefined ? "-" : String(value).replaceAll(":", "_");
-  return `${RECEIPT_PREFIX}${identity.stoppedAtMs}:${field(identity.managerUid)}:${field(identity.pid)}:${field(identity.fingerprint)}`;
+  const pid =
+    identity.pid !== undefined && identity.pid >= 100_000
+      ? `p${identity.pid}`
+      : field(identity.pid);
+  return `${RECEIPT_PREFIX}${identity.stoppedAtMs}:${field(identity.managerUid)}:${pid}:${field(identity.fingerprint)}`;
 }
 
 function decodeReceipt(step: string): StoppedServiceIdentity | undefined {
@@ -73,7 +70,7 @@ function decodeReceipt(step: string): StoppedServiceIdentity | undefined {
   const number = (value: string | undefined) =>
     value === undefined || value === "-" || !/^\d+$/.test(value) ? undefined : Number(value);
   const identity: StoppedServiceIdentity = { stoppedAtMs };
-  const parsedPid = number(pid);
+  const parsedPid = number(pid?.replace(/^p/u, ""));
   const parsedUid = number(managerUid);
   if (parsedPid !== undefined) {
     identity.pid = parsedPid;
@@ -110,7 +107,6 @@ type PredecessorStopParams = {
   >;
 };
 
-/** Attribute this required receipt on the existing ledger writer's own native connection. */
 async function recordCapturedPredecessorStop(
   runId: string,
   step: UpdateRunStep,
@@ -155,8 +151,6 @@ async function recordCapturedPredecessorStop(
       });
       const scope = resources;
       await owner.run(() => scope.run(() => capture.admit("predecessor-stop")));
-      // Service probing can leave warm token readers outside this maintenance scope.
-      // Release their connections before the attributed receipt takes native exclusion.
       await owner.run(() => closeOpenClawStateDatabaseWorkersByPathAsync(pathname));
       result = owner.run(() =>
         withStateDatabaseSchemaMaintenance({ databasePath: pathname }, () =>
@@ -189,9 +183,6 @@ async function recordCapturedPredecessorStop(
     if (cleanupFailed || hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    // Source refusal or expired inspection budget cannot erase a completed native stop.
-    // The existing idempotent ledger write retains recovery custody, but we still refuse
-    // Doctor migration: these writes have not been attributed to the parent's capture.
     try {
       await persist();
     } catch (receiptError) {
@@ -205,14 +196,6 @@ async function recordCapturedPredecessorStop(
   }
 }
 
-/**
- * A legacy updater (through 2026.9.5) that could not inspect the managed
- * service leaves the predecessor Gateway running and then delegates Doctor to
- * this candidate. Inspect and stop it through the service adapter even when
- * the predecessor has released its lease: a loaded KeepAlive job can still
- * respawn while Doctor owns maintenance. Record the stopped service's identity
- * at the mutation boundary so finalization restores only that service.
- */
 export async function stopSupervisedPredecessorGateway(
   input: { runId: string; repair: boolean },
   params: PredecessorStopParams,
@@ -224,7 +207,6 @@ export async function stopSupervisedPredecessorGateway(
   const runId = input.runId;
   const env = cloneEnvWithPlatformSemantics(process.env);
   const context = captureOpenClawStateWorkerContext({ env });
-  // Captured receipt cleanup renews admission while retaining this original source.
   const source = params.databaseWriteCapture
     ? prepareOpenClawStateReadSource({ path: context.admission.databasePath, env })
     : undefined;
@@ -270,14 +252,11 @@ export async function stopSupervisedPredecessorGateway(
       }
       recorded = true;
     });
-    // The native callback stays synchronous; join its receipt after native cleanup below.
     const release = registerSignalExitGate(receipt);
     void receipt.then(release, release);
   };
   let stopFailure: { error: unknown } | undefined;
   try {
-    // The native stop reports its mutation before later checks can still throw;
-    // the ledger keeps that fact for finalization and recovery either way.
     const doctorRemainingMs = params.serviceInspectionBudget?.();
     params.assertCurrent();
     const state = await maybeStopManagedServiceBeforeMutableUpdate({
@@ -286,8 +265,6 @@ export async function stopSupervisedPredecessorGateway(
       shouldRestart: true,
       jsonMode: true,
       phase: "prepare",
-      // The parent Doctor deadline also bounds this stop, while the existing
-      // service stop budget remains the cap when more Doctor time is available.
       timeoutMs:
         doctorRemainingMs === undefined
           ? GATEWAY_SERVICE_STOP_TIMEOUT_MS
@@ -319,7 +296,6 @@ export async function stopSupervisedPredecessorGateway(
     if (!recorded || hasCommandProcessCleanupError(stopFailure.error)) {
       throw stopFailure.error;
     }
-    // The joined stop already happened; Doctor decides whether the lock is free now.
     params.warn(
       `Predecessor Gateway stop reported an error after its native mutation: ${String(stopFailure.error)}`,
     );
@@ -327,13 +303,6 @@ export async function stopSupervisedPredecessorGateway(
   return recorded;
 }
 
-/**
- * Finalization: adopt a stop the delegated Doctor recorded for this run, or
- * perform the candidate's own stop when a legacy parent transferred an
- * uninspected service. A recorded stop is adopted only after a mutation-free
- * inspection reports the same service identity, and a Gateway the candidate
- * itself stopped is never left down under --no-restart.
- */
 export async function adoptCandidateManagedServiceStop(params: {
   transferred: PreManagedServiceStop | undefined;
   shouldRestart: boolean;
@@ -366,7 +335,6 @@ export async function adoptCandidateManagedServiceStop(params: {
   const doctorStop = await readDoctorStop(params.runId, params.ledger);
   params.assertCurrent();
   if (doctorStop) {
-    // Inspect without mutating: a service replaced after Doctor must not inherit the stop.
     let inspected: PreManagedServiceStop;
     try {
       inspected = await maybeStopManagedServiceBeforeMutableUpdate({
@@ -419,7 +387,6 @@ export async function adoptCandidateManagedServiceStop(params: {
       return unchanged;
     }
     if (inspected.running) {
-      // The same service was started again after Doctor; nothing to restore.
       return { stopped: inspected, restartRequired: false };
     }
     const restartRequired = !params.shouldRestart;

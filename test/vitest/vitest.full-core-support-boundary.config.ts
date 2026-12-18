@@ -1,4 +1,3 @@
-// Vitest full core support boundary config wires the full core support boundary test shard.
 import { createProjectShardVitestConfig } from "./vitest.project-shard-config.ts";
 
 export default createProjectShardVitestConfig(

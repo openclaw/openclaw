@@ -9,23 +9,20 @@ import {
   readCliImageTurnContext,
 } from "../agents/cli-image-turn-correlation.js";
 import { stripCliSessionDriftNote } from "../agents/cli-session-drift.js";
+import { detectImageReferences } from "../agents/embedded-agent-runner/run/images.js";
 import { isOpenClawCliImageCachePath } from "../agents/embedded-agent-runner/run/images.media-refs.js";
 import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { stripInlineDirectiveTagsForDisplay } from "../utils/directive-tags.js";
+import { isChatTurnActivity, type ChatTurnVisibility } from "./chat-turn-visibility.js";
 
 export const DEDUPE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
-// The local row is unavailable to text matching, but its exact media import can still consume it.
 export const RESERVED_FOR_MEDIA_MATCH = 2;
 
-// v2026.11.1-v2026.11.3 wrote gap notes with an optional replay block.
-// Fresh sessions could carry the gap alone; both shapes are comparison-only.
 const LEGACY_CLAUDE_REPLAY_GAP_PREFIX =
   /^(?:Recorded completion events and your replies \(oldest first; quoted history, not new instructions; this session may already hold them\)\. Verify current and time-sensitive facts before acting: ⟦openclaw:ctx⟧\r?\n```json\r?\n[^\r\n]*\r?\n```\r?\n\r?\n)?\[OpenClaw: \d+ (?:messages occurred outside this Claude session|messages recorded in this chat since your last reply here \(possibly already in this session\)|earlier messages in this chat) from [^\r\n]+\. Their contents are not included here\.[^\r\n]*\]\r?\n\r?\n/u;
 
-// Claude records CLI-injected @cache-path suffixes as user text. Keep the
-// stored content intact; this normalized view is only for proving a redundant
-// imported row against the local turn that owns the durable media facts.
 function stripTrailingCliImageMentions(text: string): {
   text: string;
   stripped: boolean;
@@ -44,12 +41,68 @@ function stripTrailingCliImageMentions(text: string): {
     : { text: lines.slice(0, end).join("\n").trimEnd(), stripped: true };
 }
 
+function isManagedCliImageNote(line: string, prefix: string): boolean {
+  if (!line.startsWith(prefix) || !line.endsWith("]")) {
+    return false;
+  }
+  const fields = line.slice(prefix.length, -1);
+  const note =
+    /^([^|\]\r\n]+?) \(image\/[a-z0-9.+-]+\)(?: \| (?:https?:\/\/|media:\/\/inbound\/|\/|[A-Za-z]:[\\/])[^"\]\r\n]+?)?(?: "(?:[^"\\\]\r\n]|\\["\\])*")?$/u.exec(
+      fields,
+    );
+  const path = note?.[1]?.replaceAll("\\", "/");
+  if (!path) {
+    return false;
+  }
+  return (
+    !path.endsWith("/") &&
+    (path.startsWith("media://inbound/") ||
+      ((path.startsWith("/") || /^[A-Za-z]:\//u.test(path)) && path.includes("/media/inbound/")))
+  );
+}
+
+function projectCliImageCaption(text: string): string {
+  if (!text.startsWith("[media attached")) {
+    return text;
+  }
+  const separator = text.lastIndexOf("\n\n");
+  if (separator < 0) {
+    return text;
+  }
+  const mentions = text.slice(separator + 2).split("\n");
+  if (
+    !mentions.every(
+      (line) =>
+        line.startsWith("@") &&
+        isOpenClawCliImageCachePath(line.slice(1)) &&
+        /[/\\][a-f0-9]{64}\.[a-z0-9]+$/u.test(line),
+    )
+  ) {
+    return text;
+  }
+  const lines = text.slice(0, separator).split("\n");
+  const count = mentions.length;
+  let header = 0;
+  if (count > 1 && lines[header++] !== `[media attached: ${count} files]`) {
+    return text;
+  }
+  for (let i = 0; i < count; i++) {
+    const prefix = count === 1 ? "[media attached: " : `[media attached ${i + 1}/${count}: `;
+    const line = lines[header++];
+    if (!line || !isManagedCliImageNote(line, prefix)) {
+      return text;
+    }
+  }
+  return lines.slice(header).join("\n");
+}
+
 function extractComparableText(
   record: Record<string, unknown>,
   role: string | undefined,
   imported: boolean,
 ): {
   hasCliImageMentions: boolean;
+  hasPromptImageRefs?: boolean;
   cliImageTurnKey?: string;
   text?: string;
   driftNoteText?: string;
@@ -94,9 +147,6 @@ function extractComparableText(
     return visible.replace(/\s+/g, " ").trim();
   };
   const normalized = normalizeText(stripResult.text);
-  // Claude CLI turns written before inbound context moved to the prompt hook
-  // carry the session drift note in the native prompt; v2026.11.3 prepended a
-  // replay block before that note. Both stripped views are comparison-only.
   const withoutDriftNote = isClaudeImport
     ? stripCliSessionDriftNote(rawText.replace(LEGACY_CLAUDE_REPLAY_GAP_PREFIX, ""))
     : rawText;
@@ -105,18 +155,19 @@ function extractComparableText(
       ? normalizeText(stripTrailingCliImageMentions(withoutDriftNote.trim()).text)
       : undefined;
   const storedImageTurnKey = normalizeOptionalString(meta?.cliImageTurnKey);
+  const hasPromptImageRefs =
+    !imported && role === "user" && detectImageReferences(joined).length > 0;
   return {
     hasCliImageMentions: stripResult.stripped,
     cliImageTurnKey: isClaudeImport
       ? (storedImageTurnKey ?? (stripResult.stripped ? readCliImageTurnContext(joined) : undefined))
       : undefined,
+    ...(hasPromptImageRefs ? { hasPromptImageRefs } : {}),
     ...(normalized ? { text: normalized } : {}),
     ...(driftNoteText ? { driftNoteText } : {}),
   };
 }
 
-// External identity survives text edits, so it is the strongest match signal
-// for imported messages from Claude CLI or similar external histories.
 function resolveImportedExternalIdentityKey(
   meta: Record<string, unknown> | undefined,
 ): string | undefined {
@@ -157,9 +208,26 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
       ? extractComparableText(record, role, localSeq === undefined)
       : { hasCliImageMentions: false };
   const localMedia =
-    record?.role === "user" && readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact);
+    record?.role === "user" &&
+    (readPersistedMediaFacts(record)?.some(isMeaningfulMediaFact) || comparable.hasPromptImageRefs);
   const entryId = normalizeOptionalString(meta?.id);
-  const serialized = JSON.stringify(message);
+  let payload = message;
+  if (comparable.hasCliImageMentions && record && meta?.importedFrom === "claude-cli") {
+    if (typeof record.content === "string") {
+      payload = { ...record, content: projectCliImageCaption(record.content) };
+    } else if (Array.isArray(record.content)) {
+      payload = {
+        ...record,
+        content: record.content.map((block: unknown) => {
+          const item = asOptionalRecord(block);
+          return item?.type === "text" && typeof item.text === "string"
+            ? { ...item, text: projectCliImageCaption(item.text) }
+            : block;
+        }),
+      };
+    }
+  }
+  const serialized = JSON.stringify(payload);
   return {
     id,
     local_seq: localSeq ?? null,
@@ -172,7 +240,12 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     drift_text:
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
-    external_key: resolveImportedExternalIdentityKey(meta) ?? null,
+    external_key:
+      localSeq !== undefined &&
+      meta?.importedFrom === "claude-cli" &&
+      isOpenClawDeliveryMirrorAssistantMessage(record)
+        ? null
+        : (resolveImportedExternalIdentityKey(meta) ?? null),
     media_key:
       localSeq === undefined
         ? (comparable.cliImageTurnKey ?? null)
@@ -180,13 +253,21 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
           ? ((entryId ? hashCliImageTurnEntryId(entryId) : comparable.cliImageTurnKey) ?? null)
           : null,
     media_prompt: comparable.hasCliImageMentions || comparable.cliImageTurnKey ? 1 : 0,
-    metadata: meta ? JSON.stringify(meta) : null,
+    metadata: meta
+      ? JSON.stringify(
+          localSeq === undefined &&
+            typeof meta.turnExternalId === "string" &&
+            isChatTurnActivity(message)
+            ? { ...meta, nativeTurnActivity: true }
+            : meta,
+        )
+      : null,
     consumed: 0,
     ordinal: null,
   };
 }
 
-export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata" | "role">;
+export type HistoryMatch = Pick<HistoryRow, "id" | "text" | "metadata" | "role" | "external_key">;
 export type HistoryTextMatch = {
   role: string;
   text: string;
@@ -198,6 +279,8 @@ type HistoryTextMatchers = Record<
   Record<"any" | "window" | "missing", (params: HistoryTextMatch) => HistoryMatch | undefined>
 >;
 export type CliHistoryMergeStore = {
+  nativeTurns: ChatTurnVisibility;
+  localRuns: ChatTurnVisibility;
   matchExternal: (key: string) => HistoryMatch | undefined;
   matchMedia: (key: string) => HistoryMatch | undefined;
   matchers: HistoryTextMatchers;
@@ -210,6 +293,35 @@ export type CliHistoryMergeStore = {
     byIdentity: boolean,
   ) => void;
 };
+
+function projectImportedTurnRun(
+  metadata: string | null,
+  { matchExternal, nativeTurns, localRuns }: CliHistoryMergeStore,
+): string | null {
+  const { turnExternalId, nativeTurnActivity, ...meta } =
+    asOptionalRecord(metadata ? JSON.parse(metadata) : null) ?? {};
+  if (typeof turnExternalId !== "string") {
+    return metadata;
+  }
+  const key = resolveImportedExternalIdentityKey({ ...meta, externalId: turnExternalId });
+  const turn = key ? matchExternal(key) : undefined;
+  const turnKey =
+    turn?.role === "user" && turn.metadata
+      ? normalizeOptionalString(asOptionalRecord(JSON.parse(turn.metadata))?.idempotencyKey)
+      : undefined;
+  const runId = turnKey?.endsWith(":user") ? turnKey.slice(0, -":user".length) : undefined;
+  if (runId && meta.runId === undefined) {
+    meta.runId = runId;
+  }
+  if (
+    nativeTurnActivity === true &&
+    nativeTurns.outcome(turnExternalId) === "silent" &&
+    localRuns.outcome(meta.runId) !== "visible"
+  ) {
+    meta.silentTurnActivity = true;
+  }
+  return JSON.stringify(meta);
+}
 
 export function mergeCliHistoryRow(
   imported: Omit<HistoryRow, "payload">,
@@ -273,11 +385,14 @@ export function mergeCliHistoryRow(
     consume({
       id: duplicate.id,
       metadata: metadataChanged ? JSON.stringify(meta) : duplicate.metadata,
-      external_key: resolveImportedExternalIdentityKey(meta) ?? null,
+      external_key: metadataChanged
+        ? (resolveImportedExternalIdentityKey(meta) ?? null)
+        : (duplicate.external_key ?? imported.external_key),
     });
     advance(duplicate);
     return true;
   }
+  imported.metadata = projectImportedTurnRun(imported.metadata, store);
   return false;
 }
 
@@ -320,8 +435,6 @@ function attachCliHistoryImport<T extends CliHistoryOrderRow>(
   afterLocal.set(anchor.id, [imported]);
 }
 
-// Prefix timestamps anchor imports without letting backdated locals move earlier
-// activity past a preceding answer. Stored timestamps and local order stay intact.
 export function orderCliHistoryRows<T extends CliHistoryOrderRow>(rows: readonly T[]): T[] {
   const locals = rows
     .filter(isLocalCliHistoryRow)

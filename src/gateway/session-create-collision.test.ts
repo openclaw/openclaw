@@ -27,14 +27,12 @@ it.each(["durable", "incognito", "shared durable"] as const)(
       const readSource = { agentId: target.agentId ?? agentId, path: target.path };
       const { db } = openOpenClawAgentDatabase(readSource);
       const key = `agent:${agentId}:dashboard:incognito-collision`;
-      // Keep the persisted marker distinct from copies of this test in source maps.
       const unrelatedLabel = `unrelated-durable-row-must-not-be-decoded-${randomUUID()}`;
       replaceSessionEntrySync(
         { agentId, sessionKey: `agent:${agentId}:dashboard:unrelated`, storePath },
         { sessionId: "unrelated", updatedAt: 1, label: unrelatedLabel },
       );
       if (collisionStore !== "incognito") {
-        // A legacy durable collision cannot be seeded through incognito-aware writers.
         db.prepare(
           "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, 'collision', ?, 1)",
         ).run(key, JSON.stringify({ sessionId: "collision", updatedAt: 1 }));
@@ -45,7 +43,6 @@ it.each(["durable", "incognito", "shared durable"] as const)(
           { sessionId: "collision", updatedAt: 1, incognito: true },
         );
       }
-      // First admission validates durable canonical keys independently of request reads.
       loadExactSessionEntryCandidates({
         readSource,
         readOnly: true,

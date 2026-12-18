@@ -17,8 +17,8 @@ scenario:
     - The candidate Gateway reads retained baseline and new candidate user and assistant messages from durable history.
     - The upgraded install still passes agent, plugin CLI, channel status, outbound message, Gateway, and inbound reply checks.
   docsRefs:
-    - docs/help/testing.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing.md
+    - contributing/help/testing-updates-plugins.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - scripts/e2e/release-upgrade-user-journey-docker.sh

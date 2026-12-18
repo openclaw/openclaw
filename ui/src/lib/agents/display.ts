@@ -9,9 +9,11 @@ import type {
   AgentsFilesListResult,
   AgentsListResult,
 } from "../../api/types.ts";
+import type { ApplicationContext } from "../../app/context-types.ts";
 import { t } from "../../i18n/index.ts";
 import { resolveAgentAvatarUrl, resolveAssistantTextAvatar } from "../avatar.ts";
 import { resolveAgentConfigEntryTarget } from "../config/config-state-model.ts";
+import type { AgentIdentity } from "../identity-avatar-view.ts";
 import { normalizeAgentId } from "../sessions/session-key.ts";
 
 type AgentRosterEntry = {
@@ -21,7 +23,6 @@ type AgentRosterEntry = {
   identity?: { name?: string };
 };
 
-/** Ordinary agent targets; system rows remain available to diagnostic surfaces. */
 export function listSelectableAgents<T extends AgentRosterEntry>(agents: readonly T[]): T[] {
   return agents.filter((agent) => agent.kind !== "system");
 }
@@ -37,7 +38,7 @@ export function selectableAgentsList(agentsList: AgentsListResult): AgentsListRe
   return { ...agentsList, agents: listSelectableAgents(agentsList.agents) };
 }
 
-type AgentDisplayTools = Pick<ToolsConfig, "allow" | "alsoAllow" | "deny"> & {
+export type AgentDisplayTools = Pick<ToolsConfig, "allow" | "alsoAllow" | "deny"> & {
   profile?: string;
   github?: Partial<Pick<GitHubToolIdentityConfig, "profileId" | "gitAuthor">>;
 };
@@ -49,7 +50,9 @@ type AgentConfigEntry = Pick<
   | "agentDir"
   | "decisionModel"
   | "utilityModel"
+  | "subagents"
   | "skills"
+  | "fastModeDefault"
   | "thinkingDefault"
 > & {
   model?: unknown;
@@ -61,7 +64,14 @@ type ConfigSnapshot = {
   agents?: {
     defaults?: Pick<
       AgentConfigEntry,
-      "workspace" | "model" | "decisionModel" | "utilityModel" | "models" | "skills"
+      | "workspace"
+      | "model"
+      | "decisionModel"
+      | "utilityModel"
+      | "subagents"
+      | "models"
+      | "skills"
+      | "fastModeDefault"
     >;
     entries?: Record<string, AgentConfigEntry>;
   };
@@ -72,13 +82,21 @@ export function normalizeAgentLabel(
   agent: AgentRosterEntry,
   hydratedIdentity?: { name?: string } | null,
 ) {
-  // Roster labels own operator target identity; workspace identity only fills gaps.
   return (
     normalizeOptionalString(agent.name) ??
     normalizeOptionalString(agent.identity?.name) ??
     normalizeOptionalString(hydratedIdentity?.name) ??
     agent.id
   );
+}
+
+export function countAgentLabels(agents: readonly AgentRosterEntry[]) {
+  const counts = new Map<string, number>();
+  for (const agent of agents) {
+    const label = normalizeAgentLabel(agent);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function normalizeAgentTargetLabel(
@@ -105,6 +123,23 @@ export function resolveAgentTextAvatar(
   return candidates.map(resolveAssistantTextAvatar).find(Boolean) ?? null;
 }
 
+export function resolveAgentIdentity(
+  context: Pick<ApplicationContext, "agents" | "agentIdentity">,
+  id: string,
+  fallback?: AgentIdentityResult,
+): AgentIdentity & { name: string } {
+  const roster = context.agents.state.agentsList;
+  const agent = roster?.agents.find((entry) => entry.id === id);
+  const identity = !roster || agent ? (context.agentIdentity.get(id) ?? fallback) : undefined;
+  return {
+    id,
+    name: normalizeAgentLabel(agent ?? { id }, identity),
+    avatar: resolveAgentAvatarUrl(agent ?? {}, identity),
+    textAvatar: resolveAgentTextAvatar(agent ?? {}, identity),
+    pending: !roster && !identity,
+  };
+}
+
 export function formatBytes(bytes?: number) {
   if (bytes == null || !Number.isFinite(bytes)) {
     return "-";
@@ -129,13 +164,11 @@ export function resolveAgentConfig(config: Record<string, unknown> | null, agent
   };
 }
 
-/** The agent's configured primary model, inherited from defaults; null when none is chosen. */
 export function resolveAgentModelPrimary(config: Record<string, unknown> | null, agentId: string) {
   const { entry, defaults } = resolveAgentConfig(config, agentId);
   return resolveModelPrimary(entry?.model) ?? resolveModelPrimary(defaults?.model);
 }
 
-/** Resolves the effective skill allowlist, including inherited agent defaults. */
 export function resolveAgentSkillsFilter(config: Record<string, unknown> | null, agentId: string) {
   const resolved = resolveAgentConfig(config, agentId);
   const skills = Array.isArray(resolved.entry?.skills)
@@ -222,12 +255,10 @@ export function resolveModelFallbacks(model?: unknown): string[] | null {
   return fallbacks ? fallbacks.filter((entry): entry is string => typeof entry === "string") : null;
 }
 
-export function resolveEffectiveModelFallbacks(
+function resolveEffectiveModelFallbacks(
   entryModel?: unknown,
   defaultModel?: unknown,
 ): string[] | null {
-  // An agent-owned primary is strict; only an inherited primary can use
-  // the global fallback chain, matching the Gateway's model routing.
   return (
     resolveModelFallbacks(entryModel) ??
     (resolveModelPrimary(entryModel) ? [] : resolveModelFallbacks(defaultModel))
