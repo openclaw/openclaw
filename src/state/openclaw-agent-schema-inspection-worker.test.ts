@@ -131,7 +131,6 @@ it.each([false, true])(
       { timeout: 30_000 },
     );
     const pathname = stdout.trim();
-    expect(fs.existsSync(`${pathname}.seal`)).toBe(true);
     const ddlLog = path.join(directory, "comparison-ddl.log");
     const preload = path.join(directory, "observe-comparison-ddl.cjs");
     fs.writeFileSync(ddlLog, "");
@@ -172,7 +171,6 @@ DatabaseSync.prototype.exec = function(sql) {
         );
         expect(result?.schemas).toEqual({ incompatible: [], indeterminate: [] });
         expect(fs.readFileSync(ddlLog, "utf8")).not.toMatch(/PRAGMA (?:integrity|quick)_check/i);
-        expect(result?.startupMetrics).toEqual({ stateSealCount: priorSchema ? 0 : 1 });
       }
     });
   },

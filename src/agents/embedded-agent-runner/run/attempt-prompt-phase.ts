@@ -568,7 +568,12 @@ export async function runEmbeddedAttemptPromptPhase(
         assertHostActive: promptAssembly.assertHostActive,
         withTranscriptWrite,
         getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
-        contextHandoff: preparedStreamRuntime.history.handoffRecord,
+        ...(preparedStreamRuntime.history.handoffRecord && {
+          contextHandoff: {
+            record: preparedStreamRuntime.history.handoffRecord,
+            runId: attempt.runId,
+          },
+        }),
         persistToolResultProjections: async () => {
           if (
             !isRawModelRun &&
