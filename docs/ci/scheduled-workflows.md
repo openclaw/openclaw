@@ -300,33 +300,25 @@ gh run list --workflow full-release-validation.yml --event workflow_dispatch \
 `OpenClaw Performance` is the product/runtime performance workflow. It runs daily on `main` and can be dispatched manually:
 
 ```bash
-gh workflow run openclaw-performance.yml --ref main -f profile=diagnostic -f repeat=3
-gh workflow run openclaw-performance.yml --ref main -f profile=smoke -f repeat=1 -f deep_profile=true -f live_openai_candidate=true
-gh workflow run openclaw-performance.yml --ref main -f target_ref=v2026.5.2 -f profile=diagnostic -f repeat=3
+gh workflow run openclaw-performance.yml --ref main -f mode=qa-lab -f profile=diagnostic -f repeat=3
+gh workflow run openclaw-performance.yml --ref main -f mode=qa-lab -f profile=smoke -f repeat=1 -f deep_profile=true -f live_openai_candidate=true
 ```
 
-Manual dispatch normally benchmarks the workflow ref. Set `target_ref` to benchmark a release tag or another branch with the current workflow implementation. Published report paths and latest pointers are keyed by the tested ref, and each `index.md` records the tested ref/SHA, workflow ref/SHA, Kova ref, profile, lane auth mode, model, repeat count, and scenario filters.
+Manual dispatch normally benchmarks the workflow ref. Set `target_ref` to benchmark another candidate with the current workflow implementation. Candidates must support the current QA fixture contract; this does not provide a compatibility harness for historical release tags. QA Lab owns the performance workloads, resource collection, report construction, and acceptance policy inside this repository. The trusted harness revision and tested OpenClaw revision are recorded separately; there is no separately pinned performance evaluator.
 
-The workflow installs OCM from a pinned release and Kova from `openclaw/Kova` at the pinned `kova_ref` input, then runs three lanes:
+The `qa-lab` mode runs three lanes:
 
-- `mock-provider`: Kova diagnostic scenarios against a local-build runtime with fixed fake OpenAI-compatible auth.
-- `mock-deep-profile`: CPU/heap/trace profiling for startup, gateway, and agent-turn hotspots. Runs on schedule, or on dispatch with `deep_profile=true`.
-- `live-openai-candidate`: a real OpenAI `openai/gpt-5.6-luna` agent turn. Selected on schedule, or on dispatch with `live_openai_candidate=true`. Candidates ineligible for live credentials are skipped. For a selected, eligible lane, missing `OPENAI_API_KEY` fails the lane rather than skipping it.
+- `mock-provider`: repeatable startup, bundled-plugin, Gateway, and local agent cold/warm measurements with the in-repo mock provider.
+- `mock-deep-profile`: diagnostic CPU/heap/trace artifacts. Runs on schedule, or on dispatch with `deep_profile=true`. Instrumented measurements are not ordinary acceptance baselines.
+- `live-openai-candidate`: a real local agent turn using the workflow-selected OpenAI model. Selected on schedule, or on dispatch with `live_openai_candidate=true`. Candidates ineligible for live credentials are skipped. A selected, eligible lane fails when its required credentials are missing.
 
-Before tolerating a partial Kova verdict, the report gate requires aggregate RSS and CPU samples to match the individual records, including repeated measurements. A missing or substituted sample keeps the gate nonzero even when the sample count matches.
+QA performance evidence records selected scenario/fixture coverage, every requested repeat, phase-scoped raw samples, process roles, target and harness identities, and cleanup outcomes. Missing required measurements or incomplete execution cannot become a passing result. Local agent CLI turns and Gateway session turns remain separate workloads.
 
-OpenClaw-native source checks run in the separate `source_performance` job, in parallel with the Kova lanes after `resolve_target`: gateway boot timing and memory across default, skipped-channel, internal-hook, and fifty-plugin startup cases; bundled plugin import RSS, repeated mock-OpenAI `channel-chat-baseline` hello loops, CLI startup commands against the booted gateway, and the SQLite state smoke performance check. When the previous published mock-provider source report is available for the tested ref, the source summary compares current RSS and heap values against that baseline and marks large RSS increases as `watch`. The publisher includes these source artifacts in the `mock-provider` report bundle, with the Markdown summary at `source/index.md` and raw JSON beside it.
+OpenClaw-native source checks run in the separate `source_performance` job, alongside the QA lanes after `resolve_target`: Gateway boot timing and memory across default, skipped-channel, internal-hook, and fifty-plugin startup cases; bundled plugin import RSS, repeated mock-provider `channel-chat-baseline` hello loops, CLI startup commands against the booted Gateway, and the SQLite state smoke performance check. Source comparisons retain their advisory interpretation and are not substituted for a required QA workload.
 
-Every lane uploads its complete GitHub artifact, including CPU, heap, trace, and compressed diagnostic bundles. A separate publisher job downloads and validates those artifacts, then mints short-lived ClawSweeper GitHub App tokens scoped to contents and pull-request operations in `openclaw/clawgrit-reports`. It opens a run-specific pull request and requests a squash merge under the repository's branch rules. Reports become available on `main` after the merge: `report.json`, `report.md`, `index.md`, source-check artifacts, and bundle metadata/checksums live under `openclaw-performance/<tested-ref>/<run-id>-<attempt>/<lane>/`; the full diagnostic archive stays in the linked Actions artifact. The publisher rejects any report file over 50 MB before attempting a push. The current tested-ref pointer is `openclaw-performance/<tested-ref>/latest-<lane>.json`; publishers for each lane queue across workflow runs so their report PRs do not race on this pointer. Scheduled runs and `profile=release` dispatches fail if app-token creation or report publication fails. Manual non-release dispatches keep publication advisory and retain the GitHub artifacts when authentication or publishing fails. The previous source baseline is fetched anonymously from the public reports repository, so a successful baseline fetch does not prove publisher authentication.
+Every selected lane retains its native QA report and diagnostic artifacts. A separate publisher consumes the completed artifacts and publishes reports to `openclaw/clawgrit-reports` through the existing report-PR transport. Report paths retain the tested ref and workflow run/attempt. Current QA measurements start a new baseline series; historical external-evaluator results are not relabeled as QA measurements.
 
-All explicit Performance workflow Git commands use the pinned Git lifecycle owner,
-prepared in `RUNNER_TEMP` before each job's selected checkout. Target resolution,
-Kova revision/install Git, source revision and baseline Git, and local publisher
-operations remain unbounded. The initial reports fetch has a 120-second deadline;
-the shared PR publisher bounds its base fetches at 120 seconds and branch pushes
-at 60 seconds. The owner drains the entire Git process tree before reads,
-checkout reuse, artifact consumers, outputs, or retry; exclusive reports fetches
-reclaim only invocation-created locks after extinction.
+All explicit workflow Git operations continue through the existing Git lifecycle owner. Target/harness resolution, source-baseline access, artifact consumers, report preparation, and publication retain their existing process-settlement and transport controls.
 
 Report preparation fetches are anonymous. App tokens are created only after a
 new report is prepared. The shared publisher temporarily stores a masked Basic
@@ -372,7 +364,7 @@ comparison.
 Live execution requires the default-branch workflow and the tested SHA to equal
 the workflow SHA. A requested live run fails if that condition or
 `OPENAI_API_KEY` is missing. Omit `live_openai_candidate` for mock-only evidence.
-This mode runs no Kova lanes, source-check jobs, or report publication, and is not
+This mode runs no QA performance lanes, source-check jobs, or report publication, and is not
 selected by the daily schedule. See [Gateway concurrency](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md#benchmarks)
 for local invocation and result interpretation.
 
@@ -391,7 +383,7 @@ gh workflow run openclaw-performance.yml \
 
 Both inputs must be lowercase full SHAs, `target_ref` must equal the workflow
 SHA selected by `--ref`, and reruns are refused. Dispatch a fresh workflow run
-instead of retrying an attempt. Kova, source checks, report publication, and
+instead of retrying an attempt. QA performance, source checks, report publication, and
 their artifact-only guard stay skipped in this mode. The benchmark job has
 read-only repository permission, does not receive secrets, does not restore or
 save Actions caches, and checks out the helper, candidate, and baseline with

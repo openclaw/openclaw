@@ -9536,7 +9536,7 @@ it("pins trusted Performance Git owners before checkout", () => {
   const workflow = parse(source);
   const targets = [
     ["resolve_target", "Checkout target metadata", undefined],
-    ["kova", "Checkout OpenClaw", "Decide lane"],
+    ["qa_lab", "Checkout OpenClaw", "Decide lane"],
     ["source_performance", "Checkout OpenClaw source target", undefined],
     ["publish", "Checkout performance publisher helper", "Decide report publication lane"],
   ] as const;

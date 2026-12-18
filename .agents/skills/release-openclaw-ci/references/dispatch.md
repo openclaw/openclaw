@@ -72,6 +72,7 @@ fail_on_regression=false
 gh workflow run openclaw-performance.yml \
   --repo openclaw/openclaw \
   --ref main \
+  -f mode=qa-lab \
   -f target_ref=<code-sha> \
   -f profile=release \
   -f repeat=3 \
@@ -80,8 +81,8 @@ gh workflow run openclaw-performance.yml \
   -f fail_on_regression="$fail_on_regression"
 ```
 
-- No separate mandatory prepublish wait for this beta signal. Compare available Kova, gateway-startup, and CLI-startup metrics with earlier release evidence/clawgrit before publish/closeout; record regressions and investigate product impact.
-- Stable/full needs blocking performance, subject only to checked-in policy's exact Kova grants. Retain failed reports; record waived work separately from passing tests.
+- No separate mandatory prepublish wait for this beta signal. Compare available QA Lab, gateway-startup, and CLI-startup metrics with earlier release evidence/clawgrit before publish/closeout; record regressions and investigate product impact.
+- Stable/full needs blocking performance, subject only to checked-in policy’s exact performance grants. Retain failed reports; record waived work separately from passing tests.
 - `npm-beta-v1` defers performance. Every selected child still needs terminal evidence and proof of artifact-only publication.
 
 ### Admit and dispatch the exact tuple
