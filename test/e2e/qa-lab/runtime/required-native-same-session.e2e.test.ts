@@ -424,7 +424,9 @@ it.skipIf(process.platform === "win32")(
                     .catch(() => "unavailable"),
                   // Roles only: message bodies stay out of test output.
                   history(key)
-                    .then(({ messages }) => messages.slice(-3).map(({ role }) => role))
+                    .then(({ messages }) =>
+                      messages.slice(-3).map((message) => (message as { role?: string }).role),
+                    )
                     .catch(() => "unavailable"),
                 ]).then(([snapshot, recent]) =>
                   observationFailure.reject(
