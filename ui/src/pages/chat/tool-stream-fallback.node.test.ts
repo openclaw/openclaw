@@ -125,6 +125,23 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.fallbackStatus).toBeNull();
   });
 
+  it("keeps a run's live context handoff until a failed or cancelled run retires it", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    const handoff = { previousModel: "fixture/a", omitted: 3 };
+    const sent = { phase: "model", provider: "fixture", model: "b", contextHandoff: handoff };
+    emitEvent(host, "run-1", 1, "lifecycle", sent);
+    expect(host.chatContextHandoff).toMatchObject({
+      runId: "run-1",
+      route: "fixture/b",
+      ...handoff,
+    });
+    emitEvent(host, "run-2", 1, "lifecycle", { phase: "end", aborted: true });
+    emitEvent(host, "run-1", 2, "lifecycle", { phase: "end" });
+    expect(host.chatContextHandoff).toMatchObject({ runId: "run-1" });
+    emitEvent(host, "run-1", 3, "lifecycle", { phase: "end", aborted: true });
+    expect(host.chatContextHandoff).toBeNull();
+  });
+
   it("keeps the running backup model until the call advances, even without a fallback step", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     emitEvent(host, "run-1", 1, "lifecycle", fallback);

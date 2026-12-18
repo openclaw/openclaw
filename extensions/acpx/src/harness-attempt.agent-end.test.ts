@@ -1574,7 +1574,7 @@ it("seeds a switch into an ACP agent with a bounded view its reply records", asy
       runId: "run-1",
       provider: "acpx",
       model: "test-model",
-      record: written.at(-1).__openclaw.contextHandoff,
+      record: { previousModel: "mock/previous", omitted: expect.any(Number) },
     }),
   ]);
 });

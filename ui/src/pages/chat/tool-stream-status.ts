@@ -296,14 +296,16 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
 }
 
 function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEventPayload) {
-  const { phase, provider, model, contextHandoff } = payload.data;
-  if ((phase !== "start" && phase !== "model") || !acceptsToolStreamSession(host, payload)) {
+  const { phase, provider, model, contextHandoff, aborted } = payload.data;
+  if (!acceptsToolStreamSession(host, payload)) {
     return;
   }
+  // A failed or cancelled run may save no reply to take over its view; a newer run replaces it.
+  const failed = phase === "error" || (phase === "end" && aborted === true);
   if (
-    phase === "start" &&
+    (failed || phase === "start") &&
     host.chatContextHandoff &&
-    host.chatContextHandoff.runId !== payload.runId
+    (host.chatContextHandoff.runId === payload.runId) === failed
   ) {
     host.chatContextHandoff = null;
   }
@@ -312,7 +314,7 @@ function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEvent
       ? readContextHandoff(contextHandoff, `${provider}/${model}`)
       : undefined;
   if (fact && !fact.idle) {
-    host.chatContextHandoff = { ...fact, runId: payload.runId };
+    host.chatContextHandoff = { ...fact, runId: payload.runId, sentAt: Date.now() };
   }
 }
 

@@ -81,7 +81,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
     EmbeddedRunAttemptParams,
     | "promptCacheKey"
     | "replayCurrentTranscript"
-    | "runId"
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
@@ -98,7 +97,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
   /** The switch view this attempt opens its model's run with; its replies record it. */
-  contextHandoff?: ContextHandoffRecord;
+  contextHandoff?: { record: ContextHandoffRecord; runId: string };
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -248,18 +247,17 @@ export async function submitEmbeddedAttemptPrompt(input: {
           if (foregroundRequest) {
             if (!attemptDispatched && input.contextHandoff) {
               emitContextHandoff({
-                runId: attempt.runId,
+                ...input.contextHandoff,
                 sessionKey: attempt.sessionKey,
                 provider: model.provider,
                 model: model.id,
-                record: input.contextHandoff,
               });
             }
             attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
           const stream = await baseStreamFn(model, context, options);
-          const handoff = foregroundRequest ? input.contextHandoff : undefined;
+          const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
             const result = stream.result.bind(stream);

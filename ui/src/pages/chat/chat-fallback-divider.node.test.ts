@@ -291,6 +291,7 @@ describe("model fallback transcript dividers", () => {
         route: "fixture/b",
         previousModel: "fixture/a",
         omitted: 12,
+        sentAt: 2500,
       };
       const build = (messages: unknown[], runId: string | null) =>
         buildItems({ messages, runId, liveContextHandoff: live }).flatMap((item) =>
@@ -305,6 +306,12 @@ describe("model fallback transcript dividers", () => {
       ]);
       expect(build(running, "run-other")).toEqual([
         expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+      ]);
+      expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
       ]);
       const saved = [
         ...running,

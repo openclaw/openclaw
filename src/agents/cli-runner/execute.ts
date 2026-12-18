@@ -30,6 +30,7 @@ import {
 import { prepareAgentExecScratch } from "../exec-scratch.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "../failover-error.js";
 import { resolveFastModeForElapsed } from "../fast-mode.js";
+import { emitContextHandoff } from "../harness/context-handoff.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
 import { runCliCleanup } from "./cleanup.js";
@@ -621,6 +622,19 @@ export async function executePreparedCliRun(
           prompt: sentPrompt,
           ...(systemPromptArg ? { systemPrompt: systemPromptArg } : {}),
           imagesCount: inputImages.length || imagePayload.imagePaths?.length || 0,
+        });
+      }
+      if (
+        !cliSessionIdToUse &&
+        context.openClawHistoryPrompt !== undefined &&
+        context.contextHandoff
+      ) {
+        emitContextHandoff({
+          runId: params.runId,
+          sessionKey: params.sessionKey,
+          provider: params.provider,
+          model: context.modelId,
+          record: context.contextHandoff,
         });
       }
       runOutput = await executeCliProcess({

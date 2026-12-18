@@ -78,7 +78,6 @@ import {
 } from "./embedded-agent-runner/delivery-evidence.js";
 import { findCliTimeoutError, recordModelFallbackStop } from "./failover-error.js";
 import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
-import { emitContextHandoff } from "./harness/context-handoff.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
 import {
@@ -449,18 +448,6 @@ async function runPreparedCliAgentOwned(
             },
           };
     diagnosticLifecycle?.setPhase("send");
-    if (cliSessionIdToUse === undefined && context.openClawHistoryPrompt !== undefined) {
-      const record = context.contextHandoff;
-      if (record) {
-        emitContextHandoff({
-          runId: params.runId,
-          sessionKey: params.sessionKey,
-          provider: params.provider,
-          model: context.modelId,
-          record,
-        });
-      }
-    }
     const nativeReplies = collectCliNativeReplies(
       params,
       context.modelId,
