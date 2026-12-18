@@ -18,8 +18,10 @@ import {
   sanitizeGoogleGeminiReplayHistoryAsync,
 } from "../plugins/provider-replay-helpers.js";
 import type { ProviderRuntimeModel as ConstructedProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
-import type { SelfHostedModelListingStatus } from "../plugins/provider-self-hosted-discovery.js";
-import type { SelfHostedModelDefaults } from "../plugins/provider-self-hosted-setup.js";
+import type {
+  SelfHostedModelDefaults,
+  SelfHostedModelListingStatus,
+} from "../plugins/provider-self-hosted-discovery.js";
 import type { ProviderPlugin } from "../plugins/types.js";
 import { definePluginEntry } from "./plugin-entry.js";
 import type { ProviderReplayPolicyContext, ProviderRuntimeModel } from "./plugin-entry.js";
@@ -159,7 +161,13 @@ export function defineSelfHostedOpenAICompatibleProvider(
                   baseUrl,
                   api: "openai-completions",
                   models: defaults
-                    ? models.map((model) => ({ ...model, ...defaults(model.id) }))
+                    ? discovery.applySelfHostedModelDefaults({
+                        models,
+                        providerId: options.id,
+                        configured: params.configuredEntry?.providerConfig,
+                        baseUrl,
+                        defaults,
+                      })
                     : models,
                 };
               },

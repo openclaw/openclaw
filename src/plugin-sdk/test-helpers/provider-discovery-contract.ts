@@ -326,6 +326,47 @@ function describeSelfHostedDiscoveryContract(
     });
 
     if (id === "vllm") {
+      it("keeps saved reasoning opt-outs after wildcard discovery and runtime normalization", async () => {
+        const { buildCatalogModel } = await import("../provider-catalog.test-support.js");
+        const { mergeProviderModels } = await import("../../agents/models-config.merge.js");
+        const { normalizeResolvedModel } =
+          await import("../../agents/embedded-agent-runner/model.provider-hooks.js");
+        const nano = buildCatalogModel("mistralai/NemoChonk-Nano-95B-A7B-Preview");
+        const flash = buildCatalogModel("mistralai/NemoChonk-Flash-422B-A24B-Preview");
+        const configured = {
+          baseUrl: routerUrl,
+          api: "openai-completions" as const,
+          models: [{ ...nano, reasoning: false }],
+        };
+        const config = {
+          ...providerConfig(id, configured),
+          agents: { defaults: { models: { "vllm/*": {} } } },
+        };
+        discoverLocalModelsMock.mockResolvedValueOnce([nano, flash]);
+        const catalog = await runSelfHostedCatalog(getProvider(id), config);
+        if (!catalog || !("provider" in catalog)) {
+          throw new Error("Expected a vLLM listing");
+        }
+        const merged = mergeProviderModels(catalog.provider, configured, { providerId: id });
+        const resolved = merged.models.map((row) =>
+          normalizeResolvedModel({
+            provider: id,
+            cfg: config,
+            model: {
+              ...row,
+              provider: id,
+              baseUrl: routerUrl,
+              api: "openai-completions",
+              input: row.input.filter((kind) => kind === "text" || kind === "image"),
+            },
+          }),
+        );
+        expect(resolved.map((model) => [model.id, model.reasoning])).toEqual([
+          [nano.id, false],
+          [flash.id, true],
+        ]);
+      });
+
       it("uses NemoChonk vision, tools and reasoning for chat and checkpoints without changing aliases or serving limits", async () => {
         const nano = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
         const flash = "mistralai/NemoChonk-Flash-422B-A24B-Preview";

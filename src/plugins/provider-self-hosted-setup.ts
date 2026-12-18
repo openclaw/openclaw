@@ -21,7 +21,10 @@ import type { WizardPrompter } from "../wizard/prompts.js";
 import { listOpenClawPluginManifestMetadata } from "./manifest-metadata-scan.js";
 import { applyAuthProfileConfig } from "./provider-auth-helpers.js";
 import type { ProviderNonInteractiveApiKeyResult } from "./provider-auth-types.js";
-import { resolveSelfHostedModelReasoning } from "./provider-self-hosted-discovery.js";
+import {
+  resolveSelfHostedModelReasoning,
+  type SelfHostedModelDefaults,
+} from "./provider-self-hosted-discovery.js";
 import type { ProviderAuthMethodNonInteractiveContext, ProviderAuthResult } from "./types.js";
 
 export {
@@ -48,10 +51,6 @@ export function applyProviderDefaultModel(cfg: OpenClawConfig, modelRef: string)
     },
   };
 }
-
-export type SelfHostedModelDefaults = (
-  modelId: string,
-) => Pick<ModelDefinitionConfig, "input" | "reasoning" | "compat" | "thinkingLevelMap"> | undefined;
 
 type OpenAICompatibleSelfHostedProviderOptions = {
   modelDefaults?: SelfHostedModelDefaults;

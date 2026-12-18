@@ -14,6 +14,7 @@ import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
 import {
   buildProviderRequestDispatcherPolicy,
+  normalizeBaseUrl,
   resolveProviderRequestPolicyConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "../agents/provider-request-config.js";
@@ -21,7 +22,10 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "../agents/self-hosted-provider-defaults.js";
-import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
+import {
+  createConfiguredProviderModelResolver,
+  resolveMergedModelProviderEntry,
+} from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -590,6 +594,37 @@ export async function discoverOpenAICompatibleLocalModels(
 }
 
 export type SelfHostedModelListingStatus = "ready" | "failed";
+
+export type SelfHostedModelDefaults = (
+  modelId: string,
+) => Pick<ModelDefinitionConfig, "input" | "reasoning" | "compat" | "thinkingLevelMap"> | undefined;
+
+export function applySelfHostedModelDefaults(params: {
+  models: ModelDefinitionConfig[];
+  providerId: string;
+  configured?: ModelProviderConfig;
+  baseUrl: string;
+  defaults: SelfHostedModelDefaults;
+}) {
+  const configuredModel = createConfiguredProviderModelResolver(
+    params.configured,
+    params.providerId,
+  );
+  return params.models.map((model) => {
+    const defaults = params.defaults(model.id);
+    if (!defaults) {
+      return model;
+    }
+    const saved = configuredModel(model.id);
+    if (
+      saved?.reasoning === false &&
+      normalizeBaseUrl(saved.baseUrl, params.baseUrl) === params.baseUrl
+    ) {
+      return { ...model, input: defaults.input, reasoning: false };
+    }
+    return { ...model, ...defaults };
+  });
+}
 
 export async function discoverOpenAICompatibleSelfHostedProvider<
   T extends Record<string, unknown>,
