@@ -238,6 +238,24 @@ it("checks out the first chat directly and reuses the independent background tem
   );
 });
 
+it("does not schedule background builds when the first chat uses a filter", async () => {
+  const f = await fixture();
+  await git(f.repo, "config", "filter.lfs.required", "false");
+  await fs.writeFile(path.join(f.repo, ".gitattributes"), "*.md filter=lfs\n");
+  await git(f.repo, "add", ".gitattributes");
+  await f.advance("filtered\n");
+  const prewarm = vi.spyOn(managedWorktrees, "prewarm");
+  await f.service.create({
+    repoRoot: f.repo,
+    ownerKind: "session",
+    ownerId: "agent:main:filtered",
+    onPromptReady: async () => {},
+  });
+  await f.pass();
+  await f.pass();
+  expect(prewarm).not.toHaveBeenCalled();
+});
+
 it("stops using a ready ancestor when the new default tip needs a checkout filter", async () => {
   const f = await fixture();
   await git(f.repo, "config", "filter.lfs.required", "false");
