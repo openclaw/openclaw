@@ -80,7 +80,7 @@ export type CodexNativeSubagentAssignmentStore = {
       | { acknowledge: true }
       | {
           supersededBy: CodexNativeSubagentPendingAssignment;
-          interruptedTurnId: string;
+          retiredTurnId: string;
           consumedSuccessor?: true;
         },
   ): Promise<boolean>;
@@ -303,7 +303,7 @@ export function mutateNativePendingAssignments(params: {
   consume: boolean;
   firstTurn?: CodexNativeSubagentPendingAssignment;
   supersededBy?: CodexNativeSubagentPendingAssignment;
-  interruptedTurnId?: string;
+  retiredTurnId?: string;
   consumedSuccessor?: true;
 }) {
   const current =
@@ -363,9 +363,8 @@ export function mutateNativePendingAssignments(params: {
   if (
     successor &&
     (!params.consume ||
-      !params.interruptedTurnId ||
-      (assignment.nativeTurnId !== undefined &&
-        assignment.nativeTurnId !== params.interruptedTurnId) ||
+      !params.retiredTurnId ||
+      (assignment.nativeTurnId !== undefined && assignment.nativeTurnId !== params.retiredTurnId) ||
       !successor.nativeTurnId ||
       assignment.runId === successor.runId ||
       assignment.childThreadId !== successor.childThreadId ||
@@ -386,7 +385,7 @@ export function mutateNativePendingAssignments(params: {
         (entry) =>
           entry !== existing &&
           entry.childThreadId === assignment.childThreadId &&
-          (entry.nativeTurnId === params.interruptedTurnId ||
+          (entry.nativeTurnId === params.retiredTurnId ||
             (!entry.nativeTurnId && !entry.recordedCompletion)),
       ))
   ) {

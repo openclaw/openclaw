@@ -431,7 +431,7 @@ class Monitor {
         }
         return registered;
       },
-      restore: async (state, assignment, recovery, custody, worker, existing) => {
+      restore: async (state, assignment, recovery, custody, worker, delivered, existing) => {
         if (existing) {
           const original = this.parentStates.get(existing.parentThreadId);
           if (
@@ -523,6 +523,19 @@ class Monitor {
           );
         if (!child) {
           return;
+        }
+        const known = this.knownChildren.get(child.childThreadId);
+        if (
+          known?.parent === state &&
+          known.nativeParentThreadId === assignment.nativeParentThreadId
+        ) {
+          // The reply already left the binding. Ignore a delayed start even
+          // when the turn is missing from history, without inferring its status.
+          for (const { nativeTurnId } of delivered) {
+            if (nativeTurnId && !known.observedTurns.has(nativeTurnId)) {
+              known.observedTurns.set(nativeTurnId, {});
+            }
+          }
         }
         child.recoverInitialAssignment = !readCodexNativeSubagentRunId(assignment.runId)?.turnId
           ? true

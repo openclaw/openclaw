@@ -33,7 +33,7 @@ export type CodexNativeSubagentBindingMutation =
       undelivered?: true;
       acknowledge?: true;
       supersededBy?: CodexNativeSubagentPendingAssignment;
-      interruptedTurnId?: string;
+      retiredTurnId?: string;
       consumedSuccessor?: true;
     }
   | {
@@ -75,13 +75,13 @@ export function mutateNativeSubagentBinding({
     return { result: false };
   }
   if (isAssignment) {
-    const { supersededBy, interruptedTurnId, consumedSuccessor, acknowledge } =
+    const { supersededBy, retiredTurnId, consumedSuccessor, acknowledge } =
       mutation.kind === "consume-native-subagent-assignment" ? mutation : {};
     const changed = mutateNativePendingAssignments({
       firstTurn:
         mutation.kind === "record-native-subagent-assignment" ? mutation.firstTurn : undefined,
       supersededBy,
-      interruptedTurnId,
+      retiredTurnId,
       consumedSuccessor,
       acknowledge,
       acknowledgements: current.nativeSubagentAcknowledgements,
@@ -129,7 +129,7 @@ export function mutateNativeSubagentBinding({
           submissions.receipts.some(
             (entry) =>
               entry.childThreadId === retired.childThreadId &&
-              (entry.submissionId === interruptedTurnId ||
+              (entry.submissionId === retiredTurnId ||
                 (entry.submissionId === supersededBy.nativeTurnId &&
                   !isDeepStrictEqual(entry, supersededBy.submission))),
           ))

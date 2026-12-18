@@ -4077,18 +4077,32 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(delivered()).toEqual(expected);
   });
 
-  it.each(["earlier", "second-turn", "failed", "followup-turn"] as const)(
+  it.each([
+    "earlier",
+    "second-turn",
+    "failed",
+    "followup-turn",
+    "partial start",
+    "partial completion",
+    "partial pair",
+    "active",
+    "unbound",
+    "unknown oldest",
+    "confirmed alias",
+  ] as const)(
     "keeps the acknowledged successor settled after a delayed start (%s)",
     async (mode) => {
       const f = await fixture({ sqlite: true });
-      const { second, recorded } = initialAndRecorded(f);
+      const { first, second, recorded } = initialAndRecorded(f);
       const earlier = {
         ...second,
         runId: "codex-thread:child-thread:turn:earlier",
         nativeTurnId: "earlier",
       };
       const failed = mode === "failed";
-      await f.record(earlier);
+      const unbound = mode === "unbound" || mode === "unknown oldest" || mode === "confirmed alias";
+      const pending = unbound ? first : earlier;
+      await f.record(pending);
       await f.record(
         failed
           ? {
@@ -4104,26 +4118,71 @@ describe("native pending assignment inventory through registered monitor admissi
       old.closeCaller();
       previous.close();
       expect(f.deliver).toHaveBeenCalledOnce();
-      expect(await f.assignments()).toEqual([earlier]);
+      expect(await f.assignments()).toEqual([pending]);
       const client = createClient();
       const partial = threadRead({ turnId: earlier.nativeTurnId, status: "interrupted" });
-      client.setThreadRead("child-thread", partial);
+      const delivered = () => finalHistory(second.nativeTurnId, recorded.recordedCompletion.result);
+      const stale = threadRead({ turnId: second.nativeTurnId, status: "inProgress" });
+      if (mode === "confirmed alias") {
+        setOldestTurn(client, second.nativeTurnId);
+      } else if (mode === "unbound") {
+        setOldestTurn(client, earlier.nativeTurnId);
+      }
+      client.setThreadRead(
+        "child-thread",
+        unbound ? delivered() : mode === "active" ? prependHistory(stale, partial) : partial,
+      );
       const parent = await f.register(client);
       onTestFinished(() => closeAssignment(parent, client));
       await parent.ready;
       parent.bindTurn("parent-turn");
       const status = () => workerRoster(f, client);
-      expect(status()).toEqual([["child-thread", "interrupted"]]);
+      if (mode === "partial start" || mode === "partial pair") {
+        await client.startTurn(second.nativeTurnId);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      if (mode === "partial pair" || mode === "partial completion") {
+        await completeChild(client, recorded.recordedCompletion.result, second.nativeTurnId);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      if (mode === "confirmed alias") {
+        await parent.unregister();
+        expect(await f.assignments()).toEqual([]);
+        expect(f.deliver).toHaveBeenCalledOnce();
+        return;
+      }
+      expect(await f.assignments()).toEqual([pending]);
+      const row = f.state.lookup(bindingStoreKey(f.identity));
+      assert(row?.state === "active");
+      expect(row.nativeSubagentAcknowledgements).toEqual({ version: 1, assignments: [second] });
+      expect(f.deliver).toHaveBeenCalledOnce();
+      if (unbound) {
+        client.setThreadRead(
+          "child-thread",
+          prependHistory(delivered(), finalHistory(earlier.nativeTurnId, "First reply")),
+        );
+        await vi.advanceTimersByTimeAsync(7_000);
+        await parent.unregister();
+        expect(f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result])).toEqual([
+          [second.runId, recorded.recordedCompletion.result],
+          [first.runId, "First reply"],
+        ]);
+        expect(await f.assignments()).toEqual([]);
+        return;
+      }
+      if (mode !== "active") {
+        expect(status()).toEqual([["child-thread", "interrupted"]]);
+      }
       const successor = failed
         ? threadRead({ turnId: second.nativeTurnId, status: "failed", error: "Worker failed" })
-        : finalHistory(second.nativeTurnId, recorded.recordedCompletion.result);
+        : delivered();
       client.setThreadRead("child-thread", prependHistory(successor, partial));
       const peer = await f.register(client);
       onTestFinished(() => closeAssignment(peer, client));
       await peer.ready;
       await peer.unregister();
       await vi.advanceTimersByTimeAsync(0);
-      const ended = [["child-thread", failed ? "failed" : "completed"]];
+      const ended = mode === "active" ? [] : [["child-thread", failed ? "failed" : "completed"]];
       expect(status()).toEqual(ended);
       expect(await f.assignments()).toEqual([]);
       if (mode === "followup-turn") {
@@ -4135,7 +4194,7 @@ describe("native pending assignment inventory through registered monitor admissi
         expect(status()).toEqual([["child-thread", "running"]]);
         await completeChild(client, "Next answer", mode);
       } else {
-        await client.startTurn(failed ? second.nativeTurnId : mode);
+        await client.startTurn(mode === "earlier" ? mode : second.nativeTurnId);
         await vi.advanceTimersByTimeAsync(0);
         expect(await f.assignments()).toEqual([]);
         expect(status()).toEqual(ended);
@@ -5164,7 +5223,7 @@ describe("native pending assignment inventory through registered monitor admissi
             assignment: { ...original, owner },
             supersededBy: { ...second, owner },
             consumedSuccessor: true,
-            interruptedTurnId: original.nativeTurnId,
+            retiredTurnId: original.nativeTurnId,
           },
           () => {},
         );
@@ -5245,7 +5304,7 @@ describe("native pending assignment inventory through registered monitor admissi
                 owner,
                 assignment,
                 supersededBy: row,
-                interruptedTurnId: "first-turn",
+                retiredTurnId: "first-turn",
               },
           () => {},
         );

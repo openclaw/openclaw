@@ -139,36 +139,47 @@ function savedSuccessor(
   rows: readonly Pending[],
   acknowledged: readonly Pending[],
   cached: readonly Pending[] = [],
-): { supersededBy: Pending; interruptedTurnId: string; consumedSuccessor?: true } | undefined {
-  const start = assignment.nativeTurnId ?? recovery?.confirmedInitialTurnId;
+):
+  | { supersededBy: Pending; retiredTurnId: string; consumedSuccessor?: true }
+  | "defer"
+  | undefined {
   if (
     assignment.recordedCompletion ||
-    !start ||
     recovery?.parentThreadId !== assignment.nativeParentThreadId ||
-    !recovery.interruptedTurnIds?.has(start) ||
     !recovery.nativeTurnId
   ) {
     return undefined;
   }
-  const chain = [...recovery.interruptedTurnIds, recovery.nativeTurnId];
-  const later = chain.slice(chain.indexOf(start) + 1);
+  const start = assignment.nativeTurnId ?? recovery.confirmedInitialTurnId;
+  const chain = [...(recovery.interruptedTurnIds ?? []), recovery.nativeTurnId];
+  const interrupted = start && recovery.interruptedTurnIds?.has(start) ? start : undefined;
+  const later = interrupted ? chain.slice(chain.indexOf(interrupted) + 1) : [recovery.nativeTurnId];
   for (const id of later) {
     const matches = (row: Pending) =>
       row.nativeTurnId === id && row.runId !== assignment.runId && sameWorker(row, assignment);
     const live = rows.find(matches);
-    if (!live) {
-      // Detached delivery can commit while another turn is missing. Only a
-      // confirmed consume at the end of the chain settles that turn. An
-      // intermediate interruption can still lead to a different answer.
-      const delivered = acknowledged.find(matches);
-      if (delivered) {
-        if (id !== recovery.nativeTurnId) {
-          continue;
-        }
-        if (recovery.nativeTurnState === "completed" || recovery.nativeTurnState === "failed") {
-          return { supersededBy: delivered, interruptedTurnId: start, consumedSuccessor: true };
-        }
+    const delivered = !live && acknowledged.find(matches);
+    if (delivered) {
+      // An intermediate interruption can lead to a different answer. The
+      // delivered endpoint cannot be adopted, even if it still appears active.
+      if (id !== recovery.nativeTurnId) {
+        continue;
       }
+      const initialAlias =
+        !assignment.nativeTurnId &&
+        start === id &&
+        delivered.runId === codexNativeSubagentRunId(assignment.childThreadId, id);
+      const retiredTurnId = initialAlias ? id : interrupted;
+      if (
+        !retiredTurnId ||
+        (recovery.nativeTurnState !== "completed" && recovery.nativeTurnState !== "failed")
+      ) {
+        return "defer";
+      }
+      return { supersededBy: delivered, retiredTurnId, consumedSuccessor: true };
+    }
+    if (!interrupted) {
+      return undefined;
     }
     const next = live ?? cached.find(matches);
     if (next) {
@@ -176,7 +187,7 @@ function savedSuccessor(
       return {
         supersededBy:
           current?.nativeTurnId && later.includes(current.nativeTurnId) ? current : next,
-        interruptedTurnId: start,
+        retiredTurnId: interrupted,
       };
     }
   }
@@ -314,6 +325,7 @@ export class CodexNativeSubagentAssignmentInventory {
         recovery: ThreadRecovery,
         custody: AgentHarnessCompletionCustody,
         worker: readonly Pending[],
+        delivered: readonly Pending[],
         existing?: ChildState,
       ) => Promise<void>;
       dropInterrupted: (
@@ -727,7 +739,8 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!active()) {
           return;
         }
-        const assignments = await store.read();
+        const claims: Pending[] = [];
+        const assignments = await store.read(undefined, (row) => claims.push(row));
         if (!active()) {
           return;
         }
@@ -804,13 +817,15 @@ export class CodexNativeSubagentAssignmentInventory {
               (await this.dependencies.readHistory(
                 state,
                 assignment,
-                worker.flatMap(({ nativeTurnId, submission }) =>
-                  nativeTurnId
-                    ? submission
-                      ? [submission.predecessorNativeTurnId, nativeTurnId]
-                      : [nativeTurnId]
-                    : [],
-                ),
+                worker
+                  .concat(claims.filter((row) => sameWorker(row, assignment)))
+                  .flatMap(({ nativeTurnId, submission }) =>
+                    nativeTurnId
+                      ? submission
+                        ? [submission.predecessorNativeTurnId, nativeTurnId]
+                        : [nativeTurnId]
+                      : [],
+                  ),
               ));
           } catch (error) {
             if (unbound) {
@@ -877,6 +892,10 @@ export class CodexNativeSubagentAssignmentInventory {
           const retirement = alias
             ? undefined
             : savedSuccessor(saved, recovery, pending, acknowledged, worker);
+          if (retirement === "defer") {
+            defer(saved, "row");
+            continue;
+          }
           const successor = alias ?? retirement?.supersededBy;
           if (successor) {
             if (
@@ -1029,6 +1048,7 @@ export class CodexNativeSubagentAssignmentInventory {
               },
               custody,
               worker,
+              acknowledged.filter((row) => sameWorker(row, surviving)),
               registered.get(surviving.runId),
             );
             await this.drain(state);
