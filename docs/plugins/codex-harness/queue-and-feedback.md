@@ -7,7 +7,7 @@ title: "Codex queue steering and feedback upload"
 sidebarTitle: "Queue steering and feedback"
 ---
 
-Sending messages into a running Codex turn, and uploading Codex thread logs with diagnostics. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+Sending messages into a running Codex turn, and uploading Codex thread logs with diagnostics. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Queue steering
 

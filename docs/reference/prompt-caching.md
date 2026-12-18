@@ -248,7 +248,7 @@ See the [AWS prompt caching guide](https://docs.aws.amazon.com/bedrock/latest/us
 
 `openrouter/google/gemini*` refs (including `~google/` aliases and `:variant` suffixes) get one `cache_control: { type: "ephemeral" }` breakpoint on the whole system message, with Runtime facts moved to the first user turn. `"short"` and `"long"` use the default window.
 
-`contextPruning.mode: "cache-ttl"` is allowed for `openrouter/anthropic/*`, `openrouter/deepseek/*`, `openrouter/moonshot/*`, `openrouter/moonshotai/*`, `openrouter/x-ai/*`, `openrouter/zai/*`, `openrouter/google/gemini-2.5*`, and `openrouter/google/gemini-3*`. Other `google/*` models are excluded.
+`contextPruning.mode: "cache-ttl"` is allowed for `openrouter/anthropic/*`, `openrouter/deepseek/*`, `openrouter/moonshot/*`, `openrouter/moonshotai/*`, `openrouter/x-ai/*`, `openrouter/zai/*`, and `openrouter/google/gemini-*` from Gemini 2.5 on, including Gemini 4 and Gemini Helium. Gemini 1.x, 2.0 and other `google/*` models are excluded.
 
 DeepSeek cache construction on OpenRouter can take a few seconds, so an immediate follow-up may show `cached_tokens: 0`.
 

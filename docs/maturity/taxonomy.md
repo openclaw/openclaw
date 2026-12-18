@@ -150,7 +150,7 @@ Categories: [Media and Sharing](/platforms/ios), [Chat and Sessions](/platforms/
 
 **Windows via WSL2**: M3 Beta. Recommended Windows path with systemd/user-service guidance and boot-chain docs. Promote after repeated install/update scorecards.
 
-Categories: [WSL Setup](/platforms/windows) (LTS), [CLI](/platforms/windows) (LTS), [Gateway Service Lifecycle](/platforms/windows) (LTS), [Gateway Access and Exposure](/gateway/authentication) (LTS), [Diagnostics and Repair](/platforms/windows) (LTS), [Browser and Control UI](/tools/browser-wsl2-windows-remote-cdp-troubleshooting).
+Categories: [WSL Setup](/platforms/windows) (LTS), [CLI](/platforms/windows) (LTS), [Gateway Service Lifecycle](/platforms/windows) (LTS), [Gateway Access and Exposure](/gateway/authentication) (LTS), [Diagnostics and Repair](/platforms/windows) (LTS), [Browser and Control UI](/tools/browser/troubleshooting).
 
 <a id="chromeos-raspberry-pi-and-small-linux-devices" />
 <a id="raspberry-pi-and-small-linux-devices" />

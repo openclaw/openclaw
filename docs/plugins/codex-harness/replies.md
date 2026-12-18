@@ -7,7 +7,7 @@ title: "Codex replies and final answers"
 sidebarTitle: "Replies and final answers"
 ---
 
-How final assistant text reaches the source conversation, and what happens when a Codex turn settles without one. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+How final assistant text reaches the source conversation, and what happens when a Codex turn settles without one. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 <a id="visible-replies-and-heartbeats" />
 
@@ -93,4 +93,4 @@ failed in chat and task progress; completed actions are not repeated. An explici
 Stop remains a canceled turn.
 Native turns that return a final answer are delivered normally. The ordinary
 `homeScope: "user"` opt-in retains its documented private host-auth finalization;
-see [Auth and environment isolation](/plugins/codex-harness-reference#auth-and-environment-isolation).
+see [Auth and environment isolation](/plugins/codex-harness/auth#auth-and-environment-isolation).

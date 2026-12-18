@@ -516,6 +516,7 @@ it.skipIf(process.platform === "win32").each([
       const args = operation === "merge" ? ["merge", "--no-ff", "--no-commit"] : ["rebase"];
       const result = await invoke([...fixtureAuthor, ...args, upstream], linked, {
         GIT_TRACE2_EVENT: trace,
+        GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
       });
       expect(result.code, result.stderr).toBe(0);
       if (operation === "merge") {
@@ -535,6 +536,9 @@ it.skipIf(process.platform === "win32").each([
         );
       }
       const events = await fs.readFile(trace, "utf8");
+      if (!skipHistoryLock) {
+        expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(remoteFile);
+      }
       expect(events.includes("--exclude-promisor-objects")).toBe(false);
     }),
 );

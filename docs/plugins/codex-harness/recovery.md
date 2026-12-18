@@ -8,7 +8,7 @@ title: "Codex process recovery"
 sidebarTitle: "Process recovery"
 ---
 
-How OpenClaw cleans up Codex app-server children after model discovery times out or the Gateway stops. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+How OpenClaw cleans up Codex app-server children after model discovery times out or the Gateway stops. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Timed-out model discovery
 

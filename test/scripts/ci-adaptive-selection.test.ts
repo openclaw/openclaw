@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { planAdaptiveSelection } from "../../scripts/lib/ci-adaptive-selection.mjs";
 
 const context = {
@@ -51,6 +55,98 @@ describe("adaptive shadow selection", () => {
     expect(plan.scheduledFiles).toEqual(files);
     expect(plan.candidateFiles).toEqual([{ ...files[0], reasons: ["dependency-change"] }]);
     expect(plan.candidateOmittedCount).toBe(1);
+  });
+
+  it("validates repeated dependency paths once per plan", () => {
+    const { observations, request } = inputs();
+    const dependency = "src/shared.ts";
+    for (const row of observations.invocations[0]!.files) {
+      row.dependencies!.push(dependency, dependency);
+    }
+    request.changedFiles = [dependency];
+    const split = vi.spyOn(String.prototype, "split");
+    let plans;
+    let validations;
+    try {
+      plans = [planAdaptiveSelection(observations, request)];
+      validations = split.mock.contexts.filter((value) => String(value) === dependency).length;
+      split.mockClear();
+      request.changedFiles = ["src/b.ts"];
+      plans.push(planAdaptiveSelection(observations, request));
+      expect(split.mock.contexts.filter((value) => String(value) === dependency)).toHaveLength(1);
+    } finally {
+      split.mockRestore();
+    }
+    expect(validations).toBe(2);
+    expect(plans[0]!.candidateFiles).toEqual(
+      files.map((file) => ({ ...file, reasons: ["dependency-change"] })),
+    );
+    expect(plans[1]!.candidateFiles).toEqual([{ ...files[1], reasons: ["dependency-change"] }]);
+  });
+
+  it("ignores all matches from an invalid graph while retaining valid historical matches", () => {
+    const { observations, request } = inputs();
+    const rows = observations.invocations[0]!.files;
+    rows[0]!.dependencies!.push("src/unmapped.ts", "../invalid.ts");
+    rows.push({ ...rows[1]!, complete: false, dependencies: ["src/a.ts"] });
+    request.changedFiles.push("src/unmapped.ts");
+    const plan = planAdaptiveSelection(observations, request);
+    expect(plan.fallbackReasons).toEqual(["unmapped-changed-path"]);
+    expect(plan.candidateFiles).toEqual([
+      { ...files[0], reasons: ["unmapped-changed-path", "incomplete-or-failing-history"] },
+      {
+        ...files[1],
+        reasons: ["unmapped-changed-path", "incomplete-or-failing-history", "dependency-change"],
+      },
+    ]);
+  });
+
+  it.each(["repeated", "empty", "null"])("benchmarks captured %s history", (kind) => {
+    const { observations } = inputs();
+    let input: unknown = observations;
+    if (kind === "repeated") {
+      observations.invocations.push({
+        complete: true,
+        files: [{ ...observations.invocations[0]!.files[0]!, dependencies: ["src/later.ts"] }],
+      });
+    } else if (kind === "empty") {
+      input = { version: 2, context, dependencyPaths: [], invocations: [] };
+    } else {
+      input = null;
+    }
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-selection-benchmark-"));
+    try {
+      const file = path.join(directory, "observations.json");
+      writeFileSync(file, JSON.stringify(input));
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/perf/ci-adaptive-selection-measure.mjs",
+          "--input",
+          file,
+          ...(kind === "repeated" ? ["--changed", "src/later.ts"] : []),
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      if (kind === "null") {
+        expect(result.status).not.toBe(0);
+        expect(result.stdout).toBe("");
+        expect(result.stderr).toContain("Missing observations");
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+        const report = JSON.parse(result.stdout);
+        expect(report.samples).toHaveLength(2);
+        for (const sample of report.samples) {
+          expect(sample).toMatchObject(
+            kind === "repeated"
+              ? { files: 2, selected: 1, edges: 5 }
+              : { files: 0, selected: 0, edges: 0 },
+          );
+        }
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it.each(["incompatible", "baseline", "global", "unmapped", "audit"])(

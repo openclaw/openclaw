@@ -82,7 +82,7 @@ security policy.
 
 Codex connections without a managed inference relay use shared workspace
 preferences only, because native thread instructions can be inherited by child
-agents. See [Codex workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files#skills-persona-and-memory-without-a-managed-relay).
+agents. See [Codex workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files#skills-persona-and-memory-without-a-managed-relay).
 
 Reassigning the session changes personal context on the next new turn. Messages
 from other participants keep the session's selection. After a profile merge, move

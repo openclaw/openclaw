@@ -161,7 +161,7 @@ openclaw health
   For developer workers, use the intended executable's absolute path for both
   `--version` and `exec`, and confirm the worker's startup version. A package
   manifest or a version check in another shell does not identify a running worker.
-  OpenClaw's [managed Codex app-server](/plugins/codex-harness-reference#app-server-transport)
+  OpenClaw's [managed Codex app-server](/plugins/codex-harness/app-server-transport#app-server-transport)
   has a separate pinned-version contract; do not change that pin or your model/auth
   settings to fix developer CLI selection. If the installed workspace package and
   native executable disagree with the lockfile, repair the install with `pnpm install`
