@@ -1410,7 +1410,7 @@ export async function removeConfigCredentialsAndSessions(
         resolveOpenClawStateSqlitePath(cleanup.env),
         ...retainedAgentPaths,
         ...skippedPaths,
-        ...inventory.candidates.map(({ path }) => path),
+        ...inventory.candidates.map((candidate) => candidate.path),
         ...(inventory.recoveryExclusions?.databasePaths ?? []),
       ]);
     }
