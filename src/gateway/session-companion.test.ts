@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -233,15 +233,13 @@ it("drops context when read authority changes during preparation", async () => {
 it.each(["execution", "reply"] as const)(
   "checks source authority after the awaited %s identity read",
   async (phase) => {
-    const reading = createDeferredCore();
-    const release = createDeferredCore();
+    const readingGate = createEnteredGate();
     let authorized = true;
     let reads = 0;
     const harness = createHarness({
       currentSessionId: async () => {
         if (++reads === (phase === "execution" ? 1 : 2)) {
-          reading.resolve();
-          await release.promise;
+          await readingGate.hold();
         }
         return "session-1";
       },
@@ -250,14 +248,14 @@ it.each(["execution", "reply"] as const)(
       .ask("What changed?", { assertSourceCurrent: sourceAuthority(() => authorized) })
       .catch((error: unknown) => error);
     try {
-      await reading.promise;
+      await readingGate.entered;
       authorized = false;
-      release.resolve();
+      readingGate.release();
       await expect(pending).resolves.toMatchObject({ reason: "session-missing" });
       expect(harness.run).toHaveBeenCalledTimes(phase === "execution" ? 0 : 1);
       expectEmpty(harness.service);
     } finally {
-      release.resolve();
+      readingGate.release();
       await pending;
     }
   },
@@ -294,7 +292,7 @@ it("discards an answer when the backing session identity changes", async () => {
   let sessionId = "session-1";
   let runCount = 0;
   const pending = createDeferredCore<string>();
-  const started = createDeferredCore();
+  const started = createTestCheckpoint();
   const harness = createHarness({
     currentSessionId: () => sessionId,
     readContext: async () => readyContext(`question for ${sessionId}`, sessionId),
@@ -307,7 +305,7 @@ it("discards an answer when the backing session identity changes", async () => {
     },
   });
   const active = harness.ask("Which session?");
-  await awaitGateBeforeSettlement(started.promise, active, "Side chat settled before model start");
+  await started.waitBefore(active, "Side chat settled before model start");
   expect(harness.run).toHaveBeenCalledOnce();
   sessionId = "session-2";
   pending.resolve("stale answer");
@@ -510,11 +508,9 @@ it("delivers an answer after the old one-minute deadline and keeps runner stalls
 it("keeps the RPC source and busy slot through timed-out execution cleanup, then permits retry", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createHarness();
-  const started = createDeferredCore();
-  const finish = createDeferredCore();
+  const gate = createEnteredGate();
   harness.run.mockImplementationOnce(async () => {
-    started.resolve();
-    await finish.promise;
+    await gate.hold();
     return { meta: { durationMs: 1, finalAssistantVisibleText: "Late answer" } };
   });
   const respond = vi.fn();
@@ -531,7 +527,7 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
     } as never),
   );
   try {
-    await awaitGateBeforeSettlement(started.promise, pending, "RPC settled before model start");
+    await gate.waitForEntry(pending, "RPC settled before model start");
     const run = harness.run.mock.calls[0]![1].runParams;
     const { agentId, sessionId, sessionKey, storePath } = run.sessionTarget ?? {};
     if (!agentId || !sessionId || !sessionKey || !storePath || !run.preparedRunAdmission) {
@@ -546,7 +542,7 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
     expect(() => run.preparedRunAdmission?.assertSourceCurrent()).not.toThrow();
     expect(respond).not.toHaveBeenCalled();
     await expectFailure(harness.ask("Too early?", shared), "busy");
-    finish.resolve();
+    gate.release();
     await pending;
     expect(respond).toHaveBeenCalledExactlyOnceWith(
       false,
@@ -566,7 +562,7 @@ it("keeps the RPC source and busy slot through timed-out execution cleanup, then
       savedExchange("Retry?"),
     ]);
   } finally {
-    finish.resolve();
+    gate.release();
     await pending;
   }
 });
@@ -576,7 +572,7 @@ it.each(["stop", "reset", "backing-reset", "disposal", "request-abort"] as const
   async (cause) => {
     const pending = createDeferredCore<string>();
     const controller = new AbortController();
-    const started = createDeferredCore();
+    const started = createTestCheckpoint();
     let runCount = 0;
     const harness = createHarness({
       run: async () => {
@@ -592,11 +588,7 @@ it.each(["stop", "reset", "backing-reset", "disposal", "request-abort"] as const
       signal: controller.signal,
       askId: "active-ask",
     });
-    await awaitGateBeforeSettlement(
-      started.promise,
-      active,
-      "Side chat settled before model start",
-    );
+    await started.waitBefore(active, "Side chat settled before model start");
     expect(harness.run).toHaveBeenCalledTimes(2);
 
     if (cause === "stop") {

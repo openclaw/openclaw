@@ -19,6 +19,7 @@ export type WorkerTurnSteering = {
   attach(
     sink: (frame: WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame) => boolean,
     receipts: boolean,
+    timing?: boolean,
   ): () => void;
   receive(receipt: Pick<WorkerTurnSteerReceiptParams, "steerIdentity" | "state">): void;
   prepareCommittedMessage(

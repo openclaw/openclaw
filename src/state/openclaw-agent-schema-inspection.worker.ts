@@ -68,12 +68,12 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
           { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS },
         );
         readSqliteIntegrityFileIdentity(snapshot.pathname, snapshot.identity);
-      } else if (input.purpose === "runtime") {
+      } else if (input.inspectInPlace || input.purpose === "runtime") {
         inspection = withSqliteSourceReadDatabase(
           input.pathname,
           "source",
           (database) => runSqliteReadSnapshotSync(database, () => inspect(database)),
-          { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: true },
+          { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: !input.inspectInPlace },
         );
       } else {
         inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect, {

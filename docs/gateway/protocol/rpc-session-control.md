@@ -273,7 +273,8 @@ Pass `{ sessionKey, sessionId, runId, agentId? }`, using the pending input's
 submission `runId`. The method requires current session write access
 (`operator.write`, or `operator.sessions.write` for the caller's own session).
 It targets the exact run that accepted that input; a replaced session is rejected.
-This is the ordinary **Send now** intent. Omit `retryQueued` for this action.
+Omit `retryQueued` to request tool interruption on an eligible input.
+Control UI steers end supported waits automatically and let foreground commands finish. The UI does not offer this action.
 
 Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
 safe interruption was requested for the captured tool calls; their recorded
@@ -286,8 +287,8 @@ means this input no longer has pending steering work. Repeated requests cannot
 interrupt later tools. Confirm consumption through the normal input receipts.
 
 Pending `chat.history` items expose `steerNow: { status: "available" | "blocked",
-tools: string[] }` only while the captured runtime owns the steer. An empty
-blocked tool list indicates an unsupported runtime. Clients offer **Send now**
+tools: string[] }` while steering is pending. An empty blocked tool list
+means the input cannot interrupt work. Clients offer **Send now**
 only for `available`; blocked state should explain why the input must wait.
 `sessions.changed` with reason `agent.input.steering` refreshes this projection.
 
@@ -295,8 +296,9 @@ For **Steer** on a queued followup, add `retryQueued: true` to the same request.
 The current reply, including a later turn, can accept the original submission
 with its attachments and its own question policy. A steered message uses the
 active reply’s model, including a fallback model, rather than the queued
-message’s model selection. This does not change the session’s model selection
-or interrupt tools.
+message’s model selection. The session’s model selection stays the same.
+Control UI steering can end a wait for subagents or a process poll.
+The subagents and processes continue running.
 
 The result (`ChatSteerResultSchema`) has no tools list:
 
@@ -306,9 +308,9 @@ The result (`ChatSteerResultSchema`) has no tools list:
   operation holds the input).
 - `settled` means the input is no longer available for retry.
 
-A refused or provably withdrawn input keeps its queue position. The
-`agent.input.steering` event refreshes its `chat.history` row, where `steerOutcome`
-holds the last refusal until retry or retirement. This live state does not survive
+A Control UI correction that needs a separate turn goes first once the active
+turn ends. The `agent.input.steering` event refreshes the `chat.history` row.
+Other clients can read the last refusal in `steerOutcome` until retry or retirement. This live state does not survive
 a Gateway restart. An uncertain delivery must not be replayed.
 
 For a send that must reach a previously resolved physical session, pass its

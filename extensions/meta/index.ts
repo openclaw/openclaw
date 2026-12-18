@@ -1,6 +1,8 @@
+import { resolveOpenAIReasoningEffortMapping } from "openclaw/plugin-sdk/llm";
 import type { ProviderThinkingProfile } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
+import { META_EMBEDDED_SPARK_STANDARD_DEFAULT_THINKING_LEVELS } from "./model-profiles/embedded-spark-standard.generated.js";
 import { runMuseLogin } from "./muse-login.js";
 import { applyMetaConnectionConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
@@ -65,19 +67,39 @@ export default defineSingleProviderPluginEntry({
         context.thinkingLevelMap?.max !== null && efforts?.includes("max")
           ? META_MAX_THINKING_PROFILE
           : META_THINKING_PROFILE;
-      const requestedDefaultLevel =
-        context.agentRuntime === "muse" && context.modelProfileDefaultThinkingLevel !== undefined
+      // The Responses fallback belongs to these exact API models. Native Muse
+      // inventory and account-discovered models retain the provider fallback.
+      const embeddedDefault =
+        context.agentRuntime === "openclaw" &&
+        context.provider === PROVIDER_ID &&
+        context.compat?.supportsReasoningEffort !== false &&
+        (!context.api || context.api === "openai-responses") &&
+        (context.params?.canonicalModelId === undefined ||
+          context.params.canonicalModelId === context.modelId)
+          ? META_EMBEDDED_SPARK_STANDARD_DEFAULT_THINKING_LEVELS.get(context.modelId)
+          : undefined;
+      const fallback =
+        embeddedDefault === undefined ? profile : { ...profile, defaultLevel: embeddedDefault };
+      const requested =
+        (context.agentRuntime === "muse" || embeddedDefault !== undefined) &&
+        context.modelProfileDefaultThinkingLevel !== undefined
           ? profile.levels.find(({ id }) => id === context.modelProfileDefaultThinkingLevel)?.id
           : undefined;
+      if (requested === undefined || context.thinkingLevelMap?.[requested] === null) {
+        return fallback;
+      }
+      // Responses applies the operator's wire mapping before checking efforts.
+      // Muse uses the catalog's off-to-minimal translation.
+      const embeddedEffort =
+        embeddedDefault !== undefined
+          ? (resolveOpenAIReasoningEffortMapping(requested, context.compat?.reasoningEffortMap) ??
+            context.thinkingLevelMap?.[requested])
+          : undefined;
       const requestedEffort =
-        requestedDefaultLevel === "off"
-          ? catalogModel?.thinkingLevelMap.off
-          : requestedDefaultLevel;
-      return requestedDefaultLevel !== undefined &&
-        context.thinkingLevelMap?.[requestedDefaultLevel] !== null &&
-        efforts?.some((effort) => effort === requestedEffort)
-        ? { ...profile, requestedDefaultLevel }
-        : profile;
+        embeddedEffort ?? (requested === "off" ? catalogModel?.thinkingLevelMap.off : requested);
+      return efforts?.some((effort) => effort === requestedEffort)
+        ? { ...fallback, requestedDefaultLevel: requested }
+        : fallback;
     },
   },
 });
