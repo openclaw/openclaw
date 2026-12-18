@@ -266,6 +266,10 @@ export function registerCronSimpleCommands(cron: Command) {
             if (pollIntervalMs <= 0) {
               throw new CronCliError("invalid --poll-interval");
             }
+          } else if (command.getOptionValueSource("waitTimeout") === "cli") {
+            throw new CronCliError("--wait-timeout requires --wait");
+          } else if (command.getOptionValueSource("pollInterval") === "cli") {
+            throw new CronCliError("--poll-interval requires --wait");
           }
           if (command.getOptionValueSource("timeout") === "default") {
             opts.timeout = "600000";

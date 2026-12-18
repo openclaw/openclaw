@@ -859,6 +859,8 @@ it.each([
     'Conflicting job ids: positional "job-1" and --id "job-2".',
   ],
   [["cron", "show", "   "], "Missing job id"],
+  [["cron", "run", "job-1", "--wait-timeout", "10m"], "--wait-timeout requires --wait"],
+  [["cron", "run", "job-1", "--poll-interval", "2s"], "--poll-interval requires --wait"],
   [["cron", "run", "job-1", "--wait", "--poll-interval", "0ms"], "invalid --poll-interval"],
   [[...EVENT_ADD, "--stagger", "1m", "--exact"], "Choose either --stagger or --exact"],
   [
