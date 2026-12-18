@@ -491,20 +491,20 @@ describe("buildGatewayReloadPlan", () => {
         [{ pluginId: plugin.id, plugin, source: "test" }],
       ),
     );
-    const before = { channels: { modelByChannel: {} } };
-    const after = { channels: { modelByChannel: { discord: { support: "fixture/next" } } } };
-    for (const [prev, next] of [
-      [before, after],
-      [after, before],
-    ] as const) {
-      const paths = diffGatewayReloadPaths(prev, next, listConfigReloadRefinementPrefixes());
-      const plan = buildGatewayReloadPlan(paths);
-      expect(plan.restartChannels).toEqual(new Set());
-      expect(plan.restartServices).toEqual(new Set(["exporter"]));
+    const empty = { channels: { modelByChannel: {} } };
+    for (const key of ["support", "other"]) {
+      const mapped = { channels: { modelByChannel: { discord: { [key]: "fixture/next" } } } };
+      for (const [prev, next] of [
+        [empty, mapped],
+        [mapped, empty],
+      ] as const) {
+        const paths = diffGatewayReloadPaths(prev, next, listConfigReloadRefinementPrefixes());
+        const plan = buildGatewayReloadPlan(paths);
+        expect(plan.restartChannels).toEqual(new Set());
+        expect(plan.restartServices).toEqual(new Set(key === "support" ? ["exporter"] : []));
+        expect(isNoopGatewayReloadPlan(plan)).toBe(key === "other");
+      }
     }
-    expect(
-      isNoopGatewayReloadPlan(buildGatewayReloadPlan(["channels.modelByChannel.discord.other"])),
-    ).toBe(true);
   });
 
   it("shared policy refresh subsumes scoped restarts", () => {

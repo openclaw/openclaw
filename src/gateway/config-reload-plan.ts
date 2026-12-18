@@ -384,7 +384,10 @@ function getReloadPolicyCatalog() {
             (rule) => rule.channels?.includes(plugin) && matchesReloadPrefix(prefix, rule.prefix),
           )?.kind !== "none",
       );
-      return { prefixes: [prefix], kind: channels.length ? "hot" : "none", channels };
+      const hasService = servicePolicies.some(({ prefixes }) =>
+        prefixes.some((owner) => matchesReloadPrefix(prefix, owner)),
+      );
+      return { prefixes: [prefix], kind: channels.length || hasService ? "hot" : "none", channels };
     }),
     ...channelPolicies,
     ...channelPlugins.map((plugin): ReloadPolicy => ({
@@ -506,17 +509,7 @@ function matchRule(path: string): ReloadRule | undefined {
       return { prefix: path, kind: "hot", channels: matchedPlugins };
     }
   }
-  const rule = catalog.rules.find(({ prefix }) => matchesReloadPrefix(path, prefix));
-  if (
-    rule?.kind === "none" &&
-    rule.channels?.length === 0 &&
-    catalog.servicePolicies.some(({ prefixes }) =>
-      prefixes.some((prefix) => matchesReloadPrefix(path, prefix, true)),
-    )
-  ) {
-    return { ...rule, kind: "hot" };
-  }
-  return rule;
+  return catalog.rules.find(({ prefix }) => matchesReloadPrefix(path, prefix));
 }
 
 export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kind"> {
