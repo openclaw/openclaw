@@ -202,6 +202,7 @@ describe("Full Access delegated chat", () => {
       }
     });
     const context = {
+      getRuntimeConfig: () => verifiedConfig,
       systemAgentSessions: sessions,
       systemAgentApprovalManager: manager,
       broadcast,

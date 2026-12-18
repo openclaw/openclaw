@@ -1,10 +1,18 @@
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import {
+  createExactToolMatcher,
+  exactToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+  type ToolGrant,
+} from "../shared/tool-grant.js";
 import { TOOL_NAME_SEPARATOR } from "./agent-bundle-mcp-names.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "./glob-pattern.js";
 import type { SandboxToolPolicy } from "./sandbox/types.js";
 import {
   createToolExecutionMatcher,
   expandToolGroups,
+  attachToolAllowlistIntersection,
   isToolExecutionAllowlist,
   normalizeToolPolicyName,
   readToolAllowlistIntersection,
@@ -109,9 +117,12 @@ export function isToolAllowedByPolicyName(name: string, policy?: SandboxToolPoli
 }
 
 export function createRuntimeToolMatcher(
-  toolsAllow?: readonly string[],
+  toolsAllow?: ToolGrant<readonly string[]>,
   writeAllowsApplyPatch = true,
 ) {
+  if (isExactToolGrant(toolsAllow)) {
+    return createExactToolMatcher(toolsAllow);
+  }
   const matchers = (
     toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow])
   ).map((allow) =>
@@ -124,7 +135,40 @@ export function createRuntimeToolMatcher(
   return (name: string) => matchers.every((matches) => matches(name));
 }
 
-export function isRuntimeToolAllowed(name: string, toolsAllow?: readonly string[]): boolean {
+export function intersectRuntimeToolGrants(
+  ...grants: (ToolGrant<readonly string[]> | undefined)[]
+): ToolGrant | undefined {
+  const present = grants.filter((grant) => grant !== undefined);
+  if (present.length === 0) {
+    return undefined;
+  }
+  const exact = present.find(isExactToolGrant);
+  if (exact) {
+    const matchers = present
+      .filter((grant) => grant !== exact)
+      .map((grant) => createRuntimeToolMatcher(grant));
+    return exactToolGrant(exact.allow.filter((name) => matchers.every((matches) => matches(name))));
+  }
+  const restrictions = present.flatMap((grant) =>
+    (readToolAllowlistIntersection(grant) ?? [toolGrantNames(grant)]).map((list) => list.slice()),
+  );
+  const matchers = restrictions.map((list) => createRuntimeToolMatcher(list));
+  const candidates = [
+    ...new Set(
+      restrictions
+        .flat()
+        .flatMap((name) =>
+          normalizeToolPolicyName(name).startsWith("group:") ? expandToolGroups([name]) : [name],
+        ),
+    ),
+  ].filter((name) => matchers.every((matches) => matches(name)));
+  return attachToolAllowlistIntersection(candidates, restrictions);
+}
+
+export function isRuntimeToolAllowed(
+  name: string,
+  toolsAllow?: ToolGrant<readonly string[]>,
+): boolean {
   return createRuntimeToolMatcher(toolsAllow)(name);
 }
 

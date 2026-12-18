@@ -1,4 +1,5 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
   sessionPathForSessionIdentity,
   streamSessionEntries,
@@ -10,9 +11,14 @@ import {
   runWithConcurrency,
   type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import {
+  listHistoricalMemoryArtifactWrites,
+  normalizeMemoryArtifactRelativePath,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
 import { MemoryIndexRevisionConflictError } from "./manager-db-kernel.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
+import { readMemoryIndexSource } from "./manager-index-source.js";
 import { MemoryManagerSessionSyncOps } from "./manager-session-sync-ops.js";
 import {
   isMemorySessionIndexable,
@@ -132,9 +138,26 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
     const existingRows = await this.database.readSourceState({
       source: "memory",
+      includeFileQuarantine: true,
     });
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
     const activePaths = new Set(fileEntries.map((entry) => entry.path));
+    const isFileQuarantine = (row: MemorySourceFileStateRow) =>
+      row.fileQuarantine && normalizeMemoryArtifactRelativePath(row.path) !== undefined;
+    const retainedHistory = existingRows.some(isFileQuarantine)
+      ? await listHistoricalMemoryArtifactWrites({
+          workspaceDir: this.workspaceDir,
+          resourceId: this.memoryFiles ? undefined : null,
+        }).catch((error: unknown) => {
+          log.warn("memory sync: retained file provenance is unavailable: " + String(error));
+          return undefined;
+        })
+      : [];
+    const historicalQuarantine = new Set(
+      retainedHistory
+        ?.filter((entry) => entry.provenance.originClass === "untrusted")
+        .map((entry) => JSON.stringify([entry.relativePath, entry.provenance.fileHash])),
+    );
     if (params.progress) {
       params.progress.total += fileEntries.length;
       params.progress.report({
@@ -149,12 +172,71 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {
       const existing = existingByPath.get(entry.path);
-      if (
-        !params.needsFullReindex &&
-        existing?.hash === entry.hash &&
-        existing.mtime === entry.mtimeMs &&
-        existing.size === entry.size
-      ) {
+      if (!params.needsFullReindex && existing?.hash === entry.hash) {
+        const fileQuarantine = isFileQuarantine(existing);
+        const repairCandidate =
+          fileQuarantine &&
+          typeof existing.mtime === "number" &&
+          entry.kind !== "multimodal" &&
+          historicalQuarantine.has(JSON.stringify([entry.path, entry.hash]));
+        const indexedSource = repairCandidate
+          ? await readMemoryIndexSource({
+              absolutePath: entry.absPath,
+              workspaceDir: this.workspaceDir,
+              source: "memory",
+              memoryFiles: this.memoryFiles,
+            })
+          : undefined;
+        const restoreProvenance =
+          indexedSource?.pathClassification.originClass === "agent" &&
+          hashText(indexedSource.content) === entry.hash;
+        const unresolvedRepair =
+          (fileQuarantine && retainedHistory === undefined) ||
+          (repairCandidate && !restoreProvenance);
+        if (unresolvedRepair) {
+          this.dirty = true;
+        }
+        const refreshMetadata =
+          (!fileQuarantine || restoreProvenance) &&
+          (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
+        if (restoreProvenance || refreshMetadata) {
+          await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+            const database = this.database;
+            const assertCurrent = () => this.assertDatabaseMutationCurrent(database);
+            assertCurrent();
+            if (restoreProvenance && typeof existing.mtime === "number") {
+              const restored = await database.restoreFileProvenance(
+                {
+                  path: entry.path,
+                  expectedHash: entry.hash,
+                  observedAt: Math.max(0, Math.floor(existing.mtime)),
+                },
+                assertCurrent,
+              );
+              if (!restored) {
+                return;
+              }
+            }
+            if (
+              refreshMetadata &&
+              !(await database.refreshSourceState(
+                {
+                  path: entry.path,
+                  source: "memory",
+                  hash: entry.hash,
+                  mtime: entry.mtimeMs,
+                  size: entry.size,
+                  expectedHash: existing.hash,
+                },
+                assertCurrent,
+              ))
+            ) {
+              throw new MemoryIndexRevisionConflictError(
+                `Memory source ${entry.path} changed during metadata refresh; retry incremental sync.`,
+              );
+            }
+          });
+        }
         this.advanceSyncProgress(params.progress);
         continue;
       }

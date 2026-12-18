@@ -6,6 +6,7 @@ import {
   validateProviderReplayTurnsWithPlugin,
 } from "../../plugins/provider-runtime.js";
 import { sanitizeGoogleAssistantFirstOrdering as sanitizeGoogleTurnOrdering } from "../../shared/google-turn-ordering.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { rethrowIncognitoSessionError } from "../../state/incognito-session-error.js";
 import { sanitizeSessionMessagesImages } from "../embedded-agent-helpers/images.js";
 import {
@@ -90,6 +91,7 @@ function createProviderReplayPluginParams(params: ProviderReplayHookParams & { p
  */
 export async function projectGenericReplayHistory(params: {
   messages: AgentMessage[];
+  currentTurn?: AgentMessage;
   provider?: string;
   modelApi?: string | null;
   policy: TranscriptPolicy;
@@ -101,11 +103,15 @@ export async function projectGenericReplayHistory(params: {
   ) => Promise<number | null | undefined> | number | null | undefined;
 }): Promise<{ messages: AgentMessage[]; responsesApi: boolean }> {
   const { policy } = params;
-  const messages = annotateCrossSessionMessages(params.messages);
+  // Notice eligibility reads stored roles; background results become user rows only afterwards.
+  const messages = annotateCrossSessionMessages([
+    ...projectTranscriptForModel(params.messages, params.currentTurn),
+  ]);
   const responsesApi = isOpenAIResponsesApi(params.modelApi);
   const projected = await sanitizeGenericReplayHistory(
     {
       messages,
+      currentTurn: params.currentTurn,
       allowedToolNames: params.allowedToolNames,
       policy,
       imageLimits: resolveImageSanitizationLimits(params.config),
@@ -135,6 +141,7 @@ export async function projectGenericReplayHistory(params: {
 export async function sanitizeSessionHistory(
   params: ProviderReplayHookParams & {
     messages: AgentMessage[];
+    currentTurn?: AgentMessage;
     allowedToolNames?: Iterable<string>;
     sessionManager: SessionManager;
     sessionId: string;
@@ -163,6 +170,7 @@ export async function sanitizeSessionHistory(
     : snapshotState.latestSwitchTimestamp;
   const projected = await projectGenericReplayHistory({
     messages: params.messages,
+    currentTurn: params.currentTurn,
     provider: params.provider,
     modelApi: params.modelApi,
     policy,

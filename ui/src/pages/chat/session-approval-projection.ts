@@ -173,7 +173,7 @@ export function currentInlineSessionApproval(
     if (session.kind !== "exec") {
       return session;
     }
-    const envKeys = globalQueue?.find(
+    const live = globalQueue?.find(
       (entry) =>
         entry.kind === "exec" &&
         entry.id === session.id &&
@@ -185,8 +185,14 @@ export function currentInlineSessionApproval(
               entry.request.agentId ?? undefined,
             )
           : matchesConversation(entry.request)),
-    )?.request.envKeys;
-    return envKeys?.length ? { ...session, request: { ...session.request, envKeys } } : session;
+    )?.request;
+    if (!live?.envKeys?.length && !live?.acceptsNote) {
+      return session;
+    }
+    return {
+      ...session,
+      request: { ...session.request, envKeys: live.envKeys, acceptsNote: live.acceptsNote },
+    };
   }
   if (currentSessionApprovalReplay(state, agentId)?.complete) {
     return null;

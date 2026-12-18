@@ -10,6 +10,10 @@
   color: var(--muted);
 }
 
+.chat-session-tool-grants__permanent {
+  justify-self: start;
+}
+
 .chat-session-tool-grants__list {
   display: grid;
   gap: 4px;
