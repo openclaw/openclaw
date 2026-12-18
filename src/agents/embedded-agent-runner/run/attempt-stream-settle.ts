@@ -27,7 +27,7 @@ import { resolveImageSanitizationLimits } from "../../image-sanitization.js";
 import { resolveSelectedModelCredential } from "../../model-auth-selected-credential.js";
 import { applyAccountModelServiceTiers } from "../../model-catalog-service-tiers.js";
 import { resolveUltrafastFallback } from "../../model-fast-mode.js";
-import { configuredModelSupportsNativeVideo } from "../../model-input.js";
+import { resolveAttemptProviderInput } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
@@ -522,6 +522,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
+  const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
+  if (!providerInput?.includes("audio") && attempt.media?.some((fact) => fact.nativeAudio)) {
+    throw new Error("Choose a model that accepts audio input to send this recording.");
+  }
   const boundaryStreamFn = wrapStreamFnWithMessageTransform(
     streamFn,
     attempt.sessionForkRequest?.cachedReply
@@ -539,6 +543,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       const prepared = await materializeProviderContext({
         ...provider,
         context,
+        supportsNativeAudio: providerInput?.includes("audio") ?? false,
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
         agentWorkspaceDir: attempt.workspaceDir,
@@ -561,14 +566,6 @@ export async function prepareEmbeddedAttemptTransport(input: {
       return prepared;
     },
   );
-  const providerInput = configuredModelSupportsNativeVideo({
-    cfg: attempt.config,
-    provider: attempt.model.provider,
-    modelId: attempt.model.id,
-    api: attempt.model.api,
-  })
-    ? [...attempt.model.input, "video" as const]
-    : undefined;
   let deferredToolEntries: readonly { name: string }[] | undefined;
   let deferredToolNames: ReadonlySet<string> | undefined;
   session.agent.streamFn = (model, context, options) => {

@@ -30,6 +30,7 @@ function isStoredAttachment(value: unknown): value is DurableComposerDraftAttach
   return (
     attachment.blob instanceof Blob &&
     typeof attachment.mimeType === "string" &&
+    (attachment.recordedAudio === undefined || attachment.recordedAudio === true) &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
       attachment.origin === "file")

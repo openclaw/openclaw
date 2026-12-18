@@ -51,3 +51,20 @@ export function matchesImageEntryCapability(params: {
   const capabilities = resolveEffectiveMediaEntryCapabilities(params);
   return capabilities?.includes("image") ?? false;
 }
+
+export function preferredMediaModelRank(
+  entry: MediaUnderstandingModelConfig,
+  preferred: string,
+): number {
+  if (entry.type === "cli" || entry.command) {
+    return preferred === `cli:${entry.command ?? ""}` ? 2 : 0;
+  }
+  const model = entry.model?.trim();
+  if (!model) {
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 2 : 0;
+  }
+  if (preferred === `${entry.provider?.trim() ?? ""}/${model}`) {
+    return 2;
+  }
+  return preferred === model ? 1 : 0;
+}

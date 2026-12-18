@@ -1,7 +1,7 @@
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 
-export function floatToPcm16(samples: Float32Array): Uint8Array {
+export function floatToPcm16(samples: Float32Array): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(samples.length * 2);
   const view = new DataView(bytes.buffer);
   for (let i = 0; i < samples.length; i += 1) {

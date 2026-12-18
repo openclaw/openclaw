@@ -52,6 +52,7 @@ export type OffloadedRef = {
   kind: MediaKind;
   mimeType: string;
   label: string;
+  nativeAudio?: true;
   origin?: MediaFact["origin"];
   sizeBytes: number;
   sourceIndex: number;
@@ -67,6 +68,7 @@ function projectOffloadedMediaFact(ref: OffloadedRef, durable: boolean): MediaFa
     contentType: ref.mimeType,
     kind: ref.kind,
     fileName: ref.label,
+    ...(ref.nativeAudio ? { nativeAudio: true } : {}),
     ...(ref.origin ? { origin: ref.origin } : {}),
     sizeBytes: ref.sizeBytes,
   };
@@ -160,9 +162,16 @@ export function logAttachmentFailure(
 }
 
 export function stripImageMediaMarkers(message: string, refs: readonly OffloadedRef[]): string {
+  return stripAttachmentMarkers(
+    message,
+    refs.filter((ref) => ref.mimeType.startsWith("image/")),
+  );
+}
+
+export function stripAttachmentMarkers(message: string, refs: readonly OffloadedRef[]): string {
   return refs.reduce((projected, ref) => {
-    const marker = ref.mimeType.startsWith("image/") ? `\n[media attached: ${ref.mediaRef}]` : "";
-    const index = marker ? projected.lastIndexOf(marker) : -1;
+    const marker = `\n[media attached: ${ref.mediaRef}]`;
+    const index = projected.lastIndexOf(marker);
     return index < 0
       ? projected
       : projected.slice(0, index) + projected.slice(index + marker.length);

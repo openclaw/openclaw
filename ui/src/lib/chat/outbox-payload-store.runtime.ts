@@ -140,6 +140,7 @@ export async function readOutboxPayload(
         blob: entry.blob,
         mimeType: entry.mimeType,
         ...(entry.origin ? { origin: entry.origin } : {}),
+        ...(entry.recordedAudio === true ? { recordedAudio: true } : {}),
         ...(selectionAnnotation ? { selectionAnnotation } : {}),
         ...(typeof entry.fileName === "string" ? { fileName: entry.fileName } : {}),
         ...(typeof entry.sizeBytes === "number" ? { sizeBytes: entry.sizeBytes } : {}),

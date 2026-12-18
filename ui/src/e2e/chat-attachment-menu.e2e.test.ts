@@ -11,10 +11,13 @@ import {
   createControlUiE2eSuite,
   holdModuleResponse,
 } from "./control-ui-e2e-suite.test-support.ts";
+import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Platform attachment menu",
-  browserLaunchOptions: { args: ["--use-fake-device-for-media-stream"] },
+  browserLaunchOptions: {
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream"],
+  },
 });
 
 type ChatFixture = {
@@ -143,6 +146,87 @@ async function expectPickerAtPlusButton(chooser: FileChooser) {
 }
 
 suite.define(() => {
+  it("records a playable WAV attachment without dictating or sending on stop", async () => {
+    await suite.withPage(
+      { viewport: { width: 400, height: 860 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page);
+        await page.goto(suite.server.baseUrl + "chat");
+        const draft = page.locator(".agent-chat__composer-shell textarea").first();
+        const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
+        const dialog = page.getByRole("dialog", { name: "Record audio" });
+        const preview = page.locator(".chat-attachments-preview audio");
+        const start = async () => {
+          await trigger.press("Enter");
+          await page.getByRole("menuitem", { name: "Record audio" }).press("Enter");
+          await dialog.waitFor();
+          await page.getByRole("timer").waitFor();
+        };
+        await draft.fill("Keep this caption");
+        await start();
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+        await expect
+          .poll(() => trigger.evaluate((button) => button === document.activeElement))
+          .toBe(true);
+        expect(await preview.count()).toBe(0);
+        await start();
+        await page.getByRole("button", { name: "Stop recording" }).press("Enter");
+        await dialog.waitFor({ state: "hidden" });
+        await preview.evaluate((audio: HTMLAudioElement) => audio.play());
+        await expect
+          .poll(() => preview.evaluate((audio: HTMLAudioElement) => audio.currentTime))
+          .toBeGreaterThan(0);
+        expect(await draft.inputValue()).toBe("Keep this caption");
+        expect(await gateway.getRequests("talk.session.create")).toEqual([]);
+        expect(await gateway.getRequests("chat.send")).toEqual([]);
+        await waitForCommittedComposerDraft(
+          page,
+          "chat:v3:agent:main:main\u0000agent:main",
+          "Keep this caption",
+          1,
+        );
+        await page.reload();
+        await preview.waitFor();
+        await page.getByRole("button", { name: "Send message", exact: true }).click();
+        expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+          message: "Keep this caption",
+          attachments: [
+            {
+              type: "audio",
+              origin: "file",
+              fileName: expect.stringMatching(/\.wav$/u),
+              mimeType: "audio/wav",
+              content: expect.stringMatching(/^UklGR/u),
+            },
+          ],
+        });
+      },
+    );
+  });
+
+  it("stages only complete WAV samples within the New Session upload limit", async () => {
+    await suite.withPage(
+      { viewport: { width: 820, height: 860 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, { attachmentMaxBytes: 12_289 });
+        await page.goto(suite.server.baseUrl + "new");
+        await page.getByRole("button", { name: "Add attachment", exact: true }).click();
+        await page.getByRole("menuitem", { name: "Record audio" }).click();
+        const preview = page.locator(".chat-attachments-preview audio");
+        await page.getByText("Recording stopped at the attachment size limit.").waitFor();
+        const size = await preview.evaluate(async (audio: HTMLAudioElement) => {
+          const response = await fetch(audio.src);
+          return (await response.blob()).size;
+        });
+        expect(size).toBe(12_288);
+        await page.getByRole("button", { name: /Remove recording-.*\.wav/u }).click();
+        await preview.waitFor({ state: "detached" });
+        expect(await gateway.getRequests("sessions.create")).toEqual([]);
+      },
+    );
+  });
+
   it("opens the camera when composer capabilities arrive during the click", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, permissions: ["camera"], serviceWorkers: "block" },

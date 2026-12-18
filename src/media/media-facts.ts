@@ -25,6 +25,8 @@ export type MediaFact = {
   durationMs?: number;
   width?: number;
   height?: number;
+  nativeAudio?: true;
+  audioCaption?: string;
   transcribed?: boolean;
   messageId?: string;
   source?: "quote";
@@ -237,6 +239,8 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.durationMs ? { durationMs: fact.durationMs } : {}),
       ...(fact.width ? { width: fact.width } : {}),
       ...(fact.height ? { height: fact.height } : {}),
+      ...(fact.nativeAudio ? { nativeAudio: true } : {}),
+      ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
       ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
@@ -372,6 +376,8 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
+    ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),

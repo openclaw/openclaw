@@ -153,12 +153,13 @@ export function buildInboundMediaNoteProjection(
       : entry.fact,
   );
   const mediaIndexes = visibleEntries.map((entry) => entry.index);
-  const count = visibleEntries.length;
-  const lines = visibleEntries.map((entry, index) =>
+  const described = visibleEntries.filter((entry) => !entry.fact.nativeAudio);
+  const count = described.length;
+  const lines = described.map((entry, index) =>
     formatMediaAttachedLine(entry.fact, index + 1, count),
   );
   if (count > 1) {
     lines.unshift(`[media attached: ${count} files]`);
   }
-  return { text: lines.join("\n"), media, mediaIndexes };
+  return { text: lines.join("\n") || undefined, media, mediaIndexes };
 }

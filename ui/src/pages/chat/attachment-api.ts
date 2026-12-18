@@ -31,7 +31,12 @@ export function buildChatApiAttachments(attachments?: readonly ChatAttachment[])
           throw new Error(t("chat.sendErrors.outboxPayloadMissing"));
         }
         return {
-          type: parsed.mimeType.startsWith("image/") ? "image" : "file",
+          type:
+            attachment.recordedAudio && parsed.mimeType === "audio/wav"
+              ? "audio"
+              : parsed.mimeType.startsWith("image/")
+                ? "image"
+                : "file",
           mimeType: parsed.mimeType,
           fileName: attachment.fileName,
           ...(attachment.origin ? { origin: attachment.origin } : {}),

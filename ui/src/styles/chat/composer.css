@@ -1663,6 +1663,22 @@
   max-width: min(216px, calc(100vw - 64px));
 }
 
+.chat-attachment-thumb--audio {
+  display: grid;
+  align-items: center;
+  width: 300px;
+  max-width: calc(100vw - 80px);
+
+  .chat-attachment-file__name {
+    padding-inline: 12px;
+  }
+
+  audio {
+    width: 100%;
+    height: 32px;
+  }
+}
+
 .chat-attachment-file__icon,
 .chat-attachment-file__preview,
 .chat-browser-annotation-card__preview {

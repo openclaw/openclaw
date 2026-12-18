@@ -103,6 +103,7 @@ it.each(
     mountInputs(props, undefined, true);
     const kind = iosSafari ? "file" : imagesOnly ? "photo" : "media";
     await waitForSolid(() => expect(host.querySelector(`[data-value="${kind}"]`)).not.toBeNull());
+    expect(Boolean(host.querySelector('[data-value="audio"]'))).toBe(!imagesOnly);
     const action = host.querySelector<HTMLButtonElement>(`[data-value="${kind}"]`)!;
     if (iosSafari) {
       expect(

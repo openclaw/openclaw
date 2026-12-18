@@ -32,6 +32,7 @@ export function chatAttachmentDraftSignature(
       attachment.id,
       attachment.mimeType,
       attachment.origin ?? null,
+      attachment.recordedAudio ?? false,
       attachment.fileName ?? "",
       attachment.sizeBytes ?? -1,
       attachment.browserAnnotation ?? null,
