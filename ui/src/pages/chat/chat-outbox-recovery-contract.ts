@@ -27,7 +27,7 @@ export type RecoveryMutationContext = {
   loadDraftStore: () => Promise<typeof import("../../lib/chat/composer-draft-store.runtime.ts")>;
 };
 
-// Solid owns each yielded result; delegators never supply a next() payload.
+// Solid resumes each yield with its promise result, so retain Generator's input default.
 export type RecoveryMutation = (
   context: RecoveryMutationContext,
-) => Generator<Promise<unknown>, "restored" | "discarded" | undefined, never>;
+) => Generator<Promise<unknown>, "restored" | "discarded" | undefined>;
