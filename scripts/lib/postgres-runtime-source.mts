@@ -1,23 +1,53 @@
 import type { PostgresCatalogTable } from "../../src/infra/database-engine/postgres-catalog.ts";
 
+function renderCatalog(tables: readonly PostgresCatalogTable[]) {
+  const factories = new Map<string, string>();
+  const renderColumn = (column: PostgresCatalogTable["columns"][number]) => {
+    const { name, type, nullable } = column;
+    const literal = JSON.stringify(column, null, 2);
+    const shape = { type, nullable, identity: false, default: null };
+    if (literal !== JSON.stringify({ name, ...shape }, null, 2)) {
+      return literal;
+    }
+    const factory = nullable ? "nullableColumn" : "requiredColumn";
+    factories.set(
+      factory,
+      `const ${factory} = (name: string, type: string) => ({ name, type, nullable: ${nullable}, identity: false, default: null });`,
+    );
+    return `${factory}(${JSON.stringify(name)}, ${JSON.stringify(type)})`;
+  };
+  const tableSources = tables.map((table) => {
+    const fields = Object.entries(table).map(([key, value]) => {
+      const source =
+        key === "columns"
+          ? `[${table.columns.map(renderColumn).join(",\n")}]`
+          : JSON.stringify(value, null, 2);
+      return `${JSON.stringify(key)}: ${source}`;
+    });
+    return `{${fields.join(",\n")}}`;
+  });
+  return {
+    declarations: [...factories.values()].join("\n"),
+    source: `postgresCatalogFacts([${tableSources.join(",\n")}])`,
+  };
+}
+
 export function generatePostgresRuntimeSource(
   exportName: string,
   values: Record<string, unknown>,
   catalogTables?: readonly PostgresCatalogTable[],
 ): string {
-  const initializers: [string, string][] = Object.entries(values).map(([key, value]) => [
+  const initializers: [string, string, string?][] = Object.entries(values).map(([key, value]) => [
     key,
     JSON.stringify(value, null, 2),
   ]);
   if (catalogTables) {
-    initializers.push([
-      "expectedCatalog",
-      `postgresCatalogFacts(${JSON.stringify(catalogTables, null, 2)})`,
-    ]);
+    const catalog = renderCatalog(catalogTables);
+    initializers.push(["expectedCatalog", catalog.source, catalog.declarations]);
   }
   const fields = initializers.map(
-    ([key, initializer]) => `
-  get ${key}() {
+    ([key, initializer, declarations = ""]) => `
+  get ${key}() {${declarations}
     const value = ${initializer};
     Object.defineProperty(this, ${JSON.stringify(key)}, {
       value,
