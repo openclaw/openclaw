@@ -38,4 +38,12 @@ describe("safeJsonStringify", () => {
     obj.self = obj;
     expect(safeJsonStringify(obj)).toBeNull();
   });
+
+  it("returns null for top-level undefined instead of undefined", () => {
+    expect(safeJsonStringify(undefined)).toBeNull();
+  });
+
+  it("returns null for a top-level symbol instead of undefined", () => {
+    expect(safeJsonStringify(Symbol("x"))).toBeNull();
+  });
 });
