@@ -3403,7 +3403,7 @@ const prProtectedRuntimeTestFiles: readonly string[] = [
   "test/scripts/check-cli-bootstrap-imports.test.ts",
   "test/scripts/check-extension-package-tsc-boundary.test.ts",
   "test/scripts/check-lint-disables.test.ts",
-  "test/scripts/check-openclaw-installed-package-budget.test.ts",
+  "test/scripts/measure-installed-package.test.ts",
   "test/scripts/check-openclaw-package-tarball-control-ui.test.ts",
   "test/scripts/check-openclaw-package-tarball.bundled-mcp.test.ts",
   "test/scripts/check-openclaw-package-tarball.test.ts",

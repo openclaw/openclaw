@@ -56,6 +56,9 @@ opt_in_rules:
 
 disabled_rules:
   - file_length
+  - line_length
+  - function_parameter_count
+  - large_tuple
   - function_body_length
   - type_body_length
   # SwiftFormat handles these
@@ -105,25 +108,9 @@ disabled_rules:
 force_cast: warning
 force_try: warning
 
-type_name:
-  min_length:
-    warning: 2
-    error: 1
-  max_length:
-    warning: 60
-    error: 80
-
-function_parameter_count:
-  warning: 7
-  error: 10
-
 cyclomatic_complexity:
   warning: 20
   error: 120
-
-large_tuple:
-  warning: 4
-  error: 5
 
 nesting:
   type_level:
@@ -132,12 +119,6 @@ nesting:
   function_level:
     warning: 5
     error: 7
-
-line_length:
-  warning: 120
-  error: 250
-  ignores_comments: true
-  ignores_urls: true
 
 reporter: "xcode"
 

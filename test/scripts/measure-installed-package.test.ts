@@ -1,15 +1,12 @@
 import { linkSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import {
-  evaluateInstalledPackageBudget as evaluateBudget,
-  measureInstalledPackageTree as measureTree,
-} from "../../scripts/check-openclaw-installed-package-budget.mts";
+import { measureInstalledPackageTree as measureTree } from "../../scripts/measure-installed-package.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 function fixture(manifest?: string) {
-  const root = tempDirs.make("openclaw-installed-budget-");
+  const root = tempDirs.make("openclaw-installed-tree-");
   if (manifest !== undefined) {
     writeFileSync(path.join(root, "package.json"), manifest);
   }
@@ -96,12 +93,4 @@ it("rejects a file or symlink root, including a trailing separator", async () =>
   for (const invalidRoot of [manifest, link, `${link}${path.sep}`]) {
     await expect(measureTree(invalidRoot)).rejects.toThrow("root must be a real directory");
   }
-});
-
-it.each([
-  { entries: 5, bytes: 10, exceeded: [] },
-  { entries: 6, bytes: 10, exceeded: ["entries"] },
-  { entries: 5, bytes: 11, exceeded: ["bytes"] },
-])("enforces inclusive budgets ($entries, $bytes)", ({ entries, bytes, exceeded }) => {
-  expect(evaluateBudget({ entries, bytes }, { entries: 5, bytes: 10 })).toEqual(exceeded);
 });
