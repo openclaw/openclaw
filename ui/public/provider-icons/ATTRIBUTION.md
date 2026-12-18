@@ -32,6 +32,16 @@ activity icon and the opaque white package tile.
 
 The name and mark remain the property of Abliteration AI, Inc.
 
+## Atlara icon
+
+`ProviderIcon-atlara.svg` is the official Atlara mark, contributed by the Atlara
+team with permission to use it here. It is a single monochrome path in
+`currentColor`, so it renders on both light and dark themes. The same mark
+supplies the plugin activity icon and, in dark ink centered at 76% on opaque
+white, the package tile.
+
+The name and mark remain the property of Atlara.
+
 ## Particle icon
 
 `ProviderIcon-particle.svg` uses the official Particle symbol from the inline

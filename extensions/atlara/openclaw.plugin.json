@@ -1,0 +1,255 @@
+{
+  "id": "atlara",
+  "categories": [
+    "models"
+  ],
+  "activation": {
+    "onStartup": false
+  },
+  "enabledByDefault": true,
+  "providers": [
+    "atlara"
+  ],
+  "providerEndpoints": [
+    {
+      "endpointClass": "atlara-native",
+      "hosts": [
+        "api.atlara.ai"
+      ]
+    }
+  ],
+  "setup": {
+    "providers": [
+      {
+        "id": "atlara",
+        "envVars": [
+          "ATLARA_API_KEY"
+        ]
+      }
+    ]
+  },
+  "providerAuthChoices": [
+    {
+      "provider": "atlara",
+      "method": "api-key",
+      "choiceId": "atlara-api-key",
+      "appGuidedSecret": true,
+      "choiceLabel": "Atlara API key",
+      "groupId": "atlara",
+      "groupLabel": "Atlara",
+      "groupHint": "API key",
+      "optionKey": "atlaraApiKey",
+      "cliFlag": "--atlara-api-key",
+      "cliOption": "--atlara-api-key <key>",
+      "cliDescription": "Atlara API key"
+    }
+  ],
+  "modelCatalog": {
+    "discovery": {
+      "atlara": "refreshable"
+    },
+    "providers": {
+      "atlara": {
+        "baseUrl": "https://api.atlara.ai/v1",
+        "api": "openai-completions",
+        "defaultModel": "DeepSeek-V4.1-Flash",
+        "models": [
+          {
+            "id": "GLM-5.3",
+            "name": "GLM 5.3",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "contextWindow": 1000000,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 0.624,
+              "output": 2.6,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
+            "id": "DeepSeek-V4.1-Flash",
+            "name": "DeepSeek V4.1 Flash",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 1000000,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 0.156,
+              "output": 0.468,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
+            "id": "deepseek/deepseek-v4-pro",
+            "name": "DeepSeek V4 Pro",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "contextWindow": 1048576,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 0.4576,
+              "output": 0.9048,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
+            "id": "NVIDIA-Nemotron-3-Ultra-550B-A55B",
+            "name": "Nemotron 3 Ultra 550B A55B",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "contextWindow": 256000,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 0.52,
+              "output": 2.288,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
+            "id": "qwen3.5:122b",
+            "name": "Qwen3.5 122B A10B",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 262144,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 0.312,
+              "output": 1.248,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
+            "id": "moonshotai/kimi-k3.1-pro",
+            "name": "Kimi K3.1 Pro",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 1048576,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 2.08,
+              "output": 10.4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
+            "id": "gemma4:26b",
+            "name": "Gemma 4 26B A4B",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 262144,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 0.104,
+              "output": 0.208,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          },
+          {
+            "id": "meta-llama/llama-4-maverick",
+            "name": "Llama 4 Maverick",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "contextWindow": 1048576,
+            "maxTokens": 32768,
+            "cost": {
+              "input": 0.156,
+              "output": 0.624,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "compat": {
+              "supportsDeveloperRole": false,
+              "supportsReasoningEffort": false,
+              "supportsUsageInStreaming": true,
+              "supportsStrictMode": false,
+              "maxTokensField": "max_tokens"
+            }
+          }
+        ]
+      }
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

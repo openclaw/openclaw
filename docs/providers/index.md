@@ -34,6 +34,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [Anthropic (API + Claude CLI)](/providers/anthropic)
 - [Arcee AI (Trinity models)](/providers/arcee)
 - [Architect Inference](/providers/architect-inference)
+- [Atlara](/providers/atlara)
 - [Azure Speech](/providers/azure-speech)
 - [Baseten (Inkling + Model APIs)](/providers/baseten)
 - [BytePlus (International)](/concepts/model-providers#byteplus-international)

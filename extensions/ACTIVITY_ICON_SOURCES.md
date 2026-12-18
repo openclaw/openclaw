@@ -18,6 +18,7 @@ The following defaults reuse the corresponding files in [`ui/public/provider-ico
 | `anthropic-vertex`      | `ProviderIcon-claude.svg`       |
 | `arcee`                 | `ProviderIcon-arcee.svg`        |
 | `azure-speech`          | `ProviderIcon-microsoft.svg`    |
+| `atlara`                | `ProviderIcon-atlara.svg`       |
 | `baseten`               | `ProviderIcon-baseten.svg`      |
 | `byteplus`              | `ProviderIcon-byteplus.svg`     |
 | `cerebras`              | `ProviderIcon-cerebras.svg`     |

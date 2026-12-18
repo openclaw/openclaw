@@ -117,6 +117,14 @@ it.each<[NodeJS.ProcessEnv, string[]]>([
   expect(webEnvOwners({ env })).toEqual(expected);
 });
 
+it("maps ATLARA_API_KEY to the Atlara install and nothing else", () => {
+  expect(resolveInstall(findPackage("@openclaw/atlara-provider")!)?.npmSpec).toBe(
+    "@openclaw/atlara-provider",
+  );
+  expect(providerEnvOwners({ ATLARA_API_KEY: "synthetic-key" })).toEqual(["atlara"]);
+  expect(providerEnvOwners({ PARTICLE_API_KEY: "synthetic-key" })).toEqual(["particle"]);
+});
+
 it("maps env-only provider credentials to external installs", () => {
   const env = { GROQ_API_KEY: "groq-key", MODELSTUDIO_API_KEY: "qwen-key" };
   expect(providerEnvOwners(env)).toEqual(["groq", "qwen"]);
