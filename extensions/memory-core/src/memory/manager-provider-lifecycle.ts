@@ -408,9 +408,12 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       if (!bootstrapRetryDue && !this.provider?.weightsChanged?.aborted) {
         await this.fallbackProviderInitPromise?.catch(() => undefined);
         signal?.throwIfAborted();
-        return;
+        if (this.providerInitialized) {
+          return;
+        }
+      } else {
+        this.resetProviderInitializationForRetry();
       }
-      this.resetProviderInitializationForRetry();
     }
     if (this.settings.provider === "none") {
       this.applyProviderResult({
@@ -753,7 +756,8 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
       try {
         await this.probeEmbeddingProvider(this.provider, this.providerRuntime, signal);
         signal?.throwIfAborted();
-        await this.forgetEmbeddingRefusal();
+        await this.forgetEmbeddingRefusal(signal);
+        signal?.throwIfAborted();
         return this.cacheProbeResult({ ok: true });
       } catch (err) {
         signal?.throwIfAborted();

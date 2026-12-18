@@ -272,46 +272,57 @@ describe("memory index", () => {
     },
   );
 
-  it("reinitializes for an uncancelled sync sharing a cancelled probe's setup", async () => {
-    const { manager, fields } = await syncedManager({ provider: "openai" });
-    const providerId = fields.provider?.id;
-    assert.ok(providerId, "Expected the initialized fixture provider");
-    const releaseProviderClose = holdProviderClose();
-    fields.resetProviderInitializationForRetry();
-    const joined = createDeferred<void>();
-    const ensure = fields.ensureProviderInitialized.bind(fields);
-    vi.spyOn(fields, "ensureProviderInitialized").mockImplementation((options) => {
-      const pending = ensure(options);
-      if (!options?.signal) {
-        joined.resolve();
-      }
-      return pending;
-    });
-    const controller = new AbortController();
-    const cancelled = new Error("Probe cancelled during shared setup");
-    const probe = manager.probeEmbeddingAvailability({ signal: controller.signal });
-    const sync = manager.sync({ reason: "cli" });
-    void probe.catch(() => undefined);
-    void sync.catch(() => undefined);
-    try {
-      await joined.promise;
-      controller.abort(cancelled);
-      releaseProviderClose();
-      await expect(probe).rejects.toBe(cancelled);
-      await expect(sync).resolves.toBeUndefined();
-      expect(manager.getCachedEmbeddingAvailability()).toBeNull();
-      expect(await manager.statusAsync()).toMatchObject({
-        provider: providerId,
-        custom: { providerState: { mode: "active" } },
+  it.each(["probe", "fallback"] as const)(
+    "reinitializes for an uncancelled sync sharing a cancelled %s setup",
+    async (mode) => {
+      const { manager, fields } = await syncedManager({
+        provider: "openai",
+        fallback: mode === "fallback" ? "fallback-provider" : "none",
       });
-      expect(await manager.search("zebra")).toEqual(
-        expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]),
-      );
-    } finally {
-      releaseProviderClose();
-      await Promise.allSettled([probe, sync]);
-    }
-  });
+      const providerId = fields.provider?.id;
+      assert.ok(providerId, "Expected the initialized fixture provider");
+      const releaseProviderClose = holdProviderClose();
+      if (mode === "probe") {
+        fields.resetProviderInitializationForRetry();
+      }
+      const joined = createDeferred<void>();
+      const ensure = fields.ensureProviderInitialized.bind(fields);
+      vi.spyOn(fields, "ensureProviderInitialized").mockImplementation((options) => {
+        const pending = ensure(options);
+        if (!options?.signal) {
+          joined.resolve();
+        }
+        return pending;
+      });
+      const controller = new AbortController();
+      const cancelled = new Error("Owner cancelled during shared setup");
+      const setup =
+        mode === "probe"
+          ? manager.probeEmbeddingAvailability({ signal: controller.signal })
+          : fields.activateFallbackProvider("provider failed", controller.signal);
+      const sync = manager.sync({ reason: "cli" });
+      void setup.catch(() => undefined);
+      void sync.catch(() => undefined);
+      try {
+        await joined.promise;
+        controller.abort(cancelled);
+        releaseProviderClose();
+        await expect(setup).rejects.toBe(cancelled);
+        await expect(sync).resolves.toBeUndefined();
+        expect(manager.getCachedEmbeddingAvailability()).toBeNull();
+        expect(await manager.statusAsync()).toMatchObject({
+          provider: providerId,
+          custom: { providerState: { mode: "active" } },
+        });
+        expect(await manager.search("zebra")).toEqual(
+          expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]),
+        );
+      } finally {
+        releaseProviderClose();
+        await Promise.allSettled([setup, sync]);
+      }
+    },
+  );
 
   it("retries failed provider retirement before fallback initialization", async () => {
     const { fields } = await syncedManager({ fallback: "fallback-provider" });

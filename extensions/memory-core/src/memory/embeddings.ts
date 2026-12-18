@@ -159,6 +159,7 @@ export async function createEmbeddingProvider(
       provider,
     });
   } catch (primaryErr) {
+    options.signal?.throwIfAborted();
     if (primaryErr instanceof MemoryManagerReloadError) {
       throw primaryErr;
     }
@@ -188,6 +189,7 @@ export async function createEmbeddingProvider(
           fallbackReason: reason,
         };
       } catch (fallbackErr) {
+        options.signal?.throwIfAborted();
         if (fallbackErr instanceof MemoryManagerReloadError) {
           throw fallbackErr;
         }
