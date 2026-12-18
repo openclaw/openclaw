@@ -56,10 +56,10 @@ different connections; choose the one you have.
 Select the saved connection and let onboarding's verification finish. If you
 already saved a sign-in, reuse it rather than importing the key again.
 If your Gateway is already running, use **Settings → Models → Set API key**;
-the [running Gateway import](/cli/models#auth-profiles) is the terminal option.
+the [running Gateway import](/cli/models#running-gateway) is the terminal option.
 
 Already using the 1Password CLI? The
-[advanced offline import recipe](#advanced-1password-cli-import) reads one
+[advanced import recipe](#advanced-1password-cli-import) reads one
 field into OpenClaw's credential store. It is optional; you do not need to give
 the agent access to your password manager to enter a key.
 
@@ -148,11 +148,14 @@ machine state separate from a reusable settings patch.
 
 ## Advanced: 1Password CLI import
 
-The named-profile example below is for **OpenAI API keys** and runs **only
-while the local Gateway is stopped**. Use Bash on the Gateway host to read
-the key with the 1Password CLI. On a fresh state directory, first run
-`openclaw setup --baseline` and continue only if it succeeds. On an existing
-state directory with a stopped Gateway, skip the baseline step.
+Use Bash on the Gateway host to import an **OpenAI API key** from 1Password
+into the named profile `openai:setup`. A running Gateway that supports named
+profiles can save the key without a restart. If the CLI reports that your
+Gateway is too old for this operation, stop it and retry the same command
+offline, then start the Gateway again.
+
+On a fresh state directory, first run `openclaw setup --baseline` and continue
+only if it succeeds. Skip this step on an existing state directory.
 Baseline writes setup state and can create the default proactive automation;
 it is not a read-only credential check. Inspect `openclaw agents list` for the
 actual agent ID, and replace the `op://` reference with one field you may read.
