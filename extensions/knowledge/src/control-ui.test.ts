@@ -211,7 +211,12 @@ it.each([
   },
 );
 
-it("imports into every agent’s own session and refuses a partial upgrade", async () => {
+it.each([
+  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
+  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+])("describes partial import failures ($name)", async (scenario) => {
+  const { name, identityName, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
@@ -243,7 +248,13 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
         ok: true,
         result:
           params.actionId === "stores_snapshot"
-            ? { agents: ["ember", "birch"].map((id) => ({ id, name: id, binding: `agent:${id}` })) }
+            ? {
+                agents: ["ember", "birch"].map((id) => ({
+                  id,
+                  name: id === "birch" ? snapshotName : id,
+                  binding: `agent:${id}`,
+                })),
+              }
             : { missing: [] },
       };
     }
@@ -282,12 +293,15 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
   const target = Object.assign({}, host, {
     request,
     connection: { ...host.connection, canWrite: true, canAdmin: true },
-    agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
+    agents: {
+      ...host.agents,
+      rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
+    },
     sessions: { ...host.sessions, create },
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,
@@ -339,7 +353,7 @@ it.each(["agent:ember", "named:previous"])(
       false,
     );
     expect(create).not.toHaveBeenCalled();
-    await expect(run).rejects.toThrow(/project access/);
+    await expect(run).rejects.toThrow(/^An agent already has project access\./);
   },
 );
 
