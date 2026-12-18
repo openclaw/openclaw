@@ -12,12 +12,15 @@ import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { acquireNativeMcpServer, nativeMcpRuntimeBindings } from "./native-mcp-runtime.js";
 import { recordAgentCleanupFailure } from "./run-cleanup-timeout.js";
 
-async function loadCurrentCatalog(part: SessionMcpRuntime): Promise<McpToolCatalog> {
+async function loadCurrentCatalog(
+  part: SessionMcpRuntime,
+  options: Parameters<SessionMcpRuntime["getCatalog"]>[0],
+): Promise<McpToolCatalog> {
   if (part.retiredCatalog) {
     return part.retiredCatalog;
   }
   try {
-    const catalog = await part.getCatalog();
+    const catalog = await part.getCatalog(options);
     return part.retiredCatalog ?? catalog;
   } catch (error) {
     if (part.retiredCatalog) {
@@ -101,7 +104,7 @@ export function createCombinedSessionMcpRuntime(params: {
         (part.retiredCatalog ?? part.peekCatalog()) === mergedSourceCatalogs?.[index],
     );
 
-  const loadCatalog = async (): Promise<McpToolCatalog> => {
+  const loadCatalog: SessionMcpRuntime["getCatalog"] = async (options) => {
     if (cachedCatalog && !cachedCatalog.diagnostics?.length && cachedCatalogIsCurrent()) {
       return cachedCatalog;
     }
@@ -114,7 +117,7 @@ export function createCombinedSessionMcpRuntime(params: {
         firstError,
         hasError,
       } = await runTasksWithConcurrency({
-        tasks: parts.map((part) => () => loadCurrentCatalog(part)),
+        tasks: parts.map((part) => () => loadCurrentCatalog(part, options)),
         limit: 6,
         errorMode: "continue",
       });
