@@ -268,7 +268,7 @@ export async function prepareOpenClawIdTunnelPrincipal(
 }
 
 export function recordOpenClawIdTunnelActivity(principal: OpenClawIdTunnelPrincipal): void {
-  if (!browserChannelGuard(principal) && isOpenClawIdTunnelPrincipalCurrent(principal)) {
+  if (isOpenClawIdTunnelPrincipalCurrent(principal)) {
     recordActivity?.(principal.peerKey);
   }
 }
