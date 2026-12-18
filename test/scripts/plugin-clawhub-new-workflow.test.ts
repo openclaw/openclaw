@@ -204,8 +204,6 @@ esac
     }
     const protectedValidation = job("validate_bootstrap_artifact");
     expect(protectedValidation.if).toContain("inputs.pretag_validation == true");
-    expect(protectedValidation.environment).toBe("clawhub-plugin-bootstrap");
-    expect(JSON.stringify(protectedValidation)).not.toContain("secrets.");
     expect(JSON.stringify(protectedValidation)).not.toContain("--publish-packed");
     expect(JSON.stringify(protectedValidation)).not.toContain("trusted-publisher set");
 

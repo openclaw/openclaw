@@ -1271,6 +1271,16 @@ const configs: UserConfig[] = [
                     }
                   }
                 }
+                // Schema catalogs are emitted while transforming, before their readers are dropped.
+                const code = chunks.filter((chunk) => live.has(chunk.fileName)).map((c) => c.code);
+                for (const name of Object.keys(bundle)) {
+                  if (
+                    name.startsWith("assets/sqlite-schema/") &&
+                    !code.some((source) => source.includes(path.posix.basename(name)))
+                  ) {
+                    delete bundle[name];
+                  }
+                }
               },
             } satisfies TsdownPlugin,
           ],

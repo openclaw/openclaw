@@ -103,6 +103,30 @@ describe("session descriptor reads", () => {
     expect(h.read).toHaveBeenCalledOnce();
   });
 
+  it("skips unchanged ancestor references when updating saved details", async () => {
+    const first = await h.sessions.describe({ key });
+    let reads = 0;
+    const child = { ...initial, key: "agent:main:child", sessionId: "child", spawnedBy: key };
+    const reference = {
+      get key() {
+        reads += 1;
+        return key;
+      },
+      sessionId: initial.sessionId,
+      revision: "unchanged",
+      snapshotAt: 2,
+    };
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      session: child,
+      ancestorSessions: [],
+      ancestorSessionRefs: [reference],
+    });
+    expect(reads).toBe(0);
+    expect(await h.sessions.describe({ key })).toEqual(first);
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
   it("checks descriptor agents only for matching session keys", async () => {
     const globalRow = { ...initial, key: "global", kind: "global" as const, agentId: "work" };
     h.setRow(globalRow);

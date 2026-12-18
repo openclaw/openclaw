@@ -1,3 +1,4 @@
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   getMemoryEmbeddingProvider,
   type MemoryEmbeddingProvider,
@@ -5,7 +6,6 @@ import {
   type MemoryEmbeddingProviderCreateOptions,
   type MemoryEmbeddingProviderRuntime,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
-import { formatErrorMessage } from "../dreaming-shared.js";
 import { MemoryManagerReloadError } from "./lifecycle.js";
 import {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE,

@@ -523,21 +523,26 @@ export function createSessionRowSelection(
       ignoreSharedPins = false,
     ) {
       assertCanonical();
-      if (!candidates && !partitions) {
-        partitions = Array.from({ length: 128 }, (_, index) => ({
-          archived: index >= 64,
-          revision: {},
-          activityFacetRevision: {},
-          entries: new Map<string, SessionEntryPair>(),
-        }));
-        for (const [key, target] of winners) {
-          partitionFor(key, target)!.entries.set(key, target.pair);
-        }
-      }
       return {
         configuredAgentIds,
         sharedPinRank,
-        partitions: candidates ? undefined : partitions,
+        get partitions() {
+          if (candidates) {
+            return undefined;
+          }
+          if (!partitions) {
+            partitions = Array.from({ length: 128 }, (_, index) => ({
+              archived: index >= 64,
+              revision: {},
+              activityFacetRevision: {},
+              entries: new Map<string, SessionEntryPair>(),
+            }));
+            for (const [key, target] of winners) {
+              partitionFor(key, target)!.entries.set(key, target.pair);
+            }
+          }
+          return partitions;
+        },
         entries(this: void, archived: SessionsListParams["archived"]) {
           const orderKey = `${sortBy}:${archived ?? false}:${ignoreSharedPins}`;
           let entries = !candidates && sortBy && orders.get(orderKey)?.entries;

@@ -945,8 +945,7 @@ a:where(
     .chat-thinking a,
     .sidebar-markdown a,
     .markdown a,
-    .markdown-body a,
-    .dreams-diary__para a
+    .markdown-body a
   ):not(:where(.btn, [role="button"], .chat-assistant-attachment-card__action)) {
   text-decoration: underline;
 }
@@ -1160,16 +1159,6 @@ textarea,
 
 .skeleton-line--long {
   width: 85%;
-}
-
-@keyframes pulse-subtle {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.7;
-  }
 }
 
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {

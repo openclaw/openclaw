@@ -16,6 +16,7 @@ import { isPluginSourceAcquisitionError } from "./plugin-instance-error.js";
 import { bindPluginInstanceModuleLoader } from "./plugin-instance-module-loader.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { resolveBundledPluginStateOperationCapture } from "./plugin-state-operation-module-loader.js";
+import { preparePluginLoaderAliases } from "./sdk-alias.js";
 
 export class PluginSetupPreparationRequiredError extends Error {
   constructor(
@@ -192,6 +193,11 @@ export async function preparePluginSetupModuleLoader(
       }
       const { preparePluginGenerationArtifact } = await import("./plugin-generation-worker.js");
       assertCurrent();
+      const hostRoot =
+        preparePluginLoaderAliases({
+          modulePath: source,
+          moduleUrl: import.meta.url,
+        }).packageRoot ?? undefined;
       if (options.configRepairOnly) {
         const { isPackageLocalConfigRepair } = await import("./doctor-config-repair-source.js");
         assertCurrent();
@@ -199,6 +205,7 @@ export async function preparePluginSetupModuleLoader(
           rootDir,
           source: rootDir,
           standalone: true,
+          hostRoot,
         });
         assertCurrent();
         if (!isPackageLocalConfigRepair(prepared.artifact, source)) {
@@ -208,12 +215,13 @@ export async function preparePluginSetupModuleLoader(
           assertCurrent();
         }
       }
-      prepared ??= await preparePluginGenerationArtifact(
-        capture ??
+      prepared ??= await preparePluginGenerationArtifact({
+        ...(capture ??
           (options.stateOperations === false
             ? { rootDir, source: [source, rootDir], standalone: true }
-            : { rootDir, source }),
-      );
+            : { rootDir, source })),
+        hostRoot,
+      });
       assertCurrent();
       if (cache.setupModules.has(key)) {
         await prepared.artifact.disposeAsync();

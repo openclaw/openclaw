@@ -199,7 +199,7 @@ longer package exports: `agent-runtime-test-contracts`,
 `ssrf-runtime-internal` is a JavaScript-only host runtime reserved for exact
 trusted local-service plugins; it is not a public plugin authoring API.
 
-The private-local `session-key-runtime` provides pure cron/dreaming session-key
+The private-local `session-key-runtime` provides cron and historical session-key
 classification and usage-counted transcript filename parsing. Bundled memory
 readers use it without loading session storage, artifact cleanup, or archive
 compression. Filename parsing shares a pure grammar with the artifact helpers.
@@ -638,7 +638,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | Subpath | Key exports |
     | --- | --- |
     | `plugin-sdk/memory-core-host-embedding-registry` | Private-local after July 2026; Lightweight memory embedding provider registry helpers |
-    | `plugin-sdk/memory-core-host-engine-curated` | Private-local focused curated-memory annotation parsing for doctor and promotion paths |
+    | `plugin-sdk/memory-core-host-engine-curated` | Private-local helper for extracting project keys from curated memory entries |
     | `plugin-sdk/memory-core-host-engine-foundation` | Memory host foundation engine exports |
     | `plugin-sdk/memory-core-host-engine-fs` | Private-local filesystem, file classification, and extra-path selection helpers for memory workers and doctor migrations; excludes index, database, and embedding runtimes |
     | `plugin-sdk/memory-core-host-engine-embeddings` | Private-local after July 2026; Memory host embedding contracts and batch/remote helpers. Providers register through the generic embedding provider API. |

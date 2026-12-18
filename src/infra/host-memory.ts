@@ -91,10 +91,7 @@ function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): Process
     if (directory === view?.leaf) {
       continue;
     }
-    const limit = Math.min(
-      readCgroupV2Number(directory, "memory.high", view?.overmounts) ?? Infinity,
-      readCgroupV2Number(directory, "memory.max", view?.overmounts) ?? Infinity,
-    );
+    const limit = readCgroupV2Limit(directory, view?.overmounts);
     if (!Number.isFinite(limit)) {
       continue;
     }
@@ -113,6 +110,19 @@ function readProcessMemoryIn(view: ReturnType<typeof readCgroupV2View>): Process
 
 export function readProcessMemory(): ProcessMemory {
   return readProcessMemoryIn(readProcessCgroupV2View());
+}
+
+export function readProcessMemoryLimitBytes(): number {
+  const view = readProcessCgroupV2View();
+  if (!view?.verified) {
+    return process.constrainedMemory();
+  }
+  const processLimit = view.delegated ? readLibuvMemoryRlimit() : process.constrainedMemory();
+  let limit = processLimit || Infinity;
+  for (const directory of view.directories) {
+    limit = Math.min(limit, readCgroupV2Limit(directory, view.overmounts));
+  }
+  return Number.isFinite(limit) ? limit : processLimit;
 }
 
 export function isMemoryPressureHigh(): boolean {
@@ -266,6 +276,13 @@ function readCgroupV2Number(
   return value !== undefined && /^\d+$/u.test(value) ? Number(value) : undefined;
 }
 
+function readCgroupV2Limit(directory: string, overmounts?: ReadonlySet<string>): number {
+  return Math.min(
+    readCgroupV2Number(directory, "memory.high", overmounts) ?? Infinity,
+    readCgroupV2Number(directory, "memory.max", overmounts) ?? Infinity,
+  );
+}
+
 function readLibuvMemoryRlimit() {
   const [major = 0, minor = 0, patch = 0] = process.versions.uv.split(".").map(Number);
   let limit = Infinity;
@@ -355,10 +372,7 @@ function isCgroupV2AncestorPressured(view: ReturnType<typeof readCgroupV2View>):
     if (directory === view.leaf) {
       return false;
     }
-    const limit = Math.min(
-      readCgroupV2Number(directory, "memory.high", view.overmounts) ?? Infinity,
-      readCgroupV2Number(directory, "memory.max", view.overmounts) ?? Infinity,
-    );
+    const limit = readCgroupV2Limit(directory, view.overmounts);
     if (!Number.isFinite(limit)) {
       return false;
     }

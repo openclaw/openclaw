@@ -388,18 +388,21 @@ describe("streamWithIdleTimeout", () => {
     }
   });
 
-  it.each(["structural", "notified", "guarded", "skew"] as const)(
+  it.each(["silent", "structural", "notified", "guarded", "skew"] as const)(
     "restores the full idle budget after pre-stream tool activity (%s)",
     async (progress) => {
       const notified = progress === "notified" || progress === "guarded";
-      const chunks = !notified
-        ? ([
-            [10, "first"],
-            [55, "second"],
-            [100, "third"],
-            [145, "fourth"],
-          ] as const)
-        : ([[80, "late"]] as const);
+      const chunks =
+        progress === "silent"
+          ? []
+          : !notified
+            ? ([
+                [10, "first"],
+                [55, "second"],
+                [100, "third"],
+                [145, "fourth"],
+              ] as const)
+            : ([[80, "late"]] as const);
       vi.advanceTimersByTime(1);
       notifyToolActivity(TEST_RUN);
       vi.advanceTimersByTime(20);
@@ -415,7 +418,18 @@ describe("streamWithIdleTimeout", () => {
         guardFirstEvent: progress === "guarded",
       });
       const iterator = (await watched.stream)[Symbol.asyncIterator]();
-      if (notified) {
+      if (progress === "silent") {
+        const next = iterator.next().catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(49);
+        expect(watched.onTimeout).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(watched.onTimeout).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ name: "LlmIdleTimeoutError" }),
+        );
+        expect(watched.signal()?.aborted).toBe(true);
+        expect(await next).toBe(watched.onTimeout.mock.calls[0]?.[0]);
+        source.end(makeAgentAssistantMessage({ content: [], stopReason: "aborted" }));
+      } else if (notified) {
         const next = iterator.next();
         setTimeout(() => notifyLlmRequestActivity(watched.signal()), 20);
         setTimeout(() => notifyLlmRequestActivity(watched.signal()), 40);

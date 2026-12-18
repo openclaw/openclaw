@@ -236,6 +236,7 @@ export async function prepareClonedWorktreeIndex(
     apfsCloneCompletedAtMs?: number;
     sourceOnly?: boolean;
     checkoutBudget?: Pick<GitCommandOptions, "timeoutMs" | "killGraceMs">;
+    refresh: boolean;
   },
   options: WorktreeFilesystemOptions,
 ): Promise<void> {
@@ -279,6 +280,9 @@ export async function prepareClonedWorktreeIndex(
       },
     );
   });
+  if (!params.refresh) {
+    return;
+  }
   const gitOptions = {
     idleIoPriority: options.idleIoPriority,
     signal: options.signal,

@@ -267,7 +267,7 @@ Old notes gradually lose ranking weight so recent information surfaces first.
 With the default 30-day half-life, a note from last month scores at 50% of its
 original weight, while retaining its pre-decay eligibility. `MEMORY.md`, `USER.md`, and undated files under `memory/`
 remain evergreen. Dated `YYYY-MM-DD.md` and `YYYY-MM-DD-<slug>.md` files decay
-at any depth, including session-memory notes and nested dreaming reports.
+at any depth, including session-memory notes.
 
 Session transcript hits use the source activity timestamp captured during
 indexing. Retained transcript archives use their indexed file modification

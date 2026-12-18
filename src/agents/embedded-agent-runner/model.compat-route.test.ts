@@ -128,6 +128,40 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("keeps catalog tool exclusion through a same-route thinking override", async () => {
+    const fixture = createCatalogFixture(catalogRoute, configuredModel.id, {
+      reasoning: true,
+      compat: { supportsTools: false },
+    });
+    const source = providerConfig(catalogRoute, [
+      { ...configuredModel, reasoning: true, compat: { thinkingLevels: ["off", "high"] } },
+    ]);
+    const { acquireEffectiveToolInventoryRuntimeModelContext } =
+      await import("../tools-effective-inventory.js");
+    await withPluginRuntimeGenerationScope(
+      { metadataSnapshot: fixture.metadataSnapshot },
+      async () => {
+        for (const cfg of configVariants(source, fixture)) {
+          const live = await resolveModelAsync(provider, configuredModel.id, undefined, cfg, {
+            ...createResolutionOptions(cfg, fixture),
+            skipProviderRuntimeHooks: true,
+          });
+          expect(live.model?.compat).toMatchObject({
+            supportsTools: false,
+            thinkingLevels: ["off", "high"],
+          });
+          await using acquired = await acquireEffectiveToolInventoryRuntimeModelContext({
+            cfg,
+            modelProvider: provider,
+            modelId: configuredModel.id,
+          });
+          const preview = acquired.run((context) => context.runtimeModel);
+          expect(preview?.compat).toEqual(live.model?.compat);
+        }
+      },
+    );
+  });
+
   it("keeps a withdrawn size out of the next plan without losing the admitted fallback", async () => {
     const providerId = "local-refresh";
     const id = "renamed-70b";

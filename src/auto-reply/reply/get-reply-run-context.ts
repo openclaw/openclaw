@@ -161,7 +161,9 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   // session's recorded conversation, so every turn in the session renders the same bytes;
   // the event's own route still decides delivery.
   const storedConversation =
-    isSyntheticTurn && sessionEntry
+    isSyntheticTurn &&
+    sessionEntry &&
+    (sessionEntry.delivery?.kind === "internal" || sessionEntry.delivery?.kind === "external")
       ? prepareReplyConversation({
           sessionEntry,
           ctx: {

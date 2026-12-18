@@ -129,7 +129,7 @@ function isCanonicalImmutableOutput(value: unknown): boolean {
 
 function captureProgressEvent(
   event: AgentEventPayload,
-  mode: "scalars" | "output" | undefined,
+  mode: "scalars" | "tool-update" | undefined,
 ): CapturedProgressEvent | undefined {
   try {
     const plainEnvelope = mode !== undefined && !("toJSON" in event) && !("toJSON" in event.data);
@@ -149,14 +149,17 @@ function captureProgressEvent(
           typeof value === "string" ||
           typeof value === "boolean" ||
           (typeof value === "number" && Number.isFinite(value) && !Object.is(value, -0)) ||
-          (mode === "output" && isCanonicalImmutableOutput(value)),
+          (mode === "tool-update" &&
+            event.data.outputOnly === true &&
+            isCanonicalImmutableOutput(value)),
       )
     ) {
       const size = boundedJsonUtf8Bytes(event, CHAT_RUN_PROGRESS_MAX_EVENT_BYTES);
       if (!size.complete) {
         return undefined;
       }
-      const captured = freezeTrustedJsonSnapshot(event);
+      Object.freeze(event.data);
+      const captured = Object.freeze(event);
       return { kind: "event", facts: captured, event: captured, byteLength: size.bytes };
     }
     const json = stringifyProgressEvent(event);
@@ -164,7 +167,7 @@ function captureProgressEvent(
     if (byteLength > CHAT_RUN_PROGRESS_MAX_EVENT_BYTES) {
       return undefined;
     }
-    if (mode === "output" && plainEnvelope) {
+    if (mode === "tool-update" && plainEnvelope) {
       const { partialResult: _partialResult, ...data } = event.data;
       return {
         kind: "output",
@@ -174,7 +177,6 @@ function captureProgressEvent(
       };
     }
     const captured: AgentEventPayload = JSON.parse(json);
-    freezeTrustedJsonSnapshot(captured);
     if (!asNullableRecord(captured.data)) {
       return undefined;
     }
@@ -194,11 +196,15 @@ export function readChatRunProgressEvents(
   snapshot: ChatRunProgressSnapshot | undefined,
   toolTextAfterSeq?: number,
 ): AgentEventPayload[] | undefined {
-  return snapshot?.entries.map((entry) => {
+  return snapshot?.entries.map((entry, index, entries) => {
     if (entry.kind === "output") {
-      return freezeTrustedJsonSnapshot<AgentEventPayload>(JSON.parse(entry.json));
+      const event = freezeTrustedJsonSnapshot<AgentEventPayload>(JSON.parse(entry.json));
+      entries[index] = { kind: "event", facts: entry.facts, event, byteLength: entry.byteLength };
+      return event;
     }
-    const { event } = entry;
+    const event = Object.isFrozen(entry.event)
+      ? entry.event
+      : freezeTrustedJsonSnapshot(entry.event);
     if (
       toolTextAfterSeq !== undefined &&
       event.seq > toolTextAfterSeq &&
@@ -207,7 +213,7 @@ export function readChatRunProgressEvents(
       typeof event.data.textLengthBeforeTool === "number"
     ) {
       const { textLengthBeforeTool: bufferEnd, ...data } = event.data;
-      return freezeTrustedJsonSnapshot({ ...event, data: { ...data, bufferEnd } });
+      return Object.freeze({ ...event, data: Object.freeze({ ...data, bufferEnd }) });
     }
     return event;
   });
@@ -516,11 +522,7 @@ export function updateChatRunProgressSnapshot(
     ...(event.agentId ? { agentId: event.agentId } : {}),
   };
   const captureMode =
-    isTool && mode === "full"
-      ? phase === "update" && data.outputOnly === true
-        ? "output"
-        : undefined
-      : "scalars";
+    isTool && mode === "full" ? (phase === "update" ? "tool-update" : undefined) : "scalars";
   const retainCreationFacts = () => {
     if (!isTool || typeof data.name !== "string" || !isAutomationsToolName(data.name)) {
       return;

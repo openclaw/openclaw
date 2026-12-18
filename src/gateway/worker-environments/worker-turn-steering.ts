@@ -85,6 +85,7 @@ export function createWorkerTurnSteering(params: {
   const pending = new Map<string, PendingSteer>();
   let send: ((frame: SteerSinkFrame) => boolean) | undefined;
   let sendReceipts = false;
+  let sendTiming = false;
   let finished: "clean" | "uncertain" | undefined;
   const canSteer = () => send !== undefined && finished === undefined && params.isOpen();
 
@@ -108,6 +109,12 @@ export function createWorkerTurnSteering(params: {
       }
       return await existing.result.promise;
     }
+    if (options?.steeringTiming === "after-tool" && !sendTiming) {
+      throw new MessageInjectionTargetUnavailableError(
+        "This worker cannot wait for the current tool before delivering a message",
+        "injection_unsupported",
+      );
+    }
     if (options?.abortSignal?.aborted) {
       throw new MessageInjectionTargetUnavailableError(
         "queued steering message was cancelled before acceptance",
@@ -130,6 +137,7 @@ export function createWorkerTurnSteering(params: {
         runId: params.runId,
         steerIdentity,
         text,
+        ...(options?.steeringTiming ? { steeringTiming: options.steeringTiming } : {}),
         ...(context
           ? {
               runtimeContext: context.fragments ?? [
@@ -282,9 +290,14 @@ export function createWorkerTurnSteering(params: {
       queueMessage: (text, options) => steer(text, options),
     } satisfies ReplyBackendMessageInjection,
 
-    attach(sink: (frame: SteerSinkFrame) => boolean, receipts: boolean): () => void {
+    attach(
+      sink: (frame: SteerSinkFrame) => boolean,
+      receipts: boolean,
+      timing = false,
+    ): () => void {
       send = sink;
       sendReceipts = receipts;
+      sendTiming = timing;
       if (receipts) {
         // Only the outstanding withdrawal is repeated: never the input, nor one being committed.
         for (const [steerIdentity, entry] of pending) {
@@ -297,6 +310,7 @@ export function createWorkerTurnSteering(params: {
         if (send === sink) {
           send = undefined;
           sendReceipts = false;
+          sendTiming = false;
         }
       };
     },

@@ -18,6 +18,7 @@ const recoveryRolePolicySchema: z.ZodType<RecoveryRolePolicy, RecoveryRolePolicy
   GatewayOperatorRoleDefinitionSchema.omit({ modelPolicy: true });
 const handshakeRecoverySnapshotSchema = z.strictObject({
   profileId: boundedString,
+  requesterBound: z.literal(true).optional(),
   version: z.literal(2).optional(),
   participationCeiling: boundSessionParticipationSchema.optional(),
   openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
@@ -116,6 +117,7 @@ const sourceSchema = z
 const channelSnapshotSchema = z.strictObject({
   reference: userChannelAuthorizationReferenceSchema,
   profileId: boundedString,
+  requesterBound: z.literal(true).optional(),
   scopes: handshakeRecoverySnapshotSchema.shape.scopes,
   modelPolicy: handshakeRecoverySnapshotSchema.shape.modelPolicy,
 });

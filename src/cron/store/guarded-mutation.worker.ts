@@ -36,6 +36,7 @@ import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
+  activateCronRunReceiptInDatabase,
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
 } from "./run-receipt-store.js";
@@ -218,8 +219,14 @@ function cancelChangedQueuedRuns(
         nextRunAtMs: current?.state.nextRunAtMs,
       });
     }
-    if (current?.state.queuedAtMs === previous.state.queuedAtMs) {
-      delete current.state.queuedAtMs;
+    const cancelResume = receipt && current?.state.restartResume?.receiptId === receipt.receiptId;
+    if (current && (cancelResume || current.state.queuedAtMs === previous.state.queuedAtMs)) {
+      if (cancelResume) {
+        delete current.state.restartResume;
+      }
+      if (current.state.queuedAtMs === previous.state.queuedAtMs) {
+        delete current.state.queuedAtMs;
+      }
       updateCronRuntimeRow(db, input.storeKey, current);
     }
   }
@@ -318,6 +325,38 @@ export function mutateCronJobsInWorker(
             hooks: {
               beforeWrite: () => {
                 applyCronReceiptMutation(db, input, changes);
+                for (const id of changes.changedIds) {
+                  const previousJob = changes.previousById.get(id);
+                  const nextJob = changes.nextById.get(id);
+                  if (
+                    !previousJob?.state.restartResume ||
+                    !nextJob?.state.restartResume ||
+                    resolveCronJobConfigRevision(previousJob) !==
+                      resolveCronJobConfigRevision({
+                        ...nextJob,
+                        name: previousJob.name,
+                        displayName: previousJob.displayName,
+                        description: previousJob.description,
+                      })
+                  ) {
+                    continue;
+                  }
+                  const receipt = findActiveCronRunReceiptInDatabase({
+                    database: db,
+                    storePath: input.storeKey,
+                    jobId: id,
+                  });
+                  if (receipt?.receiptId === previousJob.state.restartResume.receiptId) {
+                    activateCronRunReceiptInDatabase({
+                      database: db,
+                      handle: {
+                        ...receipt,
+                        configRevision: resolveCronJobConfigRevision(nextJob),
+                      },
+                      startedAtMs: receipt.startedAtMs,
+                    });
+                  }
+                }
               },
             },
           };

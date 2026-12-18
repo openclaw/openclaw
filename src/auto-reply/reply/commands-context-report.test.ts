@@ -351,6 +351,21 @@ describe("/context saved-report command gate", () => {
 });
 
 describe("buildContextReply", () => {
+  it("includes measured tool descriptions in the default context budget", async () => {
+    const params = makeParams("/context", false, { totalTokens: 50_000, contextTokens: 100_000 });
+    const report = expectDefined(params.sessionEntry?.systemPromptReport, "context fixture report");
+    report.systemPrompt.chars = 40_000;
+    report.tools = {
+      listChars: 400,
+      schemaChars: 11_600,
+      entries: [{ name: "read", schemaChars: 11_600, summaryChars: 400, propertiesCount: 1 }],
+    };
+    const reply = await buildContextReply(params);
+    expect(reply.text).toContain("🟦 Messages & other · ~37k");
+    expect(reply.text).toContain("🟩 Tool schemas · ~3.1k");
+    expect(reply.text).toContain("50k / 100k");
+  });
+
   it("replays a saved selection and cached usage without a configured model", async () => {
     const params = detailParams({
       cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },

@@ -9,8 +9,10 @@ import {
   SOURCE_PAGE_MAX_MESSAGES,
 } from "../../gateway/session-transcript-source-pages.js";
 import {
+  encodeSqliteStringSet,
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
+  sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import { normalizeSqliteNumber } from "../../infra/sqlite-number.js";
 import {
@@ -106,15 +108,18 @@ export function readSessionTranscriptSourcePageFromProjection(
     const eventCount = normalizeSqliteNumber(coverage?.event_count ?? null) ?? 0;
     const identityCount = normalizeSqliteNumber(coverage?.identity_count ?? null) ?? 0;
     if (identityCount === eventCount) {
+      // Start with the bounded ID list. A large IN list can make SQLite scan the
+      // session's sequence index and fetch every identity to check its event ID.
       matchedSeqs = executeSqliteQuerySync(
         projection.database.db,
         db
-          .selectFrom("transcript_event_identities")
-          .select("seq")
+          .selectFrom(sqliteStringSetEntries(encodeSqliteStringSet(selectedIds)).as("requested"))
+          .crossJoin("transcript_event_identities as identity")
+          .select("identity.seq")
           .distinct()
-          .where("session_id", "=", sessionId)
-          .where("event_id", "in", selectedIds)
-          .where("seq", "<=", snapshot.indexedSeq),
+          .where("identity.session_id", "=", sessionId)
+          .whereRef("identity.event_id", "=", "requested.value")
+          .where("identity.seq", "<=", snapshot.indexedSeq),
       ).rows.map((row) => row.seq);
       remainingMatchedSeqs = new Set(matchedSeqs);
     }

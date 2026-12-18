@@ -418,3 +418,25 @@ it("previews a local SHA downgrade against the serving release on an untracked b
     });
   }
 });
+
+it("includes database schema and invalid config refusals in JSON dry-run failures", async () => {
+  execFileSync("git", ["init", "--quiet", "--initial-branch=main", fixture.root]);
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  vi.spyOn(gitTarget, "inspectGitDryRunTargetSchemaVersions").mockResolvedValue({
+    version: "2026.9.3",
+    schemaVersions: { state: 1, agent: 1 },
+  });
+  openOpenClawStateDatabase();
+  await updateCommand({ dryRun: true, json: true, restart: false, tag: "v2026.9.3" });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    notes: expect.arrayContaining([expect.stringContaining("has schema")]),
+    failures: [expect.objectContaining({ reason: "database-schema-preflight" })],
+  });
+  fs.mkdirSync(path.dirname(process.env.OPENCLAW_CONFIG_PATH!), { recursive: true });
+  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{");
+  await updateCommand({ dryRun: true, json: true, restart: false, tag: "v2026.9.3" });
+  expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
+    failures: [expect.objectContaining({ reason: "invalid-config" })],
+  });
+});
