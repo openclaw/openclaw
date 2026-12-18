@@ -67,11 +67,21 @@ export function scrubMemoryContent(params: {
     }
     let end = index + 1;
     while (end < lines.length) {
-      const nextHeading = /^(#{1,6})\s/u.exec(lines[end] ?? "");
+      const next = lines[end] ?? "";
+      if (!heading && rowIndent === undefined) {
+        const separator = next.trimEnd();
+        if (
+          !separator ||
+          /^ {0,3}(?:-(?:[ \t]*-){2,}|_(?:[ \t]*_){2,}|\*(?:[ \t]*\*){2,})$/u.test(separator)
+        ) {
+          break;
+        }
+      }
+      const nextHeading = /^(#{1,6})\s/u.exec(next);
       if (
-        (rowIndent !== undefined && (lines[end] ?? "").search(/\S/u) <= rowIndent) ||
+        (rowIndent !== undefined && next.search(/\S/u) <= rowIndent) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
-        /\bSession ID:/iu.test(lines[end] ?? "")
+        /\bSession ID:/iu.test(next)
       ) {
         break;
       }

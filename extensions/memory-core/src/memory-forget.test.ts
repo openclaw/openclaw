@@ -106,6 +106,32 @@ describe("memory forget", () => {
 
   const archivedOrigin = memoryOrigin("archived-entry", "archived");
 
+  it.each(["", "  ", "---", "* * *", "___", "## Other"])(
+    "preserves unrelated notes after a plain session boundary %j",
+    (boundary) => {
+      const retained = `${boundary}\r\nKeep this note.\r\n`;
+      const result = scrubMemoryContent({
+        content: `Session ID: target\r\nRemove this note.\r\n${retained}`,
+        sessionIds: new Set(["target"]),
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+        agentId: "main",
+      });
+      expect(result.content).toBe(retained);
+      expect(result.removedEntries).toBe(1);
+    },
+  );
+
+  it("retains the next paragraph when rewriting a plain session block", async () => {
+    const file = h.path("MEMORY.md");
+    const original = "Session ID: target\nRemove this note.\n\nKeep this note.\n";
+    await fs.writeFile(file, original);
+    await forget("target", true);
+    expect(await readText(file)).toBe(original);
+    await forget("target");
+    expect(await readText(file)).toBe("\nKeep this note.\n");
+  });
+
   it("previews an unresolved session without creating the absent agent store", async () => {
     const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
     await expect(fs.stat(databasePath)).rejects.toMatchObject({ code: "ENOENT" });
