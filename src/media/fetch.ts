@@ -30,9 +30,8 @@ import { SaveMediaSourceError } from "./store.shared.js";
 
 const DEFAULT_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 15 * 60_000;
 // The header and idle budgets bound waiting, not total time: a host that trickles one
-// byte per interval resets the idle timer forever. Callers that need a whole-download bound
-// without a request-wide timeoutMs pass this as bodyTimeoutMs; that budget is shared by the
-// header wait and the body read, so the combined worst case stays one budget, not two.
+// byte per interval resets the idle timer forever. Callers that need a whole-download
+// bound without a request-wide timeoutMs pass this as bodyTimeoutMs.
 export const DEFAULT_MEDIA_TOTAL_TIMEOUT_MS = 15 * 60_000;
 
 type FetchMediaResult = {
@@ -82,7 +81,7 @@ type FetchMediaOptions = {
   maxRedirects?: number;
   requireHttps?: boolean;
   timeoutMs?: number;
-  /** Whole-download budget (header wait + body read) used when no request-wide timeoutMs is set. */
+  /** Whole-download budget used when no request-wide timeoutMs is set. */
   bodyTimeoutMs?: number;
   responseHeaderTimeoutMs?: number;
   readIdleTimeoutMs?: number;
@@ -625,10 +624,9 @@ export async function saveRemoteMedia(options: SaveRemoteMediaOptions): Promise<
 type MediaBodyDeadline = { signal: AbortSignal | undefined; cleanup: () => void };
 
 function startMediaBodyDeadline(options: FetchMediaOptions): MediaBodyDeadline {
-  // One budget covers the whole download: the caller deadline is created before the request
-  // and shared by the header wait and the body read, so a trickling host cannot stack a full
-  // header budget in front of a full body budget. A caller timeoutMs already bounds the guarded
-  // fetch; callers that keep idle-only semantics pass neither and stay unbounded.
+  // The header timer is released once headers arrive, so a body read that needs a
+  // whole-download bound gets its own budget. A caller timeoutMs already bounds the
+  // guarded fetch; callers that keep idle-only semantics pass neither and stay unbounded.
   const totalTimeoutMs = options.timeoutMs ?? options.bodyTimeoutMs;
   if (totalTimeoutMs === undefined) {
     return { signal: undefined, cleanup: () => {} };
@@ -648,26 +646,22 @@ async function withGuardedMediaResponse<T>(
 ): Promise<T> {
   const routeCursor = { next: 0 };
   const run = async () => {
-    // Created before the request so the budget starts ticking during the header wait: the body
-    // read then only has the time left, keeping the combined worst case at one budget.
-    const downloadDeadline = startMediaBodyDeadline(options);
+    const result = await fetchGuardedMediaResponse(options, routeCursor);
+    const { release } = result;
+    const bodyDeadline = startMediaBodyDeadline(options);
     try {
-      const result = await fetchGuardedMediaResponse(options, routeCursor);
-      try {
-        await assertMediaResponseOk({
-          res: result.response,
-          url: options.url,
-          finalUrl: result.finalUrl,
-          sourceUrl: result.sourceUrl,
-          readIdleTimeoutMs: options.readIdleTimeoutMs,
-          bodyDeadline: downloadDeadline.signal,
-        });
-        return await consume({ ...result, bodyDeadline: downloadDeadline.signal });
-      } finally {
-        await result.release();
-      }
+      await assertMediaResponseOk({
+        res: result.response,
+        url: options.url,
+        finalUrl: result.finalUrl,
+        sourceUrl: result.sourceUrl,
+        readIdleTimeoutMs: options.readIdleTimeoutMs,
+        bodyDeadline: bodyDeadline.signal,
+      });
+      return await consume({ ...result, bodyDeadline: bodyDeadline.signal });
     } finally {
-      downloadDeadline.cleanup();
+      bodyDeadline.cleanup();
+      await release();
     }
   };
   const retry = options.retry;

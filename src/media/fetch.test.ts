@@ -123,50 +123,6 @@ function tricklingBodyFetch(
   });
 }
 
-// A host that stalls the response headers, then trickles the body: the header wait and the
-// body read must share ONE whole-download budget, not stack a full header timer in front of a
-// full body timer.
-function slowHeaderTricklingFetch(headerDelayMs: number, bodyIntervalMs: number) {
-  return vi.fn(
-    (_input: RequestInfo | URL, init?: RequestInit) =>
-      new Promise<Response>((resolve, reject) => {
-        const signal = init?.signal;
-        let drip: ReturnType<typeof setTimeout> | undefined;
-        const fail = () => {
-          clearTimeout(drip);
-          reject(signal?.reason ?? new Error("aborted"));
-        };
-        if (signal?.aborted) {
-          fail();
-          return;
-        }
-        signal?.addEventListener("abort", fail, { once: true });
-        setTimeout(() => {
-          signal?.removeEventListener("abort", fail);
-          resolve(
-            new Response(
-              new ReadableStream<Uint8Array>({
-                start(controller) {
-                  const failBody = () => controller.error(signal?.reason);
-                  signal?.addEventListener("abort", failBody, { once: true });
-                  const tick = () => {
-                    controller.enqueue(new Uint8Array([1]));
-                    drip = setTimeout(tick, bodyIntervalMs);
-                  };
-                  drip = setTimeout(tick, bodyIntervalMs);
-                },
-                cancel() {
-                  clearTimeout(drip);
-                },
-              }),
-              { status: 200 },
-            ),
-          );
-        }, headerDelayMs);
-      }),
-  );
-}
-
 function abortableBodyFetch(onStart: () => void = () => {}, progressing = false) {
   return vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
     const signal = init?.signal;
@@ -368,32 +324,6 @@ describe("readRemoteMediaBuffer", () => {
       expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
 
       await vi.advanceTimersByTimeAsync(100);
-      await expect(result).resolves.toMatchObject({
-        name: "MediaFetchError",
-        code: "fetch_failed",
-        cause: { name: "TimeoutError" },
-      });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("bounds a header-stalling then trickling host to one combined bodyTimeoutMs budget", async () => {
-    vi.useFakeTimers();
-    try {
-      // Headers land at 9s; the body then trickles within the idle window. With a single
-      // 15s whole-download budget the read must abort at ~15s, not 9s + 15s.
-      const fetchImpl = slowHeaderTricklingFetch(9_000, 5_000);
-      const result = readMedia({
-        fetchImpl,
-        readIdleTimeoutMs: 10_000,
-        bodyTimeoutMs: 15_000,
-      }).catch((error: unknown) => error);
-
-      await vi.advanceTimersByTimeAsync(14_000);
-      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
-
-      await vi.advanceTimersByTimeAsync(2_000);
       await expect(result).resolves.toMatchObject({
         name: "MediaFetchError",
         code: "fetch_failed",
