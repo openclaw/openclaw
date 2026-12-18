@@ -387,8 +387,8 @@ export class SubagentLifecycleController {
     };
     return withoutGatewayToolCallerIdentity(() =>
       runWithGatewayDetachedWorkContinuation(async () => {
-        await this.waitForRequesterRecovery(entry);
         if (!this.restoredRequesterSettleWakeRuns.has(getSubagentRunRuntimeKey(entry))) {
+          await this.waitForRequesterRecovery(entry);
           return runCurrent(() => {});
         }
         return this.runBackgroundWork(entry, runCurrent);
