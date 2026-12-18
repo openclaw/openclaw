@@ -758,12 +758,7 @@ filter_local_prefetch() {
     NR > 2048 || length($0) != 40 && length($0) != 64 || /[^0-9a-f]/ { exit 1 }
     { print }
   ') || return 1
-  # A hook can restage a local blob in the same request as a genuinely missing one.
-  loose=
-  for oid in $ids; do
-    if [ -f "$objects/\${oid%"\${oid#??}"}/\${oid#??}" ]; then loose=1; break; fi
-  done
-  [ -n "$loose" ] || return 1
+  # A hook or another linked checkout can supply a packed blob while Git is running.
   checked=$(printf '%s' "$chunk" | GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" cat-file --batch-check='%(objectname) %(objecttype)' 2>/dev/null) || return 1
   printf '%s\\n\\n%s\\n' "$ids" "$checked" | LC_ALL=C command -p awk '
     !checking && !NF { checking = 1; next }
