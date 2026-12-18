@@ -2,6 +2,7 @@ import { resolveSessionFullAccessConsent } from "../config/sessions/permission-s
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionCommunicationPolicy } from "./communication-policy.js";
+import { parseCronRunScopeSuffix } from "./session-key-utils.js";
 
 export type CommunicationEndpoint = {
   agentId: string;
@@ -57,11 +58,20 @@ export function planSessionCommunication(params: {
     ["send", params.source],
     ["receive", params.target],
   ] as const) {
+    const overriddenDefaults = new Set<CommunicationEndpoint>();
+    for (const run of endpoints) {
+      if (run.policyParent && run.entry?.communication?.[direction] !== undefined) {
+        const scope = parseCronRunScopeSuffix(run.sessionKey);
+        if (scope.runId && scope.baseSessionKey === run.policyParent.sessionKey) {
+          overriddenDefaults.add(run.policyParent);
+        }
+      }
+    }
     for (const endpoint of endpoints) {
       const entry = endpoint.entry;
       const mode =
         entry?.communication?.[direction] ??
-        (endpoint.policyParent
+        (endpoint.policyParent || overriddenDefaults.has(endpoint)
           ? "always"
           : resolveSessionCommunicationPolicy({ config: params.config, entry })[direction]);
       if (mode === "never") {

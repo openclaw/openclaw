@@ -330,6 +330,20 @@ describe("sessions_send communication boundary", () => {
     },
   );
 
+  it("keeps unlinked run overrides above defaults but below explicit base limits", async () => {
+    state.config = {
+      session: { communication: { send: "never" } },
+      tools: { sessions: { visibility: "all" } },
+    };
+    const run = endpoint("cron:unlinked:run:active", { communication: { send: "always" } });
+    const input = operation(run, endpoint("peer"));
+    await delivered(input);
+    endpoint("cron:unlinked", { communication: { send: "never" } });
+    vi.mocked(callAgentToolGatewayRequest).mockClear();
+    await denied(input, "disabled");
+    expect(state.approve).not.toHaveBeenCalled();
+  });
+
   it("keeps same-session automation sends independent of missing legacy owner policy", async () => {
     const run = endpoint("cron:job:run:active", {
       cronRunContinuation: {
