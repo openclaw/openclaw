@@ -468,6 +468,7 @@ export async function observeTelegramTopic(params: {
   botUserId?: number;
   chatId: string | number;
   thread: TelegramThreadSpec;
+  explicitBotUserId?: number;
   isDmTopic?: boolean;
 }) {
   const { id, scope: kind } = params.thread;
@@ -480,6 +481,7 @@ export async function observeTelegramTopic(params: {
       cfg: params.cfg,
       accountId: params.accountId,
       defaultAgentId: params.defaultAgentId,
+      ...(params.explicitBotUserId !== undefined ? { botUserId: params.explicitBotUserId } : {}),
     });
     // A send can finish after the configured bot changed. Its private topic ID
     // belongs to the sending bot, even if the account ID still matches.

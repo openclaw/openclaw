@@ -157,6 +157,18 @@ export function resolveTelegramAccountBotId(
   return botId;
 }
 
+export function isTelegramTopicBotCurrent(
+  cfg: OpenClawConfig,
+  accountId: string,
+  botUserId: number | undefined,
+  explicitBotUserId?: number,
+) {
+  return (
+    botUserId === undefined ||
+    botUserId === (resolveTelegramAccountBotId(cfg, accountId, "inspect") ?? explicitBotUserId)
+  );
+}
+
 export function resolveTelegramToken(
   cfg?: OpenClawConfig,
   opts: ResolveTelegramTokenOpts = {},

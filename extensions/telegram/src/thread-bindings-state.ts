@@ -84,8 +84,9 @@ export function selectActiveTelegramBinding(
 export function listBindingsForAccount(
   accountId: string,
   cfg?: OpenClawConfig,
-  owner?: { botUserId?: number },
+  initialOwner?: { botUserId?: number },
 ): TelegramThreadBindingRecord[] {
+  let owner = initialOwner;
   return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter((entry) => {
     if (entry.accountId !== accountId) {
       return false;
