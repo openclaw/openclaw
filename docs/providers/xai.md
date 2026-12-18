@@ -374,11 +374,16 @@ is set; the Grok 4.3 examples below are overrides.
         providers: {
           xai: {
             voiceId: "eve",
+            // Optional: lock speech to one stored xAI auth profile.
+            // profileId: "xai:subscription",
           },
         },
       },
     }
     ```
+
+    Set `profileId` to route TTS through one stored xAI auth profile. A pinned
+    profile is fail-closed and does not fall back to `apiKey` or `XAI_API_KEY`.
 
     <Note>
     Buffered synthesis uses `/v1/tts`, voice discovery uses `/v1/tts/voices`,
@@ -502,6 +507,8 @@ is set; the Grok 4.3 examples below are overrides.
             xai: {
               model: "grok-voice-latest",
               voice: "eve",
+              // Optional: lock realtime voice to one stored xAI auth profile.
+              // profileId: "xai:subscription",
               // Opt in only if provider-side session replay is acceptable.
               sessionResumption: false,
             },
@@ -515,8 +522,10 @@ is set; the Grok 4.3 examples below are overrides.
     Provider-owned config also resolves from
     `plugins.entries.voice-call.config.realtime.providers.xai` when Voice Call
     or shared realtime selectors reuse the same provider map. Supported keys are
-    `apiKey`, `baseUrl`, `model`, `voice`, `vadThreshold`, `silenceDurationMs`,
-    `prefixPaddingMs`, `reasoningEffort`, and `sessionResumption`.
+    `apiKey`, `profileId`, `baseUrl`, `model`, `voice`, `vadThreshold`,
+    `silenceDurationMs`, `prefixPaddingMs`, `reasoningEffort`, and
+    `sessionResumption`. A pinned `profileId` is fail-closed and does not fall
+    back to `apiKey` or `XAI_API_KEY`.
     `reasoningEffort` accepts only `high` or `none`, matching the xAI Voice Agent API.
 
     Use `consultRouting: "provider-direct"`; forced transcript routing and

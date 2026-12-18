@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
 import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
+import { isXaiVoiceProfileConfigured } from "./voice-profile-readiness.js";
 
 const XAI_SPEECH_RESPONSE_FORMATS = ["mp3", "wav", "pcm", "mulaw", "alaw"] as const;
 
@@ -86,6 +87,7 @@ function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
       value: xai.apiKey,
       path: "tts.providers.xai.apiKey",
     }),
+    profileId: normalizeOptionalString(xai.profileId),
     baseUrl: normalizeXaiTtsBaseUrl(
       normalizeOptionalString(xai.baseUrl) ??
         normalizeOptionalString(process.env.XAI_BASE_URL) ??
@@ -101,6 +103,7 @@ function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
 export function readXaiSpeechProviderConfig(config: SpeechProviderConfig) {
   return {
     apiKey: normalizeOptionalString(config.apiKey),
+    profileId: normalizeOptionalString(config.profileId),
     baseUrl:
       normalizeOptionalString(config.baseUrl) ?? normalizeXaiTtsBaseUrl(process.env.XAI_BASE_URL),
     voiceId: resolveXaiTtsVoiceId(config),
@@ -145,7 +148,9 @@ const parseXaiSpeechDirectiveToken = createSpeechDirectiveParser({
 export function createXaiSpeechProviderMetadata(
   context: Pick<
     PluginCapabilityCatalogHostContext,
-    "isProviderAuthProfileConfigured" | "isProviderAuthProfileConfiguredAsync"
+    | "isProviderAuthProfileConfigured"
+    | "isProviderAuthProfileConfiguredAsync"
+    | "resolveApiKeyForProvider"
   >,
 ): Omit<
   SpeechProviderPlugin,
@@ -163,15 +168,16 @@ export function createXaiSpeechProviderMetadata(
       const base = normalizeXaiSpeechProviderConfig(baseTtsConfig);
       const responseFormat = normalizeXaiSpeechResponseFormat(talkProviderConfig.responseFormat);
       const baseUrl = normalizeOptionalString(talkProviderConfig.baseUrl);
+      const talkApiKey = normalizeResolvedSecretInputString({
+        value: talkProviderConfig.apiKey,
+        path: "talk.providers.xai.apiKey",
+      });
       return {
         ...base,
-        apiKey:
-          talkProviderConfig.apiKey === undefined
-            ? base.apiKey
-            : normalizeResolvedSecretInputString({
-                value: talkProviderConfig.apiKey,
-                path: "talk.providers.xai.apiKey",
-              }),
+        apiKey: talkProviderConfig.apiKey === undefined ? base.apiKey : talkApiKey,
+        profileId:
+          normalizeOptionalString(talkProviderConfig.profileId) ??
+          (talkApiKey ? undefined : base.profileId),
         baseUrl: baseUrl === undefined ? base.baseUrl : normalizeXaiTtsBaseUrl(baseUrl),
         voiceId: normalizeOptionalString(talkProviderConfig.voiceId) ?? base.voiceId,
         language:
@@ -192,11 +198,22 @@ export function createXaiSpeechProviderMetadata(
         ...(speed === undefined ? {} : { speed }),
       };
     },
-    isConfigured: ({ providerConfig, cfg }) =>
-      Boolean(resolveDirectXaiAudioApiKey(readXaiSpeechProviderConfig(providerConfig).apiKey)) ||
-      context.isProviderAuthProfileConfigured({ provider: "xai", cfg }),
-    isConfiguredAsync: async ({ providerConfig, cfg }) =>
-      Boolean(resolveDirectXaiAudioApiKey(readXaiSpeechProviderConfig(providerConfig).apiKey)) ||
-      (await context.isProviderAuthProfileConfiguredAsync({ provider: "xai", cfg })),
+    isConfigured: ({ providerConfig, cfg }) => {
+      const config = readXaiSpeechProviderConfig(providerConfig);
+      return config.profileId
+        ? false
+        : Boolean(resolveDirectXaiAudioApiKey(config.apiKey)) ||
+            context.isProviderAuthProfileConfigured({ provider: "xai", cfg });
+    },
+    isConfiguredAsync: async ({ providerConfig, cfg }) => {
+      const config = readXaiSpeechProviderConfig(providerConfig);
+      return config.profileId
+        ? isXaiVoiceProfileConfigured(context.resolveApiKeyForProvider, {
+            cfg,
+            profileId: config.profileId,
+          })
+        : Boolean(resolveDirectXaiAudioApiKey(config.apiKey)) ||
+            (await context.isProviderAuthProfileConfiguredAsync({ provider: "xai", cfg }));
+    },
   };
 }
