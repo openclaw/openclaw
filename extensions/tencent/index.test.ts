@@ -243,6 +243,33 @@ describe("tencent provider plugin", () => {
   });
 
   it.each(["tencent-tokenhub", "tencent-tokenplan"] as const)(
+    "%s honours a models.providers baseUrl override in live discovery",
+    async (providerId) => {
+      const provider = await getProvider(providerId);
+      const override = "https://tokenhub-intl.tencentmaas.com/v1";
+      const fetch = vi
+        .spyOn(globalThis, "fetch")
+        .mockImplementation(async () => Response.json({ data: [] }));
+      try {
+        const result = await provider.catalog?.run({
+          config: { models: { providers: { [providerId]: { baseUrl: override } } } },
+          env: {},
+          resolveProviderApiKey: () => ({ apiKey: "test-key" }),
+          resolveProviderAuth: () => {
+            throw new Error("Do not reselect auth");
+          },
+        });
+        assert(result && "provider" in result);
+        expect(result.provider.baseUrl).toBe(override);
+        expect(String(fetch.mock.calls[0]?.[0])).toContain(override);
+      } finally {
+        fetch.mockRestore();
+        clearLiveCatalogCacheForTests();
+      }
+    },
+  );
+
+  it.each(["tencent-tokenhub", "tencent-tokenplan"] as const)(
     "%s preserves model-specific reasoning policy and rejects inherited overrides",
     async (providerId) => {
       const provider = await getProvider(providerId);

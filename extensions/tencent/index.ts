@@ -123,6 +123,10 @@ export default definePluginEntry({
           run: (ctx) =>
             buildOpenAICompatibleProviderCatalog({
               discoveryMode: "strict",
+              // docs/providers/tencent.md documents a models.providers.<id>.baseUrl
+              // override (the TokenHub global endpoint). Without this flag the
+              // live catalog silently keeps the hardcoded manifest URL.
+              allowExplicitBaseUrl: true,
               ctx,
               providerId: provider.providerId,
               buildProvider: provider.buildProvider,
