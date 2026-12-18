@@ -11,6 +11,11 @@ import {
 import type { ModelApi } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  resolveEffectiveHookTargetAgentId,
+  resolveHookAgentPolicy,
+  isHookAgentAllowed,
+} from "../gateway/hooks-policy.js";
+import {
   resolveConfiguredMediaEntryCapabilities,
   resolveEffectiveMediaEntryCapabilities,
 } from "../media-understanding/entry-capabilities.js";
@@ -19,7 +24,6 @@ import {
   createProviderModelRoutesResolver,
   resolveProviderModelPolicySurface,
 } from "../plugins/provider-model-routes.js";
-import { tryResolveAgentOperationAgentId } from "./agent-scope-config.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveProviderEntryApiKeyProfileReference } from "./model-auth-provider-config.js";
@@ -49,6 +53,18 @@ export async function createMediaEndpointProfileResolver(params: {
   const metadata = loadManifestMetadataSnapshot({ config: cfg, workspaceDir, env });
   const { collectPreparedModelRuntimeConfiguredRefs } =
     await import("./prepared-model-runtime.configured.js");
+  const hookScope = cfg.hooks?.enabled ? { agentPolicy: resolveHookAgentPolicy(cfg) } : undefined;
+  const ownsHook = (agentId?: string) => {
+    if (!hookScope || !params.agentId) {
+      return false;
+    }
+    const target = resolveEffectiveHookTargetAgentId(hookScope, agentId, "mapping");
+    return (
+      target.ok &&
+      target.effectiveAgentId === params.agentId &&
+      isHookAgentAllowed(hookScope, target.effectiveAgentId)
+    );
+  };
   const pinConfig: OpenClawConfig = {
     ...cfg,
     ...(!params.agentId ? { agents: { defaults: cfg.agents?.defaults, entries: {} } } : {}),
@@ -57,13 +73,9 @@ export async function createMediaEndpointProfileResolver(params: {
         ? {
             ...cfg.hooks,
             mappings: cfg.hooks.mappings?.filter(
-              (mapping) =>
-                mapping.action !== "wake" &&
-                tryResolveAgentOperationAgentId(cfg, normalizeOptionalString(mapping.agentId)) ===
-                  params.agentId,
+              (mapping) => mapping.action !== "wake" && ownsHook(mapping.agentId),
             ),
-            gmail:
-              tryResolveAgentOperationAgentId(cfg) === params.agentId ? cfg.hooks.gmail : undefined,
+            gmail: ownsHook() ? cfg.hooks.gmail : undefined,
           }
         : undefined,
   };

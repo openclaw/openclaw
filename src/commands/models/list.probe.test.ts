@@ -267,7 +267,7 @@ it.each([true, false])(
   },
 );
 
-it.each(["agent model", "hook model"])(
+it.each(["agent model", "hook model", "global hook owner"])(
   "does not borrow another agent's profile through a %s",
   async (selection) => {
     await state.writeAuthProfiles(
@@ -286,11 +286,25 @@ it.each(["agent model", "hook model"])(
         helper: selection === "agent model" ? { model: "openai/gpt-5.5@openai:profile" } : {},
       },
     };
-    if (selection === "hook model") {
+    if (selection !== "agent model") {
       cfg.hooks = {
         enabled: true,
         token: "synthetic-hook-secret",
-        mappings: [{ action: "agent", agentId: "helper", model: "openai/gpt-5.5@openai:profile" }],
+        mappings: [
+          {
+            action: "agent",
+            ...(selection === "hook model" ? { agentId: "helper" } : {}),
+            model: "openai/gpt-5.5@openai:profile",
+          },
+        ],
+      };
+    }
+    if (selection === "global hook owner") {
+      cfg.session = { scope: "global", store: path.join(state.workspaceDir, "shared.sqlite") };
+      cfg.agents.ownership = "explicit";
+      cfg.agents.defaults = {
+        systemAgent: { agentId: "main" },
+        sessionStore: { agentId: "helper" },
       };
     }
     const input = probeInput(cfg, { profileIds: ["openai:profile"] });
