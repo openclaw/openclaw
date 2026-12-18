@@ -449,6 +449,7 @@ export function BrowserPanelChrome(
         sourceTabs(),
         document,
         (id) => void props.controller.selectTab(id, undefined, { focusBrowserTab: true }),
+        props.controller.muteTab,
       ).map((tab, index) => ({
         id: tab.id,
         domId: `${panelId}-tab-${tab.id}`,
@@ -460,6 +461,7 @@ export function BrowserPanelChrome(
           tab.icon
         ),
         closeLabel: `${t("browser.closeTab")}: ${tab.label}`,
+        audio: tab.audio,
         onActivate: tab.onActivate,
       })),
     );

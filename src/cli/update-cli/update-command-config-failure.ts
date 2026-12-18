@@ -82,6 +82,9 @@ export function createUpdateConfigFailure(
       ? formatConcreteConfigPath(issue.pathSegments)
       : issue.path || "<root>",
     message: publicConfigIssueMessage(issue),
+    localMessage: /^Unrecognized keys?: /u.test(issue.message)
+      ? issue.message
+      : publicConfigIssueMessage(issue),
   }));
   const retired = findRetiredConfigUpgradeRequirement(
     snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
@@ -106,7 +109,11 @@ export function createUpdateConfigFailure(
       retired
         ? "Update refused: configuration contains retired fields that current Doctor cannot migrate."
         : `Update refused: configuration is invalid at ${snapshot.path}.`,
-      ...formatConfigIssueLines(issues, "-", { normalizeRoot: true }),
+      ...formatConfigIssueLines(
+        issues.map(({ path, localMessage: message }) => ({ path, message })),
+        "-",
+        { normalizeRoot: true },
+      ),
       nextAction,
     ].join("\n"),
     {

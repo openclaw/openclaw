@@ -101,6 +101,7 @@ export type CodexStartOrResumeThreadParams = Omit<
   historyBootstrapItems?: JsonValue[] | ((assertCurrent: () => void) => Promise<JsonValue[]>);
   historyDeltaItems?: JsonValue[];
   signal?: AbortSignal;
+  onPrewriteHandoffWait?: (waiting: boolean) => void;
   onPrewriteHandoffCancelled?: () => void;
 };
 

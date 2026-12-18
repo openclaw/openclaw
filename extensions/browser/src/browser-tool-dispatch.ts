@@ -586,6 +586,7 @@ export async function executeBrowserTabAction(context: {
       }
       const opened = await browserOpenTab(target, targetUrl, {
         ...clientOptions,
+        muted: true,
         timeoutMs: requestedTimeoutMs,
         requestTimeoutMs: requestedTimeoutMs === undefined ? toolTimeoutMs : undefined,
         label,
