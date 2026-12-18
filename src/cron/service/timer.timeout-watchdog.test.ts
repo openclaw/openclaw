@@ -441,6 +441,82 @@ it.each([false, true])(
   },
 );
 
+it.each([
+  { recurring: false, cancel: false },
+  { recurring: true, cancel: false },
+  { recurring: false, cancel: true },
+])(
+  "does not repeat a late interrupted write ($recurring, cancelled: $cancel)",
+  async ({ recurring, cancel }) => {
+    const job = agentJob("late-write-after-timeout", 1);
+    job.delivery = { mode: "none" };
+    job.failureAlert = { mode: "webhook", to: "https://example.invalid/alerts", after: 1 };
+    if (recurring) {
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT };
+    }
+    let writes = 0;
+    const runner = pendingRunner();
+    runner.run
+      .mockImplementationOnce(async (args) => {
+        args.onExecutionStarted?.(attribution(job.id));
+        runner.started.resolve(args.abortSignal);
+        await runner.result.promise;
+        writes += 1;
+        args.onPotentialSideEffects?.();
+        return { ...done, hadPotentialSideEffects: true };
+      })
+      .mockImplementation(async () => {
+        writes += 1;
+        return done;
+      });
+    const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
+      async () => {},
+    );
+    const { state, advance } = await fixture(job, {
+      nowMs: Date.now,
+      runIsolatedAgentJob: runner.run,
+      sendCronFailureAlert,
+    });
+    const first = onTimer(state);
+    try {
+      await runner.started.promise;
+      if (cancel) {
+        requestActiveCronJobCancellation(job.id, "synthetic cancellation");
+      }
+      await advance(1_010);
+      await first;
+      await advance(30_000);
+      await onTimer(state);
+      expect(runner.run).toHaveBeenCalledTimes(1);
+      const pendingNextRunAtMs = requireJob(state, job.id).state.nextRunAtMs;
+      runner.result.resolve(done);
+      await vi.waitFor(() =>
+        expect(
+          inspectActiveCronRunReceipt({ storePath: state.deps.storePath, jobId: job.id }),
+        ).toBeUndefined(),
+      );
+      await onTimer(state);
+      expect(writes).toBe(1);
+      expect(pendingNextRunAtMs !== undefined && pendingNextRunAtMs > SCHEDULED_AT).toBe(false);
+      const stored = requireJob(state, job.id);
+      expect(stored.enabled).toBe(recurring);
+      if (recurring) {
+        expect(stored.state.nextRunAtMs).toBe(SCHEDULED_AT + 60_000);
+      } else {
+        expect(stored.state.nextRunAtMs).toBeUndefined();
+      }
+      await vi.waitFor(() => expect(sendCronFailureAlert).toHaveBeenCalledOnce());
+      expect(sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
+        "may have made changes",
+      );
+    } finally {
+      stop(state);
+      runner.result.resolve(done);
+      await drain(first);
+    }
+  },
+);
+
 it.each(["one-shot", "recurring"])(
   "fences %s timeout retries until the original execution settles",
   async (mode) => {

@@ -8,7 +8,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronServiceDeps } from "../cron/service/state.js";
 import { peekSystemEvents } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
-import { captureSessionGeneration } from "../sessions/session-notice.js";
+import * as sessionNotice from "../sessions/session-notice.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.core.js";
 import * as cronJobTurnTarget from "./cron-job-turn-target.js";
 import { createGatewayCronTargetResolver } from "./server-cron-targets.js";
@@ -30,7 +30,7 @@ installRequesterCronAuthorityTestHooks();
 const NOTICE = '⚠️ Automation "Health check" was auto-disabled: proof notice.';
 
 async function readProjectedMessages(sessionKey: string) {
-  const generation = await captureSessionGeneration({
+  const generation = await sessionNotice.captureSessionGeneration({
     config: getRuntimeConfigSnapshot()!,
     agentId: "main",
     sessionKey,
@@ -119,6 +119,42 @@ it("posts a scheduled job's sign-in notice to its owner without starting another
   ]);
   expect(handoff).not.toHaveBeenCalled();
 });
+
+it.each(["failed", "skipped", "no exact session"] as const)(
+  "keeps a possible-write notice visible without a model turn when direct posting has %s",
+  async (outcome) => {
+    const { job, resolver } = await createNoticeFixture();
+    const sessionKey = outcome === "no exact session" ? "agent:main:missing-notice" : SESSION;
+    const targetResolver =
+      outcome === "no exact session"
+        ? createGatewayCronTargetResolver(process.env, { warn: vi.fn() })
+        : resolver;
+    using post = vi
+      .spyOn(sessionNotice, "postSessionNotice")
+      .mockResolvedValue(
+        outcome === "failed"
+          ? { status: "failed", stage: "transcript", error: "synthetic post failure" }
+          : { status: "skipped", reason: "session-changed" },
+      );
+    using handoff = vi
+      .spyOn(sessionEventHandoff, "enqueueSessionEventForHost")
+      .mockImplementation(() => {
+        throw new Error("Plain possible-write notice started a model turn");
+      });
+    const text = "This run may have made changes, so it was not retried. Check what changed.";
+    expect(
+      await targetResolver.enqueueSessionEvent(text, {
+        agentId: "main",
+        sessionKey,
+        jobId: job.id,
+        skipRepairAfterPost: true,
+      }),
+    ).toEqual({ ok: true });
+    expect(peekSystemEvents(sessionKey)).toContain(text);
+    expect(handoff).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledTimes(outcome === "no exact session" ? 0 : 1);
+  },
+);
 
 it("shows a cron system notice once when the owner conversation's model cannot run", async () => {
   const { enqueueNotice } = await createNoticeFixture();

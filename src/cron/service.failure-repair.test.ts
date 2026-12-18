@@ -89,6 +89,33 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it.each([false, true])(
+    "alerts for an aborted run only when it reports possible changes (effects: %s)",
+    async (effects) => {
+      await withFailureAlertCron(
+        {
+          runResult: {
+            status: "error",
+            error: "synthetic cancellation",
+            errorClassification: { kind: "aborted" },
+            hadPotentialSideEffects: effects,
+          },
+        },
+        async (f) => {
+          const job = await f.addJob("interrupted write", owned);
+          await f.cron.run(job.id, "force");
+          expect(f.runIsolatedAgentJob).toHaveBeenCalledOnce();
+          expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(effects ? 1 : 0);
+          expect(f.runCronFailureRepair).not.toHaveBeenCalled();
+          expect(f.cron.getJob(job.id)?.state.consecutiveErrors ?? 0).toBe(0);
+          if (effects) {
+            expectAlertTextContaining(f.sendCronFailureAlert, "This run may have made changes");
+          }
+        },
+      );
+    },
+  );
+
   it.each<[string, Partial<CronJob>]>([
     [
       "failureAlert",
