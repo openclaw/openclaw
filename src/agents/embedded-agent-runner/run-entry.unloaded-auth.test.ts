@@ -5,6 +5,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createProviderRateLimitRequest } from "../../llm/provider-rate-limit.js";
+import { model as modelDefinition } from "../model-catalog-fixtures.test-support.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
 import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
@@ -64,17 +65,7 @@ function config(label: string, directBackup = false): OpenClawConfig {
             api: "openai-completions",
             baseUrl: `https://${label}-${provider}.invalid/v1`,
             ...(key ? { apiKey: key } : { auth: "api-key" }),
-            models: [
-              {
-                id: model,
-                name: model,
-                reasoning: false,
-                input: ["text"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 16000,
-                maxTokens: 1000,
-              },
-            ],
+            models: [modelDefinition(model, model, { contextWindow: 16000, maxTokens: 1000 })],
           },
         ]),
       ),

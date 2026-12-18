@@ -5,9 +5,13 @@ import {
   createOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { model as modelDefinition } from "./model-catalog-fixtures.test-support.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { prepareModelFallbackRateLimit } from "./model-fallback-rate-limit.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
+
+const definition = (id: string) =>
+  modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 });
 
 it("rejects a linked account with a conflicting provider declaration instead of rotating", () => {
   const provider = "pin-runtime-fixture";
@@ -53,15 +57,7 @@ it.each(["expired-token", "failed-refresh"] as const)(
             apiKey: "synthetic-primary-key",
             auth: "api-key",
             baseUrl: "https://pin-recovery.invalid/v1",
-            models: ["primary", "backup"].map((id) => ({
-              id,
-              name: id,
-              reasoning: false,
-              input: ["text" as const],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 16000,
-              maxTokens: 1000,
-            })),
+            models: ["primary", "backup"].map(definition),
           },
         },
       },
@@ -115,17 +111,7 @@ it.each(["known", "unknown"] as const)(
               apiKey: "synthetic-healthy-key",
               auth: "api-key" as const,
               baseUrl: `https://${provider}.invalid/v1`,
-              models: [
-                {
-                  id: "model",
-                  name: "model",
-                  reasoning: false,
-                  input: ["text" as const],
-                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                  contextWindow: 16000,
-                  maxTokens: 1000,
-                },
-              ],
+              models: [definition("model")],
             },
           ]),
         ),

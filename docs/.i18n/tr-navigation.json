@@ -966,24 +966,6 @@
           "group": "Test ve CI",
           "pages": [
             {
-              "group": "CI",
-              "pages": [
-                "tr/ci/pipeline",
-                {
-                  "group": "Kapsam ve yönlendirme",
-                  "pages": [
-                    "tr/ci/scope-and-routing/selection"
-                  ]
-                },
-                {
-                  "group": "Sürüm doğrulaması",
-                  "pages": [
-                    "tr/ci/release-validation/full-release-validation"
-                  ]
-                }
-              ]
-            },
-            {
               "group": "Kalite güvence araçları",
               "pages": [
                 "tr/concepts/qa-e2e-automation/command-surface"

@@ -111,6 +111,24 @@ private func mainAndOtherHistory() -> [OpenClawChatHistoryPayload] {
     [historyPayload(), historyPayload(sessionKey: "other", sessionId: "sess-other")]
 }
 
+private func sessionMessageEvent(
+    sessionKey: String = "agent:main:main",
+    agentId: String? = nil,
+    role: String,
+    text: String,
+    timestamp: Double,
+    idempotencyKey: String? = nil,
+    messageId: String,
+    messageSeq: Int) -> OpenClawChatTransportEvent
+{
+    .sessionMessage(OpenClawSessionMessageEventPayload(
+        sessionKey: sessionKey,
+        agentId: agentId,
+        message: cacheMessage(role: role, text: text, timestamp: timestamp, idempotencyKey: idempotencyKey),
+        messageId: messageId,
+        messageSeq: messageSeq))
+}
+
 private func finalChatEvent(
     runId: String?,
     sessionKey: String = "main",
@@ -303,6 +321,18 @@ private func modelChoice(
         reasoning: reasoning,
         supportsFastMode: supportsFastMode,
         thinkingLevels: thinkingLevels)
+}
+
+private func opusChoice(available: Bool, unavailableReason: String? = nil) -> OpenClawChatModelChoice {
+    modelChoice(
+        id: "claude-opus-4-6",
+        name: "Claude Opus 4.6",
+        available: available,
+        unavailableReason: unavailableReason)
+}
+
+private func sessionsResponse(selecting choice: OpenClawChatModelChoice) -> OpenClawChatSessionsListResponse {
+    sessionsResponse(sessionEntry(model: choice.modelID, modelProvider: choice.provider))
 }
 
 private func reasoningModelChoices() -> [OpenClawChatModelChoice] {
@@ -2720,7 +2750,6 @@ struct ChatViewModelTests {
         parent.hasActiveSubagentRun = true
         var helper = sessionEntry(
             key: "agent:main:subagent:helper",
-            updatedAt: 1,
             hasActiveRun: true,
             activeRunIds: ["helper-run"])
         helper.status = "running"
@@ -4180,13 +4209,13 @@ struct ChatViewModelTests {
         #expect(await historyCalls.current() == 2)
         #expect(await MainActor.run { vm.hasActiveSessionRunWithoutChatSnapshot })
 
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "main",
-                    message: cacheMessage(role: "assistant", text: "done", timestamp: now + 1),
-                    messageId: "msg-done",
-                    messageSeq: 2)))?.value
+        await vm.handleTransportEvent(sessionMessageEvent(
+            sessionKey: "main",
+            role: "assistant",
+            text: "done",
+            timestamp: now + 1,
+            messageId: "msg-done",
+            messageSeq: 2))?.value
         #expect(!vm.hasActiveSessionRunWithoutChatSnapshot)
     }
 
@@ -4709,16 +4738,13 @@ struct ChatViewModelTests {
         await MainActor.run { vm.load() }
         await historyCalls.wait { $0 >= 1 }
         #expect(await historyCalls.current() == 1)
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "main",
-                    message: cacheMessage(
-                        role: "assistant",
-                        text: "intermediate output",
-                        timestamp: 1),
-                    messageId: "msg-intermediate",
-                    messageSeq: 1)))?.value
+        await vm.handleTransportEvent(sessionMessageEvent(
+            sessionKey: "main",
+            role: "assistant",
+            text: "intermediate output",
+            timestamp: 1,
+            messageId: "msg-intermediate",
+            messageSeq: 1))?.value
         #expect(vm.messages.contains { $0.content.first?.text == "intermediate output" })
 
         await historyGate.open()
@@ -5665,13 +5691,12 @@ struct ChatViewModelTests {
             }) == 1
         })
 
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(role: "assistant", text: "dedupe me", timestamp: now + 2),
-                    messageId: "msg-assistant-final",
-                    messageSeq: 2)))
+        await vm.handleTransportEvent(sessionMessageEvent(
+            role: "assistant",
+            text: "dedupe me",
+            timestamp: now + 2,
+            messageId: "msg-assistant-final",
+            messageSeq: 2))
 
         #expect(await MainActor.run {
             let matches = vm.messages.filter { msg in
@@ -5708,13 +5733,12 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.pendingRunCount == 1 })
         let runId = try await waitForLastSentRunId(transport)
 
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(role: "assistant", text: "canonical first", timestamp: now + 2),
-                    messageId: "msg-assistant-first",
-                    messageSeq: 2)))
+        await vm.handleTransportEvent(sessionMessageEvent(
+            role: "assistant",
+            text: "canonical first",
+            timestamp: now + 2,
+            messageId: "msg-assistant-first",
+            messageSeq: 2))
 
         #expect(await MainActor.run {
             vm.messages.count(where: { msg in
@@ -5774,13 +5798,12 @@ struct ChatViewModelTests {
         await secondSend.value
         #expect(await MainActor.run { vm.pendingRunCount == 1 })
 
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(role: "assistant", text: "OK", timestamp: now + 4),
-                    messageId: "msg-second-assistant",
-                    messageSeq: 4)))
+        await vm.handleTransportEvent(sessionMessageEvent(
+            role: "assistant",
+            text: "OK",
+            timestamp: now + 4,
+            messageId: "msg-second-assistant",
+            messageSeq: 4))
 
         #expect(await MainActor.run {
             let okReplies = vm.messages.filter { msg in
@@ -6200,17 +6223,13 @@ struct ChatViewModelTests {
             try #require(vm.messages.last(where: { $0.role == "user" })?.id)
         }
         let canonicalTimestamp = now + 5000
-        vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "canonical active request",
-                        timestamp: canonicalTimestamp,
-                        idempotencyKey: "\(remoteRunId):user"),
-                    messageId: "srv-reused-run-user",
-                    messageSeq: 1)))
+        vm.handleTransportEvent(sessionMessageEvent(
+            role: "user",
+            text: "canonical active request",
+            timestamp: canonicalTimestamp,
+            idempotencyKey: "\(remoteRunId):user",
+            messageId: "srv-reused-run-user",
+            messageSeq: 1))
         #expect(await MainActor.run { vm.messages.count(where: { $0.role == "user" }) == 2 })
         await responseGate.release()
         await send.value
@@ -6260,28 +6279,20 @@ struct ChatViewModelTests {
 
         let send = try #require(await sendUserMessage(vm, text: "same active request"))
         await responseGate.waitUntilBlocked()
-        vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "assistant",
-                        text: "active reply",
-                        timestamp: now + 2,
-                        idempotencyKey: remoteRunId),
-                    messageId: "srv-active-reply",
-                    messageSeq: 2)))
-        vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "newer request from another client",
-                        timestamp: now + 3,
-                        idempotencyKey: "other-client-run:user"),
-                    messageId: "srv-newer-user",
-                    messageSeq: 3)))
+        vm.handleTransportEvent(sessionMessageEvent(
+            role: "assistant",
+            text: "active reply",
+            timestamp: now + 2,
+            idempotencyKey: remoteRunId,
+            messageId: "srv-active-reply",
+            messageSeq: 2))
+        vm.handleTransportEvent(sessionMessageEvent(
+            role: "user",
+            text: "newer request from another client",
+            timestamp: now + 3,
+            idempotencyKey: "other-client-run:user",
+            messageId: "srv-newer-user",
+            messageSeq: 3))
         #expect(await MainActor.run { vm.messages.containsUserText("newer request from another client") })
         await responseGate.release()
         await send.value
@@ -6481,27 +6492,19 @@ struct ChatViewModelTests {
             })?.id)
         }
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "steer the active run",
-                        timestamp: now + 2),
-                    messageId: "srv-steering-user",
-                    messageSeq: 2)))
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "assistant",
-                        text: "canonical steered reply",
-                        timestamp: now + 3,
-                        idempotencyKey: remoteRunId),
-                    messageId: "srv-steered-reply",
-                    messageSeq: 3)))
+        transport.emit(sessionMessageEvent(
+            role: "user",
+            text: "steer the active run",
+            timestamp: now + 2,
+            messageId: "srv-steering-user",
+            messageSeq: 2))
+        transport.emit(sessionMessageEvent(
+            role: "assistant",
+            text: "canonical steered reply",
+            timestamp: now + 3,
+            idempotencyKey: remoteRunId,
+            messageId: "srv-steered-reply",
+            messageSeq: 3))
 
         await waitForObservedState {
             guard vm.messages.count(where: { $0.role == "assistant" }) >= 1,
@@ -6582,26 +6585,18 @@ struct ChatViewModelTests {
             })?.id)
         }
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "independent channel request",
-                        timestamp: now + 2),
-                    messageId: "srv-channel-user",
-                    messageSeq: 2)))
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "assistant",
-                        text: "same reply",
-                        timestamp: now + 3),
-                    messageId: "srv-channel-reply",
-                    messageSeq: 3)))
+        transport.emit(sessionMessageEvent(
+            role: "user",
+            text: "independent channel request",
+            timestamp: now + 2,
+            messageId: "srv-channel-user",
+            messageSeq: 2))
+        transport.emit(sessionMessageEvent(
+            role: "assistant",
+            text: "same reply",
+            timestamp: now + 3,
+            messageId: "srv-channel-reply",
+            messageSeq: 3))
 
         await waitForObservedState {
             let replies = vm.messages.filter {
@@ -6666,39 +6661,27 @@ struct ChatViewModelTests {
         })
         #expect(await historyCount.current() >= 2)
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "canonical redacted request",
-                        timestamp: now + 1,
-                        idempotencyKey: "\(remoteRunId):user"),
-                    messageId: "srv-transformed-user",
-                    messageSeq: 1)))
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "assistant",
-                        text: "active reply",
-                        timestamp: now + 2,
-                        idempotencyKey: remoteRunId),
-                    messageId: "srv-active-reply",
-                    messageSeq: 2)))
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "newer request from another client",
-                        timestamp: now + 3,
-                        idempotencyKey: "other-client-run:user"),
-                    messageId: "srv-newer-user",
-                    messageSeq: 3)))
+        transport.emit(sessionMessageEvent(
+            role: "user",
+            text: "canonical redacted request",
+            timestamp: now + 1,
+            idempotencyKey: "\(remoteRunId):user",
+            messageId: "srv-transformed-user",
+            messageSeq: 1))
+        transport.emit(sessionMessageEvent(
+            role: "assistant",
+            text: "active reply",
+            timestamp: now + 2,
+            idempotencyKey: remoteRunId,
+            messageId: "srv-active-reply",
+            messageSeq: 2))
+        transport.emit(sessionMessageEvent(
+            role: "user",
+            text: "newer request from another client",
+            timestamp: now + 3,
+            idempotencyKey: "other-client-run:user",
+            messageId: "srv-newer-user",
+            messageSeq: 3))
         await waitForObservedState {
             vm.messages.containsUserText("canonical redacted request") &&
                 vm.messages.containsUserText("newer request from another client")
@@ -6805,17 +6788,13 @@ struct ChatViewModelTests {
                 }) == 1
         })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "assistant",
-                        text: "early final reply",
-                        timestamp: now + 4,
-                        idempotencyKey: remoteRunId),
-                    messageId: "srv-early-final-reply",
-                    messageSeq: 2)))
+        transport.emit(sessionMessageEvent(
+            role: "assistant",
+            text: "early final reply",
+            timestamp: now + 4,
+            idempotencyKey: remoteRunId,
+            messageId: "srv-early-final-reply",
+            messageSeq: 2))
 
         await waitForObservedState {
             guard vm.messages.count(where: {
@@ -7410,16 +7389,13 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         #expect(await MainActor.run { vm.messages.isEmpty })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:aiden:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "spoken transcript",
-                        timestamp: now),
-                    messageId: "msg-1",
-                    messageSeq: 1)))
+        transport.emit(sessionMessageEvent(
+            sessionKey: "agent:aiden:main",
+            role: "user",
+            text: "spoken transcript",
+            timestamp: now,
+            messageId: "msg-1",
+            messageSeq: 1))
 
         await waitForObservedState {
             vm.messages.count >= 1 &&
@@ -7443,17 +7419,14 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         #expect(await MainActor.run { vm.messages.isEmpty })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "global",
-                    agentId: "work",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "global transcript",
-                        timestamp: now),
-                    messageId: "msg-global-work",
-                    messageSeq: 1)))
+        transport.emit(sessionMessageEvent(
+            sessionKey: "global",
+            agentId: "work",
+            role: "user",
+            text: "global transcript",
+            timestamp: now,
+            messageId: "msg-global-work",
+            messageSeq: 1))
 
         await waitForObservedState {
             vm.messages.count >= 1 &&
@@ -7477,17 +7450,14 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         #expect(await MainActor.run { vm.messages.isEmpty })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "global",
-                    agentId: "main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "wrong global transcript",
-                        timestamp: now),
-                    messageId: "msg-global-main",
-                    messageSeq: 1)))
+        transport.emit(sessionMessageEvent(
+            sessionKey: "global",
+            agentId: "main",
+            role: "user",
+            text: "wrong global transcript",
+            timestamp: now,
+            messageId: "msg-global-main",
+            messageSeq: 1))
 
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(await MainActor.run { vm.messages.isEmpty })
@@ -7595,16 +7565,13 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         #expect(await MainActor.run { vm.messages.isEmpty })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:sentinel:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "wrong agent transcript",
-                        timestamp: now),
-                    messageId: "msg-other-agent",
-                    messageSeq: 1)))
+        transport.emit(sessionMessageEvent(
+            sessionKey: "agent:sentinel:main",
+            role: "user",
+            text: "wrong agent transcript",
+            timestamp: now,
+            messageId: "msg-other-agent",
+            messageSeq: 1))
 
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(await MainActor.run { vm.messages.isEmpty })
@@ -7621,16 +7588,12 @@ struct ChatViewModelTests {
         await sendUserMessage(vm, text: "ping")?.value
         #expect(await MainActor.run { vm.pendingRunCount == 1 })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "assistant",
-                        text: "agent reply",
-                        timestamp: now + 1),
-                    messageId: "msg-assistant-1",
-                    messageSeq: 2)))
+        transport.emit(sessionMessageEvent(
+            role: "assistant",
+            text: "agent reply",
+            timestamp: now + 1,
+            messageId: "msg-assistant-1",
+            messageSeq: 2))
 
         await waitForObservedState {
             vm.messages.contains(where: { msg in
@@ -7707,17 +7670,13 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.pendingRunCount == 0 })
 
         let canonicalTimestamp = Date().timeIntervalSince1970 * 1000 + 5000
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "redacted canonical text",
-                        timestamp: canonicalTimestamp,
-                        idempotencyKey: "\(runId):user"),
-                    messageId: "srv-late-user-echo",
-                    messageSeq: 2)))
+        await vm.handleTransportEvent(sessionMessageEvent(
+            role: "user",
+            text: "redacted canonical text",
+            timestamp: canonicalTimestamp,
+            idempotencyKey: "\(runId):user",
+            messageId: "srv-late-user-echo",
+            messageSeq: 2))
 
         #expect(await MainActor.run {
             vm.messages.count(where: { $0.role == "user" }) == 1 &&
@@ -7744,16 +7703,12 @@ struct ChatViewModelTests {
         }
         let canonicalTimestamp = Date().timeIntervalSince1970 * 1000 + 5000
 
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "legacy echo",
-                        timestamp: canonicalTimestamp),
-                    messageId: "srv-legacy-echo-1",
-                    messageSeq: 1)))
+        await vm.handleTransportEvent(sessionMessageEvent(
+            role: "user",
+            text: "legacy echo",
+            timestamp: canonicalTimestamp,
+            messageId: "srv-legacy-echo-1",
+            messageSeq: 1))
 
         #expect(await MainActor.run {
             vm.messages.count(where: { message in
@@ -7762,17 +7717,13 @@ struct ChatViewModelTests {
         })
 
         let localCanonicalTimestamp = canonicalTimestamp + 1000
-        await vm.handleTransportEvent(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "legacy echo",
-                        timestamp: localCanonicalTimestamp,
-                        idempotencyKey: "\(runId):user"),
-                    messageId: "srv-local-echo-1",
-                    messageSeq: 2)))
+        await vm.handleTransportEvent(sessionMessageEvent(
+            role: "user",
+            text: "legacy echo",
+            timestamp: localCanonicalTimestamp,
+            idempotencyKey: "\(runId):user",
+            messageId: "srv-local-echo-1",
+            messageSeq: 2))
 
         #expect(await MainActor.run {
             vm.messages.count(where: { message in
@@ -7800,16 +7751,12 @@ struct ChatViewModelTests {
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.messages.count == 1 })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "agent:main:main",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "repeat",
-                        timestamp: now + 1000),
-                    messageId: "msg-repeat-2",
-                    messageSeq: 2)))
+        transport.emit(sessionMessageEvent(
+            role: "user",
+            text: "repeat",
+            timestamp: now + 1000,
+            messageId: "msg-repeat-2",
+            messageSeq: 2))
 
         await waitForObservedState {
             vm.messages.count(where: { msg in
@@ -7830,16 +7777,13 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
         #expect(await MainActor.run { vm.messages.isEmpty })
 
-        transport.emit(
-            .sessionMessage(
-                OpenClawSessionMessageEventPayload(
-                    sessionKey: "other",
-                    message: cacheMessage(
-                        role: "user",
-                        text: "other transcript",
-                        timestamp: now),
-                    messageId: "msg-2",
-                    messageSeq: 2)))
+        transport.emit(sessionMessageEvent(
+            sessionKey: "other",
+            role: "user",
+            text: "other transcript",
+            timestamp: now,
+            messageId: "msg-2",
+            messageSeq: 2))
 
         try await Task.sleep(nanoseconds: 50_000_000)
         #expect(await MainActor.run { vm.messages.isEmpty })
@@ -9683,8 +9627,7 @@ struct ChatViewModelTests {
         // A second provider, so the root lists providers rather than one provider's models.
         let other = modelChoice(id: "claude-opus-4-6", name: "Claude Opus 4.6", provider: "anthropic")
         let (_, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse(
-                sessionEntry(model: current.modelID, modelProvider: current.provider))],
+            sessionsResponses: [sessionsResponse(selecting: current)],
             modelResponses: [[current, other]])
         try await loadAndWaitBootstrap(vm: vm)
 
@@ -9697,14 +9640,9 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `unavailable picker rows cannot change the selected model`() async throws {
         let current = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai")
-        let unavailable = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "missing-auth")
+        let unavailable = opusChoice(available: false, unavailableReason: "missing-auth")
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse(
-                sessionEntry(model: current.modelID, modelProvider: current.provider))],
+            sessionsResponses: [sessionsResponse(selecting: current)],
             modelResponses: [[current, unavailable]],
             modelAvailabilityIsSessionScoped: true)
         try await loadAndWaitBootstrap(vm: vm)
@@ -9722,15 +9660,9 @@ struct ChatViewModelTests {
             ("missing-auth", "No provider credential is configured for this model. Set it up in Model Setup."),
             ("auth-failed", "Authentication failed. Review the provider credential or sign-in, then retry."),
         ] {
-            let selected = modelChoice(
-                id: "claude-opus-4-6",
-                name: "Claude Opus 4.6",
-                available: false,
-                unavailableReason: reason)
+            let selected = opusChoice(available: false, unavailableReason: reason)
             let (_, vm) = await makeViewModel(
-                sessionsResponses: [sessionsResponse(sessionEntry(
-                    model: selected.modelID,
-                    modelProvider: selected.provider))],
+                sessionsResponses: [sessionsResponse(selecting: selected)],
                 modelResponses: [[selected]],
                 modelAvailabilityIsSessionScoped: true)
             try await loadAndWaitBootstrap(vm: vm)
@@ -9742,11 +9674,7 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `no connected model only when every model is missing its sign-in`() async throws {
-        let missing = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "missing-auth")
+        let missing = opusChoice(available: false, unavailableReason: "missing-auth")
         let missingOther = modelChoice(
             id: "gpt-5.4",
             name: "GPT-5.4",
@@ -9766,9 +9694,7 @@ struct ChatViewModelTests {
             ([missing, failed], false),
         ] {
             let (_, vm) = await makeViewModel(
-                sessionsResponses: [sessionsResponse(sessionEntry(
-                    model: missing.modelID,
-                    modelProvider: missing.provider))],
+                sessionsResponses: [sessionsResponse(selecting: missing)],
                 modelResponses: [catalog],
                 modelAvailabilityIsSessionScoped: true)
             try await loadAndWaitBootstrap(vm: vm)
@@ -9784,15 +9710,9 @@ struct ChatViewModelTests {
             ("provider-maintenance", true),
             ("missing-auth", false),
         ] {
-            let selected = modelChoice(
-                id: "claude-opus-4-6",
-                name: "Claude Opus 4.6",
-                available: false,
-                unavailableReason: reason)
+            let selected = opusChoice(available: false, unavailableReason: reason)
             let (_, vm) = await makeViewModel(
-                sessionsResponses: [sessionsResponse(sessionEntry(
-                    model: selected.modelID,
-                    modelProvider: selected.provider))],
+                sessionsResponses: [sessionsResponse(selecting: selected)],
                 modelResponses: [[selected]],
                 modelAvailabilityIsSessionScoped: sessionScoped)
             try await loadAndWaitBootstrap(vm: vm)
@@ -9866,25 +9786,12 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `metadata refresh and sequence recovery replace the selected model gate`() async throws {
-        let unavailable = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "auth-failed")
-        let available = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: true)
-        let cooldown = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "cooldown")
+        let unavailable = opusChoice(available: false, unavailableReason: "auth-failed")
+        let available = opusChoice(available: true)
+        let cooldown = opusChoice(available: false, unavailableReason: "cooldown")
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload(), historyPayload()],
-            sessionsResponses: [sessionsResponse(sessionEntry(
-                model: unavailable.modelID,
-                modelProvider: unavailable.provider))],
+            sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelResponses: [[unavailable], [available], [cooldown]],
             modelAvailabilityIsSessionScoped: true)
         try await loadAndWaitBootstrap(vm: vm)
@@ -9902,15 +9809,8 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `metadata refresh supersedes an in flight sequence recovery catalog`() async {
         let sequenceRecoveryGate = AsyncGate()
-        let unavailable = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "auth-failed")
-        let available = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: true)
+        let unavailable = opusChoice(available: false, unavailableReason: "auth-failed")
+        let available = opusChoice(available: true)
         let (transport, vm) = await makeViewModel(
             modelAvailabilityIsSessionScoped: true,
             modelCatalogHook: { call in
@@ -10004,10 +9904,12 @@ struct ChatViewModelTests {
             refresh = vm.historyInvalidationRefresh?.task
             let pending = try #require(refresh)
 
-            transport.emit(.sessionMessage(OpenClawSessionMessageEventPayload(
-                sessionKey: "agent:main:main",
-                message: cacheMessage(role: "assistant", text: "Incremental message B", timestamp: 2),
-                messageId: "message-b", messageSeq: 2)))
+            transport.emit(sessionMessageEvent(
+                role: "assistant",
+                text: "Incremental message B",
+                timestamp: 2,
+                messageId: "message-b",
+                messageSeq: 2))
             await waitForObservedState {
                 vm.messages.contains { $0.content.contains { $0.text == "Incremental message B" } }
             }
@@ -10169,24 +10071,11 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `current session mutations refresh selected model availability`() async throws {
-        let unavailable = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "auth-failed")
-        let available = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: true)
-        let cooldown = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "cooldown")
+        let unavailable = opusChoice(available: false, unavailableReason: "auth-failed")
+        let available = opusChoice(available: true)
+        let cooldown = opusChoice(available: false, unavailableReason: "cooldown")
         let (_, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse(sessionEntry(
-                model: unavailable.modelID,
-                modelProvider: unavailable.provider))],
+            sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelResponses: [[unavailable], [available], [cooldown]],
             modelAvailabilityIsSessionScoped: true)
         try await loadAndWaitBootstrap(vm: vm)
@@ -10204,19 +10093,10 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `late catalog response cannot restore an obsolete auth gate`() async throws {
         let staleRefreshGate = AsyncGate()
-        let unavailable = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "auth-failed")
-        let available = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: true)
+        let unavailable = opusChoice(available: false, unavailableReason: "auth-failed")
+        let available = opusChoice(available: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse(sessionEntry(
-                model: unavailable.modelID,
-                modelProvider: unavailable.provider))],
+            sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelAvailabilityIsSessionScoped: true,
             modelCatalogHook: { call in
                 if call == 1 {
@@ -10245,14 +10125,9 @@ struct ChatViewModelTests {
     @Test @MainActor func `catalog refresh cannot roll back a concurrent model selection`() async throws {
         let refreshGate = AsyncGate()
         let current = modelChoice(id: "gpt-5.4", name: "GPT-5.4", provider: "openai", available: true)
-        let next = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: true)
+        let next = opusChoice(available: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse(sessionEntry(
-                model: current.modelID,
-                modelProvider: current.provider))],
+            sessionsResponses: [sessionsResponse(selecting: current)],
             modelAvailabilityIsSessionScoped: true,
             modelCatalogHook: { call in
                 if call == 1 {
@@ -10293,9 +10168,7 @@ struct ChatViewModelTests {
             provider: "fixture",
             available: true)
         let (_, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse(sessionEntry(
-                model: unavailable.modelID,
-                modelProvider: unavailable.provider))],
+            sessionsResponses: [sessionsResponse(selecting: unavailable)],
             modelAvailabilityIsSessionScoped: true,
             modelCatalogHook: { call in
                 if call == 1 {
@@ -10346,15 +10219,9 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `offline draft remains eligible for durable queue despite auth failure`() async throws {
-        let selected = modelChoice(
-            id: "claude-opus-4-6",
-            name: "Claude Opus 4.6",
-            available: false,
-            unavailableReason: "missing-auth")
+        let selected = opusChoice(available: false, unavailableReason: "missing-auth")
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse(sessionEntry(
-                model: selected.modelID,
-                modelProvider: selected.provider))],
+            sessionsResponses: [sessionsResponse(selecting: selected)],
             modelResponses: [[selected]],
             modelAvailabilityIsSessionScoped: true)
         try await loadAndWaitBootstrap(vm: vm)
@@ -10429,11 +10296,7 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let history = historyPayload()
         let sessions = sessionsResponse(
-            sessionEntry(
-                key: "main",
-                updatedAt: now,
-                model: "gpt-4.1-mini",
-                modelProvider: "openrouter"),
+            sessionEntry(updatedAt: now, model: "gpt-4.1-mini", modelProvider: "openrouter"),
             ts: now,
             defaults: OpenClawChatSessionsDefaults(model: "openrouter/gpt-4.1-mini", contextTokens: nil))
         let models = [
@@ -10704,11 +10567,7 @@ struct ChatViewModelTests {
         let firstPatchGate = AsyncGate()
         let now = Date().timeIntervalSince1970 * 1000
         let sessions = sessionsResponse(
-            sessionEntry(
-                key: "main",
-                updatedAt: now,
-                model: "gpt-original",
-                modelProvider: "openai"))
+            sessionEntry(updatedAt: now, model: "gpt-original", modelProvider: "openai"))
         let models = [
             modelChoice(id: "gpt-original", name: "Original", provider: "openai"),
             modelChoice(id: "gpt-first", name: "First", provider: "openai"),
@@ -12040,11 +11899,7 @@ struct ChatViewModelTests {
             ts: now)
         let sessionsAfterOtherSelection = sessionsResponse(
             [
-                sessionEntry(
-                    key: "main",
-                    updatedAt: now,
-                    model: "gpt-5.4",
-                    modelProvider: "openai"),
+                sessionEntry(updatedAt: now, model: "gpt-5.4", modelProvider: "openai"),
                 sessionEntry(key: "other", updatedAt: now - 1000, model: "openai/gpt-5.4-pro"),
             ],
             ts: now)
@@ -12306,7 +12161,6 @@ struct ChatViewModelTests {
                 thinkingLevels: solLevels))
         let lunaSessions = sessionsResponse(
             sessionEntry(
-                key: "main",
                 updatedAt: 2,
                 model: "gpt-5.6-luna",
                 modelProvider: "openai",
@@ -13152,11 +13006,7 @@ struct ChatViewModelTests {
         let callbacks = await MainActor.run { OptionalCallbackBox() }
         let (_, vm) = await makeViewModel(
             sessionsResponses: [
-                sessionsResponse(sessionEntry(
-                    model: nil,
-                    verboseLevel: "full",
-                    fastMode: .on,
-                    effectiveFastMode: .on)),
+                sessionsResponse(sessionEntry(verboseLevel: "full", fastMode: .on, effectiveFastMode: .on)),
             ],
             sessionSettingsPatchHook: { patch in
                 if patch.fastMode != nil {
@@ -13198,10 +13048,7 @@ struct ChatViewModelTests {
     @Test func `legacy automatic fast override displays its effective state`() async throws {
         let (_, vm) = await makeViewModel(
             sessionsResponses: [
-                sessionsResponse(sessionEntry(
-                    model: nil,
-                    fastMode: .automatic,
-                    effectiveFastMode: .off)),
+                sessionsResponse(sessionEntry(fastMode: .automatic, effectiveFastMode: .off)),
             ])
 
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
@@ -13215,7 +13062,6 @@ struct ChatViewModelTests {
         let patchGate = AsyncGate()
         let alphaSessions = sessionsResponse(sessionEntry(
             key: "agent:alpha:main",
-            updatedAt: 1,
             model: "fast-model",
             modelProvider: "fixture",
             fastMode: .on,
@@ -13497,7 +13343,6 @@ struct ChatViewModelTests {
         let initialSessions = reasoningModelSessions(levels: levels)
         let refreshedSessions = sessionsResponse(
             sessionEntry(
-                key: "main",
                 updatedAt: 2,
                 model: "model-c",
                 modelProvider: "openai",
@@ -13844,7 +13689,6 @@ struct ChatViewModelTests {
                 thinkingLevels: oldLevels))
         let refreshedSessions = sessionsResponse(
             sessionEntry(
-                key: "main",
                 updatedAt: 2,
                 model: "model-c",
                 modelProvider: "openai",
@@ -14044,12 +13888,7 @@ struct ChatViewModelTests {
         let modelPatchStarted = AsyncGate()
         let sessions = sessionsResponse(
             [
-                sessionEntry(
-                    key: "main",
-                    updatedAt: 2,
-                    model: "model-a",
-                    modelProvider: "openai",
-                    thinkingLevel: "off"),
+                sessionEntry(updatedAt: 2, model: "model-a", modelProvider: "openai", thinkingLevel: "off"),
                 sessionEntry(key: "other", updatedAt: 1, model: nil, thinkingLevel: "off"),
             ],
             ts: 2)
@@ -14483,7 +14322,10 @@ struct ChatViewModelSessionManagementTests {
         defer { model.detachTransport() }
         let key = model.sessionKey
         model.sessions = [sessionEntry(
-            key: key, updatedAt: 1, displayName: "Original", hasActiveRun: true, activeRunIds: ["run"])]
+            key: key,
+            displayName: "Original",
+            hasActiveRun: true,
+            activeRunIds: ["run"])]
         model.renameSession(key: key, label: "Proposed")
         model.handleTransportEvent(.sessionObserver(.init(
             sessionkey: key, runid: "run", revision: 1, updatedat: 2, headline: "Checking", health: .onTrack)))
@@ -14575,13 +14417,11 @@ struct ChatViewModelSessionManagementTests {
 
         let restored = await vm.restoreSession(sessionEntry(
             key: "agent:main:old",
-            updatedAt: 1,
             sessionId: "session-old",
             archived: true))
         #expect(restored)
         let failed = await vm.restoreSession(sessionEntry(
             key: "agent:main:broken",
-            updatedAt: 1,
             sessionId: "session-broken",
             archived: true))
         #expect(!failed)

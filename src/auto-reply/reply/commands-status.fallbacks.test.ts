@@ -65,25 +65,45 @@ function config(explicitAgentPrimary = false): OpenClawConfig {
   };
 }
 
-it.each([false, true])(
-  "shows the configured primary after inherited backups in child tool status (active=%s)",
-  async (active) => {
+it.each([
+  {
+    name: "inherited-inactive",
+    active: false,
+    fallbacks: undefined,
+    expected: "backup/rescue, origin/default",
+  },
+  {
+    name: "inherited-active",
+    active: true,
+    fallbacks: undefined,
+    expected: "backup/rescue, origin/default",
+  },
+  { name: "empty", active: true, fallbacks: [], expected: undefined },
+  { name: "distinct", active: true, fallbacks: ["origin/default"], expected: "origin/default" },
+])(
+  "shows the $name child chain without changing saved selection",
+  async ({ name, active, fallbacks, expected }) => {
     const cfg = config();
+    if (fallbacks !== undefined) {
+      cfg.agents = {
+        ...cfg.agents,
+        defaults: { ...cfg.agents?.defaults, subagents: { model: { fallbacks } } },
+      };
+    }
     setRuntimeConfigSnapshot(cfg);
-    const sessionKey = `agent:main:subagent:status-${active}`;
-    await upsertSessionEntryCore(
-      { agentId: "main", sessionKey },
-      {
-        sessionId: `status-${active}`,
-        updatedAt: 1,
-        spawnDepth: 1,
-        providerOverride: "child",
-        modelOverride: "chosen",
-        modelOverrideSource: "user",
-        modelOverrideFallbackOriginProvider: "child",
-        modelOverrideFallbackOriginModel: "chosen",
-      },
-    );
+    const sessionKey = `agent:main:subagent:status-${name}`;
+    const target = { agentId: "main", sessionKey, env: state.env };
+    await upsertSessionEntryCore(target, {
+      sessionId: `status-${name}`,
+      updatedAt: 1,
+      spawnDepth: 1,
+      providerOverride: "child",
+      modelOverride: "chosen",
+      modelOverrideSource: "user",
+      modelOverrideFallbackOriginProvider: "child",
+      modelOverrideFallbackOriginModel: "chosen",
+    });
+    const before = loadExactSessionEntryReadOnly(target)?.entry;
     const tool = createSessionStatusTool({
       config: cfg,
       agentSessionKey: sessionKey,
@@ -94,8 +114,9 @@ it.each([false, true])(
     const text = result.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
       .join("\n");
+    expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
     expect(text).toContain("Model: child/chosen");
-    expect(text).toContain("Fallback chain: backup/rescue, origin/default");
+    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
     expect(text).not.toContain("child/default");
   },
 );
@@ -175,48 +196,6 @@ it("shows chat backups for a direct human pin without relaxing host or tool stat
   expect(direct?.text).toContain("Model: child/chosen");
   expect(direct?.text).toContain("Fallback chain: backup/rescue");
 });
-
-it.each([
-  { name: "empty", fallbacks: [], expected: undefined },
-  { name: "distinct", fallbacks: ["origin/default"], expected: "origin/default" },
-])(
-  "preserves the $name active child policy without changing its identity",
-  async ({ fallbacks, expected }) => {
-    const cfg = config();
-    cfg.agents = {
-      ...cfg.agents,
-      defaults: { ...cfg.agents?.defaults, subagents: { model: { fallbacks } } },
-    };
-    setRuntimeConfigSnapshot(cfg);
-    const sessionKey = `agent:main:subagent:policy-${fallbacks.length}`;
-    const target = { agentId: "main", sessionKey, env: state.env };
-    await upsertSessionEntryCore(target, {
-      sessionId: `child-policy-${fallbacks.length}`,
-      updatedAt: 1,
-      spawnDepth: 1,
-      providerOverride: "child",
-      modelOverride: "chosen",
-      modelOverrideSource: "user",
-      modelOverrideFallbackOriginProvider: "child",
-      modelOverrideFallbackOriginModel: "chosen",
-    });
-    const before = loadExactSessionEntryReadOnly(target)?.entry;
-    const tool = createSessionStatusTool({
-      config: cfg,
-      agentSessionKey: sessionKey,
-      runSessionKey: sessionKey,
-      activeModelProvider: "child",
-      activeModelId: "chosen",
-    });
-    const result = await tool.execute("active-child-policy", {});
-    const text = result.content
-      .flatMap((part) => (part.type === "text" ? [part.text] : []))
-      .join("\n");
-    expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
-    expect(text).toContain("Model: child/chosen");
-    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
-  },
-);
 
 it.each([
   { name: "user CLI", provider: "claude-cli", reset: false, backups: false },

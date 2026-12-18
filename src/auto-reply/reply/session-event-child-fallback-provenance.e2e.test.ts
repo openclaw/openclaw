@@ -9,6 +9,10 @@ import {
   shouldSwitchToLiveModel,
   clearLiveModelSwitchPending,
 } from "../../agents/live-model-switch.js";
+import {
+  apiKey,
+  model as modelDefinition,
+} from "../../agents/model-catalog-fixtures.test-support.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -70,15 +74,9 @@ function config(workspace: string): Partial<OpenClawConfig> {
           api: "openai-completions",
           baseUrl: "https://example.test/v1",
           apiKey: "synthetic-key",
-          models: models.map((id) => ({
-            id,
-            name: id,
-            reasoning: false,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: 64000,
-            maxTokens: 1000,
-          })),
+          models: models.map((id) =>
+            modelDefinition(id, id, { contextWindow: 64000, maxTokens: 1000 }),
+          ),
         },
       },
     },
@@ -204,25 +202,24 @@ it.for([false, true])(
         childScope.agentId,
         childScope.sessionKey,
       );
-      const boot = enqueueSessionEventForHost("bootstrap completion", {
+      const eventOptions = {
         ...childScope,
-        source: "exec",
-        contextKey: "exec:bootstrap",
+        source: "exec" as const,
         expectedTarget: target,
         abortSignal: signal,
         deliver: false,
+      };
+      const boot = enqueueSessionEventForHost("bootstrap completion", {
+        ...eventOptions,
+        contextKey: "exec:bootstrap",
       });
       let first: ReturnType<typeof enqueueSessionEventForHost> | undefined;
       let second: ReturnType<typeof enqueueSessionEventForHost> | undefined;
       try {
         await withinTest(bootEntered.promise, signal);
         first = enqueueSessionEventForHost("first completion", {
-          ...childScope,
-          source: "exec",
+          ...eventOptions,
           contextKey: "exec:first",
-          expectedTarget: target,
-          abortSignal: signal,
-          deliver: false,
         });
         await expect(first.accepted).resolves.toEqual({ ok: true });
         await withinTest(firstQueued.promise, signal);
@@ -230,12 +227,8 @@ it.for([false, true])(
         await expect(boot.settled).resolves.toMatchObject({ status: "completed" });
         await withinTest(entered.promise, signal);
         second = enqueueSessionEventForHost("second completion", {
-          ...childScope,
-          source: "exec",
+          ...eventOptions,
           contextKey: "exec:second",
-          expectedTarget: target,
-          abortSignal: signal,
-          deliver: false,
         });
         await expect(second.accepted).resolves.toEqual({ ok: true });
         await withinTest(secondQueued.promise, signal);
@@ -293,8 +286,8 @@ it.for(["strict", "backup", "backup@fixture:named"])(
       await state.writeAuthProfiles({
         version: 1,
         profiles: {
-          "fixture:ordinary": { type: "api_key", provider, key: "synthetic-ordinary" },
-          "fixture:named": { type: "api_key", provider, key: "synthetic-named-backup" },
+          "fixture:ordinary": apiKey(provider, "synthetic-ordinary"),
+          "fixture:named": apiKey(provider, "synthetic-named-backup"),
         },
       });
       await replaceSessionEntry(childScope, {

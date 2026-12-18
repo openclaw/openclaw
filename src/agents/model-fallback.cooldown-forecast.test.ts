@@ -8,6 +8,7 @@ import { createRetryController } from "./embedded-agent-runner/run/failover-retr
 import { FailoverError } from "./failover-error.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
+import { model as modelDefinition } from "./model-catalog-fixtures.test-support.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
 
 const auth = vi.hoisted(() => ({
@@ -56,15 +57,9 @@ function config(providers: string[], fallbacks: string[]): OpenClawConfig {
             api: "openai-completions",
             auth: "api-key",
             baseUrl: `https://${provider}.invalid/v1`,
-            models: ["primary", "backup", "recovery", "last"].map((id) => ({
-              id,
-              name: id,
-              reasoning: false,
-              input: ["text"],
-              contextWindow: 16000,
-              maxTokens: 1000,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            })),
+            models: ["primary", "backup", "recovery", "last"].map((id) =>
+              modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 }),
+            ),
           },
         ]),
       ),

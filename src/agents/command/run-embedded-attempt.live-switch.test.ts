@@ -18,10 +18,11 @@ import { setupRunEntryTestState } from "../embedded-agent-runner/run-entry.test-
 import { makeResult } from "../embedded-agent-runner/run-entry.test-support.js";
 import { FailoverError } from "../failover/error.js";
 import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
+import { model as modelDefinition } from "../model-catalog-fixtures.test-support.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
-import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
+import { resolveEmbeddedModelSelection } from "./model-selection.js";
 import { runEmbeddedAgentAttempt } from "./run-embedded-attempt.js";
 import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
 
@@ -119,15 +120,9 @@ it.each([
                   auth: "api-key" as const,
                   apiKey,
                   baseUrl,
-                  models: ["a", "c", "d", "e", "x"].map((id) => ({
-                    id,
-                    name: id,
-                    reasoning: false,
-                    input: ["text" as const],
-                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                    contextWindow: 16000,
-                    maxTokens: 1000,
-                  })),
+                  models: ["a", "c", "d", "e", "x"].map((id) =>
+                    modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 }),
+                  ),
                 },
               },
             },
@@ -196,6 +191,11 @@ it.each([
       runLease: undefined,
       releaseParticipation: undefined,
     };
+    const modelSelection = await resolveEmbeddedModelSelection({
+      ...prepared,
+      suppressVisibleSessionEffects: false,
+      runContext: {},
+    });
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     const admission = prepareAgentCommandExecutionIdentity({
       opts,
@@ -259,33 +259,7 @@ it.each([
           skillsSnapshot: { prompt: "", skills: [] },
           runContext: {},
         },
-        modelSelection: {
-          sessionEntry: entry,
-          provider,
-          model: "a",
-          requestedRouteResolution: "resolved",
-          defaultProvider: provider,
-          defaultModel: "d",
-          configuredDefaultAuthProfileId: undefined,
-          providerForAuthProfileValidation: provider,
-          hasExplicitRunOverride: false,
-          storedProviderOverride: provider,
-          storedModelOverride: "a",
-          storedModelOverrideSource: "user",
-          hasStoredAutoFallbackProvenance: true,
-          autoFallbackPrimaryProbe: undefined,
-          sessionEntryForAttempt: entry,
-          thinkingCatalog: [],
-          immutableThinkLevel: "off",
-          effectiveTurnThinkLevel: "off",
-          preparedModelProfile: prepareCandidateModelProfile({
-            config: cfg,
-            provider,
-            modelId: "a",
-            runtime: "openclaw",
-          }),
-          sessionFile: path.join(root, "session.jsonl"),
-        },
+        modelSelection,
       })
         .then(async (value) => {
           await value.deferredLifecycle.complete();

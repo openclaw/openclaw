@@ -178,6 +178,7 @@ it("names the admitted writer in a contending BEGIN and clears it after rollback
 });
 
 it.each([
+  "session.archive.materialize",
   "session.lifecycle.delete",
   "session.cold.batch",
   "session.cold.sweep",

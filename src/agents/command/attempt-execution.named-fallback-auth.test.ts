@@ -28,15 +28,15 @@ import {
   resolveModelAsync,
 } from "../embedded-agent-runner/model.js";
 import * as candidateRoutes from "../embedded-agent-runner/run-entry-runtime.js";
-import { prepareEmbeddedRunAuthPlan } from "../embedded-agent-runner/run/auth-plan.js";
 import { createRetryController } from "../embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover/error.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
-import type { AgentHarnessImplementation } from "../harness/types.js";
+import { apiKey, model as modelDefinition } from "../model-catalog-fixtures.test-support.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
+import { prepareResolvedAuthPlanFixture } from "../runtime-plan/prepare-auth.test-support.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
   makeRunAgentAttemptParams,
@@ -55,6 +55,8 @@ vi.mock(import("../embedded-agent.js"), async (importOriginal) => ({
 }));
 
 let root: string;
+const definition = (id: string) =>
+  modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 });
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), "command-fallback-account-"));
   runEmbeddedAgent
@@ -172,15 +174,6 @@ it.each([
         scenario === "different-endpoint" ? "https://unrelated.example.test/v1" : endpoint;
       const selected = `${embeddedAuth ? "account-primary" : primary}:selected`;
       const named = `${backup}:named`;
-      const definition = (id: string) => ({
-        id,
-        name: id,
-        reasoning: false,
-        input: ["text" as const],
-        contextWindow: 16000,
-        maxTokens: 1000,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      });
       const cfg: OpenClawConfig = {
         agents: {
           entries: { main: { workspace: state.workspaceDir } },
@@ -263,32 +256,16 @@ it.each([
       await state.writeAuthProfiles({
         version: 1,
         profiles: {
-          [selected]: {
-            type: "api_key",
-            provider: embeddedAuth ? "account-primary" : primary,
-            key: "synthetic-selected",
-          },
+          [selected]: apiKey(embeddedAuth ? "account-primary" : primary, "synthetic-selected"),
           ...(embeddedAuth
             ? {
-                "account-primary:automatic": {
-                  type: "api_key",
-                  provider: "account-primary",
-                  key: "synthetic-automatic-q",
-                },
-                "account-routed:automatic": {
-                  type: "api_key",
-                  provider: "account-routed",
-                  key: "synthetic-automatic-p",
-                },
+                "account-primary:automatic": apiKey("account-primary", "synthetic-automatic-q"),
+                "account-routed:automatic": apiKey("account-routed", "synthetic-automatic-p"),
               }
             : {}),
           ...(forecastEndpoint
             ? {
-                "account-primary:third": {
-                  type: "api_key",
-                  provider: "account-primary",
-                  key: "synthetic-third-primary",
-                },
+                "account-primary:third": apiKey("account-primary", "synthetic-third-primary"),
               }
             : {}),
           [named]: embeddedAuth
@@ -442,50 +419,9 @@ it.each([
               assert(attempt.model);
               let preparedProfileIds: string[] = [];
               if (embeddedAuth) {
-                const stores = createEmptyAgentDiscoveryStores();
-                const resolved = await resolveModelAsync(
-                  attempt.provider,
-                  attempt.model,
-                  state.agentDir(),
-                  attempt.config,
-                  {
-                    ...stores,
-                    modelIdSource: "selected",
-                    workspaceDir: state.workspaceDir,
-                  },
-                );
-                const initialModel = resolved.model;
-                assert(initialModel, resolved.error);
-                let runtimeModel = initialModel;
-                let harness: AgentHarnessImplementation = {
-                  id: "openclaw",
-                  label: "Auth preparation fixture",
-                  supports: () => ({ supported: true }),
-                  runAttempt: async () => {
-                    throw new Error("No external model execution in auth preparation proof");
-                  },
-                };
-                const auth = await prepareEmbeddedRunAuthPlan({
-                  assertCurrent: () => attempt.abortSignal?.throwIfAborted(),
-                  runParams: attempt,
-                  provider: attempt.provider,
-                  modelId: attempt.model,
-                  model: initialModel,
+                const auth = await prepareResolvedAuthPlanFixture(attempt, {
                   agentDir: state.agentDir(),
                   workspaceDir: state.workspaceDir,
-                  nativeModelOwned: false,
-                  authStorage: resolved.authStorage,
-                  modelRegistry: resolved.modelRegistry,
-                  getAgentHarness: () => harness,
-                  setAgentHarness: (next) => {
-                    harness = next;
-                  },
-                  getRuntimeModel: () => runtimeModel,
-                  getEffectiveModel: () => runtimeModel,
-                  applyResolvedRuntimeModel: (next) => {
-                    runtimeModel = next;
-                  },
-                  selectHarnessForPreparedAttempts: () => harness,
                 });
                 preparedProfileIds = auth.preparedAuthAttempts.flatMap((item) =>
                   item.kind === "profile" ? [item.profileId] : [],
@@ -654,15 +590,6 @@ it.each([false, true])(
         const named = "arcee:named";
         const defaultEndpoint = "https://openrouter.ai/api/v1";
         const modelEndpoint = "https://direct.example.test/v1";
-        const definition = (id: string) => ({
-          id,
-          name: id,
-          reasoning: false,
-          input: ["text" as const],
-          contextWindow: 16000,
-          maxTokens: 1000,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        });
         const cfg: OpenClawConfig = {
           agents: {
             entries: { main: { workspace: state.workspaceDir } },
@@ -700,12 +627,8 @@ it.each([false, true])(
         await state.writeAuthProfiles({
           version: 1,
           profiles: {
-            "openrouter:one": {
-              type: "api_key",
-              provider: "openrouter",
-              key: "synthetic-unrelated",
-            },
-            [named]: { type: "api_key", provider: backup, key: "synthetic-backup" },
+            "openrouter:one": apiKey("openrouter", "synthetic-unrelated"),
+            [named]: apiKey(backup, "synthetic-backup"),
           },
           usageStats: { "openrouter:one": blocked, ...(cooled ? { [named]: blocked } : {}) },
         });

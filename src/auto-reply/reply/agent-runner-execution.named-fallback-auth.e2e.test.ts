@@ -1,13 +1,11 @@
-import assert from "node:assert/strict";
 import { expect, it, onTestFinished, vi } from "vitest";
-import {
-  createEmptyAgentDiscoveryStores,
-  resolveModelAsync,
-} from "../../agents/embedded-agent-runner/model.js";
 import * as runEntryRuntime from "../../agents/embedded-agent-runner/run-entry-runtime.js";
-import { prepareEmbeddedRunAuthPlan } from "../../agents/embedded-agent-runner/run/auth-plan.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
-import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
+import {
+  apiKey,
+  model as modelDefinition,
+} from "../../agents/model-catalog-fixtures.test-support.js";
+import { prepareResolvedAuthPlanFixture } from "../../agents/runtime-plan/prepare-auth.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -33,6 +31,8 @@ const provider = "reply-account-fixture";
 const otherProvider = "reply-origin-fixture";
 const accountA = `${provider}:a`;
 const accountB = `${provider}:b`;
+const definition = (id: string) =>
+  modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 });
 
 it.each([
   { source: "auto", primary: provider, selected: accountA, expected: accountB },
@@ -74,15 +74,7 @@ it.each([
             {
               api: "openai-completions",
               baseUrl: "https://reply-account-fixture.invalid/v1",
-              models: ["primary", "backup"].map((model) => ({
-                id: model,
-                name: model,
-                reasoning: false,
-                input: ["text"],
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                contextWindow: 16000,
-                maxTokens: 1000,
-              })),
+              models: ["primary", "backup"].map(definition),
             },
           ]),
         ),
@@ -153,15 +145,6 @@ it.each([
         const credentialProvider = compatible ? primaryCredentialProvider : routed;
         const automatic = credentialProvider + ":automatic";
         const expected = compatible ? selected : named;
-        const definition = (id: string) => ({
-          id,
-          name: id,
-          reasoning: false,
-          input: ["text" as const],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 16000,
-          maxTokens: 1000,
-        });
         const config: OpenClawConfig = {
           agents: {
             defaults: {
@@ -207,22 +190,13 @@ it.each([
         await fixture.writeAuthProfiles({
           version: 1,
           profiles: {
-            [selected]: {
-              type: "api_key",
-              provider: primaryCredentialProvider,
-              key: "synthetic-linked",
-            },
-            [primaryCredentialProvider + ":automatic"]: {
-              type: "api_key",
-              provider: primaryCredentialProvider,
-              key: "synthetic-primary-automatic",
-            },
-            [routed + ":automatic"]: {
-              type: "api_key",
-              provider: routed,
-              key: "synthetic-routed-automatic",
-            },
-            [named]: { type: "api_key", provider: credentialProvider, key: "synthetic-named" },
+            [selected]: apiKey(primaryCredentialProvider, "synthetic-linked"),
+            [primaryCredentialProvider + ":automatic"]: apiKey(
+              primaryCredentialProvider,
+              "synthetic-primary-automatic",
+            ),
+            [routed + ":automatic"]: apiKey(routed, "synthetic-routed-automatic"),
+            [named]: apiKey(credentialProvider, "synthetic-named"),
           },
         });
         const entry: SessionEntry = {
@@ -292,51 +266,9 @@ it.each([
             );
             state.runEmbeddedAgentMock.mockImplementationOnce(
               async (attempt: RunEmbeddedAgentParams) => {
-                assert(attempt.provider);
-                assert(attempt.model);
-                const resolved = await resolveModelAsync(
-                  attempt.provider,
-                  attempt.model,
-                  fixture.agentDir(),
-                  attempt.config,
-                  {
-                    ...createEmptyAgentDiscoveryStores(),
-                    modelIdSource: "selected",
-                    workspaceDir: fixture.workspaceDir,
-                  },
-                );
-                const initialModel = resolved.model;
-                assert(initialModel, resolved.error);
-                let runtimeModel = initialModel;
-                let harness: AgentHarnessImplementation = {
-                  id: "openclaw",
-                  label: "Reply auth preparation fixture",
-                  supports: () => ({ supported: true }),
-                  runAttempt: async () => {
-                    throw new Error("No provider execution in auth preparation proof");
-                  },
-                };
-                const prepared = await prepareEmbeddedRunAuthPlan({
-                  assertCurrent: () => attempt.abortSignal?.throwIfAborted(),
-                  runParams: attempt,
-                  provider: attempt.provider,
-                  modelId: attempt.model,
-                  model: initialModel,
+                const prepared = await prepareResolvedAuthPlanFixture(attempt, {
                   agentDir: fixture.agentDir(),
                   workspaceDir: fixture.workspaceDir,
-                  nativeModelOwned: false,
-                  authStorage: resolved.authStorage,
-                  modelRegistry: resolved.modelRegistry,
-                  getAgentHarness: () => harness,
-                  setAgentHarness: (next) => {
-                    harness = next;
-                  },
-                  getRuntimeModel: () => runtimeModel,
-                  getEffectiveModel: () => runtimeModel,
-                  applyResolvedRuntimeModel: (next) => {
-                    runtimeModel = next;
-                  },
-                  selectHarnessForPreparedAttempts: () => harness,
                 });
                 const profileIds = prepared.preparedAuthAttempts.flatMap((item) =>
                   item.kind === "profile" ? [item.profileId] : [],
