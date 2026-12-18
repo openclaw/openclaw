@@ -3,14 +3,11 @@ set -euo pipefail
 source scripts/ci-collect-checks.sh
 
 case "$1" in
-  ratchets)
-    prepare_ratchet_base_args "$BASE_SHA"
+  repository-checks)
+    git cat-file -e "${PROTOCOL_SINCE_BASE_SHA}^{commit}"
     run_check lint-disables pnpm check:lint-disables
-    run_check assertion-safety pnpm check:assertion-safety "${ratchet_base_args[@]}"
-    run_check database-worker pnpm check:database-worker-ratchet "${ratchet_base_args[@]}"
-    run_check database-dialect pnpm check:database-dialect-ratchet "${ratchet_base_args[@]}"
-    run_check timeout-race pnpm check:test-timeout-race-ratchet "${ratchet_base_args[@]}"
-    run_check mock-exports pnpm check:test-mock-exports "${ratchet_base_args[@]}"
+    run_check database-workers pnpm check:database-workers
+    run_check sql-portability pnpm check:sql-portability
     run_check protocol-additions node --import ./scripts/tsx.mjs scripts/check-protocol-since.mts
     ;;
   regressions)

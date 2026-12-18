@@ -154,7 +154,7 @@ const toolingOnlyUnitFiles = new Set([
   "test/plugin-extension-import-boundary.test.ts",
   "test/vitest-pr-exempt-retention.test.ts",
   "test/scripts/vitest-prebuilt-ai.test.ts",
-  "test/scripts/check-database-worker-ratchet.test.ts",
+  "test/scripts/check-database-workers.test.ts",
   "test/scripts/ci-changed-build-selection.test.ts",
   "test/scripts/ci-changed-node-test-plan.config-fallback.test.ts",
   "test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts",

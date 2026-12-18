@@ -482,10 +482,8 @@ The full local commands remain available for an explicitly needed investigation:
 - `pnpm test`
 - `pnpm check:docs`
 
-`pnpm check --base <ref>` pins the assertion safety check and other ratchets to the merge base of `HEAD` and that ref. Native PR gates pass
-their candidate's fork from the captured main snapshot, so inherited main
-changes retain their allowance even when the shared `origin/main` ref is stale.
-Other check stages still run normally.
+Native PR gates pass the candidate's fork from the captured main snapshot to
+`pnpm check --base <ref>`, even when the shared `origin/main` ref is stale.
 
 If an explicitly requested full local run fails, isolate the failed tests with
 `pnpm test <path/to/test>` and investigate the owner; a passing replay does not

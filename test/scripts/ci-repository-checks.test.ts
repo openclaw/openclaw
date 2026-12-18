@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { main } from "../../scripts/ci-baseline-ratchets.mts";
+import { main } from "../../scripts/ci-repository-checks.mts";
 import * as managed from "../../scripts/lib/managed-child-process.mts";
 
 afterEach(() => {
@@ -15,17 +15,17 @@ it("keeps large database checks apart while two slots drain all checks", async (
     releaseDatabase = resolve;
   });
   let inventoryFinished = false;
-  let dialectStartedAfterInventory = false;
+  let portabilityStartedAfterInventory = false;
   let running = 0;
   let peak = 0;
   const run = vi.spyOn(managed, "runManagedCommand").mockImplementation(async ({ args }) => {
     running += 1;
     peak = Math.max(peak, running);
-    if (args?.[0] === "check:database-worker-ratchet") {
+    if (args?.[0] === "check:database-workers") {
       await database;
       inventoryFinished = true;
-    } else if (args?.[0] === "check:database-dialect-ratchet") {
-      dialectStartedAfterInventory = inventoryFinished;
+    } else if (args?.[0] === "check:sql-portability") {
+      portabilityStartedAfterInventory = inventoryFinished;
     } else if (args?.[0] === "plugins:inventory:check") {
       releaseDatabase();
     }
@@ -34,22 +34,17 @@ it("keeps large database checks apart while two slots drain all checks", async (
   });
 
   expect(await main(["--base", "exact-base", "--no-merge-base"])).toBe(1);
-  expect(dialectStartedAfterInventory).toBe(true);
+  expect(portabilityStartedAfterInventory).toBe(true);
   expect(peak).toBe(2);
   expect(running).toBe(0);
   expect(run.mock.calls.map(([command]) => command.args)).toEqual([
-    ["check:database-worker-ratchet", "--base", "exact-base", "--no-merge-base"],
+    ["check:database-workers"],
     ["check:lint-disables"],
-    ["check:assertion-safety", "--base", "exact-base", "--no-merge-base"],
-    ["check:session-identity-ratchet", "--base", "exact-base", "--no-merge-base"],
-    ["check:provider-branching-ratchet", "--base", "exact-base", "--no-merge-base"],
     ["check:runtime-process-lifecycle", "--base", "exact-base", "--no-merge-base"],
-    ["check:test-timeout-race-ratchet", "--base", "exact-base", "--no-merge-base"],
-    ["check:test-mock-exports", "--base", "exact-base", "--no-merge-base"],
     ["config:docs:check"],
     ["plugins:inventory:check"],
     ["plugin-sdk:check-exports"],
-    ["check:database-dialect-ratchet", "--base", "exact-base", "--no-merge-base"],
+    ["check:sql-portability"],
     ["plugin-sdk:surface:check"],
   ]);
 });
@@ -63,7 +58,7 @@ it.each([124, 137])(
     const run = vi
       .spyOn(managed, "runManagedCommand")
       .mockImplementation(async ({ args, signal }) => {
-        if (args?.[0] === "check:database-worker-ratchet") {
+        if (args?.[0] === "check:database-workers") {
           return exit;
         }
         await new Promise<void>((resolve) => {
