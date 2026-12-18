@@ -98,20 +98,30 @@ const INDIRECT_MCP_ACCESS = new Set(
   "MCP globalThis ALL_TOOLS API tools catalog namespaces eval Function".split(" "),
 );
 
+const DIRECT_MCP_CONTAINERS = new Set([
+  "BlockStatement",
+  "VariableDeclaration",
+  "ExpressionStatement",
+  "ReturnStatement",
+  "AwaitExpression",
+  "ObjectExpression",
+  "ArrayExpression",
+]);
+
 export function singleCronMcpServer(script: string): string | undefined {
   const parsed = parseCodeModeScriptSyntax(script);
   if (!parsed.ok) {
     return undefined;
   }
   let server: string | undefined;
-  const visit = (node: AnyNode, uncertain: boolean, callee = false): boolean => {
+  const visit = (node: AnyNode, direct: boolean, callee = false): boolean => {
     if (node.type === "MemberExpression" && identifierName(node.object) === "MCP") {
       const name = node.computed
         ? isNode(node.property) && node.property.type === "Literal" && node.property.value
         : identifierName(node.property);
       if (
         !callee ||
-        uncertain ||
+        !direct ||
         typeof name !== "string" ||
         (server !== undefined && name !== server)
       ) {
@@ -121,10 +131,9 @@ export function singleCronMcpServer(script: string): string | undefined {
       return true;
     }
     const name = identifierName(node);
-    if (name && INDIRECT_MCP_ACCESS.has(name)) {
+    if (node.type === "ThisExpression" || (name && INDIRECT_MCP_ACCESS.has(name))) {
       return false;
     }
-    const optional = uncertain || node.type === "ChainExpression" || node.type.includes("Function");
     for (const child of children(node)) {
       if (!node.computed && (child === node.property || (child === node.key && !node.shorthand))) {
         continue;
@@ -132,7 +141,13 @@ export function singleCronMcpServer(script: string): string | undefined {
       const called =
         (node.type === "CallExpression" && child === node.callee) ||
         (callee && child === node.object);
-      if (!visit(child, optional || mayNotRun(node, child), called)) {
+      const straightLine =
+        called ||
+        DIRECT_MCP_CONTAINERS.has(node.type) ||
+        (node.type === "MemberExpression" && child === node.object) ||
+        (node.type === "Property" && child === node.value) ||
+        (node.type === "VariableDeclarator" && child === node.init);
+      if (!visit(child, direct && straightLine, called)) {
         return false;
       }
     }
@@ -142,7 +157,7 @@ export function singleCronMcpServer(script: string): string | undefined {
   };
   const [wrapper] = nodesOf(parsed.program.body);
   const scriptBody = isNode(wrapper?.expression) ? wrapper.expression.body : undefined;
-  return isNode(scriptBody) && visit(scriptBody, false) ? server : undefined;
+  return isNode(scriptBody) && visit(scriptBody, true) ? server : undefined;
 }
 
 export function findCronScriptDefect(

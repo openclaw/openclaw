@@ -202,7 +202,10 @@ it("recovers the requested MCP server after startup backoff without waiting for 
       });
     } else if (message.method === "tools/call") {
       calls++;
-      replyMcpFixtureResult(response, message, { content: [{ type: "text", text: "pong" }] });
+      replyMcpFixtureResult(response, message, {
+        content: [{ type: "text", text: "pong" }],
+        structuredContent: { pong: true },
+      });
     } else {
       response.writeHead(message.method === "server/discover" ? 400 : 202).end();
     }
@@ -224,7 +227,8 @@ it("recovers the requested MCP server after startup backoff without waiting for 
     runtime.evaluateTrigger({
       jobId: "mcp-recovery",
       state: null,
-      script: "await MCP.target.ping({}); return {fire: false, state: 'done'};",
+      script:
+        "return { fire: false, state: { replies: [(await MCP.target.ping({})).structuredContent.pong] } };",
       toolsAllow: ["target__ping", "unused__*"],
     });
   const unavailable = {
@@ -241,7 +245,7 @@ it("recovers the requested MCP server after startup backoff without waiting for 
   await expect(evaluate()).resolves.toMatchObject({
     kind: "evaluated",
     fire: false,
-    state: "done",
+    state: { replies: [true] },
   });
   expect(calls).toBe(1);
   expect(unused).toBe(0);
@@ -274,3 +278,32 @@ it.each(["Boolean(MCP.broken)", "Boolean(await MCP.broken?.ping({}))"])(
     ).resolves.toMatchObject({ kind: "evaluated", fire: false });
   },
 );
+
+it("keeps other grants visible through the script's global this", async () => {
+  const fixture = createMcpFixture();
+  await expect(
+    fixture.evaluate({
+      toolsAllow: ["sources__list_sources", "team__list_sources"],
+      script: `
+        await MCP.sources.listSources({});
+        const other = await this.MCP.team.listSources({ since: "next" });
+        return { fire: false, state: other.structuredContent.since };
+      `,
+    }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: false, state: "next" });
+});
+
+it("keeps normal discovery for a skipped destructuring default", async () => {
+  const fixture = createMcpFixture();
+  await expect(
+    fixture.evaluate({
+      toolsAllow: ["sources__list_sources", "team__list_sources"],
+      state: { cached: "saved" },
+      script: `
+        const { cached = await MCP.sources.listSources({}) } = trigger.state;
+        return { fire: false, state: cached };
+      `,
+    }),
+  ).resolves.toMatchObject({ kind: "evaluated", fire: false, state: "saved" });
+  expect(fixture.prefixStarted()).toBe(true);
+});
