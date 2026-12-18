@@ -312,6 +312,30 @@ describe("authenticated WebSocket request trace dispatch", () => {
     },
   );
 
+  it("prepares the expected profile inside the request trace that reaches the handler", async () => {
+    let profileTrace: DiagnosticTraceContext | undefined;
+    let handlerTrace: DiagnosticTraceContext | undefined;
+    const harness = createDispatcher(({ respond }) => {
+      handlerTrace = getActiveDiagnosticTraceContext();
+      respond(true, {}, undefined);
+    });
+    const client = createClient();
+    client.authenticatedGitHubIdentitySync = async () => {
+      profileTrace ??= getActiveDiagnosticTraceContext() ?? { traceId: "none" };
+      throw new Error("profile catalog unavailable");
+    };
+    await harness.dispatcher.dispatch(
+      { ...traceRequest("profile", TRACEPARENTS.first), expectedProfileId: "profile-1" },
+      client,
+    );
+
+    expect(profileTrace?.traceId).toBe("11111111111111111111111111111111");
+    expect(profileTrace?.parentSpanId).toBe("1111111111111111");
+    if (handlerTrace) {
+      expect(handlerTrace.spanId).toBe(profileTrace?.spanId);
+    }
+  });
+
   it("gives concurrent requests their own root admission", async () => {
     const gate = createRequestGate();
     const bothObserved = createDeferredCore();

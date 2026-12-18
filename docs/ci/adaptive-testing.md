@@ -46,7 +46,11 @@ The reporter maps verified `.artifacts/vitest-workers/` outputs to all compiler
 repository inputs, including absent optional inputs. This build graph cannot
 qualify test omission or prove runtime access coverage. Unmatched paths stay
 unknown. `dependencyReason` identifies missing, invalid, compiled, ambiguous and
-oversized graphs; `dependencyCoverage` counts them. Older captures remain
+oversized graphs; `dependencyCoverage` counts them. Its `sources` counts separate
+`vitest-module-graph` evidence from `vitest-with-compiler-build-inputs` evidence.
+Neither establishes runtime filesystem coverage. Captures without a recognized
+`dependencySource` count as `unattributed`; the evaluator does not infer their
+provenance from paths. Missing reasons in older captures also remain
 `unattributed`. Reasons yield to graph and outcome evidence at the limit.
 
 The export contains repository-relative source identities, counts, outcomes,
@@ -374,6 +378,12 @@ service. Historical graphs cannot prove dynamic filesystem or generated-input
 coverage; full-run comparison remains necessary before enabling actual skips.
 
 ## Evaluate recorded decisions
+
+Sampled ordinary CI jobs upload an `evaluation.json` for each observation
+capture in a separate `ci-adaptive-evaluations` artifact, including after test
+failures. Evaluation errors leave the test result and original capture intact;
+valid sibling captures still receive reports.
+CLI audits remain separate and do not receive these graph-decision reports.
 
 Compare an exported capture's frozen graph and model scores with its later
 outcomes:

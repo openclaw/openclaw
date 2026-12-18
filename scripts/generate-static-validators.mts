@@ -14,6 +14,7 @@ import {
 import { CyberAccessProgramSchema } from "../packages/gateway-protocol/src/schema/sessions-row.js";
 import { ThemeJsonSchema } from "../src/agents/modes/interactive/theme/theme-schema.js";
 import { ModelRegistryConfigSchema } from "../src/agents/sessions/model-registry-schema-definition.js";
+import { AutomationChecksSchema } from "../src/cron/automation-checks-schema.js";
 import { PresenceLocationResultSchema } from "../src/gateway/server-methods/presence-location-schema.js";
 import {
   ComputerActParamsSchema,
@@ -40,6 +41,11 @@ const targets: Array<{
   {
     outputBase: "src/cron/persisted-validators.generated",
     entries: [
+      {
+        name: "isAutomationCheckList",
+        schema: AutomationChecksSchema,
+        type: 'import("./automation-checks-schema.js").AutomationChecks',
+      },
       {
         name: "isAutomationResult",
         schema: AutomationResultSchema,

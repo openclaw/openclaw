@@ -6,8 +6,12 @@ import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.open
 import { NODE_SERVICE_KIND } from "../../daemon/constants.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
-import { getScopedDatabaseEngineSelection } from "../../infra/database-engine/context.js";
+import {
+  getScopedDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
@@ -426,16 +430,19 @@ export async function preflightUpdateCommandSchemas(params: {
   } = params;
   let releaseTag: string | undefined;
   let sha: string | undefined;
+  let gitPin: string | undefined;
   if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
     const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
-    sha = localGitCommit({
-      restart: shouldRestart,
-      channel: params.requestedChannel,
-      sha: opts.sha,
-    });
+    sha = opts.sha;
+    gitPin =
+      releaseTag ??
+      localGitCommit({
+        restart: shouldRestart,
+        channel: params.requestedChannel,
+        sha,
+      });
   }
-  const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
@@ -493,6 +500,26 @@ export async function preflightUpdateCommandSchemas(params: {
           );
         }
       }
+      const installedContexts = candidateAdmissionChecks?.includes("database-schema")
+        ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
+        : admission.contexts;
+      if (opts.dryRun) {
+        const [{ discoverDatabases }, { resolveDatabaseEngineSelection }] = await Promise.all([
+          import("../../state/state-upgrade-databases.js"),
+          import("../../infra/database-engine/config.js"),
+        ]);
+        for (const context of installedContexts) {
+          await resolveDatabaseEngineSelection(context.config, context.env)
+            .then((selection) =>
+              withDatabaseEngineSelection(selection, () =>
+                discoverDatabases(resolveStateDir(context.env), context.config, context.env),
+              ),
+            )
+            .catch((error: unknown) =>
+              preflightNotes.push(`Would refuse update: ${formatErrorMessage(error)}`),
+            );
+        }
+      }
       const target =
         updateInstallKind === "git"
           ? await inspectGitDryRunTargetSchemaVersions({
@@ -519,9 +546,6 @@ export async function preflightUpdateCommandSchemas(params: {
           "failureCode" in target && target.failureCode ? target.failureCode : undefined,
         );
       }
-      const installedContexts = candidateAdmissionChecks?.includes("database-schema")
-        ? admission.contexts.filter((context) => !isCandidateAdmissionContextCovered(context.env))
-        : admission.contexts;
       packageSchemaPreflight = await checkTargetDatabaseSchemasForContexts(
         target.schemaVersions,
         installedContexts,

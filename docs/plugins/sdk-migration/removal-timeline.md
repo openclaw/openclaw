@@ -11,13 +11,12 @@ The dates and gates that govern when deprecated surfaces become removable. Part 
 
 `pnpm plugin-sdk:surface:check` enforces the latest stable release's committed
 typed public surface. Removing a shipped
-subpath or named export requires a covering `deprecated` or `removed` record
-with a `removeAfter` date strictly before the current UTC date. A
-`removal-pending` date schedules owner review. It keeps the subpath and its
-members protected. A `removalGate` alone cannot authorize removal.
-
-The typed check excludes packaged private runtime facades without a `types`
-export condition.
+subpath or named export needs a covering `deprecated` or `removed` record with a
+`removeAfter` date strictly before the current UTC date. A `removal-pending`
+date schedules owner review and keeps the subpath and its members protected. A
+`removalGate` alone does not authorize removal. Packaged private runtime facades
+without a `types` export condition are not typed-public contracts and are
+excluded.
 
 ## Removal timeline
 
@@ -31,36 +30,13 @@ export condition.
 | **First January 2027 stable release**                    | Remove the dated synchronous SQLite compatibility members after the next stable release ships the warnings and migration guide. No SDK major is required. The date gate first permits removal on January 1, 2027 UTC. |
 | **Other ordinary stable release gates**                  | `inbound-reply-dispatch` and deprecated Mention Inbox signatures retain separate, undated `stable-deprecation-period` gates. Their owners must announce a window and authorize removal.                               |
 
-The remaining public SDK surfaces below have registry-backed removal windows.
-For synchronous SQLite-backed families, `removeAfter` is **2026-12-31** and
-the removal target is the **first January 2027 stable release**. Deprecation
-metadata written on main is not proof that a warning shipped in a stable
-release. The next stable release must announce this window and publish the
-warnings and migration instructions; the surface guard must still see a
-reached date. This preparation adds deprecations and replacements without
-removing public members. See the
+Registry-backed removal windows for the remaining public SDK surfaces. Main
+deprecation metadata does not prove a warning shipped in stable: the next stable
+release must announce the window and ship the warnings and migration
+instructions, and the surface guard must still see a reached date. See the
 [complete member migration table](/plugins/sdk-migration/sqlite-async),
 [awaited migration instructions](/plugins/sdk-migration/how-to-migrate), and
 [transcript and TTS replacements](/plugins/sdk-migration/async-transcript-and-tts).
-The July 30 rows were removed after their early maintainer-authorized sweep:
-unused subpaths were deleted, earlier compatibility aliases were deleted, and
-bundled-only modules were demoted to private-local build mappings.
-
-The August 15 compatibility subpaths `agent-config-primitives`,
-`channel-logging`, `channel-secret-runtime`, `channel-streaming`,
-`group-access`, `matrix`, `text-runtime`, and `zod` were retired early by
-explicit SDK-owner approval in August 2026. Use the focused replacements in
-the [Plugin SDK subpath catalog](/plugins/sdk-subpaths), and import `zod`
-directly from the `zod` package. `inbound-reply-dispatch` remains available
-until owner-authorized removal in a later stable release.
-
-The beta.5 whole-session-store bridge was retired with explicit SDK-owner
-approval on September 30, 2026, ahead of its former October 12 deadline.
-The supported-plugin cutoff excludes `v2026.7.1-beta.5` and all releases that
-still import those bridge exports or package-root whole-store aliases.
-Upgrade affected plugins to scoped row and transcript-identity APIs before
-upgrading the host. The `session-store-runtime` subpath and `resolveStorePath`
-remain supported; see the [removed session APIs and replacements](/plugins/sdk-migration/removed-surfaces#removed-session-and-transcript-file-apis).
 
 | Removal gate                            | Tier                                      | SDK subpaths                                                                                                                                                                                                                |
 | --------------------------------------- | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -68,32 +44,29 @@ remain supported; see the [removed session APIs and replacements](/plugins/sdk-m
 | Later ordinary stable release — TBD     | Owner migration required                  | `inbound-reply-dispatch` and deprecated Mention Inbox signatures have separate undated windows.                                                                                                                             |
 | `2026-10-01`                            | Media legacy projection                   | `agent-media-payload`, plus the non-subpath `MsgContext Media*` fields, channel inbound media payload builders, `buildMediaPayload`, hook media aliases, and `{{Media*}}` templates                                         |
 
-The five compatibility subpaths `channel-lifecycle`, `channel-message`,
-`channel-reply-pipeline`, `config-runtime`, and `infra-runtime` were retired
-early by explicit SDK-owner approval on September 30, 2026. That decision
-supersedes their October 1 gate and external-migration retention blocker; it
-does not certify that every external plugin has migrated. Their public exports
-and compatibility aliases are removed. Upgrade affected plugins before loading
-them on a host containing this removal.
+## Retired surfaces
 
-These subpaths remained available in 2026.8.2 under an approved retention
-exception. On September 2, 2026, the release maintainer renewed their
-`removeAfter` date from September 1 to October 1 for 2026.9.1. The September 30
-decision replaces that window. See [channel import mappings](/plugins/sdk-migration/import-paths#retained-channel-facade-mappings)
-and [config and infrastructure migration](/plugins/sdk-migration/how-to-migrate)
-for replacements and behavioral differences. System-event snapshot inspection
-and consumption now use `openclaw/plugin-sdk/system-event-runtime`.
+These surfaces were removed early with explicit SDK-owner approval. Each
+decision closed the compatibility window; it does not certify that every
+external plugin migrated. Upgrade affected plugins before you load them on a
+host that contains the removal.
 
-The compatibility subpaths `command-auth`, `discord`, and `telegram-account`
-were retired early by explicit SDK-owner approval on October 2, 2026. That
-decision closes their compatibility window; it does not certify that every
-external plugin has migrated. Their public exports are removed. Upgrade affected
-plugins before loading them on a host containing this removal. See the
-[command and channel facade replacements](/plugins/sdk-migration/import-paths#removed-command-and-channel-facades).
+| Retired                                                                                                                                      | Date                              | Replacement                                                                                                                                                                                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Former July 30 rows: unused subpaths, earlier compatibility aliases, bundled-only modules (now private-local build mappings)                 | Early sweep (former July 30 gate) | Focused public subpaths                                                                                                                                                                                                                                  |
+| `agent-config-primitives`, `channel-logging`, `channel-secret-runtime`, `channel-streaming`, `group-access`, `matrix`, `text-runtime`, `zod` | August 2026                       | The focused replacements in the [Plugin SDK subpath catalog](/plugins/sdk-subpaths). Import `zod` from the `zod` package.                                                                                                                                |
+| beta.5 whole-session-store bridge exports and package-root whole-store aliases                                                               | September 30, 2026                | Scoped row and transcript-identity APIs. `session-store-runtime` and `resolveStorePath` stay supported. See [removed session APIs](/plugins/sdk-migration/removed-surfaces#removed-session-and-transcript-file-apis).                                    |
+| `channel-lifecycle`, `channel-message`, `channel-reply-pipeline`, `config-runtime`, `infra-runtime` and their compatibility aliases          | September 30, 2026                | [Channel import mappings](/plugins/sdk-migration/import-paths#retained-channel-facade-mappings) and [config and infrastructure migration](/plugins/sdk-migration/how-to-migrate). System-event snapshots use `openclaw/plugin-sdk/system-event-runtime`. |
+| `command-auth`, `discord`, `telegram-account`                                                                                                | October 2, 2026                   | [Command and channel facade replacements](/plugins/sdk-migration/import-paths#removed-command-and-channel-facades)                                                                                                                                       |
+
+The supported-plugin cutoff for the session-store bridge excludes
+`v2026.7.1-beta.5` and every release that still imports those bridge exports or
+package-root whole-store aliases. `inbound-reply-dispatch` stays available until
+owner-authorized removal in a later stable release.
 
 Bundled-plugin migration does not prove that every external caller can use a
-path-only replacement. Migrate the functions with verified typed-public mappings;
-adapt the caller where a removed named type or required behavior lacks a
-public replacement. Do not substitute a private-local host export. Run
+path-only replacement. Migrate the functions with verified typed-public
+mappings. Adapt the caller where a removed named type or required behavior has
+no public replacement. Do not substitute a private-local host export. Run
 `pnpm plugins:boundary-report` to see the dates, gates, and blockers for the
 surfaces your plugin uses.
