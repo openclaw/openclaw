@@ -29,6 +29,8 @@ import {
 import {
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+  uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { settleChatFailureEvidence } from "./chat-failure-evidence.ts";
 import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
@@ -110,13 +112,19 @@ function readChatSubmissionBatch(owner: ChatSessionProjectionOwner, scope: Sessi
   const sessionKey = scope.sessionKey ?? owner.sessionKey;
   const client = owner.client;
   const handoff = submissions.readInitial(sessionKey, client ?? null, scope.sessionId);
-  const key = chatOutboxDeliveryKey(owner, {
-    sessionKey,
-    agentId: scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
-  });
+  // Custody uses stored addresses; the entry's live target is checked below.
+  const key = chatOutboxDeliveryKey(
+    owner,
+    resolveStoredUiConversationIdentity(
+      owner,
+      sessionKey,
+      scope.agentId ?? resolveUiSelectedSessionAgentId(owner),
+    ),
+  );
   const deliveredInScope = (runId: string) => {
     const entry = submissions.readDelivered(key + runId, client ?? owner);
     return entry?.kind === "delivered" &&
+      uiConversationMatches(owner, sessionKey, entry.sessionKey, entry.agentId, scope.agentId) &&
       (!entry.sessionId || !scope.sessionId || entry.sessionId === scope.sessionId)
       ? entry
       : undefined;

@@ -409,6 +409,7 @@ export async function preparePersistedCurrentUserTurn(params: {
               }
             },
             signal,
+            initial !== undefined && !refresh,
           );
           if (consumed) {
             return witness;

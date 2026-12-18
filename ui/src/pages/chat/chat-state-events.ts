@@ -2,11 +2,11 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
+  uiConversationMatches,
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
@@ -209,7 +209,12 @@ function handleSessionMessageEvent(
   if (!event || !globalSessionEventMatchesChat(state, event)) {
     return false;
   }
-  const matchesChat = visibleSessionMatches(state, event.key, event.agentId ?? undefined);
+  const matchesChat = uiConversationMatches(
+    state,
+    state.sessionKey,
+    event.key,
+    event.agentId ?? undefined,
+  );
   const message = readSessionMessageIdentity(asNullableRecord(payload)?.message);
   if (matchesChat) {
     invalidateChatBranches(state);
@@ -287,7 +292,7 @@ function handleSessionsChangedEvent(
   const matchesChat = Boolean(
     event &&
     globalSessionEventMatchesChat(state, event) &&
-    visibleSessionMatches(state, event.key, event.agentId ?? undefined),
+    uiConversationMatches(state, state.sessionKey, event.key, event.agentId ?? undefined),
   );
   const source = asNullableRecord(payload);
   const sharingRole = selectedChatSessionRow(state)?.sharingRole;
