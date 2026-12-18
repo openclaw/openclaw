@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { adoptExecRequestSession } from "../../infra/exec-request-context.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
+import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import {
   getRpcSourceForGateway,
@@ -54,7 +55,7 @@ export function createTalkClientAgentRuntime(params: {
   bindOperationalRunInstance?: (instance: OperationalRunInstanceRef) => void;
   onSessionIdChanged?: (sessionId: string) => void;
   onCommandCompleted?: (instance: OperationalRunInstanceRef) => void;
-}) {
+}): PluginRuntime["agent"] {
   const agentRuntime = createPluginRuntime().agent;
   if (params.assertCurrent) {
     const assertCurrent = params.assertCurrent;
