@@ -118,10 +118,14 @@ async function reconcileStoredChatOutboxHead(
   const client = host.client;
   const connectionEpoch = host.connectionEpoch;
   if (!client || !host.connected) {
-    return "blocked";
+    return "stop";
   }
+  const ownerKey = outboxOwnerKey(host);
   const isCurrent = () =>
-    host.connected && host.client === client && host.connectionEpoch === connectionEpoch;
+    host.connected &&
+    host.client === client &&
+    host.connectionEpoch === connectionEpoch &&
+    outboxOwnerKey(host) === ownerKey;
   let recovery: typeof import("./chat-outbox-readiness.ts");
   try {
     recovery = await import("./chat-outbox-readiness.ts");
@@ -131,17 +135,17 @@ async function reconcileStoredChatOutboxHead(
         routingSessionKey: item.routingSessionKey,
       });
     }
-    return "blocked";
+    return "stop";
   }
   if (!isCurrent()) {
-    return "blocked";
+    return "stop";
   }
   return recovery.reconcileStoredChatOutboxHead(
     host,
     outbox,
     item,
     client,
-    connectionEpoch,
+    isCurrent,
     (delayMs: number) => scheduleStoredChatOutboxRetry(host, outbox, delayMs, dependencies),
     reconcileActiveRun,
   );
@@ -155,6 +159,11 @@ async function drainStoredChatOutbox(
   // Destinations share legacy custody buckets, but only block their own effective FIFO.
   const blockedRoutes = new Set<string>();
   const skippedItemIds = new Set<string>();
+  const stop = () => {
+    // A global failure cannot spend peer wakes recorded before it.
+    lane.waitingForVisibleOwner = undefined;
+    lane.rerun = false;
+  };
   let executeQueuedCommand:
     | (typeof import("./chat-command-dispatch.runtime.ts"))["executeQueuedChatCommand"]
     | undefined;
@@ -169,7 +178,7 @@ async function drainStoredChatOutbox(
       chatConnectionPendingReason(host) ||
       chatOutboxOwner(host).admissions.has(scope)
     ) {
-      return;
+      return stop();
     }
     const outbox = readChatOutboxLane(host, scope);
     if (!outbox) {
@@ -215,7 +224,7 @@ async function drainStoredChatOutbox(
           sendError: t("chat.queue.destinationMismatch"),
         }))
       ) {
-        return;
+        return stop();
       }
       // Invalid provenance owns no route; retain it and skip only this row for the pass.
       skippedItemIds.add(item.id);
@@ -305,7 +314,10 @@ async function drainStoredChatOutbox(
         try {
           const { executeQueuedChatCommand } = await import("./chat-command-dispatch.runtime.ts");
           const currentHost = currentLoadOwner();
-          if (!currentHost || !itemIsCurrent(currentHost)) {
+          if (!currentHost) {
+            return stop();
+          }
+          if (!itemIsCurrent(currentHost)) {
             return;
           }
           executeQueuedCommand = executeQueuedChatCommand;
@@ -326,7 +338,7 @@ async function drainStoredChatOutbox(
               { routingSessionKey, presentationSessionKey: currentHost.sessionKey },
             );
           }
-          return;
+          return stop();
         } finally {
           lane.commandLoad = undefined;
         }
@@ -349,7 +361,7 @@ async function drainStoredChatOutbox(
         outboxOwnerKey(host) !== commandOwnerKey ||
         result === "stop"
       ) {
-        return;
+        return stop();
       }
       if (result === "blocked") {
         blockRoute();
@@ -359,7 +371,7 @@ async function drainStoredChatOutbox(
     if (isUiGlobalSessionKey(outbox.sessionKey) && !outbox.agentId) {
       lane.freshAdmissions.delete(item.id);
       lane.pendingOptions.delete(item.id);
-      return;
+      return stop();
     }
     const freshAdmission = lane.freshAdmissions.delete(item.id);
     const pendingOptions = lane.pendingOptions.get(item.id);
@@ -374,6 +386,9 @@ async function drainStoredChatOutbox(
         dependencies,
         reconcileActiveRun,
       );
+      if (reconciled === "stop") {
+        return stop();
+      }
       if (reconciled === "blocked") {
         blockRoute();
         continue;
@@ -393,6 +408,8 @@ async function drainStoredChatOutbox(
     }
     chatOutboxOwner(host).syncHost(host);
     const waitingForHistory = visible && !currentItem.sendAttempts && host.chatLoading;
+    const sendOwnerIsCurrent = captureChatConnectionOwner(host);
+    const sendOwnerKey = outboxOwnerKey(host);
     const result = await dependencies.sendQueuedChatMessage(
       host,
       item.id,
@@ -403,6 +420,9 @@ async function drainStoredChatOutbox(
       },
       outbox.sessionKey,
     );
+    if (!sendOwnerIsCurrent() || outboxOwnerKey(host) !== sendOwnerKey) {
+      return stop();
+    }
     lane.outcomes.set(item.id, result);
     lane.pendingOptions.delete(item.id);
     if (result === "pending") {

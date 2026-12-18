@@ -116,7 +116,27 @@ it("loads recovery action copy only with its content and preserves active transl
   );
   const { registerChatOutboxRecoveryEnglish } =
     await import("./locales/en-chat-outbox-recovery.ts");
-  expect(Object.keys(registerChatOutboxRecoveryEnglish.catalog.chat)).toHaveLength(15);
+  expect(Object.keys(registerChatOutboxRecoveryEnglish.catalog.chat).sort()).toEqual(
+    [
+      "outboxRecoveryReviewTitle",
+      "outboxRecoveryConfirm",
+      "outboxRecoveryRestore",
+      "outboxRecoveryConflict",
+      "outboxRecoveryDestinationMismatch",
+      "outboxRecoveryDestinationUnavailable",
+      "outboxRecoveryDraft",
+      "outboxRecoveryQueued",
+      "outboxRecoverySource",
+      "outboxRecoveryUpdated",
+      "outboxRecoveryGoal",
+      "outboxRecoveryReply",
+      "outboxRecoveryAttachments",
+      "outboxRecoveryDelete",
+      "outboxRecoveryDeleteTitle",
+      "outboxRecoveryDeleteConfirm",
+      "outboxRecoveryDeleteConflict",
+    ].sort(),
+  );
   for (const key of Object.keys(registerChatOutboxRecoveryEnglish.catalog.chat)) {
     expect(manager.t(`chat.${key}`)).toBe(`chat.${key}`);
   }

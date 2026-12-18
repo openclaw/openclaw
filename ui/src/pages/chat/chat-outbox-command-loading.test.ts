@@ -258,72 +258,82 @@ it.each(["route", "client", "epoch", "gateway"] as const)(
   },
 );
 
-it("wakes commands from one shared frame only after a deferred state is saved", async () => {
-  const started = createDeferred();
-  const ready = createDeferred<boolean>();
-  onTestFinished(() => ready.resolve(true));
-  const host = makeChatHost({
-    sessionKey: first,
-    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
-    requestHandlers: {},
-    confirmConversationReset: async () => {
-      started.resolve();
-      return ready.promise;
-    },
-    chatQueue: [
-      {
-        ...createQueuedLocalCommand("deferred-clear", "/clear", { sessionKey: first }),
-        routingSessionKey: first,
-        sendState: "waiting-idle",
+it.each([false, true])(
+  "wakes commands from one shared frame only after a deferred state is saved (peer first: %s)",
+  async (peerFirst) => {
+    const started = createDeferred();
+    const ready = createDeferred<boolean>();
+    onTestFinished(() => ready.resolve(true));
+    const host = makeChatHost({
+      sessionKey: first,
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+      requestHandlers: {},
+      confirmConversationReset: async () => {
+        started.resolve();
+        return ready.promise;
       },
-      {
-        ...createQueuedLocalCommand("peer-command", "/reset", { sessionKey: second }),
-        routingSessionKey: second,
-        sendState: "waiting-idle",
-      },
-    ],
-  });
-  admitHostQueueItems(host);
-  const owner = chatOutboxOwner(host);
-  onTestFinished(owner.subscribe(host));
-  const peer = makeChatHost({
-    client: host.client,
-    sessionKey: second,
-    agentsList: host.agentsList,
-    confirmConversationReset: async () => true,
-  });
-  onTestFinished(owner.subscribe(peer));
-  const send = vi.fn(async () => "sent" as const);
-  const dependencies = { sendQueuedChatMessage: send };
-  const outbox = expectDefined(listStoredChatOutboxes(host)[0], "clear outbox");
-  const draining = scheduleStoredChatOutboxDrain(host, outbox, dependencies, "deferred-clear", {});
-  let joining: Promise<void> | undefined;
-  let restoreWrite: (() => void) | undefined;
-  try {
-    await awaitGateBeforeSettlement(started.promise, draining, "clear confirmation did not start");
-    expect(owner.locate(host, "deferred-clear")?.item.sendState).toBe("executing-command");
-    const update = chatQueue.updateQueuedMessage;
-    const refused = vi
-      .spyOn(chatQueue, "updateQueuedMessage")
-      .mockImplementation((current, id, mutate) =>
-        id === "deferred-clear" ? null : update(current, id, mutate),
+      chatQueue: (peerFirst ? [second, first] : [first, second]).map((sessionKey) => ({
+        ...createQueuedLocalCommand(
+          sessionKey === first ? "deferred-clear" : "peer-command",
+          sessionKey === first ? "/clear" : "/reset",
+          { sessionKey },
+        ),
+        routingSessionKey: sessionKey,
+        sendState: "waiting-idle" as const,
+      })),
+    });
+    admitHostQueueItems(host);
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const peer = makeChatHost({
+      client: host.client,
+      sessionKey: second,
+      agentsList: host.agentsList,
+      confirmConversationReset: async () => true,
+    });
+    onTestFinished(owner.subscribe(peer));
+    const send = vi.fn(async () => "sent" as const);
+    const dependencies = { sendQueuedChatMessage: send };
+    const outbox = expectDefined(listStoredChatOutboxes(host)[0], "clear outbox");
+    const draining = scheduleStoredChatOutboxDrain(
+      host,
+      outbox,
+      dependencies,
+      "deferred-clear",
+      {},
+    );
+    let joining: Promise<void> | undefined;
+    let restoreWrite: (() => void) | undefined;
+    try {
+      await awaitGateBeforeSettlement(
+        started.promise,
+        draining,
+        "clear confirmation did not start",
       );
-    restoreWrite = () => refused.mockRestore();
-    const frame = { type: "event" as const, event: "sessions.changed", payload: { key: second } };
-    joining = resumeStoredChatOutboxes(peer, dependencies, frame);
-    host.chatRunId = "became-busy";
-    ready.resolve(true);
-    await Promise.all([draining, joining]);
-    expect(send).not.toHaveBeenCalled();
-    expect(owner.locate(host, "deferred-clear")?.item.sendState).toBe("executing-command");
-    expect(owner.locate(host, "peer-command")?.item.sendState).toBe("waiting-idle");
-    expect(host.chatError).toBe(chatOfflineQueueStorageError());
-  } finally {
-    ready.resolve(true);
-    await Promise.allSettled([draining, joining]);
-    restoreWrite?.();
-  }
-});
+      expect(owner.locate(host, "deferred-clear")?.item.sendState).toBe("executing-command");
+      const update = chatQueue.updateQueuedMessage;
+      const refused = vi
+        .spyOn(chatQueue, "updateQueuedMessage")
+        .mockImplementation((current, id, mutate) =>
+          id === "deferred-clear" ? null : update(current, id, mutate),
+        );
+      restoreWrite = () => refused.mockRestore();
+      const frame = { type: "event" as const, event: "sessions.changed", payload: { key: second } };
+      joining = resumeStoredChatOutboxes(peer, dependencies, frame);
+      host.chatRunId = "became-busy";
+      ready.resolve(true);
+      await Promise.all([draining, joining]);
+      expect(send).not.toHaveBeenCalled();
+      expect(owner.locate(host, "deferred-clear")?.item.sendState).toBe("executing-command");
+      expect(owner.locate(host, "peer-command")?.item.sendState).toBe("waiting-idle");
+      expect(host.chatError).toBe(chatOfflineQueueStorageError());
+    } finally {
+      ready.resolve(true);
+      await Promise.allSettled([draining, joining]);
+      restoreWrite?.();
+    }
+  },
+);
 
 it.each([
   "current",

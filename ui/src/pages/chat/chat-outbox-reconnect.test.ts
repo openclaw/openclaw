@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
@@ -9,6 +10,7 @@ import {
   storageTargetForComposer,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
@@ -38,6 +40,7 @@ import {
   resolveQueuedChatLeaf,
 } from "./chat-send-queue-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
 import {
   getPendingChatPickerPatch,
   getPendingStoredChatPickerPatch,
@@ -690,6 +693,196 @@ it.each(["recorded", "legacy"] as const)(
     ]);
   },
 );
+
+describe("stored readiness owner and commit boundaries", () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+
+  it.each(
+    ["client", "epoch", "gateway", "account"].flatMap((owner) =>
+      [false, true].map((rejected) => ({ owner, rejected })),
+    ),
+  )(
+    "stops stale $owner history before another route (rejected: $rejected)",
+    async ({ owner, rejected }) => {
+      const started = createDeferred();
+      const history = createDeferred<ReturnType<typeof idleChatHistory>>();
+      const host = makeChatHost({
+        sessionKey: first,
+        currentSessionId: null,
+        chatQueue: [first, second].map((route, index) => ({
+          ...queued(`readiness-${index}`, `Input ${index}`, index + 1, "waiting-idle"),
+          routingSessionKey: route,
+        })),
+        requestHandlers: {
+          "chat.history": (params: unknown) => {
+            const route = String(requireRecord(params, "history").sessionKey);
+            if (route === first) {
+              started.resolve();
+              return history.promise;
+            }
+            return idleChatHistory(route);
+          },
+        },
+      });
+      const originalClient = host.client!;
+      const originalSettings = host.settings;
+      const account = vi.spyOn(originalClient, "recoveryScope", "get");
+      if (owner === "gateway" || owner === "account") {
+        if (owner === "account") account.mockReturnValue("replacement-account");
+        const replacement = makeChatHost({
+          client: originalClient,
+          sessionKey: second,
+          settings:
+            owner === "gateway" ? { gatewayUrl: "ws://replacement.invalid" } : originalSettings,
+          chatQueue: [
+            {
+              ...queued("replacement", "Replacement input", 1, "waiting-idle"),
+              routingSessionKey: second,
+            },
+          ],
+        });
+        admitHostQueueItems(replacement);
+        account.mockReturnValue("test-recovery-scope");
+      }
+      admitHostQueueItems(host);
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      const key = storageTargetForComposer(host).key;
+      const before = sessionStorage.getItem(key);
+      const send = vi.fn(async () => "pending" as const);
+      const replacementRequest = vi.fn(async () => idleChatHistory(second));
+      const draining = scheduleStoredChatOutboxDrain(host, listStoredChatOutboxes(host)[0]!, {
+        sendQueuedChatMessage: send,
+      });
+      try {
+        await awaitGateBeforeSettlement(
+          started.promise,
+          draining,
+          "readiness history did not start",
+        );
+        if (owner === "client") host.client = createTestGatewayClient(replacementRequest);
+        if (owner === "epoch") host.connectionEpoch += 1;
+        if (owner === "gateway")
+          host.settings = { ...host.settings, gatewayUrl: "ws://replacement.invalid" };
+        if (owner === "account") account.mockReturnValue("replacement-account");
+        if (rejected) history.reject(new Error("old connection closed"));
+        else history.resolve(idleChatHistory(first));
+        await draining;
+        expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
+        expect(replacementRequest).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+        expect(sessionStorage.getItem(key)).toBe(before);
+      } finally {
+        history.resolve(idleChatHistory(first));
+        await Promise.allSettled([draining]);
+        host.client = originalClient;
+        host.settings = originalSettings;
+        account.mockRestore();
+      }
+    },
+  );
+
+  it.each(
+    ["binding", "mismatch", "rejection"].flatMap((write) =>
+      [false, true].map((peerFirst) => ({ write, peerFirst })),
+    ),
+  )(
+    "stops all shared-frame wakes when the $write write fails (peer first: $peerFirst)",
+    async ({ write, peerFirst }) => {
+      const started = createDeferred();
+      const history = createDeferred<ReturnType<typeof idleChatHistory>>();
+      const ordinary = {
+        ...queued("ordinary", "Retained input", peerFirst ? 2 : 1, "waiting-idle", {
+          ...(write === "mismatch" ? { sessionId: "original-physical" } : {}),
+        }),
+        routingSessionKey: first,
+      };
+      const command = {
+        ...createQueuedLocalCommand("peer-command", "/reset", {
+          sessionKey: second,
+          createdAt: peerFirst ? 1 : 2,
+        }),
+        routingSessionKey: second,
+        sendState: "waiting-idle" as const,
+      };
+      const host = makeChatHost({
+        sessionKey: first,
+        currentSessionId: null,
+        chatQueue: peerFirst ? [command, ordinary] : [ordinary, command],
+        requestHandlers: {
+          "chat.history": () => {
+            started.resolve();
+            return history.promise;
+          },
+        },
+      });
+      admitHostQueueItems(host);
+      const owner = chatOutboxOwner(host);
+      onTestFinished(owner.subscribe(host));
+      const peer = makeChatHost({
+        client: host.client,
+        sessionKey: second,
+        confirmConversationReset: async () => true,
+      });
+      onTestFinished(owner.subscribe(peer));
+      const key = storageTargetForComposer(host).key;
+      const before = sessionStorage.getItem(key);
+      const send = vi.fn(async () => "pending" as const);
+      const dependencies = { sendQueuedChatMessage: send };
+      const draining = scheduleStoredChatOutboxDrain(
+        host,
+        listStoredChatOutboxes(host)[0]!,
+        dependencies,
+      );
+      let joining: Promise<void> | undefined;
+      let restoreWrite: (() => void) | undefined;
+      try {
+        await awaitGateBeforeSettlement(
+          started.promise,
+          draining,
+          "readiness history did not start",
+        );
+        const originalWrite = sessionStorage.setItem.bind(sessionStorage);
+        let refused = false;
+        const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+          if (!refused && target === key) {
+            refused = true;
+            throw new DOMException("Storage unavailable", "QuotaExceededError");
+          }
+          originalWrite(target, value);
+        });
+        restoreWrite = () => writer.mockRestore();
+        const frame = {
+          type: "event" as const,
+          event: "sessions.changed",
+          payload: { key: second },
+        };
+        joining = resumeStoredChatOutboxes(peer, dependencies, frame);
+        if (write === "rejection")
+          history.reject(
+            new GatewayRequestError({ code: "FORBIDDEN", message: "History unavailable" }),
+          );
+        else {
+          const result = idleChatHistory(first);
+          history.resolve({
+            ...result,
+            sessionInfo: { ...result.sessionInfo, sessionId: "new-physical" },
+          });
+        }
+        await Promise.all([draining, joining]);
+        expect(refused).toBe(true);
+        expect(send).not.toHaveBeenCalled();
+        expect(requestCalls(host.request, "chat.history")).toHaveLength(1);
+        expect(sessionStorage.getItem(key)).toBe(before);
+        expect(host.chatError).toBe(chatOfflineQueueStorageError());
+      } finally {
+        history.resolve(idleChatHistory(first));
+        await Promise.allSettled([draining, joining]);
+        restoreWrite?.();
+      }
+    },
+  );
+});
 
 describe("mixed recorded and legacy destination ownership", () => {
   it.each([false, true])(

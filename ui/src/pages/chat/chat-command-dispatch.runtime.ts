@@ -398,6 +398,9 @@ export async function executeQueuedChatCommand(
     if (!ownerIsCurrent()) {
       return "stop";
     }
+    if (reconciled === "stop") {
+      return "stop";
+    }
     if (reconciled === "blocked") {
       return "blocked";
     }
