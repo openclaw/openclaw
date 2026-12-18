@@ -9,7 +9,19 @@ const once = { once: true };
 
 export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
-    listen(request, "success", () => resolve(request.result), once);
+    listen(
+      request,
+      "success",
+      () => {
+        try {
+          resolve(request.result);
+        } catch (error) {
+          reject(error);
+          request.transaction?.abort();
+        }
+      },
+      once,
+    );
     listen(
       request,
       "error",
