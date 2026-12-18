@@ -226,21 +226,21 @@ it.each([
   [false, false],
   [true, true],
   [true, false],
-])("checks typed state (contention=%s, connected=%s)", async (contention, connected) => {
+])("refreshes without retrying (contention=%s, connected=%s)", async (contention, connected) => {
   const onRefresh = vi.fn(),
     onRetrySessionPlacementStartup = vi.fn();
   const diagnostic = contention ? `Busy\n${model}` : SESSION_REFRESH_GUIDANCE;
   const { container } = publishedComposer({
     connected,
     runError: {
-      ...(contention ? { kind: "state_contention" as const } : {}),
+      kind: contention ? "state_contention" : "refresh",
       summary: diagnostic,
     },
     onRefresh,
     ...(contention ? { onRetrySessionPlacementStartup } : {}),
   });
   await vi.dynamicImportSettled();
-  if (!contention || !connected) {
+  if (!connected) {
     await waitForSolid(() => expect(container.querySelector(".chat-error")).toBeNull());
     expect(onRefresh).not.toHaveBeenCalled();
     expect(onRetrySessionPlacementStartup).not.toHaveBeenCalled();
@@ -392,7 +392,7 @@ describe("chat view notice integration", () => {
 
   describe("chat run error", () => {
     it.each([false, true])(
-      "keeps actionable state diagnostics and dismiss focus (mobile=%s)",
+      "keeps the full redacted reply error and dismiss focus (mobile=%s)",
       async (mobile) => {
         const diagnostic =
           "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=synthetic-secret\nFinal diagnostic line  ";
@@ -403,7 +403,7 @@ describe("chat view notice integration", () => {
         const initial: ComposerProps = {
           connected: true,
           messages: [],
-          runError: { kind: "state_contention", summary: diagnostic },
+          runError: { kind: "refresh", summary: diagnostic },
           onRefresh,
           onDismissRunError,
         };
@@ -411,7 +411,7 @@ describe("chat view notice integration", () => {
         const notice = await waitForElement(container, ".chat-error.chat-error--reply");
         const message = requireElement(notice, ".app-toast__message", "reply diagnostic");
         expect(notice.classList.contains("app-toast")).toBe(false);
-        expect(message.getAttribute("role")).toBe("status");
+        expect(message.getAttribute("role")).toBe("alert");
         expect(message.textContent).toBe(renderedDiagnostic);
         expect(notice.textContent).not.toContain("synthetic-secret");
         expect(

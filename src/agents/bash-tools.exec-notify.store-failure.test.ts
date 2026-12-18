@@ -2,7 +2,6 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
-import { createExecRequestOwner, withExecRequestOwners } from "../infra/exec-request-context.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -38,12 +37,7 @@ it("delivers a finished command's result when its owed row cannot be stored", as
       accepted: Promise.resolve({ ok: true }),
       settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
     });
-    const owner = createExecRequestOwner({ runId: "launch-A" });
-    owner.failedSourceReplyOwed = () => true;
-    const process = withExecRequestOwners(
-      createProcessSessionFixture({ id: "owe-failure", backgrounded: true }),
-      [owner],
-    );
+    const process = createProcessSessionFixture({ id: "owe-failure", backgrounded: true });
     Object.assign(process, {
       agentId: "main",
       sessionKey,
@@ -66,7 +60,6 @@ it("delivers a finished command's result when its owed row cannot be stored", as
         source: "exec",
         sourceRunId: "launch-A",
         execResultStored: false,
-        failedExecSourceReplyOwed: owner.failedSourceReplyOwed,
       });
     } finally {
       resetProcessRegistryForTests();

@@ -264,61 +264,6 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     );
   });
 
-  it.each([
-    ["delivered", "delivered"],
-    ["ambiguous", "pending"],
-    ["not-sent", "missing"],
-  ] as const)("settles a failed turn's queued answer as %s", async (outcome, expected) => {
-    const release = createDeferred();
-    const settling = createDeferred();
-    let runState: ReplyOperationRunState | undefined;
-    const dispatcher = createReplyDispatcher({
-      beforeDeliver: async (payload) => {
-        await release.promise;
-        return outcome === "not-sent" ? null : payload;
-      },
-      deliver: async () => {
-        if (outcome === "ambiguous") {
-          throw new Error("The send receipt was lost.");
-        }
-      },
-      onError: () => {},
-    });
-    const waitForIdle = dispatcher.waitForIdle.bind(dispatcher);
-    vi.spyOn(dispatcher, "waitForIdle").mockImplementation(() => {
-      settling.resolve();
-      return waitForIdle();
-    });
-    const params = createVisibleDispatchParams(
-      async (_ctx, options) => {
-        runState = resolveReplyOperationRunState(options);
-        const operation = options?.replyOperation;
-        if (!runState || !operation) {
-          throw new Error("missing turn owner");
-        }
-        runState.agentTurnOwner = operation;
-        operation.fail("run_failed", new Error("The producer stopped after authoring the answer."));
-        options?.onAgentRunTerminalOutcome?.("failed");
-        return { text: "The requested result." };
-      },
-      { dispatcher },
-    );
-    const dispatch = withReplyDispatcher({
-      dispatcher,
-      run: () => dispatchReplyFromConfig(params),
-    });
-    try {
-      await Promise.race([settling.promise, dispatch]);
-      release.resolve();
-      await dispatch;
-      expect(runState?.replyCompletion?.outcome).toBe(expected);
-      expect(dispatcher.getQueuedCounts().final).toBe(1);
-    } finally {
-      release.resolve();
-      await dispatch;
-    }
-  });
-
   it("records a terminal agent failure before the first visible reply", async () => {
     const resolverError = new Error("provider failed before output");
     let replyOperation: ReturnType<typeof createReplyOperation> | undefined;

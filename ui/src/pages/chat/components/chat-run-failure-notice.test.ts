@@ -335,18 +335,22 @@ it("requires a runnable repair rather than a structured title or retry", () => {
 });
 
 it("shows the grouped failure count without offering another retry", () => {
-  const item = failureWith("Billing recovery stopped", {
-    cause: { provider: "acme", failoverReason: "billing" },
+  const item = failureWith("Conversation state unavailable", {
+    cause: { provider: "acme", code: "item_conflict" },
   });
   const onRetryRun = vi.fn();
-  const recovery = { failureActionsRunId: "run-a", onRetryRun };
+  const recovery = {
+    failureActionsRunId: "run-a",
+    onRetryRun,
+    onChooseRunFailureModel: vi.fn(),
+  };
   drawNotice({ ...item, repeatCount: 3 }, recovery);
   expect(part("retry")).toBeNull();
-  expect(part("title")?.textContent).toBe("Billing problem");
+  expect(query(".chat-run-failure--card")).not.toBeNull();
   expect(part("repeat")?.textContent).toBe("· 3 times");
   drawNotice(item, recovery);
   expect(part("repeat")).toBeNull();
-  expect(part("retry")).toBeNull();
+  expect(part("retry")?.textContent).toBe("Try again");
 });
 
 it("keeps the provider's declared billing label and independent Models access", () => {
