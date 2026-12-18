@@ -1,6 +1,7 @@
 import type { ProviderStateScope } from "@openclaw/ai/internal/runtime";
 import type { ReasoningStreamPayload } from "../../../auto-reply/get-reply-options.types.js";
 import type { ReplyPayload } from "../../../auto-reply/reply-payload.js";
+import type { VerifiedDiscordRequesterSource } from "../../../channels/inbound-event/verified-requester-source.js";
 import type { SessionDeliveryState } from "../../../config/sessions/types.js";
 import type { CronRuntimeAuthority } from "../../../cron/runtime-authority.js";
 import type { CronScheduledToolCallerOrigin } from "../../../cron/scheduled-tool-policy.js";
@@ -65,6 +66,9 @@ export type RunEmbeddedAgentParams = Pick<
   | "suppressTranscriptOnlyAssistantPersistence"
   | "skillLibraryAuthoring"
 > & {
+  /** Exact source facts for a live interactive run; never persisted. */
+  verifiedDiscordSource?: VerifiedDiscordRequesterSource;
+  /** Settles the session's initial workspace attribution before tools can act. */
   awaitSessionDiffBaseline?: () => Promise<void>;
   memoryAudience?: import("../../../plugins/memory-provider-types.js").MemoryAudience;
   sessionPersistence?: "durable" | "detached";

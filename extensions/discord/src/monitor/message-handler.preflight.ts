@@ -56,6 +56,7 @@ import {
   DISCORD_ATTACHMENT_IDLE_TIMEOUT_MS,
   DISCORD_ATTACHMENT_TOTAL_TIMEOUT_MS,
 } from "./timeouts.js";
+import { resolveVerifiedDiscordSource } from "./verified-discord-source.js";
 
 const DISCORD_HISTORY_MEDIA_MAX_ATTACHMENTS = 4;
 const DISCORD_HISTORY_MEDIA_MAX_BYTES = 10 * 1024 * 1024;
@@ -555,11 +556,30 @@ export async function preflightDiscordMessage(
     params.mediaMaxBytes,
     mediaResolveOptions,
   );
-  if (params.abortSignal?.aborted) {
+  const verifiedDiscordSource =
+    params.liveIdentity &&
+    !params.abortSignal?.aborted &&
+    !sender.isPluralKit &&
+    !webhookId &&
+    message.author?.id === sender.id &&
+    message.channelId === messageChannelId &&
+    isGuildMessage &&
+    guildId
+      ? await resolveVerifiedDiscordSource({
+          identity: params.liveIdentity,
+          senderId: sender.id,
+          channelId: messageChannelId,
+          guildId,
+          accountId: params.accountId,
+          client: params.client,
+        })
+      : undefined;
+  if (params.abortSignal?.aborted || params.isPolicyCurrent?.() === false) {
     return null;
   }
 
   return {
+    ...(verifiedDiscordSource ? { verifiedDiscordSource } : {}),
     cfg: params.cfg,
     client: params.client,
     discordConfig: params.discordConfig,

@@ -6,6 +6,7 @@ import type {
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
+import { bindVerifiedDiscordRequesterSource } from "../../channels/inbound-event/verified-requester-source.js";
 import { resolveGroupSessionKey } from "../../config/sessions.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { logVerbose } from "../../globals.js";
@@ -31,6 +32,7 @@ import { buildEmbeddedRunExecutionParams } from "./agent-runner-utils.js";
 import { shouldBridgePreambleEvents } from "./get-reply.types.js";
 import type { DirectBlockDelivery } from "./reply-delivery.js";
 import { resolveReplyOperationTerminationFields } from "./reply-operation-abort.js";
+import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
   bindSourceReplyDeliveryRuntime,
   readSourceReplyDeliveryRuntime,
@@ -180,6 +182,19 @@ export async function runEmbeddedFallbackCandidate(
           normalizeOptionalString(turn.sessionCtx.GroupSubject),
         groupSpace: normalizeOptionalString(turn.sessionCtx.GroupSpace),
         ...buildFallbackCandidateTurnParams(params),
+        verifiedDiscordSource: bindVerifiedDiscordRequesterSource({
+          source: turn.opts?.verifiedDiscordSource,
+          liveDispatch: Boolean(
+            turn.opts?.turnAdoptionLifecycle &&
+            !turn.opts.abortSignal?.aborted &&
+            !turn.followupRun.run.sessionEventOrigin,
+          ),
+          trigger: resolveReplyRunTrigger(turn),
+          provider: turn.sessionCtx.Provider,
+          accountId: turn.sessionCtx.AccountId,
+          senderId: turn.sessionCtx.SenderId,
+          nativeChannelId: turn.sessionCtx.NativeChannelId,
+        }),
         ...turn.resumedCollector,
         contextWindow: turn.getActiveSessionEntry()?.contextWindow,
         sessionPromptDelivery: turn.getActiveSessionEntry()?.delivery,

@@ -368,6 +368,23 @@ describe("discordPlugin outbound", () => {
     );
   });
 
+  it("keeps the inbound text channel distinct from an automatic reply thread", () => {
+    const build = discordPlugin.threading?.buildToolContext;
+    assert(build);
+    const inbound = "1583000000000000010";
+    const reply = "1583000000000000011";
+    expect(
+      build({
+        cfg: {},
+        context: { To: `channel:${reply}`, NativeChannelId: inbound, ChatType: "channel" },
+        hasRepliedRef: { value: false },
+      }),
+    ).toMatchObject({
+      currentChannelId: `channel:${inbound}`,
+      currentMessagingTarget: `channel:${reply}`,
+    });
+  });
+
   it("resolves the current thread only for sends addressed to that thread's channel", () => {
     const resolveAutoThreadId = discordPlugin.threading?.resolveAutoThreadId;
     assert(resolveAutoThreadId);

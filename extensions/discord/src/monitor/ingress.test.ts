@@ -129,6 +129,55 @@ function createMonitor(...args: Parameters<typeof createPausedMonitor>) {
 }
 
 describe("Discord durable ingress", () => {
+  it("attaches raw transport identity only to a freshly admitted guild message", async () => {
+    const fresh = { ...createRawMessage("fresh"), guild_id: "guild-1" };
+    const recovered = { ...fresh, id: "recovered" };
+    await queue.enqueue(recovered.id, payloadFor(recovered), {
+      laneKey: `channel:${recovered.channel_id}`,
+      receivedAt: Date.now(),
+    });
+    const dispatch = vi.fn<Parameters<typeof createDiscordIngressMonitor>[0]["dispatch"]>();
+    const monitor = createMonitor(dispatch);
+    await monitor.accept(fresh);
+    await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2));
+    const byId = new Map(dispatch.mock.calls.map(([event, , identity]) => [event.id, identity]));
+    expect(byId.get(fresh.id)).toEqual({
+      senderId: "user-1",
+      guildId: "guild-1",
+      channelId: fresh.channel_id,
+    });
+    expect(byId.has(recovered.id)).toBe(true);
+    expect(byId.get(recovered.id)).toBeUndefined();
+  });
+
+  it.each(["dm", "bot", "webhook", "changed-sender", "changed-guild"] as const)(
+    "withholds live transport identity for %s",
+    async (kind) => {
+      const raw = { ...createRawMessage("message"), guild_id: "guild-1" };
+      const dispatch = vi.fn<Parameters<typeof createDiscordIngressMonitor>[0]["dispatch"]>();
+      const monitor = createMonitor(dispatch);
+      if (kind === "changed-sender" || kind === "changed-guild") {
+        installIngressTransform(() => ({
+          event:
+            kind === "changed-sender"
+              ? { ...raw, author: { ...raw.author, id: "different-user" } }
+              : { ...raw, guild_id: "different-guild" },
+        }));
+      }
+      const event =
+        kind === "dm"
+          ? createRawMessage(raw.id)
+          : kind === "bot"
+            ? { ...raw, author: { ...raw.author, bot: true } }
+            : kind === "webhook"
+              ? { ...raw, webhook_id: "webhook-1" }
+              : raw;
+      await monitor.accept(event);
+      await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(1));
+      expect(dispatch.mock.calls[0]?.[2]).toBeUndefined();
+    },
+  );
+
   it.each(["queue-cap-old", "queue-cap-new"] as const)(
     "does not post a repeated-failure notice for %s",
     async (reason) => {

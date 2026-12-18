@@ -39,8 +39,25 @@ export function createPluginToolFactoryContext(params: {
     params.assertInvocationCurrent?.();
     assertMemoryAudienceCurrent?.();
   };
+  const readVerifiedDiscordSource = context.readVerifiedDiscordSource;
   return {
     ...context,
+    ...(readVerifiedDiscordSource
+      ? {
+          readVerifiedDiscordSource: () => {
+            const source = readVerifiedDiscordSource();
+            if (!source) {
+              return undefined;
+            }
+            try {
+              assertInvocationCurrent();
+            } catch {
+              return undefined;
+            }
+            return source;
+          },
+        }
+      : {}),
     ...(entry.contextVersion === 2
       ? params.bindExecutionCapabilities?.(
           assertInvocationCurrent,

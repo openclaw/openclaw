@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { createVerifiedDiscordSourceScope } from "../../../channels/inbound-event/verified-requester-source.js";
 import { withSessionControllerOwner } from "../../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
@@ -115,4 +116,26 @@ it("captures host-owned audio for the matching turn without lending it to detach
   } finally {
     operation.complete();
   }
+});
+
+it("projects a guarded source reader, not a requester snapshot", () => {
+  const source = {
+    version: 1,
+    provider: "discord",
+    accountId: "test-account",
+    senderId: "original-sender",
+    channelId: "native-channel",
+    guildId: "test-guild",
+    channelType: 0,
+  } as const;
+  const scope = createVerifiedDiscordSourceScope(source);
+  const context = buildEmbeddedAttemptToolRunContext({ verifiedDiscordSourceScope: scope });
+  const retained = context.readVerifiedDiscordSource;
+  expect(buildEmbeddedAttemptToolRunContext({}).readVerifiedDiscordSource).toBeUndefined();
+  expect(retained?.()).toBeUndefined();
+  scope.attach(() => true);
+  expect(retained?.()).toEqual(source);
+  expect(Object.isFrozen(retained?.())).toBe(true);
+  scope.close();
+  expect(retained?.()).toBeUndefined();
 });
