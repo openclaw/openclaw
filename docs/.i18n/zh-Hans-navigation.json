@@ -24,11 +24,7 @@
         },
         {
           "group": "第一步",
-          "pages": [
-            "zh-CN/start/getting-started",
-            "zh-CN/start/wizard",
-            "zh-CN/start/onboarding"
-          ]
+          "pages": ["zh-CN/start/getting-started", "zh-CN/start/onboarding"]
         },
         {
           "group": "指南",

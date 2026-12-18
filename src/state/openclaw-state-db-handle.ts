@@ -11,6 +11,7 @@ import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { prepareSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { withSqliteNativeOpen } from "../infra/sqlite-error-diagnostics.js";
 import { isSqliteWalWorkerMaintained } from "../infra/sqlite-wal-write-admission.js";
+import { applySqlitePerformancePragmas } from "../infra/sqlite-wal.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -67,6 +68,9 @@ export function openTrackedStateDatabaseResult(
     const database = withSqliteNativeOpen(() => openNodeSqliteDatabase(location, nativeOptions));
     try {
       assertStateDatabaseAccessAllowed(pathname);
+      if (options?.readOnly) {
+        applySqlitePerformancePragmas(database, { databasePath: pathname });
+      }
       if (openingIdentity.key.startsWith("file:")) {
         assertExistingDatabaseIdentity(pathname, openingIdentity.key, openingIdentity.birthtime);
       }

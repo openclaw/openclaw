@@ -42,6 +42,7 @@ const museDefault = /** @type {const} */ ({
 // order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
   ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
+  ["SMALL", "src/agents/model-profiles/small.yml"],
   [
     "OPENAI_GPT5",
     "extensions/openai/model-profiles/gpt-5.yml",
@@ -649,6 +650,17 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "XIAOMI_VOICEDESIGN",
+    "extensions/xiaomi/model-profiles/voicedesign.yml",
+    {
+      provider: "xiaomi",
+      task: "speech-synthesis",
+      wireModelId: "mimo-v2.5-tts-voicedesign",
+      voice: false,
+      prompt: true,
+    },
+  ],
+  [
     "XIAOMI_MIMO_2_6_PRO",
     "extensions/xiaomi/model-profiles/mimo-2-6-pro.yml",
     { selector: { canonicalModelId: "mimo-v2.6-pro" } },
@@ -691,7 +703,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_QWEN_4_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml",
-    { selector: { canonicalModelId: "qwen4-max" } },
+    {
+      provider: "qwen-token-plan",
+      canonicalModelId: "qwen4-max",
+      defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "QWEN_TOKEN_PLAN_THINKING_ONLY",
@@ -743,6 +760,16 @@ const profileSources = /** @type {const} */ ([
       provider: "meta",
       canonicalModelId: sparkStandardModels,
       defaultThinkingLevels: ["off", ...museLevels],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
+    "META_EMBEDDED_MAX_CAPABLE",
+    "extensions/meta/model-profiles/embedded-max-capable.yml",
+    {
+      provider: "meta",
+      canonicalModelId: ["muse-spark-1.3", "muse-wonder-1.0"],
+      defaultThinkingLevels: ["off", ...museLevels, "max"],
       fallback: "defaultThinkingLevel",
     },
   ],
@@ -876,7 +903,11 @@ function projectAudioDefaults(association, behavior) {
     throw new Error(`Unsupported streaming audio association for ${association.provider}`);
   }
   if (association.task === "speech-synthesis") {
-    const { voice, speed, language, outputFormat } = behavior?.synthesis ?? {};
+    const { voice, speed, language, outputFormat, prompt } = behavior?.synthesis ?? {};
+    const text = prompt && "text" in prompt ? prompt.text : undefined;
+    if (association.prompt && !text?.trim()) {
+      throw new Error(`Missing or invalid speech prompt for ${association.provider}`);
+    }
     if (association.language && (!language || language.trim() !== language)) {
       throw new Error(`Missing or invalid speech language for ${association.provider}`);
     }
@@ -890,6 +921,7 @@ function projectAudioDefaults(association, behavior) {
     }
     const defaults = {
       ...(association.voice === false ? {} : { voice }),
+      ...(association.prompt ? { prompt: { text } } : {}),
       ...(association.language ? { language } : {}),
       ...(association.outputFormats ? { outputFormat } : {}),
     };
@@ -1044,18 +1076,20 @@ function resolvePluginLeaf(profile, prepared, association) {
       ? task === "speech-synthesis" || "defaultThinkingLevels" in association
       : classId.length > 0 && classId === classId.trim();
   const classScope = classId === undefined ? {} : { classes: [classId] };
+  const wireModelId = "wireModelId" in association ? association.wireModelId : undefined;
   const applicability = {
     providers: [provider],
     runtimes: [runtime],
     tasks: [task],
     ...classScope,
+    ...(wireModelId !== undefined ? { modelIds: [{ exact: wireModelId }] } : {}),
   };
   if (!validClass || !isDeepStrictEqual(profile.appliesTo, applicability)) {
     throw new Error(`Invalid ${kind} applicability: ${profileId}`);
   }
   const resolved = resolveAgentProfileV2(
     prepared,
-    { providerId: provider, runtime, task, ...classScope },
+    { providerId: provider, runtime, task, wireModelId, ...classScope },
     { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
   );
   if (
@@ -1179,6 +1213,22 @@ function checkHostChatSource(profile, exportStem) {
         instructions: { text: prompt?.instructions?.text },
         sectionReplacements: {
           interaction_style: { text: prompt?.sectionReplacements?.interaction_style?.text },
+        },
+      },
+    };
+  } else if (exportStem === "SMALL") {
+    const embeddedDefaults = profile.spec["openclaw.ai"]?.embedded?.chat?.defaults;
+    if (
+      !isDeepStrictEqual(profile.appliesTo, { runtimes: ["embedded"], tasks: ["chat"] }) ||
+      !isDeepStrictEqual(embeddedDefaults?.tools, { catalog: "compact" }) ||
+      !embeddedDefaults?.workspaceContext
+    ) {
+      throw new Error("Invalid embedded context defaults for openclaw/small");
+    }
+    chat = {
+      prompt: {
+        sectionReplacements: {
+          execution_bias: { text: prompt?.sectionReplacements?.execution_bias?.text },
         },
       },
     };
@@ -1391,9 +1441,9 @@ export async function generateModelProfileModules(sources = profileSources) {
         `export ${declaration}`,
       ].join("\n"),
     );
-    // The shared GPT-5 prompt class is bound by the host. Only the full inventory
-    // can replace the plugin table. Plugin-only defaults have already returned.
-    if (sources === profileSources && exportStem !== "GPT5") {
+    // Host resources have no plugin binding. Only the full inventory can replace
+    // the plugin table. Plugin-only defaults have already returned.
+    if (sources === profileSources && exportStem !== "GPT5" && exportStem !== "SMALL") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginProfiles.push({ target: hostTarget, declaration });
       for (const selector of pluginSelectors(binding, source)) {

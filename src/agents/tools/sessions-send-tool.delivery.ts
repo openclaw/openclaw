@@ -125,7 +125,11 @@ export async function notifySessionsSendSession(params: {
   };
   const event = selection.operatorAuthority
     ? await runWithInProcessGatewaySessionMutation(
-        { sessionKey: params.sessionKey, agentId: params.targetAgentId },
+        {
+          sessionKey: params.sessionKey,
+          agentId: params.targetAgentId,
+          resolveGatewayContext: getGatewayToolCallerIdentity()?.gatewayContextResolver,
+        },
         (assertCurrent) => {
           assertCurrent();
           return enqueue();
@@ -218,7 +222,8 @@ export async function trySessionsSendActiveRunDelivery(
   ownChild: boolean,
   childReport?: true,
 ): Promise<SessionsSendStart | { fallbackSessionKey?: string }> {
-  const admittedCaller = Boolean(getGatewayToolCallerIdentity()?.operationalRunInstance);
+  const caller = getGatewayToolCallerIdentity();
+  const admittedCaller = Boolean(caller?.operationalRunInstance);
   try {
     const selection = resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true });
     selection.assertCurrent();
@@ -313,7 +318,11 @@ export async function trySessionsSendActiveRunDelivery(
         assertSenderWrite ? runWithoutOwnedSessionTranscriptWrites(steerTarget) : steerTarget();
       const steer = selection.operatorAuthority
         ? await runWithInProcessGatewaySessionMutation(
-            { sessionKey: params.sessionKey, agentId: params.sendParams.agentId },
+            {
+              sessionKey: params.sessionKey,
+              agentId: params.sendParams.agentId,
+              resolveGatewayContext: caller?.gatewayContextResolver,
+            },
             (assertMutationCurrent) => {
               assertSessionWrite = assertMutationCurrent;
               assertInputCurrent();

@@ -76,6 +76,47 @@ it("keeps only the resolved person across superseded period reads", async () => 
   expect(controller.resolvedPersonId).toBeUndefined();
 });
 
+it("reads the time filter once per load while the same route is pending or settled", async () => {
+  let reads = 0;
+  const filters = () => ({
+    personId: null,
+    query: "",
+    get time() {
+      reads += 1;
+      return "7d" as const;
+    },
+  });
+  const route = filters();
+  const pending = controller.load(client, route);
+  expect(controller.load(client, route)).toBe(pending);
+  await pending;
+  await controller.load(client, filters());
+
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(reads).toBe(3);
+});
+
+it("shares Activity reads without serializing fixed list options", async () => {
+  const filters = { personId: "first", time: "7d" as const, query: "release" };
+  await controller.load(client, filters);
+  const stringify = vi.spyOn(JSON, "stringify");
+  await controller.load(client, { ...filters });
+  expect(stringify).not.toHaveBeenCalledWith(expect.objectContaining({ source: "activity" }));
+  stringify.mockRestore();
+  expect(request).toHaveBeenCalledTimes(1);
+
+  await controller.load(client, { ...filters, query: "design" });
+  expect(request).toHaveBeenLastCalledWith(
+    "sessions.list",
+    expect.objectContaining({
+      involvingProfileId: "first",
+      search: "design",
+      activeMinutes: 10_080,
+    }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) }),
+  );
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
@@ -304,7 +345,7 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(5);
   });
 
-  it("looks up each returned recap once and preserves omitted rows", async () => {
+  it("reuses the requested recap key and preserves omitted rows", async () => {
     const first = row();
     const omitted = row("agent:main:omitted");
     const response = updating(first);
@@ -318,7 +359,7 @@ describe("Activity recap generation", () => {
     held.resolve(response);
     await waitForSummary(0, "updating");
 
-    expect(readAgent.mock.calls.length).toBe(2);
+    expect(readAgent.mock.calls.length).toBe(1);
     expect(controller.result!.sessions[1]).toBe(untouched);
     expect(request).toHaveBeenCalledTimes(2);
   });
