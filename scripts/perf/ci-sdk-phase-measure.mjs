@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { readProcessFamilyRss, sdkWorkDeadline } from "./ci-sdk-window-measure.mjs";
+import { parseHostCpu, readProcessFamilyRss, sdkWorkDeadline } from "./ci-sdk-window-measure.mjs";
 export { processFamilyRss } from "./ci-sdk-window-measure.mjs";
 
 /** @param {unknown} error */
@@ -206,6 +206,11 @@ export async function measureSdkPhase(args, options = {}) {
   const abort = new AbortController();
   let startedAt;
   let finishedAt;
+  let hostBefore;
+  let hostAfter;
+  let cgroupsBefore;
+  let cgroupsAfter;
+  let clockTicks;
   // A large stdout receipt can span pipe chunks while stderr emits telemetry.
   // Preserve each stream's complete lines rather than splicing those chunks.
   const capture = createSdkLogCapture((chunk) => {
@@ -233,6 +238,10 @@ export async function measureSdkPhase(args, options = {}) {
     if (remaining <= 0) {
       throw Object.assign(new Error("SDK shared work deadline expired"), { code: "ETIMEDOUT" });
     }
+    clockTicks = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8" }).trim());
+    if (!Number.isSafeInteger(clockTicks) || clockTicks <= 0) {
+      throw new Error("Invalid host clock ticks");
+    }
     status = await runManagedCommand({
       bin: "/usr/bin/time",
       args: ["-f", "%e %U %S %M", "-o", timePath, command.bin, ...command.args],
@@ -252,7 +261,26 @@ export async function measureSdkPhase(args, options = {}) {
         startedAt = new Date().toISOString();
         child.once("exit", () => {
           finishedAt = new Date().toISOString();
+          try {
+            hostAfter = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
+            cgroupsAfter = readProcessCgroupV2Snapshot(
+              {},
+              { includeMemoryDetails: true, requireFullHierarchy: true },
+            );
+          } catch (error) {
+            monitorError = error;
+          }
         });
+        try {
+          hostBefore = parseHostCpu(fs.readFileSync("/proc/stat", "utf8"));
+          cgroupsBefore = readProcessCgroupV2Snapshot(
+            {},
+            { includeMemoryDetails: true, requireFullHierarchy: true },
+          );
+        } catch (error) {
+          monitorError = error;
+          abort.abort(error);
+        }
         const sampleMemory = () => {
           try {
             sampledFamilyRssBytes = Math.max(sampledFamilyRssBytes, readProcessFamilyRss(pid));
@@ -351,6 +379,8 @@ export async function measureSdkPhase(args, options = {}) {
     sampledFamilyRssBytes,
     familySamples,
     sampleIntervalMs: 50,
+    hostCpu: { clockTicks, before: hostBefore, after: hostAfter },
+    cgroups: { before: cgroupsBefore, after: cgroupsAfter },
     ...operations,
   };
   fs.writeFileSync(metricsPath, `${JSON.stringify(metrics)}\n`, { flag: "wx", mode: 0o600 });
