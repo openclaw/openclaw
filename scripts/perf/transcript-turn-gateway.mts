@@ -174,7 +174,6 @@ config.plugins = warmFollowup
       ...config.plugins,
       entries: {
         ...config.plugins?.entries,
-        "memory-core": { config: { dreaming: { enabled: false } } },
       },
     };
 if (values.engine === "postgres") {

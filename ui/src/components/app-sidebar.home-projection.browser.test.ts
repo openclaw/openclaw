@@ -14,12 +14,13 @@ import {
 } from "../test-helpers/app-sidebar-cases/roster.test-support.ts";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
 import { catalogPage } from "../test-helpers/app-sidebar.ts";
-import "../test-helpers/load-styles.ts";
 import {
   projectSidebarSessionReference,
   type SidebarReferenceMemo,
 } from "./app-sidebar-agent-session-rows.ts";
+import "../test-helpers/load-styles.ts";
 import { getAppSidebarOwner } from "./app-sidebar.tsx";
+import { setSessionsStatusFilter } from "./session-organizer-menu.runtime.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 
 setupSidebarTest();
@@ -422,9 +423,9 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   const project = vi.spyOn(owner.getSessionNavigationState(), "toSidebarSession");
   owner.shouldPublishSessionData();
   const next = read();
-  expect(
-    project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
-  ).toHaveLength(0);
+  expect(project.mock.calls.filter(([row]) => roots.some((r) => r.key === row.key))).toHaveLength(
+    0,
+  );
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
   }
@@ -437,9 +438,9 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   try {
     read();
     expect(status).not.toHaveBeenCalled();
-    expect(
-      project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
-    ).toHaveLength(0);
+    expect(project.mock.calls.filter(([row]) => roots.some((r) => r.key === row.key))).toHaveLength(
+      0,
+    );
   } finally {
     readNavigation.mockRestore();
   }
@@ -451,9 +452,7 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
     const projectPin = vi.spyOn(selected, "toSidebarSession");
     read();
     expect(
-      projectPin.mock.calls.filter(
-        ([row]) => row.sidebarRoot && roots.some((root) => root.key === row.key),
-      ),
+      projectPin.mock.calls.filter(([row]) => roots.some((root) => root.key === row.key)),
     ).toHaveLength(0);
   } finally {
     route.mockRestore();
@@ -515,9 +514,7 @@ it("reuses unchanged Involving me pin trees across sidebar publishes", async () 
   const project = vi.spyOn(owner.getSessionNavigationState(), "toSidebarSession");
   owner.shouldPublishSessionData();
   const next = read();
-  expect(
-    project.mock.calls.filter(([row]) => row.sidebarRoot && pins.some((p) => p.key === row.key)),
-  ).toHaveLength(0);
+  expect(project.mock.calls.filter(([row]) => pins.some((p) => p.key === row.key))).toHaveLength(0);
   for (const pin of pins) {
     expect(next.get(pin.key)).toBe(warm.get(pin.key));
   }
@@ -945,4 +942,39 @@ it("keeps a descriptor-only pin navigable without inventing a child row", async 
     "chat",
     expect.objectContaining({ pathname: "/chat/main/described-parent" }),
   );
+});
+
+it("does not count moved children omitted from Involving me", async () => {
+  const key = "agent:main:dashboard:project",
+    hidden = "agent:main:dashboard:unrelated";
+  const root = pinRow(key, { label: "Project", sidebarMoves: { added: [hidden], removed: [] } });
+  const moved = pinRow(hidden, { sidebarParentKey: key, label: "Unrelated" });
+  const { sidebar, sessions, result } = await mountRoster(
+    undefined,
+    [root, moved],
+    undefined,
+    [],
+    [],
+    [moved],
+  );
+  const list = sessions.list.getMockImplementation()!;
+  sessions.list.mockImplementation((query) =>
+    query?.involvingMe
+      ? Promise.resolve({
+          ...result,
+          count: query.spawnedBy ? 0 : 1,
+          sessions: query.spawnedBy ? [] : [root],
+        })
+      : list(query),
+  );
+  sidebar.sessionKey = key;
+  sidebar.activeRouteId = "chat";
+  await settleRoster(sidebar);
+  const toggle = () => sidebar.querySelector(`[data-child-session-toggle="${key}"]`);
+  await vi.waitFor(() => expect(toggle()).not.toBeNull());
+  await selectFilter(sidebar, "involving-me");
+  setSessionsStatusFilter(sidebar.sessionOrganizer, "all");
+  await settleRoster(sidebar);
+  expect(sidebar.querySelector(`[data-session-key="${key}"]`)).not.toBeNull();
+  expect(toggle()).toBeNull();
 });

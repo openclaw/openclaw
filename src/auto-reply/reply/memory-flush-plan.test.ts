@@ -27,8 +27,8 @@ const providerPlan = {
   systemPrompt: "Use persistence",
   persistenceToolNames: ["knowledge_save_page"],
 };
-function setPlan(plan: MemoryFlushPlanResolution["plan"], pluginId = "knowledge") {
-  resolvePlanMock.mockReturnValue({ pluginId, selectedSlotOwner: true, plan });
+function setPlan(plan: MemoryFlushPlanResolution["plan"]) {
+  resolvePlanMock.mockReturnValue({ pluginId: "knowledge", selectedSlotOwner: true, plan });
 }
 function config(memoryFlush: { enabled?: boolean }) {
   return { agents: { defaults: { compaction: { memoryFlush } } } };

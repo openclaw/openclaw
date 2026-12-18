@@ -175,10 +175,9 @@ export async function prepareNodeHostRuntime(params?: {
   let workerRunsEnabled =
     !commandAllowlist &&
     (params?.forceWorkerRuns === true || config.nodeHost?.workerRuns?.enabled === true);
+  const containerIsolation = config.nodeHost?.workerRuns?.isolation === "container";
   const dedicatedNodeExecution =
-    workerRunsEnabled &&
-    params?.ephemeral === true &&
-    config.nodeHost?.workerRuns?.isolation !== "container";
+    workerRunsEnabled && params?.ephemeral === true && !containerIsolation;
   const managedIdentityTransport = dedicatedNodeExecution
     ? captureNodeWorkerManagedIdentityTransport(env)
     : undefined;
@@ -188,6 +187,7 @@ export async function prepareNodeHostRuntime(params?: {
     : undefined;
   const workspaceOptions = {
     env,
+    containerIsolation,
     gatewayProxyEnv: dedicatedNodeExecution ? env : undefined,
     filesystemIsolation: config.nodeHost?.workerRuns?.isolation === "filesystem",
     ephemeral: params?.ephemeral,
@@ -228,7 +228,7 @@ export async function prepareNodeHostRuntime(params?: {
       await disablePreparedWorkerHosting(error);
     }
   }
-  if (workerRunsEnabled && config.nodeHost?.workerRuns?.isolation === "container") {
+  if (workerRunsEnabled && containerIsolation) {
     try {
       if (platform === "win32") {
         throw new Error(
@@ -262,8 +262,7 @@ export async function prepareNodeHostRuntime(params?: {
       await disablePreparedWorkerHosting(error);
     }
   }
-  const subprocessWorkers =
-    workerRunsEnabled && config.nodeHost?.workerRuns?.isolation !== "container";
+  const subprocessWorkers = workerRunsEnabled && !containerIsolation;
   const localMcpEnabled =
     params?.receivesLocalMcpPolicy === true &&
     subprocessWorkers &&

@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
 import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
@@ -192,35 +193,31 @@ describe("session Portal authority through worker dispatch", () => {
       expect(store.getSessionAttachmentRecord(identity.sessionId)?.lastUsedAtMs).toBe(
         support.testState.nowMs,
       );
-      const discovering = createDeferred();
-      const discover = createDeferred();
+      const discoveringGate = createEnteredGate();
       vi.spyOn(transport.transport, "getCurrentNode").mockImplementationOnce(async () => {
-        discovering.resolve();
-        await discover.promise;
+        await discoveringGate.hold();
         return proof;
       });
       const pending = target.connect().then(
         () => false,
         () => true,
       );
-      await discovering.promise;
-      const persisting = createDeferred();
-      const persist = createDeferred();
+      await discoveringGate.entered;
+      const persistingGate = createEnteredGate();
       const originalPersist = store.reconcileSharedHost.bind(store);
       vi.spyOn(store, "reconcileSharedHost").mockImplementationOnce(async (input) => {
-        persisting.resolve();
-        await persist.promise;
+        await persistingGate.hold();
         return originalPersist(input);
       });
       sharedHost = undefined;
       const reconciliation = environments.reconcileOnce(environmentId);
       try {
-        await persisting.promise;
+        await persistingGate.entered;
         expect(qualification.aborted).toBe(true);
         expect(portals.list()).toEqual([]);
       } finally {
-        discover.resolve();
-        persist.resolve();
+        discoveringGate.release();
+        persistingGate.release();
         await reconciliation;
       }
       expect(await pending).toBe(true);

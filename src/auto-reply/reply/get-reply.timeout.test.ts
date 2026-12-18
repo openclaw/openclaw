@@ -66,16 +66,13 @@ async function runReply(
 }
 
 it.each([
-  [{ timeoutOverrideMs: 1500 }, 1500, 1500],
-  [{ timeoutOverrideSeconds: 0 }, MAX_TIMER_TIMEOUT_MS, MAX_TIMER_TIMEOUT_MS],
-])(
-  "passes timeout options %s to the actual runtime entrypoint",
-  async (options, expected, override) => {
-    const run = await runReply({ Body: "Review the public documentation" }, options);
-    expect(run.timeoutMs).toBe(expected);
-    expect(run.runTimeoutOverrideMs).toBe(override);
-  },
-);
+  [{ timeoutOverrideMs: 1500 }, 1500],
+  [{ timeoutOverrideSeconds: 0 }, MAX_TIMER_TIMEOUT_MS],
+])("passes timeout options %s to the actual runtime entrypoint", async (options, expected) => {
+  const run = await runReply({ Body: "Review the public documentation" }, options);
+  expect(run.timeoutMs).toBe(expected);
+  expect(run.runTimeoutOverrideMs).toBe(expected);
+});
 
 it("runs the task following a text exec policy", async () => {
   const body = "/exec security=deny ask=always Explain the output.";

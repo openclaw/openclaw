@@ -188,11 +188,15 @@ type Facts = (
       kind: "recorded";
       snapshot: Pick<
         AdmittedRunOperatorAuthority,
-        "profileId" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
+        "profileId" | "requesterBound" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
-  | { kind: "person"; snapshot: { profileId: string }; operation?: "activity-summary" }
+  | {
+      kind: "person";
+      snapshot: { profileId: string; requesterBound?: true };
+      operation?: "activity-summary";
+    }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
@@ -752,6 +756,12 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     );
     const authority = createAdmittedRunOperatorAuthority({
       profileId,
+      // A legacy gateway snapshot proves execution rights only. Linked channel
+      // recovery separately verifies the original sender before reaching here.
+      requesterBound:
+        facts.kind === "channel" || facts.kind === "person" || facts.kind === "recorded"
+          ? facts.snapshot.requesterBound
+          : (live?.requesterBound ?? gateway?.requesterBound),
       canonicalIdentity: identity ? { profileId } : null,
       openclawIdPrincipal: principal,
       device:

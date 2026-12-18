@@ -6,6 +6,7 @@ import {
   captureOpenClawAgentDatabaseExecutionAsync,
   supportsOpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution.js";
+import type { AgentBackgroundWriteBudget } from "../../state/openclaw-agent-write-admission.js";
 import { runSqliteTranscriptArchiveWorkerOperation } from "./session-accessor.sqlite-archive.js";
 import type { SqliteSessionReclamationDiagnostics } from "./session-accessor.sqlite-contract.js";
 import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
@@ -31,7 +32,13 @@ export async function runColdMutation(
   source: SessionColdSource,
   assertCurrent?: (operation?: RetainedWorkerTransactionAdmission) => void,
   callerSignal?: AbortSignal,
-  acceptSourceValidation?: SessionColdReadPreparation["acceptSourceValidation"],
+  {
+    acceptSourceValidation,
+    cleanupBudget,
+  }: {
+    acceptSourceValidation?: SessionColdReadPreparation["acceptSourceValidation"];
+    cleanupBudget?: AgentBackgroundWriteBudget;
+  } = {},
 ): Promise<SessionColdMutationResult> {
   const sourceMatches =
     plan.kind === "cold-restore" && plan.guard?.sources
@@ -86,7 +93,7 @@ export async function runColdMutation(
             },
             "session.cold.sweep",
             { kind: "cold-sweep" },
-            "worker",
+            cleanupBudget ?? "worker",
             signal,
           );
         }
@@ -212,7 +219,7 @@ export async function runColdMutation(
                   },
                   "session.reclamation.worker-commit",
                   { ...diagnostics, reclamationAdmission },
-                  plan.kind === "cold-batch" ? "background-worker" : "worker",
+                  plan.kind === "cold-batch" ? "background-worker" : (cleanupBudget ?? "worker"),
                   signal,
                 ),
               workerData: {

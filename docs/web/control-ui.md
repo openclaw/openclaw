@@ -239,7 +239,7 @@ without reloading the page or adding a browser-history entry.
 ## Temporary disconnections
 
 When the connection drops, the Control UI keeps loaded catalogs, automation
-editors, Memory Import selections, Activity history, Dreaming results, approval
+editors, Memory Import selections, Activity history, approval
 queues, and open board and portal documents in memory. A transport interruption
 does not reset those page-local drafts. The connection indicator at the bottom
 left shows the connection state; retained data may be out of date until reconnect.
@@ -555,7 +555,7 @@ reported exit facts are unchanged.
 
 Failed replies show one action at the right of the heading: **Open Models** when
 the provider rejects the saved key or reports a billing problem, **Start a new
-session** when the harness needs an update, and **Try again** otherwise. A compact
+session** when the harness needs an update, or **Try again** for a retryable failure. A compact
 **Copy error** icon beside the title appears on hover or keyboard focus, and
 stays visible on touch devices. **Details** appears only when the diagnostic
 contains more than the visible summary. To change models, use the model picker
@@ -569,6 +569,12 @@ could not finish, its failure notice stays in the conversation. Other text-only 
 the Gateway posts into a conversation, such as a task result that could not
 reach the chat or a model that was reverted after a failure, appear as
 **System** rows.
+
+While Codex waits for the previous turn to close, chat shows the same busy
+status it uses for other temporary waits. If the wait times out, continue in the
+same chat. When OpenClaw can identify your complete submitted text, the failure
+notice offers **Copy message text**. This copies text only, not files. It does not send
+anything, replace your current draft, or change the queue.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm
 workers. **Details** also lists the conversation's subagents and opens a selected

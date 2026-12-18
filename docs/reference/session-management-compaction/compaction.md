@@ -40,9 +40,12 @@ The compaction cut point keeps assistant tool calls paired with their matching `
 
 ## When compaction happens
 
-The built-in OpenClaw runtime compacts in three cases:
+The built-in OpenClaw runtime compacts before requests, during overflow recovery, and on `/compact`:
 
-1. **Before a model request**: when the estimated request reaches the smaller of 85% of the context window and the window minus the compaction reserve. The check runs at each request boundary, including between settled tool rounds, and compacts at most once per turn. A 1M window starts compaction at 850,000 tokens. If compaction fails and the request still fits, the turn continues; if it does not fit, the turn ends with an error.
+1. **Before a model request**: when the estimated request reaches the smaller of 85% of the context window and the window minus the compaction reserve. The check runs at each request boundary, including between settled tool rounds, and resumes the same turn after saving a checkpoint. A 1M window starts compaction at 850,000 tokens. If compaction fails and the request still fits, the turn continues; if it does not fit, the turn ends with an error.
+
+   The request-boundary check also runs when active history reaches 80% of the 16 MiB or 10,000-entry history load limit, even below the token threshold. It uses the same saved-history guard across Control UI, channel groups and topics, and scheduled runs. A failed history-guard compaction stops the request rather than letting unsummarized history silently leave the loaded window. See [when compaction runs](/concepts/compaction#when-compaction-runs).
+
 2. **Overflow recovery**: the provider rejects a request as too large (`request_too_large`, `context length exceeded`, `input exceeds the maximum number of tokens`, `input is too long for the model`, `ollama error: context length exceeded`, and other provider-shaped variants). OpenClaw compacts once and retries once; a second rejection surfaces a clear error.
 
    One provider shape is terminal rather than compaction-recoverable. When the refusal states a single request larger than the provider's entire token limit - Groq answers an oversized request with an HTTP 413 naming TPM and stating `Limit <n>, Requested <m>` - no bucket state can admit it. Compaction budgets against the model's context window rather than that per-request ceiling, and its own summarization request is refused by the same ceiling, so it can only spend further calls that cannot succeed. OpenClaw shows the requested and allowed token counts instead of compacting, adopting a successor transcript, or retrying. With prior conversation history, start a fresh chat with `/new` or `/reset`. On a first turn, try another model or provider. Ordinary TPM throttling, which states a requested size within the limit, stays a rate limit and keeps its normal backoff.
@@ -72,7 +75,11 @@ window together with the requested output; otherwise the cold request serves the
 checkpoint. The cold request uses the latest context measurement to scale its
 history budget only when the provider, model, and API match the summarizer.
 This leaves room for summary output even with dense content such as JSON or
-source code.
+source code. If the provider rejects a cold request for exceeding the context
+window without reporting an input token count, the next cold attempt applies
+the safety margin to the history it actually sent. This can shorten older tool
+results or omit earlier messages from the summary request. The stored transcript
+stays intact.
 
 ## Compaction settings
 
@@ -125,6 +132,7 @@ Custom summary construction belongs to a [context engine](/concepts/context-engi
 - Gateway logs (`pnpm gateway:watch` or `openclaw logs --follow`)
 
 A degraded checkpoint always produces a visible warning, even with `notifyUser: false`.
-It names the possible loss of older details, identifiers, or pending requests and
-suggests `/new` or a larger model. The transcript's `details.qualityDegraded` field
-is durable.
+It names the possible loss of older details, identifiers, or pending requests.
+When older history was already outside the loaded view, it says so plainly and
+confirms that saved history was not deleted. The transcript's
+`details.qualityDegraded` and `details.historyDropped` fields preserve that distinction.

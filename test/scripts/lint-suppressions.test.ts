@@ -168,6 +168,8 @@ describe("production lint suppressions", () => {
         "scripts/perf/attempt-stream-options-measure.ts|typescript/no-implied-eval|1",
         "scripts/perf/avatar-inline-measure.ts|typescript/unbound-method|1",
         "scripts/perf/catalog-polling-measure.ts|typescript/unbound-method|1",
+        "scripts/perf/ci-observation-collection-measure.mjs|no-extend-native|4",
+        "scripts/perf/ci-observation-collection-measure.mjs|typescript/unbound-method|1",
         "scripts/perf/command-capture-pool-retention.ts|typescript/unbound-method|2",
         "scripts/perf/diagnostic-profile-measure.ts|typescript/unbound-method|1",
         "scripts/perf/doctor-transcript-heap-probe.cjs|typescript/unbound-method|3",

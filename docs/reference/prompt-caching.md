@@ -485,8 +485,9 @@ prewarm. That slot sends the
 [warm compaction request](#warm-compaction-requests) as a background session
 fork: the session's own request plus the compaction instruction, with the same
 cache key, service tier and thinking settings, `tool_choice: none` and no tool
-execution. A reply that fails the checkpoint check is asked for once more;
-no separate cold summary request is ever sent. The last response must report
+execution. The fork reuses the session's runtime context without refreshing
+live facts such as the current date. A reply that fails the checkpoint check is
+asked for once more; no separate cold summary request is ever sent. The last response must report
 a cache hit for the summary slot to count in the prewarm record. An error or a second failed
 check holds nothing. A cache miss stops the prewarm series, but a valid
 summary is kept. A miss or missing usage does not extend the previous cache

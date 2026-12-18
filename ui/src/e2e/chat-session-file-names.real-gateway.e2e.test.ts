@@ -20,7 +20,7 @@ import {
   sendOutboxMessage,
 } from "./chat-outbox-payloads.test-support.ts";
 import {
-  connectChatGateway,
+  createChatGatewayFixture,
   createChatGatewayInstance,
   runGatewayCli,
 } from "./chat-real-gateway.test-support.ts";
@@ -48,7 +48,7 @@ const png = (red: number, green: number, blue: number) =>
   encodePngRgba(Buffer.from([red, green, blue, 255]), 1, 1);
 
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startProvider>>;
 let replyText = "Done.";
 
@@ -91,14 +91,7 @@ async function startProvider() {
 const suite = createControlUiE2eSuite({
   name: "Session file names through a real Gateway",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
     const cleanup = () =>
@@ -143,7 +136,7 @@ async function pasteImage(page: Page, name: string, bytes: Buffer) {
 
 suite.define(() => {
   it("names every session file after its source and opens the same item after reload", async () => {
-    const created = await client.request("sessions.create", {
+    const created = await getClient().request("sessions.create", {
       key: sessionKey,
       agentId: "main",
       label: "Session file names proof",
@@ -183,7 +176,7 @@ suite.define(() => {
         await expect
           .poll(
             async () =>
-              JSON.stringify(await client.request("chat.history", { sessionKey })).split(
+              JSON.stringify(await getClient().request("chat.history", { sessionKey })).split(
                 "Here is the diagram.",
               ).length - 1,
           )

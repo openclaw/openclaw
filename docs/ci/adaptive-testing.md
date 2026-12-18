@@ -104,16 +104,16 @@ and context. Changes to configuration or include files during execution cannot
 rewrite that frozen identity. A missing or invalid terminal receipt leaves the
 incomplete snapshot available if the artifact upload runs.
 
-If expanded dependency paths exceed the export limit, the capture first uses a
-version-2 observation payload with shared paths and integer references. Repeated
-lists use `dependencySets`: shared prefix and suffix lengths, then remaining
+Large graphs use version-2 payloads with shared paths and integer references.
+Repeated lists use `dependencySets`: shared prefix/suffix lengths and remaining
 indexes. Files use `dependencySet`, leaving `dependencies: null` for older readers.
-Projection and decoding cap potential edges at 8,388,608. Historical formats
-remain readable; small exports, frozen snapshots and the envelope keep version 1.
-If the compact payload exceeds the limit, the capture retries with native graphs
-before dropping all dependencies. Outcomes and the frozen snapshot remain.
-It warns when dependencies are reduced. Missing graphs require conservative
-selection. If the outcome-only export is also oversized, the incomplete snapshot remains.
+Projection and decoding cap expansion at 8,388,608 edges. Native graphs reserve
+budget first; whole projected graphs follow in inventory order while they fit.
+Remaining projections stay unknown. Historical formats remain readable; small
+exports, frozen snapshots and envelopes keep version 1. Oversized compact
+payloads retry native graphs before dropping dependencies. Outcomes and frozen
+snapshots remain. Byte-limit reductions warn. Missing graphs require conservative
+selection; oversized outcome-only exports leave the incomplete snapshot.
 
 Before launching each observed Vitest child, the shard wrapper also writes
 `launch.json`. It records the actual checkout commit/tree and whether tracked or

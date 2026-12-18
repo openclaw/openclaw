@@ -125,6 +125,25 @@ function dependenciesFor(record, file, root, projection) {
     : { dependencies: null, dependencyReason: "compiled-worker" };
 }
 
+function mergeProjectionDependencies(native, inputs) {
+  const nativePaths = new Set(native);
+  const sortedNative = native.toSorted((a, b) => a.localeCompare(b));
+  const dependencies = [];
+  let index = 0;
+  for (const input of inputs) {
+    while (index < sortedNative.length && sortedNative[index].localeCompare(input) <= 0) {
+      dependencies.push(sortedNative[index++]);
+    }
+    if (!nativePaths.has(input)) {
+      dependencies.push(input);
+    }
+  }
+  while (index < sortedNative.length) {
+    dependencies.push(sortedNative[index++]);
+  }
+  return dependencies;
+}
+
 /**
  * Convert native reporter events to a content-only exchange artifact, never admission evidence.
  * @param {string} log
@@ -151,7 +170,6 @@ export function collectTestObservations(
       ? {
           inputs: new Set(sourceDependencies.inputs),
           outputs: new Set(sourceDependencies.outputs),
-          limited: false,
         }
       : null;
   const invocations = new Map();
@@ -224,7 +242,7 @@ export function collectTestObservations(
     }
   }
   const preparedDependencies = new Map();
-  let edges = 0;
+  let nativeEdges = 0;
   for (const { event, files } of invocations.values()) {
     for (const file of files) {
       const unambiguous = cacheBindings.get(JSON.stringify([file.project, file.file])).size === 1;
@@ -232,15 +250,13 @@ export function collectTestObservations(
         ? dependenciesFor(dependencyRecord, file, event.dependencyRoot, projection)
         : { dependencies: null, dependencyReason: "ambiguous-runtime" };
       preparedDependencies.set(file, dependency);
-      edges += dependency.projected
-        ? projection.inputs.size +
-          dependency.dependencies.filter((entry) => !projection.inputs.has(entry)).length
-        : (dependency.dependencies?.length ?? 0);
+      if (!dependency.projected) {
+        nativeEdges += dependency.dependencies?.length ?? 0;
+      }
     }
   }
-  if (projection) {
-    projection.limited = edges > maxDependencyEdges;
-  }
+  let remainingEdges = Math.max(0, maxDependencyEdges - nativeEdges);
+  let sortedInputs;
   return {
     version: 1,
     context: identity,
@@ -268,16 +284,24 @@ export function collectTestObservations(
           ["passed", "failed"].includes(outcome.state) &&
           (outcome.state === "failed") === counts.failed > 0;
         const prepared = preparedDependencies.get(file);
-        const dependency = prepared.projected
-          ? projection.limited
-            ? { dependencies: null, dependencyReason: "export-limit" }
-            : {
-                dependencies: [
-                  ...new Set([...prepared.dependencies, ...projection.inputs]),
-                ].toSorted((a, b) => a.localeCompare(b)),
-                dependencyReason: undefined,
-              }
-          : prepared;
+        let dependency = prepared;
+        if (prepared.projected) {
+          const edges =
+            projection.inputs.size +
+            prepared.dependencies.filter((entry) => !projection.inputs.has(entry)).length;
+          if (edges > remainingEdges) {
+            dependency = { dependencies: null, dependencyReason: "export-limit" };
+          } else {
+            remainingEdges -= edges;
+            dependency = {
+              dependencies: mergeProjectionDependencies(
+                prepared.dependencies,
+                (sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
+              ),
+              dependencyReason: undefined,
+            };
+          }
+        }
         return {
           ...file,
           complete,
@@ -341,17 +365,23 @@ export function compactTestObservations(observations) {
   if (lists.reduce((total, list) => total + list.length, 0) > maxDependencyEdges) {
     return compact;
   }
-  const unique = [...new Map(lists.map((list) => [JSON.stringify(list), list])).values()].toSorted(
-    (left, right) => {
-      for (let index = 0; index < Math.min(left.length, right.length); index++) {
-        if (left[index] !== right[index]) {
-          return left[index] - right[index];
-        }
+  const uniqueByContent = new Map();
+  const canonicalLists = new Map();
+  for (const list of lists) {
+    const key = JSON.stringify(list);
+    const canonical = uniqueByContent.get(key) ?? list;
+    uniqueByContent.set(key, canonical);
+    canonicalLists.set(list, canonical);
+  }
+  const unique = [...uniqueByContent.values()].toSorted((left, right) => {
+    for (let index = 0; index < Math.min(left.length, right.length); index++) {
+      if (left[index] !== right[index]) {
+        return left[index] - right[index];
       }
-      return left.length - right.length;
-    },
-  );
-  const references = new Map(unique.map((list, index) => [JSON.stringify(list), index]));
+    }
+    return left.length - right.length;
+  });
+  const references = new Map(unique.map((list, index) => [list, index]));
   let previous = [];
   const dependencySets = unique.map((list) => {
     let prefix = 0;
@@ -379,7 +409,7 @@ export function compactTestObservations(observations) {
           : {
               ...file,
               dependencies: null,
-              dependencySet: references.get(JSON.stringify(file.dependencies)),
+              dependencySet: references.get(canonicalLists.get(file.dependencies)),
             },
       ),
     })),

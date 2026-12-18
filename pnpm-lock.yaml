@@ -1768,9 +1768,9 @@ importers:
       kysely:
         specifier: 0.29.9
         version: 0.29.9
-      p-limit:
-        specifier: 7.3.3
-        version: 7.3.3
+      markdown-it:
+        specifier: 15.0.3
+        version: 15.0.3
       solid-js:
         specifier: 2.0.5
         version: 2.0.5

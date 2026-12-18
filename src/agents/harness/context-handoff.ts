@@ -17,8 +17,6 @@ import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import { createReplayAnswerPredicate } from "../embedded-agent-runner/replay-history-sanitization.js";
 import { deriveContextPromptTokens, normalizeUsage } from "../usage.js";
 
-/** Hard ceiling for a switch view. */
-const HANDOFF_CEILING_BYTES = 64_000;
 /** Share of the target window a handoff may fill, at 4 bytes per token. */
 const HANDOFF_WINDOW_SHARE = 0.08;
 /** Longer tool-result bodies become a stub; sessions_history returns the same prefix. */
@@ -103,7 +101,7 @@ function handoffMaxBytes(
   const hasWindowShare = limits?.windowShare !== undefined;
   let cap: number;
   if (!hasMaxBytes && !hasWindowShare) {
-    cap = Math.min(HANDOFF_CEILING_BYTES, Math.floor(windowBytes * HANDOFF_WINDOW_SHARE));
+    cap = Math.floor(windowBytes * HANDOFF_WINDOW_SHARE);
   } else {
     const shareCap = hasWindowShare
       ? Math.floor(windowBytes * limits.windowShare!)

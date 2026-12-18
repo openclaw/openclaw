@@ -519,6 +519,9 @@ function selectSessionRowEntries(
   } else if (parent) {
     const parentKey = typeof parent === "string" ? parent : parent.key;
     keys = new Set<string>();
+    for (const key of query.sidebarChildKeys ?? []) {
+      keys.add(key);
+    }
     const addReference = (ref: string) => {
       for (const id of byParent.get(ref) ?? []) {
         const row = rows.get(id);

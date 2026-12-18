@@ -28,10 +28,11 @@ afterEach(() => {
 });
 
 it.each([
-  ["btrfs", "7:0", [132, 132, 132, 4]],
-  ["ext4", "7:0", [132, 4]],
-  ["btrfs", "7:1", [132, 4]],
-])("paces reservations only on the removal filesystem (%s, %s)", async (type, device, expected) => {
+  ["btrfs", "7:0", 41, [132, 132, 132, 4]],
+  ["btrfs", "7:0", 38, [132, 132, 132, 4]],
+  ["ext4", "7:0", 41, [132, 4]],
+  ["btrfs", "7:1", 41, [132, 4]],
+])("paces %s %s reservations at %i GiB", async (type, device, peak, expected) => {
   vi.resetModules();
   const root = directories.make("retired-reservation-");
   const retired = path.join(root, "retired");
@@ -43,6 +44,10 @@ it.each([
   await fs.writeFile(path.join(sysfs, "devices/loop0/dev"), `${device}\n`);
   const counter = path.join(sysfs, "allocation/metadata/bytes_may_use");
   await fs.writeFile(counter, "0\n");
+  if (peak === 38) {
+    await fs.writeFile(path.join(path.dirname(counter), "total_bytes"), String(100 * 1024 ** 3));
+    await fs.writeFile(path.join(path.dirname(counter), "bytes_used"), String(66 * 1024 ** 3));
+  }
   for (let index = 0; index < 260; index++) {
     await fs.writeFile(path.join(retired, String(index)), "x");
   }
@@ -79,7 +84,7 @@ it.each([
     return stat(target, options);
   });
   const remaining: number[] = [];
-  const values = [41, 30, 19, 0];
+  const values = [peak, 30, 19, 0];
   vi.spyOn(timers, "setTimeout").mockImplementation(async () => {
     remaining.push(fsSync.readdirSync(retired).length);
     await fs.writeFile(counter, String((values.shift() ?? 0) * 1024 ** 3));
