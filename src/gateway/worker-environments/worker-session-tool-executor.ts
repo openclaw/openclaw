@@ -298,6 +298,10 @@ export function createWorkerSessionToolExecutor(
           key: operation.childSessionKey,
         };
         delete createParams.task;
+        if (source.entry.deviceFolder) {
+          delete createParams.worktree;
+          createParams.deviceFolder = { ...source.entry.deviceFolder };
+        }
         creationAttempted = true;
         try {
           createResponse = await callInProcessGatewayToolWithCreation(

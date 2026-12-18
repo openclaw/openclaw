@@ -224,6 +224,8 @@ export async function maybeSpawnVisibleSession(
         });
   assertActive();
   const requesterEntry = controllerTarget.store[controllerTarget.canonicalKey];
+  // A placed parent in an existing device folder keeps its children in that folder.
+  const inheritedDeviceFolder = inheritedPlacement ? requesterEntry?.deviceFolder : undefined;
   const callerDepth = await getSubagentDepthFromSessionStoreInWorker(requesterKey, {
     cfg,
     agentId: params.options?.requesterAgentIdOverride,
@@ -510,12 +512,14 @@ export async function maybeSpawnVisibleSession(
         ...(projectId ? { projectId } : {}),
         ...(remoteRepository
           ? { repository: remoteRepository }
-          : {
-              ...(projectGitUrl ? { projectGitUrl } : {}),
-              ...(worktree ? { worktree: true } : {}),
-              ...(worktreeName ? { worktreeName } : {}),
-              ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
-            }),
+          : inheritedDeviceFolder
+            ? { deviceFolder: { ...inheritedDeviceFolder } }
+            : {
+                ...(projectGitUrl ? { projectGitUrl } : {}),
+                ...(worktree ? { worktree: true } : {}),
+                ...(worktreeName ? { worktreeName } : {}),
+                ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
+              }),
       };
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         remote

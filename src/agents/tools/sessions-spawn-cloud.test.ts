@@ -520,6 +520,7 @@ describe("visible session placement and authority", () => {
     parentRepositoryWorkspaceId,
     repositoryIntegration = false,
     childAgentId = "main",
+    parentDeviceFolder,
   }: {
     policy?: { sandbox: { mode: "all" } };
     args?: Record<string, unknown>;
@@ -528,16 +529,20 @@ describe("visible session placement and authority", () => {
     parentRepositoryWorkspaceId?: string;
     repositoryIntegration?: boolean;
     childAgentId?: string;
+    parentDeviceFolder?: { deviceId: string; path: string };
   } = {}) {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const parentKey = "agent:main:main";
-    if (parentRepositoryWorkspaceId) {
+    if (parentRepositoryWorkspaceId || parentDeviceFolder) {
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey: parentKey, storePath },
         {
           sessionId: "placed-parent",
           updatedAt: 1,
-          repositoryWorkspaceId: parentRepositoryWorkspaceId,
+          ...(parentRepositoryWorkspaceId
+            ? { repositoryWorkspaceId: parentRepositoryWorkspaceId }
+            : {}),
+          ...(parentDeviceFolder ? { deviceFolder: parentDeviceFolder } : {}),
         },
       );
     }
@@ -698,6 +703,19 @@ describe("visible session placement and authority", () => {
       await expect(pending).rejects.toThrow("start the helper from a Gateway session");
     },
   );
+
+  it("keeps a device-folder parent's inherited child in the same folder", async () => {
+    const deviceFolder = { deviceId: "paired-node-1", path: "/projects/example" };
+    const { callGateway, place, result } = await spawnFromPlacedParent({
+      parentDeviceFolder: deviceFolder,
+    });
+
+    const createParams = callGateway.mock.calls[0]?.[1];
+    expect(createParams).toMatchObject({ deviceFolder });
+    expect(createParams).not.toHaveProperty("worktree");
+    expect(place).toHaveBeenCalledOnce();
+    expect(result.details).toMatchObject({ status: "accepted", runId: "inherited-run" });
+  });
 
   it("refuses a same-agent child that would inherit an admitted repository checkout", async () => {
     const { callGateway, place, result } = await spawnFromPlacedParent({

@@ -485,6 +485,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     promptToolResultAggregateMaxChars,
     createToolResultPromptProjectionState(input.toolResultPromptProjectionState),
+    true,
   );
   const { aggregatePressureEngaged } = promptToolResultTruncation;
   sessionMessages = promptToolResultTruncation.messages;

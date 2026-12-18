@@ -133,10 +133,6 @@ export const CreateAnnotations = Type.Object(
   { additionalProperties: false },
 );
 export const Scope = Type.Union([
-  Type.Object(
-    { visibility: Type.Literal("space"), spaceId: Type.String({ pattern: "^[a-f0-9]{64}$" }) },
-    { additionalProperties: false },
-  ),
   Type.Object({ visibility: Type.Literal("sample") }, { additionalProperties: false }),
   Type.Object({ visibility: Type.Literal("private") }, { additionalProperties: false }),
   Type.Object(

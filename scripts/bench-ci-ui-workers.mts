@@ -216,7 +216,7 @@ function resourceSnapshot() {
   };
 }
 
-export async function main() {
+async function main() {
   if (process.argv.length === 3 && process.argv[2] === "--help") {
     console.log(
       "Run a diagnostic 4→2→4 UI worker pilot on four Linux CPUs. No qualification claim.",
