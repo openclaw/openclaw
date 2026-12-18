@@ -10,8 +10,6 @@ title: "Chat"
 sidebarTitle: "Chat"
 ---
 
-How the chat pane behaves: session controls, the composer, and how the transcript renders.
-
 Session sharing distinguishes owners, members, and viewers. A read-only session does not grant permission to send messages. Public sharing asks **Make this session public?** before publishing. Review the conversation and images for private information: disabling public access cannot recall downloaded copies.
 
 When your role or session policy blocks messages (sandbox requirements, shared-session write restrictions, or read-only operator access), the composer is disabled and shows the reason. Your draft stays in place.
@@ -131,6 +129,7 @@ The model and thinking pickers patch the active session (`sessions.patch`) as pe
 - Provider headings show **API**, a plan name, or **Subscription**. Expand **Account** to choose a saved account for the provider; in New session this applies only to that session. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 - If `agents.defaults.modelPolicy.allow` is non-empty, it drives the picker (including `provider/*` entries). Otherwise the picker shows the selected primary, fallback, utility, and tool models plus providers with usable auth; `agents.defaults.models` neither restricts nor adds entries. The full catalog is available through `models.list` with `view: "all"`.
 - For catalog-backed OpenAI models, the effort picker offers **Off** only when the model supports disabled reasoning.
+- Mistral Vibe, GitHub Copilot CLI, OpenCode ACP, and Qwen Code share a tab with their provider, each keeping its own models and settings. For models with several runtimes, **Runs on** chooses one.
 - Chat and New session block sending when the Gateway reports missing provider credentials (pointing to **Models → Connect provider**) or a confirmed authentication failure. If a New session model lookup takes over 30 seconds, controls show **Models unavailable**; open the picker to retry.
 
 ### Context breakdown
@@ -206,6 +205,7 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 - A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
 - When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
 - Error banners offer **Copy error** and, when useful, **Details**.
+- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. **Copy message text** copies your submitted text (not files) without sending it.
 - If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
 - Retained partial replies from an aborted, timed-out, or canceled run show **Interrupted**. If a reply cannot be saved, stopping still succeeds with a save warning; copy any text you want to keep.
 - Archived sessions stay readable; unarchive to continue.
@@ -322,7 +322,7 @@ Other policies, modules, `crossorigin` or integrity attributes, and authored bas
 
 Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
 
-Select a card to open its listing in **Plugins** or **Skills**. On an official plugin card, **Install** installs in place; community plugin and skill cards open their details, where you install from the overview. Install-policy warnings still require acknowledgment; see [Manage plugins](/web/control-ui/settings#manage-plugins). **Installed** means the package or skill is present; it may still need enabling or configuration. **Status unavailable · Retry** retries the status check. **Dismiss** removes the card from view.
+Select a card to open its **Plugins** or **Skills** listing. Official plugins install in chat; install community plugins and skills from their overview. During plugin installation, the card shows the current step, such as **Downloading plugin…**. Acknowledge any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** means the package or skill is present, not necessarily enabled or configured. **Status unavailable · Retry** checks again. **Dismiss** hides the card.
 
 The agent requests cards through `message`:
 
@@ -347,11 +347,13 @@ Omit `channel` and `target` to reply to the current conversation. ClawHub suppli
 
 Side chat answers questions about the selected session and its project without entering or interrupting the main run. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side` (optionally followed by a question) in the main composer.
 
-- It uses read-only access to the session's history, search, and agent workspace, loading a bounded snapshot on the first question. It never enters `chat.history`.
+- Each question is a read-only fork of the session, like [`/btw`](/tools/btw): the session's model, system prompt, tools, and the history the model currently sees (after compaction, a summary plus recent messages), so it reuses the session's prompt cache. Earlier questions in the thread ride along as reference text. It never enters `chat.history`.
+- Read-only tools (file reads, session history, web reads) run only when you could run the session's main chat yourself; viewers and invited participants get answers from the conversation alone. Sessions on a native runtime, such as Codex, answer without tools, because their own tools cannot be limited to reads.
+- Side chat needs at least one saved message in the session. Send one in the main chat, then ask again.
 - Each person has a private thread per session; connections without a personal identity (such as a shared Gateway token) share one. Threads live in Gateway memory and are cleared by **Clear side chat**, closing the desktop tab, a Gateway restart, idle expiry, or resetting or deleting the session.
-- The Control UI keeps the latest 24 turns. Answers fit a 48 KiB text budget per thread. After a minute, it shows **Still waiting for an answer**; each question has a five-minute limit. **Stop side chat answer** stops just that question.
-- Its toolbar attaches images (image-capable model required), suggests emoji, dictates, and picks the model, effort, and speed for Side chat only. **Default** follows the utility chain.
-- When the session's primary model runs on a CLI runtime such as `claude-cli`, no utility model is set, and direct provider auth is unavailable, Side chat answers through that CLI runtime as a tool-free one-shot question without image support.
+- The Control UI keeps the latest 24 turns. Longer answers are shortened to fit 48 KiB per exchange, and older exchanges drop out of the thread once all of them together pass 48 KiB, so follow-ups can only refer to what is still there. Each connection can ask 4 questions a minute, and the Gateway 12; extra questions are refused with a retry time. After a minute, it shows **Still waiting for an answer**; each question has a five-minute limit. **Stop side chat answer** stops just that question.
+- Its toolbar attaches images, suggests emoji, dictates, and picks a model for Side chat only. **Default** is the session's model; another model answers without the session's cached prefix, so the first question costs more. Effort and speed follow the session. An image needs an image-capable model; otherwise Side chat refuses and points at the picker.
+- Runtimes that cannot fork a chat (CLI backends without fork support) refuse with a message that points at the model picker.
 
 ### Session headline
 
@@ -393,7 +395,7 @@ Submitting on the New session page opens the conversation. **Cmd/Ctrl+Shift+Ente
 
 ### Split view
 
-Open the session **⋯** menu and select **Open split view**, or use **View** to split a pane right or down. Each pane has its own transcript and composer. Drag a session from the sidebar into the chat to open it in a pane. The active pane drives the sidebar selection and URL. **Close pane** (×) closes only that view. Narrow screens show only the active pane. Layouts persist in the browser.
+Open the session **⋯** menu and select **Open split view**, or use **View** to split a pane right or down. Each pane has its own transcript and composer. Drag a session from the sidebar into the chat to open it in a pane. The active pane drives the sidebar selection and URL. **Close pane** closes only that view. Narrow screens show only the active pane. Layouts persist in the browser.
 
 Agents with the `screen` tool can change panes and panels in the browser that requested the turn; see [Screen](/tools/screen).
 
@@ -409,7 +411,7 @@ Task progress cards show the current step. The options menu offers **Refresh tas
 
 ### Files
 
-The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Selecting a file, or a file reference in chat or a tool card, opens it in a tab with a source view; Markdown, HTML, and desktop SVG also offer **Preview**.
+The **Files** tab (⇧⌘B) lists thread files, project files, and artifacts. Selecting a file, or a file reference in chat or a tool card, opens it in a tab with a source view; Markdown, HTML, and desktop SVG also offer **Preview**. Hover a file for **Download file**.
 
 When the Gateway advertises `sessions.files.set` to an `operator.admin` connection, **Edit file** enables editing with Cmd/Ctrl-S save. Saves compare against the content hash from `sessions.files.get`: if the file changed, choose **Reload** or **Overwrite**. Edits are limited to existing files up to 256 KiB UTF-8 inside the workspace. If an update blocks reloading, use **Review file drafts** to copy or download unsaved edits.
 
@@ -481,13 +483,17 @@ YouTube cards work regardless of `gateway.controlUi.allowExternalEmbedUrls`. Wit
 - You can stop work you started from any browser or device while you can control the conversation. Owning or joining a conversation does not grant Stop over another person's work.
 - Stopping pauses the composer queue: a **Queue paused** row offers **Resume** and **Clear paused**. Messages sent after stopping go out normally; when both kinds wait, each row shows **Paused** or **Queued**. **Clear paused** keeps failed messages and their **Retry** and **Discard** actions.
 - If Stop reports incomplete descendant cancellation, check `/subagents list` and ask the agent to retry. See [Sub-agent stopping](/tools/subagents#stopping).
-- Plain text such as `stop` is a normal message.
+- Plain text `stop` is a normal message.
 
 ### Follow-ups while the agent is working
 
-Follow-ups use the Gateway's `messages.queue` mode: `steer` injects into the running turn; other modes queue until the run ends. Override it per browser with **Settings → Appearance → Chat → Follow-ups while the agent is working** (**Steer into the active run** or **Queue until the run ends**), or **Reset to server default**. With the **Enter** send shortcut, **Cmd/Ctrl+Enter** sends the opposite action for one message.
+Ordinary sends keep their order. **Queue** waits until the reply ends. **Steer** sends your correction after the current step. If it needs a separate turn, it goes first when the reply ends.
 
-Queued messages appear above the composer. Click **Steer** to inject one now, the pencil (or double-click) to edit it in place, or drag the handle (or use arrow keys) to reorder. Messages already handed to a run keep their place.
+Choose the default in **Settings → Appearance → Chat → Follow-ups while the agent is working**. With **Enter** set to send, **Cmd/Ctrl+Enter** does the opposite for one message.
+
+With a **Can send** invitation, messages wait their turn. You can’t steer the running reply.
+
+Above the composer, choose **Steer** on a queued message, the pencil to edit, or the handle to reorder. You can also double-click to edit or use the arrow keys to reorder.
 
 <a id="send-and-history-semantics" />
 

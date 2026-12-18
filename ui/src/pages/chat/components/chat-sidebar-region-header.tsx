@@ -351,6 +351,7 @@ export function SidebarRegionHeader(props: SidebarRegionHeaderProps) {
           label: tab.label,
           title: tab.title || tab.label,
           hostedTab: tab,
+          audio: tab.audio,
           statusLabel: tab.statusLabel,
           badge: tab.badge,
           className: tab.className,

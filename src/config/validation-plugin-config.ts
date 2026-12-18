@@ -1,4 +1,7 @@
-import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
+import {
+  normalizePluginsConfigWithResolverCore,
+  omitRetiredDreamingConfig,
+} from "../plugins/config-normalization-shared.js";
 import {
   normalizePluginId,
   isExplicitPluginDisableMarker,
@@ -286,6 +289,7 @@ export function validateExplicitPluginConfig(params: {
     let reason = activationState.reason;
     if (enabled) {
       const memoryDecision = resolveMemorySlotDecision({
+        origin: record.origin,
         id: pluginId,
         kind: record.kind,
         slot: memorySlot,
@@ -322,7 +326,7 @@ export function validateExplicitPluginConfig(params: {
             origin: record.origin,
             schema: record.configSchema,
             cacheKey: record.schemaCacheKey ?? record.manifestPath ?? pluginId,
-            value: entry?.config ?? {},
+            value: omitRetiredDreamingConfig(record, entry?.config ?? {}),
             applyDefaults: true,
           },
           params.schemaValidations,

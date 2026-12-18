@@ -149,6 +149,10 @@ describe("scorecard gap report", () => {
     (evidenceMode) => {
       const taxonomy = readTaxonomy();
       taxonomy.surfaces = taxonomy.surfaces.filter((surface) => surface.id === "regional-channels");
+      const declaredCoverageIds = taxonomy.surfaces
+        .flatMap((surface) => surface.categories)
+        .flatMap((category) => category.features)
+        .flatMap((feature) => feature.coverageIds);
       const owner = createQaEvidenceInvocation({ scenarios: [], channel: null, launch: identity });
       const evidence = owner.snapshot({
         generatedAt: "2026-10-01T00:00:00Z",
@@ -156,7 +160,9 @@ describe("scorecard gap report", () => {
         evidenceMode,
       });
       const report = buildQaScorecardGapReport({ taxonomy, scenarios: [], evidence });
-      expect(report.coverage).toHaveLength(32);
+      expect(report.coverage.map((row) => row.coverageId)).toEqual(
+        [...new Set(declaredCoverageIds)].toSorted(),
+      );
       for (const row of report.coverage) {
         expect(row).toMatchObject({
           catalogStatus: "unmapped",

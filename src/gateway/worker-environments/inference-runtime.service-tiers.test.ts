@@ -230,3 +230,17 @@ it("uses the shared Auto deadline across repeated worker inference requests", as
     expect(fastMode()).toBe(enabled);
   }
 });
+
+it("separates wire targets on the same approved model and reuses the settled key", async () => {
+  const { runtime, model } = setupDirect();
+  for (const target of ["wire-a", "wire-b", "wire-b"]) {
+    model.id = target;
+    await complete(runtime, request(MODEL));
+  }
+  expect(transport.requests.map((body) => body.model)).toEqual(["wire-a", "wire-b", "wire-b"]);
+  const [first, second, repeat] = transport.requests.map((body) => body.prompt_cache_key);
+  expect(first).toMatch(/^openclaw-/);
+  expect(second).toMatch(/^openclaw-/);
+  expect(second).not.toBe(first);
+  expect(repeat).toBe(second);
+});

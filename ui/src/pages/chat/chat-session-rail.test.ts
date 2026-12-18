@@ -80,29 +80,16 @@ describe("ChatSessionCompanionThreads", () => {
     );
   });
 
-  it("carries the agent's Side chat model choices on questions", async () => {
+  it("carries the agent's Side chat model choice on questions", async () => {
     const threads = new ChatSessionCompanionThreads();
     await threads.hydrate(
       "one",
-      async () => ({ exchanges: [], defaultModel: "test/utility" }),
+      async () => ({ exchanges: [], defaultModel: "test/session-model" }),
       "work",
     );
-    threads.setModelSelection("work", {
-      model: "test/model-c",
-      thinkingLevel: "high",
-      fastMode: true,
-    });
-    expect(threads.view("two", "work").modelSelection).toEqual({
-      model: "test/model-c",
-      thinkingLevel: "high",
-      fastMode: true,
-    });
+    threads.setModelSelection("work", { model: "test/model-c" });
+    expect(threads.view("two", "work").modelSelection).toEqual({ model: "test/model-c" });
     expect(threads.view("one", "other").modelSelection).toEqual({});
-    threads.setModelSelection("work", { model: undefined, fastMode: false });
-    expect(threads.view("one", "work")).toMatchObject({
-      defaultModel: "test/utility",
-      modelSelection: { thinkingLevel: "high", fastMode: false },
-    });
 
     const request = vi.fn(async () => ({ answer: "Answer", ts: 1 }));
     const client = { request: request as GatewayBrowserClient["request"] };
@@ -114,15 +101,15 @@ describe("ChatSessionCompanionThreads", () => {
     )("one", "Question");
     expect(request).toHaveBeenCalledExactlyOnceWith(
       "sessions.companion.ask",
-      {
-        sessionKey: "one",
-        agentId: "work",
-        question: "Question",
-        thinkingLevel: "high",
-        fastMode: false,
-      },
+      { sessionKey: "one", agentId: "work", question: "Question", model: "test/model-c" },
       { timeoutMs: 310_000 },
     );
+
+    threads.setModelSelection("work", { model: undefined });
+    expect(threads.view("one", "work")).toMatchObject({
+      defaultModel: "test/session-model",
+      modelSelection: {},
+    });
   });
 
   it("sends a full selected passage as context, not an unsupported file", async () => {
@@ -495,7 +482,7 @@ describe("ChatSessionRailElement", () => {
         connected: true,
         gatewayAvailable: true,
         loading: false,
-        modelCatalog: [{ id: "model-a", name: "Model A", provider: "test" }],
+        modelCatalog: [{ id: "model-a", name: "Model A", provider: "test", reasoning: true }],
         modelCatalogState: { status: "ready", hasSnapshot: true, initialized: true },
         modelOverrides: { "side-chat:agent:main:run": null },
         modelSwitching: false,
@@ -511,6 +498,8 @@ describe("ChatSessionRailElement", () => {
       ".agent-chat__composer-trail [data-chat-model-select]",
     );
     expect(picker?.textContent).toContain("Model A");
+    // Effort and speed follow the session, so Side chat offers no picker for them.
+    expect(element.querySelector(".chat-controls__effort-picker")).toBeNull();
   });
 
   it("commits active dictation before a keyboard submit sends the question", async () => {

@@ -90,6 +90,7 @@ console.log("qualified bootstrap OK");
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    FORCE_COLOR: undefined,
     NODE_OPTIONS: "",
     NODE_PATH: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,

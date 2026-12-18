@@ -37,9 +37,10 @@ it.each([
     method: "transcribeAudio",
     baseUrl: origin,
     mime: "audio/wav",
-    language: "fr",
+    model: "gemini-transcribe-1",
+    language: "fr-FR",
     prompt: "Preserve the spelling of Lyon.",
-    expectedPrompt: "Preserve the spelling of Lyon.\nTranscription language: fr.",
+    expectedPrompt: "Preserve the spelling of Lyon.",
   },
   {
     method: "transcribeAudio",
@@ -73,7 +74,8 @@ it.each([
     ...("language" in row ? { language: row.language, prompt: row.prompt } : {}),
     headers: { "X-Other": "1", ...(apiKey ? { "X-Goog-Api-Key": apiKey } : {}) },
   });
-  const expectedModel = model ? "gemini-3.1-pro-preview" : "gemini-3-flash-preview";
+  const expectedModel =
+    model === "gemini-3-pro" ? "gemini-3.1-pro-preview" : (model ?? "gemini-3-flash-preview");
   const { url, init } = getRequest();
   expect(result).toMatchObject({ model: expectedModel, text: "first\nsecond" });
   expect(url).toBe(`${origin}/models/${expectedModel}:generateContent`);
@@ -85,12 +87,18 @@ it.each([
     "x-goog-api-client": expect.stringMatching(/^openclaw\//u),
   });
   assert(typeof init?.body === "string", "Expected a JSON string request body");
-  const parts = JSON.parse(init.body).contents?.[0]?.parts;
+  const body = JSON.parse(init.body);
+  const parts = body.contents?.[0]?.parts;
   expect(parts).toHaveLength(2);
   if ("language" in row) {
-    expect(parts?.[0]?.text).toContain(row.prompt);
-    expect(parts?.[0]?.text).toMatch(/\bfr\b/u);
     expect(parts?.[0]?.text).toBe(row.expectedPrompt);
+    if (model !== "gemini-transcribe-1") {
+      expect(body.generationConfig).toBeUndefined();
+    } else {
+      expect(body.generationConfig).toEqual({
+        audioTranscriptionConfig: { languageCodes: [row.language] },
+      });
+    }
   } else {
     expect(parts?.[0]?.text).toBe(
       method === "describeVideo" ? "Describe the video." : "Transcribe the audio.",
@@ -99,6 +107,40 @@ it.each([
   expect(parts?.[1]).toMatchObject({
     inline_data: { mime_type: mime, data: mediaRequest.buffer.toString("base64") },
   });
+});
+
+it("keeps configured instructions and language hints on the default audio model", async () => {
+  const { fetchFn, getRequest } = createRequestCaptureJsonFetch(mediaResponse("Bonjour"));
+  await transcribeGeminiAudio({
+    ...mediaRequest,
+    prompt: "Label speakers.",
+    fileName: "note.wav",
+    language: "fr",
+    fetchFn,
+  });
+  const { url, init } = getRequest();
+  assert(typeof init?.body === "string");
+  const body = JSON.parse(init.body);
+  expect(url).toContain("/models/gemini-3-flash-preview:generateContent");
+  expect(body.contents[0].parts[0].text).toBe("Label speakers.\nTranscription language: fr.");
+  expect(body.generationConfig).toBeUndefined();
+});
+
+it("reads the transcript Gemini transcription models return", async () => {
+  const { fetchFn } = createRequestCaptureJsonFetch({
+    candidates: [
+      { content: { parts: [{ audioTranscription: { text: " Allume la lumière du salon. " } }] } },
+    ],
+  });
+  await expect(
+    transcribeGeminiAudio({
+      ...mediaRequest,
+      model: "gemini-transcribe-1",
+      fileName: "note.ogg",
+      mime: "audio/ogg",
+      fetchFn,
+    }),
+  ).resolves.toEqual({ text: "Allume la lumière du salon.", model: "gemini-transcribe-1" });
 });
 
 it("bounds oversized video JSON responses and closes the stream early", async () => {

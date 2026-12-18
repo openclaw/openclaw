@@ -14,7 +14,7 @@ scenario:
     - After completion cleanup, an exact duplicate resolves to the same recently succeeded task without another provider call.
   docsRefs:
     - docs/tools/image-generation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/tools/image-generate-tool.ts
     - src/agents/tools/media-generate-background-shared.ts

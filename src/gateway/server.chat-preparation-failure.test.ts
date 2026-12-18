@@ -5,7 +5,6 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { git, initializeGitFixture } from "../agents/worktrees/git-fixture.test-support.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../auto-reply/reply/agent-runner-failure-reply.js";
-import { clearConfigCache } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import * as gitExec from "../infra/git-exec.js";
@@ -41,7 +40,6 @@ afterEach(async () => {
   }
   dispatchInboundMessageMock.mockReset();
   testState.sessionStorePath = undefined;
-  clearConfigCache();
 });
 
 const failure = expectDefined(

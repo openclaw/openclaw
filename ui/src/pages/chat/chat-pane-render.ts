@@ -21,7 +21,7 @@ import {
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
@@ -132,11 +132,6 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
         ? workspaceConflict
         : undefined;
     const board = this.resolveBoardView();
-    state.chatFollowUpMode = resolveChatPaneFollowUpMode(
-      state,
-      selectedSession,
-      this.context.runtimeConfig.state,
-    );
     const currentAgentId = resolveChatAgentId(state);
     const isCurrentAgent = () =>
       this.state === state &&
@@ -299,7 +294,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const nativeConversation = !catalog && !suggestionViewer;
     const dictationSessionKey = state.sessionKey;
     const dictationSessionId = state.currentSessionId || selectedSession?.sessionId;
-    const dictationScope = resolveUiConversationIdentity(state, dictationSessionKey);
+    const dictationScope = resolveStoredUiConversationIdentity(state, dictationSessionKey);
     const dictationEligible = () =>
       this.state === state &&
       this.active &&
@@ -381,11 +376,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       this.detailsProgressCardPresentation
         ? this.captureProgressCardRefreshAction()
         : undefined;
+    const pendingControls = createChatPanePendingInputControls(
+      mutationAccess,
+      cachedSession ?? selectedSession,
+      { nativeConversation, participationBlocked: sessionParticipationBlocked },
+    );
+    const mode = resolveChatPaneFollowUpMode(
+      state,
+      selectedSession,
+      this.context.runtimeConfig.state,
+    );
+    state.chatFollowUpMode =
+      state.connected && !pendingControls.canSteerNow && mode === "steer" ? "followup" : mode;
     const props: ChatProps = {
-      ...createChatPanePendingInputControls(mutationAccess, selectedSession, {
-        nativeConversation,
-        participationBlocked: sessionParticipationBlocked,
-      }),
+      ...pendingControls,
       applicationContext: this.context,
       registerBrowserAnnotationFocus: this.registerBrowserAnnotationFocus,
       transcript: this.transcript,
@@ -484,6 +488,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       messages,
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
+      contextHandoff: catalog ? null : state.chatContextHandoff,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
         return catalog ? null : state.chatStream;
@@ -667,7 +672,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       onQueueClear: () => clearChatQueue(state),
       onQueueRetry: providerPaused ? undefined : (id) => void state.retryQueuedChatMessage(id),
       onQueueSteer:
-        !runActive || sessionParticipationBlocked || providerPaused
+        !pendingControls.canSteerNow || !runActive || providerPaused
           ? undefined
           : (id) => void state.steerQueuedChatMessage(id),
       onQueueMove: sessionParticipationBlocked ? undefined : state.moveQueuedChatMessage,

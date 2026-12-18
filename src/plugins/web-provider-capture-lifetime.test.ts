@@ -320,7 +320,7 @@ it("registers unrecorded web-search providers once per generation and only for t
   }
 });
 
-it("keeps direct sandboxed web_search on bundled delegates without importing third-party plugins", async () => {
+it("loads bundled and external delegates on demand for direct sandboxed web_search", async () => {
   const root = temp.make("web-provider-sandbox-supplement-");
   const bundledDir = path.join(root, "bundled");
   const externalDir = path.join(root, "external");
@@ -374,16 +374,19 @@ it("keeps direct sandboxed web_search on bundled delegates without importing thi
           provider: "bundled-delegate",
           token: "bundled-delegate#1",
         });
-        await expect(
-          runWebSearch({
-            config,
-            sandboxed: true,
-            providerId: "third-party-search",
-            args: { query: "blocked" },
-          }),
-        ).rejects.toThrow("bundled or verified official");
-        expect(bundledRegistrations).toEqual(["bundled-delegate#1"]);
         expect(thirdPartyEvents).toEqual([]);
+        const external = await runWebSearch({
+          config,
+          sandboxed: true,
+          providerId: "third-party-search",
+          args: { query: "external" },
+        });
+        expect(external.result).toMatchObject({
+          provider: "third-party-search",
+          query: "external",
+        });
+        expect(bundledRegistrations).toEqual(["bundled-delegate#1"]);
+        expect(thirdPartyEvents).toEqual(["import", "register"]);
       });
     });
   } finally {

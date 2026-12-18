@@ -1814,19 +1814,19 @@ describe("openclaw test instance", () => {
       const control = await createGatewayControl();
       const script = `
       import assert from "node:assert/strict";
-      import { testing } from ${JSON.stringify(new URL("./openclaw-test-instance.ts", import.meta.url).href)};
+      import { appendLogChunk, createBoundedStringLog, formatLogs } from ${JSON.stringify(new URL("./bounded-child-output.ts", import.meta.url).href)};
       ${CONTROL_REQUEST_SOURCE}
       process.stderr.write("loaded actual log helper; waiting to start UTF-8 cases\\n");
       await waitForControl(${JSON.stringify(`${control.url}/wait`)});
       for (const { chunks, limit, expected, truncated = true } of JSON.parse(process.argv[1])) {
-        const log = testing.createBoundedStringLog(limit);
+        const log = createBoundedStringLog(limit);
         for (const chunk of chunks) {
-          testing.appendLogChunk(log, chunk);
+          appendLogChunk(log, chunk);
           assert.ok(Buffer.byteLength(log.join("")) <= limit);
         }
         assert.equal(log.join(""), expected);
         assert.ok(!log.join("").includes("�"));
-        assert.equal(testing.formatLogs(log, []).includes("output truncated to last"), truncated);
+        assert.equal(formatLogs(log, []).includes("output truncated to last"), truncated);
       }
       process.stdout.write("UTF-8 cases completed");
     `;

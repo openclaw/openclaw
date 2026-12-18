@@ -29,9 +29,12 @@ function write(row: SessionRow, patch: Pick<SessionEntry, "idleSummary">): Promi
   );
 }
 
-function storedIdleSummary(idle: PromptCacheIdleCompaction): SessionIdleSummary {
+function storedIdleSummary(
+  idle: PromptCacheIdleCompaction,
+): SessionIdleSummary & { deferredRecovery: true } {
   const { source, route, expiresAt, endedAt, result } = idle;
   return {
+    deferredRecovery: true,
     source: snapshotTranscriptEntryAnchor(source),
     route: {
       provider: route.provider,
@@ -99,8 +102,11 @@ export function restoreHeldIdleSummary(params: {
   if (current || !target || !isStoredIdleSummary(stored)) {
     return current;
   }
-  // The request boundary checks it against the transcript and settings before applying it, and
-  // discards it otherwise.
+  // Older transient checkpoints can name tools the returning agent cannot
+  // call. Leave them unused until the next idle run replaces them.
+  if (!("deferredRecovery" in stored) || stored.deferredRecovery !== true) {
+    return undefined;
+  }
   const idle: PromptCacheIdleCompaction = { ...stored, row };
   {
     using preparation = held.prepare(key, target);
