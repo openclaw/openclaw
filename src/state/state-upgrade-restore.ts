@@ -263,7 +263,6 @@ export async function publishStateUpgradeRestore(
     );
   }
   const files: RestoreFile[] = [];
-  let publicationAccountingComplete = true;
   for (const target of plan.targets) {
     const live = target.path;
     const publishTarget = async () => {
@@ -339,24 +338,14 @@ export async function publishStateUpgradeRestore(
         fs.rmSync(temporary, { force: true });
         fsyncPath(path.dirname(preimage), true);
         if (target.engine === "postgres") {
-          try {
-            recordPreparedPostgresRecoveryPublication({
-              releaseRoot,
-              runId: restore.runId,
-              sourcePath: live,
-              preimage,
-              reused,
-              databaseIdentity,
-            });
-          } catch (error) {
-            if (reused) {
-              throw error;
-            }
-            publicationAccountingComplete = false;
-            log.warn(
-              "Prepared PostgreSQL recovery publication receipt was unavailable; private evidence is retained for inspection.",
-            );
-          }
+          recordPreparedPostgresRecoveryPublication({
+            releaseRoot,
+            runId: restore.runId,
+            sourcePath: live,
+            preimage,
+            reused,
+            databaseIdentity,
+          });
         }
       } catch (error) {
         const incomplete = publishedAnchor ? preimage : temporary;
@@ -402,9 +391,7 @@ export async function publishStateUpgradeRestore(
   }
   assertCurrent();
   writeRestoreManifest(restore, manifest);
-  if (publicationAccountingComplete) {
-    await retirePrepared();
-  }
+  await retirePrepared();
   assertCurrent();
   return completeProspectiveFiles(restore, manifest, prospective, assertManifestOwnerCurrent);
 }

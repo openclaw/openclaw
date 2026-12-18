@@ -16,8 +16,10 @@ import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
+import { readGitMetadataDirectories, readGitWorktreeBacklink } from "../infra/git-root.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
+import { readPackageReleaseLeases } from "../infra/package-release-lease.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { resolveUpdateInstallKind } from "../infra/update-check.js";
 import {
@@ -183,6 +185,156 @@ export async function prepareUpdate(params: {
       assertCurrent();
     }
   };
+  const releaseIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+  const recordRecoveryCleanup = async (runId: string, detail: string) => {
+    const saved = await recordUpdateRunStepAsync(
+      runId,
+      { step: unpublishedRecoveryStep, status: "completed", detail },
+      { env },
+    );
+    if (
+      !saved?.steps.some(
+        (step) =>
+          step.step === unpublishedRecoveryStep &&
+          step.status === "completed" &&
+          step.detail === detail,
+      )
+    ) {
+      throw new Error("Could not record unpublished PostgreSQL recovery for later cleanup");
+    }
+  };
+  const releaseIsUnselected = async (target: string, runId: string) => {
+    const trial = await readTrial(prefix);
+    const selected = [
+      params.runningRoot,
+      serving.root,
+      path.join(prefix, "openclaw"),
+      ...(trial ? [path.resolve(prefix, trial.target), path.resolve(prefix, trial.previous)] : []),
+    ];
+    return (
+      trial?.runId !== runId &&
+      !selected.some((root) => path.resolve(root) === target) &&
+      !(
+        await Promise.all(selected.map((root) => fs.realpath(root).catch(ignoreMissingPath)))
+      ).includes(target)
+    );
+  };
+  const retryRecoveryRelease = async (runId: string, detail: string) => {
+    const [id] = detail.split(":");
+    if (!id || !releaseIdPattern.test(id)) {
+      return;
+    }
+    const physicalPrefix = await fs.realpath(prefix);
+    const container = path.join(physicalPrefix, "releases", id);
+    const target = path.join(container, "openclaw");
+    const recovery = path.join(container, ".postgres-recovery");
+    const version = async (file: string) => {
+      const stat = await fs.lstat(file, { bigint: true }).catch(ignoreMissingPath);
+      return stat?.isDirectory() && (await fs.realpath(file)) === file
+        ? `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
+        : undefined;
+    };
+    const release = await version(container);
+    if (!release) {
+      return;
+    }
+    const root = await version(target);
+    const retired = `${id}:${release}:${root}`;
+    const canRemove = async () =>
+      !(await fs.lstat(path.join(container, ".restore")).catch(ignoreMissingPath)) &&
+      (await releaseIsUnselected(target, runId)) &&
+      readPackageReleaseLeases(physicalPrefix, id).live === 0;
+    if (!(await canRemove())) {
+      return;
+    }
+    using guard = recoveryAuthority(cleanupDeadlineExpired);
+    if (!root) {
+      if (
+        detail.startsWith(`${id}:${release}:`) &&
+        !(await fs.lstat(target).catch(ignoreMissingPath)) &&
+        (await fs.readdir(container)).length === 0
+      ) {
+        await verifyServingRelease(serving, env);
+        guard.assertCurrent();
+        await fs.rmdir(container);
+      }
+      return;
+    }
+    await verifyServingRelease(serving, env);
+    guard.assertCurrent();
+    if (detail === id) {
+      if ((await fs.realpath(recovery).catch(ignoreMissingPath)) !== recovery) {
+        return;
+      }
+      const receipt = await fs
+        .lstat(path.join(recovery, "receipts.sqlite"))
+        .catch(ignoreMissingPath);
+      if (!receipt?.isFile() || receipt.nlink !== 1) {
+        return;
+      }
+      try {
+        guard.assertCurrent();
+        await discardUpdatePostgresRecovery({
+          releaseRoot: target,
+          runId,
+          env,
+          assertCurrent: guard.assertCurrent,
+          signal: guard.signal,
+        });
+      } catch (error) {
+        guard.assertCurrent();
+        if (!(error instanceof PreparedPostgresRecoveryRetainedError)) {
+          throw error;
+        }
+        createSubsystemLogger("update").warn(
+          "Unpublished PostgreSQL recovery images were retained for inspection.",
+        );
+        return;
+      }
+      guard.assertCurrent();
+      await recordRecoveryCleanup(runId, retired);
+    } else if (detail !== retired) {
+      return;
+    }
+    if (
+      (await fs.lstat(recovery).catch(ignoreMissingPath)) ||
+      !(await canRemove()) ||
+      (await version(container)) !== release ||
+      (await version(target)) !== root
+    ) {
+      return;
+    }
+    await verifyServingRelease(serving, env);
+    const marker = await fs.lstat(path.join(target, ".git")).catch(ignoreMissingPath);
+    guard.assertCurrent();
+    if (marker) {
+      const metadata = marker.isFile() && readGitMetadataDirectories(target);
+      if (
+        !metadata ||
+        path.dirname(metadata.gitDir) !== path.join(metadata.commonDir, "worktrees") ||
+        readGitWorktreeBacklink(metadata.gitDir) !== target
+      ) {
+        throw new Error("Cannot verify the abandoned release's Git worktree registration");
+      }
+      const removal = await runCommandWithTimeout(
+        gitCommandArgv(metadata.commonDir, ["worktree", "remove", "--force", "--", target]),
+        { timeoutMs: Math.min(30_000, remainingMs()), signal: guard.signal, killProcessTree: true },
+      );
+      guard.assertCurrent();
+      if (removal.code !== 0) {
+        throw new Error("Could not unregister the abandoned release's Git worktree");
+      }
+      if (
+        (await fs.lstat(target).catch(ignoreMissingPath)) ||
+        (await version(container)) !== release ||
+        !(await canRemove())
+      ) {
+        return;
+      }
+    }
+    guard.assertCurrent();
+    await fs.rm(container, { recursive: true });
+  };
   const retryUnpublishedRecovery = async () => {
     const seen: string[] = [];
     for (;;) {
@@ -192,56 +344,9 @@ export async function prepareUpdate(params: {
         { current: true },
       );
       for (const run of runs) {
-        const id = run.steps.find((step) => step.step === unpublishedRecoveryStep)?.detail;
-        if (
-          run.status !== "failed" ||
-          !id ||
-          !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(id)
-        ) {
-          continue;
-        }
-        const container = path.join(await fs.realpath(prefix), "releases", id);
-        const target = path.join(container, "openclaw");
-        const recovery = path.join(container, ".postgres-recovery");
-        if (
-          (await fs.realpath(target).catch(ignoreMissingPath)) !== target ||
-          (await fs.realpath(recovery).catch(ignoreMissingPath)) !== recovery ||
-          (await fs.lstat(path.join(container, ".restore")).catch(ignoreMissingPath))
-        ) {
-          continue;
-        }
-        const receipt = await fs
-          .lstat(path.join(recovery, "receipts.sqlite"))
-          .catch(ignoreMissingPath);
-        if (!receipt?.isFile() || receipt.nlink !== 1) {
-          continue;
-        }
-        const trial = await readTrial(prefix);
-        const selected = [
-          serving.root,
-          path.join(prefix, "openclaw"),
-          ...(trial
-            ? [path.resolve(prefix, trial.target), path.resolve(prefix, trial.previous)]
-            : []),
-        ];
-        if (
-          trial?.runId === run.runId ||
-          (
-            await Promise.all(selected.map((root) => fs.realpath(root).catch(ignoreMissingPath)))
-          ).includes(target)
-        ) {
-          continue;
-        }
-        await verifyServingRelease(serving, env);
-        try {
-          await discardRecovery({ releaseRoot: target, runId: run.runId });
-        } catch (error) {
-          if (!(error instanceof PreparedPostgresRecoveryRetainedError)) {
-            throw error;
-          }
-          createSubsystemLogger("update").warn(
-            "Unpublished PostgreSQL recovery images were retained for inspection.",
-          );
+        const detail = run.steps.find((step) => step.step === unpublishedRecoveryStep)?.detail;
+        if (run.status === "failed" && detail) {
+          await retryRecoveryRelease(run.runId, detail);
         }
       }
       if (runs.length < 100) {
@@ -368,23 +473,7 @@ export async function prepareUpdate(params: {
       async [Symbol.asyncDispose]() {
         try {
           if (deferredRecoveryRelease) {
-            const saved = await recordUpdateRunStepAsync(
-              params.runId,
-              {
-                step: unpublishedRecoveryStep,
-                status: "completed",
-                detail: deferredRecoveryRelease,
-              },
-              { env },
-            );
-            if (
-              !saved?.steps.some(
-                (step) =>
-                  step.step === unpublishedRecoveryStep && step.detail === deferredRecoveryRelease,
-              )
-            ) {
-              throw new Error("Could not record unpublished PostgreSQL recovery for later cleanup");
-            }
+            await recordRecoveryCleanup(params.runId, deferredRecoveryRelease);
           }
         } finally {
           try {
@@ -869,6 +958,29 @@ export async function prepareUpdate(params: {
         },
       });
       await verifyServingRelease(serving, env);
+      let supersededRecoveryId: string | undefined;
+      if (supersededTrial) {
+        const priorRoot = path.resolve(prefix, supersededTrial.target);
+        const container = path.dirname(priorRoot);
+        if (await fs.lstat(path.join(container, ".postgres-recovery")).catch(ignoreMissingPath)) {
+          const id = path.basename(container);
+          if (
+            !releaseIdPattern.test(id) ||
+            priorRoot !== path.join(prefix, "releases", id, "openclaw")
+          ) {
+            throw new Error("Cannot bind the previous trial's recovery to its release");
+          }
+          using guard = recoveryAuthority(cleanupDeadlineExpired);
+          guard.assertCurrent();
+          await recordRecoveryCleanup(supersededTrial.runId, id);
+          await verifyServingRelease(serving, env);
+          if (!isDeepStrictEqual(await readTrial(prefix), supersededTrial)) {
+            throw new Error("Previous update trial changed before replacement");
+          }
+          guard.assertCurrent();
+          supersededRecoveryId = id;
+        }
+      }
       capture?.assertCurrent();
       const trialTarget = path.relative(prefix, releaseRoot);
       try {
@@ -892,7 +1004,20 @@ export async function prepareUpdate(params: {
       undoPinChannel = false;
       if (supersededTrial) {
         await interruptSuperseded(supersededTrial.runId);
-        if (!(await discardPriorRecovery(supersededTrial))) {
+        let expired = false;
+        if (supersededRecoveryId) {
+          try {
+            await retryRecoveryRelease(supersededTrial.runId, supersededRecoveryId);
+          } catch (error) {
+            if (error !== cleanupDeadlineExpired) {
+              throw error;
+            }
+            expired = true;
+          }
+        } else {
+          expired = !(await discardPriorRecovery(supersededTrial));
+        }
+        if (expired) {
           throw new DOMException(
             "The update trial is pending; cleanup of the previous trial timed out.",
             "TimeoutError",

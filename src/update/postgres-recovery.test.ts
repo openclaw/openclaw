@@ -8,6 +8,7 @@ import * as cryptoDigest from "../infra/crypto-digest.js";
 import * as imageInspection from "../infra/database-engine/physical-store-inspection.js";
 import * as physical from "../infra/database-engine/physical-store.js";
 import * as durability from "../infra/directory-durability.js";
+import * as nodeSqlite from "../infra/node-sqlite.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import * as backup from "../snapshot/database-backup.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -620,14 +621,33 @@ it.each(["fingerprint", "receipt"] as const)(
     expect(backup.refreshPostgresUpdateRecovery).toHaveBeenCalledTimes(1);
     expect(fingerprint(file)).toBe(before);
     expect(fs.existsSync(f.targetPath)).toBe(false);
+    const manifest = path.join(f.root, "release", ".restore");
+    const rename = fs.renameSync;
+    let publicationBeforeManifest: unknown;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to) === manifest) {
+        using db = new DatabaseSync(file, { readOnly: true });
+        publicationBeforeManifest = db
+          .prepare(
+            "SELECT run_id, source_path, database_identity, anchor_path, anchor_sha256 FROM published_postgres_recovery",
+          )
+          .all();
+      }
+      return rename(from, to);
+    });
     await f.publish();
     expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
     expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
-    if (failure === "receipt") {
-      expect(fingerprint(file)).toBe(before);
-      expect(fs.existsSync(path.dirname(file))).toBe(true);
-      expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
-    }
+    expect(publicationBeforeManifest).toEqual([
+      {
+        run_id: f.runId,
+        source_path: f.sourcePath,
+        database_identity: "a".repeat(64),
+        anchor_path: f.targetPath,
+        anchor_sha256: fingerprint(f.targetPath),
+      },
+    ]);
+    expect(fs.existsSync(manifest)).toBe(true);
   },
 );
 
@@ -1131,18 +1151,30 @@ it.each(["absent", "unreadable"] as const)(
   "review-10 preserves an unknown old preimage when recovery accounting is %s",
   async (receipt) => {
     const f = fixture();
+    const receiptFile = path.join(f.root, "release", ".postgres-recovery", "receipts.sqlite");
+    let originalReceipt: Buffer | undefined;
     if (receipt === "unreadable") {
       await f.prepare();
-      fs.writeFileSync(
-        path.join(f.root, "release", ".postgres-recovery", "receipts.sqlite"),
-        "not sqlite",
-      );
+      originalReceipt = fs.readFileSync(receiptFile);
+      fs.writeFileSync(receiptFile, "not sqlite");
     }
     fs.writeFileSync(f.targetPath, "unknown previous anchor");
     const old = fs.readFileSync(f.targetPath);
     const inspect = vi.spyOn(imageInspection, "readBackupEngineImage").mockImplementation(() => {
       throw new Error("old image is unreadable");
     });
+    if (originalReceipt) {
+      const sourceBefore = fingerprint(f.sourcePath);
+      await expect(f.publish(false)).rejects.toThrow("file is not a database");
+      expect(fs.readFileSync(f.targetPath)).toEqual(old);
+      expect(fingerprint(f.sourcePath)).toBe(sourceBefore);
+      expect(fs.readFileSync(receiptFile, "utf8")).toBe("not sqlite");
+      expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+      expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(1);
+      expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+      expect(inspect).not.toHaveBeenCalled();
+      fs.writeFileSync(receiptFile, originalReceipt);
+    }
     await expect(f.publish(false)).resolves.toBeUndefined();
     expect(inspect).not.toHaveBeenCalled();
     expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
@@ -2166,4 +2198,97 @@ it("review-15 cancels replaced-image lookup instead of claiming unknown provenan
   const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
   expect(fs.readdirSync(root).some((name) => name.startsWith("unidentified-"))).toBe(false);
   expect(fs.existsSync(f.targetPath)).toBe(true);
+});
+
+it("review-16 refuses fresh manifest publication until its creating identity is recorded", async () => {
+  const f = fixture();
+  await f.prepare();
+  writeValue(f.sourcePath, "last acknowledged write");
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  const receipt = path.join(root, "receipts.sqlite");
+  {
+    using db = new DatabaseSync(receipt);
+    db.exec(`CREATE TRIGGER reject_fresh_publication BEFORE INSERT ON published_postgres_recovery
+      BEGIN SELECT RAISE(ABORT, 'fresh publication accounting unavailable'); END`);
+  }
+  await expect(f.publish()).rejects.toThrow("fresh publication accounting unavailable");
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  {
+    using db = new DatabaseSync(receipt);
+    expect(db.prepare("SELECT * FROM published_postgres_recovery").all()).toEqual([]);
+    expect(
+      db
+        .prepare("SELECT source_path, database_identity, retired FROM replaced_postgres_recovery")
+        .all(),
+    ).toEqual([{ source_path: f.sourcePath, database_identity: "a".repeat(64), retired: 0 }]);
+    db.exec("DROP TRIGGER reject_fresh_publication");
+  }
+  await f.publish();
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(true);
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+});
+
+it.each(["receipt I/O", "database lookup"] as const)(
+  "review-16 preserves known publication provenance after %s failure",
+  async (failure) => {
+    const f = fixture();
+    await f.prepare();
+    await f.scope.run(f.reuse);
+    recordPreparedPostgresRecoveryPublication({ ...f, preimage: f.targetPath, reused: true });
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const receipt = path.join(root, "receipts.sqlite");
+    const original = fingerprint(receipt);
+    const expected = fingerprint(f.targetPath);
+    const error = Object.assign(new Error("publication provenance unavailable"), { code: "EIO" });
+    if (failure === "receipt I/O") {
+      const open = nodeSqlite.openNodeSqliteDatabase;
+      vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementation((file, options) => {
+        if (file === receipt && options?.readOnly) {
+          throw error;
+        }
+        return open(file, options);
+      });
+    } else {
+      vi.mocked(backup.readPostgresBackupFamily).mockRejectedValueOnce(error);
+    }
+    await expect(
+      retainPreparedPostgresRecoveryImage({
+        ...f,
+        anchorPath: f.targetPath,
+      }),
+    ).rejects.toBe(error);
+    expect(fingerprint(receipt)).toBe(original);
+    expect(fingerprint(f.targetPath)).toBe(expected);
+    expect(
+      fs.readdirSync(root).filter((name) => /^(?:unidentified|retained)-/u.test(name)),
+    ).toEqual([]);
+    expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+  },
+);
+
+it("review-16 startup publication refuses reuse after an uninitialized family becomes SQLite", async () => {
+  const f = fixture();
+  await f.prepare();
+  await f.scope.run(() =>
+    publishStateUpgradeRestore(
+      {
+        file: path.join(f.root, "release", ".restore"),
+        stateDir: f.root,
+        runId: f.runId,
+        generation: "candidate",
+        existing: undefined,
+      },
+      {
+        targets: [{ path: f.sourcePath, engine: "postgres" }],
+        allowPreparedPostgres: true,
+        config: { database: { engine: "postgres", families: { workboard: { engine: "sqlite" } } } },
+      },
+    ),
+  );
+  expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
+  expect(backup.refreshPostgresUpdateRecovery).not.toHaveBeenCalled();
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(true);
 });

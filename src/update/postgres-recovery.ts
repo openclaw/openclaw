@@ -531,25 +531,26 @@ export async function retainPreparedPostgresRecoveryImage(params: {
       anchor_sha256: expected,
     });
   if (!published && params.sourcePath && params.config) {
-    try {
-      const prior = readPublications(params.releaseRoot, params.runId).find(
-        (publication) =>
-          publication.source_path === params.sourcePath &&
-          publication.anchor_path === path.resolve(params.anchorPath) &&
-          publication.anchor_sha256 === expected,
-      );
-      if (prior) {
+    const prior = readPublications(params.releaseRoot, params.runId).find(
+      (publication) =>
+        publication.source_path === params.sourcePath &&
+        publication.anchor_path === path.resolve(params.anchorPath) &&
+        publication.anchor_sha256 === expected,
+    );
+    if (prior) {
+      try {
         await readPostgresBackupFamily(
           params.anchorPath,
           params.config,
           prior.database_identity,
           params.signal,
         );
+      } catch (error) {
         params.signal?.throwIfAborted();
-        published = prior;
+        throw error;
       }
-    } catch {
       params.signal?.throwIfAborted();
+      published = prior;
     }
   }
   try {
@@ -688,7 +689,7 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   }
   db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
   try {
-    if (capture) {
+    if (params.reused && capture) {
       const updated = db
         .prepare(`UPDATE prepared_postgres_recovery SET published_anchor_sha256 = ?
         WHERE run_id = ? AND source_path = ? AND anchor_sha256 = ? AND retired = 0`)

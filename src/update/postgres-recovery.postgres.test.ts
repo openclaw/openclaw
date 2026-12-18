@@ -9,6 +9,7 @@ import { getEnvironmentData } from "node:worker_threads";
 import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { sha256FileSync } from "../infra/crypto-digest.js";
 import { readBackupEngine } from "../infra/database-engine/physical-store.js";
 import { materializeDatabasePort } from "../infra/database-engine/port.worker.js";
 import { statePortProvider } from "../infra/database-engine/state-port.js";
@@ -375,6 +376,49 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     90_000,
   );
 
+  it("refuses migration without fresh image accounting and recovers after storage is writable", async () => {
+    const f = await fixture(41);
+    const retirement = vi.spyOn(backup, "retirePostgresUpgrade");
+    await f.prepare();
+    await f.write("acknowledged-before-receipt-refusal");
+    const expected = await f.value(f.sourcePath);
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    const receipt = path.join(root, "receipts.sqlite");
+    {
+      using db = openNodeSqliteDatabase(receipt);
+      db.exec(`CREATE TRIGGER reject_fresh_publication BEFORE INSERT ON published_postgres_recovery
+        BEGIN SELECT RAISE(ABORT, 'fresh publication accounting unavailable'); END`);
+    }
+    await expect(f.publish()).rejects.toThrow("fresh publication accounting unavailable");
+    expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(false);
+    expect(await f.value(f.preimage)).toBe(expected);
+    expect(await f.value(f.sourcePath)).toBe(expected);
+    expect(retirement).not.toHaveBeenCalled();
+    {
+      using db = openNodeSqliteDatabase(receipt);
+      expect(db.prepare("SELECT * FROM published_postgres_recovery").all()).toEqual([]);
+      expect(
+        db.prepare("SELECT source_path, retired FROM replaced_postgres_recovery").all(),
+      ).toEqual([{ source_path: f.sourcePath, retired: 0 }]);
+      db.exec("DROP TRIGGER reject_fresh_publication");
+    }
+    await f.publish();
+    expect(await f.value(f.preimage)).toBe(expected);
+    await f.write("failed-trial-only-write");
+    retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+    runInNewContext(
+      `${MANIFEST_RESTORE_SOURCE}\nconst files = readRestoreManifest(trial, false); if (!files) throw new Error("Missing recovery manifest"); restoreManifestFiles(files);`,
+      {
+        fs,
+        path,
+        stateDir: f.root,
+        trial: { target: f.releaseRoot, runId: f.runId },
+        linked: (target: string) => target,
+      },
+    );
+    expect(await f.value(f.sourcePath)).toBe(expected);
+  }, 90_000);
+
   it("recaptures and rolls back safely when the optional capture receipt is unwritable", async () => {
     const f = await fixture(42);
     const copying = vi.spyOn(backup, "clonePostgresUpgrade");
@@ -389,14 +433,46 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
                BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
     }
     const evidence = fs.readFileSync(receipt);
+    const privateAnchor = path.join(
+      root,
+      fs.readdirSync(root).find((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))!,
+    );
+    const privateBytes = fs.readFileSync(privateAnchor);
     await f.writeHistory("activating");
     const expected = await f.value(f.sourcePath);
     const expectedHistory = await f.history(f.sourcePath);
+    const manifest = path.join(path.dirname(f.releaseRoot), ".restore");
+    const rename = fs.renameSync;
+    let publicationBeforeManifest: unknown;
+    vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+      if (String(to) === manifest) {
+        using db = openNodeSqliteDatabase(receipt, { readOnly: true });
+        publicationBeforeManifest = db
+          .prepare(
+            "SELECT run_id, source_path, database_identity, anchor_path, anchor_sha256 FROM published_postgres_recovery",
+          )
+          .all();
+      }
+      return rename(from, to);
+    });
     await f.publish();
     expect(copying).toHaveBeenCalledTimes(2);
-    expect(retirement).not.toHaveBeenCalled();
-    expect(fs.readFileSync(receipt)).toEqual(evidence);
+    const fresh = await copying.mock.results[1]!.value;
+    expect(fresh.databaseIdentity).toMatch(/^[a-f0-9]{64}$/u);
+    expect(publicationBeforeManifest).toEqual([
+      {
+        run_id: f.runId,
+        source_path: f.sourcePath,
+        database_identity: fresh.databaseIdentity,
+        anchor_path: f.preimage,
+        anchor_sha256: sha256FileSync(f.preimage),
+      },
+    ]);
+    expect(retirement.mock.calls.map(([anchor]) => anchor)).toEqual([privateAnchor]);
+    expect(fs.readFileSync(privateAnchor)).toEqual(privateBytes);
     expect(fs.existsSync(root)).toBe(true);
+    const accounted = fs.readFileSync(receipt);
+    expect(accounted).not.toEqual(evidence);
     expect(await f.value(f.preimage)).toBe(expected);
     expect(await f.history(f.preimage)).toEqual(expectedHistory);
     await f.write("failed-trial-only-write");
@@ -414,7 +490,8 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     );
     expect(await f.value(f.sourcePath)).toBe(expected);
     expect(await f.history(f.sourcePath)).toEqual(expectedHistory);
-    expect(fs.readFileSync(receipt)).toEqual(evidence);
+    expect(fs.readFileSync(receipt)).toEqual(accounted);
+    expect(fs.readFileSync(privateAnchor)).toEqual(privateBytes);
   }, 90_000);
 
   it("recaptures a prepared image changed after its fingerprint scan", async () => {
@@ -591,7 +668,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
   );
 
   it.each(["missing", "unreadable"] as const)(
-    "publishes a verified retry without destroying old recovery evidence when the receipt is %s",
+    "preserves recovery evidence and requires readable accounting before retry when the receipt is %s",
     async (change) => {
       const f = await fixture(41);
       const second = path.join(f.root, "state", "second.sqlite");
@@ -616,6 +693,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       );
       expect(readBackupEngine(f.preimage)).toEqual(image);
       const receipt = path.join(privateRoot, "receipts.sqlite");
+      const originalReceipt = fs.readFileSync(receipt);
       if (change === "missing") {
         fs.unlinkSync(receipt);
       } else {
@@ -623,15 +701,40 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       }
       await f.write("acknowledged-before-retry");
       const retiring = vi.spyOn(backup, "retirePostgresUpgrade");
+      if (change === "unreadable") {
+        await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+          "file is not a database",
+        );
+        expect(copying).toHaveBeenCalledTimes(1);
+        expect(retiring).not.toHaveBeenCalled();
+        expect(fs.readFileSync(receipt, "utf8")).toBe("unreadable receipt");
+        expect(fs.readFileSync(f.preimage)).toEqual(oldBytes);
+        expect(fs.readFileSync(privateAnchor)).toEqual(oldBytes);
+        expect(await f.value(f.preimage)).toBe('"before-capture"');
+        expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
+        expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".restore"))).toBe(false);
+        fs.writeFileSync(receipt, originalReceipt);
+      }
       await f.publish([{ path: second, engine: "postgres" }]);
       expect(copying).toHaveBeenCalledTimes(3);
-      expect(retiring).not.toHaveBeenCalled();
-      expect(fs.readFileSync(privateAnchor)).toEqual(oldBytes);
-      expect(
-        (await f.client.query("SELECT to_regnamespace($1) AS value", [image.namespace])).rows[0]
-          ?.value,
-      ).not.toBeNull();
-      expect(await f.value(privateAnchor)).toBe('"before-capture"');
+      if (change === "unreadable") {
+        expect(retiring.mock.calls.map(([anchor]) => anchor)).toEqual([privateAnchor]);
+        expect(fs.existsSync(privateRoot)).toBe(false);
+        expect(
+          (await f.client.query("SELECT to_regnamespace($1) AS value", [image.namespace])).rows[0]
+            ?.value,
+        ).toBeNull();
+      } else {
+        expect(retiring).not.toHaveBeenCalled();
+      }
+      if (change === "missing") {
+        expect(fs.readFileSync(privateAnchor)).toEqual(oldBytes);
+        expect(
+          (await f.client.query("SELECT to_regnamespace($1) AS value", [image.namespace])).rows[0]
+            ?.value,
+        ).not.toBeNull();
+        expect(await f.value(privateAnchor)).toBe('"before-capture"');
+      }
       expect(await f.value(f.preimage)).toBe('"acknowledged-before-retry"');
       expect(
         readStateUpgradeRestoreManifest(path.join(path.dirname(f.releaseRoot), ".restore"))?.files,
@@ -649,7 +752,9 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         },
       );
       expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
-      expect(await f.value(privateAnchor)).toBe('"before-capture"');
+      if (change === "missing") {
+        expect(await f.value(privateAnchor)).toBe('"before-capture"');
+      }
     },
     90_000,
   );

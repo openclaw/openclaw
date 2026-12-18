@@ -1006,6 +1006,107 @@ describe("package release conversion", () => {
     }
   });
 
+  it.each(["timeout", "retained", "ledger unavailable"] as const)(
+    "keeps superseded recovery discoverable across replacement: %s",
+    async (mode) => {
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("HOME", root);
+      const target = await repository(false, ">=1", true);
+      const prepare = (runId: string) =>
+        prepareUpdate({
+          runId,
+          runningRoot: target.checkout,
+          runningVersion: "2026.11.6",
+          channel: "dev",
+          node,
+        });
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        const old = await createUpdateRunAsync({ trigger: "cli" });
+        expect(await prepare(old.runId)).toMatchObject({ status: "pending" });
+        const original = (await readTrial())!;
+        const oldRoot = path.resolve(resolvePrefix(), original.target);
+        const release = path.dirname(oldRoot);
+        const recovery = path.join(release, ".postgres-recovery");
+        await fs.mkdir(recovery);
+        await fs.writeFile(path.join(recovery, "receipts.sqlite"), old.runId);
+        const next = await createUpdateRunAsync({ trigger: "cli" });
+        const step = "recovery-artifact-cleanup:unpublished-release";
+        const publish = releaseStore.createTrialPending;
+        let savedBeforePublish: string | undefined;
+        let lockOwner: string | undefined;
+        const publishing = vi
+          .spyOn(releaseStore, "createTrialPending")
+          .mockImplementationOnce(async (...args) => {
+            savedBeforePublish = (await getUpdateRunAsync(old.runId))?.steps.find(
+              (s) => s.step === step && s.status === "completed",
+            )?.detail;
+            lockOwner = (await readUpdateLock())?.runId;
+            const pending = await publish(...args);
+            if (mode === "timeout") {
+              vi.spyOn(deadlines, "scheduleAbsoluteDeadline").mockImplementationOnce(
+                (_at, expire) => {
+                  expire();
+                  return () => {};
+                },
+              );
+            }
+            return pending;
+          });
+        if (mode === "ledger unavailable") {
+          const write = updateRunWrites.recordUpdateRunStepAsync;
+          vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync").mockImplementation(
+            (id, row, ...rest) =>
+              id === old.runId && row.step === step
+                ? Promise.resolve(undefined)
+                : write(id, row, ...rest),
+          );
+        }
+        const discard = vi
+          .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
+          .mockImplementation(async () => {
+            throw new postgresRecovery.PreparedPostgresRecoveryRetainedError(
+              "Retained for inspection",
+            );
+          });
+        if (mode === "ledger unavailable") {
+          expect(await prepare(next.runId)).toMatchObject({ status: "failed" });
+          expect(publishing).not.toHaveBeenCalled();
+          expect(await readTrial()).toEqual(original);
+          expect((await getUpdateRunAsync(old.runId))?.status).toBe("running");
+          expect(discard).not.toHaveBeenCalled();
+          return;
+        }
+        if (mode === "timeout") {
+          await expect(prepare(next.runId)).rejects.toMatchObject({ name: "TimeoutError" });
+          expect(discard).not.toHaveBeenCalled();
+        } else {
+          expect(await prepare(next.runId)).toMatchObject({ status: "pending" });
+          expect(discard).toHaveBeenCalledOnce();
+        }
+        expect(savedBeforePublish).toBe(path.basename(release));
+        expect(lockOwner).toBe(next.runId);
+        expect(await readTrial()).toMatchObject({ runId: next.runId, phase: "pending" });
+        expect((await getUpdateRunAsync(old.runId))?.status).toBe("failed");
+        expect(await fs.readFile(path.join(recovery, "receipts.sqlite"), "utf8")).toBe(old.runId);
+        discard.mockImplementationOnce(async (request) => {
+          expect(request.runId).toBe(old.runId);
+          expect(request.releaseRoot).toBe(oldRoot);
+          await fs.rm(recovery, { recursive: true });
+        });
+        vi.spyOn(targets, "resolveTarget").mockRejectedValueOnce(new Error("Stop after cleanup"));
+        const retry = await createUpdateRunAsync({ trigger: "cli" });
+        expect(await prepare(retry.runId)).toMatchObject({ status: "failed", reason: "no-target" });
+        await expect(fs.lstat(release)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await readTrial()).toMatchObject({ runId: next.runId });
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+    90_000,
+  );
+
   it.each(["git", "package"] as const)(
     "refuses an older %s schema before staging",
     async (kind) => {
@@ -1658,6 +1759,7 @@ it.each([
   ...(
     [
       "identified",
+      "locked worktree",
       "missing receipt",
       "published manifest",
       "different run",
@@ -2069,6 +2171,12 @@ it.each([
             trigger: "cli",
             before: { version: "2026.11.6" },
           });
+          const locked = retryCapture === "locked worktree";
+          const git = (...args: string[]) =>
+            exec("git", ["-C", target.checkout, "worktree", ...args]);
+          if (locked) {
+            await git("lock", oldRoot);
+          }
           let retired = false;
           let refusedIdentity = false;
           discard.mockImplementation(async (params) => {
@@ -2100,12 +2208,12 @@ it.each([
           });
           expect(second).toMatchObject({
             status: "failed",
-            reason: retryCapture === "different run" ? "update-failed" : "no-target",
+            reason: retryCapture === "different run" || locked ? "update-failed" : "no-target",
           });
-          expect(retired).toBe(retryCapture === "identified");
+          expect(retired).toBe(retryCapture === "identified" || locked);
           expect(refusedIdentity).toBe(retryCapture === "different run");
           expect(discard.mock.calls.filter(([p]) => p.releaseRoot === oldRoot)).toHaveLength(
-            retryCapture === "identified" || retryCapture === "different run" ? 1 : 0,
+            retryCapture === "identified" || retryCapture === "different run" || locked ? 1 : 0,
           );
           if (retryCapture === "different run") {
             expect(capture).toHaveBeenCalledTimes(1);
@@ -2118,6 +2226,27 @@ it.each([
           ).toBe(!retired);
           if (retryCapture === "published manifest") {
             expect(await fs.readFile(path.join(container, ".restore"), "utf8")).toBe("preserve");
+          }
+          if (locked) {
+            expect((await git("list", "--porcelain")).stdout).toContain(oldRoot);
+            await git("unlock", oldRoot);
+            const third = await createUpdateRunAsync({ trigger: "cli" });
+            expect(
+              await prepareUpdate({
+                runId: third.runId,
+                runningRoot,
+                runningVersion: "2026.11.6",
+                channel: "dev",
+                node,
+              }),
+            ).toMatchObject({ status: "failed", reason: "no-target" });
+            expect(discard.mock.calls.filter(([p]) => p.releaseRoot === oldRoot)).toHaveLength(1);
+          }
+          if (retired) {
+            await expect(fs.lstat(container)).rejects.toMatchObject({ code: "ENOENT" });
+            expect((await git("list", "--porcelain")).stdout).not.toContain(oldRoot);
+          } else {
+            expect((await fs.stat(oldRoot)).isDirectory()).toBe(true);
           }
           expect(await readUpdateLock()).toBeNull();
         }
