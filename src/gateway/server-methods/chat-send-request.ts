@@ -345,6 +345,17 @@ export function normalizeChatSendRequest(params: {
   const turnKind =
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
+  if (
+    normalizedAttachments.some(
+      (item) =>
+        item.type === "native-audio" &&
+        (typeof item.content !== "string" ||
+          !item.content.trim() ||
+          item.videoUploadId !== undefined),
+    )
+  ) {
+    return reject("A recording requires audio content.");
+  }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {
     return reject("message or attachment required");
