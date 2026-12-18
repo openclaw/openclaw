@@ -199,9 +199,9 @@ describe("release preparation", () => {
           timeoutMs: 15_000,
         }),
       ).resolves.toMatchObject({ tag: "v2026.11.21", sha });
-      await git(checkout, "config", "tag.sort", "invalid");
+      await git(checkout, "config", "tag.sort", "openclaw-unknown-sort");
       await expect(resolveTarget({ kind: "git", channel: "stable", checkout })).rejects.toThrow(
-        /git tag failed: .*unknown field name/su,
+        /git tag failed: .*openclaw-unknown-sort/su,
       );
     } finally {
       vi.unstubAllEnvs();
