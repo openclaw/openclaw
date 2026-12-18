@@ -13,7 +13,7 @@ import {
 } from "./gateway-backed-exit.process.test-support.js";
 import { startGateway } from "./gateway-backed-exit.test-helpers.js";
 
-it("reads deep status concurrently from a running Gateway and a stopped Gateway's large store", async () => {
+it("reads concurrent deep status and local CLI reports without copying a large state database", async () => {
   const root = tempDirs.make("openclaw-deep-status-", process.env.OPENCLAW_STATUS_TEST_SCRATCH);
   const crash = { bootId: "rpc-crash", pid: 17, startedAtMs: 3_000, detectedAtMs: 4_000 };
   const storedCrash = { ...crash, bootId: "stored-crash" };
@@ -126,19 +126,28 @@ require("node:module").syncBuiltinESMExports();
   expect(preview.code).toBe(1);
   expect(preview.stderr).toContain("The snapshot limit is 64 MiB");
   expect(await fs.readFile(copyLog, "utf8")).toBe("");
-  const configReads = [
-    { args: ["get", "plugins"], expected: { enabled: false } },
-    { args: ["schema"], expected: { properties: { plugins: expect.any(Object) } } },
-    { args: ["validate"], expected: { valid: true } },
+  const archive = path.join(root, "dry-run.tar.gz");
+  const localReads = [
+    { args: ["config", "get", "plugins"], expected: { enabled: false } },
+    { args: ["config", "schema"], expected: { properties: { plugins: expect.any(Object) } } },
+    { args: ["config", "validate"], expected: { valid: true } },
+    { args: ["status", "--timeout", "2000"], expected: { sessions: expect.any(Object) } },
+    {
+      args: ["channels", "status", "--timeout", "2000"],
+      expected: { gatewayReachable: false, configOnly: true },
+    },
+    {
+      args: ["backup", "create", "--dry-run", "--output", archive],
+      expected: { dryRun: true, archivePath: archive, assets: expect.any(Array) },
+    },
   ];
-  for (const { args, expected } of configReads) {
-    const result = await runCli(["config", ...args, "--json"]);
+  for (const { args, expected } of localReads) {
+    const result = await runCli([...args, "--json"]);
     expect(result, result.stderr || result.stdout).toMatchObject({ code: 0, signal: null });
     expect(JSON.parse(result.stdout)).toMatchObject(expected);
-    expect(await fs.readFile(copyLog, "utf8"), `config ${args.join(" ")} SQLite copies`).toBe("");
+    expect(await fs.readFile(copyLog, "utf8"), `${args.slice(0, 2).join(" ")} SQLite copies`).toBe(
+      "",
+    );
   }
-  const overview = await runCli(["status", "--json", "--timeout", "2000"]);
-  expect(overview, overview.stderr || overview.stdout).toMatchObject({ code: 0, signal: null });
-  expect(JSON.parse(overview.stdout)).toMatchObject({ sessions: expect.any(Object) });
-  expect(await fs.readFile(copyLog, "utf8"), "status overview SQLite copies").toBe("");
+  await expect(fs.stat(archive)).rejects.toMatchObject({ code: "ENOENT" });
 }, 45_000);

@@ -24,7 +24,10 @@ import { resolveGatewayLockDir } from "../config/paths.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { runOfflineDatabaseBackup } from "../snapshot/database-backup.js";
-import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import {
+  withArtifactPreservingStateReads,
+  withLiveStateReads,
+} from "../state/artifact-preserving-state-reads.js";
 import { resolveHomeDir } from "../utils.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import {
@@ -304,7 +307,8 @@ async function createBackupArchiveInScope(opts: BackupCreateOptions): Promise<Ba
   const includeWorkspace = onlyConfig ? false : (opts.includeWorkspace ?? true);
   const options = { ...opts, nowMs, onlyConfig, includeWorkspace };
   opts.onProgress?.({ stage: "plan", phase: "start" });
-  const plan = await resolveBackupPlanFromDisk(options);
+  const readPlan = () => resolveBackupPlanFromDisk(options);
+  const plan = await (opts.dryRun ? withLiveStateReads(readPlan) : readPlan());
   opts.onProgress?.({ stage: "plan", phase: "done" });
   const selection = plan.databaseSelection;
   const captureArchive = () =>
