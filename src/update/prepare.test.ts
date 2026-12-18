@@ -649,22 +649,27 @@ if (args[0] === 'pack') {
     },
   );
 
-  it.each([false, true])("stages packages despite user npmrc (dryRun=%s)", async (dryRun) => {
+  it.each([
+    ["pack-destination"],
+    ["dry-run"],
+    ["package-lock-only"],
+    ["pack-destination", "dry-run", "package-lock-only"],
+  ])("stages packages despite user npmrc %s", async (...settings) => {
     const [pkg, externalDest, staging] = ["pkg", "external-pack", "staging"].map((dir) =>
       path.join(root, dir),
     );
     await Promise.all([pkg, externalDest, staging].map((dir) => fs.mkdir(dir)));
     const sentinel = path.join(externalDest, "openclaw-2026.11.21.tgz");
     const userconfig = path.join(root, ".npmrc");
+    const values: Record<string, string> = {
+      "pack-destination": externalDest.replaceAll("\\", "/"),
+      "dry-run": "true",
+      "package-lock-only": "true",
+    };
     await Promise.all([
       fs.writeFile(path.join(pkg, "package.json"), '{"name":"openclaw","version":"2026.11.21"}'),
       fs.writeFile(sentinel, "keep-existing"),
-      fs.writeFile(
-        userconfig,
-        dryRun
-          ? "dry-run=true\n"
-          : `pack-destination=${externalDest.replaceAll("\\", "/")}\npackage-lock-only=true\n`,
-      ),
+      fs.writeFile(userconfig, settings.map((key) => `${key}=${values[key]}\n`).join("")),
     ]);
     const result = await preparePackage({
       spec: pkg,
@@ -683,6 +688,7 @@ if (args[0] === 'pack') {
       },
     });
     expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
+    expect(await fs.readdir(externalDest)).toEqual(["openclaw-2026.11.21.tgz"]);
     expect(await fs.readFile(sentinel, "utf8")).toBe("keep-existing");
   });
 });
