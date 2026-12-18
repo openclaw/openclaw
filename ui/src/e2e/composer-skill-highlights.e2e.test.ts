@@ -117,7 +117,9 @@ suite.define(() => {
           },
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
-        const composer = page.locator(".agent-chat__composer-combobox");
+        const composer = page.locator(
+          ".chat-pane-cache__pane--active .agent-chat__composer-combobox",
+        );
         const native = composer.locator("textarea");
         const rich = composer.locator("[data-composer-editor]");
         const option = page.getByRole("option", { name: /Agent Transcript/u });
