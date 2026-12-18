@@ -1024,6 +1024,10 @@ Orphan-branch cleanup failures only log a warning. Optional branch scans and Git
 
 Cleanup progress and JSON output report running totals for the current sweep. `eligibleCount` counts removal candidates that passed the initial policy and checkout checks. Final checks can still defer removal. `deferredCount` includes protected checkouts. Both `deferredCount` and `failedCount` cover all cleanup stages, even when the 64-entry detail list fills up.
 
+`idleSkips` counts live checkouts the idle pass did not consider: `notIdle` for Workboard- and session-owned checkouts still inside their idle window, and `ownerKind` for checkouts whose owner kind is never collected when idle, such as manual worktrees. Neither appears in `issues` or `deferredCount`.
+
+While host IO pressure holds a removal, `removalPressure` reports `waits` (five-minute backoffs started), `waitedMs` (time spent in them), and `waitingSince` (when the current wait began, or `null` once removal resumes). A removal that has waited an hour for pressure to clear logs one error with the sweep's removed and eligible counts.
+
 The list keeps the first 64 current failures. Remaining slots go to interrupted creations retained for recovery, then to other issues. A new failure can displace a retained creation from the list. Its path stays in `retiredCheckoutPaths`, and it still counts toward `failedCount`. If cleanup retires an orphan record and preserves its files, `orphansRetired` and `retiredCheckoutPaths` report that separately. Cleanup counts a checkout as deleted only after removing it.
 
 When cleanup stalls, the Gateway groups interrupted creations by cause across checkout paths. If the issue list is truncated, the warning says how many details it used to identify the most common reason. The full path list stays in `retiredCheckoutPaths`.
@@ -1499,7 +1503,7 @@ under `refs/heads/` or `refs/remotes/`.
 `null`), and `error` (a failure message or `null`). The same object carries the
 cleanup summary: `removed`, `orphansDeleted`, `orphansRetired`,
 `retiredCheckoutPaths`, `snapshotsPruned`, `outcome`, `issues`, `issueCount`,
-`protectedCount`, `protectionReasons`, `evictions`, and `limitsSatisfied`. While queued or
+`protectedCount`, `protectionReasons`, `evictions`, `idleSkips`, `removalPressure`, and `limitsSatisfied`. While queued or
 running, those fields describe progress so far; inspect `state` to determine
 whether the job finished. `outcome` describes cleanup results (`completed`,
 `deferred`, or `partial`), not whether background work is still running.

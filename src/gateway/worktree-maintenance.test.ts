@@ -753,6 +753,42 @@ it.each([
   expect(removed).toHaveBeenCalledTimes(outcome === "recover" ? 1 : 0);
 });
 
+it("records host pressure removal waits on the receipt and reports an hour-long wait once", async () => {
+  const probe = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(probe);
+  await using fixture = maintenanceFixture();
+  vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
+    await params.beforeRemoval!(cleanupRecord);
+    return completedResult();
+  });
+  const owner = fixture.start();
+  const { jobId } = owner.request();
+  void fixture.run();
+  await vi.waitFor(() => expect(probe).toHaveBeenCalledTimes(2));
+  const waiting = owner.request({ jobId });
+  expect(waiting.removalPressure).toEqual({ waits: 1, waitedMs: 0, waitingSince: 0 });
+  expect(Value.Check(WorktreesGcResultSchema, waiting)).toBe(true);
+  expect(formatWorktreeGcResult(waiting)).toContain(
+    "removal waited 0 s across 1 host IO pressure backoffs, waiting now",
+  );
+  for (let waits = 2; waits <= 13; waits++) {
+    await fixture.clock.advanceBy(300_000);
+    await vi.waitFor(() => expect(owner.request({ jobId }).removalPressure?.waits).toBe(waits));
+  }
+  expect(fixture.onError).toHaveBeenCalledExactlyOnceWith(
+    "Managed worktree removal has waited 60 min for host IO pressure to clear: removed 0, eligible 0, pressure waits 13",
+  );
+  probe.mockResolvedValue(false);
+  await fixture.clock.advanceBy(300_000);
+  await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
+  const result = fixture.onComplete.mock.calls[0]![0];
+  expect(result.removalPressure).toEqual({ waits: 13, waitedMs: 3_900_000, waitingSince: null });
+  expect(formatWorktreeGcResult(result)).toContain(
+    "removal waited 3900 s across 13 host IO pressure backoffs",
+  );
+  expect(fixture.onError).toHaveBeenCalledOnce();
+});
+
 const suspend = (requestId: string) =>
   prepareGatewaySuspend({ requestId, pauseScheduling: () => {}, resumeScheduling: () => {} });
 

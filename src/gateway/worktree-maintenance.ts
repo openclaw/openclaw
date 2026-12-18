@@ -50,6 +50,7 @@ type MaintenanceOwner = {
 const owners = new WeakMap<() => OpenClawConfig, MaintenanceOwner>();
 const REMOVAL_INTERVAL_MS = 4_000;
 const PRESSURE_BACKOFF_MS = 5 * 60_000;
+const PRESSURE_WAIT_REPORT_MS = 60 * 60_000;
 
 function captureCleanupInputs(config: OpenClawConfig) {
   const defaults = config.agents?.defaults;
@@ -127,29 +128,63 @@ export function startWorktreeMaintenance(params: {
       });
       wake?.addEventListener("abort", resume, { once: true });
     });
-  const paceRemoval = async (assertCurrent: () => void, wake: AbortSignal, deadline?: number) => {
-    for (;;) {
-      assertCurrent();
-      if (deadline !== undefined && Math.max(scheduler.now(), nextRemovalAt) >= deadline) {
-        return false;
-      }
-      const remaining = nextRemovalAt - scheduler.now();
-      if (remaining > 0) {
-        await pause(remaining, wake);
-        continue;
-      }
-      if (await hasIoPressure()) {
+  const paceRemoval = async (
+    assertCurrent: () => void,
+    wake: AbortSignal,
+    deadline?: number,
+    progress?: ManagedWorktreeGcReceipt,
+  ) => {
+    let reported = false;
+    try {
+      for (;;) {
         assertCurrent();
-        if (deadline !== undefined) {
+        if (deadline !== undefined && Math.max(scheduler.now(), nextRemovalAt) >= deadline) {
           return false;
         }
-        await pause(PRESSURE_BACKOFF_MS, wake);
-        continue;
+        const remaining = nextRemovalAt - scheduler.now();
+        if (remaining > 0) {
+          await pause(remaining, wake);
+          continue;
+        }
+        if (await hasIoPressure()) {
+          assertCurrent();
+          if (deadline !== undefined) {
+            return false;
+          }
+          const pausedAt = scheduler.now();
+          if (progress) {
+            const pressure = (progress.removalPressure ??= {
+              waits: 0,
+              waitedMs: 0,
+              waitingSince: null,
+            });
+            pressure.waits += 1;
+            pressure.waitingSince ??= pausedAt;
+            if (!reported && pausedAt - pressure.waitingSince >= PRESSURE_WAIT_REPORT_MS) {
+              reported = true;
+              params.onError(
+                `Managed worktree removal has waited ${Math.round((pausedAt - pressure.waitingSince) / 60_000)} min for host IO pressure to clear: removed ${progress.removed.length}, eligible ${progress.eligibleCount}, pressure waits ${pressure.waits}`,
+              );
+            }
+          }
+          try {
+            await pause(PRESSURE_BACKOFF_MS, wake);
+          } finally {
+            if (progress?.removalPressure) {
+              progress.removalPressure.waitedMs += scheduler.now() - pausedAt;
+            }
+          }
+          continue;
+        }
+        assertCurrent();
+        if (scheduler.now() >= nextRemovalAt) {
+          nextRemovalAt = scheduler.now() + REMOVAL_INTERVAL_MS;
+          return true;
+        }
       }
-      assertCurrent();
-      if (scheduler.now() >= nextRemovalAt) {
-        nextRemovalAt = scheduler.now() + REMOVAL_INTERVAL_MS;
-        return true;
+    } finally {
+      if (progress?.removalPressure) {
+        progress.removalPressure.waitingSince = null;
       }
     }
   };
@@ -268,7 +303,7 @@ export function startWorktreeMaintenance(params: {
               assertCurrent();
             };
             const beforeRemoval = async () => {
-              await paceRemoval(assertBetweenRemovals, suspension.signal);
+              await paceRemoval(assertBetweenRemovals, suspension.signal, undefined, current);
               batchStartedAt = scheduler.now();
               batchItems = 0;
             };
@@ -374,6 +409,7 @@ export function startWorktreeMaintenance(params: {
                 assertCurrent();
                 result.scratch = current.scratch;
                 result.scratchDeferred = current.scratchDeferred;
+                result.removalPressure = current.removalPressure;
                 Object.assign(current, result);
                 params.onComplete(result);
                 reportStall(sweepStall(result, scheduler.now()));
