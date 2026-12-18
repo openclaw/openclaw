@@ -6,7 +6,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
-import { selectedMemoryFilePage } from "./memory-import-sources.js";
+import { dailyNoteClaims, selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
@@ -19,6 +19,25 @@ import {
 import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
+
+it.each(["We", "May"])(
+  "keeps quoted relative dates but rejects filename-only dates: %s",
+  (subject) => {
+    const quote = `${subject} shipped parcel #204812 and box #2048 today.`;
+    const preference = "The team prefers concise handoffs.";
+    const relative = {
+      kind: "event" as const,
+      text: `${subject} shipped parcel #204812 and box #2048.`,
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: { occurred_at: { quote, expression: "today" } },
+    };
+    const result = dailyNoteClaims("memory/2026-11-09.md", {
+      excerpt: `${quote} ${preference}`,
+      items: [relative, { kind: "preference", text: preference, occurred_at: "2026-11-09" }],
+    });
+    expect(result.items).toEqual([relative]);
+  },
+);
 
 it("accepts reset-note filenames for checks and checkpoints", () => {
   const file = { path: "memory/2026-12-07-release-review.md", sha256: "a".repeat(64) };

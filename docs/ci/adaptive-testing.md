@@ -375,6 +375,12 @@ coverage; full-run comparison remains necessary before enabling actual skips.
 
 ## Evaluate recorded decisions
 
+Sampled ordinary CI jobs upload an `evaluation.json` for each observation
+capture in a separate `ci-adaptive-evaluations` artifact, including after test
+failures. Evaluation errors leave the test result and original capture intact;
+valid sibling captures still receive reports.
+CLI audits remain separate and do not receive these graph-decision reports.
+
 Compare an exported capture's frozen graph and model scores with its later
 outcomes:
 
