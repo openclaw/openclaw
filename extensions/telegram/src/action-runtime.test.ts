@@ -612,6 +612,93 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({ threads: [] });
   });
 
+  it.for(["confirmed", "lost", "revoked"] as const)(
+    "shares overlapping forum deletion across accounts (%s)",
+    async (outcome, { signal }) => {
+      const telegram = cfg.channels!.telegram!;
+      telegram.actions = { deleteForumTopic: true };
+      telegram.accounts = { other: { botToken: "654321:other", apiRoot: telegram.apiRoot + "/" } };
+      const held = { arrived: createDeferred<void>(), release: createDeferred<void>() };
+      const admitted = createDeferred<void>();
+      fixture.responseFor = (method) => {
+        if (method === "getChat") {
+          return { id: -1001, type: "supergroup", is_forum: true };
+        }
+        if (method === "getChatMember") {
+          fixture.requestHold = held;
+          return { status: "administrator", can_delete_messages: true };
+        }
+        return true;
+      };
+      fixture.handleRequest = (method, _fields, res) => {
+        if (method !== "deleteForumTopic" || outcome !== "lost") {
+          return false;
+        }
+        res.destroy();
+        return true;
+      };
+      const first = invoke("thread-delete", deletion, admin);
+      let second: ReturnType<typeof invoke> | undefined;
+      let revoked = false;
+      try {
+        await withinTest(
+          awaitGateBeforeSettlement(held.arrived.promise, first, "First delete skipped"),
+          signal,
+        );
+        second = invoke(
+          "thread-delete",
+          { to: deletion.to, confirmDelete: confirmed("other:" + deletion.to) },
+          {
+            ...admin,
+            accountId: "other",
+            assertDirectAdapterHandoff() {
+              if (revoked) {
+                throw new Error("Second operator revoked");
+              }
+              admitted.resolve();
+            },
+          },
+        );
+        await withinTest(
+          awaitGateBeforeSettlement(admitted.promise, second, "Second delete skipped"),
+          signal,
+        );
+        revoked = outcome === "revoked";
+        held.release.resolve();
+        const results = await Promise.allSettled([first, second]);
+        expect(requests.map((r) => r.method)).toEqual([
+          "getChat",
+          "getChatMember",
+          "deleteForumTopic",
+        ]);
+        if (outcome === "lost") {
+          for (const result of results) {
+            expect(result).toMatchObject({
+              status: "rejected",
+              reason: { message: expect.stringContaining("did not confirm") },
+            });
+          }
+        } else {
+          expect(results[0]).toMatchObject({
+            status: "fulfilled",
+            value: { details: { deleted: true } },
+          });
+          expect(results[1]).toMatchObject(
+            revoked
+              ? { status: "rejected", reason: { message: "Second operator revoked" } }
+              : { status: "fulfilled", value: { details: { alreadyDeleted: true } } },
+          );
+        }
+        expect((await readDeletedTelegramTopics("other", "-1001", cfg)).deleted).toEqual(
+          new Set(outcome === "lost" ? [] : [77]),
+        );
+      } finally {
+        held.release.resolve();
+        await Promise.allSettled([first, second]);
+      }
+    },
+  );
+
   it("shares forum deletion across accounts without transferring pending cleanup", async () => {
     const telegram = cfg.channels!.telegram!;
     telegram.actions = { deleteForumTopic: true };
@@ -1312,22 +1399,26 @@ describe("Telegram registered action authority and input contracts", () => {
     const conversationId = "456:topic:77";
     const telegram = cfg.channels!.telegram!;
     telegram.botToken = "123456:original";
-    await persistBindingMutation({
-      runtime: getTelegramRuntime(),
-      accountId,
-      persist: true,
-      reason: "bind",
-      throwOnError: true,
-      binding: {
+    const missingEndpoint = "456:topic:76";
+    for (const id of [conversationId, missingEndpoint]) {
+      await persistBindingMutation({
+        runtime: getTelegramRuntime(),
         accountId,
-        conversationId,
-        botUserId: 123456,
-        targetKind: "session",
-        targetSessionKey: "agent:main:main",
-        boundAt: Date.now(),
-        lastActivityAt: Date.now(),
-      },
-    });
+        persist: true,
+        reason: "bind",
+        throwOnError: true,
+        binding: {
+          accountId,
+          conversationId: id,
+          botUserId: 123456,
+          ...(id === conversationId ? { topicEndpoint: endpointId() } : {}),
+          targetKind: "session",
+          targetSessionKey: "agent:main:main",
+          boundAt: Date.now(),
+          lastActivityAt: Date.now(),
+        },
+      });
+    }
     const manager = await createTelegramThreadBindingManager({
       cfg,
       accountId,
@@ -1356,6 +1447,7 @@ describe("Telegram registered action authority and input contracts", () => {
         const original = await list();
         expect(original.entries).toMatchObject([{ id: conversationId }]);
         expect(original.resolve({ target: conversationId })?.source).toBe("binding");
+        expect(original.resolve({ target: missingEndpoint })?.source).toBeUndefined();
         expect((await list()).entries).toMatchObject([{ id: "456:topic:78" }]);
       } finally {
         rotate.mockRestore();
@@ -1365,9 +1457,16 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(replacement.entries).toEqual([]);
       expect(replacement.resolve({ target: conversationId })?.source).toBeUndefined();
       expect(manager.getByConversationId(conversationId)).toBeUndefined();
-      expect(listBindingsForAccount(accountId)).toMatchObject([
-        { conversationId, botUserId: 123456 },
-      ]);
+      const saved = listBindingsForAccount(accountId);
+      expect(saved).toHaveLength(2);
+      expect(saved.find((row) => row.conversationId === conversationId)).toMatchObject({
+        botUserId: 123456,
+        topicEndpoint: endpointId(),
+      });
+      expect(saved.find((row) => row.conversationId === missingEndpoint)).toMatchObject({
+        botUserId: 123456,
+        unverifiedPrivateTopic: true,
+      });
       await updateTopicMetadata(
         456,
         77,

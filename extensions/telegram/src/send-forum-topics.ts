@@ -2,6 +2,7 @@ import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runt
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
 import { telegramApiEndpointId } from "./api-root.js";
 import {
@@ -25,7 +26,7 @@ import {
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
-import { retireTelegramTopicBindings } from "./thread-bindings-state.js";
+import { getThreadBindingsState, retireTelegramTopicBindings } from "./thread-bindings-state.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import {
@@ -278,7 +279,8 @@ export async function deleteForumTopicTelegram(
   const options = { ...opts, topicTarget: { chatId, threadId } };
   // A completed deletion can outlive the topic's agent assignment. Local cleanup
   // uses captured revisions and needs only the confirmed account and bot.
-  const { accountId, botUserId: userId, apiRoot, run } = prepareTelegramApiContext(options);
+  const context = prepareTelegramApiContext(options);
+  const { accountId, botUserId: userId, apiRoot } = context;
   const direct = !chatId.startsWith("-");
   if (!direct && threadId === TELEGRAM_GENERAL_TOPIC_ID) {
     throw new Error("Telegram does not support deleting General.");
@@ -293,6 +295,58 @@ export async function deleteForumTopicTelegram(
       `Deleting this topic permanently removes every message in it. Verify the account, endpoint and destination, then pass --confirm-delete ${confirmation}.`,
     );
   }
+  const { deletingTopics } = getThreadBindingsState();
+  const pending = deletingTopics.get(key);
+  if (pending) {
+    opts.signal?.throwIfAborted();
+    opts.assertPlatformSendAuthorized?.();
+    const result = await racePromiseWithAbortSignal(pending, opts.signal);
+    opts.signal?.throwIfAborted();
+    opts.assertPlatformSendAuthorized?.();
+    if (result === "unknown") {
+      throw new Error(
+        "The other deletion request did not confirm the outcome. Check the topic in Telegram before taking further action.",
+      );
+    }
+    return {
+      ok: true,
+      chatId,
+      threadId,
+      alreadyDeleted: true,
+      ...(result === "warning"
+        ? {
+            warning:
+              "Telegram deleted the topic. Check the original request for local cleanup steps.",
+          }
+        : {}),
+    };
+  }
+
+  // Forum confirmations can come from different accounts. Share only the outcome,
+  // never the first account's cleanup authority or a retry after a lost response.
+  const deletion = deleteConfirmedForumTopic(options, context, key, endpoint);
+  deletingTopics.set(
+    key,
+    deletion.then(
+      (result) => (result.warning ? "warning" : "deleted"),
+      () => "unknown",
+    ),
+  );
+  try {
+    return await deletion;
+  } finally {
+    deletingTopics.delete(key);
+  }
+}
+
+async function deleteConfirmedForumTopic(
+  opts: TelegramMessageActionOpts & { topicTarget: { chatId: string; threadId: number } },
+  { accountId, botUserId: userId, run }: ReturnType<typeof prepareTelegramApiContext>,
+  key: string,
+  endpoint: string,
+) {
+  const { chatId, threadId } = opts.topicTarget;
+  const direct = !chatId.startsWith("-");
   const progress = openTelegramTopicProgress();
   const alreadyDeleted = telegramTopicDeletionReceipt(key, await progress.lookup(key));
   const warnings: string[] = [];
