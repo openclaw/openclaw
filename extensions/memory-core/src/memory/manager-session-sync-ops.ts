@@ -255,7 +255,6 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     const excludedEntries = new Set<SessionTranscriptCorpusEntry>();
     if (inspectSources) {
       const signal = this.cliSignal;
-      const stream = signal ? { onPage: () => signal.throwIfAborted() } : undefined;
       const unindexed = corpusEntries.filter(
         (entry) => !indexedPaths.has(this.sessionPathForCorpusEntry(entry)),
       );
@@ -268,8 +267,8 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
           batch.map((entry) => ({
             absPath: entry.sessionFile,
             options: this.buildSessionEntryOptions(entry),
-            ...(stream ? { stream } : {}),
           })),
+          signal,
         );
         entries.forEach((entry, index) => {
           if (entry && !isMemorySessionIndexable(entry)) {

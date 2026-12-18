@@ -241,14 +241,16 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     databaseOptions: Parameters<typeof openOpenClawAgentSqliteWorkerStoreV2>[0] & { path: string };
     publishedDatabase: MemoryIndexDatabase;
   }) {
-    super(params.maintenanceSource?.automaticRebuildNotice);
+    super(
+      params.maintenanceSource?.automaticRebuildNotice,
+      params.purpose === "cli" ? params.signal : undefined,
+    );
     this.managerRegistry = params.managerRegistry;
     const effectiveSettings = resolveEffectiveMemorySearchSettings(params.settings);
     this.cacheKey = params.cacheKey;
     this.acquireLocalService = params.acquireLocalService;
     this.backgroundRunner = params.runInBackgroundContext;
     this.purpose = params.purpose;
-    this.cliSignal = params.purpose === "cli" ? params.signal : undefined;
     this.cfg = params.cfg;
     this.agentId = params.agentId;
     this.workspaceDir = params.workspaceDir;

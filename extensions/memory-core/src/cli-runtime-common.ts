@@ -150,8 +150,6 @@ export async function withMemoryCommand(params: {
   const { config: cfg, diagnostics } = await loadMemoryCommandConfig(
     params.commandName,
     params.purpose === "status" ? "read_only_status" : undefined,
-    undefined,
-    params.signal,
   );
   params.signal?.throwIfAborted();
   for (const entry of diagnostics) {

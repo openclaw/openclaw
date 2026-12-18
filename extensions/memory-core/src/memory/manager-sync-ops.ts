@@ -36,8 +36,8 @@ const log = createSubsystemLogger("memory");
 export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   protected readonly automaticRebuildNotice: { sequence: number; warning: string };
   private cacheRetireSince?: number;
-  protected constructor(notice?: { sequence: number; warning: string }) {
-    super();
+  protected constructor(notice?: { sequence: number; warning: string }, cliSignal?: AbortSignal) {
+    super(cliSignal);
     this.automaticRebuildNotice = notice ?? { sequence: 0, warning: "" };
   }
 

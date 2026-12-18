@@ -463,13 +463,12 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         hash,
         sessionId: corpusEntry.sessionId,
         streamSessionExport: (stream: Parameters<typeof streamSessionEntry>[2]) =>
-          streamSessionEntry(absPath, options, stream),
+          streamSessionEntry(absPath, options, stream, this.cliSignal),
       });
     };
     const syncFiles = async (batch: string[]) => {
       const signal = this.cliSignal;
       signal?.throwIfAborted();
-      const stream = signal ? { onPage: () => signal.throwIfAborted() } : undefined;
       const selected = batch.filter((file) => {
         if (indexAll || this.sessionsDirtyFiles.has(file)) {
           return true;
@@ -481,8 +480,8 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         selected.map((absPath) => ({
           absPath,
           options: this.buildSessionEntryOptions(corpusEntryForPath(absPath)),
-          ...(stream ? { stream } : {}),
         })),
+        signal,
       );
       return await runWithConcurrency(
         selected.map((absPath, index) => async () => {

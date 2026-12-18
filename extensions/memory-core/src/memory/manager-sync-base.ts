@@ -128,6 +128,8 @@ const reindexDatabase = new AsyncLocalStorage<{
 }>();
 
 export abstract class MemoryManagerSyncBase {
+  constructor(protected readonly cliSignal?: AbortSignal) {}
+
   protected abstract publishedDatabase: MemoryIndexDatabase;
   protected closed = false;
   protected syncProviderGeneration: MemorySyncProviderGeneration | null = null;
@@ -221,7 +223,6 @@ export abstract class MemoryManagerSyncBase {
   protected sessionAgentBusy = false;
   protected sessionBackgroundIndexing = false;
   protected syncIsBackground = false;
-  protected cliSignal?: AbortSignal;
   protected backgroundEmbeddingController?: AbortController;
 
   protected setSyncBackground(background = false): void {
