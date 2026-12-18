@@ -1246,6 +1246,33 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
+  it("requires deletion state even when the current topic metadata is unavailable", async () => {
+    cfg.channels!.telegram!.groups = { "-1001": { allowFrom: ["456"] } };
+    const key = telegramTopicDeletionKey("default", "-1001", 77);
+    await openTelegramTopicProgress().register(key, true);
+    resetTelegramTopicNameCacheForTest();
+    const state = getTelegramRuntime().state;
+    const open = state.openKeyedStoreV2.bind(state);
+    let available = true;
+    const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((opts, authority) => {
+      if (opts.namespace.startsWith("telegram.topic-name-cache.")) {
+        throw new Error("Topic store unavailable");
+      }
+      if (!available && opts.namespace === "telegram.topic-discovery") {
+        throw new Error("Deletion state unavailable");
+      }
+      return open(opts, authority);
+    });
+    try {
+      expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({ threads: [] });
+      available = false;
+      await expect(listCurrentTopic("-1001:topic:77")).rejects.toThrow("Deletion state unavailable");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(requests).toEqual([]);
+  });
+
   it("hides a retained session during local cleanup without hiding another account or inbox", async () => {
     const telegram = cfg.channels!.telegram!;
     telegram.groups = { "-1001": { allowFrom: ["456"] } };

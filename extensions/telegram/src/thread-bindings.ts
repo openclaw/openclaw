@@ -505,7 +505,7 @@ async function initializeThreadBindingManager(
       sweeping = true;
       void mutate(async () => {
         const now = Date.now();
-        for (const candidate of manager.listBindings()) {
+        for (const candidate of listBindingsForAccount(accountId)) {
           const mutation = captureBindingMutation(manager, runtime, candidate.conversationId);
           const record = mutation.previous;
           if (!record) {
