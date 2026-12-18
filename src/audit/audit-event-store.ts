@@ -174,6 +174,11 @@ function pruneAfterInsert(
           kysely.selectFrom("audit_events").select((eb) => eb.fn.countAll<number>().as("count")),
         )?.count ?? null,
       ) ?? 0;
+    if (retention.rowCount <= AUDIT_EVENT_MAX_ROWS) {
+      // The count drifted. Rebuild the expiry and sequence facts on the next write too.
+      auditEventRetention.delete(db);
+      return;
+    }
   }
   if (retention.rowCount > AUDIT_EVENT_MAX_ROWS) {
     const overflowIds = kysely
