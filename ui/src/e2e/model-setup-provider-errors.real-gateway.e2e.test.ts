@@ -62,11 +62,12 @@ suite.define(() => {
         await form.getByRole("textbox", { name: "API key" }).fill("sk-synthetic-setup-check");
         await form.getByRole("button", { name: "Save provider", exact: true }).click();
         await expect.poll(() => form.isVisible(), { timeout: 30_000 }).toBe(false);
+        const setupUrl = new URL("model-setup", page.url()).href;
         expect(inferenceRequests).toBe(1);
         inferenceRequests = 0;
         const dialog = page.getByRole("dialog", { name: "Set up a model" });
         const startCheck = async () => {
-          await page.goto(await open("settings/model-setup"));
+          await page.goto(setupUrl);
           await openModelSetup(page);
           const test = page.getByRole("button", {
             name: "Test & use for this agent",
@@ -98,7 +99,7 @@ suite.define(() => {
         await success.getByText("tencent-tokenhub/hy4-preview", { exact: true }).waitFor();
         expect(reasonCaps.length).toBeGreaterThan(0);
         expect(reasonCaps).not.toContain(256);
-        expect(cli.mock.calls.filter(([args]) => args[0] === "dashboard")).toHaveLength(4);
+        expect(cli.mock.calls.filter(([args]) => args[0] === "dashboard")).toHaveLength(1);
       },
     );
   }, 180_000);
