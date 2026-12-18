@@ -94,21 +94,30 @@ describe("chat history terminal recovery", () => {
     },
   );
 
+  const signedAnswer = [
+    {
+      type: "text",
+      text: "Working on the request.",
+      textSignature: JSON.stringify({ v: 1, id: "step", phase: "final_answer" }),
+    },
+  ];
   it.each([
-    { stopReason: "stop", retired: true },
-    { stopReason: "toolUse", retired: false },
+    { stopReason: "stop", content: "Done.", retired: true },
+    { stopReason: "toolUse", content: "Working.", retired: false },
+    { stopReason: "toolUse", content: signedAnswer, retired: false },
+    { stopReason: "toolUse", content: signedAnswer, runTerminal: true, retired: true },
   ])(
-    "recovers a status-only row from a saved $stopReason reply without a terminal flag",
-    async ({ stopReason, retired }) => {
+    "recovers a status-only row from a saved $stopReason reply (case $#)",
+    async ({ stopReason, content, runTerminal, retired }) => {
       const runId = "native";
       const state = createState({
         sessionInfo: { key: "main", kind: "direct", updatedAt: 2, status: "done" },
         messages: [
           {
             role: "assistant",
-            content: "Working on the request.",
+            content,
             stopReason,
-            __openclaw: { id: "saved-answer", runId },
+            __openclaw: { id: "saved-answer", runId, runTerminal },
           },
           { role: "system", __openclaw: { kind: "compaction", id: "boundary" } },
         ],

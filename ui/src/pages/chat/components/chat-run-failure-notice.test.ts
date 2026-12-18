@@ -144,17 +144,6 @@ it("preserves a saved rate-limit model name before the catalog is available", ()
   expect(part("description")?.textContent).toBe("Acme is limiting requests to Example Large.");
 });
 
-it("does not offer to continue a request that cannot fit even without the recording", () => {
-  drawNotice(
-    failureWith("Request failed", {
-      cause: { provider: "fixture", providerRuntimeFailureKind: "dictation_context_too_large" },
-    }),
-    { failureActionsRunId: "run-a", onRetryRun: vi.fn() },
-  );
-  expect(part("title")?.textContent).toContain("too large even without audio");
-  expect(part("retry")).toBeNull();
-});
-
 it("shows the provider's reason under classified and unclassified failures", () => {
   const detail = "Upstream provider openai returned 429: Rate limit reached";
   const summary = `⚠️ The AI service is having trouble.\n\nError details: ${detail}`;

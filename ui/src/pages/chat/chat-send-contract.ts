@@ -7,7 +7,6 @@ import type { ChatAttachment, ChatGoalDraftMode, HumanMention } from "../../lib/
 import type { ControlUiFollowUpMode } from "../../lib/chat/follow-up-mode.ts";
 import type { SessionRefreshTarget } from "../../lib/sessions/index.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
-import type { DictationAudio } from "./chat-dictation.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
 import type { QueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
@@ -19,7 +18,6 @@ export type ChatComposerRecoveryOwner = {
 
 export type ChatSendSubmitOptions = {
   recoveryRunId?: string;
-  dictationAudio?: DictationAudio;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;
   attachmentsOverride?: readonly ChatAttachment[];

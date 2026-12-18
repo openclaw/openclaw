@@ -125,6 +125,7 @@ export function captureReplyMessageInjectionTarget(
   const target: ReplyMessageInjectionTarget = {
     [replyMessageInjectionTargetOwner]: {
       backendIdentity: backend,
+      ownerSettlement: operation.ownerSettlement,
       admissionIdentity: backendAttachment,
       get toolAuthorityFingerprint() {
         return "handle" in attachment && !operationAuthority()
