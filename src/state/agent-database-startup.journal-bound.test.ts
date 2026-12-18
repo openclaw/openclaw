@@ -16,10 +16,12 @@ import {
   failPendingAgentDatabase,
   recordAgentDatabaseAdmissions,
   readAgentDatabaseAdmissionRefusal,
+  retainAgentDatabaseStartupWorker,
 } from "./agent-database-admission.js";
 import { withAgentDatabaseStartupAdmission } from "./agent-database-startup.js";
 import type { AgentDatabaseStartupActivation } from "./agent-database-startup.types.js";
 import { readAgentDeletionJournalStatusInWorker } from "./agent-deletion-journal.read.js";
+import { AGENT_DATABASE_PREPARATION_CONCURRENCY } from "./openclaw-agent-db-contract.js";
 import type { OpenClawDatabaseSchemaPreflight } from "./openclaw-database-preflight.types.js";
 
 const tempDirTracker = useAutoCleanupTempDirTracker(afterEach);
@@ -44,7 +46,6 @@ vi.mock("./agent-database-admission.js", async (importOriginal) => {
       (refusal, cause, options) => {
         const previous = actual.listAgentDatabaseAdmissionRefusals(options);
         actual.failPendingAgentDatabase(refusal, cause, options);
-        // Observe recorded verdicts; repeating an already-recorded refusal is idempotent.
         if (
           actual
             .listAgentDatabaseAdmissionRefusals(options)
@@ -86,12 +87,13 @@ async function prepareAgents(
   count: number,
   options: {
     isCurrent?: () => boolean;
-    openAgent?: () => Promise<AsyncDisposable | void>;
+    openAgent?: AgentDatabaseStartupActivation["openAgent"];
     migrateAgent?: AgentDatabaseStartupActivation["migrateAgent"];
     publishAgent?: AgentDatabaseStartupActivation["publishAgent"];
     afterActivation?: () => Promise<void>;
     afterPreparation?: () => Promise<void>;
     inspection?: OpenClawDatabaseSchemaPreflight;
+    readReady?: boolean;
   } = {},
 ) {
   const env = { OPENCLAW_STATE_DIR: tempDirTracker.make("journal-bound-") };
@@ -105,7 +107,13 @@ async function prepareAgents(
         env,
         inspections: agentIds.map((agentId) => ({
           target: { agentId, path: pathname },
-          result: Promise.resolve(options.inspection ?? { incompatible: [], indeterminate: [] }),
+          result: Promise.resolve(
+            options.inspection ?? {
+              incompatible: [],
+              indeterminate: [],
+              readReadyAgentPaths: options.readReady ? [pathname] : [],
+            },
+          ),
         })),
         reason: "startup journal admission regression",
       });
@@ -113,12 +121,12 @@ async function prepareAgents(
       admission.activate({
         isCurrent: options.isCurrent ?? (() => true),
         preparationReady: Promise.resolve(),
+        captureReadAdmission: options.readReady ? (input) => input.assertCurrent : undefined,
         openAgent: options.openAgent ?? (async () => {}),
         migrateAgent: options.migrateAgent ?? (async () => {}),
         publishAgent: options.publishAgent ?? (async () => {}),
       });
       await options.afterActivation?.();
-      // Four attempts, including jitter, finish before the progress interval fires.
       await vi.advanceTimersByTimeAsync(10_000);
       await admission.pendingPreparation;
       await options.afterPreparation?.();
@@ -198,7 +206,7 @@ it.each([undefined, "migration", "publication"] as const)(
   },
 );
 
-it("prepares more than 128 agents without overflowing state-read admission", async () => {
+it("bounds journal reads, retained stores and maintenance across a large fleet", async () => {
   let active = 0;
   let maxActive = 0;
   readJournal.mockImplementation(async () => {
@@ -208,17 +216,56 @@ it("prepares more than 128 agents without overflowing state-read admission", asy
     active += 1;
     maxActive = Math.max(maxActive, active);
     try {
-      // Every read in one admission burst overlaps until the next microtask.
       await Promise.resolve();
       return "absent";
     } finally {
       active -= 1;
     }
   });
-  const agents = await prepareAgents(140);
+  const close = createDeferredCore();
+  const repair = createDeferredCore();
+  let published = 0;
+  let stores = 0;
+  let maintaining = 0;
+  const agents = await prepareAgents(140, {
+    readReady: true,
+    publishAgent: async ({ ifMissing }) => {
+      if (!ifMissing) {
+        published++;
+      }
+    },
+    openAgent: async (input) => {
+      stores++;
+      retainAgentDatabaseStartupWorker(input.agentId, input, async () => {
+        await close.promise;
+        stores--;
+      });
+    },
+    migrateAgent: async () => ({
+      maintain: async () => {
+        maintaining++;
+        await repair.promise;
+      },
+    }),
+    afterActivation: async () => {
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect.soft(published).toBe(16);
+        expect.soft(stores).toBe(published);
+        close.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(stores).toBe(0);
+        expect(maintaining).toBe(AGENT_DATABASE_PREPARATION_CONCURRENCY);
+      } finally {
+        close.resolve();
+        repair.resolve();
+      }
+    },
+  });
+  expect(maintaining).toBe(agents.length);
   expect(admissionState.prepared.toSorted()).toEqual(agents.toSorted());
   expect(admissionState.failed).toEqual([]);
-  expect(readJournal).toHaveBeenCalledTimes(280);
+  expect(readJournal).toHaveBeenCalledTimes(560);
   expect(maxActive).toBeLessThanOrEqual(8);
 });
 

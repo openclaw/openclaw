@@ -93,7 +93,6 @@ async function seedSessions(storePath: string, now = baseNow) {
 
 describe("CronService - session reaper runs in finally block (#31946)", () => {
   beforeEach(() => {
-    // Session maintenance workers use real time; only timer wakeups are fake.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     baseNow = Date.now();
     vi.clearAllMocks();

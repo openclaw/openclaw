@@ -23,6 +23,7 @@ import plugin from "./index.js";
 import { wrapMoonshotStream } from "./native-video.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import {
+  buildMoonshotProvider,
   MOONSHOT_BASE_URL,
   MOONSHOT_CN_BASE_URL,
   MOONSHOT_DEFAULT_MODEL_ID,
@@ -58,6 +59,8 @@ describe("moonshot provider plugin", () => {
     ["api-key-cn", MOONSHOT_CN_BASE_URL, "replace"],
     ["api-key", MOONSHOT_BASE_URL, undefined],
     ["api-key", MOONSHOT_BASE_URL, "merge"],
+    ["api-key-cn", MOONSHOT_CN_BASE_URL, undefined],
+    ["api-key-cn", MOONSHOT_CN_BASE_URL, "merge"],
   ] as const)("applies %s config at %s with mode %s", async (methodId, baseUrl, mode) => {
     const config = await applyConfig(methodId, { models: { mode } });
     const catalog = config.models?.providers?.moonshot;
@@ -66,6 +69,11 @@ describe("moonshot provider plugin", () => {
     expect(catalog?.models.map((model) => model.id)).toEqual(
       mode === "replace" ? [MOONSHOT_DEFAULT_MODEL_ID] : [],
     );
+    if (mode === "replace") {
+      const compat = catalog?.models[0]?.compat;
+      expect(compat?.defaultThinkingLevel).toBe("max");
+      expect(Object.getOwnPropertySymbols(compat ?? {})).toEqual([]);
+    }
     expect(resolveAgentModelPrimaryValue(config.agents?.defaults?.model)).toBe(
       MOONSHOT_DEFAULT_MODEL_REF,
     );
@@ -74,6 +82,25 @@ describe("moonshot provider plugin", () => {
     });
     expect(await applyConfig(methodId, config)).toEqual(config);
   });
+
+  it.each([{}, { defaultThinkingLevel: "off" }])(
+    "keeps authored K3 compat %j intact in replace mode",
+    async (compat) => {
+      const existing = expectDefined(
+        buildMoonshotProvider().models.find(({ id }) => id === "kimi-k3"),
+        "K3",
+      );
+      const models = [{ ...existing, name: "My K3", compat: { ...compat } }];
+      const config = await applyConfig("api-key", {
+        models: {
+          mode: "replace",
+          providers: { moonshot: { baseUrl: MOONSHOT_BASE_URL, models } },
+        },
+      });
+      expect(config.models?.providers?.moonshot?.models).toMatchObject([{ name: "My K3" }]);
+      expect(config.models?.providers?.moonshot?.models[0]?.compat).toStrictEqual(compat);
+    },
+  );
 
   it("declares shipped Moonshot provider aliases in runtime and manifest metadata", () => {
     expect(provider.aliases).toEqual(["moonshotai", "moonshot-ai"]);
@@ -120,6 +147,49 @@ describe("moonshot provider plugin", () => {
       "image",
     ]);
   });
+
+  it.each([
+    ["low", "enabled"],
+    ["off", "disabled"],
+    [undefined, undefined],
+  ] as const)("keeps optional K2.6 thinking distinct for %s", async (thinkingLevel, type) => {
+    const model = makeModel("kimi-k2.6");
+    const captured = createCapturedThinkingConfigStream();
+    const wrapped = expectDefined(
+      provider.wrapStreamFn?.({
+        provider: model.provider,
+        modelId: model.id,
+        ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+        streamFn: captured.streamFn,
+      }),
+      "Moonshot stream wrapper",
+    );
+    await wrapped(model, { messages: [] });
+    expect(captured.getCapturedPayload()).toStrictEqual({
+      config: { thinkingConfig: { thinkingBudget: -1 } },
+      ...(type === undefined ? {} : { thinking: { type } }),
+    });
+  });
+
+  it.each([undefined, "off", "low", "max"] as const)(
+    "keeps K3's required wire effort independent of %s",
+    async (thinkingLevel) => {
+      const captured = createCapturedThinkingConfigStream();
+      const wrapped = expectDefined(
+        provider.wrapStreamFn?.({
+          ...route,
+          ...(thinkingLevel === undefined ? {} : { thinkingLevel }),
+          streamFn: captured.streamFn,
+        }),
+        "K3 stream wrapper",
+      );
+      await wrapped(makeModel(), { messages: [] });
+      expect(captured.getCapturedPayload()).toStrictEqual({
+        config: { thinkingConfig: { thinkingBudget: -1 } },
+        reasoning_effort: "max",
+      });
+    },
+  );
 
   it.each(["kimi-k3", "kimi-k3.1-pro", "kimi-k3.1-pro-highspeed"])(
     "gives %s native video and always-max thinking",
@@ -292,10 +362,30 @@ it("sends ordered video_url content through the real Chat Completions transport"
       const body = JSON.stringify(callerPayload);
       expect(body).not.toMatch(/__openclaw|\/private\//u);
       expect(body).toContain(MP4_A);
+      expect(requestBody).toHaveProperty("reasoning_effort", "max");
+      expect(requestBody).not.toHaveProperty("thinking");
       expect(requestBody).toHaveProperty(
         "messages.0.content",
         genericPayload().messages[0]!.content,
       );
     },
   );
+});
+
+describe("moonshot prompt-cache lifetime", () => {
+  it.each([
+    [MOONSHOT_BASE_URL, "openai-completions", 5 * 60_000],
+    [MOONSHOT_CN_BASE_URL, "openai-completions", 5 * 60_000],
+    ["https://proxy.example/v1", "openai-completions", undefined],
+    [MOONSHOT_BASE_URL, "anthropic-messages", undefined],
+  ])("declares the cache lifetime on %s via %s", (baseUrl, modelApi, expected) => {
+    expect(
+      provider.resolvePromptCacheLifetimeMs?.({
+        provider: "moonshot",
+        modelId: MOONSHOT_DEFAULT_MODEL_ID,
+        modelApi,
+        baseUrl,
+      }),
+    ).toBe(expected);
+  });
 });

@@ -4,6 +4,7 @@ import {
   boundSessionParticipationSchema,
   captureSessionParticipationSource,
   captureSessionParticipationTarget,
+  followSessionParticipationMove,
   intersectSessionParticipationSources,
   matchesSessionParticipationSource,
   matchesSessionParticipationTarget,
@@ -73,4 +74,41 @@ it("owns detached read preconditions without retaining mutable caller metadata",
   expect(view.matches({ ...entry, lifecycleRevision: "successor" })).toBe(false);
   entry.createdActor!.id = "different";
   expect(view.matches(entry)).toBe(false);
+});
+
+it("follows only the conversation's own recorded move out of the invited root", () => {
+  const invited = {
+    agentId: "main",
+    canonicalKey: "agent:main:invited",
+    entry: {
+      sessionId: "original",
+      lifecycleRevision: "revision",
+      createdActor: { type: "human", source: "profile", id: "creator" },
+      sessionRoot: "/workspace",
+    } satisfies Partial<SessionEntry>,
+  };
+  const invitation = {
+    sessionKey: invited.canonicalKey,
+    source: captureSessionParticipationSource(invited.canonicalKey, invited, "/workspace"),
+  };
+  const moved = (priorWorkspace?: { sessionId: string; workspaceDir: string }) => ({
+    ...invited,
+    entry: { ...invited.entry, sessionRoot: "/checkout", priorWorkspace },
+  });
+  expect(
+    followSessionParticipationMove(
+      invitation,
+      moved({ sessionId: "original", workspaceDir: "/workspace" }),
+      "/workspace",
+    ),
+  ).toEqual({ ...invitation.source, root: "/checkout" });
+  for (const prior of [
+    undefined,
+    { sessionId: "original", workspaceDir: "/elsewhere" },
+    { sessionId: "successor", workspaceDir: "/workspace" },
+  ]) {
+    expect(followSessionParticipationMove(invitation, moved(prior), "/workspace")).toBe(
+      invitation.source,
+    );
+  }
 });

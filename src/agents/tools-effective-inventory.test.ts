@@ -3,6 +3,11 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { setPluginToolMeta } from "../plugins/tool-metadata.js";
+import {
+  gateAgentToolExecution,
+  markAgentToolExecutionUnavailable,
+} from "./agent-tool-availability.js";
+import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import type { createOpenClawCodingToolsInternal } from "./agent-tools.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { resolveEffectiveToolInventory } from "./tools-effective-inventory.js";
@@ -177,6 +182,39 @@ async function inventoryFor(options: Parameters<typeof loadHarness>[0]) {
 beforeEach(async () => {
   await loadHarness();
   setActivePluginRegistry(createEmptyPluginRegistry());
+});
+
+it("skips tool construction when the prepared model excludes tools", async () => {
+  await loadHarness({ tools: [pluginTool("lookup", "Lookup", "Search docs", "docs")] });
+  const model = makeProviderModelFixture({
+    provider: "fixture",
+    id: "model",
+    api: "openai-responses",
+    baseUrl: "https://catalog.example/v1",
+    compat: { supportsTools: false },
+  });
+  const result = await resolveEffectiveToolInventory({
+    cfg: {},
+    modelProvider: model.provider,
+    modelId: model.id,
+    runtimeModel: model,
+  });
+  expect(result.groups).toEqual([]);
+  expect(effectiveInventoryState.createToolsMock).not.toHaveBeenCalled();
+  expect(result.notices?.map((n) => n.id)).toEqual(["model-tools-unavailable"]);
+});
+
+it("does not report retained refused tools as effective access", async () => {
+  const source = mockTool({ name: "exec", label: "Exec", description: "Run shell" });
+  const refused = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, "Unavailable on this turn")),
+  );
+  const result = await inventoryFor({
+    tools: [pluginTool("lookup", "Lookup", "Search docs", "docs"), refused],
+  });
+  expect(result.groups.flatMap((group) => group.tools.map((tool) => tool.id))).toEqual(["lookup"]);
+  expect(result.toolAccess?.tools.find((tool) => tool.id === "lookup")?.status).toBe("available");
+  expect(result.toolAccess?.tools.find((tool) => tool.id === "exec")?.status).toBe("unavailable");
 });
 
 it("groups core, plugin, and channel tools from the effective runtime set", async () => {

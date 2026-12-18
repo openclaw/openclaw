@@ -198,7 +198,6 @@ suite.define(() => {
       { locale: "en-US", timezoneId: "America/Santiago", serviceWorkers: "block" },
       async ({ page }) => {
         await page.clock.setFixedTime(new Date(updatedAt));
-        // Thread-local TZ cannot configure native Date; the browser context owns this zone.
         expect(
           await page.evaluate(() => {
             const start = new Date(2026, 8, 6);

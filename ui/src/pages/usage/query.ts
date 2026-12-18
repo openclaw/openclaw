@@ -56,6 +56,7 @@ const buildSessionsCsv = (sessions: UsageSessionEntry[]): string =>
     cacheWriteTokens: (session) => session.usage?.cacheWrite,
     totalTokens: (session) => session.usage?.totalTokens,
     totalCost: (session) => session.usage?.totalCost,
+    cacheUnmeasuredInput: (session) => session.usage?.cacheUnmeasuredInput,
   });
 
 const buildDailyCsv = (daily: CostDailyEntry[]): string =>
@@ -71,6 +72,7 @@ const buildDailyCsv = (daily: CostDailyEntry[]): string =>
     cacheReadCost: (day) => day.cacheReadCost,
     cacheWriteCost: (day) => day.cacheWriteCost,
     totalCost: (day) => day.totalCost,
+    cacheUnmeasuredInput: (day) => day.cacheUnmeasuredInput,
   });
 
 const buildQuerySuggestions = (
@@ -148,7 +150,6 @@ const setQueryTokensForKey = (query: string, key: string, values: string[]): str
   const normalizedKey = normalizeLowercaseStringOrEmpty(key);
   const remaining = new Map(values.map((value) => [normalizeLowercaseStringOrEmpty(value), value]));
   const tokens: string[] = [];
-  // Retained values keep their authored spelling and quotes; serialize only new selections.
   for (const term of extractQueryTerms(query)) {
     if (
       normalizeLowercaseStringOrEmpty(term.key ?? "") !== normalizedKey ||

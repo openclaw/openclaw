@@ -1,5 +1,3 @@
-// Session target resolution chooses the effective channel, destination,
-// account, and thread from explicit input, turn source, or session history.
 import {
   normalizeOptionalString,
   normalizeOptionalThreadValue,
@@ -18,9 +16,6 @@ import {
 } from "../../utils/message-channel-core.js";
 import { resolveTargetPrefixedChannel } from "./channel-target-prefix.js";
 
-/**
- * Resolved delivery destination derived from session history, turn source, or explicit input.
- */
 export type SessionDeliveryTarget = {
   channel?: string;
   to?: string;
@@ -39,9 +34,6 @@ function resolveRouteTarget(params: ChannelRouteTargetInput) {
   return route?.channel && route.target ? route : undefined;
 }
 
-/**
- * Resolves the effective outbound target for a session-scoped delivery request.
- */
 export function resolveSessionDeliveryTarget(params: {
   entry?: SessionEntry;
   requestedChannel?: string;
@@ -50,12 +42,6 @@ export function resolveSessionDeliveryTarget(params: {
   fallbackChannel?: string;
   allowMismatchedLastTo?: boolean;
   mode?: ChannelOutboundTargetMode;
-  /**
-   * When set, this overrides the session-level `lastChannel` for "last"
-   * resolution. This prevents cross-channel reply routing when multiple
-   * channels share the same session and an inbound message updates `lastChannel`
-   * while an agent turn is still in flight.
-   */
   turnSourceChannel?: string;
   turnSourceTo?: string;
   turnSourceAccountId?: string;
@@ -92,8 +78,6 @@ export function resolveSessionDeliveryTarget(params: {
         left: parsedTurnSourceTarget,
         right: parsedSessionTarget,
       }));
-  // Shared sessions can receive cross-channel or cross-account updates mid-turn;
-  // only inherit session threads from the same account-scoped conversation.
   const lastThreadId = hasTurnSourceThreadId
     ? parsedTurnSourceTarget?.thread?.id
     : hasTurnSourceChannel &&

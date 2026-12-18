@@ -358,7 +358,6 @@ it("startup requires offline ACP repair before handing restored stores to runtim
     const nullScope = { agentId: "main", sessionKey: nullKey, env };
     const nullEntry = sessionEntry("null");
     replaceSessionEntrySync(nullScope, nullEntry);
-    // Keep the last-null row admitted so the ACP check sees JSON's last property value.
     const rawNull = writeRawAcpEntry(nullScope, nullEntry, [JSON.stringify(meta), "null"], true);
     const { db: agentDatabase } = openOpenClawAgentDatabase({ agentId: "main", env });
     await expect(startup()).resolves.toBeUndefined();

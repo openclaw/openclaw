@@ -71,6 +71,43 @@ describe("normalizeSlackChannelType", () => {
 });
 
 describe("resolveSlackSystemEventRoute", () => {
+  it.each([
+    ["channel", "C0HELP0001", "C0HELP0001", "channel", "agent:reception:slack:channel:c0help0001"],
+    [
+      "channel",
+      "channel:C0HELP0001",
+      "C0HELP0001",
+      "channel",
+      "agent:reception:slack:channel:c0help0001",
+    ],
+    ["channel", "#C0HELP0001", "C0HELP0001", "channel", "agent:reception:slack:channel:c0help0001"],
+    ["direct", "user:U0GUEST001", "D0GUEST001", "im", "agent:reception:main"],
+    ["direct", "<@U0GUEST001>", "D0GUEST001", "im", "agent:reception:main"],
+  ] as const)(
+    "honors configured peer %s %s for system events",
+    async (kind, id, channelId, channelType, sessionKey) => {
+      const ctx = createContext({
+        cfg: {
+          agents: { ownership: "explicit", entries: { main: {}, reception: {} } },
+          bindings: [
+            { agentId: "reception", match: { channel: "slack", peer: { kind, id } } },
+            { agentId: "main", match: { channel: "slack" } },
+          ],
+        },
+      });
+      expect(
+        await ctx.resolveSlackSystemEventRoute({ channelId, channelType, senderId: "U0GUEST001" }),
+      ).toEqual({ agentId: "reception", sessionKey });
+      expect(
+        await ctx.resolveSlackSystemEventRoute({
+          channelId: "C0OTHER001",
+          channelType: "channel",
+          senderId: "U0GUEST001",
+        }),
+      ).toEqual({ agentId: "main", sessionKey: "agent:main:slack:channel:c0other001" });
+    },
+  );
+
   it("uses the sole configured agent for fallback system-event sessions", async () => {
     const ctx = createContext({ cfg: { agents: { entries: { ops: {} } } } });
     expect(await ctx.resolveSlackSystemEventRoute({ channelId: "C123" })).toEqual({

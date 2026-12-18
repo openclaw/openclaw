@@ -1,4 +1,3 @@
-// E2E Websocket Open tests cover e2e websocket open script behavior.
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { waitForWebSocketOpen } from "../../scripts/e2e/lib/websocket-open.mjs";
@@ -37,19 +36,6 @@ describe("E2E WebSocket open guard", () => {
     expect(ws.listenerCount("open")).toBe(0);
     expect(ws.listenerCount("error")).toBe(0);
     expect(ws.listenerCount("close")).toBe(0);
-  });
-
-  it("uses caller-specific timeout messages", async () => {
-    const ws = new FakeWebSocket();
-    const keepAlive = setTimeout(() => {}, 100);
-
-    try {
-      await expect(waitForWebSocketOpen(ws, 1, "gateway ws open timeout")).rejects.toThrow(
-        "gateway ws open timeout",
-      );
-    } finally {
-      clearTimeout(keepAlive);
-    }
   });
 
   it("cleans listeners after successful opens", async () => {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { migrateLegacyConfig } from "../commands/doctor/shared/legacy-config-migrate.js";
+import { createPluginDoctorConfigContractsFixture } from "../plugins/doctor-contract-registry.test-fixtures.js";
 import { validateConfigObjectRaw, validateConfigObjectRawWithPlugins } from "./validation.js";
 
-// Workshop settings live in the bundled plugin's config; the manifest schema validates them.
 const withWorkshop = (config: Record<string, unknown>) => ({
   plugins: { entries: { "skill-workshop": { config } } },
   meta: { migrations: { skillWorkshopPlugin: true } },
@@ -38,9 +38,11 @@ describe("Workshop configuration contract", () => {
   ] as const)("C2: Doctor migrates legacy enabled=%s to plugin mode %s", (enabled, mode) => {
     const raw = { skills: { workshop: { autonomous: { enabled } } } };
     expect(validateConfigObjectRaw(raw).ok).toBe(false);
-    const result = migrateLegacyConfig(raw, { sourceConfigBeforeMigrations: raw });
+    const result = migrateLegacyConfig(raw, {
+      sourceConfigBeforeMigrations: raw,
+      pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+    });
     expect(result.partiallyValid).toBeUndefined();
-    // enabled=true reviewed changes before they applied; propose keeps that, never auto.
     expect(result.config?.plugins?.entries?.["skill-workshop"]?.config).toEqual({
       autonomous: { mode },
     });
@@ -50,7 +52,10 @@ describe("Workshop configuration contract", () => {
     );
     expect(validateConfigObjectRawWithPlugins(result.config).ok).toBe(true);
     expect(
-      migrateLegacyConfig(result.config, { sourceConfigBeforeMigrations: result.config }),
+      migrateLegacyConfig(result.config, {
+        sourceConfigBeforeMigrations: result.config,
+        pluginCompatibility: createPluginDoctorConfigContractsFixture(),
+      }),
     ).toEqual({ config: null, changes: [] });
   });
 });

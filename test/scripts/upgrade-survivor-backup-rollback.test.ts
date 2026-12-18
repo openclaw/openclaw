@@ -18,8 +18,89 @@ function expectSuccess(result: ReturnType<typeof runProcess>) {
   expect(result.status, result.stderr).toBe(0);
 }
 
-// A subprocess fixture owns only the published CLI boundary. The observer runs
-// unmodified against real SQLite files; Docker supplies the actual release CLI.
+const browserWarning = {
+  checkId: "core/doctor/browser",
+  severity: "warning",
+  message:
+    "Legacy Browser Relay Authentication is enabled (browser.extensionRelay.allowLegacyAuth=true).",
+};
+const cronWarning = {
+  checkId: "core/doctor/cron-inference-accounts",
+  severity: "warning",
+  message: "Review the automation owner.",
+};
+
+it.skipIf(process.platform === "win32").each([
+  { label: "clean", findings: [], code: 0, accepted: true },
+  { label: "legacy browser", findings: [browserWarning], code: 1, accepted: true },
+  {
+    label: "unrelated warning",
+    findings: [browserWarning, { ...cronWarning, message: "different" }],
+    code: 1,
+    accepted: false,
+  },
+  {
+    label: "unresolved model check",
+    findings: [
+      browserWarning,
+      cronWarning,
+      { checkId: "core/doctor/model-references", severity: "error" },
+    ],
+    code: 1,
+    accepted: false,
+  },
+  {
+    label: "error disguised as expected warning",
+    findings: [browserWarning, { ...cronWarning, severity: "error" }],
+    code: 1,
+    accepted: false,
+  },
+  { label: "wrong exit", findings: [browserWarning, cronWarning], code: 2, accepted: false },
+  {
+    label: "duplicate warning",
+    findings: [browserWarning, browserWarning],
+    code: 1,
+    accepted: false,
+  },
+])("checks the legacy Doctor gate for $label", ({ findings, code, accepted }) => {
+  const root = tempDirs.make("legacy-doctor-lint-");
+  writeJson(join(root, "fixture-report.json"), { ok: code === 0, checksRun: 15, findings });
+  writeJson(join(root, "status.json"), { gateway: { version: "2026.12.2" } });
+  const source = readFileSync(runner, "utf8");
+  const doctorGate = source.slice(
+    source.indexOf("assert_legacy_operator_doctor_clean() {"),
+    source.indexOf("probe_legacy_operator_migration() {"),
+  );
+  const result = runProcess(
+    "/bin/bash",
+    [
+      "-c",
+      `set -euo pipefail
+ARTIFACT_ROOT="$1"
+STATUS_JSON="$ARTIFACT_ROOT/status.json"
+COMMAND_TIMEOUT=1
+baseline_version=2026.12.1
+candidate_version=2026.12.2
+doctor_exit="$2"
+openclaw_e2e_maybe_timeout() { cat "$ARTIFACT_ROOT/fixture-report.json"; return "$doctor_exit"; }
+${doctorGate}
+assert_legacy_operator_doctor_clean
+`,
+      "fixture",
+      root,
+      String(code),
+    ],
+    { ...process.env, PATH: `${dirname(node)}:${process.env.PATH}` },
+    5000,
+  );
+  expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
+  expect(accepted ? result.stdout : result.stderr).toContain(
+    accepted
+      ? "Gateway serves candidate"
+      : "Doctor reported an unexpected exit/payload combination",
+  );
+});
+
 const baselineProgram = String.raw`
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -382,8 +463,6 @@ it.skipIf(process.platform === "win32").each([
 ])("orders $baselineVersion rollback, propagates failure=$fail", ({ baselineVersion, fail }) => {
   const root = tempDirs.make("survivor-rollback-order-");
   const prelude = join(root, "bash-env");
-  // Keep the real runner's phase ordering, traps and summary. No package,
-  // Gateway, registry or model work is needed to test the failure boundary.
   writeFileSync(
     prelude,
     `install_fixture_phases() {
@@ -395,7 +474,7 @@ it.skipIf(process.platform === "win32").each([
     printf '%s\\n' "$CURRENT_PHASE" >>"$HOME/events"
     case "$CURRENT_PHASE" in
       install-baseline) baseline_version="$FIXTURE_BASELINE_VERSION" ;;
-      update-candidate) candidate_version="2026.9.5"; installed_version="2026.9.5" ;;
+      update-candidate) candidate_version="2026.9.5"; installed_version="2026.9.5"; last_update_restart_route="" ;;
       verify-backup-rollback)
         if [ "$FIXTURE_FAIL" = "1" ]; then return 43; fi
         printf '{"status":"passed","baselineVersion":"%s"}\\n' "$baseline_version" >"$ARTIFACT_ROOT/backup-rollback.json"

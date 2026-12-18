@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { NODE_WORKER_WORKSPACE_RETAIN_COMMAND as RETAIN_COMMAND } from "../../infra/node-commands.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -38,6 +39,7 @@ const previousHash = "b".repeat(64);
 const currentHash = "c".repeat(64);
 const installedStatus = (bundleHash: string, version = "2026.8.9") => ({
   bundleHash,
+  protocolFeatures: [],
   status: { status: "installed" as const, version },
 });
 const baseManifest = `sha256:${"1".repeat(64)}`;
@@ -146,7 +148,7 @@ function boundedInventory(
 }
 
 function createHarness(params: {
-  environments?: unknown[];
+  environments?: ReturnType<typeof environment>[];
   placements?: unknown[];
   pendingResults?: Awaited<ReturnType<PlacementStore["listPendingWorkspaceResultsAsync"]>>;
   prepareResultAuthority?: () => () => void;
@@ -233,7 +235,10 @@ function createHarness(params: {
   const coordinator = createNodeWorkspaceRetainCoordinator({
     gatewayNamespace: "gateway-test",
     environments: {
-      list: () => (params.environments ?? [environment()]) as never,
+      listForNode: (nodeId) =>
+        (params.environments ?? [environment()]).filter(
+          (entry) => entry.nodeDeviceId === nodeId,
+        ) as never,
     },
     placements,
     bundleRetention: params.bundleRetention,
@@ -390,6 +395,7 @@ describe("node workspace retain coordinator", () => {
     expect(acceptBundleStatus).toHaveBeenCalledTimes(1);
     expect(acceptBundleStatus).toHaveBeenCalledWith(node, {
       bundleHash,
+      protocolFeatures: [],
       status: { status: "missing" },
     });
     await coordinator.schedule(node.nodeId);
@@ -582,8 +588,7 @@ describe("node workspace retain coordinator", () => {
   ] as const)("rechecks %s ownership after repository manifest preparation", async (change) => {
     const placements = [placement()];
     const environments = [environment()];
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     let resultRevision = 0;
     let sessionCurrent = true;
     const { coordinator, invoke, warn } = createHarness({
@@ -599,19 +604,17 @@ describe("node workspace retain coordinator", () => {
       },
       beforeDispatch: () => {
         if (change === "late-pending") {
-          // Both snapshots would retain every manifest, but revoked custody cannot dispatch.
           placements[0] = { ...placements[0]!, updatedAtMs: 3 };
         }
       },
       additionalManifestRefs: async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return manifestRead(() => (sessionCurrent ? [baseManifest] : null));
       },
     });
     const startup = coordinator.start();
     try {
-      await entered.promise;
+      await gate.entered;
       expect(invoke).not.toHaveBeenCalled();
       if (change === "placement") {
         placements[0] = placement({ generation: 4 });
@@ -624,7 +627,7 @@ describe("node workspace retain coordinator", () => {
       } else if (change === "pending" || change === "late-pending") {
         placements[0] = placement({ turnClaim });
       }
-      release.resolve();
+      gate.release();
       await startup;
       if (change === "late-pending") {
         expect(invoke).not.toHaveBeenCalled();
@@ -644,7 +647,7 @@ describe("node workspace retain coordinator", () => {
         expectManifests(invoke, [baseManifest, `sha256:${"a".repeat(64)}`], 1);
       }
     } finally {
-      release.resolve();
+      gate.release();
       await startup;
     }
   });

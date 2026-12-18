@@ -12,8 +12,6 @@ export async function attestCodexRestrictedToolSurfaceMcpServersDisabled(
   if (configuredServers !== undefined && !isJsonObject(configuredServers)) {
     throw new Error("Codex restricted-tool-surface thread config has invalid mcp_servers");
   }
-  // Codex reports configured-but-disabled servers as inactive status rows.
-  // Match those rows to the exact per-thread deny patch instead of requiring an empty inventory.
   const expectedServers = new Map<string, "disabled" | "active">();
   for (const [name, serverConfig] of Object.entries(configuredServers ?? {})) {
     if (!isJsonObject(serverConfig) || serverConfig.enabled !== false) {

@@ -1,9 +1,7 @@
-/** Publishes committed run accounting before retiring its runtime resources. */
 import { incrementCompactionCount } from "../../../auto-reply/reply/session-updates.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { getAdmittedRunDelegatedAuthority } from "../../admitted-run-context.js";
 import { retireSessionMcpRuntime } from "../../agent-bundle-mcp-tools.js";
-import { clearBoundaryMaintenance } from "../../context-pressure.js";
 import type { ContextEngineLogicalTurnLease } from "../../harness/context-engine-logical-turn.js";
 import { forgetPromptBuildDrainCacheForRun } from "../../plugin-turn-context.js";
 import { recordAgentCleanupFailure, runAgentCleanupStep } from "../../run-cleanup-timeout.js";
@@ -40,8 +38,6 @@ export async function settleEmbeddedRun(input: {
 }): Promise<void> {
   const { runInput, runtime, compaction, ownedContextEngineLease } = input;
   const params = runInput.runParams;
-  // Publish committed bookkeeping before cleanup can throw or cancellation closes the caller.
-  // A returned model/session id is never a substitute for the accepted host target.
   const committed = compaction.session.committedCompactionSuccessor;
   const originalWriter = compaction.session.sessionWriterFence;
   const target = committed?.sessionTarget ?? compaction.originalTarget;
@@ -51,8 +47,6 @@ export async function settleEmbeddedRun(input: {
       compaction.state.currentContextSnapshot ??
       (compaction.state.autoCompactionCount > 0 ? { tokens: undefined } : undefined),
   };
-  // Native runtimes can return usage without ordered context events. Carry their
-  // claimed writer without inventing a context observation that would override it.
   const fact: CompactionAccountingFact | undefined =
     compaction.durable &&
     (committed || originalWriter) &&
@@ -96,7 +90,6 @@ export async function settleEmbeddedRun(input: {
         amount: fact.count,
         tokensAfter: fact.currentContextSnapshot?.tokens,
         transcriptByteCompactionLatch: fact.hostCompactionCommitted ? null : undefined,
-        // Cancellation preserves bookkeeping, but a reused run id cannot lend a new admission.
         authorize: () =>
           compaction.authority !== undefined &&
           getAdmittedRunDelegatedAuthority(runtime.admittedRunContext) === compaction.authority,
@@ -112,12 +105,6 @@ export async function settleEmbeddedRun(input: {
     forgetPromptBuildDrainCacheForRun(params.runId);
   }
   clearProviderPromptState(params.runId);
-  // A declined maintenance decision belongs to the logical turn. A later fallback
-  // candidate of the same run must not compact again; run-entry clears it when the
-  // fallback chain ends.
-  if (params.isFinalFallbackAttempt !== false) {
-    clearBoundaryMaintenance(params.runId);
-  }
   runtime.stopRuntimeAuthRefreshTimer();
   await ownedContextEngineLease?.dispose();
   if (params.cleanupBundleMcpOnRunEnd === true) {
@@ -133,8 +120,6 @@ export async function settleEmbeddedRun(input: {
             `bundle-mcp cleanup failed after run for ${sessionId}: ${formatErrorMessage(errorLocal)}`,
           );
         };
-        // This run owns its original ID and its accepted successor;
-        // its mutable session key may already belong to another run.
         for (const sessionId of new Set([params.sessionId, compaction.session.sessionId])) {
           if (sessionId) {
             await retireSessionMcpRuntime({

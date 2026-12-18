@@ -31,13 +31,7 @@ export const WORKSPACE_LEGACY_STATE_MIGRATION_KIND = "legacy-workspace-setup-fil
 export const WORKSPACE_CONTENT_RELOCATION_MIGRATION_KIND = "workspace-content-relocation";
 const MAX_WORKSPACE_ATTESTATION_FILENAME_LENGTH = 255;
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
-// Attested names are joined onto the workspace dir and read back, so keep the
-// accepted set closed rather than denying unsafe forms one at a time: a plain
-// ASCII markdown basename excludes separators, traversal, colons, NUL, and the
-// Win32 superscript/`CONIN$` device aliases in one rule.
 const SAFE_ATTESTATION_BASENAME = /^[A-Za-z0-9._-]+\.md$/u;
-// Win32 keeps these stems special even with an extension, so `NUL.md` names a
-// device rather than a workspace file; the charset above cannot catch them.
 const WINDOWS_RESERVED_DEVICE_STEMS = /^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$/iu;
 
 export function isSafeWorkspaceAttestationFilename(filename: string): boolean {
@@ -102,8 +96,6 @@ export function resolveWorkspaceIdentityFromDatabase(params: {
   database: WorkspaceStateDatabaseHandle;
   pathFacts?: WorkspacePathFacts;
 }): WorkspaceIdentityResolution {
-  // Runtime workers carry their observed target through the final host grant.
-  // Native Template/maintenance kernels retain their synchronous path discovery.
   const aliases = params.pathFacts?.aliases ?? resolveWorkspaceStateAliases(params.workspaceDir);
   const canonicalIdentity = aliases.at(-1)!;
   const kysely = getNodeSqliteKysely<WorkspaceStateDatabase>(params.database.db);
@@ -129,8 +121,6 @@ export function resolveWorkspaceIdentityFromDatabase(params: {
     if (rowIdentity.workspaceKey !== row.workspace_key) {
       throw new Error("workspace path alias target is invalid");
     }
-    // A repointed alias can also resolve to an already initialized workspace.
-    // Report the repairable alias failure before the two owners look like corruption.
     if (
       (params.pathFacts?.pathEntryExisted ?? workspacePathEntryExists(params.workspaceDir)) &&
       rowIdentity.workspaceKey !== canonicalIdentity.workspaceKey
@@ -244,8 +234,6 @@ export function readWorkspaceStateSnapshotFromDatabase(params: {
       .selectAll()
       .where("workspace_key", "=", identity.workspaceKey),
   );
-  // A NULL path marks a legacy orphan attestation; the first live access to a
-  // matching workspace adopts it, so only a differing recorded path collides.
   if (setupRow?.workspace_path != null && setupRow.workspace_path !== identity.workspacePath) {
     throw new Error("workspace state key collision");
   }
@@ -278,8 +266,6 @@ export function readWorkspaceStateSnapshotFromDatabase(params: {
         .orderBy("filename", "asc"),
     ).rows;
     for (const row of hashRows) {
-      // Validate names structurally rather than against today's bootstrap set:
-      // retiring a seeded file must not make an existing attestation unreadable.
       if (
         !isSafeWorkspaceAttestationFilename(row.filename) ||
         !SHA256_HEX_PATTERN.test(row.sha256)
@@ -347,8 +333,6 @@ export function replaceWorkspaceAttestationInDatabase(
   const sortedHashes = [...params.generatedHashes.entries()].toSorted(([left], [right]) =>
     left.localeCompare(right),
   );
-  // Capture the comparison clock only after BEGIN IMMEDIATE acquires the
-  // writer lock, so a newer committed row cannot look future-dated.
   const updatedAtMs = params.nowMs ?? Date.now();
   const resolution = resolveWorkspaceIdentityFromDatabase({
     workspaceDir: params.workspaceDir,
@@ -372,7 +356,6 @@ export function replaceWorkspaceAttestationInDatabase(
   }
   const kysely = getNodeSqliteKysely<WorkspaceStateDatabase>(database.db);
   const values = {
-    // Heals the NULL path on adopted legacy orphan attestation rows.
     workspace_path: identity.workspacePath,
     attested_at_ms: params.attestedAtMs,
     attestation_updated_at_ms: updatedAtMs,
@@ -492,8 +475,6 @@ export function recentWorkspaceAttestation(
     return undefined;
   }
   const ageMs = nowMs - attestation.attestedAtMs;
-  // Clock rollback must not turn disappearance protection into permission to
-  // reseed. A healthy workspace refreshes the future-dated row below.
   if (ageMs > WORKSPACE_ATTESTATION_RECENT_MS) {
     return undefined;
   }

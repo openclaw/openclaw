@@ -207,9 +207,10 @@ installed version.
 ## Video generation
 
 The same plugin and `ZAI_API_KEY` (or `Z_AI_API_KEY`) support the
-[video generation tool](/tools/video-generation) with `zai/cogvideox-3`.
-It accepts text prompts or one PNG/JPEG image, including local files sent
-as data URIs (maximum 5 MB). Video references are unsupported.
+[video generation tool](/tools/video-generation) with `zai/cogvideox-3` by default.
+Other Z.AI video model ids go out unchanged; Z.AI's own error reaches you if it
+does not serve one. It accepts text prompts or one PNG/JPEG image, including
+local files sent as data URIs (maximum 5 MB). Video references are unsupported.
 
 Durations normalize to 5 or 10 seconds. Size and aspect-ratio hints map to
 the nearest supported size: `1280x720`, `720x1280`, `1024x1024`,

@@ -1,14 +1,8 @@
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
 
-/** Captured logical/store identity. Incarnation is evidence, never live authorization. */
 export type SessionTarget = Readonly<{
   storeScope: string;
-  /** Prepared storage observation only; never scheduling identity or live authority. */
   physicalStorePath?: string;
-  /**
-   * Reader topology: maps a store locator to its physical stores. A reader may hold the
-   * physical path while a controller holds the locator; lookup only, never bound to an owner.
-   */
   physicalPaths?: (locator: string, agentId?: string) => readonly string[];
   sessionKey: string;
   aliases: readonly string[];
@@ -16,7 +10,6 @@ export type SessionTarget = Readonly<{
   incarnation: string | undefined;
 }>;
 
-/** Matches the physical and agent owner dimensions of two captured targets. */
 export function sessionTargetOwnersMatch(a: SessionTarget, b: SessionTarget): boolean {
   const physicalPaths = a.physicalPaths ?? b.physicalPaths;
   const storesMatch =
@@ -64,7 +57,6 @@ export function captureSessionTarget(params: {
   });
 }
 
-/** Adapter input for physical owners that already captured their complete identity set. */
 export type IdentityTarget = {
   scope: string;
   identities: Iterable<string | undefined>;

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -66,8 +66,8 @@ first_hop_timing() {
   printf 'first-hop timing: %s %ss\n' "$1" "$((SECONDS - $2))"
 }
 
-# Shipped extended-stable updaters refuse explicit --tag targets on their
-# inferred channel, so a tag update first selects stable as an operator would.
+
+
 update_channel_args() {
   local version version_pattern='^[1-9][0-9]{3}\.([1-9]|1[0-2])\.([1-9][0-9]*)$'
   version="$(node -p 'require(process.argv[1]).version' "$(package_root)/package.json")"
@@ -84,10 +84,12 @@ run_update() {
     update_args+=("$arg")
   done < <(update_channel_args)
   cp "$(package_root)/package.json" "$output-source-package.json"
-  printf '%q ' env "PATH=$PATH" "npm_config_prefix=$npm_config_prefix" openclaw \
+  printf '%q ' env "PATH=$PATH" "npm_config_prefix=$npm_config_prefix" \
+    "OPENCLAW_UPDATE_PACKAGE_SPEC=$target" openclaw \
     update "${update_args[@]}" "--tag=$target" --json >"$output-command.txt"
   printf '\n' >>"$output-command.txt"
-  openclaw update "${update_args[@]}" "--tag=$target" --json \
+  OPENCLAW_UPDATE_PACKAGE_SPEC="$target" \
+    openclaw update "${update_args[@]}" "--tag=$target" --json \
     >"$output.stdout" 2>"$output.stderr" || update_status="$?"
   printf '%s\n' "$update_status" >"$output.exit"
   node - "$output.stdout" <<'TIMINGS'
@@ -208,11 +210,41 @@ record_residue() {
 
 assert_no_residue() {
   local file="$1"
-  if [ -s "$file" ]; then
+  shift
+  if [ ! -s "$file" ]; then
+    return 0
+  fi
+  if [ "$#" -eq 0 ]; then
     echo "update left transaction residue" >&2
     cat "$file" >&2
     return 1
   fi
+  openclaw update cleanup --dry-run --json >"$file-cleanup.json" 2>"$file-cleanup.stderr" || return "$?"
+  node --input-type=module - "$file" "$@" <<'RESIDUE'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { assertCompletedUpdate, assertTerminalUpdateReceipt } from "./scripts/lib/update-receipt.mjs";
+const [file, ...receipts] = process.argv.slice(2);
+const completedRuns = new Set(receipts.map(receipt => {
+  const raw = fs.readFileSync(receipt, "utf8");
+  const result = JSON.parse(raw.slice(raw.indexOf("{")));
+  assertCompletedUpdate(result);
+  const run = result.run ?? result;
+  assertTerminalUpdateReceipt(run, "succeeded");
+  return run.runId;
+}));
+const cleanup = JSON.parse(fs.readFileSync(`${file}-cleanup.json`, "utf8"));
+assert.equal(cleanup.dryRun, true);
+assert.equal(cleanup.status, "preview");
+const retained = new Set(cleanup.artifacts.filter(item =>
+  item.kind === "database-snapshot" && item.outcome === "protected" &&
+  item.reason === "awaiting-later-verified-update" &&
+  item.runs.length === 1 && completedRuns.has(item.runs[0])
+).map(item => item.path));
+const residue = fs.readFileSync(file, "utf8").trim().split("\n");
+assert.deepEqual(residue.filter(entry => !retained.has(entry)), [], "update left transaction residue");
+console.log("Retained current update database snapshots:", residue);
+RESIDUE
 }
 
 wait_service_active() {
@@ -270,8 +302,8 @@ setup_lane() {
   first_hop_timing "$lane install" "$install_started"
   openclaw --version >"$ARTIFACT_DIR/$lane-source-version.txt"
   assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json"
-  # This lane owns a synthetic service outside a delegated unit cgroup. Keep
-  # process-group custody here; the survivor membership lanes cover cgroup stops.
+
+
   install_update_restart_systemctl_shim absent
   openclaw config set gateway.mode local >"$ARTIFACT_DIR/$lane-config.log" 2>&1
   openclaw config set gateway.port "$port" >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
@@ -304,10 +336,10 @@ PLUGIN_CONFIG
   wait_service_active
   cp "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE" "$ARTIFACT_DIR/$lane-before.pid"
   record_service_state "$ARTIFACT_DIR/$lane-service-before.txt"
+  openclaw_e2e_wait_gateway_ready \
+    "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" \
+    "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG" 300 "$port"
   if [ "$missing_path" = "1" ]; then
-    openclaw_e2e_wait_gateway_ready \
-      "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" \
-      "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_DAEMON_LOG" 300 "$port"
     node scripts/e2e/lib/upgrade-survivor/missing-load-path.mjs missing-load-path unavailable
   fi
   first_hop_timing "$lane setup" "$started"
@@ -364,15 +396,21 @@ run_positive_hops() {
   local lane=positive
   openclaw_prepublish_plugin_registry_run_published setup_lane "$lane" 18792
   local previous_pid current_pid hop target assert_started route=""
+  local completed_receipts=()
   local service_pids
   service_pids=("$(cat "$ARTIFACT_DIR/$lane-before.pid")")
+  local first_target="$CANDIDATE_PACKAGE" bridge_free
+  bridge_free="$(node -p 'require(process.argv[1]).bridgeFreeFirstHop === true' "$ARTIFACT_DIR/source.json")"
+  if [ "$bridge_free" = true ]; then
+    first_target="$NEGATIVE_PACKAGE"
+  fi
   local hops=(first second)
   if [ "$ADMISSION_PROTOCOL" = "1" ]; then
     hops+=(unsupported-admission)
   fi
   for hop in "${hops[@]}"; do
     case "$hop" in
-      first) target="$CANDIDATE_PACKAGE" ;;
+      first) target="$first_target" ;;
       second) target="$FUTURE_PACKAGE" ;;
       unsupported-admission) target="$UNSUPPORTED_ADMISSION_PACKAGE" ;;
     esac
@@ -386,7 +424,7 @@ run_positive_hops() {
       wait_service_active
       [ "$(cat "$OPENCLAW_UPGRADE_SURVIVOR_SYSTEMCTL_SHIM_PID_FILE")" = "$previous_pid" ] || return 1
       record_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
-      assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
+      assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt" "${completed_receipts[@]}"
       record_service_state "$ARTIFACT_DIR/$lane-service-after-$hop.txt"
       continue
     fi
@@ -415,8 +453,9 @@ run_positive_hops() {
       echo "$hop hop reported a missing runtime import" >&2
       return 1
     fi
+    completed_receipts+=("$ARTIFACT_DIR/$lane-$hop.stdout")
     record_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
-    assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt"
+    assert_no_residue "$ARTIFACT_DIR/$lane-$hop-transaction-residue.txt" "${completed_receipts[@]}"
     record_service_state "$ARTIFACT_DIR/$lane-service-after-$hop.txt"
     service_pids+=("$current_pid")
     if [ "$hop" = first ]; then
@@ -457,12 +496,12 @@ run_missing_path_admission() {
     2>"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/missing-load-path/doctor-lint.err" || lint_exit=$?
   [ "$lint_exit" -eq 1 ]
   node scripts/e2e/lib/upgrade-survivor/missing-load-path.mjs missing-load-path post-doctor
-  # Standalone Doctor can restart an offline service; join it before hashing profile artifacts.
+
   systemctl --user stop openclaw-gateway.service
   node scripts/e2e/lib/upgrade-survivor/update-admission-entry-probe.mjs \
     "$(package_root)" "$ARTIFACT_DIR/$lane-entry-probe.json" "$route"
   record_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt"
-  assert_no_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt"
+  assert_no_residue "$ARTIFACT_DIR/$lane-transaction-residue.txt" "$ARTIFACT_DIR/$lane-update.stdout"
   stop_lane
   first_hop_timing "$lane assertions" "$assert_started"
   first_hop_timing "$lane total" "$started"

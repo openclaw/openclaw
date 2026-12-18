@@ -70,13 +70,8 @@ suite.define(() => {
         const selectWorker = page
           .locator(".systems-sidebar")
           .getByRole("button", { name: /Cloud worker/ });
-        await selectWorker.click();
-        const detailsButton = page
-          .locator(".systems-toolbar")
-          .getByRole("button", { name: "Details" });
-        const details = page.getByRole("complementary", { name: "Details" });
-        const attachments = details.getByRole("listitem");
-        const openDetails = () => detailsButton.click();
+        const related = page.getByRole("region", { name: "Related sessions" });
+        const titles = related.locator(".systems-session-link__title");
         const countRequests = async () => {
           const requests = await gateway.getRequests();
           return {
@@ -89,28 +84,32 @@ suite.define(() => {
             ).length,
           };
         };
+        await selectWorker.waitFor();
         const before = await countRequests();
-        await openDetails();
-        await details.getByText(sessionId, { exact: true }).waitFor();
+        await selectWorker.click();
+        // Before the roster arrives, both recorded attachments show their full IDs.
+        await related.getByText(sessionId, { exact: true }).waitFor();
+        await related.getByText(missingId, { exact: true }).waitFor();
         expect(await countRequests()).toEqual(before);
 
         await gateway.setMethodDelay("sessions.list", null);
         await gateway.setMethodDelay("sessions.subscribe", null);
-        const link = details.locator(".systems-session-link");
+        const link = related.locator("a.systems-session-link");
         await link.waitFor();
         const named = await countRequests();
-        const labels = await attachments.allTextContents();
-        const related = await link.locator("strong").textContent();
-        await details.getByRole("button", { name: "Close details" }).click();
-        await openDetails();
+        const labels = await titles.allTextContents();
+        await page
+          .locator(".systems-sidebar")
+          .getByRole("button", { name: /Command center/ })
+          .click();
+        await related.waitFor({ state: "detached" });
+        await selectWorker.click();
         await link.waitFor();
         expect(await countRequests()).toEqual(named);
         expect(named.lookups).toBe(0);
         expect(await link.getAttribute("href")).toBe(controlUiSessionPath(key));
-        expect({ labels, related }).toEqual({
-          labels: ["Release notes review", missingId],
-          related: "Release notes review",
-        });
+        // The live match resolves to its name; the other worker's session keeps its recorded ID.
+        expect(labels).toEqual(["Release notes review", missingId]);
       },
     );
   });

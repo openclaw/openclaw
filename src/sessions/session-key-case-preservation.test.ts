@@ -21,7 +21,6 @@ const entry = (to: string, updatedAt: number, threadId?: string): SessionEntry =
   delivery: normalizeSessionDeliveryState({ context: { channel: "matrix", to, threadId } }),
 });
 
-// Regressions: #75670 (Matrix room IDs), #82853 (Signal groups), #87366 (aliases).
 const ROOM_A = "!MixedRoomAbCdEf:example.org";
 const EVENT = "$EvMixedCaseAbCdEfGhIjKlMnOpQrStUvWxYz0";
 
@@ -86,7 +85,7 @@ it.each([
 it("does NOT collapse a case-distinct sibling room (different real room, not an alias)", () => {
   const store: Record<string, SessionEntry> = {
     [ROOM_MIXED_KEY]: entry("room:!MixedRoomAbCdEf:example.org", 100),
-    [ROOM_LOWER_KEY]: entry("room:!mixedroomabcdef:example.org", 999), // distinct + fresher
+    [ROOM_LOWER_KEY]: entry("room:!mixedroomabcdef:example.org", 999),
   };
   const r = resolveSessionStoreEntryCore({ store, sessionKey: ROOM_MIXED_KEY });
   expect(r).toMatchObject({ normalizedKey: ROOM_MIXED_KEY, legacyKeys: [] });

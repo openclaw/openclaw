@@ -3,8 +3,10 @@ import { formatInboundMediaUnavailableText } from "openclaw/plugin-sdk/channel-i
 import { isRecentOutboundMessageIdentity } from "openclaw/plugin-sdk/channel-outbound";
 import type { ContextVisibilityMode } from "openclaw/plugin-sdk/config-contracts";
 import { parseDateStringTimestampMs } from "openclaw/plugin-sdk/number-runtime";
+import { createChannelHistoryWindow } from "openclaw/plugin-sdk/reply-history";
 import { danger } from "openclaw/plugin-sdk/runtime-env";
 import { getGuildMember, Message, MessageType } from "../internal/discord.js";
+import type { DiscordHistoryEditWindow } from "./history-edits.js";
 import {
   createDiscordHistorySenderProvenance,
   filterDiscordHistoryEntriesForContext,
@@ -17,7 +19,7 @@ import {
 } from "./message-handler.preflight-helpers.js";
 import { resolveDiscordPreflightPluralKitInfo } from "./message-handler.preflight-pluralkit.js";
 import type { DiscordMessagePreflightContext } from "./message-handler.preflight.types.js";
-import { resolveDiscordMessageHistoryText } from "./message-text.js";
+import { formatDiscordMessageHistoryText, resolveDiscordMessageText } from "./message-text.js";
 import { resolveDiscordSenderIdentity } from "./sender-identity.js";
 
 type HistoryMessage = APIMessage & {
@@ -25,30 +27,35 @@ type HistoryMessage = APIMessage & {
   member?: Pick<APIGuildMember, "roles" | "nick">;
 };
 
-/** Fetch a physical recent window, never walking older pages to refill filtered rows. */
 export async function recoverDiscordChannelHistory(params: {
   ctx: DiscordMessagePreflightContext;
   sessionStartedAt?: number;
   isCurrent: () => boolean;
   mode: ContextVisibilityMode;
   isSenderAllowed: Parameters<typeof filterDiscordHistoryEntriesForContext>[0]["isSenderAllowed"];
-}): Promise<DiscordHistoryEntry[]> {
+  historyEdits?: DiscordHistoryEditWindow;
+}): Promise<{
+  entries: DiscordHistoryEntry[];
+  capturedEntries: ReturnType<
+    ReturnType<typeof createChannelHistoryWindow<DiscordHistoryEntry>>["capture"]
+  >;
+}> {
   const { ctx, isCurrent } = params;
   if (ctx.historyLimit <= 0 || !isCurrent()) {
-    return [];
+    return { entries: [], capturedEntries: [] };
   }
   const excludedIds = new Set([ctx.message.id, ...(ctx.sourceMessageIds ?? [])]);
   if (ctx.canonicalMessageId) {
     excludedIds.add(ctx.canonicalMessageId);
   }
-  // Batch originals already appear in the current body; budget their physical rows without
-  // allowing policy exclusions to turn this into an unbounded search for matching senders.
   let remaining = ctx.historyLimit + excludedIds.size - 1;
   let before = ctx.message.id;
   const triggerTimestamp = parseDateStringTimestampMs(ctx.message.timestamp);
   const guildId = ctx.data.guild?.id ?? ctx.data.guild_id;
   const cachedMedia = new Map(
-    (ctx.guildHistories.get(ctx.messageChannelId) ?? []).map((entry) => [entry.messageId, entry]),
+    createChannelHistoryWindow({ historyMap: ctx.guildHistories })
+      .capture({ historyKey: ctx.messageChannelId, limit: ctx.historyLimit })
+      .map((recording) => [recording.entry.messageId, { entry: recording.entry, recording }]),
   );
   const members = new Map<string, Pick<APIGuildMember, "roles" | "nick">>();
   const roleAllowList = ctx.channelConfig?.roles ?? ctx.guildInfo?.roles ?? [];
@@ -61,12 +68,11 @@ export async function recoverDiscordChannelHistory(params: {
         limit,
       })) as APIMessage[]; // SAFETY: Discord's list-messages route returns APIMessage[].
       if (!isCurrent()) {
-        return [];
+        return { entries: [], capturedEntries: [] };
       }
       const window = page.slice(0, limit);
       remaining -= window.length;
-      for (const raw of window) {
-        const row: HistoryMessage = raw;
+      const candidates = window.flatMap((row: HistoryMessage) => {
         const timestamp = parseDateStringTimestampMs(row.timestamp);
         if (
           row.channel_id !== ctx.messageChannelId ||
@@ -82,11 +88,12 @@ export async function recoverDiscordChannelHistory(params: {
           row.type === MessageType.ContextMenuCommand ||
           row.author.id === ctx.botUserId
         ) {
-          continue;
+          return [];
         }
         excludedIds.add(row.id);
         const message = new Message(ctx.client, row);
-        let body = resolveDiscordMessageHistoryText(message, { includeForwarded: true });
+        const quoteBody = resolveDiscordMessageText(message, { includeForwarded: true });
+        const body = formatDiscordMessageHistoryText(message, quoteBody);
         if (
           !body ||
           isRecentOutboundMessageIdentity({
@@ -107,8 +114,42 @@ export async function recoverDiscordChannelHistory(params: {
             text: body,
           })
         ) {
-          continue;
+          return [];
         }
+        const mediaIds = resolveDiscordHistoryMediaIds(message);
+        const cached = cachedMedia.get(row.id)?.entry;
+        const media =
+          mediaIds.length > 0 &&
+          cached?.mediaIds?.length === mediaIds.length &&
+          cached.mediaIds.every((id, index) => id === mediaIds[index])
+            ? cached.media
+            : undefined;
+        const withMediaNotice = (text: string) =>
+          mediaIds.length > (media?.length ?? 0)
+            ? formatInboundMediaUnavailableText({
+                body: text,
+                notice: "[discord historical attachment unavailable]",
+              })
+            : text;
+        const initial = withMediaNotice(body);
+        const read = params.historyEdits?.track(
+          message,
+          {
+            quoteBody,
+            historyBody: initial,
+            historyWithoutCaption: withMediaNotice(formatDiscordMessageHistoryText(message, "")),
+          },
+          (edited) => {
+            const editedCaption = resolveDiscordMessageText(edited, { includeForwarded: true });
+            return {
+              quoteBody: editedCaption,
+              historyBody: withMediaNotice(formatDiscordMessageHistoryText(edited, editedCaption)),
+            };
+          },
+        );
+        return [{ row, message, timestamp, initial, read, media }];
+      });
+      for (const { row, message, timestamp, initial, read, media } of candidates) {
         const needsPluralKitLookup = Boolean(
           ctx.discordConfig?.pluralkit?.enabled && message.webhookId,
         );
@@ -121,7 +162,7 @@ export async function recoverDiscordChannelHistory(params: {
             })
           : null;
         if (needsPluralKitLookup && !isCurrent()) {
-          return [];
+          return { entries: [], capturedEntries: [] };
         }
         const sender = resolveDiscordSenderIdentity({
           author: message.author!,
@@ -140,7 +181,7 @@ export async function recoverDiscordChannelHistory(params: {
           if (!member) {
             member = await getGuildMember(ctx.client.rest, guildId, row.author.id);
             if (!isCurrent()) {
-              return [];
+              return { entries: [], capturedEntries: [] };
             }
             members.set(row.author.id, member);
           }
@@ -149,25 +190,11 @@ export async function recoverDiscordChannelHistory(params: {
           sender,
           memberRoleIds: member?.roles ?? [],
         });
-        const mediaIds = resolveDiscordHistoryMediaIds(message);
-        const cached = cachedMedia.get(row.id);
-        // Native identity validates only the disposable media projection. Never copy cached
-        // text, sender policy, or media whose attachment/sticker set changed after an edit.
-        const media =
-          mediaIds.length > 0 &&
-          cached?.mediaIds?.length === mediaIds.length &&
-          cached.mediaIds.every((id, index) => id === mediaIds[index])
-            ? cached.media
-            : undefined;
-        if (mediaIds.length > (media?.length ?? 0)) {
-          body = formatInboundMediaUnavailableText({
-            body,
-            notice: "[discord historical attachment unavailable]",
-          });
-        }
         entries.push({
           sender: sender.label,
-          body,
+          get body() {
+            return read?.() ?? initial;
+          },
           timestamp,
           messageId: row.id,
           senderProvenance,
@@ -186,17 +213,24 @@ export async function recoverDiscordChannelHistory(params: {
       before = nextBefore;
     }
     if (!isCurrent()) {
-      return [];
+      return { entries: [], capturedEntries: [] };
     }
-    return filterDiscordHistoryEntriesForContext({
+    const selectedEntries = filterDiscordHistoryEntriesForContext({
       entries: entries.toReversed(),
       mode: params.mode,
       isSenderAllowed: params.isSenderAllowed,
     }).slice(-ctx.historyLimit);
+    return {
+      entries: selectedEntries,
+      capturedEntries: selectedEntries.flatMap((entry) => {
+        const cached = cachedMedia.get(entry.messageId);
+        return cached ? [cached.recording] : [];
+      }),
+    };
   } catch (error) {
     ctx.runtime.error(
       danger(`discord: recent history omitted for ${ctx.messageChannelId}: ${String(error)}`),
     );
-    return [];
+    return { entries: [], capturedEntries: [] };
   }
 }

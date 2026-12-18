@@ -26,6 +26,7 @@ import {
   completeMcpOAuthAuthorization,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
+  readMcpOAuthCredentialsStatuses,
   resolveMcpOAuthAccessToken as resolveToken,
   startMcpOAuthAuthorization,
 } from "./mcp-oauth.js";
@@ -42,6 +43,8 @@ import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 const authMock = vi.hoisted(() => vi.fn());
 const ROTATED_ACCESS = "gateway-token";
+// The MCP SDK stamps every credential it saves with its issuer.
+const ISSUER = "https://auth.example.com";
 const REMOTE_IDENTITY = operatorMcpOAuthIdentity("Remote Docs", "https://mcp.example.com/mcp");
 const CALENDLY_IDENTITY = operatorMcpOAuthIdentity("Calendly", "https://mcp.calendly.com/");
 const metadataUrl = () => new URL("https://mcp.example.com/.well-known/oauth-protected-resource");
@@ -92,11 +95,11 @@ function sendOAuthJson(response: ServerResponse, body: unknown, status = 200): v
   response.end(JSON.stringify(body));
 }
 
-/** `inject` puts server-controlled text into the authorize query or a registration error. */
 async function startAuthorizationServer(inject?: {
   authorizeQuery?: string;
   registerError?: string;
 }) {
+  const registrations: unknown[] = [];
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     const url = new URL(request.url ?? "/", issuer);
     if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
@@ -128,6 +131,7 @@ async function startAuthorizationServer(inject?: {
         );
       }
       const metadata = JSON.parse(await readOAuthBody(request)) as Record<string, unknown>;
+      registrations.push(metadata);
       return sendOAuthJson(response, { ...metadata, client_id: "fixture-client" }, 201);
     }
     if (url.pathname === "/token" && request.method === "POST") {
@@ -161,6 +165,7 @@ async function startAuthorizationServer(inject?: {
   const issuer = `http://127.0.0.1:${address.port}`;
   return {
     issuer,
+    registrations,
     close: () =>
       new Promise<void>((resolve) => {
         server.close(() => resolve());
@@ -180,7 +185,7 @@ vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
 }));
 
 function makeTokens(access_token: string, refresh_token: string, expires_in = 3600) {
-  return { access_token, refresh_token, token_type: "Bearer", expires_in };
+  return { access_token, refresh_token, token_type: "Bearer", expires_in, issuer: ISSUER };
 }
 
 async function authorize(provider: OAuthClientProvider) {
@@ -244,7 +249,6 @@ describe("MCP OAuth provider", () => {
       try {
         const url = `${fixture.issuer}/mcp`;
         const { storeKey } = operatorMcpOAuthIdentity("docs", url);
-        // Signed in earlier by the offline CLI loopback; its last refresh outcome is unknown.
         const saved = {
           tokens: { access_token: "synthetic-access", refresh_token: "r", token_type: "Bearer" },
           clientInformation: {
@@ -263,7 +267,6 @@ describe("MCP OAuth provider", () => {
         const authorizationUrl = new URL(link.authorizationUrl);
         expect(authorizationUrl.searchParams.get("client_id")).toBe("fixture-client");
         expect(authorizationUrl.searchParams.get("redirect_uri")).toBe(link.redirectUrl);
-        // An abandoned link leaves the saved tokens and their sign-in requirement in place.
         expect(await readStoreFor(storeKey)).toMatchObject({
           tokens: saved.tokens,
           refreshClaim: saved.refreshClaim,
@@ -284,6 +287,87 @@ describe("MCP OAuth provider", () => {
       }
     },
   );
+
+  itWithHome("replaces credentials saved without an issuer through a new sign-in", async () => {
+    const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
+      "@modelcontextprotocol/client",
+    );
+    authMock.mockImplementation(realAuth);
+    const fixture = await startAuthorizationServer();
+    try {
+      const url = `${fixture.issuer}/mcp`;
+      const identity = operatorMcpOAuthIdentity("docs", url);
+      // Saved before the SDK stamped issuers: unexpired and refreshable, but unbound.
+      seedMcpOAuthStoreForTest(identity.storeKey, {
+        tokens: {
+          access_token: "legacy-access",
+          refresh_token: "legacy-refresh",
+          token_type: "Bearer",
+        },
+        tokenExpiresAt: Date.now() + 600_000,
+        clientInformation: { client_id: "legacy-client", client_secret: "legacy-secret" },
+      });
+      await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toEqual({
+        state: "requires-authorization",
+      });
+      const cfg: OpenClawConfig = {
+        gateway: { port: 18790 },
+        mcp: { servers: { docs: { url, auth: "oauth" } } },
+      };
+
+      const link = await startOperatorMcpOAuthLink({ cfg, serverName: "docs" });
+      assert(link.status === "redirect", "expected a sign-in link");
+      const authorizationUrl = new URL(link.authorizationUrl);
+      expect(authorizationUrl.searchParams.get("client_id")).toBe("fixture-client");
+      expect(fixture.registrations).toHaveLength(1);
+      const callbackUrl = new URL(link.redirectUrl);
+      callbackUrl.searchParams.set("state", authorizationUrl.searchParams.get("state")!);
+      callbackUrl.searchParams.set("code", authorizationCode(link.authorizationUrl));
+      await expect(
+        completeOperatorMcpOAuthLink({ cfg, serverName: "docs", callbackUrl: callbackUrl.href }),
+      ).resolves.toBe("authorized");
+
+      expect(await readStoreFor(identity.storeKey)).toMatchObject({
+        clientInformation: { client_id: "fixture-client", issuer: fixture.issuer },
+        tokens: { refresh_token: "fixture-refresh", issuer: fixture.issuer },
+      });
+      await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toMatchObject({
+        state: "authorized",
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  itWithHome("registers with OpenClaw's logo and homepage", async () => {
+    const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
+      "@modelcontextprotocol/client",
+    );
+    authMock.mockImplementation(realAuth);
+    const fixture = await startAuthorizationServer();
+    try {
+      const cfg: OpenClawConfig = {
+        gateway: { port: 18790 },
+        mcp: { servers: { docs: { url: `${fixture.issuer}/mcp`, auth: "oauth" } } },
+      };
+      const link = await startOperatorMcpOAuthLink({ cfg, serverName: "docs" });
+      assert(link.status === "redirect", "expected a sign-in link");
+      expect(fixture.registrations).toEqual([
+        {
+          client_name: "OpenClaw MCP",
+          client_uri: "https://openclaw.ai",
+          logo_uri: "https://openclaw.ai/apple-touch-icon.png",
+          redirect_uris: ["http://127.0.0.1:18790/oauth/mcp/callback"],
+          grant_types: ["authorization_code", "refresh_token"],
+          response_types: ["code"],
+          token_endpoint_auth_method: "none",
+          application_type: "native",
+        },
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
 
   itWithHome("keeps server-controlled text out of the model-visible connect result", async () => {
     const { auth: realAuth } = await vi.importActual<typeof import("@modelcontextprotocol/client")>(
@@ -340,7 +424,6 @@ describe("MCP OAuth provider", () => {
       await expect(missingToken({ mcp: { servers: { "Remote Docs": { url } } } })).rejects.toThrow(
         `MCP server "Remote Docs" requires OAuth authorization. ${loginInstruction}`,
       );
-      // Plugin-declared servers are not listed in Settings → MCP; they sign in from their plugin page.
       await expect(missingToken({})).rejects.toThrow(
         `MCP server "Remote Docs" requires OAuth authorization. Select Connect on the plugin's page in Settings, or from the Gateway's terminal: run openclaw mcp login 'Remote Docs' (works while the Gateway runs), or ask the agent to connect in a direct chat.`,
       );
@@ -449,7 +532,7 @@ describe("MCP OAuth provider", () => {
     });
   });
 
-  itWithHome("refreshes Doctor imports using the persisted challenge", async () => {
+  itWithHome("refreshes using the persisted challenge", async () => {
     const storeKey = REMOTE_IDENTITY.storeKey;
     const resourceMetadataUrl = metadataUrl();
     await saveTokens(makeTokens("legacy-access", "legacy-refresh"));
@@ -526,9 +609,13 @@ describe("MCP OAuth provider", () => {
 
   itWithHome("stores tokens only in permission-restricted SQLite", async (home) => {
     await withProvider(async (provider) => {
-      await provider.saveTokens({ access_token: "access", token_type: "Bearer" });
+      await provider.saveTokens({ access_token: "access", token_type: "Bearer", issuer: ISSUER });
 
-      expect(await provider.tokens()).toEqual({ access_token: "access", token_type: "Bearer" });
+      expect(await provider.tokens()).toEqual({
+        access_token: "access",
+        token_type: "Bearer",
+        issuer: ISSUER,
+      });
     });
 
     const databasePath = resolveOpenClawStateSqlitePath();
@@ -549,6 +636,9 @@ describe("MCP OAuth provider", () => {
     await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY)).resolves.toEqual({
       state: "unauthenticated",
     });
+    await expect(readMcpOAuthCredentialsStatuses([REMOTE_IDENTITY])).resolves.toEqual([
+      { state: "unauthenticated" },
+    ]);
     expect(await countMcpOAuthPrincipals(REMOTE_IDENTITY)).toBe(0);
     await expect(fs.stat(resolveOpenClawStateSqlitePath())).rejects.toMatchObject({
       code: "ENOENT",
@@ -561,9 +651,34 @@ describe("MCP OAuth provider", () => {
     ).toBeUndefined();
   });
 
+  it("requires sign-in at the runtime freshness cutoff only when the grant cannot refresh", async () => {
+    const tokens = { access_token: "fixture-access", token_type: "Bearer", issuer: ISSUER };
+    const tokenExpiresAt = 1_000_000;
+    using now = vi.spyOn(Date, "now").mockReturnValue(tokenExpiresAt - 600_000);
+    const status = (refresh_token?: string) =>
+      readMcpOAuthCredentialsStatus(REMOTE_IDENTITY, {
+        tokens: { ...tokens, refresh_token },
+        tokenExpiresAt,
+      });
+    await expect(status()).resolves.toEqual({ state: "authorized", expiresAt: tokenExpiresAt });
+    now.mockReturnValue(tokenExpiresAt - 30_001);
+    await expect(status()).resolves.toEqual({ state: "authorized", expiresAt: tokenExpiresAt });
+    now.mockReturnValue(tokenExpiresAt - 30_000);
+    await expect(status()).resolves.toEqual({ state: "requires-authorization" });
+    now.mockReturnValue(tokenExpiresAt - 15_000);
+    await expect(status()).resolves.toEqual({ state: "requires-authorization" });
+    await expect(status("fixture-refresh")).resolves.toEqual({
+      state: "authorized",
+      expiresAt: tokenExpiresAt,
+    });
+    await expect(readMcpOAuthCredentialsStatus(REMOTE_IDENTITY, { tokens })).resolves.toEqual({
+      state: "authorized",
+    });
+  });
+
   itWithHome("fails closed when canonical token expiry has no token state", async () => {
     await withProvider(async (provider) => {
-      await provider.saveTokens({ access_token: "access", token_type: "Bearer" });
+      await provider.saveTokens({ access_token: "access", token_type: "Bearer", issuer: ISSUER });
       const storeKey = REMOTE_IDENTITY.storeKey;
       openOpenClawStateDatabase()
         .db.prepare("UPDATE mcp_oauth_stores SET store_json = ? WHERE store_key = ?")

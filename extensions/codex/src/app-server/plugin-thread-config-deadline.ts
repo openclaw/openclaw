@@ -2,7 +2,6 @@ import {
   AgentHarnessPreflightError,
   type EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-/** Enforces one bounded startup budget across Codex plugin config discovery. */
 import {
   defaultCodexAppInventoryCache,
   resolveCodexPluginThreadAppCacheKey,
@@ -69,14 +68,12 @@ class CodexPluginThreadConfigDeadlineError extends Error {
   }
 }
 
-/** Resolves the plugin policy state reused throughout app-server startup. */
 export function resolveCodexPluginThreadConfigStartupPolicy(params: {
   pluginConfig: CodexPluginConfig;
   nativeToolSurfaceEnabled: boolean;
   hostedAppsSupported?: boolean;
   scheduledRuntimeAuthority?: EmbeddedRunAttemptParams["scheduledRuntimeAuthority"];
 }) {
-  // Restricted runs disable the native apps feature without inventory discovery.
   const pluginThreadConfigPluginConfig =
     params.hostedAppsSupported !== false &&
     (params.nativeToolSurfaceEnabled || params.scheduledRuntimeAuthority)
@@ -101,7 +98,6 @@ export function resolveCodexPluginThreadConfigStartupPolicy(params: {
   };
 }
 
-/** Builds plugin config without allowing sequential RPC timeouts to consume the turn. */
 async function buildCodexPluginThreadConfigWithinDeadline(
   params: BuildCodexPluginThreadConfigWithinDeadlineParams,
 ): Promise<CodexPluginThreadConfig> {
@@ -109,23 +105,19 @@ async function buildCodexPluginThreadConfigWithinDeadline(
     params;
   signal.throwIfAborted();
   const timeoutMs = resolveCodexPluginThreadConfigTimeoutMs(requestTimeoutMs);
-  // One deadline owns the whole config build; every RPC gets only the remaining
-  // budget so discovery cannot consume one full request timeout per call.
-  // Use the monotonic clock so NTP adjustments or sleep resumes cannot stretch
-  // or shrink the budget while request timers (also monotonic) are in flight.
   const deadlineMs = performance.now() + timeoutMs;
+  const searchDeadlineMs = deadlineMs - timeoutMs / 2;
   let requestTimedOut = false;
   const boundedRequest: CodexPluginRuntimeRequest = async (method, requestParams) => {
-    const remainingTimeoutMs = deadlineMs - performance.now();
+    const search = method === "plugin/search";
+    const remainingTimeoutMs = (search ? searchDeadlineMs : deadlineMs) - performance.now();
     if (requestTimedOut || remainingTimeoutMs <= 0) {
       throw new CodexPluginThreadConfigDeadlineError();
     }
     try {
       return await request(method, requestParams, { timeoutMs: remainingTimeoutMs, signal });
     } catch (error) {
-      // Inventory readers absorb failures. Preserve timeout evidence before they
-      // turn it into missing apps, even if the monotonic clock trails the request timer.
-      requestTimedOut ||= isCodexPluginThreadConfigTimeoutError(error);
+      requestTimedOut ||= !search && isCodexPluginThreadConfigTimeoutError(error);
       throw error;
     }
   };
@@ -136,10 +128,10 @@ async function buildCodexPluginThreadConfigWithinDeadline(
       promise: (async () => {
         const config = await buildCodexPluginThreadConfig({
           ...buildParams,
+          searchDeadlineMs,
           request: boundedRequest,
         });
         const result = transform ? await transform(config, boundedRequest) : config;
-        // Inventory readers can absorb an RPC timeout into an unavailable result.
         if (requestTimedOut || performance.now() >= deadlineMs) {
           throw new CodexPluginThreadConfigDeadlineError();
         }
@@ -170,7 +162,6 @@ async function buildCodexPluginThreadConfigWithinDeadline(
   }
 }
 
-/** Captures fingerprint inputs before startup work and binds the provider at admission. */
 export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
   startupPolicy: ReturnType<typeof resolveCodexPluginThreadConfigStartupPolicy>;
   appCacheKey: string;
@@ -199,8 +190,6 @@ export function prepareCodexPluginThreadConfigStartupProvider(prepared: {
     const metadataCache = configuredMetadataCache ?? defaultCodexPluginMetadataCache;
     return {
       enabled: true,
-      // The bound context stores admitted apps only; native config owns excluded
-      // app IDs and tool/link overrides that can change between turns.
       requiresCurrentPolicyCheck: Boolean(policy.enabled || params.scheduledRuntimeAuthority),
       inputFingerprint,
       enabledPluginConfigKeys,

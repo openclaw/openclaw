@@ -1,7 +1,6 @@
 import * as format from "../format.ts";
 import { getLocale } from "./i18n.ts";
 
-// Existing formatters own formatting; Solid consumers also observe locale changes.
 function withLocale<Args extends unknown[], Result>(
   formatter: (...args: Args) => Result,
 ): (...args: Args) => Result {

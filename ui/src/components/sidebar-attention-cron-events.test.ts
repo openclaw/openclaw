@@ -19,7 +19,6 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  // Inbox startup also starts a nested composer-storage import.
   await vi.dynamicImportSettled();
 });
 
@@ -50,6 +49,13 @@ async function setup(selection?: ApplicationContext["agentSelection"]) {
     },
   };
 }
+
+it("marks only the opened automation result as read", async () => {
+  await setup();
+  store!.markAutomationResultRead("incident", 1);
+  expect(store!.isAutomationResultRead("incident", 1)).toBe(true);
+  expect(store!.isAutomationResultRead("incident", 2)).toBe(false);
+});
 
 it("updates the automation failure indicator through a minute of cron publications without inventory rereads", async () => {
   const h = await setup();

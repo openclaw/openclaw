@@ -1,4 +1,3 @@
-// Copilot tests cover usage bridge plugin behavior.
 import { describe, expect, it } from "vitest";
 import { normalizeCopilotUsage } from "./usage-bridge.js";
 

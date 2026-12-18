@@ -369,7 +369,7 @@ object. Lobster validates the answer before continuing. Invalid JSON or an
 answer that does not match the schema leaves the checkpoint available for
 correction. A resume can return another question or approval request.
 
-This is a chat/tool interaction, not an Inbox card or form. The plugin does not
+This is a chat/tool interaction, not a **Notifications** card or form. The plugin does not
 list pending checkpoints; retain the returned token to resume later. As with
 approval tokens, possession of an input token permits resume by a caller allowed
 to use the tool; tokens are not bound to an OpenClaw user or session.
@@ -408,7 +408,16 @@ pointer to that state, not the full pipeline state.
 - **No secrets** - Lobster doesn't manage OAuth; it calls OpenClaw tools that
   do.
 - **Sandbox-aware** - disabled when the tool context is sandboxed.
+- **Runs its own commands** - enabling Lobster and allowing the `lobster` tool
+  lets the model run the shell commands in its pipelines on the Gateway host.
+  Exec approvals, `tools.exec`, and the exec rules of
+  [session permission modes](/gateway/permission-modes) apply to the `exec`
+  tool, not to Lobster. To keep an agent from running commands, leave `lobster`
+  out of its tool allowlist.
 - **Hardened** - timeouts and output caps enforced by the embedded runner.
+- **Cancellable** - stopping the agent turn or reaching its time limit stops
+  active workflow commands and prevents later steps from starting, including
+  when resuming a checkpoint. The workflow timeout still applies independently.
 
 ## Troubleshooting
 

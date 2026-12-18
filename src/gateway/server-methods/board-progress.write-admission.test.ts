@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   replaceSessionEntrySync,
@@ -10,7 +11,6 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -88,7 +88,6 @@ it.each([
         : undefined;
     const previousWidget = previous?.widgets[0];
     const database = openOpenClawAgentDatabase({ agentId: target.agentId });
-    // Only progress cards remain optional; their first-use DDL shares write admission.
     if (method === "progressCard.put") {
       database.db.exec("DROP TABLE session_progress_cards;");
     }
@@ -124,8 +123,7 @@ it.each([
             ? widget
             : { markdown: "admitted" }),
     };
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     const retiredError = new Error("request owner retired");
     const abortError = new Error("request closed");
@@ -183,15 +181,12 @@ it.each([
       extraHandlers: {
         ...handlers,
         [method]: async (invocation) => {
-          // Authorization may read through the same writer queue before handler entry.
           const { mutationRequest: pendingMutation } = await runOpenClawAgentWorkerWrite(
             database,
             async () => {
               const mutationRequest = Promise.resolve(handler(invocation));
-              // Observe early failure while reserved; the await below still propagates it.
               void mutationRequest.catch(() => {});
-              entered.resolve();
-              await release.promise;
+              await gate.hold();
               return { mutationRequest };
             },
           );
@@ -212,7 +207,7 @@ it.each([
       requestFailure = { error };
     });
     try {
-      await Promise.race([entered.promise, request]);
+      await Promise.race([gate.entered, request]);
       expect(mutation).toHaveBeenCalledOnce();
       expectUnchanged();
       expect(respond).not.toHaveBeenCalled();
@@ -239,7 +234,7 @@ it.each([
         );
       }
     } finally {
-      release.resolve();
+      gate.release();
       await request;
       mutation.mockRestore();
       grants.mockRestore();

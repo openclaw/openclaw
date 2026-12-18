@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, merge, Show } from "solid-js";
 import type { GatewaySessionRow } from "../../../api/types.ts";
 import type { ApplicationPlacementStartupStatus } from "../../../app/session-placement-startup.ts";
 import { resolveCloudWorkerStopAction } from "../../../components/cloud-worker-stop.ts";
@@ -25,7 +25,6 @@ registerEnglishCatalog(registerSessionMachineEnglish);
 let nextPlacementId = 0;
 
 export type ChatPanePlacementProps = {
-  /** Native environment catalog label; never the session title. */
   machineName?: string;
   session: GatewaySessionRow | undefined;
   placementStartupStatus?: Pick<ApplicationPlacementStartupStatus, "phase" | "targetKind"> | null;
@@ -179,7 +178,21 @@ export function createChatMachinePresentation(props: ChatPanePlacementProps) {
   });
 }
 
-export type ChatPanePlacementTrigger = {
+export function createChatEnvironmentPlacement(
+  selectedSession: () => ChatPanePlacementProps["session"],
+  placementOverride: () => ChatPanePlacementProps | undefined,
+) {
+  const placement = merge(
+    () => ({ session: selectedSession() }),
+    () => placementOverride() ?? {},
+  );
+  const machine = createChatMachinePresentation(placement);
+  const host = () =>
+    machine()?.showPlacementMenu && machine()?.environmentId ? machine()?.machineName : undefined;
+  return { placement, machine, host };
+}
+
+type ChatPanePlacementTrigger = {
   content: (view: ChatMachinePresentation) => JSX.Element;
   label: (view: ChatMachinePresentation) => string;
   class?: JSX.ClassValue;

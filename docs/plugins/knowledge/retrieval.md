@@ -2,7 +2,7 @@
 summary: "Knowledge keyword search, exact lookup, citations, index behavior, and structured date queries"
 read_when:
   - You want to know how knowledge_grep ranks results or why a search returned nothing
-  - You are querying Knowledge by date with the timeline or chronicle tools
+  - You are querying Knowledge by date with the timeline tool
   - You need to know which Knowledge SQLite state is rebuildable
 title: "Knowledge retrieval and dates"
 sidebarTitle: "Retrieval and dates"
@@ -29,7 +29,8 @@ ranked search never proves that an inventory is complete.
 | `limit`, `offset`             | 1–50 results (default 20), offset 0–500; follow `nextOffset` with unchanged filters  |
 | `timeField`, `since`, `until` | Date filters applied before ranking; see [Dates and Chronicle](#dates-and-chronicle) |
 
-Without `mode`, a miss on all words retries with any non-stopword. Common English
+Without `mode`, a miss on all words retries with any non-stopword. Records matching
+every non-stopword rank first in that retry. BM25 orders each group. Common English
 words such as `where`, `is`, and `the` alone return no default hits. Explicit modes
 never retry. A match through [superseded wording](#superseded-wording) prevents
 the retry. `knowledge_grep` reports the retry as `queryMode: "any"`; the shared
@@ -78,8 +79,8 @@ finds the current answer.
 - `kind`, `type`, `tag`, and date filters apply to the returned current record,
   not to the earlier record that matched. Earlier records rank only among those
   whose current record passes the filters.
-- Replacements come after every direct match, ranked by the earlier record's
-  BM25 score, then ID. A record that is already a direct match, or reached from
+- Replacements come after every direct match. The same ranking applies to the
+  earlier records, with ties ordered by ID. A record already matched directly or reached from
   a better-ranked earlier record, appears once.
 - `via` identifies the earlier record that matched by ID and revision. In the
   complete hits the Control UI receives, these hits also have
@@ -100,7 +101,13 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 
 - Snippets are at most 480 UTF-16 characters with zero-based start/end offsets.
   Body snippets also carry one-based Markdown line ranges, counting frontmatter
-  lines.
+  lines. In long bodies, a multi-word search can show a later passage if it
+  contains more distinct query words together. The opening passage gets credit
+  for distinct highlighted spellings, including accents and inflections. Later
+  passages count exact query words after case normalization. Phrase searches
+  keep the first matching phrase. The compact tool preview shows up to 200
+  UTF-16 characters around the selected passage, including when the full
+  excerpt starts at the beginning of the page.
 - At most three verified evidence locators are included. `evidenceTruncated`
   points to `knowledge_record` for more.
 - For bodies over 64 KiB, the snippet is an opening excerpt, not the match
@@ -108,6 +115,7 @@ origin, and the stable ID, path, revision, and SHA-256 of the observed Markdown.
 - Citation hashes identify the searched revision. Compare hashes before relying
   on a later read.
 
+The shared memory provider applies a requested minimum score before pagination.
 BM25 weights are title 8, aliases 6, body 1. Scores are positive and only
 comparable within one query, filter set, and corpus snapshot. Scope and filters
 are applied before corpus statistics, so other scopes cannot affect rank, counts,
@@ -177,15 +185,14 @@ zone. The host resolves relative dates. Bounds are inclusive, and a date-only
 upper bound includes the whole UTC day. Date-only records match overlapping
 ranges without claiming an exact instant.
 
-| Tool                            | Use                                                                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `knowledge_timeline`            | Dated records, optionally by entity, kind, `timeField`, range, order, eligibility, and `includeSources` |
-| `knowledge_chronicle_day`       | One day, or its Monday–Sunday week. Timestamps use the requested IANA time zone (UTC default)           |
-| `knowledge_chronicle_since`     | Occurrence-time range, oldest first. Not "recently imported"                                            |
-| `knowledge_chronicle_last_seen` | Latest dated context for an entity at or before `occurredOnOrBefore` (default now)                      |
+| Question                                        | `knowledge_timeline` input                                                                                                    |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| What records have a date?                       | Omit `mode`. Filter by `entity`, `kind`, `timeField`, range, order, or eligibility.                                           |
+| What happened on a day or in its week?          | Set `mode: "day"` and `date` (`YYYY-MM-DD`). Add `week: true` for Monday–Sunday. `timezone` takes an IANA name (default UTC). |
+| What happened since a date, oldest first?       | Pass `since`, optional `until`, `order: "asc"`, and `timeField: "occurred_at"`. This is occurrence time, not import time.     |
+| What is the latest dated context for an entity? | Set `mode: "last_seen"` and `entity`. `occurredOnOrBefore` sets an inclusive cutoff (default now).                            |
 
-- On `knowledge_timeline`, `knowledge_chronicle_day`, and
-  `knowledge_chronicle_since`, `kind` matches the exact `record.type`, such as
+- In a timeline or day query, `kind` matches the exact `record.type`, such as
   `decision`, `event`, or `meeting`. It is not the record-kind category used by
   `knowledge_grep` and `knowledge_lookup` (`page`, `claim`, or `relationship`).
   Omit `kind` to include all eligible dated types; `kind: "claim"` does not select

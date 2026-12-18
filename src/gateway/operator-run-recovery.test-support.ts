@@ -71,13 +71,13 @@ export async function createOperatorRecoveryFixture(params: {
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
+  sandbox?: "required";
   parentSessionKey?: string | null;
   scopes?: string[];
   device?: PairedDevice;
   tokenlessDevice?: boolean;
   gatewayAccessGrant?: GatewayAccessGrantRef;
   sharedGeneration?: string;
-  /** Proxy-verified identity of a tokenless trusted-proxy handshake. */
   trustedProxyUser?: string;
   clientInfo?: Pick<GatewayClientInfo, "id" | "mode">;
   localOperator?: boolean;
@@ -102,7 +102,6 @@ export async function createOperatorRecoveryFixture(params: {
   }
   const context = params.context;
   context.getRuntimeConfig = () => config;
-  // Production contexts resolve their owning Gateway; detached work restores against it.
   context.resolveGatewayContext ??= () => context;
   const client = createOperatorClient({
     profileId: params.profileId,
@@ -112,7 +111,6 @@ export async function createOperatorRecoveryFixture(params: {
     params.clientInfo?.id ?? (params.sourceIngress === "internal" ? "cli" : "openclaw-control-ui");
   client.connect.client.mode =
     params.clientInfo?.mode ?? (params.sourceIngress === "internal" ? "cli" : "webchat");
-  // These facts represent the authenticated handshake, not session attribution.
   client.internal = {
     authenticatedOperator: true,
     ...(params.openclawIdPrincipal ? { openclawIdPrincipal: params.openclawIdPrincipal } : {}),
@@ -181,10 +179,10 @@ export async function createOperatorRecoveryFixture(params: {
     storePath: path.join(params.stateDir, "agents", agentId, "sessions", "sessions.json"),
   };
   const entry: InternalSessionEntry = {
+    ...(params.sandbox ? { sandbox: params.sandbox } : {}),
     sessionId: target.sessionId,
     updatedAt: 1,
     lifecycleRevision: "original-lifecycle",
-    // Dashboard grouping is ancestry, not delegated execution.
     parentSessionKey:
       params.parentSessionKey === null
         ? undefined

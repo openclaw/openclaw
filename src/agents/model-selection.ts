@@ -1,12 +1,5 @@
-/**
- * Public model-selection facade for persisted, configured, and allowed refs.
- */
-import {
-  normalizeLowercaseStringOrEmpty,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
-import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { findModelInCatalog } from "./model-catalog-lookup.js";
@@ -19,6 +12,9 @@ import {
   modelKey,
 } from "./model-ref-shared.js";
 import {
+  appendAuthProfileSuffix,
+  resolveSubagentSpawnModelSelection,
+  resolveConfiguredSubagentSpawnModelSelection,
   NO_MODEL_CONFIGURED_MESSAGE,
   requireDefaultModelForAgent,
   resolveDefaultModelForAgent,
@@ -26,13 +22,7 @@ import {
 } from "./model-selection-config.js";
 import { parseModelRef } from "./model-selection-normalize.js";
 import { resolvePersistedOverrideModelRef } from "./model-selection-persisted.js";
-import {
-  buildModelAliasIndex,
-  normalizeModelSelection,
-  resolveConfiguredModelRef,
-  resolveModelRefFromString,
-  type ModelAliasIndex,
-} from "./model-selection-shared.js";
+import { resolveModelRefFromString, type ModelAliasIndex } from "./model-selection-shared.js";
 export {
   resolveAllowedModelRefCore as resolveAllowedModelRef,
   resolveModelAliasFromPair,
@@ -46,6 +36,8 @@ export {
 export type { ModelAliasIndex, ModelManifestNormalizationContext, ModelRef };
 
 export {
+  resolveSubagentSpawnModelSelection,
+  resolveConfiguredSubagentSpawnModelSelection,
   NO_MODEL_CONFIGURED_MESSAGE,
   requireDefaultModelForAgent,
   resolveDefaultModelForAgent,
@@ -78,14 +70,13 @@ export {
   resolveModelRefFromString,
 } from "./model-selection-shared.js";
 export {
+  isAgentHarnessProvider,
   isCliProvider,
   prepareCliProviderClassifier,
   type CliProviderClassifier,
 } from "./model-selection-cli.js";
-// Cron imports this narrow owner directly; the public facade must not fork its policy.
 export { getModelRefStatus } from "./model-selection-resolve.js";
 
-/** Explicit session selections win over the last executed model on control/status surfaces. */
 export function resolvePersistedSelectedModelRef(
   params: {
     defaultProvider?: unknown;
@@ -158,97 +149,6 @@ export async function canonicalizeCaseOnlyCatalogModelRef(params: {
   return entry ? appendAuthProfileSuffix(`${entry.provider}/${entry.id}`, split.profile) : rawModel;
 }
 
-function appendAuthProfileSuffix(modelRef: string, profile: string | undefined): string {
-  return profile ? `${modelRef}@${profile}` : modelRef;
-}
-
-/**
- * Resolve a normalized model string through a pre-built alias index, returning
- * a fully qualified `provider/model` string.  If the value is already qualified
- * or not a known alias, returns it unchanged.
- */
-function resolveModelThroughAliases(value: string, aliasIndex: ModelAliasIndex): string {
-  const { model, profile } = splitTrailingAuthProfile(value);
-  const aliasMatch = model.includes("/")
-    ? undefined
-    : aliasIndex.byAlias.get(normalizeLowercaseStringOrEmpty(model));
-  return appendAuthProfileSuffix(
-    aliasMatch ? `${aliasMatch.ref.provider}/${aliasMatch.ref.model}` : model,
-    profile,
-  );
-}
-
-export function resolveSubagentSpawnModelSelection(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  modelOverride?: unknown;
-  inheritedModel?: ModelRef;
-}): { model: string; resolvedModel?: ModelRef } {
-  const runtimeDefault = resolveDefaultModelForAgent({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  });
-  const defaultProvider = runtimeDefault?.provider ?? DEFAULT_PROVIDER;
-  const configured = resolveConfiguredSubagentSpawnModelSelection({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    modelOverride: params.modelOverride,
-    defaultProvider,
-    includeAgentPrimary: !params.inheritedModel,
-  });
-  if (configured) {
-    return { model: configured };
-  }
-  if (params.inheritedModel) {
-    return {
-      model: `${params.inheritedModel.provider}/${params.inheritedModel.model}`,
-      resolvedModel: { ...params.inheritedModel },
-    };
-  }
-  const raw =
-    resolveAgentModelPrimaryValue(params.cfg.agents?.defaults?.model) ??
-    (runtimeDefault ? `${runtimeDefault.provider}/${runtimeDefault.model}` : undefined);
-  if (!raw) {
-    throw new Error(NO_MODEL_CONFIGURED_MESSAGE);
-  }
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    defaultProvider,
-  });
-  return { model: resolveModelThroughAliases(raw, aliasIndex) };
-}
-
-export function resolveConfiguredSubagentSpawnModelSelection(params: {
-  cfg: OpenClawConfig;
-  agentId: string;
-  modelOverride?: unknown;
-  defaultProvider?: string;
-  includeAgentPrimary?: boolean;
-  modelRuntime?: "native" | "acp";
-}): string | undefined {
-  const raw =
-    normalizeModelSelection(params.modelOverride) ??
-    resolveSubagentConfiguredModelSelection(params);
-  if (!raw) {
-    return undefined;
-  }
-  const defaultProvider =
-    normalizeOptionalString(params.defaultProvider) ??
-    resolveConfiguredModelRef(
-      { cfg: params.cfg, agentId: params.agentId, defaultProvider: DEFAULT_PROVIDER },
-      params.modelRuntime,
-    )?.provider ??
-    DEFAULT_PROVIDER;
-  const aliasIndex = buildModelAliasIndex({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    defaultProvider,
-  });
-  return resolveModelThroughAliases(raw, aliasIndex);
-}
-
-/** Default reasoning level when session/directive do not set it: "on" if model supports reasoning, else "off". */
 export function resolveReasoningDefault(params: {
   provider: string;
   model: string;

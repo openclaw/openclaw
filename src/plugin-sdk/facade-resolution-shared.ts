@@ -1,6 +1,3 @@
-/**
- * Shared resolver for bundled plugin facade module paths and registry fallbacks.
- */
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -23,7 +20,6 @@ export type BundledPluginPublicSurfaceParams = {
   env?: NodeJS.ProcessEnv;
 };
 
-/** Resolved facade module path plus the package/plugin root that bounds imports. */
 export type FacadeModuleLocationLike = {
   modulePath: string;
   boundaryRoot: string;
@@ -33,7 +29,6 @@ export type FacadeModuleLocationLike = {
 
 const RUNTIME_FACADE_MATCH_TIERS = ["id", "folder", "channel"] as const;
 
-/** An executing instance wins over metadata and bundled fallbacks, including a missing surface. */
 export function resolveRuntimeFacadeModuleLocation(
   params: BundledPluginPublicSurfaceParams,
 ): FacadeModuleLocationLike | null | undefined {
@@ -56,7 +51,6 @@ export function resolveRuntimeFacadeModuleLocation(
   return location ? { ...location, pluginId: owner.id, origin: owner.origin } : null;
 }
 
-/** Select the same loaded owner for a cached facade and a fresh module lookup. */
 export function resolveRuntimeFacadeOwner(
   records: readonly PluginRecord[],
   dirName: string,
@@ -97,7 +91,6 @@ type FacadeRegistryRecordLike = {
   channels: readonly string[];
 };
 
-/** Minimal manifest shape shared by facade identity tracking and activation checks. */
 export type FacadePluginManifestLike = Pick<
   PluginManifestRecord,
   "id" | "origin" | "enabledByDefault" | "enabledByDefaultOnPlatforms" | "rootDir" | "channels"
@@ -135,7 +128,6 @@ function readBundledPluginManifestRecordFromDir(rootDir: string): FacadePluginMa
   }
 }
 
-/** Resolve bundled facade metadata without importing activation or registry runtime. */
 export function resolveBundledMetadataManifestRecord(
   params: BundledPluginPublicSurfaceParams & {
     location: FacadeModuleLocationLike | null;
@@ -162,7 +154,6 @@ export function resolveBundledMetadataManifestRecord(
     : null;
 }
 
-/** Builds the cache key for one facade lookup under the current bundled-plugin mode. */
 export function createFacadeResolutionKey(
   params: BundledPluginPublicSurfaceParams & { bundledPluginsDir?: string | null },
 ): string {
@@ -172,7 +163,6 @@ export function createFacadeResolutionKey(
   }::${disabledKey}`;
 }
 
-/** Chooses the boundary root that should constrain a resolved facade module. */
 export function resolveFacadeBoundaryRoot(params: {
   modulePath: string;
   bundledPluginsDir?: string | null;
@@ -187,7 +177,6 @@ export function resolveFacadeBoundaryRoot(params: {
     : params.packageRoot;
 }
 
-/** Resolves a bundled facade from source in dev and built artifacts in dist installs. */
 export function resolveBundledFacadeModuleLocation(
   params: BundledPluginPublicSurfaceParams & {
     currentModulePath: string;
@@ -240,7 +229,6 @@ export function resolveBundledFacadeModuleLocation(
     : null;
 }
 
-/** Resolves a facade path from manifest registry records using id, folder, then channel matches. */
 export function resolveRegistryPluginModuleLocationFromRecords(params: {
   registry: readonly FacadeRegistryRecordLike[];
   dirName: string;

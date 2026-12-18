@@ -20,7 +20,6 @@ import {
 
 const historyModifier = isApplePlatform() ? "Meta" : "Control";
 
-// Count the validator's label scan without replacing a shared module export.
 function countRecipientReads(text: string, action: () => void) {
   const scan = vi.spyOn(String.prototype, "charCodeAt");
   const stringify = vi.spyOn(Text.prototype, "toString");
@@ -90,7 +89,6 @@ it.each(["positional edit", "controlled rewrite"] as const)(
     await expect
       .poll(() => readComposerEditor(input)?.isAtomicRange(tokenStart, tokenStart + "$home".length))
       .toBe(true);
-    // The rewrite leaves the caret at the end of a long draft. Reveal the already-admitted token before checking its rendered label.
     selectComposerInput(input, tokenStart, tokenStart);
     await expect.poll(() => f.query(".chat-composer-skill")?.textContent).toBe("Home skill");
   },
@@ -137,15 +135,28 @@ describe.each(["chat", "new-session"] as const)(
       expect(fadeWrites).toEqual([]);
       expect(dispatch.mock.calls.filter(([event]) => event.type === "scroll")).toEqual([]);
       focusComposerInput(input);
-      selectComposerInput(input, input.value.length, input.value.length);
+      const tokenStart = input.value.length;
+      selectComposerInput(input, tokenStart, tokenStart);
       await userEvent.keyboard(":smi");
       f.refresh();
       await expect
         .poll(() => document.querySelector('[aria-label="Emoji suggestions"]'))
         .not.toBeNull();
       await expect.poll(() => input.hasAttribute("aria-activedescendant")).toBe(true);
+      await expect
+        .poll(
+          () => {
+            const token = editor.coordsAtPos(tokenStart);
+            const bounds = port.getBoundingClientRect();
+            return token !== null && token.bottom > bounds.top && token.top < bounds.bottom;
+          },
+          { message: "The editor has revealed the emoji token before scrolling away" },
+        )
+        .toBe(true);
       expect(port.scrollTop).toBeGreaterThan(0);
+      scroll.mockClear();
       port.scrollTop = 0;
+      await expect.poll(() => scroll.mock.calls.some(([event]) => event.isTrusted)).toBe(true);
       await expect.poll(() => input.hasAttribute("aria-activedescendant")).toBe(false);
       port.removeEventListener("scroll", scroll);
     });
@@ -287,7 +298,6 @@ describe.each(["chat", "new-session"] as const)(
         await expect
           .poll(() => f.value().mentions.some((person) => person.profileId === "bob"))
           .toBe(true);
-        // Project the committed owner before checking the retained editor.
         f.refresh();
         await expect
           .poll(() =>
@@ -348,13 +358,11 @@ describe.each(["chat", "new-session"] as const)(
             clipboardData: clipboard,
           }),
         );
-      // Fail before EditorView construction, not after allocating an orphan editor.
       const parent = vi.spyOn(input, "parentElement", "get").mockImplementation(() => {
         throw new Error("test mount unavailable");
       });
       try {
         paste();
-        // No editor can show a recipient, so the visible text binds nobody.
         await expect.poll(() => f.value()).toEqual({ draft: "@Alex", mentions: [] });
         expect(parent).toHaveBeenCalled();
         expect(input.hidden).toBe(false);
@@ -454,7 +462,6 @@ describe.each(["chat", "new-session"] as const)(
       await userEvent.keyboard("{Shift>}{Enter}{/Shift}");
       f.refresh();
       expect(f.value().draft).toBe("  @Alex\n");
-      // A send/discard clear is not an edit the user can undo back into the draft.
       f.restoreDraft("", []);
       await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
       f.refresh();
@@ -475,7 +482,6 @@ describe.each(["chat", "new-session"] as const)(
         new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: clipboard }),
       );
       f.refresh();
-      // Twelve would exceed the protocol limit; existing bindings survive and the rest stay text.
       expect(f.value().mentions).toHaveLength(10);
       expect(f.value().mentions?.slice(0, 6)).toEqual(six);
     });

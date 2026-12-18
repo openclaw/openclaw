@@ -46,7 +46,6 @@ function schemaIdentifier(value: string) {
   return sql.id(value); // kysely-allow-raw -- value comes only from admitted schema metadata.
 }
 
-// Shared state has many owner-specific session-key columns; schema discovery keeps this migration complete.
 function listSharedStateSessionKeyColumns(
   database: EngineConnection,
 ): SharedStateSessionKeyColumn[] {
@@ -99,9 +98,7 @@ function collectSharedStateSessionKeys(database: EngineConnection): Set<string> 
       } else if (json && typeof value === "string") {
         try {
           collectJsonStringValues(JSON.parse(value), keys);
-        } catch {
-          // Existing integrity checks own malformed shared-state JSON.
-        }
+        } catch {}
       }
     }
   }

@@ -1,11 +1,12 @@
 import type { lookup as dnsLookupCb } from "node:dns";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import type { CdpProtocolSend, RawAXNode } from "./cdp-ax.js";
+import { axValue, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 import { prepareCdpPageSession } from "./cdp-page-session.js";
 import {
   buildRoleTree,
-  renderRoleTree,
+  collectRoleRows,
+  renderRoleRow,
+  type RoleRow,
   type CdpRoleRef,
   type CursorInteractiveInfo,
   type RoleTreeNode,
@@ -17,10 +18,20 @@ import {
   type RoleSnapshotOptions,
   type RoleSnapshotResult,
 } from "./pw-role-snapshot.js";
-import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
+import {
+  collectSensitiveAXFields,
+  REDACTED_FIELD_VALUE,
+  redactAXLabels,
+  SensitiveSnapshotValues,
+} from "./sensitive-field-values.js";
 import { appendRoleSnapshotDepthTruncationMarker } from "./snapshot-depth-limit.js";
 import { CONTENT_ROLES, INTERACTIVE_ROLES } from "./snapshot-roles.js";
-import { appendSnapshotUrls, type SnapshotUrlEntry } from "./snapshot-urls.js";
+import {
+  appendSnapshotUrls,
+  SNAPSHOT_URL_SCRIPT,
+  parseSnapshotUrls,
+  type SnapshotUrlEntry,
+} from "./snapshot-urls.js";
 
 async function findCursorInteractiveElements(
   send: CdpProtocolSend,
@@ -83,7 +94,7 @@ async function findCursorInteractiveElements(
         return undefined;
       }
       return {
-        text: truncateUtf16Safe(entry.text, 100),
+        text: entry.text,
         hasOnClick: entry.hasOnClick === true,
         hasCursorPointer: entry.hasCursorPointer === true,
         hasTabIndex: entry.hasTabIndex === true,
@@ -132,6 +143,53 @@ async function findCursorInteractiveElements(
       expression: `document.querySelectorAll("[${attr}]").forEach((el) => el.removeAttribute("${attr}"))`,
       returnByValue: true,
     }).catch(() => {});
+  }
+}
+
+async function maskSnapshotAnchors(
+  send: CdpProtocolSend,
+  tree: RoleTreeNode[],
+  entries: SnapshotUrlEntry[],
+): Promise<SnapshotUrlEntry[]> {
+  if (!entries.length) {
+    return entries;
+  }
+  const links = tree.filter(
+    (node) => node.role.toLowerCase() === "link" && node.name === REDACTED_FIELD_VALUE,
+  );
+  if (!links.length) {
+    return entries;
+  }
+  // Recollect in one evaluation with the captured objects. Positional matching
+  // across evaluations would alias reordered anchors or duplicate destinations.
+  const objects: string[] = [];
+  try {
+    for (const link of links) {
+      if (!link.backendDOMNodeId) {
+        return [];
+      }
+      const resolved = asOptionalRecord(
+        await send("DOM.resolveNode", { backendNodeId: link.backendDOMNodeId }),
+      );
+      const id = asOptionalRecord(resolved?.object)?.objectId;
+      if (typeof id !== "string") {
+        return [];
+      }
+      objects.push(id);
+    }
+    const reply = asOptionalRecord(
+      await send("Runtime.callFunctionOn", {
+        objectId: objects[0],
+        functionDeclaration: SNAPSHOT_URL_SCRIPT,
+        arguments: objects.map((objectId) => ({ objectId })),
+        returnByValue: true,
+      }),
+    );
+    return parseSnapshotUrls(asOptionalRecord(reply?.result)?.value);
+  } finally {
+    await Promise.all(
+      objects.map((objectId) => send("Runtime.releaseObject", { objectId }).catch(() => {})),
+    );
   }
 }
 
@@ -199,7 +257,6 @@ async function readScopedAXNodes(
   send: CdpProtocolSend,
   backendNodeId: number,
 ): Promise<RawAXNode[]> {
-  // Chromium queryAXTree omits an ignored root, including its visible descendants.
   // SAFETY: queryAXTree returns native AXNodes in its protocol-defined nodes array.
   const queried = (await send("Accessibility.queryAXTree", { backendNodeId })) as {
     nodes: RawAXNode[];
@@ -249,8 +306,10 @@ async function buildCdpRoleSnapshot(params: {
   urls?: boolean;
   recurseIframes?: boolean;
   nextRef: { value: number };
+  sensitive: SensitiveSnapshotValues;
 }): Promise<{
-  lines: string[];
+  rows: RoleRow[];
+  trees: RoleTreeNode[][];
   refs: Record<string, CdpRoleRef>;
   truncated: boolean;
 }> {
@@ -262,10 +321,8 @@ async function buildCdpRoleSnapshot(params: {
           params.frameId ? { frameId: params.frameId } : undefined,
         )) as { nodes?: RawAXNode[] }); // SAFETY: Accessibility commands return native AXNode arrays.
   const nodes = Array.isArray(res.nodes) ? res.nodes : [];
-  await redactSensitiveAXNodeValues(params.send, nodes);
+  await collectSensitiveAXFields(params.send, nodes, params.sensitive);
   const { tree, roots } = buildRoleTree(nodes, params.rootBackendNodeId);
-  // Scoped captures preserve role-snapshot membership; page-wide cursor discovery
-  // would add controls outside the selected root or from another frame.
   const cursorElements =
     params.rootBackendNodeId !== undefined
       ? new Map<number, CursorInteractiveInfo>()
@@ -282,7 +339,7 @@ async function buildCdpRoleSnapshot(params: {
     }
   }
 
-  const counts = new Map<string, number>();
+  const trees = [tree];
   const refs: Record<string, CdpRoleRef> = {};
   for (const node of tree) {
     const role = node.role.toLowerCase();
@@ -294,27 +351,15 @@ async function buildCdpRoleSnapshot(params: {
     if (!shouldRef || node.transparent) {
       continue;
     }
-    const key = `${role}:${node.name}`;
-    const nth = counts.get(key) ?? 0;
-    counts.set(key, nth + 1);
     const ref = `e${params.nextRef.value}`;
     params.nextRef.value += 1;
     node.ref = ref;
-    node.nth = nth;
     refs[ref] = {
       role,
-      ...(node.name ? { name: node.name } : {}),
-      nth,
       ...(node.backendDOMNodeId ? { backendDOMNodeId: node.backendDOMNodeId } : {}),
       ...(params.frameId ? { frameId: params.frameId } : {}),
     };
   }
-  for (const node of tree) {
-    if (node.ref && counts.get(`${node.role.toLowerCase()}:${node.name}`) === 1) {
-      delete refs[node.ref]?.nth;
-    }
-  }
-
   const iframeFrameIds = await resolveIframeFrameIds(params.send, tree);
   for (const node of tree) {
     const frameId = node.backendDOMNodeId ? iframeFrameIds.get(node.backendDOMNodeId) : undefined;
@@ -337,18 +382,18 @@ async function buildCdpRoleSnapshot(params: {
     }
   }
 
-  let lines: string[] = [];
+  let rows: RoleRow[] = [];
   const renderState = {
     truncated: false,
     recordIframePositions: params.recurseIframes,
     flattenInteractive: params.rootBackendNodeId !== undefined,
   };
   for (const root of roots) {
-    renderRoleTree(tree, root, lines, params.options, renderState);
+    collectRoleRows(tree, root, rows, params.options, renderState);
   }
 
   if (params.recurseIframes) {
-    const childLinesByIndex = new Map<number, string[]>();
+    const childRowsByIndex = new Map<number, RoleRow[]>();
     for (const iframe of tree) {
       if (iframe.iframeLineIndex === undefined || !iframe.frameId) {
         continue;
@@ -362,20 +407,25 @@ async function buildCdpRoleSnapshot(params: {
         continue;
       }
       renderState.truncated ||= child.truncated;
-      if (!child.lines.length) {
+      if (!child.rows.length) {
         continue;
       }
+      trees.push(...child.trees);
       Object.assign(refs, child.refs);
-      childLinesByIndex.set(iframe.iframeLineIndex, child.lines);
+      childRowsByIndex.set(iframe.iframeLineIndex, child.rows);
     }
-    lines = lines.flatMap((line, index) => [
-      line,
-      ...(childLinesByIndex.get(index) ?? []).map((childLine) => `  ${childLine}`),
+    rows = rows.flatMap((row, index) => [
+      row,
+      ...(childRowsByIndex.get(index) ?? []).map(({ node, indent }) => ({
+        node,
+        indent: "  " + indent,
+      })),
     ]);
   }
 
   return {
-    lines,
+    rows,
+    trees,
     refs,
     truncated: renderState.truncated,
   };
@@ -386,12 +436,28 @@ type CdpRoleSnapshotRequest = {
   options?: RoleSnapshotOptions;
   urls?: boolean;
   recurseIframes?: boolean;
+  assertFramesAllowed?: (urls: string[]) => Promise<void>;
   timeoutMs?: number;
   maxChars?: number;
+  limit?: number;
   delta?: { mode: RoleSnapshotIdentityMode; previousKeys?: ReadonlySet<string> };
 };
 
-/** Capture and format refs with their backend identities on the caller-owned CDP session. */
+type CdpFrameTreeNode = { frame?: { url?: unknown }; childFrames?: CdpFrameTreeNode[] };
+
+async function readChildFrameUrls(send: CdpProtocolSend): Promise<string[]> {
+  const { frameTree } = (await send("Page.getFrameTree")) as { frameTree?: CdpFrameTreeNode }; // SAFETY: Browser-owned CDP reply; url fields are type-checked below.
+  const urls: string[] = [];
+  const pending = [...(frameTree?.childFrames ?? [])];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    if (typeof node.frame?.url === "string") {
+      urls.push(node.frame.url);
+    }
+    pending.push(...(node.childFrames ?? []));
+  }
+  return urls;
+}
+
 export async function snapshotRoleViaCdpSession(
   opts: CdpRoleSnapshotRequest & {
     send: CdpProtocolSend;
@@ -399,7 +465,12 @@ export async function snapshotRoleViaCdpSession(
   },
 ): Promise<RoleSnapshotResult<CdpRoleRef>> {
   await prepareCdpPageSession(opts.send);
+  if (opts.assertFramesAllowed && (opts.recurseIframes ?? true)) {
+    await opts.assertFramesAllowed(await readChildFrameUrls(opts.send));
+  }
+  const sensitive = new SensitiveSnapshotValues();
   const built = await buildCdpRoleSnapshot({
+    sensitive,
     send: opts.send,
     rootBackendNodeId: opts.rootBackendNodeId,
     options: opts.options ?? {},
@@ -407,8 +478,42 @@ export async function snapshotRoleViaCdpSession(
     recurseIframes: opts.recurseIframes ?? true,
     nextRef: { value: 1 },
   });
+  for (const tree of built.trees) {
+    redactAXLabels(
+      tree.map((node) => {
+        if (node.cursorInfo && !node.raw.name?.value) {
+          node.raw.name = { value: sensitive.redactLabel(node.name, 100) };
+        }
+        return node.raw;
+      }),
+      sensitive,
+    );
+    const counts = new Map<string, number>();
+    for (const node of tree) {
+      node.value = axValue(node.raw.value);
+      node.name = axValue(node.raw.name);
+      if (!node.ref) {
+        continue;
+      }
+      const ref = built.refs[node.ref]!;
+      if (node.name) {
+        ref.name = node.name;
+      }
+      const role = ref.role;
+      const key = `${role}:${node.name}`;
+      const nth = counts.get(key) ?? 0;
+      counts.set(key, nth + 1);
+      node.nth = nth;
+      ref.nth = nth;
+    }
+    for (const node of tree) {
+      if (node.ref && counts.get(`${node.role.toLowerCase()}:${node.name}`) === 1) {
+        delete built.refs[node.ref]?.nth;
+      }
+    }
+  }
   const renderedSnapshot =
-    built.lines.join("\n").trim() ||
+    built.rows.map(renderRoleRow).join("\n").trim() ||
     (opts.options?.interactive
       ? "(no interactive elements)"
       : opts.rootBackendNodeId !== undefined
@@ -419,10 +524,12 @@ export async function snapshotRoleViaCdpSession(
       built.truncated
         ? appendRoleSnapshotDepthTruncationMarker(renderedSnapshot)
         : renderedSnapshot,
-      opts.urlEntries ?? [],
+      await maskSnapshotAnchors(opts.send, built.trees[0] ?? [], opts.urlEntries ?? []),
+      sensitive,
     ),
     refs: built.refs,
     maxChars: opts.maxChars,
+    limit: opts.limit,
     delta: opts.delta,
   });
   return built.truncated && !finalized.truncated ? { ...finalized, truncated: true } : finalized;

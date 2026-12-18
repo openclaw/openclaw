@@ -54,7 +54,9 @@ Secret activation runs on:
 - Config reload hot-apply path
 - Config reload restart-check path
 - Manual reload via `secrets.reload`
-- Gateway config write RPC preflight (`config.set` / `config.apply` / `config.patch`), validating active-surface SecretRefs within the submitted config payload before persisting edits
+- Gateway config write preflight (`config.set` / `config.apply` / `config.patch`), which checks active SecretRefs before saving. For eligible preference-only edits, preflight can reuse the active snapshot instead of reading unchanged references again.
+
+If you rotate a value without changing its SecretRef, run `openclaw secrets reload` on the running Gateway. Saving an unrelated preference may leave the previous value in use.
 
 Activation contract:
 
@@ -80,7 +82,7 @@ Behavior:
 - Recovered: emitted once after the next successful activation. It confirms recovery, including cold owners that had no usable previous credential.
 - Repeated failures while already degraded log warnings but do not re-emit the event.
 - A strict startup failure never emits a degraded event, because runtime never became active. A successful startup with cold owners logs the owner degradation but does not emit a reloader event.
-- Ref-scoped startup and reload failures emit a structured `SECRETS_DEGRADED` warning for each affected owner. Provider-scoped outages emit one `SECRETS_PROVIDER_DEGRADED` warning with the provider and complete affected-owner list instead of repeating the provider failure per owner. Warnings include a redacted reason, `cold` or `stale` owner state, and the `openclaw secrets reload` retry hint. They never include resolved values or SecretRef ids.
+- Ref-scoped startup and reload failures emit a structured `SECRETS_DEGRADED` warning for each affected owner. Provider-scoped outages emit one `SECRETS_PROVIDER_DEGRADED` warning with the provider and complete affected-owner list instead of repeating the provider failure per owner. Warnings include a redacted reason, `cold` or `stale` owner state, and recovery guidance. Failures that abort startup point to `openclaw secrets audit`, which works without a running Gateway and identifies unresolved refs. For env refs, restore the variable in the Gateway service's environment before restarting. Successful degraded startup and reload failures keep the `openclaw secrets reload` retry hint. Warnings never include resolved values or SecretRef ids.
 - `openclaw doctor` lists cold and stale owners with their affected config paths, redacted reason, and retry guidance.
 - Retired auth-profile files that require migration report `auth profile migration required` in Gateway warnings and Doctor, with `openclaw doctor --fix` as the repair command. Doctor owns the verified import and archival; reloading secrets does not migrate these files.
 - Channel health and status keep cold accounts visible as configured but unavailable, alongside healthy accounts. Read-only inspection does not resolve inactive credentials or check cold accounts. `/healthz` still reports Gateway liveness; `/readyz` may report the affected channel as failing until it recovers. Restore the secret, then run `openclaw secrets reload`.
@@ -202,7 +204,7 @@ If you save a plan instead of applying during `configure`, apply that saved plan
 ## One-way safety policy
 
 <Warning>
-OpenClaw intentionally does not write rollback backups containing historical plaintext secret values.
+Before applying a secrets plan, OpenClaw warns that no config backup will be made and lists existing `.bak`, numbered `.bak`, and `.last-good` copies that still contain the keys being moved. It never prints key values and leaves existing copies unchanged. Restoring one can bring the old key back into use. Rotate the affected keys with your provider and update the referenced secrets.
 </Warning>
 
 Safety model:

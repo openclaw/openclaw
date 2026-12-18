@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as sessionEntryRuntime from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { WorkerInferenceExecutionParams } from "../gateway/worker-environments/inference-runtime.js";
+import type { WorkerInferenceExecutor } from "../gateway/worker-environments/connection-identity.js";
 import { executeWorkerInference } from "../gateway/worker-environments/inference.js";
 import { identityFor, REQUEST } from "../gateway/worker-environments/inference.test-support.js";
 import * as workerTurnOwner from "../gateway/worker-environments/placement-turn-claim-events.js";
@@ -25,6 +25,7 @@ import {
   completionConfig,
   completionContext,
   completionModel,
+  completionModelDefinition,
   startCompletionServer,
 } from "./simple-completion.test-support.js";
 
@@ -119,7 +120,7 @@ module.exports = {
           api,
           baseUrl,
           apiKey: "synthetic-fixture",
-          models: [],
+          models: mode === "agent" ? [completionModelDefinition({ id: "entry" })] : [],
         },
         {
           agents: {
@@ -170,9 +171,7 @@ module.exports = {
         storePath: state.path("unused-session-store.sqlite"),
       };
       if (mode === "worker") {
-        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({
-          boundaryCount: 0,
-        });
+        vi.spyOn(workerTurnOwner, "readWorkerTurnPromptCacheContext").mockReturnValue({});
         vi.spyOn(sessionEntryRuntime, "readSessionEntryInWorker").mockImplementation(
           async (target) => {
             expect(target).toEqual(sessionTarget);
@@ -205,7 +204,7 @@ module.exports = {
             context: completionContext("Synthetic input.", 0),
             options: { maxTokens: 64 },
           };
-          const request: WorkerInferenceExecutionParams = {
+          const request: Parameters<WorkerInferenceExecutor>[0] = {
             sessionTarget,
             request: start,
             identity: { ...identityFor(start), credentialExpiresAtMs: Number.MAX_SAFE_INTEGER },

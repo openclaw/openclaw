@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import type {
-  EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
-  resolveSandboxContext,
+import {
+  isSubagentSessionKey,
+  resolveSubagentCapabilities,
+  type resolveSandboxContext,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   resolveAgentConfig,
@@ -16,6 +17,7 @@ import {
   type PreparedSessionSourceAssertion,
 } from "openclaw/plugin-sdk/session-binding-runtime";
 import type { SessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 
 type ExecHost = "sandbox" | "gateway" | "node";
 type ExecTarget = "auto" | ExecHost;
@@ -25,9 +27,9 @@ type ExecHostOverride = {
   node?: string;
 };
 
-/** Effective execution-host policy for the Codex app-server native tool surface. */
 export type CodexNativeExecutionPolicy = {
   nativeToolSurfaceAllowed: boolean;
+  subagentControlScope?: "children" | "none";
   sandboxed: boolean;
   requestedExecHost: ExecTarget;
   effectiveExecHost: ExecHost;
@@ -50,7 +52,7 @@ type RunPolicyOptions = {
   sandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
 };
 
-function resolveRunPolicyParams(params: EmbeddedRunAttemptParams, options: RunPolicyOptions) {
+function resolveRunPolicyParams(params: CodexRunAttemptParams, options: RunPolicyOptions) {
   return {
     config: params.config,
     requesterFacts: params.preparedWebSearchPolicy?.requesterFacts,
@@ -63,25 +65,23 @@ function resolveRunPolicyParams(params: EmbeddedRunAttemptParams, options: RunPo
     agentId: options.agentId,
     sessionTarget: params.sessionTarget,
     execOverrides: params.execOverrides,
-    // A resolved null sandbox is absence; undefined still requests runtime discovery.
     sandboxAvailable: options.sandbox === null ? false : options.sandbox?.enabled,
     readRuntimeSessionEntry: true,
   };
 }
 
 export function prepareCodexNativeExecutionPolicyForRun(
-  params: EmbeddedRunAttemptParams,
+  params: CodexRunAttemptParams,
   options: RunPolicyOptions = {},
 ): Promise<PreparedCodexNativeExecutionPolicy> {
   return prepareCodexNativeExecutionPolicy(resolveRunPolicyParams(params, options));
 }
 
-/** Prepare the selected row once; retained checks use its exact execution policy. */
 export async function prepareCodexNativeExecutionPolicy(
   params: Omit<Parameters<typeof resolveCodexNativeExecutionPolicy>[0], "sessionEntry"> & {
     sessionEntry?: SessionEntry | null;
     requesterFacts?: NonNullable<
-      EmbeddedRunAttemptParams["preparedWebSearchPolicy"]
+      CodexRunAttemptParams["preparedWebSearchPolicy"]
     >["requesterFacts"];
   },
 ): Promise<PreparedCodexNativeExecutionPolicy> {
@@ -152,7 +152,6 @@ export async function prepareCodexNativeExecutionPolicy(
     };
     await assertCurrent();
     let owners = 0;
-    // Late relay callbacks and the attempt share the same prepared policy.
     const retain = () => {
       owners++;
       let released = false;
@@ -193,7 +192,6 @@ export async function prepareCodexNativeExecutionPolicy(
   }
 }
 
-/** Projects node execution ownership into the runtime tool factory options. */
 export function resolveCodexNodeExecToolOverrides(
   policy: CodexNativeExecutionPolicy,
 ): { host: "node"; node?: string } | undefined {
@@ -204,10 +202,8 @@ export function resolveCodexNodeExecToolOverrides(
   return { host: "node", ...(node ? { node } : {}) };
 }
 
-/** Resolves node/gateway/sandbox execution ownership from overrides, session, agent, and config. */
 export function resolveCodexNativeExecutionPolicy(params: {
   config?: OpenClawConfig;
-  /** Null carries acknowledged absence from an already selected physical source. */
   sessionEntry: SessionEntry | null;
   sessionKey?: string;
   sessionId?: string;
@@ -222,7 +218,6 @@ export function resolveCodexNativeExecutionPolicy(params: {
   const { agentId, sessionKey } = resolveSessionSelection(params);
   const sessionEntry = params.sessionEntry;
   const sandboxAgentId = parseAgentSessionKey(sessionKey)?.agentId ?? agentId;
-  // Stored overrides follow the captured source; main/non-main classification keeps its run key.
   const sandboxed =
     params.sandboxAvailable === true ||
     (sessionKey && sandboxAgentId
@@ -249,6 +244,14 @@ export function resolveCodexNativeExecutionPolicy(params: {
     params.execOverrides?.node ?? sessionEntry?.execNode ?? agentExec?.node ?? globalExec?.node;
   return {
     nativeToolSurfaceAllowed: effectiveExecHost !== "node",
+    ...(sessionKey && isSubagentSessionKey(sessionKey)
+      ? {
+          subagentControlScope: resolveSubagentCapabilities({
+            depth: sessionEntry?.spawnDepth ?? 1,
+            maxSpawnDepth: config.agents?.defaults?.subagents?.maxSpawnDepth,
+          }).controlScope,
+        }
+      : {}),
     sandboxed,
     requestedExecHost,
     effectiveExecHost,
@@ -286,7 +289,6 @@ function resolveSessionSelection(
   };
 }
 
-/** Formats the user-facing explanation shown when native tools are blocked by exec host=node. */
 export function formatCodexNativeNodeExecBlock(params: {
   surface: string;
   reason?: string;

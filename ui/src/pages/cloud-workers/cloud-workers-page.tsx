@@ -49,7 +49,8 @@ import { createCloudWorkerProfileLink } from "./cloud-worker-profile-link.ts";
 import { useCloudWorkerConfig } from "./use-cloud-worker-config.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
-const CLOUD_WORKERS_DOCS_URL = "https://docs.openclaw.ai/gateway/cloud-workers";
+const CRABBOX_PROVIDER_REFERENCE_URL = "https://crabbox.sh/providers/index.html";
+const PROFILE_SAVE_REFUSAL_KEY = "cloud workers: profile save";
 type ProfileSummary = NonNullable<EnvironmentsListResult["profiles"]>[number];
 type EditorState = { kind: "add" } | { kind: "edit"; profileId: string } | null;
 
@@ -101,7 +102,6 @@ export function CloudWorkersPage() {
     catalogRequest?.abort();
     const appliedHash = key[3];
     const controller = (catalogRequest = new AbortController());
-    // A nested bridge can flush effects while its parent is still rendering.
     queueMicrotask(() => {
       if (controller.signal.aborted) {
         return;
@@ -143,7 +143,6 @@ export function CloudWorkersPage() {
           },
         );
       setCatalogLoad({ promise });
-      // The async memo owns feedback; retired and unobserved tasks still settle safely.
       void promise.catch(() => undefined);
     });
   }
@@ -152,7 +151,6 @@ export function CloudWorkersPage() {
     profileLink.follow();
   }
   onSettled(() => {
-    // Applied-config receipts abort the prior catalog request before refreshing profiles.
     const stop = configProjection.subscribe(refreshPresentation);
     refreshPresentation();
     return () => {
@@ -160,9 +158,8 @@ export function CloudWorkersPage() {
       catalogRequest?.abort();
     };
   });
-  const editableConfig = configSave.config;
 
-  const profiles = createMemo(() => readCloudWorkerProfiles(editableConfig()));
+  const profiles = createMemo(() => readCloudWorkerProfiles(configSave.config()));
 
   function hasManageAccess(): boolean {
     return canCallGatewayMethod(gateway.snapshot, "config.patch", "operator.admin");
@@ -170,7 +167,6 @@ export function CloudWorkersPage() {
 
   function canManage(): boolean {
     const configState = configProjection.read().state;
-    // Controls read saving separately; page eligibility must not join its optimistic lane.
     return Boolean(
       hasManageAccess() &&
       configState.configSnapshot?.hash &&
@@ -188,6 +184,7 @@ export function CloudWorkersPage() {
       profileLink.openInAdvanced(profile.id);
       return false;
     }
+    configSave.dismissRefusal(PROFILE_SAVE_REFUSAL_KEY);
     setView((state) => {
       state.editor = profile ? { kind: "edit", profileId: profile.id } : { kind: "add" };
       state.draft = createCloudWorkerDraft(profile);
@@ -197,6 +194,7 @@ export function CloudWorkersPage() {
   }
 
   function dismissEditor() {
+    configSave.dismissRefusal(PROFILE_SAVE_REFUSAL_KEY);
     setView((state) => {
       state.editor = null;
     });
@@ -220,7 +218,7 @@ export function CloudWorkersPage() {
 
   async function saveProfile(draft: CloudWorkerProfileDraft) {
     const editingId = view.editor?.kind === "edit" ? view.editor.profileId : null;
-    const config = editableConfig();
+    const config = configSave.config();
     if (!view.editor || !config || !canManage()) {
       return;
     }
@@ -236,7 +234,9 @@ export function CloudWorkersPage() {
     await configSave.save({
       build: (base) => buildCloudWorkerUpsertPatch(base, draft, editingId),
       note: `cloud workers: ${editingId ? "update" : "add"} ${profileId}`,
+      refusalKey: PROFILE_SAVE_REFUSAL_KEY,
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.profileSaveNotStarted"),
       success: () => {
         dismissEditor();
         return t("cloudWorkersPage.profileSaved");
@@ -276,6 +276,8 @@ export function CloudWorkersPage() {
       build: (base) => buildCloudWorkerDeletePatch(base, profile.id),
       note: `cloud workers: delete ${profile.id}`,
       failed: () => t("cloudWorkersPage.errors.deleteFailed"),
+      notStarted: () =>
+        t("cloudWorkersPage.errors.profileDeleteNotStarted", { profile: profile.id }),
       success: () => {
         if (view.editor?.kind === "edit" && view.editor.profileId === profile.id) {
           dismissEditor();
@@ -439,12 +441,12 @@ export function CloudWorkersPage() {
   function Editor() {
     const editing = () => view.editor?.kind === "edit";
     const advertised = createMemo(() => {
-      const snapshot = configProjection.read().state.configSnapshot;
+      const { configSnapshot: snapshot, configNeedsApply } = configProjection.read().state;
       const configured = profiles().find((profile) => profile.id === view.draft.id);
-      // Match resolved revisions; the raw-file hash is only the config write precondition.
       if (
         !editing() ||
         !configured ||
+        configNeedsApply ||
         !snapshot?.appliedConfigHash ||
         snapshot.configRevisionHash !== snapshot.appliedConfigHash ||
         catalog()?.appliedHash !== snapshot.appliedConfigHash ||
@@ -465,7 +467,6 @@ export function CloudWorkersPage() {
         const advertisedSystems = current.summary?.operatingSystems;
         os = advertisedSystems?.find((system) => system.default)?.id ?? "";
         if (!advertisedSystems?.length) {
-          // The Gateway omits a singleton OS list; use its machine tags only if they agree.
           const single = options.find((machine) => machine.os)?.os;
           if (single && options.every((machine) => !machine.os || machine.os === single)) {
             os = single;
@@ -488,7 +489,9 @@ export function CloudWorkersPage() {
           description={
             <>
               {t("cloudWorkersPage.fields.backendHelp")}{" "}
-              <DocsLink url={CLOUD_WORKERS_DOCS_URL}>{t("cloudWorkersPage.providerList")}</DocsLink>
+              <DocsLink url={CRABBOX_PROVIDER_REFERENCE_URL}>
+                {t("cloudWorkersPage.providerList")}
+              </DocsLink>
             </>
           }
           placeholder={t("cloudWorkersPage.fields.backendPlaceholder")}
@@ -675,7 +678,7 @@ export function CloudWorkersPage() {
               </Show>
               <SettingsSection
                 title={t("cloudWorkersPage.environments.machines")}
-                count={editableConfig() ? profiles().length : undefined}
+                count={configSave.config() ? profiles().length : undefined}
                 actions={
                   <Show when={!saving() && canManage()}>
                     <button class="btn btn--sm primary" type="button" onClick={() => openEditor()}>
@@ -688,7 +691,7 @@ export function CloudWorkersPage() {
                   each={profiles()}
                   fallback={
                     <Switch>
-                      <Match when={editableConfig()}>
+                      <Match when={configSave.config()}>
                         <SettingsEmpty message={t("cloudWorkersPage.empty")} />
                       </Match>
                       <Match when={configProjection.read().state.configLoading}>

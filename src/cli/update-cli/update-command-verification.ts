@@ -51,7 +51,6 @@ import {
 import { isPackageManagerUpdateMode } from "./update-command-service-command.js";
 import type { PreManagedServiceStop } from "./update-command-service-context-types.js";
 
-/** Observe native state when a restart fails before health probes. */
 export async function readFailedUpdateGatewayState(
   run: UpdateCommandOptions["run"],
   env: NodeJS.ProcessEnv,
@@ -89,7 +88,6 @@ export async function readFailedUpdateGatewayState(
   }
   executor?.assertCurrent();
   const verified = getUpdateRun(run.runId, { env: run.env })?.verification;
-  // A failed readiness check does not invalidate health/version facts for the same process.
   if (
     runtime?.status === "running" &&
     typeof runtime.pid === "number" &&
@@ -115,19 +113,12 @@ export async function readFailedUpdateGatewayState(
   };
 }
 
-/**
- * Positive evidence that the restarted service still runs the expected build: the native
- * runtime still reports the process that answered as that version. Readiness facts are read
- * before polling ends, so a candidate that exited since then is no evidence; neither is an
- * accepted or queued restart.
- */
 async function hasObservedGatewayLaunch(
   params: Pick<FinishUpdateParams, "opts" | "preManagedServiceStop">,
   result: UpdateRunResult,
 ): Promise<boolean> {
   const expectedVersion = result.after?.version;
   const previousVersion = result.before?.version;
-  // An unknown or unchanged version cannot tell the candidate from the build it replaced.
   if (!expectedVersion || !previousVersion || expectedVersion === previousVersion) {
     return false;
   }
@@ -135,18 +126,13 @@ async function hasObservedGatewayLaunch(
   const env = params.preManagedServiceStop?.serviceEnv ?? run?.env ?? process.env;
   let verified: UpdateRunResult["verification"];
   try {
-    // Returns the recorded identity only while the same native process is still running.
     verified = await readFailedUpdateGatewayState(run, env);
   } catch (error) {
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    // An unreadable record or runtime is no evidence; the caller keeps its stronger refusal.
     return false;
   }
-  // Observations merge, so a match flag alone may describe an earlier process: require the
-  // recorded version itself, no build mismatch, and the candidate's build when it is known
-  // (an identity fallback can answer a version without a build).
   const pid = verified?.pid;
   const expectedBuildId = result.after?.buildId;
   if (
@@ -160,9 +146,6 @@ async function hasObservedGatewayLaunch(
     return false;
   }
   try {
-    // The version came from whatever answered on the port; only a port whose every listener
-    // the managed process owns ties that answer to it. Another owner on any bind address, or
-    // an unattributed listener, leaves the answer ambiguous.
     const usage = await inspectPortUsage(verified.port, {
       knownRuntimePid: pid,
       signal: AbortSignal.timeout(GATEWAY_RESTART_PROBE_TIMEOUT_MS),
@@ -176,14 +159,6 @@ async function hasObservedGatewayLaunch(
   }
 }
 
-/**
- * A migrated-state rollback block marks data at risk because no build may own that state.
- * When the expected build is observed still running on it after a failed health check, that
- * build owns it: the failure is restart health, not data risk. Releases the block and
- * records the rollback outcome; rollback stays unattempted, since it would hand the
- * migrated state to a build that cannot read it. A split-root update keeps its
- * original-service compensation and the block.
- */
 export async function releaseLaunchedState(
   params: Pick<
     FinishUpdateParams,
@@ -202,8 +177,6 @@ export async function releaseLaunchedState(
   ) {
     return false;
   }
-  // The run keeps the migration fact for status and final recovery; an unrecorded fact keeps
-  // the block instead.
   try {
     recordUpdateRunVerification(
       run.runId,
@@ -254,8 +227,6 @@ export async function verifyPreviousManagedGatewayForUpdate(
       ...params,
       expectedVersion: identity?.version ?? undefined,
       gatewayPort: params.service.servicePort,
-      // This untouched incumbent is advisory rollback evidence. Retained-service
-      // certification and post-restart recovery still wait in the shared verifier.
       waitForStartup: false,
     });
     params.onVerification(verified);
@@ -263,7 +234,6 @@ export async function verifyPreviousManagedGatewayForUpdate(
       params.service.serviceIdentity = { ...identity, version: identity.version };
     }
   }
-  // Recovery retains the observed verdict even if its receipt cannot be written.
   params.assertCurrent?.();
   const run = params.opts.run;
   if (run) {
@@ -295,7 +265,6 @@ function updateGatewayHealthFacts(
         : health.runtime.status === "stopped"
           ? false
           : undefined,
-    // Each observation names its own process; a PID from an earlier one must not survive.
     pid: typeof health.runtime.pid === "number" ? health.runtime.pid : undefined,
     port,
     runningVersion: health.gatewayVersion ?? undefined,
@@ -335,8 +304,6 @@ function verifiedLateGitSuccessor(
   ) {
     return false;
   }
-  // A service PID may be a wrapper. The freshly bound Gateway owner itself must
-  // be the listener we probed, not merely a different PID in the same service.
   const listenerPid = portUsage.listeners[0]?.pid;
   if (
     !listenerPid ||
@@ -364,11 +331,10 @@ function verifiedLateGitSuccessor(
     if (hasCommandProcessCleanupError(error)) {
       throw error;
     }
-    return false; // An unavailable current lease cannot corroborate turnover.
+    return false;
   }
 }
 
-/** Verify core activation while preserving plugin failures as separate notices. */
 export async function verifyUpdatedGateway(
   params: UpdateGatewayReadinessParams & {
     result: UpdateRunResult;
@@ -376,14 +342,12 @@ export async function verifyUpdatedGateway(
     onVerified?: (verifiedAtMs: number) => void;
     unverifiedGitHandoff?: { incumbentPid?: number; waitStartedAtMs?: number };
     purpose?: "recovery" | "package-replacement";
-    /** A rollback refusal, so failure advice must not offer the old version. */
     rollbackBlockedReason?: FinishUpdateParams["rollbackBlockedReason"];
   },
 ): Promise<{
   ok: boolean;
   summary: string;
   stopReason?: "still-starting" | "gateway-readiness-pending";
-  /** A terminal service/port observation, not a pending verification. */
   serviceStoppedFree?: true;
   pluginWarnings?: PluginUpdateWarning[];
   serviceDefinitionRefusal?: SystemdServiceStartRefusal;
@@ -430,8 +394,6 @@ export async function verifyUpdatedGateway(
   const distinctCore =
     (before?.version && params.expectedVersion && before.version !== params.expectedVersion) ||
     (before?.buildId && params.expectedBuildId && before.buildId !== params.expectedBuildId);
-  // Matching a distinct target can prove core activation; an incumbent can serve the
-  // same build before and after a plugin change without ever loading that change.
   const handoffPending =
     health.healthy &&
     params.unverifiedGitHandoff &&
@@ -444,7 +406,7 @@ export async function verifyUpdatedGateway(
     );
   const observed = updateGatewayHealthFacts(health, params.gatewayPort, readyz, http?.coreReady);
   if (handoffPending) {
-    observed.settled = false; // Preserve the actual PID, build, and endpoint observations.
+    observed.settled = false;
   }
   assertCurrent();
   if (params.purpose === "recovery") {
@@ -494,7 +456,6 @@ export async function verifyUpdatedGateway(
           }
         : {}),
     };
-    // Repair reuses the result: the last observation replaces its earlier failure.
     const index = params.result.steps.findIndex((entry) => entry.name === step.name);
     if (index === -1) {
       params.result.steps.push(step);
@@ -507,7 +468,6 @@ export async function verifyUpdatedGateway(
         if (row.step === step.name) {
           row.startedAtMs = startedAtMs;
         }
-        // A recheck must clear failure facts from the previous observation.
         assertCurrent();
         recordUpdateRunStep(
           run.runId,
@@ -531,7 +491,6 @@ export async function verifyUpdatedGateway(
     assertCurrent();
     const verifiedAtMs = Date.now();
     params.onVerified?.(verifiedAtMs);
-    // A verified Git release ends its trial even when it predates the Gateway's own settlement.
     await settleGitReleaseTrial(params.result.root ?? null).catch(() => {});
     assertCurrent();
     recordVerificationStep(undefined, undefined, undefined, verifiedAtMs);
@@ -627,10 +586,8 @@ export async function verifyUpdatedGateway(
     `Recovery: run \`${restartCommand}\`; if the ${condition}, run \`${installCommand}\` from the ${session}, then rerun \`${statusCommand}\`.`,
   );
   const beforeVersion = normalizeOptionalString(params.result.before?.version);
-  // Final recovery verifies again after rollback settled; its recorded refusal still holds.
   const refusal = params.rollbackBlockedReason ?? params.result.rollbackOutcome?.reason;
   if (refusal === "state-migrated-no-rollback" || refusal === "rollback-state-unverified") {
-    // Older code may not read this state; reinstalling it is not a recovery path.
     diagnosticLines.push(
       refusal === "state-migrated-no-rollback"
         ? "Rollback: unavailable; update state was migrated, so keep this installation installed."

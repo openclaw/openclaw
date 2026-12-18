@@ -290,6 +290,20 @@ it.each(["disconnect", "close", "manifest"] as const)(
   },
 );
 
+it("sends machine details in the first sample to a Gateway that accepts them", async () => {
+  const detailed = { ...stats, cpuModel: "Fixture CPU", uptimeMs: 1000 };
+  vi.spyOn(hostStats, "sampleNodeHostStatsDetails").mockResolvedValue(detailed);
+  const { connection, publications } = startConnectionFixture();
+  connection.connect({
+    ...gateway,
+    capabilities: [GATEWAY_SERVER_CAPS.NODE_HOST_STATS_DETAILS],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(publications()).toEqual([
+    ["node.event", { event: NODE_HOST_STATS_EVENT, payloadJSON: JSON.stringify(detailed) }],
+  ]);
+});
+
 it("logs failures once per connection, redacts secrets, and waits for the next cadence", async () => {
   const { connection, request, publications, writeStderrLine } = startConnectionFixture();
   request.mockImplementation(async (method) => {
@@ -523,6 +537,7 @@ it.each([
     disabled: [GATEWAY_SERVER_CAPS.NODE_WORKER_HOST_DIAGNOSTICS],
     workspace: [
       GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_RESULT,
+      GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_GIT_INSPECTION,
       GATEWAY_SERVER_CAPS.NODE_WORKER_WORKSPACE_QUIESCENCE,
     ],
     prepared: [GATEWAY_SERVER_CAPS.NODE_WORKER_BUNDLE_PREFETCH],
@@ -554,6 +569,7 @@ it.each([
             disabled: { reason: disabledReason },
             workspace: {
               workspaceResultVersion: 2,
+              workspaceGitInspection: 1,
               publicationIntegration: 1,
               ...((platform === "linux" || platform === "win32") && !bun
                 ? { workspaceQuiescence: 1 }

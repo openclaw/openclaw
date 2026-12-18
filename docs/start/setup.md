@@ -21,7 +21,7 @@ Pick a setup workflow based on how often you want updates and whether you want t
 
 ## Prereqs (from source)
 
-- Node 24.22.1+ LTS or Node 26.12.1+ (recommended)
+- Node 24.24.0+ LTS or Node 26.15.1+ (recommended)
 - `pnpm` required for source checkouts. OpenClaw loads bundled plugins from the
   `extensions/*` pnpm workspace packages in dev mode, so root `npm install` does
   not prepare the full source tree.
@@ -130,6 +130,8 @@ What `gateway:watch` does:
 - If the watched Gateway exits during startup, `gateway:watch` runs
   `openclaw doctor --fix --non-interactive` once and retries. Set
   `OPENCLAW_GATEWAY_WATCH_AUTO_DOCTOR=0` to disable that dev-only repair pass.
+
+The source runner (`pnpm openclaw ...`) needs a writable checkout when it prepares build artifacts. To query an installed release, use its installed `openclaw` command or run `node openclaw.mjs ...` from the root of that built release.
 
 `pnpm openclaw ...` reuses the existing `dist` when its recorded build-input bytes still match, even if Git marks those inputs dirty, so a second source command in the same checkout does not replace the build a running source Gateway executes. Changed inputs still rebuild, and a foreground Gateway from that checkout then exits on installation replacement.
 

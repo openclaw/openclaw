@@ -46,7 +46,6 @@ export async function revokeAgentSessionWriterClaim(params: {
     );
   let actor: SessionActor | undefined;
   try {
-    // Terminal cleanup keeps the captured storage factory, not its cancelled execution handle.
     actor = await params.memory?.acquire(false, {
       assertCurrent,
       assertReadable: assertCurrent,

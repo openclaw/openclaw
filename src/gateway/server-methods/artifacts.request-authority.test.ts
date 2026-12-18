@@ -21,6 +21,7 @@ import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodRegistry,
 } from "../methods/registry.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { coreGatewayHandlers, handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import * as resolution from "./artifacts-session-resolution.js";
@@ -270,17 +271,12 @@ describe("registered artifact request authority after session preparation", () =
         connId: "artifact-default-agent",
         connect: gatewayConnect(["operator.read"]),
       };
-      const request = async (selectedMethod: Method, params: Record<string, unknown>) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { type: "req", id: selectedMethod, method: selectedMethod, params },
+      const request = (selectedMethod: Method, params: Record<string, unknown>) => {
+        return dispatchAuthorizationRequest(selectedMethod, params, {
           client,
           context: { getRuntimeConfig: () => config } as GatewayRequestContext,
           methodRegistry: registry,
-          isWebchatConnect: () => false,
-          respond,
         });
-        return respond;
       };
       for (const agentId of ["main", "work"]) {
         const scope = {

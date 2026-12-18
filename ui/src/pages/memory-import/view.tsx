@@ -1,4 +1,4 @@
-import { createMemo, Errored, For, Loading, Show } from "solid-js";
+import { createMemo, Errored, For, Loading, onSettled, Show } from "solid-js";
 import type {
   MemoryMigrationItem,
   MemoryMigrationProviderPlan,
@@ -22,10 +22,11 @@ import {
   SettingsValue,
 } from "../../components/solid/settings-ui.tsx";
 import { registerMemoryImportEnglish } from "../../i18n/locales/en-memory-import.ts";
-import { normalizeAgentLabel } from "../../lib/agents/display.ts";
+import { countAgentLabels, normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
+import { BackfillNotices } from "./backfill-notices.tsx";
 import { ImportFileLabel } from "./import-file-label.tsx";
 import "../../styles/memory-import.css";
 import type { MemoryImportViewProps } from "./view-types.ts";
@@ -33,6 +34,7 @@ import type { MemoryImportViewProps } from "./view-types.ts";
 registerEnglishCatalog(registerMemoryImportEnglish);
 
 type MemoryCollection = {
+  id: string;
   label: string;
   items: MemoryMigrationItem[];
 };
@@ -59,7 +61,7 @@ function groupMemoryItems(items: readonly MemoryMigrationItem[]): MemoryCollecti
       detailString(item, "collectionLabel") ??
       detailString(item, "sourceLabel") ??
       t("memoryImport.unknownCollection");
-    const group = groups.get(id) ?? { label, items: [] };
+    const group = groups.get(id) ?? { id, label, items: [] };
     group.items.push(item);
     groups.set(id, group);
   }
@@ -85,11 +87,26 @@ function artifactLabel(item: MemoryMigrationItem): string {
   return pathValue.split(/[\\/]/u).at(-1) ?? pathValue;
 }
 
+function conflictReason(item: MemoryMigrationItem): string {
+  if (item.status !== "conflict") {
+    return "";
+  }
+  switch (item.reason) {
+    case "target exists":
+      return t("memoryImport.destinationExists");
+    case "target is not a regular file":
+      return t("memoryImport.destinationNotFile");
+    default:
+      return formatUiExternalText(item.reason);
+  }
+}
+
 function Collection(props: {
   provider: MemoryMigrationProviderPlan;
   collection: MemoryCollection;
   selectedIds: ReadonlySet<string>;
   onToggle: MemoryImportViewProps["onToggleCollection"];
+  readers: MemoryImportViewProps["collectionReaders"];
   disabled: boolean;
 }) {
   const selectableIds = createMemo(() =>
@@ -99,6 +116,23 @@ function Collection(props: {
     selectableIds().length > 0 && selectableIds().every((id) => props.selectedIds.has(id));
   const conflicts = () =>
     props.collection.items.filter((item) => item.status === "conflict").length;
+  const initiallyOpen = () => props.collection.items.length <= 4;
+  let details!: HTMLDetailsElement;
+  let list!: HTMLUListElement;
+  onSettled(() => {
+    const fingerprint = props.provider.planFingerprint;
+    if (!fingerprint) {
+      return undefined;
+    }
+    return props.readers?.present({
+      providerId: props.provider.providerId,
+      collectionId: props.collection.id,
+      fingerprint,
+      defaultOpen: initiallyOpen(),
+      details,
+      list,
+    });
+  });
   return (
     <div class="settings-row settings-row--stacked memory-import__collection">
       <div class="memory-import__collection-header">
@@ -126,9 +160,19 @@ function Collection(props: {
           />
         </Show>
       </div>
-      <details open={props.collection.items.length <= 4}>
+      <details
+        ref={(element) => {
+          details = element;
+        }}
+        open={initiallyOpen()}
+      >
         <summary>{t("memoryImport.reviewFiles")}</summary>
-        <ul class="memory-import__files">
+        <ul
+          ref={(element) => {
+            list = element;
+          }}
+          class="memory-import__files"
+        >
           <For each={props.collection.items} keyed={(item) => item.id}>
             {(item) => (
               <li>
@@ -148,6 +192,13 @@ function Collection(props: {
                       ? t("memoryImport.existing")
                       : item().status}
                 </span>
+                <Show when={conflictReason(item())}>
+                  {(reason) => (
+                    <small class="settings-row__value" style={{ "grid-column": "2" }}>
+                      {reason()}
+                    </small>
+                  )}
+                </Show>
               </li>
             )}
           </For>
@@ -305,13 +356,17 @@ function Provider(props: { view: MemoryImportViewProps; provider: MemoryMigratio
                 control={<SettingsValue value={`${props.provider.target}/memory/imports/`} mono />}
               />
             </Show>
-            <For each={groups()}>
+            <For
+              each={groups()}
+              keyed={(group) => JSON.stringify([props.provider.planFingerprint, group.id])}
+            >
               {(group) => (
                 <Collection
                   provider={props.provider}
-                  collection={group}
+                  collection={group()}
                   selectedIds={selectedIds()}
                   onToggle={props.view.onToggleCollection}
+                  readers={props.view.collectionReaders}
                   disabled={disabled()}
                 />
               )}
@@ -391,12 +446,6 @@ function Confirmation(props: { view: MemoryImportViewProps; backfill?: boolean }
                     : "memoryImport.confirmBackup",
               )}
             </div>
-            <Show when={!props.backfill && props.view.applyError}>
-              <InlineAlert tone="danger" role="alert">
-                <div>{t("memoryImport.importFailed")}</div>
-                {props.view.applyError}
-              </InlineAlert>
-            </Show>
           </div>
           <openclaw-modal-actions class="oc-dialog__footer">
             <button class="btn" disabled={busy()} onClick={cancel}>
@@ -424,6 +473,19 @@ function Confirmation(props: { view: MemoryImportViewProps; backfill?: boolean }
 }
 
 function IntroSection(props: { view: MemoryImportViewProps }) {
+  const agentOptions = createMemo(() => {
+    const agents = props.view.agents;
+    const counts = countAgentLabels(agents);
+    return agents.map((agent) => {
+      const label = normalizeAgentLabel(agent);
+      return {
+        value: agent.id,
+        label,
+        agent,
+        description: label !== agent.id && (counts.get(label) ?? 0) > 1 ? agent.id : undefined,
+      };
+    });
+  });
   const busy = () =>
     props.view.loading ||
     props.view.applyingProviderId !== null ||
@@ -451,13 +513,9 @@ function IntroSection(props: { view: MemoryImportViewProps }) {
           title={t("memoryImport.agent")}
           control={
             <openclaw-agent-select
-              class="agent-select--settings"
+              class="agent-select--settings agent-select--workspace-target"
               name="memory-import-agent"
-              prop:options={props.view.agents.map((agent) => ({
-                value: agent.id,
-                label: normalizeAgentLabel(agent),
-                agent,
-              }))}
+              prop:options={agentOptions()}
               prop:value={props.view.selectedAgentId ?? ""}
               prop:placeholder={t("memoryImport.chooseAgent")}
               prop:accessibleLabel={t("memoryImport.agent")}
@@ -557,12 +615,6 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
               </div>
             }
           />
-          <Show when={props.view.backfillError}>
-            <InlineAlert tone="danger" role="alert">
-              <div>{t("memoryImport.backfillFailed")}</div>
-              {props.view.backfillError}
-            </InlineAlert>
-          </Show>
           <Errored fallback={renderReadError}>
             <Loading on={props.view.readScope}>
               <Show when={props.view.readPreview()}>
@@ -600,11 +652,10 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                         </For>
                       </ul>
                     </Show>
-                    <Show when={result().truncated}>
-                      <InlineAlert tone="warning">
-                        {t("memoryImport.backfill.previewTruncated")}
-                      </InlineAlert>
-                    </Show>
+                    <BackfillNotices
+                      hasLegacyMatches={Boolean(result().legacyProgress?.length)}
+                      truncated={result().truncated}
+                    />
                   </div>
                 )}
               </Show>
@@ -630,6 +681,7 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                   })}{" "}
                   · {countLabel("backfill.processedDayCount", progress().days)}
                 </span>
+                <BackfillNotices hasLegacyMatches={progress().hasLegacyMatches} />
               </div>
             )}
           </Show>
@@ -639,7 +691,6 @@ function BackfillSection(props: { view: MemoryImportViewProps }) {
                 <strong>{t("memoryImport.backfill.rollbackComplete")}</strong>
                 <span>
                   {t("memoryImport.backfill.rollbackCounts", {
-                    diary: String(rollback().removedDiaryEntries),
                     staged: String(rollback().removedStagedEntries),
                   })}
                 </span>
@@ -679,12 +730,6 @@ export function MemoryImport(props: MemoryImportViewProps) {
             <InlineAlert tone="danger" role="alert">
               <div>{t("memoryImport.loadFailed")}</div>
               {props.error}
-            </InlineAlert>
-          </Show>
-          <Show when={props.applyError && !props.pendingProviderId}>
-            <InlineAlert tone="danger" role="alert">
-              <div>{t("memoryImport.importFailed")}</div>
-              {props.applyError}
             </InlineAlert>
           </Show>
           <Errored fallback={renderReadError}>

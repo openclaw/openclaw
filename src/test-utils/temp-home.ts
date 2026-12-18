@@ -1,4 +1,3 @@
-// Creates isolated temporary home directories for config-heavy tests.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -19,7 +18,6 @@ export type TempHomeEnv = {
   restore: () => Promise<void>;
 };
 
-/** Creates a temporary OpenClaw home and process env override for stateful tests. */
 export async function createTempHomeEnv(prefix: string): Promise<TempHomeEnv> {
   const { cleanupSessionStateForTest } = await import("./session-state-cleanup.js");
   const home = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
@@ -40,7 +38,6 @@ export async function createTempHomeEnv(prefix: string): Promise<TempHomeEnv> {
       }
     }
   } catch (error) {
-    // No fixture work has started, so rollback must not drain shared session state.
     snapshot.restore();
     await fs.rm(home, { recursive: true, force: true });
     throw error;

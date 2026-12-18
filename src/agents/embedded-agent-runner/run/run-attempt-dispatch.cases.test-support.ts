@@ -204,6 +204,9 @@ export async function assertFreshTranscriptAfterRetirement(
 }
 
 type DispatchCase = {
+  nativeAccess?: true;
+  preliminaryProvider?: "anthropic";
+  nativeResultProvider?: "anthropic";
   cyberAccessProgram?: AgentHarnessAttemptParamsV2["cyberAccessProgram"];
   agentId?: string;
   sandboxSessionKey?: string;
@@ -250,6 +253,20 @@ export const dispatchCases: DispatchCase[] = [
   ),
   { agentId: "main", cyberAccessProgram: "standard" },
   { agentId: "main", cyberAccessProgram: "daybreak_blue" },
+  { agentId: "main", cyberAccessProgram: "daybreak_blue", nativeAccess: true },
+  {
+    agentId: "main",
+    cyberAccessProgram: "daybreak_blue",
+    nativeAccess: true,
+    preliminaryProvider: "anthropic",
+  },
+  {
+    agentId: "main",
+    cyberAccessProgram: "daybreak_blue",
+    nativeAccess: true,
+    preliminaryProvider: "anthropic",
+    nativeResultProvider: "anthropic",
+  },
   ...(["explicit-header", "no-auth"] as const).map((preparedAuth) => ({
     agentId: "main",
     preparedAuth,

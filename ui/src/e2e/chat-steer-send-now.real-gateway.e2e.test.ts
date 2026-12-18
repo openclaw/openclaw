@@ -25,7 +25,6 @@ const prompt = "Check the sample project, then wait for my correction.";
 const correction = "Focus on the startup error first.";
 const answer = "I interrupted the check and will focus on the startup error.";
 
-/** Only inference is scripted. The Gateway executes and cancels a real foreground process. */
 async function startProvider() {
   const started = createDeferred();
   const closed = createDeferred();
@@ -167,7 +166,7 @@ describe.skipIf(!variant)("Task proof: Send now through a real Gateway", () => {
                 const wire = observeBackgroundWorkRpc(page, signal);
                 await page.addInitScript(() =>
                   localStorage.setItem(
-                    "openclaw:control-ui:community-invite:v2",
+                    "openclaw:control-ui:community-invite:v3",
                     JSON.stringify({ dismissedAtMs: 1770000000000 }),
                   ),
                 );

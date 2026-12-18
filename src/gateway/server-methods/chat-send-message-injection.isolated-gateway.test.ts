@@ -1,8 +1,3 @@
-/**
- * Loopback Gateway proof of ordinary steering order and durable input admission.
- * Synthetic active sources exercise the real chat.send handler and wire delivery.
- */
-
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -11,6 +6,7 @@ import { performance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
 import { installQueueRuntimeErrorSilencer } from "../../auto-reply/reply/queue.test-helpers.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-accessor.js";
@@ -73,9 +69,7 @@ function clearLiveOperation() {
   if (liveOperation) {
     try {
       liveOperation.complete();
-    } catch {
-      // Best-effort cleanup of an operation left behind by a failed test.
-    }
+    } catch {}
     liveOperation = undefined;
   }
 }
@@ -93,7 +87,6 @@ beforeEach(() => {
 
 afterEach(async () => {
   const sessionKey = liveOperation?.key;
-  // Capture producer custody before completing the synthetic active turn.
   const settled =
     sessionKey && testState.sessionStorePath
       ? captureSessionControllerSettlement({
@@ -105,10 +98,9 @@ afterEach(async () => {
   await settled;
 });
 
-async function seedActiveTurn(params: { sessionKey?: string; sourceTurnId?: string }) {
-  const { sessionKey = SESSION_KEY } = params;
+async function seedActiveTurn(params: { sourceTurnId?: string }) {
+  const sessionKey = SESSION_KEY;
   const sessionId = "session-steer";
-  // One suite Gateway keeps one physical store; retained populated stores collide in discovery.
   sessionStoreDir ??= await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-iso-gw-"));
   testState.sessionStorePath = path.join(sessionStoreDir, "sessions.json");
   await writeSessionStore({
@@ -169,7 +161,6 @@ async function seedActiveTurn(params: { sessionKey?: string; sourceTurnId?: stri
 afterAll(async () => {
   clearLiveOperation();
   if (sessionStoreDir) {
-    // Defer removal until Gateway teardown; Windows may still hold SQLite handles.
     await fs.rm(sessionStoreDir, { recursive: true, force: true }).catch(() => undefined);
     sessionStoreDir = undefined;
   }
@@ -229,9 +220,6 @@ describe("ordinary steering isolated-gateway proof", () => {
     });
     try {
       for (const [index, runId] of runIds.entries()) {
-        // `older` is retired only after this loop, so an acknowledgement that waited for
-        // injection would never arrive; the default RPC timeout still fails that case.
-        // A tighter bound is unsafe: the first call pays cold handler setup (>1s on CI).
         const response = await rpcReq(ws, "chat.send", {
           sessionKey: SESSION_KEY,
           message: messages[index],
@@ -266,7 +254,6 @@ describe("ordinary steering isolated-gateway proof", () => {
       expect(report.durationMs).toBeGreaterThanOrEqual(clock);
       expect(runIds).toContain(report.details?.runId);
       await waitForDiagnosticEventsDrained();
-      // Queue entry can precede this nested span; the parent duration owns the injected delay.
       const settlement = phases.find(
         (event) =>
           event.name === "chat.send.detail.run_admission.steer_settlement" &&
@@ -298,8 +285,7 @@ it(
     const replyText = "Accepted prompt completed after its read acknowledgement";
     mockGetReplyFromConfigOnce(async () => ({ text: replyText }));
 
-    const entered = createDeferred();
-    const resume = createDeferred();
+    const gate = createEnteredGate();
     const markerQueued = createDeferred();
     const entries = await import("../../config/sessions/session-accessor.sqlite-entry.js");
     const read = entries.loadSessionEntryForAdmission;
@@ -307,8 +293,7 @@ it(
       .spyOn(entries, "loadSessionEntryForAdmission")
       .mockImplementationOnce(async (...args) => {
         const result = await read(...args);
-        entered.resolve();
-        await resume.promise;
+        await gate.hold();
         return result;
       });
     const lifecycle = await import("../../sessions/session-controller.lifecycle.js");
@@ -338,10 +323,10 @@ it(
         idempotencyKey: runId,
       });
       expect(accepted).toMatchObject({ ok: true, payload: { status: "started", runId } });
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       patch = rpcReq(ws, "sessions.patch", { key: sessionKey, unread: false });
       await withinTest(markerQueued.promise, signal);
-      resume.resolve();
+      gate.release();
       expect(await withinTest(patch, signal)).toMatchObject({ ok: true });
       expect((await withinTest(final, signal)).payload).toMatchObject({
         message: { content: [{ text: expect.stringContaining(replyText) }] },
@@ -366,7 +351,7 @@ it(
         }),
       ).toMatchObject({ total: 0 });
     } finally {
-      resume.resolve();
+      gate.release();
       await Promise.allSettled([patch, final]);
       readSpy.mockRestore();
       mutationSpy.mockRestore();
