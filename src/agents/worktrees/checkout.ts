@@ -25,6 +25,7 @@ import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import type { WorktreeFilesystemOptions } from "./filesystem-backend.types.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { lockWorktreeForClone } from "./git-lock.js";
 import {
   commandError,
   worktreePathExists,
@@ -633,30 +634,45 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
     const marker = await timeWorktreePreparationPhase("checkoutMarker", () =>
       fs.readFile(markerPath),
     );
+    const { backend, record } = template;
     let destinationRemoved = false;
     let promptPublished = false;
+    let lockReleased = false;
     try {
-      assertOwned(options);
-      await timeWorktreePreparationPhase("checkoutDestination", async () => {
-        await fs.unlink(markerPath);
+      // Git may prune the registration while the clone replaces the destination and its marker.
+      const unlock = await lockWorktreeForClone(
+        { repoRoot: options.repoRoot, path: options.destination },
+        absolute,
+        gitOptions(options),
+        rollbackGuard,
+      );
+      let cloneCompletedAtMs: number;
+      try {
         assertOwned(options);
-        await fs.rmdir(options.destination);
-      });
-      destinationRemoved = true;
-      materializationStarted = true;
-      await options.requireSpace(cloneBytes);
-      const { backend, record } = template;
-      await timeWorktreePreparationPhase("templateApply", () => {
+        await timeWorktreePreparationPhase("checkoutDestination", async () => {
+          await fs.unlink(markerPath);
+          assertOwned(options);
+          await fs.rmdir(options.destination);
+        });
+        destinationRemoved = true;
+        materializationStarted = true;
+        await options.requireSpace(cloneBytes);
+        await timeWorktreePreparationPhase("templateApply", () => {
+          assertOwned(options);
+          return backend.cloneTemplate(record.path, options.destination, options);
+        });
+        cloneCompletedAtMs = Date.now();
+        await assertRegistration();
         assertOwned(options);
-        return backend.cloneTemplate(record.path, options.destination, options);
-      });
-      const cloneCompletedAtMs = Date.now();
-      assertOwned(options);
-      await timeWorktreePreparationPhase("checkoutMarker", async () => {
-        await fs.unlink(markerPath);
-        assertOwned(options);
-        await fs.writeFile(markerPath, marker);
-      });
+        await timeWorktreePreparationPhase("checkoutMarker", async () => {
+          await fs.unlink(markerPath);
+          assertOwned(options);
+          await fs.writeFile(markerPath, marker);
+        });
+      } finally {
+        await unlock();
+        lockReleased = true;
+      }
       const publishPrompt = async () => {
         if (!options.deferGitCheckout && options.onPromptReady) {
           promptPublished = true;
@@ -710,6 +726,10 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         await publishPrompt();
       }
     } catch (error) {
+      if (!lockReleased) {
+        preserve = true;
+        throw error;
+      }
       if (promptPublished || hasWorktreeUnknownOutcome(error)) {
         throw error;
       }
