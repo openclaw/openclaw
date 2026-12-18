@@ -554,29 +554,53 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
       },
     );
 
-    it("warns without replaying the importing host when a patched Node is cached", async () => {
-      const fixture = await prepareRecovery({ version: "26.15.0", cached: true });
-      await writeFixture(
-        "host.mjs",
-        'process.stdout.write("host\\n"); await import("./openclaw.mjs");',
-      );
-      await writeEntry("process.stdout.write(process.versions.node);");
-      const result = fixture.run("", ["status"], {}, "host.mjs");
-      expectOutput(result, "host\n26.15.0");
-      expect(result.stderr).toContain("CVE-2026-143945");
-      expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
-      await expectAbsent(fixture.installLog);
-    });
+    it.each([
+      { args: ["status"], cache: false },
+      { args: ["gateway", "run"], cache: true },
+    ])(
+      "returns to the importing host when a patched Node is cached ($args)",
+      async ({ args, cache }) => {
+        const fixture = await prepareRecovery({ version: "26.15.0", cached: true });
+        await writeFixture(
+          "host.mjs",
+          'process.stdout.write("host\\n"); await import("./openclaw.mjs"); process.stdout.write("\\nresumed");',
+        );
+        await writeEntry("process.stdout.write(process.versions.node);");
+        const result = fixture.run(
+          "",
+          args,
+          cache ? { NODE_COMPILE_CACHE: path.join(fixture.home, "cache") } : {},
+          "host.mjs",
+        );
+        expectOutput(result, "host\n26.15.0\nresumed");
+        expect(result.stderr).toContain("CVE-2026-143945");
+        expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
+        await expectAbsent(fixture.installLog);
+      },
+    );
 
     it.each(["20.19.5", "26.15.0"])(
-      "keeps Gateway main uncached when switching from Node %s",
+      "keeps Gateway main uncached and scopes worker caching when switching from Node %s",
       async (version) => {
         const fixture = await prepareRecovery({ version, cached: true });
-        await addCompileCacheProbe();
-        const result = fixture.run("", ["gateway", "run"], {
-          NODE_COMPILE_CACHE: path.join(fixture.home, "cache"),
+        await writeEntry(`
+          import module from "node:module";
+          process.stdout.write(JSON.stringify({
+            cached: Boolean(module.getCompileCacheDir?.()),
+            workerCache: process.env.NODE_COMPILE_CACHE,
+          }));
+        `);
+        const env = { NODE_COMPILE_CACHE: path.join(fixture.home, "cache") };
+        const result = fixture.run("", ["gateway", "run"], env);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({
+          cached: false,
+          workerCache: resolveOpenClawCompileCacheDirectory({
+            installRoot: root,
+            env,
+            foregroundGateway: true,
+          }),
         });
-        expectOutput(result, "cache:disabled;respawn:0");
         expect(result.stderr).toContain("cached OpenClaw runtime");
       },
     );
