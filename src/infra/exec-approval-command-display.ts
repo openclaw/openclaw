@@ -24,15 +24,18 @@ function maskEnvironmentPrefix(text: string): string {
   );
 }
 
-function formatCommand(text: string): string {
+export function maskExecApprovalCommand(text: string): string {
   if (text.length > EXEC_APPROVAL_MAX_INPUT) {
-    return sanitizeExecApprovalDisplayText(text);
+    return text;
   }
   // Keep dotted provider tokens (including JWTs) whole, but never consume shell operators.
-  const display = maskEnvironmentPrefix(text).replace(/[A-Za-z0-9_.-]{10,}/gu, (word) =>
+  return maskEnvironmentPrefix(text).replace(/[A-Za-z0-9_.-]{10,}/gu, (word) =>
     couldMatchVendorRedactPatterns(word) ? redactSensitiveText(word, { mode: "tools" }) : word,
   );
-  return sanitizeExecApprovalDisplayText(display);
+}
+
+function formatCommand(text: string): string {
+  return sanitizeExecApprovalDisplayText(maskExecApprovalCommand(text));
 }
 
 export function resolveExecApprovalCommandDisplay(request: ExecApprovalRequestPayload): {

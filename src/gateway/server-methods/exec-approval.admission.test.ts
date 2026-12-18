@@ -1,12 +1,41 @@
 import { describe, expect, it, vi } from "vitest";
+import { resolveExecApprovalCommandDisplay } from "../../infra/exec-approval-command-display.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
 import { createChatAbortMarker } from "../server-chat-state.js";
 import { cancelUnboundRunApprovals } from "./approval-run-cancellation.js";
-import { createExecApprovalFixture, requestExecApproval } from "./exec-approval.test-support.js";
+import {
+  createExecApprovalFixture,
+  requestExecApproval,
+  requestExecApprovalForTest,
+} from "./exec-approval.test-support.js";
 
 describe("exec approval admission", () => {
+  it.for(["gateway", "node"])(
+    "masks %s credentials before escaping tabs at registration",
+    async (host, testContext) => {
+      const command = "PGPASSWORD=hunter2\tpsql";
+      const commandArgv = ["sh", "-c", command];
+      const { request } = await requestExecApprovalForTest(testContext, {
+        host,
+        command,
+        commandArgv,
+        ...(host === "gateway" ? { nodeId: undefined, systemRunPlan: undefined } : {}),
+      });
+      const expected = "PGPASSWORD=***\\u{9}psql";
+      expect(request.command).toBe(expected);
+      expect(
+        resolveExecApprovalCommandDisplay({ command: String(request.command) }).commandText,
+      ).toBe(expected);
+      if (host === "node") {
+        expect(request.systemRunPlan).toMatchObject({ commandText: command, argv: commandArgv });
+      } else {
+        expect(request.commandArgv).toEqual(commandArgv);
+      }
+    },
+  );
+
   it("rejects approval registration after the owning run was aborted", async (testContext) => {
     const fixture = await createExecApprovalFixture(testContext, { preparePersistence: false });
     return await fixture.run(async () => {
