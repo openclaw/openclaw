@@ -35,6 +35,7 @@ import type { PreUpdateConfigRestoreInput } from "../../infra/update-post-core-c
 import { loadPluginCohortRecovery } from "../../infra/update-run-recovery-store.js";
 import { withPluginLifecycleLease } from "../../plugins/plugin-lifecycle-lease.js";
 import { defaultRuntime } from "../../runtime.js";
+import { inspectUpdateSharedState } from "../../update/inspect-shared-state.js";
 import { VERSION } from "../../version.js";
 import type { UpdateCommandOptions } from "./shared.js";
 import { captureUpdateCommandExecutorAuthority } from "./update-command-executor.js";
@@ -71,7 +72,10 @@ export async function readUpdateConfigFileSnapshot(
   options: Parameters<typeof readConfigFileSnapshot>[0] = {},
 ) {
   const deferredPluginMigrations =
-    options.deferredPluginMigrations ?? (await readDeferredPluginMigrationsAsync());
+    options.deferredPluginMigrations ??
+    (await inspectUpdateSharedState("deferred plugin migration check", process.env, (path) =>
+      readDeferredPluginMigrationsAsync({ path }),
+    ));
   return await readConfigFileSnapshot({ ...options, deferredPluginMigrations });
 }
 

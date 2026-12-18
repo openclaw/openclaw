@@ -19,8 +19,6 @@ import {
 import { readInstallOwner } from "../../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { settlePendingPackageActivation } from "../../infra/package-update-activation.js";
-import { isSqliteCorruptionError } from "../../infra/sqlite-error-diagnostics.js";
-import { formatStateDatabaseCorruptionRecovery } from "../../infra/state-repair-message.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
 import {
   readControlPlaneUpdateSentinelMeta,
@@ -86,6 +84,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { readConfigMachineStateRowInDatabase } from "../../state/config-machine-state-row.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { assertOpenClawStateWriteAllowedAtPath } from "../../state/openclaw-state-ownership-preflight.js";
+import { inspectUpdateSharedState } from "../../update/inspect-shared-state.js";
 import { readNodeOnlyPendingTrial } from "../../update/installation-identity.js";
 import { readTrial, resolvePrefix, type Trial } from "../../update/store.js";
 import { VERSION } from "../../version.js";
@@ -499,23 +498,10 @@ export function completeUpdateCommandRun(
   return { ...result, runId: run.runId };
 }
 
-async function checkUpdateStateOwnership(env: NodeJS.ProcessEnv): Promise<void> {
-  const databasePath = resolveOpenClawStateSqlitePath(env);
-  try {
-    await assertOpenClawStateWriteAllowedAtPath({
-      databasePath,
-      env,
-      recoverOrphanedSidecars: false,
-    });
-  } catch (cause) {
-    if (!isSqliteCorruptionError(cause)) {
-      throw cause;
-    }
-    throw new Error(
-      `Update stopped at the shared state ownership check for ${databasePath}: ${formatErrorMessage(cause)}. This read-only check did not change the database. ${formatStateDatabaseCorruptionRecovery()}`,
-      { cause },
-    );
-  }
+function checkUpdateStateOwnership(env: NodeJS.ProcessEnv): Promise<void> {
+  return inspectUpdateSharedState("shared state ownership check", env, (databasePath) =>
+    assertOpenClawStateWriteAllowedAtPath({ databasePath, env, recoverOrphanedSidecars: false }),
+  );
 }
 
 export async function prepareUpdateCommand(opts: UpdateCommandOptions) {

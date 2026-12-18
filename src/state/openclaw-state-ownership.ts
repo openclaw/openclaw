@@ -19,14 +19,10 @@ import {
   OpenClawStateOwnershipMetadataError,
   runWithSqliteCleanup,
 } from "../infra/sqlite-lifecycle-errors.js";
-import {
-  prepareSqliteReadOnlyLocationSyncInProcess,
-  readSourceJournalMode,
-  readSourceSidecars,
-} from "../infra/sqlite-readonly-location.js";
+import { tryInspectSqliteReadOnlyInProcess } from "../infra/sqlite-readonly-inspection.js";
+import { prepareSqliteReadOnlyLocationSyncInProcess } from "../infra/sqlite-readonly-location.js";
 import { readSqliteSchemaCookie } from "../infra/sqlite-schema-contract.js";
 import { prepareSqliteReadOnlyLocationSync } from "../infra/sqlite-snapshot-source.js";
-import { withSqliteSourceReadDatabase } from "../infra/sqlite-source-handle.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import {
   StateSchemaMutationConflictError,
@@ -207,23 +203,13 @@ export function inspectOpenClawStateOwnershipAtPath(
 export function inspectOpenClawStateOwnershipInProcess(
   databasePath: string,
 ): OpenClawExternalStateOwnership | null {
-  const sidecars = readSourceSidecars(databasePath);
-  if (
-    readSourceJournalMode(databasePath) === "wal" &&
-    sidecars.wal &&
-    sidecars.shm &&
-    !sidecars.journal
-  ) {
-    return withSqliteSourceReadDatabase(databasePath, "source", (database) => {
-      database.exec(
-        `PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS}; PRAGMA query_only = ON; PRAGMA trusted_schema = OFF;`,
-      );
-      return runSqliteReadSnapshotSync(
-        database,
-        () => inspectOpenClawStateOwnershipFromDatabase(database, databasePath),
-        { operationLabel: "state.ownership.inspect" },
-      );
-    });
+  const inspected = tryInspectSqliteReadOnlyInProcess(
+    databasePath,
+    (database) => inspectOpenClawStateOwnershipFromDatabase(database, databasePath),
+    { busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, preserveSourceArtifacts: true },
+  );
+  if (inspected) {
+    return inspected.value;
   }
   const prepared = prepareSqliteReadOnlyLocationSyncInProcess(databasePath);
   try {

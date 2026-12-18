@@ -16,6 +16,7 @@ export function tryInspectSqliteReadOnlyInProcess<T>(
   inspect: (database: DatabaseSync) => T,
   options: {
     allowClosedWal?: boolean;
+    busyTimeoutMs?: number;
     preserveSourceArtifacts?: boolean;
     snapshotAfterClosedWalFailure?: boolean;
   } = {},
@@ -44,7 +45,7 @@ export function tryInspectSqliteReadOnlyInProcess<T>(
   const read = (database: DatabaseSync) => {
     try {
       // sqlite-allow-raw -- SQLite connection policy and deferred read admission, not a row query.
-      database.exec("PRAGMA busy_timeout = 30000; PRAGMA trusted_schema = OFF; BEGIN;");
+      database.exec("PRAGMA trusted_schema = OFF; BEGIN;");
       // sqlite-allow-raw -- Stepping this SQLite pragma pins the schema read snapshot.
       database.prepare("PRAGMA schema_version;").get();
     } catch (error) {
@@ -73,7 +74,10 @@ export function tryInspectSqliteReadOnlyInProcess<T>(
     return { value };
   };
   try {
-    return withSqliteSourceReadDatabase(canonicalPath, "source", read, { readOnlyShm: preserve });
+    return withSqliteSourceReadDatabase(canonicalPath, "source", read, {
+      readOnlyShm: preserve,
+      timeout: options.busyTimeoutMs ?? 30_000,
+    });
   } catch (error) {
     if (mode === "wal" && closedWal && options.snapshotAfterClosedWalFailure) {
       return undefined;

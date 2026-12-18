@@ -713,15 +713,21 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       const directory = path.join(stateDir, "state");
       const file = path.join(directory, "openclaw.sqlite");
       await fs.mkdir(directory);
-      const db = new DatabaseSync(file);
+      const source = path.join(root, "source.sqlite");
+      const db = new DatabaseSync(source);
       try {
-        db.exec("CREATE TABLE preserved (value TEXT)");
+        db.exec("CREATE TABLE preserved (value TEXT); PRAGMA journal_mode=WAL;");
+        db.exec("INSERT INTO preserved VALUES ('kept in WAL')");
+        for (const suffix of ["", "-wal", "-shm"]) {
+          await fs.copyFile(source + suffix, file + suffix);
+        }
       } finally {
         db.close();
       }
       const damaged = await fs.readFile(file);
       damaged[100] = 0;
       await fs.writeFile(file, damaged);
+      const before = await snapshotTree(directory, true);
 
       const result = await runUpdateProcess(root, ["update", "--yes", ...(json ? ["--json"] : [])]);
       expect(result.code, result.stderr).toBe(1);
@@ -731,10 +737,45 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       expect(message).toContain("database disk image is malformed");
       expect(message).toContain("did not change the database");
       expect(message).toContain("verified backup");
-      expect(await fs.readFile(file)).toEqual(damaged);
-      expect(await fs.readdir(directory)).toEqual(["openclaw.sqlite"]);
+      expect(await snapshotTree(directory, true)).toEqual(before);
     },
   );
+
+  it("identifies shared-state corruption in migration records after ownership can be read", async () => {
+    const { root, stateDir } = await createStateFixture("openclaw-update-corrupt-migration-");
+    const directory = path.join(stateDir, "state");
+    const file = path.join(directory, "openclaw.sqlite");
+    await fs.mkdir(directory);
+    const db = new DatabaseSync(file);
+    let offset: number;
+    try {
+      db.exec("CREATE TABLE migration_runs (id TEXT PRIMARY KEY, report_json TEXT, status TEXT)");
+      db.prepare("INSERT INTO migration_runs VALUES (?, ?, ?)").run(
+        "deferred-plugin-migration:example",
+        "{}",
+        "pending",
+      );
+      const page = db
+        .prepare("SELECT rootpage FROM sqlite_schema WHERE name = 'migration_runs'")
+        .get();
+      offset =
+        (Number(page?.rootpage) - 1) * Number(db.prepare("PRAGMA page_size").get()?.page_size);
+    } finally {
+      db.close();
+    }
+    const damaged = await fs.readFile(file);
+    damaged.writeUInt8(0, offset);
+    await fs.writeFile(file, damaged);
+    const before = await snapshotTree(directory, true);
+
+    const result = await runUpdateProcess(root, ["update", "--yes", "--json"]);
+    expect(result.code, result.stderr).toBe(1);
+    const message = JSON.parse(result.stdout).error.message;
+    expect(message).toContain("deferred plugin migration check");
+    expect(message).toContain(file);
+    expect(message).toContain("database disk image is malformed");
+    expect(await snapshotTree(directory, true)).toEqual(before);
+  });
 
   it("keeps an orphaned SQLite journal immutable when a managed handoff is refused", async () => {
     const root = tempDirs.make("openclaw-update-refused-handoff-");

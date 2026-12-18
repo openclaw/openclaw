@@ -238,8 +238,8 @@ repairs orphan `task_delivery_state` rows. Recovery atomically records the row
 count and recovery directory. Live Gateway ownership, read-only state, or failed
 preservation blocks repair and prompts `openclaw doctor --fix`. Dry runs report
 orphans without repair or history writes. Other foreign-key violations and
-structural damage still block updates. Corruption during the read-only ownership
-check names the database before an ordinary update stages or restarts.
+structural damage still block updates. If a read-only ownership or deferred plugin migration check finds corruption, the
+updater names the database and failed check before staging or Gateway restart.
 
 The installed 2026.9.4 updater cannot use this recovery before updating itself.
 If it refuses with a database integrity error, install the corrective release
