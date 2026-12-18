@@ -8,6 +8,7 @@ import { expect, it } from "vitest";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { shouldCompact } from "../../plugin-sdk/agent-core.js";
 import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -36,6 +37,7 @@ useNativeProcessFixture();
 
 const geminiModel = "gemini-3.1-pro-preview";
 const nativeGeminiId = "fixture-existing-gemini";
+const contextBudget = 100_000;
 const caller = "Keep this caller instruction exactly once.";
 
 async function runCommand(cfg: OpenClawConfig, opts: AgentCommandOpts) {
@@ -90,6 +92,24 @@ it.for(["auto", "openclaw/gpt-5"] as const)(
               },
             },
           },
+          models: {
+            providers: {
+              "acp-antigravity": {
+                baseUrl: "",
+                models: [
+                  {
+                    id: "selected",
+                    name: "Selected",
+                    reasoning: true,
+                    input: ["text"],
+                    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                    contextWindow: contextBudget,
+                    maxTokens: 8_192,
+                  },
+                ],
+              },
+            },
+          },
           plugins: {
             entries: {
               acpx: {
@@ -129,9 +149,10 @@ it.for(["auto", "openclaw/gpt-5"] as const)(
           `#!/usr/bin/env node
 const fs = require("node:fs");
 fs.appendFileSync(${JSON.stringify(capture)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+const reply = process.argv.includes("--resume") ? "Accepted resumed reply." : "Accepted seed reply.";
 for (const item of [
   { type: "init", session_id: "${nativeGeminiId}" },
-  { type: "message", role: "assistant", content: "Accepted fixture reply." },
+  { type: "message", role: "assistant", content: reply },
   { type: "result", status: "success" },
 ]) process.stdout.write(JSON.stringify(item) + "\\n");
 `,
@@ -179,7 +200,7 @@ for (const item of [
                 model: geminiModel,
               });
               expect(fallback.payloads.map((payload) => payload.text)).toEqual([
-                "Accepted fixture reply.",
+                "Accepted resumed reply.",
               ]);
               expect(
                 fallback.meta.agentMeta?.fallbackAttempts,
@@ -238,8 +259,8 @@ for (const item of [
                   row.message.role === "assistant" ? [row.message.content] : [],
                 ),
               ).toEqual([
-                [{ type: "text", text: "Accepted fixture reply." }],
-                [{ type: "text", text: "Accepted fixture reply." }],
+                [{ type: "text", text: "Accepted seed reply." }],
+                [{ type: "text", text: "Accepted resumed reply." }],
               ]);
               // Failed ACP usage is not accepted context: neither Gemini nor the resumed ACP turn compacts it.
               const resumed = await runCommand(cfg, {
@@ -259,6 +280,7 @@ for (const item of [
                 effort: string;
                 controlsAfterLoad?: string[];
                 compactSettings?: { model: string };
+                reportedUsage?: { used: number; size: number };
               }[] = await Promise.all(
                 names.map(async (name) =>
                   JSON.parse(await fs.readFile(path.join(peerDirectory, name), "utf8")),
@@ -269,6 +291,15 @@ for (const item of [
               expect(prompted).toHaveLength(1);
               const peer = prompted[0]!;
               expect(peer.history).toHaveLength(2);
+              expect(peer.reportedUsage).toMatchObject({ used: 90_000, size: contextBudget });
+              expect((await getSessionEntryAsync(target))?.contextTokens).toBe(contextBudget);
+              expect(
+                shouldCompact(peer.reportedUsage!.used, contextBudget, {
+                  enabled: true,
+                  reserveTokens: 20_000,
+                  keepRecentTokens: 0,
+                }),
+              ).toBe(true);
               expect(peer.history[0]?.split("<persona_latch>")).toHaveLength(
                 modelProfile === "openclaw/gpt-5" ? 2 : 1,
               );

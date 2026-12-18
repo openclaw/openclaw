@@ -209,17 +209,19 @@ agent()
           availableCommands: [{ name: "compact", description: "Compact the conversation" }],
         },
       });
-      await client.notify(methods.client.session.update, {
-        sessionId,
-        update: {
-          sessionUpdate: "usage_update",
-          used: 90_000,
-          size: 100_000,
-          _meta: {
-            usage: { inputTokens: 20, outputTokens: 4, cachedReadTokens: 12, cachedWriteTokens: 3 },
-          },
+      const usage = {
+        sessionUpdate: "usage_update",
+        used: 90_000,
+        size: 100_000,
+        _meta: {
+          usage: { inputTokens: 20, outputTokens: 4, cachedReadTokens: 12, cachedWriteTokens: 3 },
         },
-      });
+      };
+      await client.notify(methods.client.session.update, { sessionId, update: usage });
+      if (backendErrorOncePerSession) {
+        state.reportedUsage = usage;
+        await save(sessionId);
+      }
     }
     if (modelControls) {
       const effectsDirectory = path.join(directory, "effects");
