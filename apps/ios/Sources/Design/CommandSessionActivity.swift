@@ -48,7 +48,7 @@ struct CommandSessionActivitySnapshot {
                     activeAgentID: activeAgentID,
                     sessionRoutingContract: sessionRoutingContract,
                     now: now)
-                if Self.isWorking(session) { working.insert(session.key) }
+                if session.isWorkingInSessionList { working.insert(session.key) }
             }
         }
         self.attention = attention
@@ -72,12 +72,14 @@ struct CommandSessionActivitySnapshot {
     func attention(for session: OpenClawChatSessionEntry) -> OpenClawChatAttentionSummary? {
         self.attention[session.key]
     }
+}
 
-    private static func isWorking(_ session: OpenClawChatSessionEntry) -> Bool {
-        if session.hasActiveSubagentRun == true { return true }
+extension OpenClawChatSessionEntry {
+    nonisolated var isWorkingInSessionList: Bool {
+        if self.hasActiveSubagentRun == true { return true }
         // The Gateway session-run-state contract and Android use this precedence:
         // terminal status wins, then explicit liveness, then queued/running status.
-        if let status = session.status, status != "queued", status != "running" { return false }
-        return session.hasActiveRun ?? (session.status == "queued" || session.status == "running")
+        if let status = self.status, status != "queued", status != "running" { return false }
+        return self.hasActiveRun ?? (self.status == "queued" || self.status == "running")
     }
 }

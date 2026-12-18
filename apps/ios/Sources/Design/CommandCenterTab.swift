@@ -35,7 +35,7 @@ enum CommandCenterTab {
         var runningKeys: [String] = []
         var listed = rows.filter { row in
             guard self.isSubagentSessionKey(row.key) else { return true }
-            let active = row.hasActiveRun == true || row.hasActiveSubagentRun == true
+            let active = row.isWorkingInSessionList
             onHidden(row.key, active)
             if active { runningKeys.append(row.key) }
             return false
