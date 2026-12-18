@@ -13,7 +13,8 @@ import {
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { seedSavedFailureAlert } from "../../scripts/e2e/lib/upgrade-survivor/saved-failure-alert.mjs";
 import { UPGRADE_SURVIVOR_ASSERTION_SCENARIOS } from "../../scripts/lib/upgrade-survivor-policy.mjs";
 import { readLegacySessionStoreEntries } from "../../src/config/sessions/legacy-store-inspection.js";
 import type { PluginInstallRecord } from "../../src/config/types.plugins.js";
@@ -21,6 +22,7 @@ import type { PluginUpdateOutcome } from "../../src/plugins/update.js";
 import { withTempDirSync } from "../../src/test-helpers/temp-dir.js";
 import { withEnv } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
   writePluginInspectFixture,
   type PluginInspectFixture,
@@ -1237,6 +1239,130 @@ function assertCompanionPluginRecords(
 }
 
 describe("upgrade survivor assertions", () => {
+  const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("accepts saved-alert order compaction without accepting lost or changed saved state", async () => {
+    const root = tempDirs.make("openclaw-saved-alert-order-");
+    mkdirSync(join(root, "state"));
+    using db = new DatabaseSync(join(root, "state/openclaw.sqlite"));
+    db.exec(`
+      CREATE TABLE cron_jobs (
+        store_key TEXT, job_id TEXT PRIMARY KEY, sort_order INTEGER, updated_at INTEGER,
+        job_json TEXT, owner_agent_id TEXT DEFAULT 'main',
+        grant_definition_revision TEXT DEFAULT 'revision',
+        grant_definition_generation INTEGER DEFAULT 1,
+        grant_definition_updated_at INTEGER DEFAULT 100,
+        state_json TEXT DEFAULT '{}', runtime_updated_at_ms INTEGER DEFAULT 100
+      )
+    `);
+    const ownerKey = "agent:main:saved-alert-upgrade";
+    const job = {
+      id: "a-alert",
+      owner: { agentId: "main", sessionKey: ownerKey },
+      agentId: "main",
+      name: "Saved alert",
+      enabled: false,
+      payload: { kind: "agentTurn", message: "Disabled saved alert" },
+      schedule: { kind: "every", everyMs: 86_400_000 },
+      delivery: {
+        mode: "announce",
+        channel: "slack",
+        to: "channel:C123456789",
+        accountId: "reports",
+      },
+      failureAlert: { accountId: "alerts", after: 1, cooldownMs: 0 },
+    };
+    const movedJob = {
+      ...job,
+      delivery: { ...job.delivery, channel: "telegram", to: "19098680" },
+      failureAlert: { after: 1, cooldownMs: 0 },
+    };
+    let publicJob: typeof job | typeof movedJob = job;
+    const artifacts = new Map<string, unknown>();
+    const fixture = await seedSavedFailureAlert({
+      state: root,
+      servicePidFile: join(root, "service.pid"),
+      writeJson: (name: string, value: unknown) => artifacts.set(name, value),
+      gateway: async (_name: string, method: string) => {
+        if (method === "sessions.create") {
+          return { ok: true, key: ownerKey, sessionId: "saved-alert-owner", runStarted: false };
+        }
+        if (method === "cron.update") {
+          return { job: movedJob };
+        }
+        assert(["cron.add", "cron.get"].includes(method), "Unexpected fixture request");
+        return { job: publicJob };
+      },
+    });
+    const insert = db.prepare(
+      "INSERT INTO cron_jobs (store_key, job_id, sort_order, updated_at, job_json) VALUES (?, ?, ?, ?, ?)",
+    );
+    insert.run("reports", "z-newer", 1, 200, "{}");
+    insert.run("reports", "c-tie", 1, 200, "{}");
+    insert.run("reports", job.id, 1, 100, JSON.stringify(job));
+    insert.run("reports", "b-tail", 10, 1, "{}");
+    insert.run("other-store", "foreign-job", 0, 1, "{}");
+    fixture.captureOriginalOffline();
+    const order = [job.id, "c-tie", "z-newer", "b-tail"];
+    order.forEach((id, index) =>
+      db.prepare("UPDATE cron_jobs SET sort_order = ? WHERE job_id = ?").run(index, id),
+    );
+    fixture.assertRetainedOffline();
+    expect(artifacts.get("saved-alert-before-update")).toMatchObject({ sort_order: 1 });
+    expect(artifacts.get("saved-alert-after-roundtrip")).toMatchObject({ sort_order: 0 });
+    for (const name of ["saved-alert-before-update", "saved-alert-after-roundtrip"]) {
+      expect(artifacts.get(name + "-order")).toEqual(order);
+    }
+
+    db.exec("CREATE TEMP TABLE saved_rows AS SELECT * FROM cron_jobs");
+    for (const [change, error] of [
+      ["UPDATE cron_jobs SET sort_order = 4 WHERE job_id = 'a-alert'", /order or membership/],
+      ["DELETE FROM cron_jobs WHERE job_id = 'c-tie'", /order or membership/],
+      ["DELETE FROM cron_jobs WHERE job_id = 'a-alert'", /saved alert job disappeared/],
+      ...[
+        "job_json = '{}'",
+        "owner_agent_id = 'other'",
+        "grant_definition_revision = 'changed'",
+        "grant_definition_generation = 2",
+        "grant_definition_updated_at = 101",
+        "updated_at = 101",
+        'state_json = \'{"lastStatus":"error"}\'',
+        "runtime_updated_at_ms = 101",
+      ].map(
+        (assignment) =>
+          [
+            "UPDATE cron_jobs SET " + assignment + " WHERE job_id = 'a-alert'",
+            /definition or authorization/,
+          ] as const,
+      ),
+    ] as const) {
+      db.exec(change);
+      expect(() => fixture.assertRetainedOffline()).toThrow(error);
+      db.exec("DELETE FROM cron_jobs; INSERT INTO cron_jobs SELECT * FROM saved_rows");
+    }
+
+    await fixture.move();
+    const movedDefinition = { ...movedJob, directFailureAlert: "failureAlert" };
+    const updateDefinition = db.prepare("UPDATE cron_jobs SET job_json = ? WHERE job_id = ?");
+    updateDefinition.run(JSON.stringify(movedDefinition), job.id);
+    db.exec("UPDATE cron_jobs SET sort_order = sort_order + 10");
+    fixture.captureMovedOffline();
+    db.exec("UPDATE cron_jobs SET sort_order = sort_order - 10");
+    expect(() => fixture.assertPersistedOffline()).toThrow(/Public reload proof did not complete/);
+    publicJob = movedJob;
+    await fixture.afterRestart();
+    fixture.assertPersistedOffline();
+    for (const marker of [undefined, "delivery"]) {
+      updateDefinition.run(
+        JSON.stringify({ ...movedDefinition, directFailureAlert: marker }),
+        job.id,
+      );
+      expect(() => fixture.assertPersistedOffline()).toThrow(/definition or authorization/);
+    }
+    updateDefinition.run(JSON.stringify(movedDefinition), job.id);
+    fixture.assertPersistedOffline();
+  });
+
   it.each([
     ["2026.8.35", true, "openclaw@2026.9.2", ""],
     ["2026.9.3", false, "openclaw@2026.8.35", "2026.8.35"],

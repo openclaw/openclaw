@@ -39,19 +39,30 @@ export async function seedSavedFailureAlert({ gateway, state, servicePidFile, wr
   assert.equal(created.owner?.sessionKey, ownerSessionKey);
   const inspectOffline = (name) => {
     assert.equal(fs.existsSync(servicePidFile), false, "Stop the owned Gateway before reading");
-    const row = readDatabase(path.join(state, "state/openclaw.sqlite"), (db) =>
-      db.prepare("SELECT * FROM cron_jobs WHERE job_id = ?").get(created.id),
-    );
-    assert(row, "The saved alert job disappeared");
-    writeJson(name, row);
-    return row;
+    const snapshot = readDatabase(path.join(state, "state/openclaw.sqlite"), (db) => {
+      const row = db.prepare("SELECT * FROM cron_jobs WHERE job_id = ?").get(created.id);
+      assert(row, "The saved alert job disappeared");
+      const order = db
+        .prepare(
+          "SELECT job_id FROM cron_jobs WHERE store_key = ? ORDER BY sort_order ASC, updated_at ASC, job_id ASC",
+        )
+        .all(row.store_key)
+        .map((job) => job.job_id);
+      return { row, order };
+    });
+    writeJson(name, snapshot.row);
+    writeJson(name + "-order", snapshot.order);
+    return snapshot;
   };
-  const unchanged = (before, after) =>
+  const unchanged = (before, after) => {
+    const columns = Object.keys(before.row).filter((key) => key !== "sort_order");
     assert.deepEqual(
-      Object.fromEntries(Object.keys(before).map((key) => [key, after[key]])),
-      { ...before },
+      Object.fromEntries(columns.map((key) => [key, after.row[key]])),
+      Object.fromEntries(columns.map((key) => [key, before.row[key]])),
       "Saved job definition or authorization changed",
     );
+    assert.deepEqual(after.order, before.order, "Saved job order or membership changed");
+  };
   let original;
   let definition;
   let moved;
@@ -60,7 +71,7 @@ export async function seedSavedFailureAlert({ gateway, state, servicePidFile, wr
   return {
     captureOriginalOffline() {
       original = inspectOffline("saved-alert-before-update");
-      definition = JSON.parse(original.job_json);
+      definition = JSON.parse(original.row.job_json);
       assert.equal(Object.hasOwn(definition, "directFailureAlert"), false);
       assert.equal(definition.failureAlert.accountId, "alerts");
     },
@@ -98,7 +109,7 @@ export async function seedSavedFailureAlert({ gateway, state, servicePidFile, wr
     },
     captureMovedOffline() {
       moved = inspectOffline("saved-alert-after-move");
-      const stored = JSON.parse(moved.job_json);
+      const stored = JSON.parse(moved.row.job_json);
       assert.equal(
         stored.directFailureAlert,
         "failureAlert",
