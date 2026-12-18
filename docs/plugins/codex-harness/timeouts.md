@@ -8,7 +8,7 @@ title: "Codex timeouts and turn settlement"
 sidebarTitle: "Timeouts"
 ---
 
-The timeout budgets around a Codex turn, and how OpenClaw settles a completed turn. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+The timeout budgets around a Codex turn, and how OpenClaw settles a completed turn. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Timeouts
 
