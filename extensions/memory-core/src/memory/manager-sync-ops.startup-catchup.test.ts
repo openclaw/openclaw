@@ -147,9 +147,20 @@ describe("session startup catch-up", () => {
       },
     });
     const harness = await Harness.create([], true);
+    const streamEntries = memorySessions.streamSessionEntries;
     const parse = vi.spyOn(memorySessions, "streamSessionEntries");
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     try {
+      const controller = new AbortController();
+      const reason = new Error("diagnostic export stopped");
+      parse.mockImplementationOnce(async (...args) => {
+        controller.abort(reason);
+        const exporting = streamEntries(...args);
+        await expect(exporting).rejects.toBe(reason);
+        return exporting;
+      });
+      await expect(harness["inspectDiagnosticSourceState"](controller.signal)).rejects.toBe(reason);
+      parse.mockClear();
       await expect(harness.markStartupDirtyFiles(true)).resolves.toEqual([]);
       expect(harness.isSessionsDirty()).toBe(false);
       expect(parse).toHaveBeenCalledOnce();

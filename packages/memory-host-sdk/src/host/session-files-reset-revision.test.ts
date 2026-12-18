@@ -271,6 +271,20 @@ describe("SQLite session snapshots and reset content revision", () => {
         ...(incognito ? { incognito: true } : {}),
       });
       await append(scope, "visible", msg("user", "Visible transcript"));
+      if (incognito) {
+        const controller = new AbortController();
+        const reason = new Error("incognito export stopped before delivery");
+        const page = vi.fn();
+        await expect(
+          streamSessionEntry(
+            scope.sessionKey,
+            { ...scope, onTranscriptMessage: () => controller.abort(reason) },
+            { onPage: page },
+            controller.signal,
+          ),
+        ).rejects.toBe(reason);
+        expect(page).not.toHaveBeenCalled();
+      }
       expect((await buildSessionEntry(scope.sessionKey, scope))?.content).toBe(
         "User: Visible transcript",
       );

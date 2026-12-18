@@ -346,11 +346,26 @@ type SessionEntryStreamInput = {
   stream?: SessionEntryStream;
 };
 
-function renderSink(stream: SessionEntryStream | undefined): SessionEntryRenderSink {
+function renderSink(
+  stream: SessionEntryStream | undefined,
+  signal?: AbortSignal,
+): SessionEntryRenderSink {
   return {
     prefixLineCount: stream?.prefixLineCount,
-    page: stream?.onPage ? (page) => stream.onPage!(page) : undefined,
-    reset: stream?.onReset,
+    page:
+      stream?.onPage || signal
+        ? (page) => {
+            signal?.throwIfAborted();
+            return stream?.onPage?.(page);
+          }
+        : undefined,
+    reset:
+      stream?.onReset || signal
+        ? () => {
+            signal?.throwIfAborted();
+            return stream?.onReset?.();
+          }
+        : undefined,
   };
 }
 
@@ -382,8 +397,13 @@ export async function streamSessionEntries(
     }
     otherEntries.push(
       (incognito
-        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream))
-        : buildSessionEntryFromSource(input.absPath, options, renderSink(input.stream))
+        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream, signal))
+        : buildSessionEntryFromSource(
+            input.absPath,
+            options,
+            renderSink(input.stream, signal),
+            signal,
+          )
       ).then((summary) => {
         results[index] = summary;
       }),
@@ -475,6 +495,7 @@ export async function streamSessionEntries(
     await Promise.allSettled(pending);
     throw error;
   }
+  signal?.throwIfAborted();
   return results;
 }
 
@@ -592,10 +613,13 @@ async function buildSessionEntryFromSource(
   absPath: string,
   opts: BuildSessionEntryOptions,
   sink: SessionEntryRenderSink,
+  signal?: AbortSignal,
 ): Promise<SessionEntrySummary | null> {
   let source: Parameters<typeof renderSessionEntry>[2];
   try {
+    signal?.throwIfAborted();
     const regularFile = await statRegularFile(absPath);
+    signal?.throwIfAborted();
     if (regularFile.missing) {
       return null;
     }
@@ -612,17 +636,18 @@ async function buildSessionEntryFromSource(
         sessionKind: opts.sessionKind ?? "unknown",
       };
     }
-    const raw = await retryTransientMemoryRead(
-      async () =>
-        isUsageCountedSessionArchiveTranscriptPath(absPath) && absPath.endsWith(".zst")
-          ? readSessionArchiveText(absPath)
-          : (await readRegularFile({ filePath: absPath })).buffer.toString("utf-8"),
-      `read session transcript ${absPath}`,
-    );
+    const raw = await retryTransientMemoryRead(async () => {
+      signal?.throwIfAborted();
+      return isUsageCountedSessionArchiveTranscriptPath(absPath) && absPath.endsWith(".zst")
+        ? readSessionArchiveText(absPath)
+        : (await readRegularFile({ filePath: absPath })).buffer.toString("utf-8");
+    }, `read session transcript ${absPath}`);
+    signal?.throwIfAborted();
     const classification =
       opts.generatedByDreamingNarrative === undefined || opts.generatedByCronRun === undefined
         ? await classifySessionTranscriptFromSessionStore(absPath)
         : null;
+    signal?.throwIfAborted();
     source = {
       kind: "file",
       raw,
@@ -633,6 +658,7 @@ async function buildSessionEntryFromSource(
       size: stat.size,
     };
   } catch (err) {
+    signal?.throwIfAborted();
     createSubsystemLogger("memory").debug(`Failed reading session file ${absPath}: ${String(err)}`);
     return null;
   }

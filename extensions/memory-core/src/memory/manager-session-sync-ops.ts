@@ -280,6 +280,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
             absPath: entry.sessionFile,
             options: this.buildSessionEntryOptions(entry),
           })),
+          signal,
         );
         entries.forEach((entry, index) => {
           if (entry && !isMemorySessionIndexable(entry)) {

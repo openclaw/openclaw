@@ -280,22 +280,25 @@ it.each(["page", "reset"] as const)(
     const source = input("User: preserved retry");
     const controller = new AbortController();
     const reason = new Error("export stopped between pages");
+    let callbackRejected = false;
     await expect(
       prepareSession(
         source,
         async (stream) => {
           await exportOf(source)(stream);
           controller.abort(reason);
-          if (handoff === "reset") {
-            await stream.onReset?.();
-          } else {
-            await exportOf(source)(stream);
-          }
+          await expect(
+            Promise.resolve().then(() =>
+              handoff === "reset" ? stream.onReset?.() : exportOf(source)(stream),
+            ),
+          ).rejects.toBe(reason);
+          callbackRejected = true;
           return summary;
         },
         controller.signal,
       ),
     ).rejects.toBe(reason);
+    expect(callbackRejected).toBe(true);
     const retried = await prepareSession(source, exportOf(source));
     expect({ contentHash: undefined, chunks: retried!.chunks }).toEqual(
       prepareMemoryIndexChunks(source),
