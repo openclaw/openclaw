@@ -413,6 +413,10 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       const installedCard = catalog.locator('[data-plugin-id="ch_bWVtb3J5LXBsdXM"]').first();
       const featured = catalog.locator('[data-catalog-section="featured"]');
       await captureScreenshot(page, "9-unified-plugin-catalog-desktop.png");
+      const left = (target: Locator) =>
+        target.evaluate((element) => element.getBoundingClientRect().left);
+      const firstTile = featured.locator(".plugin-catalog-row__main > :first-child").first();
+      expect(await left(firstTile)).toBeCloseTo(await left(featured.locator("h2")), 0);
       expect(await featured.locator("h3").first().textContent()).toBe("Memory Plus");
       expect(await installedCard.getByText("Installed", { exact: true }).isVisible()).toBe(true);
       expect(await installedCard.getByRole("button").count()).toBe(0);
@@ -453,6 +457,10 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
       expect(
         await catalog.locator(".plugin-catalog-grid--results .plugin-catalog-card").count(),
       ).toBe(1);
+      const resultTile = catalog.locator(
+        ".plugin-catalog-grid--results .plugin-catalog-row__main > :first-child",
+      );
+      expect(await left(resultTile)).toBeCloseTo(await left(search), 0);
 
       await page.getByRole("button", { name: "Plugin settings", exact: true }).click();
       await expect.poll(() => new URL(page.url()).pathname).toBe("/settings/plugins");
@@ -935,6 +943,15 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
     expect(
       await visibleCards(page.locator(".plugin-catalog-grid--results .plugin-catalog-card")),
     ).toBe(3);
+    const left = (target: Locator) =>
+      target.evaluate((element) => element.getBoundingClientRect().left);
+    expect(
+      await left(
+        page
+          .locator(".plugin-catalog-grid--results .plugin-catalog-row__main > :first-child")
+          .first(),
+      ),
+    ).toBeCloseTo(await left(explore.getByRole("searchbox", { name: "Search plugins" })), 0);
     expect(await explore.locator(".plugin-catalog-section").count()).toBe(0);
   });
 
