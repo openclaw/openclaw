@@ -665,7 +665,9 @@ call `resume()` before resuming work.
 - A function means admission is closed. Save it as `waiter`, call
   `await waiter(signal)` with an optional abort signal, then retry `resume()`
   if the wait resolves. Settlement wakes the waiter so `resume()` can return
-  `false`. Cancelling before or during the wait rejects with `AbortError`.
+  `false`. Stop retrying if the wait rejects with `AbortError`. Cancelling
+  your signal can cause this. Even without a signal, the wait can reject
+  when the Gateway drains or resets, or when the hold is released.
 
 After persisting the terminal result and settling the first handoff, call
 `completionCustody.settleExecution()` before delivery retries. This permanently

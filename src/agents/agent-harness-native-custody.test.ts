@@ -300,25 +300,39 @@ it("keeps the original Gateway generation when reset overlaps requester capture"
 it.each(["drain", "reset", "released", "gateway-closed", "settled"] as const)(
   "refuses to resume paused execution after %s",
   (ending) =>
-    withRetainedSource(({ custody, emit, received, closeGateway }) => {
+    withRetainedSource(async ({ custody, emit, received, closeGateway }) => {
       const resume = custody.pauseExecution?.();
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       assert.ok(resume);
-      if (ending === "drain") {
-        markGatewayRestartDraining();
-      } else if (ending === "reset") {
-        resetGatewayWorkAdmission();
-      } else if (ending === "released") {
-        custody.release();
-      } else if (ending === "gateway-closed") {
-        closeGateway();
-      } else {
-        custody.settleExecution();
+      const fence = beginGatewayRestartSignalAdmission();
+      assert.ok(fence);
+      try {
+        const wait = resume();
+        assert.ok(typeof wait === "function");
+        const pending = wait();
+        if (ending === "drain") {
+          markGatewayRestartDraining();
+        } else if (ending === "reset") {
+          resetGatewayWorkAdmission();
+        } else if (ending === "released") {
+          custody.release();
+        } else if (ending === "gateway-closed") {
+          closeGateway();
+        } else {
+          custody.settleExecution();
+        }
+        if (ending === "settled") {
+          await expect(pending).resolves.toBeUndefined();
+        } else {
+          await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        }
+        expect(resume()).toBe(false);
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+        expect(() => emit({ stream: "assistant", data: { text: "Late" } })).toThrow();
+        expect(received).not.toHaveBeenCalled();
+      } finally {
+        fence.rollback();
       }
-      expect(resume()).toBe(false);
-      expect(getActiveGatewayRootWorkCount()).toBe(0);
-      expect(() => emit({ stream: "assistant", data: { text: "Late" } })).toThrow();
-      expect(received).not.toHaveBeenCalled();
     }),
 );
 

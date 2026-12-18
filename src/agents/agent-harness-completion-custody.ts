@@ -85,8 +85,6 @@ export function captureAgentHarnessCompletionCustody(
   if (!context) {
     return Promise.resolve(undefined);
   }
-  // Local commands can close their databases as soon as execution goes idle.
-  // Capture the owner now because a retry can run outside its original scope.
   const drain =
     context.localEmbedded || getOpenClawDatabaseMaintenanceScope()
       ? undefined
