@@ -208,10 +208,10 @@ export async function recoverEmbeddedRunOverflow(
     return { action: "retry" };
   }
   const requestTooLarge = await recoverRequestTooLarge(input);
-  if (requestTooLarge !== undefined) {
+  if (typeof requestTooLarge === "boolean") {
     return requestTooLarge ? await retryFromTranscript(input) : { action: "none" };
   }
-  const errorText = readProviderOverflowError(input);
+  const errorText = requestTooLarge ?? readProviderOverflowError(input);
   if (
     errorText === undefined ||
     !input.genericCompactionRecoveryAllowed ||
@@ -415,7 +415,7 @@ async function retryFromTranscript(
 
 async function recoverRequestTooLarge(
   input: EmbeddedRunOverflowRecoveryInput,
-): Promise<boolean | undefined> {
+): Promise<boolean | string | undefined> {
   const errorText = input.promptError
     ? formatErrorMessage(input.promptError)
     : (input.assistantOverflowCandidate?.message.errorMessage ?? input.assistantErrorText);
@@ -431,15 +431,16 @@ async function recoverRequestTooLarge(
   ) {
     return undefined;
   }
-  const firstAttempt = !input.state.requestTooLargeRecoveryAttempted;
-  input.state.requestTooLargeRecoveryAttempted = true;
-  if (!firstAttempt || !input.requestModel?.input.includes("image")) {
+  if (input.state.requestTooLargeRecoveryAttempted) {
     return false;
+  }
+  if (!input.requestModel?.input.includes("image")) {
+    return errorText;
   }
   input.assertRecoveryActive();
   const { sessionManager } = await input.prepareRecoverySession();
   if (!sessionManager) {
-    return false;
+    return errorText;
   }
   const messages = sessionManager
     .getBranch()
@@ -464,31 +465,32 @@ async function recoverRequestTooLarge(
     return images > 0 ? [{ key, message, images }] : [];
   });
   const images = batch.reduce((sum, item) => sum + item.images, 0);
-  const projected = turnStart >= 0 && images > 0;
-  if (projected) {
-    for (const { key, message, images: count } of batch) {
-      const note =
-        `[${count} image${count === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
-        `(HTTP 413). View fewer images per call or smaller crops.]`;
-      projection.replacements.set(key, {
-        cacheTtl: "hard",
-        content: [
-          ...message.content.filter((block) => block.type === "text"),
-          { type: "text", text: note },
-        ],
-      });
-      projection.frozen.add(key);
-    }
-    await persistToolResultProjections(projection, (customType, data) =>
-      sessionManager.appendCustomEntryAsync(customType, data),
-    );
+  if (turnStart < 0 || images === 0) {
+    return errorText;
   }
+  input.state.requestTooLargeRecoveryAttempted = true;
+  for (const { key, message, images: count } of batch) {
+    const note =
+      `[${count} image${count === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
+      `(HTTP 413). View fewer images per call or smaller crops.]`;
+    projection.replacements.set(key, {
+      cacheTtl: "hard",
+      content: [
+        ...message.content.filter((block) => block.type === "text"),
+        { type: "text", text: note },
+      ],
+    });
+    projection.frozen.add(key);
+  }
+  await persistToolResultProjections(projection, (customType, data) =>
+    sessionManager.appendCustomEntryAsync(customType, data),
+  );
   input.assertRecoveryActive();
   const { provider, model } = input.modelSelection;
   log.warn(
     `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); omitted ${images} tool-result image(s)`,
   );
-  return projected;
+  return true;
 }
 
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {

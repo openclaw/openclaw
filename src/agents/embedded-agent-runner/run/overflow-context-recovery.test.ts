@@ -406,7 +406,7 @@ describe("request body too large (#194854)", () => {
     },
   );
 
-  it("does not retry again in a later run once the batch's images are already omitted", async () => {
+  it("falls back to compaction in a later run once the batch's images are already omitted", async () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
     await seedViewImage(manager, 3);
     const rejected = {
@@ -420,9 +420,16 @@ describe("request body too large (#194854)", () => {
       });
     });
     await withRecovery(manager, "run-413-resumed", async (input) => {
+      const compact = vi.fn(async () => ({
+        ok: true,
+        compacted: false,
+        reason: "Nothing to compact (session too small)",
+      }));
+      input.contextEngine.compact = compact;
       await expect(recoverEmbeddedRunOverflow({ ...input, ...rejected })).resolves.toEqual({
         action: "none",
       });
+      expect(compact).toHaveBeenCalledOnce();
     });
     const sent = JSON.stringify(sentToolResults(manager));
     expect(sent).not.toContain('"type":"image"');
@@ -547,25 +554,35 @@ describe("request body too large (#194854)", () => {
     },
   );
 
-  it("does not drop images a text-only model never received", async () => {
+  it("compacts instead of dropping images a text-only model never received", async () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
     await seedViewImage(manager, 2);
     await withRecovery(manager, "run-413-text-model", async (input) => {
+      const compact = vi.fn(async () => ({
+        ok: true,
+        compacted: true,
+        result: { summary: "done", tokensBefore: 20_000, tokensAfter: 2_000 },
+      }));
+      input.contextEngine.compact = compact;
+      const prepareCompactedTranscriptRetry = vi.fn(async () => {});
       await expect(
         recoverEmbeddedRunOverflow({
           ...input,
           promptError: new Error("413 request entity too large"),
           attempt: makeAttemptResult({ replayMetadata: replaySafe }),
           requestModel: { ...visionModel, input: ["text"] },
+          prepareCompactedTranscriptRetry,
         }),
-      ).resolves.toEqual({ action: "none" });
+      ).resolves.toEqual({ action: "retry" });
+      expect(compact).toHaveBeenCalledOnce();
+      expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
       expect(JSON.stringify(sentToolResults(manager)[0])).toContain('"type":"image"');
     });
   });
 
-  it("never falls back to compaction for a structured body-size 413", async () => {
+  it("does not compact when the continuation without images is rejected again", async () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
-    await seedViewImage(manager, 0);
+    await seedViewImage(manager, 2);
     await withRecovery(manager, "run-413-structured", async (input) => {
       const compact = vi.fn();
       input.contextEngine.compact = compact;
@@ -577,27 +594,35 @@ describe("request body too large (#194854)", () => {
         attempt: makeAttemptResult({ replayMetadata: replaySafe }),
         requestModel: visionModel,
       };
-      await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "none" });
+      await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "retry" });
       await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "none" });
       expect(compact).not.toHaveBeenCalled();
     });
   });
 
-  it("does not retry or compact when the newest tool result has no images", async () => {
+  it("compacts like any overflow when the newest tool result has no images", async () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
     await seedViewImage(manager, 0);
     await withRecovery(manager, "run-413-text", async (input) => {
-      const compact = vi.fn();
+      const compact = vi.fn(async () => ({
+        ok: true,
+        compacted: true,
+        result: { summary: "done", tokensBefore: 20_000, tokensAfter: 2_000 },
+      }));
       input.contextEngine.compact = compact;
+      const prepareCompactedTranscriptRetry = vi.fn(async () => {});
       await expect(
         recoverEmbeddedRunOverflow({
           ...input,
           promptError: new Error("413 request entity too large"),
           attempt: makeAttemptResult({ replayMetadata: replaySafe }),
           requestModel: visionModel,
+          prepareCompactedTranscriptRetry,
         }),
-      ).resolves.toEqual({ action: "none" });
-      expect(compact).not.toHaveBeenCalled();
+      ).resolves.toEqual({ action: "retry" });
+      expect(compact).toHaveBeenCalledOnce();
+      expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
+      expect(JSON.stringify(sentToolResults(manager))).not.toContain("not sent");
     });
   });
 });
