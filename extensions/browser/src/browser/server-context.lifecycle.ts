@@ -14,6 +14,10 @@ import {
   type ResolvedBrowserProfile,
 } from "./config.js";
 import { BrowserProfileUnavailableError } from "./errors.js";
+import {
+  releaseBrowserExtensionDeclarations,
+  withExtensionProfileGate,
+} from "./extension-host-state.js";
 import type { ExtensionRelayResource } from "./extension-relay/relay-access.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
 import { getLoadedPwAiModule } from "./pw-ai-module.js";
@@ -300,6 +304,8 @@ export async function withProfileOperationLease<T>(params: {
   runtime: ProfileRuntimeState;
   signal?: AbortSignal;
   ownership?: "caller" | "lifecycle";
+  /** Whole-profile exclusion for extension operations that temporarily expose secrets. */
+  exclusive?: boolean;
   run: (signal: AbortSignal) => Promise<T>;
   commit?: (result: T) => void | Promise<void>;
 }): Promise<T> {
@@ -308,6 +314,11 @@ export async function withProfileOperationLease<T>(params: {
   const inherited = profileLeaseStorage.getStore();
   const parent = params.ownership === "lifecycle" ? undefined : inherited?.get(params.runtime);
   if (parent) {
+    if (params.exclusive) {
+      throw new BrowserProfileUnavailableError(
+        "Exclusive extension operations cannot be nested inside another browser operation.",
+      );
+    }
     const signal = combineSignals(parent.signal, params.signal);
     signal.throwIfAborted();
     assertProfileCurrent(params);
@@ -331,18 +342,20 @@ export async function withProfileOperationLease<T>(params: {
       ? lifecycleSignal
       : combineSignals(lifecycleSignal, params.signal);
   signal.throwIfAborted();
-  const release = createLease(actor);
-  try {
-    const leases = new Map(inherited);
-    leases.set(params.runtime, { signal });
-    const result = await profileLeaseStorage.run(leases, async () => await params.run(signal));
-    signal.throwIfAborted();
-    assertProfileCurrent(params);
-    await params.commit?.(result);
-    return result;
-  } finally {
-    release();
-  }
+  return await withExtensionProfileGate(params.runtime, params.exclusive === true, async () => {
+    const release = createLease(actor);
+    try {
+      const leases = new Map(inherited);
+      leases.set(params.runtime, { signal });
+      const result = await profileLeaseStorage.run(leases, async () => await params.run(signal));
+      signal.throwIfAborted();
+      assertProfileCurrent(params);
+      await params.commit?.(result);
+      return result;
+    } finally {
+      release();
+    }
+  });
 }
 
 export function enqueueProfileStart(params: {
@@ -529,6 +542,9 @@ export function beginProfileTransition(
         }
         cleanupCompleted = true;
         await params.afterCleanup?.();
+        if (params.terminal) {
+          releaseBrowserExtensionDeclarations(state, ownerProfile.name);
+        }
         actor.blockedReason = null;
         return { stopped };
       };
