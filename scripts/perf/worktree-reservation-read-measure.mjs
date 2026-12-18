@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { compileFunction } from "node:vm";
 import { hasNodeErrorCode as hasErrnoCode } from "@openclaw/fs-safe/path";
 import pMap from "p-map";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -75,9 +75,7 @@ if (values.worker) {
   let allocationBytes;
   if (inspector) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node) =>
-      node.selfSize + node.children.reduce((bytes, child) => bytes + sum(child), 0);
-    allocationBytes = sum(profile.head);
+    allocationBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   console.log(
