@@ -683,7 +683,7 @@ enum DashboardArticleFixture {
             <body><a id="jump" href="#section">Section</a><h2 id="section">Section</h2></body></html>
             """,
             contentSecurityPolicy: "default-src 'none'; img-src data:; connect-src data:",
-            rawResponseHandler: { request in
+            transportResponseHandler: { request in
                 let responses = [
                     "/archive.bin": ("application/octet-stream", "PK\u{3}\u{4}"),
                     "/plain": ("text/html", "<!doctype html><title>Plain</title>"),
