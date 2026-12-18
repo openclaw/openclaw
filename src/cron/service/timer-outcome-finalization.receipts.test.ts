@@ -6,6 +6,7 @@ import {
   noopLogger,
   setupCronRegressionFixtures,
 } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import { sha256Hex } from "../../infra/crypto-digest.js";
 import {
   openOpenClawStateDatabase,
   runOpenClawStateWriteTransaction,
@@ -94,18 +95,22 @@ function completion(
 
 describe("cron outcome receipt finalization", () => {
   it.each([
-    { target: "isolated", effects: false },
-    { target: "isolated", effects: true },
-    { target: "session:synthetic-restart", effects: false },
-    { target: "session:synthetic-restart", effects: true },
+    { target: "isolated", effects: false, classified: true },
+    { target: "isolated", effects: true, classified: true },
+    { target: "isolated", effects: true, classified: false },
+    { target: "session:synthetic-restart", effects: false, classified: true },
+    { target: "session:synthetic-restart", effects: true, classified: true },
+    { target: "session:synthetic-restart", effects: true, classified: false },
   ] as const)(
-    "does not restart an effectful interrupted run or change its failure streak ($target, effects: $effects)",
-    async ({ target, effects }) => {
+    "does not restart an effectful interrupted run or change its failure streak ($target, effects: $effects, classified: $classified)",
+    async ({ target, effects, classified }) => {
       const { storePath } = fixtures.makeStorePath();
       const startedAt = Date.now();
       const job = dueJob("restart-write", startedAt);
       job.sessionTarget = target;
       job.state.consecutiveErrors = 2;
+      const priorSignature = `~${sha256Hex("synthetic previous failure")}@0`;
+      job.state.failureAlertIncident = { scope: "run", signature: priorSignature };
       await saveCronStore(storePath, { version: 1, jobs: [job] });
       const receipt = claimReceipt(storePath, job, startedAt);
       if (target === "isolated") {
@@ -118,7 +123,7 @@ describe("cron outcome receipt finalization", () => {
         completion(job, startedAt, startedAt + 10, receipt, {
           status: "error",
           error: "Gateway restarting.",
-          errorClassification: { kind: "aborted" },
+          errorClassification: classified ? { kind: "aborted" } : undefined,
           interruptedByRestart: true,
           sessionId: "synthetic-restart-session",
           remainingTimeoutMs: 8_000,
@@ -128,6 +133,7 @@ describe("cron outcome receipt finalization", () => {
       const stored = (await loadCronStore(storePath)).jobs[0]!;
       expect(stored.enabled).toBe(!effects);
       expect(stored.state.consecutiveErrors).toBe(2);
+      expect(stored.state.failureAlertIncident?.signature).toBe(priorSignature);
       if (effects) {
         expect(stored.state.nextRunAtMs).toBeUndefined();
         expect(stored.state.oneShotEnded).toBe(true);

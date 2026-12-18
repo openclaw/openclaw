@@ -89,6 +89,40 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it(
+    "preserves the preceding failure cause across an effectful cancellation",
+    repairCase(async (f) => {
+      f.runIsolatedAgentJob.mockResolvedValue({ status: "error", error: "synthetic failure" });
+      const job = await f.addJob("interrupted failure streak", {
+        schedule: { kind: "every", everyMs: 60_000 },
+        delivery: { mode: "none" },
+        failureAlert: {
+          mode: "webhook",
+          to: "https://example.invalid/alerts",
+          after: 3,
+          cooldownMs: 0,
+        },
+      });
+      await f.cron.run(job.id, "force");
+      await f.cron.run(job.id, "force");
+      const signature = f.cron.getJob(job.id)?.state.failureAlertIncident?.signature;
+      expect(signature).toBeDefined();
+      f.runIsolatedAgentJob.mockResolvedValueOnce({
+        status: "error",
+        error: "synthetic cancellation",
+        errorClassification: { kind: "aborted" },
+        hadPotentialSideEffects: true,
+      });
+      await f.cron.run(job.id, "force");
+      expect(f.cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+      expect(f.cron.getJob(job.id)?.state.failureAlertIncident?.signature).toBe(signature);
+      expectNotifications(f, 0, 0);
+      await f.cron.run(job.id, "force");
+      expect(f.cron.getJob(job.id)?.state.consecutiveErrors).toBe(3);
+      expectAlertTextContaining(f.sendCronFailureAlert, "failed 3 times in a row");
+    }),
+  );
+
   it.each([false, true])(
     "alerts for an aborted run only when it reports possible changes (effects: %s)",
     async (effects) => {

@@ -819,6 +819,7 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
       hadPotentialSideEffects?: boolean;
       delivery?: CronDeliveryTrace;
@@ -836,15 +837,13 @@ export function finalizeCronFailureNotifications(
     resolveFailureIncident(params.job);
     return;
   }
-  if (
-    params.result.errorClassification?.kind === "aborted" &&
-    !params.result.hadPotentialSideEffects
-  ) {
+  const aborted = params.result.errorClassification?.kind === "aborted";
+  if (aborted && !params.result.hadPotentialSideEffects) {
     return;
   }
   const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
   const streakCount =
-    params.result.status === "error"
+    params.result.status === "error" && !aborted && !params.result.interruptedByRestart
       ? recordErrorStreak(incident, params.job, params.result)
       : undefined;
   if (params.replay) {

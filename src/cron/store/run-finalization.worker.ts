@@ -267,7 +267,9 @@ export function finalizeCronRunsInWorker(
               job,
               {
                 ...completed,
-                interruptedByRestart: retryAfterRestart,
+                interruptedByRestart: completed.hadPotentialSideEffects
+                  ? completed.interruptedByRestart
+                  : retryAfterRestart,
               },
               {
                 eventPlan,
