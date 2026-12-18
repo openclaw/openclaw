@@ -94,6 +94,21 @@ function pauseDirectoryDiscovery(sessionsDir: string) {
 }
 
 describe("listSessionTranscriptCorpusEntriesForAgent", () => {
+  it("reads the canonical corpus with a live signal when store discovery is unavailable", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const { expected } = await seedSession(storePath, "canonical-corpus");
+      using _ = vi
+        .spyOn(transcriptResources.sessionStoreLane.pool, "run")
+        .mockRejectedValue(new Error("Session store discovery is unavailable"));
+      for (const signal of [undefined, new AbortController().signal]) {
+        await expect(
+          listCorpus("main", { includeContentRevision: false }, signal),
+        ).resolves.toEqual([{ ...expected, sessionKind: "interactive" }]);
+      }
+    });
+  });
+
   it("refuses database preparation after an interrupted archive scan", async () => {
     await withCorpusState(async (state) => {
       const storePath = path.join(state.sessionsDir(), "sessions.json");

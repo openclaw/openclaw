@@ -1,16 +1,21 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import * as config from "openclaw/plugin-sdk/runtime-config-snapshot";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   appendTranscriptMessage,
   deleteSessionEntryLifecycle,
   upsertSessionEntryCore,
 } from "../../../../src/config/sessions/session-accessor.js";
+import { historyLane } from "../../../../src/config/sessions/session-transcript-worker-resources.js";
 import * as agentDb from "../../../../src/state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../../../src/test-utils/openclaw-test-state.js";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
-import { buildSessionEntry, listSessionTranscriptCorpusEntriesForAgent } from "./session-files.js";
+import {
+  buildSessionEntry,
+  listSessionTranscriptCorpusEntriesForAgent,
+  streamSessionEntry,
+} from "./session-files.js";
 
 describe("session archive identity", () => {
   it("classifies canonical archives after owner writes without caller-thread SQLite", async () => {
@@ -52,6 +57,24 @@ describe("session archive identity", () => {
           observed.restore();
         }
       }
+      const controller = new AbortController();
+      const reason = new Error("archive classification stopped");
+      const readdir = fs.readdir;
+      using reads = vi.spyOn(historyLane.pool, "run");
+      let admittedBeforeStop = 0;
+      using scan = vi.spyOn(fs, "readdir").mockImplementationOnce(async (...args) => {
+        try {
+          return await readdir(...args);
+        } finally {
+          admittedBeforeStop = reads.mock.calls.length;
+          controller.abort(reason);
+        }
+      });
+      await expect(streamSessionEntry(archivePath, {}, undefined, controller.signal)).rejects.toBe(
+        reason,
+      );
+      expect(scan).toHaveBeenCalled();
+      expect(reads).toHaveBeenCalledTimes(admittedBeforeStop);
     });
   });
 

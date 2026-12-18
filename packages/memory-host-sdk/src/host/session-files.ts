@@ -168,11 +168,16 @@ function isCanonicalSessionsDirForAgent(sessionsDir: string, agentId: string): b
 
 async function loadSessionTranscriptClassificationForSessionsDir(
   sessionsDir: string,
+  signal?: AbortSignal,
 ): Promise<SessionTranscriptClassification> {
   const agentId = extractAgentIdFromSessionsDir(sessionsDir);
   if (agentId && isCanonicalSessionsDirForAgent(sessionsDir, agentId)) {
     return classifySessionTranscriptCorpusEntries(
-      await listSessionTranscriptCorpusEntriesForAgent(agentId, { includeContentRevision: false }),
+      await listSessionTranscriptCorpusEntriesForAgent(
+        agentId,
+        { includeContentRevision: false },
+        signal,
+      ),
     );
   }
   const storePath = path.join(sessionsDir, "sessions.json");
@@ -235,7 +240,10 @@ function classifySessionTranscriptCorpusEntries(
   };
 }
 
-async function classifySessionTranscriptFromSessionStore(absPath: string): Promise<{
+async function classifySessionTranscriptFromSessionStore(
+  absPath: string,
+  signal?: AbortSignal,
+): Promise<{
   generatedByDreamingNarrative: boolean;
   generatedByCronRun: boolean;
 }> {
@@ -246,7 +254,10 @@ async function classifySessionTranscriptFromSessionStore(absPath: string): Promi
     primarySessionId && isSessionArchiveArtifactName(path.basename(absPath))
       ? normalizeComparablePath(path.join(sessionsDir, `${primarySessionId}.jsonl`))
       : null;
-  const classification = await loadSessionTranscriptClassificationForSessionsDir(sessionsDir);
+  const classification = await loadSessionTranscriptClassificationForSessionsDir(
+    sessionsDir,
+    signal,
+  );
   const hasClassifiedPath = (paths: ReadonlySet<string>) =>
     paths.has(normalizedAbsPath) ||
     (normalizedPrimaryPath !== null && paths.has(normalizedPrimaryPath));
@@ -645,7 +656,7 @@ async function buildSessionEntryFromSource(
     signal?.throwIfAborted();
     const classification =
       opts.generatedByDreamingNarrative === undefined || opts.generatedByCronRun === undefined
-        ? await classifySessionTranscriptFromSessionStore(absPath)
+        ? await classifySessionTranscriptFromSessionStore(absPath, signal)
         : null;
     signal?.throwIfAborted();
     source = {

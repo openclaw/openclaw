@@ -106,14 +106,16 @@ export async function readSessionTranscriptCorpusInWorker(
     input,
     async ({ reader, database, continuation, assertCurrent }) => {
       const artifacts = await prepareArtifacts();
+      signal?.throwIfAborted();
       assertCurrent();
       if (options.readOnly !== true && !continuation) {
-        await prepareOpenClawAgentDatabaseExecution(database, assertCurrent);
+        await prepareOpenClawAgentDatabaseExecution(database, assertCurrent, signal);
       }
       const entries = await reader.readCorpusInventory(
         { scope, options, artifacts, continuation },
         signal,
       );
+      signal?.throwIfAborted();
       assertCurrent();
       return entries;
     },
@@ -121,7 +123,6 @@ export async function readSessionTranscriptCorpusInWorker(
       backing: true,
       dataOnly: true,
       capturePhysicalSource: true,
-      ...(signal ? { logical: { signal, assertCurrent: () => signal.throwIfAborted() } } : {}),
     },
   );
 }
