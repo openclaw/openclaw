@@ -361,7 +361,7 @@ jobs:
           fi
           case "$SDK_VARIANT" in
             baseline) sha=fc78e3da5bce33ace117fbc8e2565df435241d26 ;;
-            candidate) sha=556e94cf48bfafb515f4047d25343c0ac40a0241 ;;
+            candidate) sha=45259e29c0065ab52d6200fa722842baa8aa1285 ;;
             *) echo 'Unknown SDK benchmark variant' >&2; exit 1 ;;
           esac
           echo "sha=$sha" >> "$GITHUB_OUTPUT"

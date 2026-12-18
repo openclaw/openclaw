@@ -12,7 +12,7 @@ import {
 
 const workflow = readWorkflow(".github/workflows/ci-planner-benchmark.yml");
 const baseline = "fc78e3da5bce33ace117fbc8e2565df435241d26";
-const candidate = "556e94cf48bfafb515f4047d25343c0ac40a0241";
+const candidate = "45259e29c0065ab52d6200fa722842baa8aa1285";
 
 describe("SDK benchmark dispatch", () => {
   it.skipIf(process.platform === "win32")(
