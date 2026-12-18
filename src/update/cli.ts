@@ -399,6 +399,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
       defaultRuntime.log(line);
       lastLine = line;
     }
+    return run.status === "running";
   };
   try {
     let restartConnection: RestartConnection | null | undefined;
@@ -653,7 +654,7 @@ async function requestGatewayUpdate(
 async function followRun(
   runId: string,
   connection: RestartConnection,
-  logProgress: (record: UpdateRunRecord) => void,
+  logProgress: (record: UpdateRunRecord) => boolean,
   deadline: ReleaseUpdateDeadline,
   prepared?: UpdateRunRecord,
 ): Promise<UpdateRunRecord | undefined> {
@@ -673,25 +674,47 @@ async function followRun(
   const releaseExitGate = registerSignalExitGate(finished.promise, () =>
     interrupt.abort(new Error(stopped)),
   );
+  const pause = (signal: AbortSignal) =>
+    sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, { signal });
   try {
     while (remainingUpdateBudget(deadline) > 0) {
+      const poll = new AbortController();
+      let timer = setTimeout(() => poll.abort(), 10_000);
       try {
-        record =
-          (
-            await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
-              ...connection,
-              method: "update.runs.get",
-              params: { runId },
-              timeoutMs: 10_000,
-              signal: interrupt.signal,
-            })
-          ).run ?? prepared;
+        await callGatewayBeforeDeadline(deadline, {
+          ...connection,
+          method: "update.runs.get",
+          params: { runId },
+          signal: AbortSignal.any([interrupt.signal, poll.signal]),
+          onResponse: async (request, signal, first) => {
+            // SAFETY: onResponse receives the update.runs.get reply from this authenticated call.
+            let response = first as { run: UpdateRunRecord | null };
+            for (;;) {
+              clearTimeout(timer);
+              record = response.run ?? prepared;
+              if (record && !logProgress(record)) {
+                return;
+              }
+              await pause(signal);
+              requireUpdateBudget(deadline);
+              timer = setTimeout(() => poll.abort(), 10_000);
+              response = await request<{ run: UpdateRunRecord | null }>(
+                "update.runs.get",
+                { runId },
+                { signal, timeoutMs: null },
+              );
+            }
+          },
+        });
+        return record;
       } catch (error) {
+        clearTimeout(timer);
         interrupt.signal.throwIfAborted();
         if (error === deadline.expired) {
           break;
         }
         const restarting =
+          poll.signal.aborted ||
           isGatewayTransportError(error) ||
           (error instanceof GatewayClientRequestError &&
             error.retryable &&
@@ -709,15 +732,7 @@ async function followRun(
           );
         }
       }
-      if (record) {
-        logProgress(record);
-        if (record.status !== "running") {
-          return record;
-        }
-      }
-      await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal: interrupt.signal,
-      }).catch(() => interrupt.signal.throwIfAborted());
+      await pause(interrupt.signal).catch(() => interrupt.signal.throwIfAborted());
     }
     await readTrialPhase();
     if (record && rollback) {

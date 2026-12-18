@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../gateway-shutdown-budget.mjs";
@@ -331,10 +331,9 @@ if (!gatewayRun) {
 
 // A launcher signs its own text, so an edited launcher stays custom without a release-time list.
 const DIGEST_LINE = /^\/\/ OpenClaw launcher digest: ([0-9a-f]{64})\n/m;
-const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
 const LAUNCHER_SOURCE = UNSIGNED_LAUNCHER.replace(
   "\n",
-  `\n// OpenClaw launcher digest: ${sha256(UNSIGNED_LAUNCHER)}\n`,
+  `\n// OpenClaw launcher digest: ${sha256Hex(UNSIGNED_LAUNCHER)}\n`,
 );
 // Closed set: unsigned launchers published through 2026.12.15-beta.1.
 const unsignedLauncherDigests = new Set([
@@ -364,8 +363,8 @@ export async function isManagedReleaseLauncher(
   const text = file?.buffer.toString() ?? "";
   return (
     file !== null &&
-    (text.match(DIGEST_LINE)?.[1] === sha256(text.replace(DIGEST_LINE, "")) ||
-      unsignedLauncherDigests.has(sha256(file.buffer)))
+    (text.match(DIGEST_LINE)?.[1] === sha256Hex(text.replace(DIGEST_LINE, "")) ||
+      unsignedLauncherDigests.has(sha256Hex(file.buffer)))
   );
 }
 

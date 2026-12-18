@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
 
 export const legacyTrialSchema = z.object({
@@ -27,8 +27,6 @@ export function legacyTrialReceipt({
   buildId,
   createdAt,
 }: LegacyTrial): LegacyTrialReceipt {
-  const publication = createHash("sha256")
-    .update(JSON.stringify([target, previous, version, buildId, createdAt]))
-    .digest("hex");
+  const publication = sha256Hex(JSON.stringify([target, previous, version, buildId, createdAt]));
   return { step: `finalize:legacy-release-prepared:${publication}`, version, buildId };
 }
