@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import { performance } from "node:perf_hooks";
 import type { DatabaseSync } from "node:sqlite";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
@@ -58,6 +59,59 @@ const MAX_SQLITE_WAL_CHECKPOINT_TICK_MS = 60 * 1000;
 const SLOW_SQLITE_WAL_CHECKPOINT_MS = 250;
 const DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000;
 const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+const GIB = 1024 ** 3;
+const MEDIUM_HOST_MEMORY_BYTES = 8 * GIB;
+const LARGE_HOST_MEMORY_BYTES = 64 * GIB;
+const MEDIUM_SQLITE_CACHE_KIB = 16_384;
+const LARGE_SQLITE_CACHE_KIB = 65_536;
+const MEDIUM_SQLITE_MMAP_BYTES = 256 * 1024 * 1024;
+const LARGE_SQLITE_MMAP_BYTES = 2 * GIB;
+
+export function resolveSqlitePerformancePragmas(options?: {
+  databasePath?: string;
+  platform?: NodeJS.Platform;
+  totalMemoryBytes?: number;
+  constrainedMemoryBytes?: number;
+}): { cacheSizeKiB?: number; mmapSizeBytes?: number } {
+  const databasePath = options?.databasePath;
+  if (!databasePath || databasePath === ":memory:") {
+    return {};
+  }
+  const total = options?.totalMemoryBytes ?? os.totalmem();
+  const constrained = options?.constrainedMemoryBytes ?? process.constrainedMemory();
+  const effectiveBytes = constrained > 0 ? Math.min(total, constrained) : total;
+  if (effectiveBytes < MEDIUM_HOST_MEMORY_BYTES) {
+    return {};
+  }
+  const isLarge = effectiveBytes >= LARGE_HOST_MEMORY_BYTES;
+  const platform = options?.platform ?? process.platform;
+  const allowMmap = platform !== "win32" && resolvePathJournalPolicy(databasePath) === "wal";
+  return {
+    cacheSizeKiB: isLarge ? LARGE_SQLITE_CACHE_KIB : MEDIUM_SQLITE_CACHE_KIB,
+    ...(allowMmap
+      ? { mmapSizeBytes: isLarge ? LARGE_SQLITE_MMAP_BYTES : MEDIUM_SQLITE_MMAP_BYTES }
+      : {}),
+  };
+}
+
+export function applySqlitePerformancePragmas(
+  db: DatabaseSync,
+  options?: { databasePath?: string },
+): void {
+  const pragmas = resolveSqlitePerformancePragmas({
+    databasePath: options?.databasePath ?? db.location() ?? undefined,
+  });
+  if (pragmas.cacheSizeKiB !== undefined) {
+    // sqlite-allow-raw -- Connection-local page cache size scaled to host RAM.
+    db.exec(`PRAGMA cache_size = -${pragmas.cacheSizeKiB};`);
+  }
+  if (pragmas.mmapSizeBytes !== undefined) {
+    try {
+      // sqlite-allow-raw -- Best-effort shared OS page-cache mmap on local POSIX WAL databases.
+      db.exec(`PRAGMA mmap_size = ${pragmas.mmapSizeBytes};`);
+    } catch {}
+  }
+}
 const JOURNAL_MODE_RETRY_INTERVAL_MS = 10;
 const JOURNAL_MODE_RETRY_SLEEP = new Int32Array(new SharedArrayBuffer(4));
 
@@ -615,6 +669,7 @@ export function configureSqliteConnectionPragmas(
     if (foreignKeys) {
       db.exec("PRAGMA foreign_keys = ON;");
     }
+    applySqlitePerformancePragmas(db, { databasePath: walOptions.databasePath });
     return maintenance;
   } catch (error) {
     try {
