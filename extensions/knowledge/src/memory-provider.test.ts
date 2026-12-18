@@ -23,6 +23,30 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
     pagination: true,
     candidates: ["trigger", "project"],
     projectFilter: false,
+    store: true,
+    storeFields: [
+      {
+        field: "excerpt",
+        required: true,
+        description: "Verbatim quote from the user's message or source supporting this memory.",
+      },
+      {
+        field: "kind",
+        required: true,
+        description: "Knowledge claim kind.",
+        values: ["fact", "preference", "decision", "commitment", "event", "belief"],
+      },
+      {
+        field: "subject",
+        required: false,
+        description: "Existing page title, alias, or ID this memory belongs to.",
+      },
+      {
+        field: "attribution",
+        required: false,
+        description: "Who stated or observed this memory.",
+      },
+    ],
   });
   const literal = await provider.search({ query: "Orchid" });
   const result = await provider.search({ query: "Orchid fertilizer" });
@@ -571,4 +595,55 @@ it("retirement drains the shared lane, rollback resumes, close-all fences retain
   await runtime.closeAllMemorySearchManagers();
   await expect(provider.health()).rejects.toThrow(/closed/);
   expect((await (await f.open()).provider.health()).status).toBe("ready");
+});
+
+it("advertises storeFields and stores excerpt-backed claims through providerRuntime.store", async () => {
+  const f = await memoryFixture(tempDirs);
+  const { provider } = await f.open();
+  expect(provider.capabilities.store).toBe(true);
+  expect(provider.capabilities.storeFields).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "excerpt", required: true }),
+      expect.objectContaining({ field: "kind", required: true }),
+    ]),
+  );
+
+  await expect(
+    provider.store!({ text: "Prefer concise replies", kind: "preference" }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("excerpt"),
+  });
+  await expect(
+    provider.store!({
+      text: "Prefer concise replies",
+      excerpt: "I prefer concise replies.",
+      kind: "invalid-kind",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("kind"),
+  });
+
+  const stored = await provider.store!({
+    text: "Prefer concise replies",
+    excerpt: "I prefer concise replies.",
+    kind: "preference",
+    attribution: "user in session",
+    tags: ["style"],
+  });
+  expect(stored).toMatchObject({
+    status: "stored",
+    reference: { providerId: "knowledge", id: expect.any(String) },
+  });
+  const search = await provider.search({ query: "concise replies" });
+  expect(search.hits.some((hit) => hit.excerpt.includes("Prefer concise replies"))).toBe(true);
+});
+
+it("omits store capability when writesEnabled is false", async () => {
+  const f = await memoryFixture(tempDirs, { writesEnabled: false });
+  const { provider } = await f.open();
+  expect(provider.capabilities.store).toBeUndefined();
+  expect(provider.capabilities.storeFields).toBeUndefined();
+  expect(provider.store).toBeUndefined();
 });

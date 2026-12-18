@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { memoryPrincipal, pinPrincipal, type VaultAccess } from "./access.js";
 import { RECORD_MAX_BYTES } from "./limits.js";
 import type {
@@ -5,12 +6,50 @@ import type {
   MemoryProviderRuntime,
   MemoryReference,
   MemorySearchRequest,
+  MemoryStoreFieldRequirement,
+  MemoryStoreRequest,
+  MemoryStoreResult,
 } from "./memory-provider-types.js";
 import type { LoadedRecord } from "./model.js";
+import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import type { Stores } from "./stores.js";
 import { digest } from "./vault.js";
+
+const KNOWLEDGE_CLAIM_KINDS = [
+  "fact",
+  "preference",
+  "decision",
+  "commitment",
+  "event",
+  "belief",
+] as const;
+type KnowledgeClaimKind = (typeof KNOWLEDGE_CLAIM_KINDS)[number];
+const KNOWLEDGE_CLAIM_KIND_SET = new Set<string>(KNOWLEDGE_CLAIM_KINDS);
+const KNOWLEDGE_STORE_FIELDS: readonly MemoryStoreFieldRequirement[] = [
+  {
+    field: "excerpt",
+    required: true,
+    description: "Verbatim quote from the user's message or source supporting this memory.",
+  },
+  {
+    field: "kind",
+    required: true,
+    description: "Knowledge claim kind.",
+    values: KNOWLEDGE_CLAIM_KINDS,
+  },
+  {
+    field: "subject",
+    required: false,
+    description: "Existing page title, alias, or ID this memory belongs to.",
+  },
+  {
+    field: "attribution",
+    required: false,
+    description: "Who stated or observed this memory.",
+  },
+];
 const revision = (r: Pick<LoadedRecord, "revision" | "hash">) => `${r.revision}:${r.hash}`;
 const reference = (
   r: Pick<LoadedRecord, "id" | "revision" | "hash">,
@@ -118,6 +157,83 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
           : execute();
       };
+      const canStore =
+        stores.policy.writesEnabled &&
+        !pinned.principal.healthOnly &&
+        context.authority.kind === "session" &&
+        stores.grantFor(context.authority.sessionKey) !== "read";
+      const storeClaim = (request: MemoryStoreRequest): Promise<MemoryStoreResult> =>
+        run(true, async ({ client: storage, vaultId }, guarded) => {
+          const text = request.text.trim();
+          if (text.length > 500) {
+            return {
+              status: "rejected" as const,
+              reason: "Knowledge claims must be at most 500 characters.",
+            };
+          }
+          const excerpt = request.excerpt?.trim() ?? "";
+          if (!excerpt) {
+            return {
+              status: "rejected" as const,
+              reason: "Knowledge requires a verbatim source quote in excerpt to store a memory.",
+            };
+          }
+          if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
+            return {
+              status: "rejected" as const,
+              reason: "Knowledge excerpt exceeds 16 KiB.",
+            };
+          }
+          const rawKind = request.kind?.trim().toLowerCase() ?? "";
+          if (!KNOWLEDGE_CLAIM_KIND_SET.has(rawKind)) {
+            return {
+              status: "rejected" as const,
+              reason: `Knowledge requires kind to be one of: ${KNOWLEDGE_CLAIM_KINDS.join(", ")}.`,
+            };
+          }
+          const kind = rawKind as KnowledgeClaimKind;
+          const subject = request.subject?.trim();
+          if (subject && subject.length > 200) {
+            return {
+              status: "rejected" as const,
+              reason: "Knowledge subject must be at most 200 characters.",
+            };
+          }
+          const who = request.attribution?.trim() || "user in session";
+          const outcome = await storage.call("remember", guarded, {
+            value: {
+              requestId: randomUUID(),
+              attribution: who,
+              excerpt,
+              expectedVaultId: vaultId,
+              items: [
+                {
+                  text,
+                  kind,
+                  ...(subject ? { subject } : {}),
+                },
+              ],
+            },
+          });
+          const item = outcome.items[0];
+          if ((item?.status === "inserted" || item?.status === "duplicate") && item.id) {
+            const receiptItem = outcome.receipt?.items?.find((entry) => entry.id === item.id);
+            return {
+              status: "stored" as const,
+              reference:
+                receiptItem?.hash !== undefined
+                  ? reference(
+                      { id: item.id, revision: receiptItem.revision, hash: receiptItem.hash },
+                      vaultId,
+                    )
+                  : { providerId: "knowledge", id: item.id },
+            };
+          }
+          return {
+            status: "rejected" as const,
+            reason: outcome.message || "Knowledge did not store the claim.",
+          };
+        });
       return {
         provider: {
           capabilities: {
@@ -125,7 +241,9 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
             pagination: true,
             candidates: ["trigger", "project"],
             projectFilter: false,
+            ...(canStore ? { store: true, storeFields: KNOWLEDGE_STORE_FIELDS } : {}),
           },
+          ...(canStore ? { store: storeClaim } : {}),
           search: (request: MemorySearchRequest) =>
             run(true, async ({ client: storage, vaultId }, guarded) => {
               if (request.sources && !request.sources.includes("memory")) {
