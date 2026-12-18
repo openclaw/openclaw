@@ -120,7 +120,7 @@ the job's uploaded artifacts.
 | `android`                        | Phone and Wear unit tests, debug builds, Android lint, and Kotlin lint                                                                                                                                                                                                                                   | Android-relevant changes                             |
 | `android-screenshots`            | Phone and Wear emulator captures using the same script as Play Store releases, with scene readiness and JPEG validation; retains images and synthetic fixture diagnostics                                                                                                                                | Screenshot-input PRs and full manual CI              |
 | `openclaw/ci-gate`               | Final aggregate: requires preflight and security; rejects selected skips and every downstream failure or cancellation                                                                                                                                                                                    | Every non-draft CI run                               |
-| `openclaw-performance`           | Separate workflow: daily/on-demand Kova runtime performance reports with mock-provider, deep-profile, and GPT 5.6 live lanes                                                                                                                                                                             | Scheduled and manual dispatch                        |
+| `openclaw-performance`           | Separate workflow: daily/on-demand QA Lab runtime performance reports with mock-provider, deep-profile, and GPT 5.6 live lanes                                                                                                                                                                           | Scheduled and manual dispatch                        |
 | `docs-external-links`            | Separate workflow: Docs External Link Audit checks external documentation links with lychee and uploads a report; it reports findings without failing, so it never blocks a pull request                                                                                                                 | Scheduled and manual dispatch                        |
 
 A reducer-only rerun can reuse the successful combined screenshot capture from an earlier attempt of the same run. The reducer still requires matching source and workflow SHAs, run ID, pinned tooling, artifact digests, and successful captures. All three families must come from one capture attempt. The final manifest preserves that producer attempt and records the reducer attempt separately; future-attempt artifacts remain invalid.
@@ -483,14 +483,14 @@ newest patch. Compare exact versions when measuring a toolchain change, and
 measure setup separately from the test body.
 
 Preflight's manifest bootstrap uses the exact `NODE_VERSION` pin in `ci.yml`
-(24.22.1). Unlike the repository helper, `actions/setup-node` can satisfy a
+(24.24.0). Unlike the repository helper, `actions/setup-node` can satisfy a
 `24.x` request from an older cached patch below OpenClaw's support floor.
 
 CI's execution version does not define the supported user runtime matrix.
 `package.json` accepts Node 24.16.0+ on 24.x and Node 26.1.0+; CI exercises the recommended
-security patches instead. The full manual CI graph checks Node 24.22.1; `node-runtime-compat.yml` checks Node 26.12.1 weekly and on
+security patches instead. The full manual CI graph checks Node 24.24.0; `node-runtime-compat.yml` checks Node 26.15.1 weekly and on
 dispatch. Current packaged fresh-install and upgrade checks run on both
-Node 24.22.1 and Node 26.12.1, with Windows Node 24 fresh-install proof on 24.22.1.
+Node 24.24.0 and Node 26.15.1, with Windows Node 24 fresh-install proof on 24.24.0.
 Both runtime variants use the same candidate package. These support cells stay
 independent of changes to the ordinary execution pin; source/build smoke alone
 does not prove an installed upgrade. See the
@@ -922,10 +922,12 @@ that already qualify as informational remain informational.
 Maintain authors need no additional dependency approval when every dependency-sensitive
 edit qualifies:
 
-- Version updates or removals of existing entries in `dependencies`,
+- Version updates, removals, or reuse of existing direct entries in `dependencies`,
   `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
-  manifests. Updated values must remain npm semver versions or ranges; npm aliases
-  must retain their target package.
+  manifests. Reuse may cross manifests and sections, including development to runtime,
+  when the same declared package and source exist at the PR merge base.
+  Transitive entries alone do not qualify. Changed values must remain npm semver
+  versions or ranges; npm aliases must retain their target package.
 - Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
   must remain unchanged, values must remain npm semver versions or ranges, and npm
   aliases must retain their target package. Override additions/removals and package
@@ -947,16 +949,16 @@ Old and new release versions must satisfy the OpenClaw release-version parser,
 including alpha, beta, and correction forms; decreases and divergence are allowed.
 Unrelated source and unprotected metadata edits may coexist.
 
-Approval remains required for new declarations (including moves between sections
-or workspaces), source changes, tags, manifest additions/removals/renames,
-renamed or standalone lockfiles, patch additions/edits/renames, and other workspace
+Approval remains required for new packages, unverified reuse, source changes, tags,
+manifest additions/removals/renames, renamed or standalone lockfiles,
+patch additions/edits/renames, and other workspace
 policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
 also requires approval. Existing removal-only behavior and broader Admin/SecOps
 author exemptions remain. Workflow and native merge admission share this classification
 against the PR merge base.
 
 All versions of controlled `@openclaw/*` packages bypass the release-age cooldown,
-regardless of PR author. New declarations still require approval. Third-party
+regardless of PR author. New packages still require approval. Third-party
 dependencies, including transitive dependencies, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
@@ -1295,8 +1297,11 @@ Both the absolute check and `ui:check-performance:base` normalize generated
 asset hashes before measuring gzip and Brotli budgets. Asset stems, extensions,
 and code stay intact, so a rename alone cannot consume the budget. The report's
 compressed budget numbers are normalized; its separate **served** gzip, Brotli,
-and raw sizes describe the bytes on the wire, including identity fallback when
-a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
+and raw sizes describe the bytes on the wire. npm installations omit gzip
+sidecars. For assets listed in `assets/gzip.list`, the Gateway file worker and
+the budget check use the same level-12 libdeflate encoder as the build. Other
+assets fall back to identity when the requested encoding is unavailable.
+JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
 Source installation and production builds prepare protocol validators before

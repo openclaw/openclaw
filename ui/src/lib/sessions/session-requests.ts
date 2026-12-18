@@ -84,6 +84,7 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     }
   }
   for (const key of [
+    "sidebarChildren",
     "includeDerivedTitles",
     "includeLastMessage",
     "includeOwnerSessionCounts",

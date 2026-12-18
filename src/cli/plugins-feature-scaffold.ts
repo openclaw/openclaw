@@ -7,6 +7,7 @@ export function writeFeaturePluginScaffold(params: {
   rootDir: string;
   id: string;
   name: string;
+  reloadGuidance: string;
 }): void {
   if (!/^[a-z][a-z0-9-]*$/u.test(params.id)) {
     throwExpectedCliError(
@@ -170,6 +171,7 @@ export default defineControlUiPlugin({
         description,
         version: "0.1.0",
         configSchema: { type: "object", properties: {}, additionalProperties: false },
+        reload: { turnHandover: true },
         activation: { onStartup: true },
         contracts: { tools: [toolName] },
       },
@@ -179,6 +181,8 @@ export default defineControlUiPlugin({
     "README.md": `# ${params.name}
 
 This OpenClaw feature plugin includes a typed draft-analysis operation, a model tool, a native page, and a composer replacement. The browser entry owns its DOM and uses the host's standard draft and send operations.
+
+${params.reloadGuidance}
 
 ## Build and install
 

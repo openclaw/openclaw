@@ -1202,7 +1202,7 @@ it("persists observed listing activity through the plugin-harness tool surface",
   expect(await plan(s3)).toEqual({
     pending: [src],
     covered: [],
-    previousCursors: [{ sessionKey: src, through: 1003 }],
+    previousCursors: [{ sessionKey: src, through: 1003, recoverBoundary: true }],
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
 });

@@ -20,7 +20,7 @@ import {
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import type * as OnboardingPluginInstall from "../commands/onboarding-plugin-install.js";
-import { clearConfigCache, readConfigFileSnapshot } from "../config/config.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -72,7 +72,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   tempDirs.cleanup();
-  clearConfigCache();
   clearPluginMetadataLifecycleCaches();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -505,7 +504,6 @@ it.each([
     const previousAgentModel = JSON.stringify(config.agents?.entries?.main?.model);
     const previousDefaultModel = JSON.stringify(config.agents?.defaults?.model);
     await fs.writeFile(setup.configPath, `${JSON.stringify(config, null, 2)}\n`);
-    clearConfigCache();
     const phases: string[] = [];
     const verifySetup = vi.fn(async () => {
       phases.push("verify");

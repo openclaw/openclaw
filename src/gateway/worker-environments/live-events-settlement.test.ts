@@ -2,7 +2,10 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  drainStoreWriterQueuesForTest,
+} from "../../../test/helpers/promise.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { onAgentRuntimeEvent } from "../../infra/agent-events.js";
 import {
@@ -84,6 +87,15 @@ it.each(["persisted", "failed", "revoked", "stopped"] as const)(
     let stopped: Promise<void> | undefined;
     try {
       await writer.entered;
+      const queued = createDeferredCore();
+      const enqueue = logs.trajectoryLogQueue.enqueue.bind(logs.trajectoryLogQueue);
+      vi.spyOn(logs.trajectoryLogQueue, "enqueue").mockImplementation((key, task, hooks) => {
+        const result = enqueue(key, task, hooks);
+        if (key === writer.key) {
+          queued.resolve();
+        }
+        return result;
+      });
       request = dispatchWorkerRequest({
         request: {
           type: "req",
@@ -104,6 +116,11 @@ it.each(["persisted", "failed", "revoked", "stopped"] as const)(
       });
       await emitted.promise;
       expect(phases).toEqual(["start", "end"]);
+      await awaitGateBeforeSettlement(
+        queued.promise,
+        request,
+        "Live event request settled before its trajectory write was queued",
+      );
       let replaySettled = false;
       replay = receiver
         .apply({ identity, request: terminal, source, readAckedSeq: () => 0 })

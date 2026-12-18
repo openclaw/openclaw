@@ -20,12 +20,8 @@ const SVG_ICON =
 const SVG_ICON_URL = `data:image/svg+xml,${encodeURIComponent(SVG_ICON)}`;
 
 describe("session icon grammar", () => {
-  it.each([
-    [
-      "base64 SVG data URL",
-      `data:image/svg+xml;base64,${Buffer.from(SVG_ICON).toString("base64")}`,
-    ],
-  ])("normalizes %s to a persistent image URL", (_label, input) => {
+  it("normalizes base64 SVG data URL to a persistent image URL", () => {
+    const input = `data:image/svg+xml;base64,${Buffer.from(SVG_ICON).toString("base64")}`;
     expect(normalizeSessionIconValue(input)).toBe(SVG_ICON_URL);
     expect(normalizeSessionIconValue(SVG_ICON_URL)).toBe(SVG_ICON_URL);
   });
@@ -48,9 +44,7 @@ describe("session icon grammar", () => {
   });
 });
 describe("session color grammar", () => {
-  it.each([["word", "crimson", null]] as ReadonlyArray<
-    readonly [label: string, input: string, expected: string | null]
-  >)("normalizes %s", (_label, input, expected) => {
-    expect(normalizeSessionColorValue(input)).toBe(expected);
+  it("normalizes word", () => {
+    expect(normalizeSessionColorValue("crimson")).toBe(null);
   });
 });
