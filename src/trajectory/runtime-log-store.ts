@@ -130,11 +130,20 @@ export async function scanTrajectoryLog(file: string, encoding = "UTF-8") {
   return [...runs.values()];
 }
 
-export async function scanTrajectoryLogs(database: string, encoding = "UTF-8") {
+export async function scanTrajectoryLogs(
+  database: string,
+  encoding = "UTF-8",
+  archive?: { after: number; through: number },
+) {
   const runs: Run[] = [];
   for (const file of await trajectoryLogFiles(database)) {
     for (const run of await scanTrajectoryLog(file, encoding)) {
-      runs.push(run);
+      if (
+        !archive ||
+        (run.cursor !== undefined && run.cursor > archive.after && run.cursor <= archive.through)
+      ) {
+        runs.push(run);
+      }
     }
   }
   return runs;

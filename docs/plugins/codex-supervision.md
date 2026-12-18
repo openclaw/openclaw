@@ -726,6 +726,6 @@ settings.
 - [Codex harness](/plugins/codex-harness)
 - [Codex plugin config fields](/plugins/codex-harness/config-fields)
 - [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
-- [Codex supervision architecture](/specs/codex-supervision)
+- [Codex supervision architecture](https://github.com/openclaw/openclaw/blob/main/contributing/specs/codex-supervision.md)
 - [Nodes](/nodes)
 - [Gateway security](/gateway/security)

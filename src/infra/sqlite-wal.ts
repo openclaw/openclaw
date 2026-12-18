@@ -104,8 +104,10 @@ export function applySqlitePerformancePragmas(
     journalPolicy: options?.journalPolicy,
   });
   if (pragmas.cacheSizeKiB !== undefined) {
-    // sqlite-allow-raw -- Connection-local page cache size scaled to host RAM.
-    db.exec(`PRAGMA cache_size = -${pragmas.cacheSizeKiB};`);
+    try {
+      // sqlite-allow-raw -- Best-effort connection-local page cache size scaled to host RAM.
+      db.exec(`PRAGMA cache_size = -${pragmas.cacheSizeKiB};`);
+    } catch {}
   }
   if (pragmas.mmapSizeBytes !== undefined) {
     try {

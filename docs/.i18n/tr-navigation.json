@@ -510,12 +510,6 @@
           "group": "macOS eşlikçi uygulaması",
           "pages": [
             {
-              "group": "Kurulum",
-              "pages": [
-                "tr/platforms/mac/dev-setup"
-              ]
-            },
-            {
               "group": "Çalışma zamanı",
               "pages": [
                 "tr/platforms/mac/bundled-gateway"
@@ -902,7 +896,6 @@
         {
           "group": "Teknik başvuru",
           "pages": [
-            "tr/agent-runtime-architecture",
             {
               "group": "Oturum yönetiminin ayrıntıları",
               "pages": [
@@ -938,18 +931,6 @@
           "group": "Sürüm notları",
           "pages": [
             "tr/releases/index"
-          ]
-        },
-        {
-          "group": "Sürüm süreci",
-          "pages": [
-            "tr/reference/RELEASING",
-            {
-              "group": "Tam sürüm doğrulaması",
-              "pages": [
-                "tr/reference/full-release-validation/dispatch"
-              ]
-            }
           ]
         }
       ]
