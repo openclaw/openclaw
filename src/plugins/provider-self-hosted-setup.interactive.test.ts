@@ -110,7 +110,8 @@ it("uses model defaults for a new deployment but preserves a saved opt-out", asy
   const defaults = {
     reasoning: true,
     input: ["text", "image"],
-    compat: { thinkingRequired: true },
+    compat: { thinkingRequired: true, defaultThinkingLevel: "high" },
+    thinkingLevelMap: { low: "low", max: "max" },
   } as const;
   const setup = (cfg: OpenClawConfig) =>
     configure({
@@ -133,6 +134,29 @@ it("uses model defaults for a new deployment but preserves a saved opt-out", asy
     },
   });
   expect(again.configPatch?.models?.providers?.fixture?.models).toEqual([saved]);
+  const enabled = buildCatalogModel("served-model", {
+    reasoning: true,
+    maxTokens: 4096,
+    compat: { defaultThinkingLevel: "low" },
+    thinkingLevelMap: { max: null },
+  });
+  const updated = await setup({
+    models: {
+      providers: {
+        fixture: {
+          baseUrl: fixtureProvider.defaultBaseUrl,
+          models: [enabled],
+        },
+      },
+    },
+  });
+  expect(updated.configPatch?.models?.providers?.fixture?.models).toEqual([
+    {
+      ...enabled,
+      compat: { thinkingRequired: true, defaultThinkingLevel: "low" },
+      thinkingLevelMap: { low: "low", max: null },
+    },
+  ]);
 });
 
 it.each(["vllm", "sglang"])(

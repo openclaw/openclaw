@@ -78,14 +78,25 @@ function buildOpenAICompatibleSelfHostedProviderConfig(
     normalizeBaseUrl(model?.baseUrl, provider?.baseUrl) === params.baseUrl ? model : undefined;
   const contextWindow =
     params.contextWindow ?? savedModel?.contextWindow ?? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-  const defaults = savedModel ?? params.modelDefaults?.(params.modelId);
+  const defaults =
+    (params.reasoning ?? savedModel?.reasoning) === false
+      ? undefined
+      : params.modelDefaults?.(params.modelId);
   const configuredModel: ModelDefinitionConfig = {
     ...defaults,
+    ...savedModel,
+    ...(defaults?.compat && { compat: { ...defaults.compat, ...savedModel?.compat } }),
+    ...(defaults?.thinkingLevelMap && {
+      thinkingLevelMap: { ...defaults.thinkingLevelMap, ...savedModel?.thinkingLevelMap },
+    }),
     id: params.modelId,
     name: savedModel?.name ?? params.modelId,
     reasoning:
-      params.reasoning ?? defaults?.reasoning ?? resolveSelfHostedModelReasoning(params.modelId),
-    input: params.input ?? defaults?.input ?? ["text"],
+      params.reasoning ??
+      savedModel?.reasoning ??
+      defaults?.reasoning ??
+      resolveSelfHostedModelReasoning(params.modelId),
+    input: params.input ?? savedModel?.input ?? defaults?.input ?? ["text"],
     cost: savedModel?.cost ?? SELF_HOSTED_DEFAULT_COST,
     contextWindow,
     maxTokens:

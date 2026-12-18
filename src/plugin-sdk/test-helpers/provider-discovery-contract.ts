@@ -326,17 +326,15 @@ function describeSelfHostedDiscoveryContract(
     });
 
     if (id === "vllm") {
-      it("recognizes the two NemoChonk previews without changing aliases or serving limits", async () => {
+      it("uses NemoChonk vision, tools and reasoning for chat and checkpoints without changing aliases or serving limits", async () => {
         const nano = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
         const flash = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
         const alias = "local/NemoChonk-Nano-95B-A7B-Preview";
+        const { buildCatalogModel } = await import("../provider-catalog.test-support.js");
         discoverLocalModelsMock.mockResolvedValueOnce(
-          [nano, flash, alias].map((modelId) => ({
-            id: modelId,
-            reasoning: false,
-            input: ["text"],
-            contextWindow: 32768,
-          })),
+          [nano, flash, alias].map((modelId) =>
+            buildCatalogModel(modelId, { contextWindow: 32768 }),
+          ),
         );
         const capabilities = {
           input: ["text", "image"],
@@ -348,7 +346,8 @@ function describeSelfHostedDiscoveryContract(
             thinkingLevels: ["low", "high", "max"],
           },
         };
-        await expect(runSelfHostedCatalog(getProvider(id))).resolves.toMatchObject({
+        const catalog = await runSelfHostedCatalog(getProvider(id));
+        expect(catalog).toMatchObject({
           provider: {
             models: [
               { id: nano, ...capabilities },
@@ -357,6 +356,95 @@ function describeSelfHostedDiscoveryContract(
             ],
           },
         });
+        if (!catalog || !("provider" in catalog)) {
+          throw new Error("Expected a vLLM listing");
+        }
+        const { buildOpenAICompletionsParams } = await import("../provider-transport-runtime.js");
+        const { makeAgentAssistantMessage, makeAgentUserMessage } =
+          await import("../../agents/test-helpers/agent-message-fixtures.js");
+        const { createColdCheckpointRequest } =
+          await import("../../agents/sessions/compaction/checkpoint.js");
+        const { createAssistantMessageEventStream } = await import("@openclaw/llm-core");
+        for (const row of catalog.provider.models.slice(0, 2)) {
+          const model = {
+            ...row,
+            input: row.input.filter((kind) => kind === "text" || kind === "image"),
+            api: "openai-completions" as const,
+            provider: id,
+            baseUrl: defaultUrl,
+          };
+          const user = makeAgentUserMessage({
+            content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
+          });
+          const assistant = makeAgentAssistantMessage({
+            api: model.api,
+            provider: id,
+            model: row.id,
+            stopReason: "toolUse",
+            content: [{ type: "toolCall", id: "AbC123xyz", name: "lookup", arguments: {} }],
+          });
+          for (const reasoning of ["low", "high", "max"] as const) {
+            const payload = buildOpenAICompletionsParams(
+              model,
+              {
+                systemPrompt: "Inspect the image.",
+                messages: [
+                  user,
+                  assistant,
+                  {
+                    role: "toolResult",
+                    toolCallId: "AbC123xyz",
+                    toolName: "lookup",
+                    timestamp: 1,
+                    isError: false,
+                    content: [{ type: "text", text: "blue" }],
+                  },
+                ],
+              },
+              { reasoning },
+            );
+            expect(payload).toMatchObject({
+              model: row.id,
+              reasoning_effort: reasoning,
+              messages: [
+                { role: "system" },
+                {
+                  role: "user",
+                  content: [
+                    { type: "image_url", image_url: { url: "data:image/png;base64,aGVsbG8=" } },
+                  ],
+                },
+                {
+                  role: "assistant",
+                  tool_calls: [{ id: "AbC123xyz", function: { name: "lookup" } }],
+                },
+                { role: "tool", tool_call_id: "AbC123xyz", name: "lookup" },
+              ],
+            });
+          }
+          let checkpoint: Record<string, unknown> | undefined;
+          const cold = createColdCheckpointRequest({
+            model,
+            pathEntries: [],
+            promptTokens: 32768,
+            options: {},
+            systemPrompt: "Summarize.",
+            convertToLlm: (messages) => messages.filter((message) => message.role === "user"),
+            streamFn: (_, context, options) => {
+              checkpoint = buildOpenAICompletionsParams(model, context, options);
+              const stream = createAssistantMessageEventStream();
+              stream.end(
+                makeAgentAssistantMessage({ content: [{ type: "text", text: "Summary" }] }),
+              );
+              return stream;
+            },
+          });
+          await cold("Write a checkpoint.", new AbortController().signal);
+          expect(checkpoint).toMatchObject({
+            reasoning_effort: "high",
+            messages: [{ role: "system" }, { role: "user" }],
+          });
+        }
       });
 
       it("uses the provider default transport when wildcard config omits baseUrl", async () => {
