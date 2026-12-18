@@ -1530,7 +1530,7 @@ class MainViewModel internal constructor(
 
   /** Saves and shares run here so they outlive the message row that started them. */
   internal val chatAttachmentExporter: ChatAttachmentExporter by lazy {
-    ChatAttachmentExporter(getApplication(), viewModelScope, ::fetchChatAttachment)
+    ChatAttachmentExporter(getApplication(), viewModelScope, ::fetchChatAttachment) { ensureRuntime().chat.attachmentOwner() }
   }
 
   private suspend fun fetchChatAttachment(

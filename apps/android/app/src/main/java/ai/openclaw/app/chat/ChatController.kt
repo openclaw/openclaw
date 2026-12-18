@@ -328,6 +328,12 @@ class ChatController internal constructor(
     )
   }
 
+  /** Identifies the Gateway, session and agent that attachment references currently resolve against. */
+  fun attachmentOwner(): String {
+    val sessionKey = normalizeRequestedSessionKey(_sessionKey.value)
+    return "${currentCacheScope()?.gatewayId}|$sessionKey|${resolveAgentIdForSessionKey(sessionKey)}"
+  }
+
   suspend fun loadMediaArtifact(
     artifactId: String,
     kind: GatewayMediaKind,

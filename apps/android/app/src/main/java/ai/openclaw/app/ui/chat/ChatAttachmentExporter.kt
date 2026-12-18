@@ -45,14 +45,31 @@ internal class ChatAttachmentExporter(
   private val context: Context,
   private val scope: CoroutineScope,
   private val fetch: ChatAttachmentFetch,
+  private val owner: () -> String = { "" },
 ) {
   private val state = ChatAttachmentTransfers()
   val transfers: StateFlow<Map<String, ChatAttachmentTransfer>> = state.transfers
   private val jobs = ConcurrentHashMap<String, Job>()
   private val staged = ConcurrentHashMap<String, StagedChatAttachment>()
+  private var lastOwner: String? = null
+
+  /**
+   * Attachment references are scoped to a Gateway, session and agent, so cached copies and finished
+   * results must not carry across them. Files already handed to other apps are left in place.
+   */
+  @Synchronized
+  private fun resetForOwner() {
+    val current = owner()
+    if (lastOwner != null && lastOwner != current) {
+      staged.clear()
+      state.clearFinished()
+    }
+    lastOwner = current
+  }
 
   /** Starts one save per attachment that is not already transferring. */
   fun save(descriptors: List<ChatAttachmentDescriptor>) {
+    resetForOwner()
     descriptors.forEach { descriptor ->
       if (!state.begin(descriptor.key, ChatAttachmentAction.Save)) return@forEach
       // Undispatched so the fetch resolves the chat session that was visible at the tap.
@@ -77,6 +94,7 @@ internal class ChatAttachmentExporter(
     descriptor: ChatAttachmentDescriptor,
     action: ChatAttachmentAction,
   ): StagedChatAttachment? {
+    resetForOwner()
     staged[descriptor.key]?.takeIf { it.file.isFile }?.let { reusable ->
       state.stagedIfIdle(descriptor.key)
       return reusable

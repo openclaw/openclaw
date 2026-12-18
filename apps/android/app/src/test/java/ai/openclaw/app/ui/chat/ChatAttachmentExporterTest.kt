@@ -268,6 +268,22 @@ class ChatAttachmentExporterTest {
     }
 
   @Test
+  fun aCachedCopyIsNotReusedAfterTheGatewayOrSessionChanges() =
+    runBlocking<Unit> {
+      val calls = AtomicInteger()
+      var owner = "gateway-a|main|main"
+      val exporter = ChatAttachmentExporter(app, scope, serving(calls = calls)) { owner }
+
+      val first = checkNotNull(exporter.stage(video, ChatAttachmentAction.Share))
+      owner = "gateway-b|main|main"
+      val second = checkNotNull(exporter.stage(video, ChatAttachmentAction.Share))
+
+      assertEquals(2, calls.get())
+      assertTrue("Another app may still be reading the first copy", first.file.isFile)
+      assertTrue(first.file != second.file)
+    }
+
+  @Test
   fun aFailedStageLeavesNoDirectoryAndCanBeRetried() =
     runBlocking<Unit> {
       val attempts = AtomicInteger()

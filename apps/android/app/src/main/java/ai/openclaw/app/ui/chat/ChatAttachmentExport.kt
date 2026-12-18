@@ -366,6 +366,10 @@ internal class ChatAttachmentTransfers {
     }
   }
 
+  /** Drops every finished result, keeping transfers that are still running. */
+  fun clearFinished() =
+    state.update { current -> current.filterValues { it is ChatAttachmentTransfer.Active } }
+
   /** Clears a finished message; an active transfer or a staged copy is not a message and stays. */
   fun dismiss(key: String) =
     state.update { current ->
