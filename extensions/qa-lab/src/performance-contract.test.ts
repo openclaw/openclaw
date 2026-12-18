@@ -6,8 +6,6 @@ import {
   QA_PERFORMANCE_METHOD,
   QA_PERFORMANCE_SCHEMA,
   evaluateQaPerformanceReport,
-  expectedQaPerformancePhases,
-  qaPerformanceSampleKey,
   renderQaPerformanceMarkdown,
   selectQaPerformanceCells,
   verifyQaPerformanceArtifacts,
@@ -18,6 +16,14 @@ import { qaPerformanceFixtureIdentity } from "./performance-fixtures.js";
 import type { QaPerformancePhase } from "./performance-resource-contract.js";
 
 const mib = 1024 * 1024;
+const gatewayPhases = ["cold-start", "status", "plugins-list", "models-list"];
+const reportPhases: Record<string, string[]> = {
+  "fresh-install": [...gatewayPhases, "plugins-update", "health-tail"],
+  "bundled-plugin-startup": [...gatewayPhases, "warm-start", "plugins-registry", "health-tail"],
+  "gateway-performance": [...gatewayPhases, "warm-start", "health-tail"],
+  "agent-cold-warm-message": ["cold-agent-turn", "warm-agent-turn", "status"],
+  "gateway-cold-turn-calibration": ["cold-start", "settled", "cold-session-turn"],
+};
 
 function makePhase(name: string): QaPerformancePhase {
   const metrics: Record<string, number> = name.endsWith("agent-turn")
@@ -77,6 +83,10 @@ function makeReport(
       const artifacts = ["CPU.cpuprofile", "Heap.heapsnapshot.br", "trace-123.json.gz"].map(
         (file) => `raw/${cell.scenario}-${cell.fixture}/${index + 1}/profiling/${file}`,
       );
+      const phases = reportPhases[cell.scenario];
+      if (!phases) {
+        throw new Error(`missing fixture phases for ${cell.scenario}`);
+      }
       return {
         ...cell,
         repeat: index + 1,
@@ -86,7 +96,7 @@ function makeReport(
         status: "pass",
         cleanup: "confirmed",
         assertions: [{ name: "real result", passed: true }],
-        phases: expectedQaPerformancePhases(cell).map(makePhase),
+        phases: phases.map(makePhase),
         artifacts: lane === "mock-deep-profile" ? artifacts : [],
         errors: [],
       };
@@ -181,11 +191,10 @@ describe("QA performance report integrity", () => {
       report.coverage = { expected: ["forged"], observed: ["forged"], missing: ["forged"] };
       const result = evaluateQaPerformanceReport(report);
       expect(result.correctness).toEqual({ status: "pass", reasons: [] });
-      expect(result.coverage).toEqual({
-        expected: report.samples.map(qaPerformanceSampleKey),
-        observed: report.samples.map(qaPerformanceSampleKey),
-        missing: [],
-      });
+      const keys = report.samples.map(
+        ({ scenario, fixture, repeat }) => `${scenario}:${fixture}#${repeat}`,
+      );
+      expect(result.coverage).toEqual({ expected: keys, observed: keys, missing: [] });
       expect(result.status).toBe("pass");
     },
   );
