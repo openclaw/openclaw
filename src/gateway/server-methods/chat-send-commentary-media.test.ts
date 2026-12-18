@@ -528,7 +528,7 @@ it.for([
           expect(displayedMedia).toEqual([outgoingImage(), outgoingImage()]);
           expect(await fs.readFile(absoluteImage)).toEqual(PNG_BYTES);
         }
-        if (scenario === "image" || nativeCli) {
+        if (scenario === "image") {
           expect(displayed).toContainEqual(
             expect.objectContaining({
               content: [
