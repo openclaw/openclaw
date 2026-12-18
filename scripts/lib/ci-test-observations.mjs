@@ -355,9 +355,11 @@ export function compactTestObservations(observations) {
     return compact;
   }
   const uniqueByContent = new Map();
+  let serializedListLength = 0;
   const canonicalLists = new Map();
   for (const list of lists) {
     const key = JSON.stringify(list);
+    serializedListLength += key.length;
     const canonical = uniqueByContent.get(key) ?? list;
     uniqueByContent.set(key, canonical);
     canonicalLists.set(list, canonical);
@@ -387,23 +389,29 @@ export function compactTestObservations(observations) {
     previous = list;
     return [prefix, suffix].concat(list.slice(prefix, list.length - suffix));
   });
+  let sharedLengthDelta =
+    JSON.stringify({ version: 2, dependencySets }).length -
+    JSON.stringify({ version: 2, dependencySets: compact.dependencySets }).length +
+    lists.length * 4 -
+    serializedListLength;
   const shared = {
     ...compact,
     dependencySets,
     invocations: compact.invocations.map((invocation) => ({
       ...invocation,
-      files: invocation.files.map((file) =>
-        file.dependencies === null
-          ? file
-          : {
-              ...file,
-              dependencies: null,
-              dependencySet: references.get(canonicalLists.get(file.dependencies)),
-            },
-      ),
+      files: invocation.files.map((file) => {
+        if (file.dependencies === null) {
+          return file;
+        }
+        const dependencySet = references.get(canonicalLists.get(file.dependencies));
+        sharedLengthDelta +=
+          JSON.stringify({ dependencies: null, dependencySet }).length -
+          JSON.stringify({ dependencies: null, dependencySet: file.dependencySet }).length;
+        return { ...file, dependencies: null, dependencySet };
+      }),
     })),
   };
-  return JSON.stringify(shared).length < JSON.stringify(compact).length ? shared : compact;
+  return sharedLengthDelta < 0 ? shared : compact;
 }
 
 /** @returns {ReturnType<typeof collectTestObservations>} */

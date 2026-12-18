@@ -301,6 +301,57 @@ it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs
   }),
 );
 
+it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standard input", () =>
+  withHistoryFixture(async ({ root, origin, reader, git, env, shim }) => {
+    const bundle = "local update.bundle";
+    git(origin, [
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=fixture@example.invalid",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "bundle tip",
+    ]);
+    const tip = git(origin, ["rev-parse", "HEAD"]).trim();
+    const cases = [
+      { args: [bundle, "HEAD"], paced: true },
+      { args: ["--filter=blob:none", bundle, "HEAD"], paced: true },
+      { args: ["--stdin", bundle], paced: false },
+    ];
+    for (const [index, { args, paced }] of cases.entries()) {
+      const { linked } = await reader();
+      git(origin, ["bundle", "create", path.join(linked, bundle), "HEAD~1..HEAD"]);
+      const readTip = () =>
+        spawnSync("git", ["-C", linked, "cat-file", "-t", tip], {
+          env: { ...env, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" },
+          encoding: "utf8",
+        });
+      expect(readTip().status).not.toBe(0);
+      const trace = path.join(root, `bundle-fetch-${index}.json`);
+      const result = spawnSync(shim, ["-C", linked, "fetch", "--no-write-fetch-head", ...args], {
+        input: args.includes("--stdin") ? "HEAD\n" : "",
+        env: {
+          ...env,
+          GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+          GIT_TRACE2_EVENT: trace,
+        },
+        encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const events = await fs.readFile(trace, "utf8");
+      expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(paced);
+      expect(events.includes("core.packedGitLimit=256m")).toBe(paced);
+      expect(events.includes("core.packedGitWindowSize=32m")).toBe(paced);
+      expect(events.includes("--no-filter")).toBe(args.includes("--filter=blob:none"));
+      const imported = readTip();
+      expect(imported.status, imported.stderr).toBe(0);
+      expect(imported.stdout.trim()).toBe("commit");
+    }
+  }),
+);
+
 it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holding up stdin", () =>
   withHistoryFixture(async ({ root, reader, git, env, shim }) => {
     const { linked } = await reader();
@@ -413,8 +464,36 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
     await check(["switch", "-d", head], "free");
     await check(["checkout", "--detach", head.toUpperCase()], "free");
     await check(["checkout", "-q", "--detach", parent], "free");
-    git(linked, ["switch", "-c", "attached"]);
+    await check(["switch", "-c", "from+oid", head], "held");
+    expect(git(linked, ["rev-parse", "HEAD"]).trim()).toBe(head);
+    await check(["checkout", "-b", "attached", parent], "free");
     await check(["switch", "--detach", head], "free");
+    await check(["switch", "-c", "same-tip", "from+oid"], "free");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["checkout", "-b", "from-ref", "from+oid"], "held");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "-q", "-c", "quiet", head], "free");
+    git(linked, ["switch", "--detach", parent]);
+    for (const [name, start, error] of [
+      ["invalid", "unknown-start", "unknown-start"],
+      ["bad..name", "from+oid", "bad..name"],
+      ["attached", "from+oid", "attached"],
+    ] as const) {
+      const trace = path.join(root, name + ".json");
+      const invalid = await invoke(["switch", "-c", name, start], linked, {
+        GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
+        GIT_TRACE2_EVENT: trace,
+      });
+      expect(invalid.code).not.toBe(0);
+      expect(invalid.stderr).toContain(error);
+      expect(await fs.readFile(trace, "utf8")).not.toContain("OPENCLAW_GIT_LOG_ACTIVE");
+    }
+    await check(["switch", "-C", "attached", head], "free");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "-C", "@{-1}", head], "free");
+    expect(git(linked, ["branch", "--show-current"]).trim()).toBe("attached");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "-c", "implicit"], "free");
   }),
 );
 
@@ -465,6 +544,7 @@ it.skipIf(process.platform === "win32").each([
       const args = operation === "merge" ? ["merge", "--no-ff", "--no-commit"] : ["rebase"];
       const result = await invoke([...fixtureAuthor, ...args, upstream], linked, {
         GIT_TRACE2_EVENT: trace,
+        GIT_TRACE2_ENV_VARS: "OPENCLAW_GIT_LOG_ACTIVE",
       });
       expect(result.code, result.stderr).toBe(0);
       if (operation === "merge") {
@@ -484,6 +564,9 @@ it.skipIf(process.platform === "win32").each([
         );
       }
       const events = await fs.readFile(trace, "utf8");
+      if (!skipHistoryLock) {
+        expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(remoteFile);
+      }
       expect(events.includes("--exclude-promisor-objects")).toBe(false);
     }),
 );
