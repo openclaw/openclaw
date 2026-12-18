@@ -40,6 +40,7 @@ export const LogsTailResultSchema = closedObject({
 
 export const ChatHistoryParamsSchema = closedObject({
   sessionKey: NonEmptyString,
+  prefetchTail: Type.Optional(Type.Integer({ minimum: 1, maximum: CHAT_HISTORY_MAX_ENTRIES })),
   agentId: Type.Optional(NonEmptyString),
   resumeToolEventsForRun: Type.Optional(
     Type.String({ minLength: 1, maxLength: CHAT_INPUT_RUN_ID_MAX_CHARS }),

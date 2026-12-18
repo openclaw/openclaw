@@ -238,6 +238,15 @@ Clients that omit `initialHistory` keep the existing acknowledgment shape. This
 optional request requires a Gateway that supports it; it does not change wire
 protocol v4.
 
+If a `chat.history` page is still in flight, the Control UI can pass its request
+ID as `initialHistory.prefetchedRequestId` on the same connection. The earlier
+request sets `prefetchTail` to the number of recent messages needed for opening.
+The Gateway reads the current startup state as usual. If the transcript version,
+branch, and projected tail match, `payload.prefetchedMessages` replaces `messages`
+with the number of messages to take from the end of the earlier reply. Use the
+other fields from the new reply. If those messages aren't available, request
+`chat.startup` immediately rather than waiting for the prefetch.
+
 Background narration consumers declare `mode: "narration"`. The Gateway replaces
 their token-level `chat` deltas and raw `agent` assistant events with
 `session.narration` snapshots. Each snapshot contains `sessionKey`, optional

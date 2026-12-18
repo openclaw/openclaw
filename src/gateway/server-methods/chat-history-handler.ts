@@ -1,4 +1,4 @@
-import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
+import { sha256Hex, sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -46,6 +46,7 @@ import {
 import { resolveClaudeCliHistoryBinding } from "../cli-session-history.claude.js";
 import { projectOperatorModelRead } from "../operator-model-presentation.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
+import { SerializedJsonArray } from "../serialized-json.js";
 import { readPreparedGatewayModelMetadata } from "../server-model-catalog-view.js";
 import { buildGatewaySessionSnapshot } from "../session-event-payload.js";
 import { prepareSessionFastModePresentation } from "../session-fast-mode-presentation.js";
@@ -80,6 +81,11 @@ import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-po
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
 
+const prefetchedTails = new WeakMap<
+  NonNullable<GatewayRequestHandlerOptions["client"]>,
+  { requestId: string; digest: string }
+>();
+
 export async function handleChatHistoryRequest({
   params,
   respond,
@@ -89,12 +95,14 @@ export async function handleChatHistoryRequest({
   signal,
   sessionMutationAuthorization,
   retainedTranscript,
+  prefetchedRequestId,
   acceptsSerializedJson,
   acceptsDeflatedSegments,
   req,
 }: Omit<GatewayRequestHandlerOptions, "params"> & {
   params: ChatHistoryParams;
   method: ChatHistoryMethod;
+  prefetchedRequestId?: string;
   retainedTranscript?: {
     sessionId: string;
     requireCurrentSession?: boolean;
@@ -632,7 +640,49 @@ export async function handleChatHistoryRequest({
           target,
         );
       }
-      respond(true, presentHistory(payload));
+      const projected = presentHistory(payload);
+      const prior = prefetchedRequestId && client ? prefetchedTails.get(client) : undefined;
+      const tail = method === "chat.history" ? params.prefetchTail : undefined;
+      if (
+        (tail || (prior && prior.requestId === prefetchedRequestId)) &&
+        client &&
+        sessionId &&
+        payload.deltaCursor &&
+        !messageId &&
+        !offset &&
+        !boundedInFlightRun &&
+        !sessionInfo?.hasActiveRun &&
+        !inputRunIds?.length &&
+        !payload.windowReset
+      ) {
+        const page =
+          projected.messages instanceof SerializedJsonArray
+            ? projected.messages.materialize()
+            : projected.messages;
+        if (page?.length) {
+          const digest = sha256Hex(
+            JSON.stringify([
+              storePath,
+              sessionAgentId,
+              canonicalKey,
+              sessionId,
+              sessionInfo?.activeLeafEntryId,
+              payload.deltaCursor,
+              tail ?? limit,
+              tail ? page.slice(-tail) : page,
+            ]),
+          );
+          if (tail) {
+            prefetchedTails.set(client, { requestId: req.id, digest });
+          } else if (prior?.digest === digest) {
+            prefetchedTails.delete(client);
+            const { messages: _messages, ...opening } = projected;
+            respond(true, { ...opening, prefetchedMessages: page.length });
+            return undefined;
+          }
+        }
+      }
+      respond(true, projected);
       return undefined;
     };
     const presentPage = (page: PreparedPage) =>
