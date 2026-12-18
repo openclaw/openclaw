@@ -1,22 +1,15 @@
 ---
-summary: "Runtime boundaries, hooks, tools, permissions, and diagnostics for the Codex harness"
-title: "Codex harness runtime"
+summary: "Codex side questions, instructions, context, media generation, and delivery"
 read_when:
-  - You need the Codex harness runtime support contract
-  - You are debugging native Codex tools, hooks, compaction, or feedback upload
-  - You are changing plugin behavior across OpenClaw and Codex harness turns
+  - You need to know how instructions and context reach a Codex turn
+  - You are debugging Codex media generation or delivery
+title: "Codex instructions, context, and media"
+sidebarTitle: "Instructions and media"
 ---
 
-Runtime contract for Codex harness turns. For setup and routing, see
-[Codex harness](/plugins/codex-harness). For config fields, see
-[Codex harness reference](/plugins/codex-harness-reference).
+How instructions, context, and media move through a Codex harness turn. Part of the [Codex harness](/plugins/codex-harness) guide; see also [Codex runtime behavior](/plugins/codex-harness/runtime-behavior).
 
-## Overview
-
-Codex owns the native model loop, native thread resume, native tool
-continuation, and native compaction. OpenClaw owns channel routing, session
-files, visible message delivery, OpenClaw dynamic tools, approvals, media
-delivery, and a transcript mirror around that boundary.
+## Instructions and context
 
 Successful `/btw` side questions report aggregate usage to reply usage hooks and,
 when diagnostics are enabled, `model.usage` events. Totals include cache reads,
@@ -86,7 +79,7 @@ active agent workspace profile files. Skill catalogs, shared persona files,
 memory-provider instructions, and tool-routed `MEMORY.md` guidance are carried in
 thread developer instructions on every connection, so they stay in the cached
 prompt prefix and native children can inherit them. Ordinary managed sessions also carry
-[capability-aware collaboration guidance](/plugins/codex-harness-runtime/permissions)
+[capability-aware collaboration guidance](/plugins/codex-harness/permissions)
 there instead of the native catalogue's Default-mode block. With an OpenClaw-managed
 direct stdio app-server, including a Desktop executable selected for Computer Use,
 a private inference relay appends only parent-only context to each model request's
@@ -94,7 +87,7 @@ instructions: a selected personal `users/<profile-id>/USER.md` overlay, cron pol
 plugin-injected system context, and per-turn conversation context. Native base
 instructions remain unchanged; this context is not written to native conversation
 history or inherited by native subagents. Connections without that relay omit the
-personal overlay. See [workspace bootstrap files](/plugins/codex-harness-reference/workspace-bootstrap-files)
+personal overlay. See [workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files)
 for refresh and inheritance semantics. Plugin `before_prompt_build`
 system context is prepared for each turn; changing recall results does not reload
 the managed thread or block follow-up messages while a background command runs.
@@ -116,7 +109,7 @@ connections, non-OpenAI native providers, custom upstream endpoints, unsupported
 native accounts, locked upstreams, and native `features.respect_system_proxy` profiles use the thread developer carrier. Managed relay requests use the Gateway's HTTP(S) proxy
 and TLS configuration instead of changing native networking settings. OpenClaw leaves the native network and account configuration unchanged. Existing history, including any older embedded
 persona or explicitly shared task text, is preserved; this is not a retroactive
-history scrub. See [Workspace bootstrap files](/plugins/codex-harness-reference#workspace-bootstrap-files).
+history scrub. See [Workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files#workspace-bootstrap-files).
 
 Trajectory `context.compiled`, the system-prompt report (`/context`),
 `llm_input`, and context-engine history budgets count OpenClaw's base instructions and
@@ -174,78 +167,3 @@ Sending an attachment suppresses only the matching generated image on the same
 destination; other generated images remain available. Internal UI source replies
 keep their delivered attachment without adding a second generated copy. Partial
 delivery receipts do not suppress images whose delivery was not confirmed.
-
-## Where each section moved
-
-Every section of the single-page version now lives on this page or on one of the
-nine child pages below. The anchors from the single-page version still resolve here.
-
-### Codex process recovery
-
-[Codex process recovery](/plugins/codex-harness-runtime/recovery) — Orphaned Codex app-server process detection and cleanup after a hard Gateway stop.
-
-- <a id="recovery-after-a-hard-gateway-stop"></a>[Recovery after a hard Gateway stop](/plugins/codex-harness-runtime/recovery#recovery-after-a-hard-gateway-stop)
-
-### Codex thread bindings and supervision
-
-[Codex thread bindings and supervision](/plugins/codex-harness-runtime/threads) — How OpenClaw binds native Codex threads, changes models, and continues supervised sessions.
-
-- <a id="thread-bindings-and-model-changes"></a>[Thread bindings and model changes](/plugins/codex-harness-runtime/threads#thread-bindings-and-model-changes)
-- <a id="supervision-and-safe-continuation"></a>[Supervision and safe continuation](/plugins/codex-harness-runtime/threads#supervision-and-safe-continuation)
-
-### Codex replies and final answers
-
-[Codex replies and final answers](/plugins/codex-harness-runtime/replies) — Visible reply delivery, heartbeat turns, and bounded final-answer recovery.
-
-- <a id="visible-replies-and-heartbeats"></a>[Visible replies and scheduled turns](/plugins/codex-harness-runtime/replies#visible-replies-and-heartbeats)
-- <a id="final-answers-after-settled-tool-work"></a>[Final answers after settled tool work](/plugins/codex-harness-runtime/replies#final-answers-after-settled-tool-work)
-
-### Codex hook boundaries
-
-[Codex hook boundaries](/plugins/codex-harness-runtime/hooks) — Which hook layer owns each Codex turn event, and what the native hook relay can do.
-
-- <a id="hook-boundaries"></a>[Hook boundaries](/plugins/codex-harness-runtime/hooks#hook-boundaries)
-
-### Codex sandbox process streaming
-
-[Codex sandbox process streaming](/plugins/codex-harness-runtime/sandbox-streaming) — Experimental native sandbox execution streaming and node-backed remote exec.
-
-- <a id="experimental-sandbox-process-streaming"></a>[Experimental sandbox process streaming](/plugins/codex-harness-runtime/sandbox-streaming#experimental-sandbox-process-streaming)
-
-### Codex runtime v1 support contract
-
-[Codex runtime v1 support contract](/plugins/codex-harness-runtime/v1-support-contract) — What is and is not supported in Codex runtime v1, with the reason for each boundary.
-
-- <a id="v1-support-contract"></a>[V1 support contract](/plugins/codex-harness-runtime/v1-support-contract#v1-support-contract)
-
-### Codex native permissions and elicitations
-
-[Codex native permissions and elicitations](/plugins/codex-harness-runtime/permissions) — Native permission decisions, remembered approvals, and MCP elicitation limits.
-
-- <a id="native-permissions-and-mcp-elicitations"></a>[Native permissions and MCP elicitations](/plugins/codex-harness-runtime/permissions#native-permissions-and-mcp-elicitations)
-
-### Codex queue steering and feedback upload
-
-[Codex queue steering and feedback upload](/plugins/codex-harness-runtime/queue-and-feedback) — Active-run queue steering on Codex turns and the Codex feedback upload path.
-
-- <a id="queue-steering"></a>[Queue steering](/plugins/codex-harness-runtime/queue-and-feedback#queue-steering)
-- <a id="codex-feedback-upload"></a>[Codex feedback upload](/plugins/codex-harness-runtime/queue-and-feedback#codex-feedback-upload)
-
-### Codex compaction and transcript mirror
-
-[Codex compaction and transcript mirror](/plugins/codex-harness-runtime/compaction) — Native Codex compaction, the OpenClaw transcript mirror, and continuity projection.
-
-- <a id="compaction-and-transcript-mirror"></a>[Compaction and transcript mirror](/plugins/codex-harness-runtime/compaction#compaction-and-transcript-mirror)
-
-## Related
-
-- [Codex harness](/plugins/codex-harness)
-- [Codex harness reference](/plugins/codex-harness-reference)
-- [Codex supervision](/plugins/codex-supervision)
-- [Native Codex plugins](/plugins/codex-native-plugins)
-- [Plugin hooks](/plugins/hooks)
-- [Agent harness plugins](/plugins/sdk-agent-harness)
-- [Agent runtimes](/concepts/agent-runtimes)
-- [Diagnostics export](/gateway/diagnostics)
-- [Trajectory export](/tools/trajectory)
-- [ACP agents](/tools/acp-agents) — how ACP agents are configured and bound

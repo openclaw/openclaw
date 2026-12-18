@@ -8,7 +8,7 @@ title: "Codex runtime behavior"
 sidebarTitle: "Runtime behavior"
 ---
 
-What the Codex harness owns during a turn, and what stays with OpenClaw. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+What the Codex harness owns during a turn, and what stays with OpenClaw. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Dynamic tools and web search
 
@@ -91,7 +91,7 @@ credentials. Side questions use reasoning capabilities from their selected model
 direct because they are turn-control or delegation contracts. Codex native
 multi-agent stays at Codex's default on unrestricted threads; native children
 cannot run OpenClaw tools, so work that needs them goes through `sessions_spawn`.
-See [dynamic tools](/plugins/codex-harness-reference/dynamic-tools) for runtime
+See [dynamic tools](/plugins/codex-harness/dynamic-tools) for runtime
 selection. In Codex Code Mode, generic OpenClaw
 dynamic-tool results are JSON text rather than JavaScript objects, so parse
 JSON-looking results before reading fields. Codex also serializes nested
@@ -204,7 +204,7 @@ items, tool arguments, or completion states. The existing
 `agents.defaults.timeoutSeconds` limit is an elapsed execution budget per
 attempt: progress does not reset it, and `0` means unlimited execution.
 OpenClaw still bounds its own requests, dynamic tools, cancellation, and local
-settlement. See [Timeouts](/plugins/codex-harness-reference#timeouts) for those
+settlement. See [Timeouts](/plugins/codex-harness/timeouts#timeouts) for those
 budgets, Stop and replay behavior, and Doctor migration of retired idle settings.
 
 If the app-server connection is lost before the turn completes, the conversation
@@ -226,7 +226,7 @@ Shared startup has its own deadline. Canceling a shared-client waiter leaves
 service-owned startup running even if it was the only waiter. Later callers can
 join it; once ready, an unused client retires after the idle grace. Isolated
 startup remains caller-owned. See
-[startup budgets](/plugins/codex-harness-reference/timeouts#timeouts).
+[startup budgets](/plugins/codex-harness/timeouts#timeouts).
 
 Temporary capability, native-hook, and tool-catalog probes wait for their isolated
 app-server to close before returning, including after a failed or timed-out read.
@@ -429,6 +429,6 @@ The Codex harness changes the low-level embedded agent executor only.
 - `tool_result_persist` applies to OpenClaw-owned transcript tool results,
   not Codex-native tool result records.
 
-For hook layers, supported V1 surfaces, native permission handling, queue
-steering, Codex feedback upload mechanics, and compaction details, see
-[Codex harness runtime](/plugins/codex-harness-runtime).
+For hooks, the V1 contract, native permissions, queue steering, feedback upload, and compaction, see the [runtime pages](/plugins/codex-harness#hook-boundaries).
+
+See also [Codex instructions, context, and media](/plugins/codex-harness/instructions-and-media).

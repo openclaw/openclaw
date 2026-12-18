@@ -116,7 +116,7 @@ Applies to gateway, sandbox, and node `system.run` execution. `timeoutSeconds: 0
 Codex foreground `node_exec` inherits this budget, including per-agent defaults,
 instead of the ordinary dynamic-tool timeout. Node transport waits remain bounded
 even when the command timer is disabled; Stop and turn cancellation still apply.
-See [Codex timeouts](/plugins/codex-harness-reference/timeouts).
+See [Codex timeouts](/plugins/codex-harness/timeouts).
 </ParamField>
 
 <ParamField path="pty" type="boolean" default="false">

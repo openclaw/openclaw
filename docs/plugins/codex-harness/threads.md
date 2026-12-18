@@ -7,7 +7,7 @@ title: "Codex thread bindings and supervision"
 sidebarTitle: "Threads and supervision"
 ---
 
-Thread binding rules for ordinary and supervised Codex sessions, including safe continuation from an existing native thread. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+Thread binding rules for ordinary and supervised Codex sessions, including safe continuation from an existing native thread. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Thread bindings and model changes
 

@@ -8,7 +8,7 @@ title: "Codex dynamic tools"
 sidebarTitle: "Dynamic tools"
 ---
 
-Which OpenClaw dynamic tools reach a Codex turn, and how they are loaded. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+Which OpenClaw dynamic tools reach a Codex turn, and how they are loaded. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Dynamic tools
 
