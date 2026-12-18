@@ -151,34 +151,51 @@ omitted when the session did not capture the corresponding runtime data.
 
 ## Capture storage
 
-Runtime trajectory events are stored with the session in the per-agent SQLite
-database. Runtime batches carry the captured JSON bytes to the database worker
-for persistence. Normal turns keep their events together until cleanup drains the
-final batch. Long turns also flush in the background at 32 pending events or when
-the pending queue overflows the session's rolling byte limit. A process crash
-before a flush can lose the pending diagnostic events.
-Queued events follow the same rolling byte limit while the database writer is busy.
-Exporting a trajectory materializes a redacted JSONL support bundle;
-the live runtime capture is not a session-adjacent JSONL sidecar.
+With SQLite, OpenClaw writes a private log for each session next to the agent
+database, under `openclaw-agent.sqlite.trajectories/` for the default store.
+The directory follows the database name for custom and shared stores. File names
+use a hash of the session ID. OpenClaw uses its shared file writer but keeps
+trajectory events out of the Gateway log and its OpenTelemetry log export.
+Trajectory files contain unredacted data and can include binary Brotli records.
+Use the export command to inspect or share a session.
+Stop the Gateway before copying and restoring the directory and database together.
+The [agent snapshot command](/cli/backup#sqlite-snapshots) and Git backup embed
+logged events in the private backup copy. Full state archives and session
+repair backups use the same snapshot worker. Copying only the live database loses
+access to events already moved to logs. Restoring
+only the database over newer logs can mix histories. If the old events conflict
+with a previous import, cleanup stops and leaves both copies intact. Restore a
+matching pair before resuming the archive. Incognito capture stays in memory.
+PostgreSQL keeps its existing storage.
 
-Each session keeps a rolling 10 MiB runtime window. Global retention removes
-eligible runs older than `session.maintenance.trajectoryMaxAge` (default 14 days;
-SQLite and incognito stores),
-then the oldest remaining runs to target `session.maintenance.trajectoryMaxBytes`
-(default 512 MiB). The session triggering cleanup is protected by its own rolling
-window. On SQLite-backed agent stores, global cleanup begins on first use and
-hourly thereafter, separately from appends; incognito stores clean up on append
-instead. A SQLite sweep selects bounded batches without holding the database
-writer and rechecks the selection before each deletion. Cleanup continues
-through bounded batches; concurrent changes defer a stale selection until a
-later append.
-During a sweep, committed appends mark their session for accounting. The next
-cleanup batch refreshes each changed session once before starting its write
-transaction, rather than summarizing its retained rows after every append.
-After a restart or loss of in-memory window facts, UTF-8 stores recover the
-sequence and byte total from existing indexes. Appends read event rows only for
-the prefix that must expire, so recovering a cold window does not reload every
-retained event while holding the database writer.
+On upgrade, exports and session tail can read existing SQLite events immediately.
+The first write to a session includes those events in its log. Background cleanup
+also moves older sessions, and removes the old rows only after the log is on
+disk. Archive acknowledgments stay in the agent database.
+
+Older installations cannot read the logs. Before upgrading, keep a backup made
+by the older version. If you need to roll back, stop the Gateway, take a new
+agent snapshot and keep it for recovery on the current version. Export any
+new diagnostics you need on the older version. Restore the pre-upgrade backup
+to a fresh location for the older installation. It will only show history
+through the time of that backup. Do not open a newer database with an older
+build unless that build supports its schema.
+
+OpenClaw writes trajectory events at turn cleanup, after 32 pending events,
+or when the queue exceeds the rolling limit. A crash can lose recent events
+even after a turn finishes.
+
+Each session keeps the most recent 10 MiB of runtime events. Global cleanup runs
+on first use and hourly thereafter. It removes whole runs older than
+`session.maintenance.trajectoryMaxAge` (14 days by default), then the oldest
+remaining runs until the total fits
+`session.maintenance.trajectoryMaxBytes` (512 MiB by default). The session
+that triggered cleanup uses its own rolling window. Limits count event bytes
+and line endings before compression. The rolling window uses UTF-8. Global
+cleanup uses the agent database's text encoding, including UTF-16 on older stores.
+Incognito capture applies both limits in the session memory actor on append,
+where the cutoff is read from the published config, so a changed value reaches
+existing recorders. PostgreSQL keeps its existing retention behavior.
 
 Pre-July 2026 `.trajectory.jsonl` and
 `.trajectory-path.json` sidecars are no longer read or followed. Existing files
