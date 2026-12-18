@@ -623,6 +623,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     ["detached", true],
     ["advanced", false],
     ["detached", false],
+    ["replaced marker", false],
     ["replaced marker", true],
   ] as const)(
     "preserves files when the worktree changes during cloning (%s, copy failed: %s)",

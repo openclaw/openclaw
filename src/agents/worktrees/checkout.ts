@@ -693,9 +693,19 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
       const { backend, record } = template;
       const restoreMarker = async (guard: () => void) => {
         guard();
-        await fs.unlink(markerPath);
-        guard();
-        await fs.writeFile(markerPath, marker, { flag: "wx" });
+        try {
+          if (!(await hasCopiedTemplateMarker(options.destination, record.path))) {
+            return false;
+          }
+          guard();
+          await fs.unlink(markerPath);
+          guard();
+          await fs.writeFile(markerPath, marker, { flag: "wx" });
+          return true;
+        } catch (error) {
+          preserve = true;
+          throw error;
+        }
       };
       let cloneCompletedAtMs: number;
       try {
@@ -706,23 +716,17 @@ export async function addManagedWorktree(input: CheckoutOptions): Promise<Checko
         cloneCompletedAtMs = Date.now();
         await assertRegistration();
       } catch (error) {
-        if (hasWorktreeUnknownOutcome(error)) {
-          throw error;
-        }
-        try {
-          rollbackGuard();
-          if (await hasCopiedTemplateMarker(options.destination, record.path)) {
-            await restoreMarker(rollbackGuard);
-          }
-        } catch (repairError) {
-          preserve = true;
-          throw repairError;
+        if (!hasWorktreeUnknownOutcome(error)) {
+          await restoreMarker(rollbackGuard);
         }
         throw error;
       }
-      await timeWorktreePreparationPhase("checkoutMarker", () =>
+      const restored = await timeWorktreePreparationPhase("checkoutMarker", () =>
         restoreMarker(() => assertOwned(options)),
       );
+      if (!restored) {
+        throw new Error("Worktree clone did not produce a Git marker.");
+      }
       const publishPrompt = async () => {
         if (!options.deferGitCheckout && options.onPromptReady) {
           promptPublished = true;
