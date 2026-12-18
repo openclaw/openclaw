@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// One trusted catalog recipe, not candidate-supplied QA code or a live service.
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -89,14 +88,8 @@ try {
     ...restrictions,
     "--network-alias",
     "proof-observer",
-    // Crabline's canonical recorder locks use the trusted image's root account
-    // cache, not XDG_CACHE_HOME. Keep that owner-only scratch off the read-only
-    // image; neither this mount nor its lock files is shared with the candidate.
     "--tmpfs",
     "/root/.cache:rw,nosuid,nodev,noexec,notmpcopyup,size=16m,mode=0700",
-    // Canonical GatewayClient requires this existing explicit opt-in for the
-    // private container hostname. Only this observer gets it; the network is
-    // internal and the Gateway token is synthetic and unique to this run.
     "--env",
     "OPENCLAW_ALLOW_INSECURE_PRIVATE_WS=1",
     "--mount",

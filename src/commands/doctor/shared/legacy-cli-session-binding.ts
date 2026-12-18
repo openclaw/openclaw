@@ -12,8 +12,6 @@ export function migrateLegacyClaudeSessionField(
   }
   if (!getCliSessionBinding(entry, "claude-cli")) {
     const sessionId = normalizeOptionalString(entry.claudeCliSessionId);
-    // An incomplete binding can carry account/checkpoint metadata for another
-    // conversation. Preserve it rather than attaching that metadata to a guessed ID.
     const hasUnboundMetadata = Object.entries(entry.cliSessionBindings?.["claude-cli"] ?? {}).some(
       ([key, value]) => key !== "sessionId" && value !== undefined,
     );

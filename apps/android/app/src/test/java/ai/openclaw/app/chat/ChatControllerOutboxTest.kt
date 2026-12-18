@@ -7,6 +7,7 @@ import ai.openclaw.app.gateway.GatewayErrorDetails
 import ai.openclaw.app.gateway.GatewayRequestNotEnqueued
 import ai.openclaw.app.gateway.GatewayRequestOutcomeUnknown
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import ai.openclaw.app.gateway.GatewayRequestTooLarge
 import ai.openclaw.app.gateway.GatewaySession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -3201,6 +3202,46 @@ class ChatControllerOutboxTest {
       advanceUntilIdle()
       assertEquals(listOf("survives direct drop"), gateway.sentMessages)
       assertTrue(outbox.rows().isEmpty())
+    }
+
+  @Test
+  fun interruptedOversizedSendBecomesDeleteOnlyAndLetsLaterTextSend() =
+    outboxTest {
+      val now = System.currentTimeMillis()
+      seed(id = "old-video", text = "video", createdAtMs = now, status = ChatOutboxStatus.Sending)
+      seed(id = "later-text", text = "later text", createdAtMs = now + 1)
+      val chat = controller()
+      chat.load("main")
+      advanceUntilIdle()
+      val interrupted = outbox.rows().getValue("old-video")
+      assertEquals(OUTBOX_DELIVERY_UNCONFIRMED_ERROR, interrupted.lastError)
+      assertTrue(interrupted.canRetry)
+
+      chat.retryOutboxCommand(interrupted.id)
+      advanceUntilIdle()
+      assertEquals(ChatOutboxStatus.Queued, outbox.rows().getValue(interrupted.id).status)
+      gateway.sendFailureBeforeDispatch = GatewayRequestTooLarge()
+      outbox.onStatusUpdated = { status ->
+        if (status == ChatOutboxStatus.Failed) gateway.sendFailureBeforeDispatch = null
+      }
+      gateway.online = true
+      chat.handleGatewayEvent("health", null)
+      advanceUntilIdle()
+
+      val oversized = outbox.rows().getValue(interrupted.id)
+      assertEquals(ChatOutboxStatus.Failed, oversized.status)
+      assertEquals(OUTBOX_TOO_LARGE_ERROR, oversized.lastError)
+      assertFalse(oversized.canRetry)
+      assertTrue(chat.healthOk.value)
+      assertEquals(listOf("later text"), gateway.sentMessages)
+
+      chat.retryOutboxCommand(oversized.id)
+      advanceUntilIdle()
+      assertEquals(oversized, outbox.rows().getValue(oversized.id))
+      assertEquals(listOf("later text"), gateway.sentMessages)
+      chat.deleteOutboxCommand(oversized.id)
+      advanceUntilIdle()
+      assertFalse(outbox.rows().containsKey(oversized.id))
     }
 
   @Test

@@ -50,7 +50,6 @@ export function collectTranscriptText(value: unknown, fragments: string[]): void
         pending.push(current[index]);
       }
     } else if (isRecord(current)) {
-      // LIFO traversal preserves the original text, thinking, content, input order.
       for (const key of ["input", "content", "thinking", "text"]) {
         pending.push(current[key]);
       }
@@ -89,9 +88,7 @@ export function parseTranscriptLine(line: Buffer): ClaudeTranscriptItem | undefi
     if (Buffer.byteLength(JSON.stringify(item), "utf8") <= MAX_TRANSCRIPT_ITEM_BYTES) {
       return item;
     }
-  } catch {
-    // Parsed JSON can exceed the serializer's stack; retain text and metadata below.
-  }
+  } catch {}
   delete item.content;
   item.text = `${truncateUtf16Safe(text, MAX_TRANSCRIPT_TEXT_LENGTH)}\n\n[oversized or deeply nested Claude item truncated]`;
   item.truncated = true;

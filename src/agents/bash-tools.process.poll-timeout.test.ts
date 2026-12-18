@@ -102,8 +102,6 @@ test("exposes idle input controls only while stdin remains writable", async () =
     sessionId: session.id,
     stdinWritable: true,
     waitingForInput: true,
-    idleMs: 20_000,
-    lastOutputAt: Date.now() - 20_000,
   };
   check(await inputCall("log"), details, ["may be waiting for input"]);
   await inputCall("poll");

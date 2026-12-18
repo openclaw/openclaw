@@ -185,7 +185,6 @@ describe("createAgentCapability lifecycle", () => {
         expect(staleStatus.loading).toBe(false);
         expect(snapshot().loading).toBe(false);
       }
-      // Retirement releases native readers before the old transport replies.
       await expect(staleRead).resolves.toBeNull();
       await expect(staleLoad).resolves.toBeNull();
       publish(true);

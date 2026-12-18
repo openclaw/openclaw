@@ -1,4 +1,3 @@
-// Channel config example tests validate channel configuration snippets in docs.
 import fs from "node:fs";
 import path from "node:path";
 import JSON5 from "json5";
@@ -31,7 +30,6 @@ describe("channel docs config examples", () => {
       const markdown = fs.readFileSync(docPath, "utf8");
       const blocks = markdown.matchAll(/```(json5|json)([ \t][^\n]*)?\n([\s\S]*?)```/g);
       for (const match of blocks) {
-        // Opted-out JSON5 fences may contain illustrative fragments rather than one value.
         if (match[1] === "json5" && /\bvalidate=false\b/.test(match[2] ?? "")) {
           continue;
         }

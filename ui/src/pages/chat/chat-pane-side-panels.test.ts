@@ -8,7 +8,6 @@ import { sessionsResult } from "../../lib/sessions/session-capability.test-suppo
 import { renderPanelFixture } from "../../test-helpers/chat-pane-embedded-panels.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import {
   connectPaneTestView,
@@ -62,7 +61,7 @@ function dashboard(options: Parameters<typeof createDashboardHarness>[0]) {
 }
 
 it("projects the Side Chat model catalog only when its panel mounts", async () => {
-  const { pane, state } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
+  const { pane, state } = createTestChatPane();
   const context = pane.context;
   state.hello!.features!.methods!.push("sessions.companion.state");
   context.gateway.snapshot.hello = state.hello;
@@ -86,7 +85,6 @@ it("projects the Side Chat model catalog only when its panel mounts", async () =
 
   state.updateSidebarLayout(openSlot(state.sidebarLayout, "companion"));
   await renderPanels();
-  // Reveal starts the real lazy load; registration is a prerequisite to mounted-state checks.
   await customElements.whenDefined("openclaw-chat-session-rail");
   await waitForSolid(() =>
     expect(mount.querySelector("openclaw-chat-session-rail")).not.toBeNull(),
@@ -122,7 +120,7 @@ it.each([true, false])(
   async (panePresented) => {
     installTranscriptDomMocks();
     onTestFinished(resetTranscriptTestDom);
-    const { pane, state } = createTestChatPane({ client: createGatewayBrowserClientFixture() });
+    const { pane, state } = createTestChatPane();
     const hidden = setSidebarExpanded(
       promoteSidebarPanel(openSlot({ columns: [] }, "terminal"), "terminal"),
       true,
@@ -238,7 +236,6 @@ it("discards a Details process request after switching agents on the same global
   state.assistantAgentId = "research";
   expect(runtime.companionIntents.processesShowRequest?.()).toBeUndefined();
 
-  // The research agent's global row is outside the roster; its history read names it.
   state.currentSessionId = "research-global-session";
   open();
   expect(runtime.companionIntents.processesShowRequest?.()).toEqual({

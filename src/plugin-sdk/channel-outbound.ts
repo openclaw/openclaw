@@ -17,8 +17,6 @@ import type { ReplyPayload } from "./reply-payload.js";
 export { isCompleteAgentPreamble } from "../agents/agent-activity-presentation.js";
 
 type ChannelDurableDeliveryModule = typeof import("../channels/turn/durable-delivery.js");
-// Share one lazy import across SDK helper calls so plugin barrels do not eagerly pull
-// message runtime internals into registration/discovery-only paths.
 const loadChannelMessageRuntimeModule = createLazyRuntimeModule(
   () => import("../channels/message/runtime.js"),
 );
@@ -32,10 +30,6 @@ export type { OutboundMessageIdentity } from "../channels/message/outbound-echo.
 export {
   bindIngressLifecycleToReplyOptions,
   createChannelIngressDrain,
-  // Narrow drain seam: factory, lifecycle binding,
-  // tuning constants, and processPidFromOwnerId (telegram transport display). All other
-  // claim/retry/adoption internals stay core-owned; test helpers live on the
-  // private-local plugin-state-test-runtime subpath.
   DEFAULT_INGRESS_ADOPTION_STALL_MS,
 } from "../channels/message/ingress-drain.js";
 export {
@@ -67,8 +61,6 @@ export type {
   SourceReplyDeliveryMode,
   TypingCallbacks,
 } from "../channels/message/reply-pipeline.js";
-// Bare interval/stop orchestration for channels that own their typing renewal
-// policy (e.g. per-message reply budgets) instead of the createTypingCallbacks lifecycle.
 export { createTypingKeepaliveLoop } from "../channels/typing-lifecycle.js";
 
 export {
@@ -108,7 +100,6 @@ export {
 } from "../infra/outbound/payloads.js";
 export { collectReplyMediaEntries } from "../infra/outbound/reply-media-entries.js";
 
-/** Keep the current operation media selection when recovering other reply fields. */
 export function preserveReplyPayloadMediaSelection(
   source: ReplyPayload,
   recovered: ReplyPayload,
@@ -254,7 +245,6 @@ export type {
 async function loadChannelDurableDeliveryModule(): Promise<ChannelDurableDeliveryModule> {
   return await import("../channels/turn/durable-delivery.js").catch((error: unknown) => {
     const staleInstall = classifyGatewayStaleInstall(error);
-    // Only import failure proves no send: errors from the delivery runtime may be ambiguous.
     throw new PlatformMessageNotDispatchedError(
       staleInstall?.error.message ?? "Reply delivery runtime could not load before dispatch",
       { cause: error },
@@ -262,14 +252,12 @@ async function loadChannelDurableDeliveryModule(): Promise<ChannelDurableDeliver
   });
 }
 
-/** Lazily forwards inbound reply delivery through the channel turn durable-delivery module. */
 export const deliverInboundReplyWithMessageSendContext: ChannelDurableDeliveryModule["deliverInboundReplyWithMessageSendContextCore"] =
   async (...args) => {
     const mod = await loadChannelDurableDeliveryModule();
     return await mod.deliverInboundReplyWithMessageSendContextCore(...args);
   };
 
-/** Delivers a producer's prepared plan without reparsing literal text. */
 export const deliverStructuredInboundReplyWithMessageSendContext: ChannelDurableDeliveryModule["deliverStructuredInboundReplyWithMessageSendContextCore"] =
   async (...args) => {
     const mod = await loadChannelDurableDeliveryModule();
@@ -291,26 +279,15 @@ function omitDeprecatedMirror(
   return delivery;
 }
 
-/** Sends a durable message batch without eager-loading channel message runtime internals. */
 export async function sendDurableMessageBatch(
-  /**
-   * Durable send context and outbound batch data forwarded to the channel runtime.
-   */
   params: DurableMessageSendContextParams,
 ): Promise<DurableMessageBatchSendResult> {
   const mod = await loadChannelMessageRuntimeModule();
   return await mod.sendDurableMessageBatchCore(omitDeprecatedMirror(params));
 }
 
-/** Runs work inside a durable message send context loaded through the SDK lazy boundary. */
 export async function withDurableMessageSendContext<T>(
-  /**
-   * Durable send context used to bind sends, receipts, and lifecycle callbacks.
-   */
   params: DurableMessageSendContextParams,
-  /**
-   * Callback executed with the loaded durable-send runtime context.
-   */
   run: (ctx: DurableMessageSendContext) => Promise<T>,
 ): Promise<T> {
   const mod = await loadChannelMessageRuntimeModule();

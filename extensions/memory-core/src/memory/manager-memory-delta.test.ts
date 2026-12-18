@@ -80,7 +80,6 @@ it.each([false, true])("publishes memory appends and shifts (semantic=%s)", asyn
   const appended = body(13, 18);
   await writeNotes(["# Notes", ...initial, ...appended], semantic ? mtimes[0] : mtimes[1]);
   if (semantic) {
-    // The unchanged prefix is absent from the delta. Touch the file after planning.
     fixture.provider.beforeEmbedBatch = async () => {
       const file = path.join(fixture.paths.workspace, notesPath);
       await fs.utimes(file, mtimes[1] / 1000, mtimes[1] / 1000);
@@ -97,7 +96,6 @@ it.each([false, true])("publishes memory appends and shifts (semantic=%s)", asyn
       .get(notesPath),
   ).toEqual({ mtime: mtimes[1] });
 
-  // Only the trailing chunk may change; every earlier row keeps its identity.
   for (const row of before.slice(0, -1)) {
     expect(after).toContainEqual({ ...row, observedAt: mtimes[1] });
   }
@@ -118,7 +116,6 @@ it.each([false, true])("publishes memory appends and shifts (semantic=%s)", asyn
   expect(await Promise.all(queries.map(search))).toEqual(incremental);
   expect(readIndex(database).map((row) => row.id)).toEqual(after.map((row) => row.id));
 
-  // A new first line moves every later line range, so no chunk id survives.
   await writeNotes(["Inserted preface line.", "# Notes", ...initial, ...appended], mtimes[2]);
   vi.setSystemTime(1_800_000_200_000);
   Reflect.set(manager, "dirty", true);

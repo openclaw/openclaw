@@ -53,7 +53,6 @@ it("uses the primary device identity, not the default runner UUID or instance ov
   await configure(state, "replacement-instance");
   await expect(resolveLocalNodeId(state.env)).resolves.toBe(identity.deviceId);
 
-  // Once discovered, the same-install identity stays stable until process restart.
   await closeDatabase();
   await fs.rm(state.stateDir, { recursive: true });
   expect(loadDeviceIdentityIfPresent({ env: state.env })).toBeNull();

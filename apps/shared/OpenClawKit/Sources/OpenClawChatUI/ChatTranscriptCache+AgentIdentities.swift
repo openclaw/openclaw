@@ -61,16 +61,35 @@ extension OpenClawChatSQLiteTranscriptCache {
                     isDefault: identity.isDefault))
             }
             try await self.databases.cacheQueue.write { db in
-                try db.execute(
-                    sql: "DELETE FROM cached_agent_identities WHERE gateway_id = ?",
+                var remaining: [Data: Int64] = [:]
+                let rows = try Row.fetchCursor(
+                    db,
+                    sql: "SELECT rowid, CAST(agent_id AS BLOB) FROM cached_agent_identities WHERE gateway_id = ?",
                     arguments: [gatewayID])
+                while let row = try rows.next() {
+                    remaining[row[1]] = row[0]
+                }
                 for (position, (identity, payload)) in zip(identities, payloads).enumerated() {
+                    if let rowID = remaining.removeValue(forKey: Data(identity.agentID.utf8)) {
+                        try db.execute(sql: """
+                        INSERT OR REPLACE INTO cached_agent_identities(
+                            gateway_id, agent_id, position, payload_json, avatar)
+                        SELECT gateway_id, agent_id, :position, :payload, :avatar FROM cached_agent_identities
+                        WHERE rowid = :row AND (position, payload_json, avatar) IS NOT (:position, :payload, :avatar)
+                        """, arguments: [
+                            "position": position, "payload": payload, "avatar": identity.avatar, "row": rowID,
+                        ])
+                        continue
+                    }
                     try db.execute(
                         sql: """
                         INSERT INTO cached_agent_identities(gateway_id, agent_id, position, payload_json, avatar)
                         VALUES (?, ?, ?, ?, ?)
                         """,
                         arguments: [gatewayID, identity.agentID, position, payload, identity.avatar])
+                }
+                for rowID in remaining.values {
+                    try db.execute(sql: "DELETE FROM cached_agent_identities WHERE rowid = ?", arguments: [rowID])
                 }
             }
         } catch {

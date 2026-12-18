@@ -19,7 +19,6 @@ type SessionWorkspaceOwner = {
 type SessionWorkspaceSource = Pick<SessionWorkspaceHost, "sessionWorkspaceState">;
 const workspaceOwners = new WeakMap<SessionWorkspaceSource, SessionWorkspaceOwner>();
 
-/** Publishes workspace mutations without replacing the raw preview and editor identities. */
 export function sessionWorkspaceForHost(host: SessionWorkspaceSource): SessionWorkspaceOwner {
   let owner = workspaceOwners.get(host);
   if (!owner) {
@@ -127,7 +126,6 @@ function requestWorkspaceFiles(
   return request;
 }
 
-/** One owner, separate native query variants: summaries do not expose message role. */
 export function loadSessionWorkspaceArtifacts(
   state: SessionWorkspaceHost,
   force = false,
@@ -167,7 +165,6 @@ export function loadSessionWorkspaceArtifacts(
         agentId: workspace.agentId,
         ...(messageRole ? { messageRole } : {}),
       });
-      // A run refresh invalidates this response even if Files has no retained demand.
       if (!isCurrentSessionWorkspace(state, workspace) || artifactRefreshPending.has(artifacts)) {
         return;
       }
@@ -202,7 +199,6 @@ export function loadSessionWorkspaceArtifacts(
   return request;
 }
 
-/** Outputs retains assistant; Files/default retains the complete catalog. */
 export function retainSessionWorkspaceArtifacts(
   state: SessionWorkspaceHost,
   messageRole?: "assistant",
@@ -218,7 +214,6 @@ export function retainSessionWorkspaceArtifacts(
   return () => demands.set(role, Math.max(0, (demands.get(role) ?? 1) - 1));
 }
 
-/** Only an explicitly visited directory is fetched, never its descendants. */
 export function loadSessionWorkspaceDirectory(
   state: SessionWorkspaceHost,
   path: string,
@@ -295,7 +290,6 @@ function applySessionWorkspaceNavigation(
   workspace.tree = { ...tree, expandedPaths: [...tree.expandedPaths] };
 }
 
-/** The tabs owner calls this without changing preview identity or reader contents. */
 export function restoreSessionWorkspaceNavigation(
   state: SessionWorkspaceHost,
   navigation: SessionWorkspaceNavigation,
@@ -384,7 +378,6 @@ export function loadSessionWorkspace(
   sessionWorkspaceForHost(state).publish();
 }
 
-/** Refresh workspace facts after a run, which may have created a git checkout. Returns the retired diff. */
 export function refreshSessionWorkspaceState(
   state: SessionWorkspaceHost,
   refreshFiles: boolean,
@@ -398,7 +391,6 @@ export function refreshSessionWorkspaceState(
   for (const role of ["all", "assistant"] as const) {
     const artifacts = role === "all" ? workspace.artifacts : workspace.assistantArtifacts;
     if (artifacts) {
-      // Keep prior facts during refresh; the invalidated request cannot replace them.
       artifacts.loaded = false;
       if (artifactLoads.has(artifacts)) {
         artifactRefreshPending.add(artifacts);
@@ -409,7 +401,6 @@ export function refreshSessionWorkspaceState(
     }
   }
   workspace.fileLinksRevision = (workspace.fileLinksRevision ?? 0) + 1;
-  // Retire in-flight reads, not the accepted rows of expanded folders in this checkout.
   const directories: NonNullable<SessionWorkspaceState["directories"]> = Object.create(null);
   for (const path of workspace.tree?.expandedPaths ?? []) {
     const browser = workspace.directories?.[path]?.browser;
@@ -427,7 +418,6 @@ export function refreshSessionWorkspaceState(
   return retiredDiff;
 }
 
-/** Retire facts owned by one checkout without disturbing panel layout or retained drafts. */
 export function retireSessionWorkspaceCheckout(state: SessionWorkspaceHost) {
   const current = state.sessionWorkspaceState;
   if (!current || current.sessionKey !== state.sessionKey) {
@@ -444,7 +434,6 @@ export function retireSessionWorkspaceCheckout(state: SessionWorkspaceHost) {
   sessionWorkspaceForHost(state).publish();
 }
 
-/** File tabs are transient presentation scoped to this workspace. */
 export function openSessionWorkspacePreview(
   state: SessionWorkspaceHost,
   id: string,
@@ -466,7 +455,6 @@ export function openSessionWorkspacePreview(
       workspace.catalogNavigation = captureSessionWorkspaceNavigation(workspace);
     }
   }
-  // Apps leave the catalog in place, but must keep an existing return snapshot current.
   if (
     workspace.activePreviewId === null &&
     (content.kind !== "mcp-app" || workspace.catalogNavigation)
@@ -488,8 +476,6 @@ export function openSessionWorkspacePreview(
       disposition === "preview" || context?.replaceTemporary
         ? workspace.previews.find((entry) => entry.pinned === false)
         : undefined;
-    // Dirty facts remain owned by the existing draft store. A delayed reader
-    // interaction notification must not let navigation retire its editor.
     if (temporary?.content.kind === "file" && readFileDraft(temporary.content)) {
       temporary.pinned = true;
     }
@@ -551,7 +537,6 @@ export function clearSessionWorkspacePreviews(state: SessionWorkspaceHost) {
       workspace.activeId = null;
       if (workspace.catalogNavigation) {
         applySessionWorkspaceNavigation(workspace, workspace.catalogNavigation);
-        // Hidden panes retire readers now; Files admits its catalog read on presentation.
         workspace.pendingReload = true;
       }
     }

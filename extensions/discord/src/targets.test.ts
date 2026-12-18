@@ -105,6 +105,10 @@ describe("resolveDiscordDirectTarget", () => {
       });
     }
     expect(resolveDiscordDirectTarget({ senderId: "channel:123456789" })).toBeUndefined();
-    expect(resolveDiscordDirectTarget({ senderId: "@someone" })).toBeUndefined();
+    expect(resolveDiscordDirectTarget({ senderId: "@someone" })).toEqual({
+      kind: "unreachable",
+      reason:
+        "Discord bots cannot open a DM with @someone by username; link the numeric Discord user ID.",
+    });
   });
 });

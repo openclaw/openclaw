@@ -86,7 +86,6 @@ it.each(
           controller.abort(cancellation);
         }
         current = ending !== "authority-closed";
-        // Start fake timers after real profile I/O; only provider timing is simulated.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         resume.resolve();
         if (ending === "partial") {

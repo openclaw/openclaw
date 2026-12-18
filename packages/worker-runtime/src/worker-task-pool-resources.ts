@@ -12,7 +12,6 @@ export type WorkerResourceClosures = {
   exit?: { waiters: Set<() => void>; receive: () => void };
 };
 
-/** Each existing slot retains its cleanup receipt; no result Promise controls custody. */
 export function startCloseWorkerPoolResources<Input, Output>(
   slots: ReadonlySet<Slot<Input, Output>>,
   resourceClosures: WeakMap<WorkerLifecycle, WorkerResourceClosures>,
@@ -90,7 +89,6 @@ export function startCloseWorkerPoolResources<Input, Output>(
   return completion.operation;
 }
 
-/** Concurrent resource closes share one listener until their last real receipt. */
 function observeResourceWorkerExit(
   worker: WorkerLifecycle,
   closures: WorkerResourceClosures,
@@ -182,7 +180,6 @@ function startCloseWorkerTaskResources<Input, Output>(
       } else {
         completion.resolve();
       }
-      // Native port close can outlive its receipt; settled cleanup no longer owns caller context.
       runInContext = runInPoolContext;
     });
   const receive = (reply: unknown) =>
@@ -219,7 +216,6 @@ function startCloseWorkerTaskResources<Input, Output>(
     if (settled) {
       return;
     }
-    // A retiring worker can close a late receipt before the host observes its retirement.
     awaitingRetirement = true;
     const retirement = slot.retiring ?? retire(slot);
     selectedRetirement = retirement;

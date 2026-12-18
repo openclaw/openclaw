@@ -15,7 +15,7 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
     var isEnabled: Bool
     var minHeight: CGFloat
     var maxHeight: CGFloat
-    var onFocusChange: (Bool) -> Void
+    var onFocusChange: (UITextView?) -> Void
     var onHistoryUp: (Bool) -> Bool
     var onHistoryDown: () -> Bool
     /// Nil leaves paste entirely to UIKit.
@@ -84,6 +84,11 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
 
         func scheduleInteractionUpdate(_ textView: ChatComposerUITextView) {
             guard !self.interactionUpdateScheduled else { return }
+            let isEnabled = self.parent.interactionEnabled
+            let isFocused = textView.isFirstResponder
+            guard textView.isEditable != isEnabled || textView.isSelectable != isEnabled ||
+                (!isEnabled && isFocused) || (isEnabled && self.parent.focusRequested && !isFocused)
+            else { return }
             self.interactionUpdateScheduled = true
             // Disabling a focused UITextView synchronously resigns first responder.
             // Inside updateUIView that re-enters SwiftUI's responder graph and can
@@ -121,11 +126,11 @@ struct ChatComposerTextViewIOS: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
-            self.parent.onFocusChange(true)
+            self.parent.onFocusChange(textView)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            self.parent.onFocusChange(false)
+            self.parent.onFocusChange(nil)
         }
 
         func textViewDidChange(_ textView: UITextView) {

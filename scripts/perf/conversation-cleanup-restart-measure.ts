@@ -1,17 +1,3 @@
-/**
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/conversation-cleanup-restart-measure.ts \
- *   --state-dir /absolute/fresh/synthetic-state [--owner-dir /absolute/baseline-overlay]
- *   [--samples 5] [--sessions 5000] [--allocations] [--profile /absolute/profile.cpuprofile]
- * Run separate A/A controls, then at least five interleaved baseline/candidate processes.
- * --owner-dir selects the main-isolate owner modules at their repository-relative
- * paths; unchanged database workers use the current checkout in both variants.
- * Real service, SQLite worker inventory, session reads and durable reopen; the provider
- * is a fixed synthetic failure and never invokes a CLI or network. The measured interval
- * is the first attachment reconciliation after service/store reconstruction. Setup,
- * admission and teardown are excluded. Allocation sampling covers the main isolate,
- * including collected objects; process CPU includes workers. This is owner-scope proof,
- * not a Gateway RPC, 35 GiB transcript database, workspace traversal or btrfs benchmark.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

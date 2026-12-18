@@ -266,7 +266,6 @@ describe("multi-account people", () => {
       "INSERT INTO user_profile_identities (provider, subject, profile_id, created_at) VALUES ('github', '70', ?, 1)",
     ).run("legacy-person");
     const version = schemaVersion();
-    // Decode the legacy shape before the schema owner makes it admissible for reopen.
     expect(readCredit(db, ["legacy-person"])).toMatchObject({
       identities: new Map([["legacy-person", null]]),
     });

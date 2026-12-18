@@ -6,8 +6,6 @@ import { sharedHostSqliteKeys } from "./shared-worker-host.types.js";
 import { workerScriptName } from "./worker-diagnostic-script.js";
 import { resolveSqliteBrokerWorkerCount } from "./worker-pool-sizing.js";
 const MiB = 1024 ** 2;
-// Reachable heap per worker after work (lean-ceiling attribution, rounded up). These are
-// heap-graph proxies, not marginal RSS; the measured baseline and headroom absorb the rest.
 const estimateMiB: Record<string, number> = {
   "gateway-state-owner-heartbeat.worker.js": 10,
   "openclaw-state-lease-heartbeat.worker.js": 19,
@@ -23,11 +21,9 @@ const estimateMiB: Record<string, number> = {
   "storage-worker.js": 28,
   "worker-native-lifecycle.worker.js": 10,
 };
-// Unmeasured kinds use the largest measured dedicated worker (61.01 MiB), rounded up.
 const DEFAULT_ESTIMATE_MIB = 62;
 const estimateBytes = (script: string) => (estimateMiB[script] ?? DEFAULT_ESTIMATE_MIB) * MiB;
 
-// A retained settlement read must leave room for a fresh catalog read.
 export const workerMemoryPoolFloor = (script: string, maxWorkers: number) =>
   Math.min(maxWorkers, script === "openclaw-state-read.worker.js" ? 2 : 1);
 
@@ -44,7 +40,6 @@ type Family = {
 };
 
 type PoolEntry = {
-  // An abandoned, unclosed pool releases its reservations once collected.
   pool: WeakRef<object>;
   script: string;
   estimate: number;
@@ -65,9 +60,7 @@ export type WorkerMemoryBudgetSnapshot = {
   usageSource: "cgroup-v2-working-set" | "process-rss";
   floorBytes: number;
   pendingBytes: number;
-  /** Working set when admission started: the main isolate and any workers already running. */
   baselineBytes: number;
-  /** Floors exceed the budget by estimate (baseline plus floor reservations) or by measurement. */
   floorsExceedBudget: boolean;
   growthAdmissions: number;
   refusals: number;
@@ -86,7 +79,6 @@ function directFloors(hosted: HostedSlotPredicate): Record<string, number> {
     "worker-native-lifecycle.worker.js": 1,
     "gateway-state-owner-heartbeat.worker.js": 1,
     "openclaw-state-lease-heartbeat.worker.js": 1,
-    // Agent carriers plus the shared-state carrier; hosted carriers run in the shared host.
     "sqlite-store.worker.js":
       resolveSqliteBrokerWorkerCount() +
       1 -
@@ -99,7 +91,6 @@ function directFloors(hosted: HostedSlotPredicate): Record<string, number> {
   };
 }
 
-/** Process-wide admission; pools keep their queues and dispatch. */
 export function createWorkerMemoryBudget(params: {
   limitBytes: number;
   limitSource: WorkerMemoryBudgetSnapshot["limitSource"];
@@ -126,7 +117,6 @@ export function createWorkerMemoryBudget(params: {
   let lastUsage: number | null = null;
   let warned = false;
   let floorUsageExceeded = false;
-  // A retired owner's pools rebind to the current Gateway's policy on their next dispatch.
   let retired = false;
   const family = (name: string) => {
     let entry = families.get(name);
@@ -144,12 +134,10 @@ export function createWorkerMemoryBudget(params: {
     }
     return entry;
   };
-  /** Floors are reserved whether or not they run; only reservations not yet live are pending. */
   const ledger = () => {
     const live = params.countLive();
     const hosted = params.hosted();
     const floors = directFloors(hosted);
-    // Per-kind estimates are heap proxies; the measured baseline charges the main isolate.
     let floorBytes = params.baselineBytes;
     let pendingBytes = 0;
     let hostsPools = false;
@@ -160,8 +148,6 @@ export function createWorkerMemoryBudget(params: {
         continue;
       }
       const running = live.pools.get(params.poolId(pool)) ?? 0;
-      // Every lane of a hosted pool is an endpoint of the shared host, which is charged once.
-      // Lanes that started while a failed host was exiting are dedicated workers until they retire.
       if (entry.canHost && hosted(entry.url)) {
         hostsPools = true;
         floorBytes += running * entry.estimate;
@@ -176,7 +162,6 @@ export function createWorkerMemoryBudget(params: {
         seenDirect.add(script);
       }
     }
-    // Discounted pool and carrier floors transfer before the physical census receipt.
     const sharedCarriers =
       seenDirect.has("sqlite-store.worker.js") &&
       floors["sqlite-store.worker.js"]! < resolveSqliteBrokerWorkerCount() + 1;
@@ -284,7 +269,6 @@ export function createWorkerMemoryBudget(params: {
               `Lean Gateway memory use with only floor workers (${Math.round(lastUsage / MiB)} MiB measured) exceeds the ${Math.round(budgetBytes / MiB)} MiB worker memory budget. No worker growth will be admitted, and the Gateway may still reach its memory limit. Raise the memory limit or reduce enabled features.`,
             );
           }
-          // A hosted lane adds an endpoint to the shared host, not an isolate.
           const estimate = entry.canHost && params.hosted()(entry.url) ? 0 : entry.estimate;
           const projectedBytes = (lastUsage ?? 0) + pendingBytes + estimate;
           if (lastUsage === null || floorBytes > budgetBytes || projectedBytes >= budgetBytes) {
@@ -299,7 +283,6 @@ export function createWorkerMemoryBudget(params: {
           return true;
         },
         releaseGrowth(count) {
-          // A released pool's reservations were already removed.
           if (pools.has(entry)) {
             entry.growth -= count;
             entry.family.growth -= count;

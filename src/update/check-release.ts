@@ -1,4 +1,3 @@
-// Offline check: inspect candidate metadata without booting or migrating live state.
 import path from "node:path";
 import { quietPluginJsonLogger } from "../cli/plugins-json-logger.js";
 import { planLegacyConfigWithPluginContracts } from "../commands/doctor/legacy-config-repair.js";
@@ -32,17 +31,13 @@ export type CheckReleaseResult = {
   ok: boolean;
   reason?: string;
   surfaces: ReleaseSurface[];
-  // Older releases do not include warnings in their result.
   warnings?: { code: string; message: string }[];
 };
 
-/** The upgrade inventory owns schema and recovery admission before the old Gateway stops. */
 export async function checkRelease(
   options: {
     env?: NodeJS.ProcessEnv;
     configPath?: string;
-    /** The whole check's budget; restoring bundled files may use half of it. */
-    timeoutMs?: number;
   } = {},
 ): Promise<CheckReleaseResult> {
   const env = { ...(options.env ?? process.env) };
@@ -57,7 +52,7 @@ export async function checkRelease(
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
-      await restoreBundledFiles({ root, env, timeoutMs: (options.timeoutMs ?? 3 * 60_000) / 2 });
+      await restoreBundledFiles(root);
     } catch (error) {
       return refuse(
         `its bundled packages were changed while it was staged and could not be restored: ${formatErrorMessage(error)}`,

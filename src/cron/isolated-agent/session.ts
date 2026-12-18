@@ -1,4 +1,3 @@
-/** Resolves session rollover and carried state for isolated cron runs. */
 import crypto from "node:crypto";
 import { clearAllCliSessions } from "../../agents/cli-session.js";
 import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
@@ -19,11 +18,16 @@ import {
   preserveSessionInheritedToolPolicy,
   preserveSqliteSameKeySessionRolloverLineage,
 } from "../../config/sessions/session-entry-lineage.js";
+import { resumableCronRun } from "../../config/sessions/session-entry-patch-operation.js";
 import { preserveCreationStamp } from "../../config/sessions/session-entry-provenance.js";
-import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import {
+  readSessionEntryInWorker,
+  readSessionEntrySummariesInWorker,
+} from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { resolveCarriedCronModelSelection } from "./session-carried-model.js";
 
 const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
@@ -37,6 +41,7 @@ const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
   "responseUsage",
   "pinnedAt",
   "sidebarRoot",
+  "$sidebarParentKey",
   "label",
   "displayName",
   "category",
@@ -44,10 +49,10 @@ const FRESH_CRON_CARRIED_PREFERENCE_FIELDS = [
   "color",
   "boardFace",
   "boardPresentation",
+  "communication",
 ] as const satisfies readonly (keyof SessionEntry)[];
 
 const AMBIENT_SESSION_CONTEXT_FIELDS = [
-  // A persistent workspace keeps its containment and inherited child restrictions.
   "spawnedBy",
   "spawnDepth",
   "subagentRole",
@@ -122,12 +127,6 @@ function sanitizeFreshCronSessionEntry(
   return next;
 }
 
-/**
- * Reads the current cron session row through the canonical agent worker.
- * Lifecycle admission guards compare this against the run's initial entry, so
- * the read must bypass cached store snapshots. Canonical key resolution selects
- * the same row the cron persist path writes.
- */
 export function loadCronSessionEntryLatest(
   storePath: string,
   sessionKey: string,
@@ -139,19 +138,13 @@ type CronSessionParams = {
   cfg: OpenClawConfig;
   sessionKey: string;
   sourceSessionKey?: string;
-  /**
-   * Conversation whose session permission a detached run must not exceed. A read-only
-   * ceiling on its current row is applied to the fresh run row; other modes add nothing.
-   */
   permissionSourceSessionKey?: string;
   skillLibrarySelections?: SessionEntry["skillLibrarySelections"];
   nowMs: number;
   agentId: string;
   forceNew?: boolean;
-  /**
-   * The run executes in a hidden `:run:` row, so the base row's revision names
-   * this run's generation for continuation ownership and must be minted per run.
-   */
+  resumeSessionId?: string;
+  requireResume?: boolean;
   exactRunSession?: boolean;
   hookExternalContentSource?: SessionEntry["hookExternalContentSource"];
 };
@@ -167,19 +160,37 @@ export async function prepareCronSession(params: CronSessionParams) {
     permissionSourceSessionKey && permissionAgent && permissionAgent !== params.agentId
       ? { agentId: permissionAgent, sessionKey: permissionSourceSessionKey }
       : undefined;
+  let resumeKey = params.resumeSessionId
+    ? `${params.sessionKey}:run:${params.resumeSessionId}`
+    : undefined;
+  if (params.requireResume && params.resumeSessionId) {
+    const matches = (
+      await readSessionEntrySummariesInWorker({
+        agentId: params.agentId,
+        storePath,
+        sessionId: params.resumeSessionId,
+        fields: [],
+        readConsistency: "latest",
+      })
+    ).filter(({ sessionKey }) => {
+      const scope = parseCronRunScopeSuffix(sessionKey);
+      return scope.runId !== undefined && scope.baseSessionKey === params.sessionKey;
+    });
+    resumeKey = matches.length === 1 ? matches[0]?.sessionKey : undefined;
+  }
   const prepared = await readSessionEntriesFromStoreInWorker({
     agentId: params.agentId,
     storePath,
     sessionKeys: [
       ...new Set([
         params.sessionKey,
+        ...(resumeKey ? [resumeKey] : []),
         ...(sourceSessionKey ? [sourceSessionKey] : []),
         ...(permissionSourceSessionKey ? [permissionSourceSessionKey] : []),
       ]),
     ].filter((key) => !isInternalSessionEffectsKey(key) && key !== foreignPermission?.sessionKey),
     lifecycleSessionKey: params.forceNew ? undefined : sourceSessionKey || params.sessionKey,
   });
-  // A foreign conversation can constrain this run, but never seeds its model or credentials.
   const foreignPermissionMode = foreignPermission
     ? (
         await readSessionEntryInWorker({
@@ -193,17 +204,18 @@ export async function prepareCronSession(params: CronSessionParams) {
   return resolveCronSession({
     ...params,
     foreignPermissionMode,
+    resumeKey,
     store: Object.fromEntries(prepared.entries.map(({ sessionKey, entry }) => [sessionKey, entry])),
     lifecycleTimestamps: prepared.lifecycleTimestamps,
     storePath,
   });
 }
 
-/** Resolves prepared rows for ordinary cron execution. */
 export function resolveCronSession(
   params: CronSessionParams & {
     store: Record<string, SessionEntry>;
     foreignPermissionMode?: SessionEntry["permissionMode"];
+    resumeKey?: string;
     lifecycleTimestamps: ReturnType<typeof resolveSessionLifecycleTimestamps>;
     storePath?: string;
   },
@@ -220,7 +232,14 @@ export function resolveCronSession(
   const sourceSessionDiffers = Boolean(sourceSessionKey && sourceSessionKey !== params.sessionKey);
   const targetEntry = store[params.sessionKey];
   const entry = store[sourceSessionKey || params.sessionKey];
-  // Guard the target row even when a differing source seeds its preferences.
+  const id = params.forceNew ? params.resumeSessionId : undefined;
+  const resumeKey = params.resumeKey ?? `${params.sessionKey}:run:${id}`;
+  const resume = id ? resumableCronRun(store[resumeKey], id) : undefined;
+  if (params.requireResume && !resume) {
+    throw new Error(
+      "The interrupted automation session is unavailable; it was not restarted from scratch.",
+    );
+  }
   const sessionWorkStartError = resolveSessionWorkStartError(params.sessionKey, targetEntry);
   if (sessionWorkStartError) {
     throw new Error(sessionWorkStartError);
@@ -232,8 +251,6 @@ export function resolveCronSession(
   let resetBoundaryPending: { reason: "cron-stale"; sessionFile: string } | undefined;
 
   if (!params.forceNew && entry?.sessionId) {
-    // Cron/webhook sessions follow the direct reset policy so scheduled turns
-    // roll over like 1:1 conversations rather than long-lived group contexts.
     const resetPolicy = resolveSessionResetPolicy({
       sessionCfg,
       resetType: "direct",
@@ -261,33 +278,32 @@ export function resolveCronSession(
       }
     }
   } else {
-    sessionId = crypto.randomUUID();
-    isNewSession = true;
-    systemSent = false;
+    sessionId = resume?.sessionId ?? crypto.randomUUID();
+    isNewSession = !resume;
+    systemSent = resume?.systemSent ?? false;
   }
 
   const previousSessionId =
     isNewSession && !sourceSessionDiffers && !resetBoundaryPending ? entry?.sessionId : undefined;
 
   const baseEntry = entry
-    ? isNewSession
+    ? isNewSession || resume
       ? sanitizeFreshCronSessionEntry(entry, { preserveAmbientContext: !params.forceNew })
       : entry
     : undefined;
 
-  // Reusing an incarnation in place keeps its revision: spawned children and
-  // memory-audience leases bind to it and treat any change as a new incarnation.
   const reusedLifecycleRevision =
     !isNewSession && !sourceSessionDiffers && !params.exactRunSession
       ? entry?.lifecycleRevision
       : undefined;
-  const lifecycleRevision = reusedLifecycleRevision ?? crypto.randomUUID();
+  const lifecycleRevision =
+    resume?.cronRunContinuation?.lifecycleRevision ??
+    reusedLifecycleRevision ??
+    crypto.randomUUID();
   const permissionSourceEntry = permissionSourceSessionKey
     ? store[permissionSourceSessionKey]
     : undefined;
   const sessionEntry: SessionEntry = {
-    // Fresh cron sessions keep user preference/auth overrides but drop resume
-    // handles and auto-fallback model overrides that belong to the old run.
     ...baseEntry,
     skillLibrarySelections: structuredClone(
       targetEntry?.skillLibrarySelections ??
@@ -296,8 +312,6 @@ export function resolveCronSession(
     ),
     sessionId,
     lifecycleRevision,
-    // Preparing a scheduled check is not conversation activity. New rows still
-    // need an initial timestamp; visible results advance existing rows later.
     updatedAt: targetEntry?.updatedAt ?? params.nowMs,
     sessionStartedAt: isNewSession
       ? params.nowMs
@@ -308,10 +322,26 @@ export function resolveCronSession(
       : {}),
     systemSent,
   };
-  // A detached run never runs looser than the conversation that scheduled it. The scheduling
-  // conversation's current read-only ceiling is re-applied on every run, so tightening it later
-  // also constrains jobs it already created; other modes keep the run's own agent defaults.
-  if ((params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only") {
+  if (resume) {
+    Object.assign(sessionEntry, preserveSessionInheritedToolPolicy(resume));
+    if (resume.sandbox === "required") {
+      sessionEntry.sandbox = "required";
+    }
+    copySessionFields(sessionEntry, resume, [
+      "cliSessionBindings",
+      "cliSessionIds",
+      "claudeCliSessionId",
+      "agentHarnessId",
+      "compactionCount",
+      "sessionStartedAt",
+      "lastInteractionAt",
+    ]);
+  }
+  if (
+    (params.foreignPermissionMode ?? permissionSourceEntry?.permissionMode) === "read-only" ||
+    resume?.permissionMode === "read-only" ||
+    (resume && targetEntry?.permissionMode === "read-only")
+  ) {
     sessionEntry.permissionMode = "read-only";
   }
   if (resetBoundaryPending) {
@@ -345,5 +375,6 @@ export function resolveCronSession(
     previousSessionId,
     resetBoundaryPending,
     initialSessionEntry: targetEntry,
+    ...(resume ? { resumeKey } : {}),
   };
 }

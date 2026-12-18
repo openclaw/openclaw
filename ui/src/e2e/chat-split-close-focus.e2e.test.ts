@@ -12,7 +12,6 @@ import {
 } from "./chat-layout-fixtures.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
-// Closing a focused pane preserves keyboard ownership, independently of draft persistence.
 const suite = createControlUiE2eSuite({ name: "Split pane close focus" });
 suite.define(() => {
   it.each([
@@ -108,7 +107,6 @@ suite.define(() => {
           expect(await close.evaluate((element) => element === document.activeElement)).toBe(true);
           await page.keyboard.press("Enter");
         }
-        // Closed logical pane retires; another pane may retain B as an inert cache entry.
         await expect
           .poll(() => page.locator("openclaw-chat-page .chat-split-view__cell").count())
           .toBe(count - 1);

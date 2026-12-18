@@ -19,7 +19,6 @@ function withoutLegacyOwnerKind(entry: unknown): unknown {
   return channel && legacy ? `${channel}:${legacy[2]}` : entry;
 }
 
-/** Recover only a recorded direct-user kind for an owner whose identity still matches. */
 export function recoverCommandOwnerTargetKinds(params: {
   config: OpenClawConfig;
   snapshot: Pick<ConfigFileSnapshot, "path" | "parsed">;
@@ -64,8 +63,6 @@ export function recoverCommandOwnerTargetKinds(params: {
   }
   const ownerAllowFrom = [...owners];
 
-  // Compare the whole authored owner list, including order. Never search through
-  // an intervening identity change or resolve historical includes with today's files.
   if (!containsAuthoredInclude(snapshot.parsed)) {
     for (let index = 0; index < CONFIG_BACKUP_COUNT; index++) {
       const backupPath = `${snapshot.path}.bak${index === 0 ? "" : `.${index}`}`;

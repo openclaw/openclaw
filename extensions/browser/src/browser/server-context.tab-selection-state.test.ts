@@ -169,8 +169,6 @@ async function labeled() {
   return harness;
 }
 
-// Chrome answers /json/close with 200 "Target is closing" when the close is only
-// requested. The target leaves /json/list after `listsBeforeGone` further reads.
 function closingTab(listsBeforeGone: number) {
   let closeRequested = false;
   let listsSinceClose = 0;
@@ -323,9 +321,6 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("NEW");
     await cleanup.promise;
-    // Chrome lists targets most-recently-activated first, so the eviction
-    // walks from the stale end: OLD1 is dashboard-retained, OLD8 is the
-    // least recently used of the rest, and the fresh NEW tab is kept.
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD8"]);
   });
 
@@ -340,9 +335,6 @@ describe("browser tab selection and ownership", () => {
     );
     await openclaw.openTab("http://127.0.0.1:3009");
     await cleanup.promise;
-    // OLD1 is dashboard-retained; among the rest OLD2 carries the oldest
-    // recorded activity, so it is evicted even though OLD8 sits last in the
-    // CDP listing. Losing the activity read would close OLD8 instead.
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD2"]);
   });
 
@@ -357,8 +349,6 @@ describe("browser tab selection and ownership", () => {
     );
     await openclaw.openTab("http://127.0.0.1:3009");
     await cleanup.promise;
-    // OLD2 and OLD3 carry no recorded activity, so OLD3 (ahead of OLD2 in the
-    // reversed CDP listing) is evicted before any tracked tab.
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD3"]);
   });
 

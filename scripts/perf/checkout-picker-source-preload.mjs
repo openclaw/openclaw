@@ -1,5 +1,3 @@
-// Exact owner substitution for the synthetic checkout-picker workload. The manifest
-// contains repo-relative source paths frozen with git show, never generated patches.
 import { appendFileSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";

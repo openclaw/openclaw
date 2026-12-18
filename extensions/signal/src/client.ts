@@ -32,7 +32,6 @@ type SignalRpcResponse<T> = {
   id?: string | number | null;
 };
 
-/** Thrown when the native SSE endpoint rejects the request with a non-2xx HTTP status. */
 export class SignalSseRejectionError extends Error {
   constructor(
     readonly status: number,
@@ -217,7 +216,6 @@ async function openSocket(options: SignalRpcOptions, abortSignal?: AbortSignal) 
     throw abortError();
   }
   const socket = net.createConnection({ path });
-  // Keep errors observed even before the iterator starts or while a consumer is awaiting work.
   socket.on("error", () => {});
   const timeoutMs = resolveTimerTimeoutMs(
     options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -285,8 +283,6 @@ function result(message: RpcMessage): unknown {
   if (message.error) {
     const error = isRecord(message.error) ? message.error : {};
     const code = typeof error.code === "number" ? error.code : "unknown";
-    // Classify a definitive quote-metadata rejection without echoing raw remote text,
-    // which can carry PII. The safe message keeps the send-path fallback classifier working.
     if (
       typeof error.message === "string" &&
       isSignalQuoteMetadataRejection(`Signal RPC ${code}: ${error.message}`)
@@ -354,7 +350,6 @@ export async function signalRpcRequest<T = unknown>(
   if (res.status === 201) {
     return undefined as T;
   }
-  // Decode JSON bodies here; health checks use status without interpreting their bytes.
   const text = new TextDecoder("utf-8", { fatal: true }).decode(res.body);
   if (!text) {
     throw new Error(`Signal RPC empty response (status ${res.status})`);
@@ -404,8 +399,6 @@ export async function streamSignalEvents(params: {
   onStreamOpen?: () => void;
 }): Promise<void> {
   if (params.baseUrl.trim().startsWith("unix:")) {
-    // The monitor uses zero for unlimited stream idle time, not a 1 ms handshake.
-    // Bound subscription establishment separately; ready() clears it after acknowledgement.
     const connection = await openSocket(
       { ...params, timeoutMs: params.timeoutMs === 0 ? DEFAULT_TIMEOUT_MS : params.timeoutMs },
       params.abortSignal,
@@ -443,7 +436,6 @@ export async function streamSignalEvents(params: {
           continue;
         }
         const notification = message.params;
-        // signal-cli manual receive wraps the regular SSE payload in a subscription result.
         if (subscription !== undefined && notification.subscription !== subscription) {
           continue;
         }
@@ -461,7 +453,6 @@ export async function streamSignalEvents(params: {
         throw new Error("Signal UNIX RPC closed before receive subscription");
       }
     } finally {
-      // signal-cli removes connection-owned subscriptions when the socket closes.
       connection.close();
     }
     return;

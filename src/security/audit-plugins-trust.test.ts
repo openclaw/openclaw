@@ -135,7 +135,6 @@ describe("security audit install metadata findings", () => {
   });
 
   afterAll(async () => {
-    // Fixture writers and audit readers share one SQLite owner; close it before removing files.
     await closeOpenClawStateDatabaseAsync();
     if (fixtureRoot) {
       await fs.rm(fixtureRoot, { recursive: true, force: true });
@@ -234,7 +233,6 @@ describe("security audit install metadata findings", () => {
       },
       async () => {
         const findings = await runInstallMetadataAudit({}, stateDir);
-        // Persistence drops blank resolved versions and sorts plugin IDs before the audit reads them.
         expect(reads).toEqual([
           path.join(stateDir, "extensions", "empty-version"),
           pluginPath,
@@ -317,6 +315,8 @@ describe("security audit install metadata findings", () => {
 
     const noAllowlist = requireInstallFinding(findings, "plugins.extensions_no_allowlist");
     expect(noAllowlist.detail).toContain("Found 1 extension(s)");
+    expect(noAllowlist.remediation).toContain("also restricts bundled plugins");
+    expect(noAllowlist.remediation).toContain("openclaw plugins list --enabled --verbose");
 
     const toolsReachable = requireInstallFinding(
       findings,

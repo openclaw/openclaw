@@ -34,7 +34,6 @@ async function artwork(id: string, ...samples: PixelSample[]) {
   canvas.height = image.naturalHeight;
   const context = expectDefined(canvas.getContext("2d"), "artwork pixels");
   context.drawImage(image, 0, 0);
-  // Source coordinates exclude the artwork's four-unit safety margin.
   const pixel = (x: number, y: number) => [...context.getImageData(x + 4, y + 4, 1, 1).data];
   for (const [x, y, ...rgba] of samples) {
     const actual = pixel(x, y);
@@ -78,7 +77,6 @@ it("keeps CSS currentColor, translucency, and text without a live SVG tree", asy
   const portal = await artwork("portal");
   const ghost = await artwork("ghost");
   const ascii = await artwork("ascii");
-  // The blue portal edge is authored with currentColor, not the shell fill.
   const ring = portal.pixel(16, 47);
   expect(ring[2]).toBeGreaterThan(expectDefined(ring[0], "red") + 60);
   expect(ghost.pixel(60, 60)[3]).toBeGreaterThan(150);
@@ -86,7 +84,6 @@ it("keeps CSS currentColor, translucency, and text without a live SVG tree", asy
   const textPixels = ascii.pixels.filter((value, index) => index % 4 === 3 && value > 0);
   expect(textPixels.length).toBeGreaterThan(300);
   expect(textPixels.length).toBeLessThan(3000);
-  // Decoding the self-contained result again must not need the removed host.
   const copy = new Image();
   copy.src = portal.image.src;
   await copy.decode();

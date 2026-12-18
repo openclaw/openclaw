@@ -307,7 +307,6 @@ describe("resolvePluginCapabilityProviders", () => {
       expect(prepared.imageGenerationProviders?.map((provider) => provider.id)).toEqual(
         enabled ? ids : ids.slice(1),
       );
-      // Manifest, installed, and loaded-provider filters each prepare policy at most once.
       expect(enumerations).toBeLessThanOrEqual(3);
     }
   });

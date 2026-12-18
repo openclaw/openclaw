@@ -215,7 +215,6 @@ describe("bundled channel entry shape guards", () => {
   });
 
   it("treats missing bundled discovery results as empty", async () => {
-    // Keep unrelated runtime exports real while making discovery empty.
     vi.doMock("../../plugins/bundled-channel-runtime.js", async (importOriginal) => ({
       ...(await importOriginal<typeof import("../../plugins/bundled-channel-runtime.js")>()),
       listBundledChannelPluginMetadata: () => [],

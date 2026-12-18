@@ -60,6 +60,18 @@ it.each(["token_redacted_config", "password_redacted_config"])(
 );
 
 it.each<[Partial<MessageParams>, string, boolean?, string?]>([
+  [
+    { authProvided: "device-token", reason: "issuer-generation-stale" },
+    "The Gateway secret changed. Pair this browser again.",
+    true,
+    "rotate",
+  ],
+  [
+    { authProvided: "device-token", reason: "legacy-browser-token" },
+    "This browser’s pairing is out of date. Pair this browser again.",
+    true,
+    "rotate",
+  ],
   [{ authProvided: "bootstrap-token", reason: "bootstrap_token_invalid" }, setupRejected, true],
   [{ authProvided: "bootstrap-token" }, setupRejected, true],
   [
@@ -72,7 +84,7 @@ it.each<[Partial<MessageParams>, string, boolean?, string?]>([
       reason: "token_missing",
       client: { id: GATEWAY_CLIENT_IDS.CONTROL_UI, mode: GATEWAY_CLIENT_MODES.WEBCHAT },
     },
-    "unauthorized: gateway token missing (paste in OpenClaw settings or openclaw doctor --generate-gateway-token; restart)",
+    "unauthorized: gateway token missing (run openclaw dashboard on the Gateway host for a one-time sign-in link)",
     true,
   ],
   [

@@ -1,15 +1,3 @@
-/**
- * node --import ./scripts/tsx.mjs scripts/perf/device-token-attach-measure.mjs \
- *   --output .local/buf652-token/run --base 65a34e0cdb0f [--mode setup|base|compare]
- * [--candidate WORKTREE] [--calls 3000] [--pairs 5] [--contended-calls 5] [--hold-ms 200]
- * Exact adjacent owner modules share real publication, lock, worker, and SQLite
- * dependencies. Fresh synthetic state only; no built-in patches or token output.
- * Idle and controlled-lock-contention calls report wall/main/process CPU with
- * per-arm host load and latency distribution. Holder release happens in a sibling
- * async context; its remaining lifetime is outside candidate call timing.
- * Controlled contention demonstrates queue sensitivity, not the cause of any
- * production connect tail. setup validates source worker execution without timing.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -170,7 +158,6 @@ try {
       Object.entries(owners).map(([side, owner]) => [side, owner.hash]),
     ),
   });
-  // Attribution is outside measured calls and uses the owner's existing diagnostics.
   for (const [side, owner] of Object.entries(owners)) {
     const requests = [];
     const stop = onWorkerRequestMetrics(

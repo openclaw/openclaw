@@ -206,8 +206,6 @@ async function main(): Promise<void> {
 }
 
 async function checkMaintainedProtocolTypes(sourceRoot: string): Promise<void> {
-  // Raw requests go to Codex; raw responses flow into OpenClaw. Keep the
-  // assignability direction explicit so the probe permits deliberate projections.
   const probePath = path.join(sourceRoot, "openclaw-protocol-compatibility.ts");
   const protocolPath = path.resolve(process.cwd(), "extensions/codex/src/app-server/protocol.ts");
   const protocolImport = relativeTypeScriptImport(probePath, protocolPath);

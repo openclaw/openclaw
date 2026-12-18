@@ -15,8 +15,6 @@ import type { ConfigProps } from "./view-types.ts";
 
 const SERVERS_PATH = ["mcp", "servers"];
 
-/** Applies an edit of the one-argument-per-line text. Only arguments on lines the edit
-    touched change; every other argument is kept as saved, spaces and empty ones included. */
 function editArgs(saved: readonly unknown[], text: string): unknown[] {
   const spans = saved.map((arg) => String(arg).split("\n").length);
   const before = saved.join("\n").split("\n");
@@ -30,7 +28,6 @@ function editArgs(saved: readonly unknown[], text: string): unknown[] {
   while (tail < max - head && before.at(-1 - tail) === after.at(-1 - tail)) {
     tail++;
   }
-  // Whole arguments outside the touched lines; one that spans them counts as touched.
   let headArgs = 0;
   let headLines = 0;
   for (const span of spans) {
@@ -56,7 +53,6 @@ function editArgs(saved: readonly unknown[], text: string): unknown[] {
   return [...saved.slice(0, headArgs), ...touched, ...saved.slice(saved.length - tailArgs)];
 }
 
-/** One server's saved fields, using the same autosave and redaction as every config form. */
 export function McpServerEditor(props: {
   config: ConfigProps;
   linkedSetting?: string | null;
@@ -68,12 +64,10 @@ export function McpServerEditor(props: {
   const servers = () => asConfigRecord(asConfigRecord(props.config.formValue?.mcp)?.servers) ?? {};
   const value = () => asConfigRecord(servers()[props.server.name]);
   const stdio = () => props.server.transport === "stdio";
-  // The form shows `auth` as a switch; the patch below writes the literal back.
   const fieldValues = () => {
     const current = value();
     return current ? { ...current, auth: current.auth === "oauth" } : undefined;
   };
-  // Each tier only receives its own named fields, so another tier's never read as custom entries.
   const fieldsOutside = (tier: JsonSchema) =>
     mcpServerFieldNames(props.config.schema).filter((key) => !(key in (tier.properties ?? {})));
   const tierValues = (tier: JsonSchema) => {
@@ -84,7 +78,6 @@ export function McpServerEditor(props: {
       Object.fromEntries(Object.entries(current).filter(([key]) => !outside.includes(key)))
     );
   };
-  // A custom entry patches the whole tier value; what the tier never saw goes back in.
   const withFieldsOutside = (tier: JsonSchema, next: unknown) => {
     const current = value() ?? {};
     const outside = fieldsOutside(tier).filter((key) => Object.hasOwn(current, key));
@@ -109,7 +102,6 @@ export function McpServerEditor(props: {
   const commandValue = liveValue<HTMLInputElement>(commandText);
   const [commandRestored, setCommandRestored] = createSignal(false);
   const commandErrorId = createUniqueId();
-  // One argument per line keeps long paths readable and needs no shell quoting.
   const argsValue = liveValue<HTMLTextAreaElement>(() => {
     const args = value()?.args;
     return Array.isArray(args) ? args.join("\n") : "";
@@ -122,7 +114,6 @@ export function McpServerEditor(props: {
       input.value = name;
       return;
     }
-    // A new key must never carry a server-redacted credential sentinel.
     const reason = Object.hasOwn(servers(), next)
       ? t("mcpServers.nameTaken", { name: next })
       : !MCP_SERVER_NAME_PATTERN.test(next)
@@ -206,7 +197,6 @@ export function McpServerEditor(props: {
                           if (command) {
                             props.config.onFormPatch([...path(), "command"], command);
                           } else {
-                            // A stdio server needs a command; restore instead of saving invalid config.
                             event.currentTarget.value = commandText();
                           }
                         }}

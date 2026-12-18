@@ -10,11 +10,14 @@ import {
   createAgentPluginRuntimeRefresh,
 } from "../../plugin-runtime-refresh.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
+import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
+import { normalizeEmbeddedRunAttempt } from "./attempt-normalization.js";
+import { makeAttempt, makeNormalizationInput } from "./attempt-normalization.test-support.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
 import { createSubscriptionMock } from "./attempt-spawn-workspace.subscription-mock.test-support.js";
 import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
@@ -165,6 +168,19 @@ describe("attempt result projection", () => {
     expect(completeFixture(fixture).cyberAccessProgram).toBe("daybreak_blue");
   });
 
+  it.each(["fast", "standard", undefined] as const)(
+    "reports only the transport's Ultrafast fallback %s",
+    (ultrafastFallback) => {
+      const fixture = createResultFixture();
+      Object.assign(fixture.input.attempt, { fastMode: "ultrafast" });
+      Object.assign(fixture.input.prepared.sessionRuntime.transport, {
+        effectiveExtraParams: { fastMode: false },
+        ultrafastFallback,
+      });
+      expect(completeFixture(fixture).ultrafastFallback).toBe(ultrafastFallback);
+    },
+  );
+
   it.each<[string[], string, number?]>([
     [["First part.", "Second part."], "First part.\nSecond part."],
     [["NO_RE", "PLY\nFirst part.", "Second part."], "First part.\nSecond part."],
@@ -200,7 +216,6 @@ describe("attempt result projection", () => {
     ).toMatchObject([{ text }]);
   });
 
-  // Syntax variants belong to packages/tool-call-repair/src/attempt.test.ts.
   it.each<[string, string[], boolean, true | undefined]>([
     ["Write", ["write"], false, true],
     ["functions.write", ["write"], false, true],
@@ -269,6 +284,39 @@ describe("attempt result projection", () => {
     ["inline code", "The tag is `<function=read>`", false],
     ["an unknown tool", "Let me check <function=frobnicate>", false],
   ] as const)("flags a reply that ends in an inline text call: %s", (_name, text, expected) => {
+    expect(
+      completeResult({
+        currentAttemptCompletedAssistant: textAssistant(text),
+        allowedToolNames: ["read"],
+      }).textToolCallName,
+    ).toBe(expected ? "read" : undefined);
+  });
+
+  it.each([
+    [
+      "malformed JSON",
+      '<tool_call>\n{"name": "read", "arguments": {"path": "/app/notes" }, "limit": 0}}\n</tool_call>',
+      true,
+    ],
+    [
+      "an explanatory example",
+      'Here is an example:\n<tool_call>{"name": "read", "arguments": {"path": "a.go"}}</tool_call>',
+      false,
+    ],
+    [
+      "a wrapped tool definition",
+      '<tool_call>{"name": "read", "parameters": {"type": "object"}}</tool_call>',
+      false,
+    ],
+    [
+      "several calls",
+      '<tool_call>\n{"name": "read", "arguments": {"path": "a"}}\n</tool_call>\n<tool_call>\n{"name": "read", "arguments": {"path": "b"}}\n</tool_call>',
+      true,
+    ],
+    ["a reply cut off inside the call", '<tool_call>\n{"name": "read", "arguments": {"path', true],
+    ["prose after the call", '<tool_call>{"name": "read"}</tool_call> is how calls look.', false],
+    ["an unknown tool", '<tool_call>{"name": "ls /app", "arguments": {}}</tool_call>', false],
+  ] as const)("flags a reply that ends in a tagged JSON call: %s", (_name, text, expected) => {
     expect(
       completeResult({
         currentAttemptCompletedAssistant: textAssistant(text),
@@ -437,7 +485,6 @@ describe("attempt result projection", () => {
       vi.spyOn(fixture.hookRunner, "hasHooks").mockReturnValue(true);
       const output = vi.spyOn(fixture.hookRunner, "runLlmOutput").mockResolvedValue(undefined);
 
-      // The attempt stopped at a step boundary for a pending refresh.
       createAgentPluginRuntimeRefresh().run(() => {
         const refresh = captureAgentPluginRuntimeRefresh();
         refresh.bindConsumer(() => true);
@@ -632,6 +679,57 @@ describe("attempt result projection", () => {
     }
   });
 
+  it("adopts only public harness profile facts for the terminal response", async () => {
+    const report = buildSystemPromptReport({
+      source: "run",
+      generatedAt: 1,
+      systemPrompt: "system",
+      bootstrapMaxChars: 100,
+      injectedWorkspaceFiles: [],
+      skillsPrompt: "",
+      tools: [],
+    });
+    const modelProfile = {
+      status: "resolved" as const,
+      profileId: "openclaw/base",
+      selectionSource: "baseline",
+      ancestry: [{ profileId: "openclaw/base", packIdentity: "private" }],
+      origins: [],
+      diagnostics: [{ profileId: "private/profile", reason: "private reason" }],
+      truncated: false,
+    };
+    const text = "done";
+    const raw = makeAttempt({
+      lastAssistant: textAssistant(text),
+      assistantTexts: [text],
+      systemPromptReport: { ...report, modelProfile },
+    });
+    const normalized = await normalizeEmbeddedRunAttempt(makeNormalizationInput(raw));
+    if (normalized.action !== "proceed") {
+      throw new Error("expected a terminal attempt");
+    }
+    const terminal = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({ attempt: normalized.attempt, payloadsWithToolMedia: [{ text }] }),
+    );
+    expectComplete(terminal);
+    expect(terminal.result.meta.systemPromptReport).toEqual({
+      ...report,
+      modelProfile: {
+        ...modelProfile,
+        ancestry: [{ profileId: "openclaw/base" }],
+        diagnostics: [{ profileId: "[redacted]", reason: "[redacted]" }],
+      },
+    });
+    expect(raw.systemPromptReport?.modelProfile).toBe(modelProfile);
+    expect(modelProfile.ancestry[0]?.packIdentity).toBe("private");
+
+    const adopt = (systemPromptReport: typeof report) =>
+      normalizeEmbeddedRunAttemptResult(makeAttempt({ systemPromptReport })).systemPromptReport;
+    expect(adopt(report)).toStrictEqual(report);
+    const estimate = { ...report, source: "estimate" as const };
+    expect(adopt({ ...estimate, modelProfile })).toStrictEqual(estimate);
+  });
+
   it("defaults missing replay metadata to replay-unsafe", () => {
     const attempt = completeResult();
     delete (attempt as Partial<typeof attempt>).replayMetadata;
@@ -693,7 +791,6 @@ describe("trailing source progress at runtime settlement", () => {
     provider: "test",
     baseUrl: "https://example.test",
   });
-  // Native-async calls run while the provider streams; each settles before the next fragment.
   type ModelCall = { tools?: Array<"progress" | "read">; async?: true; text?: string };
 
   async function settleRealLoop(calls: ModelCall[]) {

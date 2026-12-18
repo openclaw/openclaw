@@ -1,4 +1,3 @@
-// Openai tests cover GPT-Live (quicksilver) realtime voice gating.
 import { describe, expect, it, vi } from "vitest";
 import { isOpenAIGptLiveModel, isSupportedOpenAIGptLiveModel } from "./realtime-quicksilver.js";
 import { buildOpenAIRealtimeVoiceProvider } from "./realtime-voice-provider.js";

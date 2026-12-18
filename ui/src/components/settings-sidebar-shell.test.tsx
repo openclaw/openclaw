@@ -4,6 +4,7 @@ import { createRouter, definePage } from "@openclaw/uirouter";
 import { onSettled } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.ts";
+import { GatewayBrowserClient } from "../api/gateway.ts";
 import { ShellOwner } from "../app/app-host.tsx";
 import { bootstrapApplication } from "../app/bootstrap.ts";
 import { mountRouterOutlet } from "../app/router-outlet.test-support.tsx";
@@ -33,8 +34,9 @@ function mountSearchSidebar(
 ) {
   const runtime = bootstrapApplication();
   Object.assign(runtime.context, { gateway, runtimeConfig });
+  let owner: ShellOwner;
   const view = mountSolid(() => {
-    const owner = new ShellOwner(document.createElement("openclaw-app-shell"), runtime);
+    owner = new ShellOwner(document.createElement("openclaw-app-shell"), runtime);
     onSettled(() => runtimeConfig.subscribe(() => owner.invalidate()));
     return (
       <ShellSettingsSidebar
@@ -51,6 +53,7 @@ function mountSearchSidebar(
   return {
     runtime,
     view,
+    shellRevision: () => owner.shellRevision(),
     async search(this: void, query: string) {
       await waitForSolid(() => expect(view.queryByRole("searchbox")).not.toBeNull());
       const input = view.getByRole<HTMLInputElement>("searchbox");
@@ -139,7 +142,7 @@ it("keeps known search results with pending schema and retains its failure after
   }
 });
 
-it("completes static search when schema read access is intentionally unavailable", async () => {
+it("updates static search without invalidating the shell when schema read access is unavailable", async () => {
   const request = vi.fn<GatewayRequestHandler>(async () => configSnapshot({}, "initial", "{}"));
   const client = createTestGatewayClient(request);
   const hello = gatewayHelloForMethods(["config.schema"], ["operator.pairing"]);
@@ -147,14 +150,17 @@ it("completes static search when schema read access is intentionally unavailable
   const { gateway, publish } = createGatewayHarness(client);
   publish(true, client, hello);
   const runtimeConfig = createRuntimeConfigCapability(gateway);
-  const { runtime, view, search } = mountSearchSidebar(gateway, runtimeConfig);
+  const { runtime, view, search, shellRevision } = mountSearchSidebar(gateway, runtimeConfig);
   try {
+    await waitForSolid(() => expect(view.queryByRole("searchbox")).not.toBeNull());
+    const beforeSearch = shellRevision();
     await search("Unmatched schema field");
     await waitForSolid(() =>
       expect(view.queryByText(t("nav.settingsSearchNoResults"))).not.toBeNull(),
     );
     expect(view.queryByText(t("common.loading"))).toBeNull();
     expect(request).not.toHaveBeenCalled();
+    expect(shellRevision()).toBe(beforeSearch);
   } finally {
     view.unmount();
     runtimeConfig.dispose();
@@ -329,6 +335,36 @@ async function setup() {
     },
   };
 }
+
+it("offers draft Retry only after returning to the Gateway that owns the unconfirmed save", async () => {
+  const page = await setup();
+  const { view, publish } = page;
+  const button = (label: string) =>
+    [...view.container.querySelectorAll("button")].find(
+      (item) => item.textContent?.trim() === label,
+    );
+  const other = new GatewayBrowserClient({ url: "ws://other.test.invalid" });
+  const otherRequest = vi.fn<GatewayRequestHandler>(async () =>
+    configSnapshot({ count: 9 }, "other", '{"count":9}'),
+  );
+  const stub = createTestGatewayClient(otherRequest);
+  other.request = stub.request.bind(stub);
+  try {
+    publish(true, other);
+    await waitForSolid(() => expect(view.container.textContent).toContain("a different Gateway"));
+    expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+    expect(button("Discard changes")?.disabled).toBe(false);
+    expect(button("Retry")).toBeUndefined();
+    expect(otherRequest).not.toHaveBeenCalledWith("config.set", expect.anything());
+
+    publish(true);
+    await waitForSolid(() => expect(button("Retry")?.disabled).toBe(false));
+    expect(view.container.textContent).not.toContain("a different Gateway");
+    expect(page.runtimeConfig.state.configForm).toEqual({ count: 2 });
+  } finally {
+    await page.dispose();
+  }
+});
 
 describe("Settings save command lifetime", () => {
   it.each(["route", "connection", "shutdown"] as const)(

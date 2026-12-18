@@ -55,7 +55,6 @@ function forceStopProcessTree(child: ChildProcess) {
     .split("\n")
     .map((line) => line.trim().split(/\s+/u).map(Number));
   const owned = new Set([child.pid]);
-  // Set iteration also visits newly found children; reverse order kills descendants first.
   for (const parentPid of owned) {
     for (const [pid, parent] of rows) {
       if (parent === parentPid && pid !== undefined && Number.isSafeInteger(pid)) {
@@ -66,9 +65,7 @@ function forceStopProcessTree(child: ChildProcess) {
   for (const pid of [...owned].toReversed()) {
     try {
       process.kill(pid, "SIGKILL");
-    } catch {
-      // Already gone.
-    }
+    } catch {}
   }
 }
 

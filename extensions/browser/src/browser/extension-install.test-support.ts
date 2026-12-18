@@ -38,9 +38,6 @@ export function useNativeHostLaunchFixture() {
     modesToRestore.push({ target: nativeHostPath, mode });
     await fs.chmod(nativeHostPath, mode & ~0o022);
 
-    // Built entries can inherit group-write permissions, and hosted Node can
-    // be shared-library linked. Keep the real interpreter in place behind a
-    // private launcher; never loosen the installer's target-permission guard.
     const nodePath = path.join(root, "native-host-node");
     const nodeExecutable = `'${process.execPath.replaceAll("'", `'"'"'`)}'`;
     await fs.writeFile(nodePath, `#!/bin/sh\nexec ${nodeExecutable} "$@"\n`, { mode: 0o700 });
@@ -49,7 +46,6 @@ export function useNativeHostLaunchFixture() {
 }
 
 export function useExtensionInstallFixture() {
-  // Register before caller cleanup hooks so Vitest restores mocks before deleting fixtures.
   const tempRoots = useAutoCleanupTempDirTracker(afterEach);
   async function fixture(platform: NodeJS.Platform = "linux") {
     const root = tempRoots.make("openclaw-extension-install-");
@@ -78,9 +74,6 @@ export function useExtensionInstallFixture() {
         LOCALAPPDATA: path.join(homeDir, "AppData", "Local"),
       },
       nativeHostPath,
-      // A fixture-owned interpreter keeps assertOwnedPath hermetic: the host's
-      // process.execPath can be group/world-writable (GitHub hostedtoolcache),
-      // which install correctly refuses and every registration test then fails.
       nodePath,
     };
     return { root, homeDir, stateDir, bundledDir, pluginRoot, nativeHostPath, deps };

@@ -21,7 +21,6 @@ import type { SessionMutationAuthorization } from "./types.js";
 const mocks = getDispatchTestMocks();
 
 it("rejects queued placement mutations after session participation is revoked", async () => {
-  // Placement reads shared state under the running Gateway's ownership.
   const gatewayLock = expectDefined(
     await acquireGatewayLock({ allowInTests: true }),
     "Gateway lock",

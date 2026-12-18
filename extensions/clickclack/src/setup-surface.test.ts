@@ -72,6 +72,14 @@ const warnings = [
     'Workspace "default" was not found. Check the id, slug, or name, list available workspaces, and rerun setup.',
   ],
   [
+    () =>
+      mocks.workspaces.mockResolvedValue([
+        { id: "wsp_default", name: "Default", slug: "default" },
+        { id: "wsp_alias", name: "default", slug: "alias" },
+      ]),
+    'Connection check failed: Ambiguous ClickClack workspace "default" (wsp_default, wsp_alias): provide a unique name or an explicit id. Setup was saved; fix the connection and rerun setup.',
+  ],
+  [
     () => mocks.me.mockRejectedValue(new Error("network unavailable")),
     "Connection check failed: network unavailable. Setup was saved; fix the connection and rerun setup.",
   ],

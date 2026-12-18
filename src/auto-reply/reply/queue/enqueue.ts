@@ -20,7 +20,9 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
+  capturePendingGroupHistory,
   carryPendingGroupHistory,
+  retainQueuedHistory,
   preserveAmbientOverflowContext,
   preview,
 } from "./ambient-context.js";
@@ -93,12 +95,7 @@ export function enqueueFollowupRun(
   if (options.position === "front") {
     run.protectFromQueueOverflow = true;
   }
-  // Peek before getFollowupQueue: rejecting a redelivery after the original
-  // queue drained and self-deleted must not recreate an empty registry entry,
-  // which nothing would ever delete again.
   const messageId = dedupeMode !== "none" ? normalizeOptionalString(run.messageId) : undefined;
-  // Use JSON tuple serialization to avoid delimiter-collision edge cases when
-  // channel/to/account values contain "|" characters.
   const recentMessageIdKey = messageId
     ? JSON.stringify(["queue", key, followupMessageRouteIdentityKey(run), messageId])
     : undefined;
@@ -126,24 +123,16 @@ export function enqueueFollowupRun(
   try {
     const queue = getFollowupQueue(key, settings, input.mailbox.owner.target);
     if (dedupeMode !== "none" && isRunAlreadyQueued(run, queue.items)) {
-      // A redelivery may reuse the accepted source; reject only its duplicate enqueue.
       if (!queue.items.some((item) => item.controllerInput === input)) {
         retireSessionControllerInput(input);
       }
       return false;
     }
-    // Automatic successors (Goal, plan follow-up) must not consume the last slot needed by real
-    // input, and never displace each other. Capture candidates now, but retire them only after
-    // the incoming source is admitted.
     const isAutomatic = (item: FollowupRun) => Boolean(item.goalContinuation || item.planFollowup);
     const supersededGoals = isAutomatic(run)
       ? []
       : queue.items.filter((item) => isAutomatic(item) && !queue.inFlight.has(item));
-    // Preserve later prompts while an older steer decides between same-turn
-    // delivery and fallback; overflow resumes when the gate resolves.
     const deferOverflow = options.steerCandidate || queue.entries.some((item) => item.injection);
-    // drop:new rejects this source without mutating the existing queue. Do not
-    // publish an external queued identity for work that will never be admitted.
     if (
       !deferOverflow &&
       queue.dropPolicy === "new" &&
@@ -159,8 +148,6 @@ export function enqueueFollowupRun(
       }
       return false;
     }
-    // Deferred publication wakes Gateway waiters, which must already see the queued phase.
-    // Payload readiness and selector wake remain below, after admission and overflow policy.
     input.phase = "waiting";
     if (!markFollowupRunEnqueued(run)) {
       retireSessionControllerInput(input);
@@ -240,7 +227,6 @@ export function enqueueFollowupRun(
     });
     if (signal && runFollowup) {
       const onAbort = () => {
-        // Cancellation must release pending ownership even while normal draining is dormant.
         void dropAbortedFollowups(queue, runFollowup).catch((error: unknown) => {
           defaultRuntime.error?.(`followup queue cancellation failed: ${String(error)}`);
         });
@@ -260,11 +246,12 @@ export function enqueueFollowupRun(
       queue.wake();
     }
     if (!options.steerCandidate) {
+      retainQueuedHistory(run);
       settleSessionControllerSourceInjectionOrder(input, false);
     }
+    void capturePendingGroupHistory(run);
     return true;
   } catch (error) {
-    // A reserved but invisible head must not block later input after validation fails.
     retireSessionControllerInput(input);
     throw error;
   }
@@ -280,8 +267,6 @@ function settleFollowupQueueRefusal(
       protectedPendingCount += 1;
     }
   }
-  // Protected work can fill the cap even after every evictable source is removed.
-  // That is retryable backpressure under every policy, including drop:new.
   const reason =
     queue.dropPolicy === "new" && protectedPendingCount < queue.cap ? "queue-cap-new" : "queue-cap";
   if (reason === "queue-cap-new") {
@@ -320,9 +305,6 @@ function discardOverflowRoomEvent(
     disposition,
     contextPreserved,
   });
-  // This is a terminal policy decision, not abandonment: reopening durable ingress
-  // would replay the chatter we just shed. Adoption only settles source custody;
-  // no model or tool execution is admitted here.
   void admitFollowupRunLifecycle(run).then(
     () => {
       completeFollowupRunLifecycle(run, "consumed");
@@ -344,8 +326,6 @@ function applyFollowupQueueOverflow(
     const ambient = queue.items
       .filter((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item))
       .slice(0, needed);
-    // Ambient input must never displace requests or protected work. Same-class
-    // drop:new keeps its existing meaning; otherwise retain the newest context.
     if (isDiscardableRoomEvent(run) && (queue.dropPolicy === "new" || ambient.length < needed)) {
       discardOverflowRoomEvent(
         run,
@@ -364,12 +344,10 @@ function applyFollowupQueueOverflow(
   }
   const survivors: InternalFollowupRun[] = queue.items;
   const shouldEnqueue = applyQueueDropPolicy<InternalFollowupRun>({
-    // The policy splices its own snapshot; mailbox membership changes through payload.
     queue: { items: survivors, cap: queue.cap, dropPolicy: queue.dropPolicy },
     inFlight: queue.inFlight,
     onDrop: (dropped) => {
       if (queue.dropPolicy === "summarize") {
-        // Overflow only regroups these sources into one combined turn with full text.
         for (const source of dropped) {
           if (source.controllerInput) {
             source.controllerInput.payload = "summary";
@@ -379,7 +357,6 @@ function applyFollowupQueueOverflow(
         queue.droppedCount += dropped.length;
         return;
       }
-      // Prepending newest victim first preserves order when a cap reduction drops several.
       for (let i = dropped.length - 1; i >= 0; i--) {
         const item = dropped[i]!;
         if (item.pendingGroupHistory) {
@@ -387,8 +364,6 @@ function applyFollowupQueueOverflow(
         }
       }
       for (const item of dropped) {
-        // Remove pending visibility immediately, while the input retains its
-        // asynchronous source-cleanup custody until the actual receipt settles.
         if (item.controllerInput) {
           item.controllerInput.payload = "unbound";
         }
@@ -396,8 +371,6 @@ function applyFollowupQueueOverflow(
         item.onQueueDisposition?.("queue-cap-old");
         completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
       }
-      // The operator chose to discard the text; tell the agent only that it happened.
-      // Evictions before the next turn coalesce into one notice with a running count.
       const latest = dropped.at(-1);
       if (latest?.run.sessionKey) {
         const eventOptions = withSystemEventOwner(
@@ -432,7 +405,6 @@ export function getFollowupQueueDepth(key: string): number {
   return queue ? countPendingQueueItems(queue.items, queue.inFlight) : 0;
 }
 
-/** Claims the next pending user request from the same route and principal. */
 export function claimNextQueuedFollowupRequestFrom(
   key: string,
   source: FollowupRun,
@@ -465,8 +437,6 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
   ) {
     return;
   }
-  // These sources already belong to the queue; cap reconciliation must not
-  // reacquire their admission or lose later input to a stale source's authority.
   const items = queue.items;
   for (const item of items) {
     if (item.controllerInput && !queue.inFlight.has(item)) {
@@ -476,6 +446,9 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
   for (const item of items) {
     if (queue.inFlight.has(item) || applyFollowupQueueOverflow(queue, item)) {
       if (item.controllerInput) {
+        if (!queue.inFlight.has(item)) {
+          void capturePendingGroupHistory(item);
+        }
         item.controllerInput.payload = "ready";
       }
     }
@@ -485,9 +458,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
   accepted: SessionControllerSourceInjection["accepted"];
-  /** Native outcome settled without consumption, or no native handoff occurred. */
   fallback: () => void;
-  /** Native outcome settled; accepted/uncertain input must never be replayed. */
   consume: (disposition?: "consumed") => void;
 };
 
@@ -509,6 +480,7 @@ export function reserveSteerCandidate(
   const injection = beginSessionControllerSourceInjection(input);
   const receipt = input.injection;
   if (!receipt) {
+    retainQueuedHistory(run);
     reapplyDeferredOverflow(queue);
     queue.dispatchEnabled = true;
     queue.wake();
@@ -518,8 +490,6 @@ export function reserveSteerCandidate(
     if (input.injection !== receipt) {
       return;
     }
-    // Preserve cap reconciliation before the canonical finish can wake selection.
-    // The queue adapts payload/custody only; the controller alone settles the receipt.
     const wasClearing = queue.clearing;
     queue.clearing = true;
     try {
@@ -529,8 +499,7 @@ export function reserveSteerCandidate(
         completeFollowupRunLifecycle(run, disposition);
       }
       if (!consume) {
-        // A settled negative handoff explicitly requests queued execution. Merely
-        // remembering the steering callback must leave the mailbox dormant.
+        retainQueuedHistory(run);
         queue.dispatchEnabled = true;
       }
       injection.finish(consume);
@@ -551,9 +520,6 @@ export function reserveSteerCandidate(
   );
   return {
     async admit() {
-      // Legacy channel signals are carried by FollowupRun, while early RPC
-      // sources already compose cancellation into input.abortSignal. Race only
-      // pre-handoff admission; a native outcome must never be raced with abort.
       try {
         const admitted = await racePromiseWithAbortSignal(
           injection.admit(),
@@ -569,7 +535,6 @@ export function reserveSteerCandidate(
         return "steer";
       } catch (error) {
         const cancelled = isFollowupRunAborted(run) || input.abortSignal.aborted;
-        // No native handoff occurred; only recorded cancellation ends queued custody.
         finish(cancelled);
         if (cancelled) {
           return "cancelled";

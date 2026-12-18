@@ -131,7 +131,6 @@ function childHistoryFixture(name: string, replace = false) {
             key: targetSessionKey,
             sessionId: expectedSessionId,
             parentSessionKey: requesterSessionKey,
-            // Older Gateways exposed the expired display projection alongside durable lineage.
             childOwnerSessionKeys: [],
           },
         };
@@ -223,7 +222,6 @@ it("declares complete success and closed error contracts", async () => {
       },
     }),
   ).toBe(false);
-  // Compact hints cap literal text; validation still enforces the closed end-cause enum.
   expect(compactToolOutputHint(tool.outputSchema)).toBe(
     '{ bytes: number; contentRedacted: boolean; contentTruncated: boolean; droppedMessages: boolean; messages: Array<unknown>; sessionKey: string; truncated: boolean; hasMore?: boolean; newerCursor?: string; nextOffset?: number; offset?: number; olderCursor?: string; pendingInputs?: { items: Array<{ acceptedAt: number; id: string; message: unknown; state: "queued" | "cancelled" | "interrupted"; endCause?: string; queued?: true; runId?: string }>; total: number; nextBefore?: number; queuedCount?: number }; scan?: { pages: number; requested: number; stopReason: "end" | "target" | "budget" | "noCursor" | "reset"; resultAnchors?: Array<string> }; sessionLinkRule?: string; totalMessages?: number; view?: "exec" | "files"; windowReset?: boolean } | { error: string; status: "error" | "forbidden" }',
   );
@@ -280,7 +278,6 @@ it("does not apply log redaction patterns to recalled session text", async () =>
   const serialized = JSON.stringify(result.details);
 
   expect(serialized).toContain("internal-ticket-AbC12345");
-  expect(serialized).toContain("intern");
   expect((result.details as { contentRedacted?: unknown }).contentRedacted).toBe(false);
 });
 
@@ -298,6 +295,18 @@ it("preserves recalled secret-shaped session text", async () => {
     truncated: false,
   });
 });
+
+it.each([{}, { queuedCount: 0 }, { queuedCount: 2 }])(
+  "preserves the Gateway queue count on an empty pending page: %j",
+  async (count) => {
+    const page = { items: [], total: 5, nextBefore: 3, ...count };
+    const { tool } = historyFixture({
+      messages: [],
+      pendingInputs: { ...page, hasQueuedInput: true },
+    });
+    expect((await readHistory(tool)).pendingInputs).toStrictEqual(page);
+  },
+);
 
 it("returns cancellation metadata without the stopped request on an anchored pending page", async () => {
   const anchor = { role: "assistant", content: "Current reply", __openclaw: { id: "anchor" } };
@@ -742,8 +751,6 @@ it.each([
     );
 
     await tool.execute("owned-history", { sessionKey: requested });
-    // A qualified key implies its owner; repeating the same id would re-gate
-    // the read against the fixed-store owner.
     expect(requests).toContainEqual({
       method: "chat.history",
       params:
@@ -896,7 +903,6 @@ it("counts only retained clipping in conversation-only mixed rows", async () => 
         return {};
       }
       const { maxChars } = request.params as { maxChars: number };
-      // History can pass through the display projection more than once.
       const first = sanitizeChatHistoryMessage(source, maxChars).message;
       return { messages: [sanitizeChatHistoryMessage(first, maxChars).message] };
     });

@@ -12,6 +12,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { RouteId } from "../app-route-paths.ts";
 import { createApplicationRouter } from "../app-routes.ts";
+import { AssistantDock } from "../app/assistant-dock.ts";
 import { createApplicationNavigationPreferences } from "../app/bootstrap-navigation-preferences.ts";
 import { createChatSubmissions } from "../app/chat-submissions.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
@@ -24,6 +25,7 @@ import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../app/overlays-types.ts";
 import type { AppSidebarElement, AppSidebarOwner } from "../components/app-sidebar.tsx";
 import type { AgentIdentityCapability } from "../lib/agents/identity.ts";
+import { createAgentCapability } from "../lib/agents/index.ts";
 import { createInitialConfigState } from "../lib/config/config-state-model.ts";
 import { isSessionRunStateActive } from "../lib/session-run-state.ts";
 import {
@@ -70,8 +72,6 @@ export function createGatewayHarness(client: GatewayBrowserClient) {
     typeof client.request === "function"
       ? (client.request.bind(client) as GatewayBrowserClient["request"])
       : undefined;
-  // Custom-element registrations survive non-isolated test files, so real
-  // attention health requests must not consume sidebar feature response mocks.
   client.request = <T = unknown>(
     ...args: Parameters<GatewayBrowserClient["request"]>
   ): Promise<T> => {
@@ -503,17 +503,10 @@ export function createContext(
   },
 ): ApplicationContext {
   const selectedAgentId = sessions.state.agentId ?? "main";
-  const agents = {
-    state: {
-      client: gateway.snapshot.client,
-      connected: gateway.snapshot.phase === "connected",
-      agentsLoading: false,
-      agentsError: null,
-      agentsList,
-    },
-    ensureList: async (): Promise<AgentsListResult | null> => agents.state.agentsList,
-    subscribe: () => () => undefined,
-  };
+  const agents = createAgentCapability({ snapshot: gateway.snapshot, subscribe: () => () => {} });
+  agents.state.agentsList = agentsList;
+  agents.ensureList = async () => agents.state.agentsList;
+  onTestFinished(() => agents.dispose());
   const lifecycle = createSidebarContextLifecycle(gateway, agents, selectedAgentId);
   sidebarSessionGatewayBindings.get(sessions)?.(gateway, lifecycle.agentSelection);
   const router = createApplicationRouter();
@@ -525,6 +518,7 @@ export function createContext(
     gateway,
     ...lifecycle,
     chatSubmissions: createChatSubmissions(),
+    assistantDock: new AssistantDock(),
     navigation: createApplicationNavigationPreferences(lifecycle.theme),
     navigate: vi.fn(),
     router,
@@ -564,11 +558,9 @@ export async function mountSidebar(
   return mountSidebarContext(context, _variant);
 }
 
-/** Create the test facade; append its real hostElement to mount it. */
 export async function createSidebarElement(): Promise<SidebarLifecycleState> {
   const { getAppSidebarOwner } = await import("../components/app-sidebar.tsx");
   const element = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
-  // Test access crosses the production host/owner boundary without copying either.
   return new Proxy(element, {
     get(target, key) {
       const owner = getAppSidebarOwner(target);

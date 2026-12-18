@@ -10,8 +10,6 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  /* The footer allocation owner may retain this height during mobile editing.
-     The outer scrollport always follows the actual space above the composer. */
   height: var(--chat-history-resting-height, 100%);
   min-height: 260px;
   padding: 24px;
@@ -96,34 +94,34 @@
   display: grid;
   gap: 11px;
   padding: 4px 0 5px;
-}
 
-.chat-conversation-loading__lines span {
-  position: relative;
-  height: 13px;
-  overflow: hidden;
-  border-radius: 5px;
-  background: var(--conversation-loading-ink);
+  & span {
+    position: relative;
+    height: 13px;
+    overflow: hidden;
+    border-radius: 5px;
+    background: var(--conversation-loading-ink);
+  }
 }
 
 .chat-conversation-loading__list {
   display: grid;
   padding-left: 12px;
-}
 
-.chat-conversation-loading__list > div {
-  display: grid;
-  grid-template-columns: 3px minmax(0, 1fr);
-  align-items: center;
-  gap: 9px;
-  min-height: 27px;
-}
+  & > div {
+    display: grid;
+    grid-template-columns: 3px minmax(0, 1fr);
+    align-items: center;
+    gap: 9px;
+    min-height: 27px;
+  }
 
-.chat-conversation-loading__list i {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--conversation-loading-ink);
+  & i {
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: var(--conversation-loading-ink);
+  }
 }
 
 @media (max-width: 560px) {

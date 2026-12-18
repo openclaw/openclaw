@@ -501,9 +501,11 @@ earlier runtime context in its original user-side position. Tool loops, retries,
 and later turns append to that history instead of moving or replacing context.
 
 Workspace instructions, skills, and permission changes arrive as appended prompt
-updates. The transport chooses their supported role. Direct Anthropic API-key
-routes that support mid-conversation system messages use that channel for
-persistent prompt updates, not runtime facts. Other routes use user-role notes.
+updates, framed as OpenClaw runtime context. The transport chooses their
+supported role. Direct Anthropic API-key routes that support mid-conversation
+system messages use that channel for persistent prompt updates, not runtime
+facts. Other routes, including proxies, send them as separate user-role
+messages.
 
 Changing the provider, model, transport, or selected personal profile, or
 compacting the session, starts a new prefix series. After a Gateway restart,
@@ -815,9 +817,15 @@ Anthropic has a recommended model for that refusal category.
    model continues from, while the declined model's reasoning and tool calls
    are discarded per Anthropic's replay rules (they must not be echoed back or
    executed).
-4. If the recommended model declines as well, the turn surfaces the refusal
-   as an error. OpenClaw does not retry a final refusal or advance to another
-   configured model.
+4. If the recommended model declines as well, OpenClaw continues with the next
+   configured fallback model through
+   [safety refusal failover](/concepts/model-failover#safety-refusal-failover),
+   for `bio`, `cyber` and other classifier categories except
+   `reasoning_extraction`. This is the project owner's policy: a configured
+   fallback answers when the selected model will not. The fallback gets the
+   bounded history handoff, not the whole transcript. Without a configured
+   fallback, or when every fallback declines, the turn surfaces the refusal as
+   an error.
 
 The fallback happens at the Anthropic API level, so the serving model does not
 need to be in your configured OpenClaw fallback chain.
@@ -841,7 +849,8 @@ Applies to `anthropic/claude-opus-5-5`, `anthropic/claude-opus-5`,
 `anthropic/claude-sonnet-5-5`, `anthropic/claude-fable-5-1`, and
 `anthropic/claude-fable-5` with API-key auth against `api.anthropic.com`.
 OAuth (including Claude CLI subscription reuse), proxy base URLs, Bedrock,
-Vertex, and Foundry requests are unchanged and still surface refusals as errors there.
+Vertex, and Foundry requests do not use the in-request fallback. Their refusals
+go straight to [safety refusal failover](/concepts/model-failover#safety-refusal-failover).
 
 See Anthropic's [refusals and fallback
 guide](https://platform.claude.com/docs/en/build-with-claude/refusals-and-fallback)
@@ -1028,8 +1037,9 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
     list, agents keep only `WebSearch`: Claude Code's server-side search, billed to
     the Claude login, so no OpenClaw search provider is needed. It is kept only
     while the agent's tool policy allows `web_search`, web search is enabled, and
-    no OpenClaw search provider is configured; a configured provider keeps search
-    on OpenClaw's `web_search`. `default` applies to every agent and replaces the
+    no OpenClaw search provider is pinned; it then replaces OpenClaw's managed
+    `web_search`, even when a provider's credentials are configured. A pinned
+    `tools.web.search.provider` keeps search on OpenClaw's `web_search`. `default` applies to every agent and replaces the
     built-in list; `agents.<id>` replaces it for one agent. Set `default: []` to
     turn native web search off, or `[]` for one agent.
     Accepted values: `Agent`, `Workflow`, `WebSearch`.

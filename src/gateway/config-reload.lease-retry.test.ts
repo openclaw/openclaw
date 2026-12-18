@@ -112,6 +112,28 @@ it("keeps config observation and application free of main-thread lease reads", a
   reads.restore();
 });
 
+it("settles the saved write if the lease expires before reload starts", async () => {
+  const harness = await admittedWrite("expired-admission");
+  const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
+  vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementationOnce(
+    (options, run) =>
+      withLease({ ...options, leaseMs: 1_000 }, (lease) => {
+        vi.setSystemTime(vi.getRealSystemTime() + 60_000);
+        return run(lease);
+      }),
+  );
+  await flushReload(harness.reloader);
+  expect(harness.log.error).toHaveBeenCalledWith(expect.stringContaining("lease"));
+  expect(harness.onHotReload).not.toHaveBeenCalled();
+  expect(harness.settled).toHaveBeenCalledExactlyOnceWith("failed");
+
+  vi.setSystemTime(vi.getRealSystemTime());
+  harness.watcher.emit("change");
+  await flushReload(harness.reloader);
+  expect(harness.onHotReload).toHaveBeenCalledOnce();
+  expect(harness.settled).toHaveBeenCalledExactlyOnceWith("failed");
+});
+
 it("rejects a lease that expires during observation before applying the config", async () => {
   const withLease = pluginLifecycleLease.withPluginLifecycleLeaseAsync;
   vi.spyOn(pluginLifecycleLease, "withPluginLifecycleLeaseAsync").mockImplementation(
@@ -123,7 +145,6 @@ it("rejects a lease that expires during observation before applying the config",
   const harness = createReloaderHarness(
     async () => {
       if (expire) {
-        // Acquisition uses the worker's real clock; suspend without running the heartbeat.
         vi.setSystemTime(vi.getRealSystemTime() + 60_000);
       }
       return snapshot;
@@ -338,7 +359,6 @@ it("cancels a pending admission retry on shutdown without applying or leaking ti
   const { clock, scheduler } = createConfigReloadTestClock();
   const harness = await readyHarness("shutdown", { scheduler });
   const application = harness.admit();
-  // Join the reload's scheduler wake and observe its timer independently of background workers.
   await clock.advanceBy(0);
   expect(clock.armedAtMs).toBe(scheduler.now() + 250);
 
@@ -418,7 +438,6 @@ it("settles a superseded write while lease admission is still pending", async ({
 it("applies a leased plugin change while startup reconciles a config edit", async ({ signal }) => {
   vi.useRealTimers();
   const startupConfig: OpenClawConfig = { gateway: { reload: {} } };
-  // The file changed after startup read it, so initial reconciliation queues a reload.
   let diskConfig: OpenClawConfig = { ...startupConfig, logging: { level: "debug" } };
   const startupEdit = diskConfig;
   const preparation = createDeferred();
@@ -443,7 +462,6 @@ it("applies a leased plugin change while startup reconciles a config edit", asyn
     harness.watcher.emit("ready");
   });
   try {
-    // plugins.reload holds the lease before startup reaches its watcher drain.
     await pluginLifecycleLease.withPluginLifecycleLeaseAsync({}, async () => {
       const application = harness.reloader.applyPluginLifecycleChange({
         config: startupEdit,
@@ -456,13 +474,11 @@ it("applies a leased plugin change while startup reconciles a config edit", asyn
     await withinTest(harness.reloader.ready, signal);
     await waitForReloadState(() => !harness.reloader.isReloading());
 
-    // The application carried the startup edit; the queued reload sees only its echo.
     const [plan, appliedConfig] = getOnlyHotReloadCall(harness);
     expect(plan.pluginLifecycle?.pluginIds).toEqual(["notes"]);
     expect(plan.changedPaths).toEqual(["logging"]);
     expect(appliedConfig).toEqual(startupEdit);
 
-    // The watcher still owns later edits once the startup drain completes.
     diskConfig = { ...startupConfig, logging: { level: "warn" } };
     harness.watcher.emit("change");
     await waitForReloadState(() =>

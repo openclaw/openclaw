@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { expect, it, onTestFinished } from "vitest";
@@ -100,7 +99,6 @@ it("replays a successor completed before registration without replacing its pred
       capturedAt: startedAt - 1,
       terminalReply: { disposition: "visible", text: previousAnswer },
     };
-    // This test observes successor completion, not predecessor delivery.
     draft.cleanupHandled = true;
   });
   await fixture.settle();

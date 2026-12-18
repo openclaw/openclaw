@@ -1,7 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayUploadRequest } from "./upload-policy.js";
 
-/** New client bytes, not a request to deliver a file already owned by the Gateway. */
 export function isToolUploadRequest(toolName: string, args: unknown): boolean {
   if (!isRecord(args)) {
     return false;

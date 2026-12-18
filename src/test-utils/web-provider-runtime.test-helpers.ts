@@ -1,4 +1,3 @@
-// Test helpers for mocked web provider runtime dependencies.
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type {

@@ -1,25 +1,3 @@
-/**
- * Real Git maintenance/checkout owners, synthetic packs and isolated state only.
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-checkout-lease-measure.ts \
- *   --prepare <new-seed-directory> [--packs 1024 --files 62000 --pack-kib 512]
- * Save baseline maintenance, checkout and state-lease owners with git show, then:
- * node --import ./scripts/tsx.mjs scripts/perf/worktree-checkout-lease-measure.ts \
- *   --seed <seed> --output <new-output> --base-file <maintenance.ts> \
- *   --base-checkout-file <checkout.ts> --base-lease-file <state-lease.ts> [--pairs 5]
- * Five serial AB/BA pairs followed by A/A, fresh clone/process per sample.
- * --arm candidate --profile runs a separate phase-scoped CPU profile.
- * --untraced runs maintenance only, with two eligible packs and all other inputs kept.
- * It uses direct Git, no marker/command wrappers, and requires complete retirement.
- * Allocation is main-isolate only; process CPU includes workers but excludes Git children.
- * Default mode is instrumented contention: Git receipt wrappers and macOS time -l
- * measure child CPU and foreground admission during consolidation (<1s target).
- * Untraced mode requires exactly two retired inputs, one replacement, unchanged
- * HEAD and all original objects; report any >=20% CPU/allocation regression.
- * Node 26 V8 allocation counters are required in both modes. Copies, startup,
- * fixture registration and verification are outside measurement. Disk caches are
- * warm; this is owner-level APFS proof, not a cold Gateway/btrfs/agent-DB claim.
- * The owner never reads agent databases; a padded 35 GiB DB adds no exercised work.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash } from "node:crypto";
@@ -285,7 +263,6 @@ if (values.prepare) {
     const { withProjectCheckoutLifecycle } = await import("../../src/projects/project-checkout.js");
     const { captureOpenClawStateWorkerContext } =
       await import("../../src/state/openclaw-state-worker-context.js");
-    // Retain the old owner's env input when replaying an immutable baseline module.
     const checkoutOptions = {
       context: captureOpenClawStateWorkerContext({ env: process.env }),
       env: process.env,
@@ -309,7 +286,6 @@ if (values.prepare) {
       createdAt: 1,
       lastActiveAt: 1,
     });
-    // Warm state admission independently of the measured owner operation.
     await withProjectCheckoutLifecycle(clone, checkoutOptions, async () => {});
     assert(!(values.untraced && values.profile), "Untraced measurement cannot attach an inspector");
     const profiler = values.profile ? new Session() : undefined;
@@ -325,7 +301,6 @@ if (values.prepare) {
       requestedAt = 0;
     let packStarted = false;
     let acquiredDuringConsolidation = false;
-    // Watch the file itself: macOS directory FSEvents can coalesce past a short pass.
     const observer = values.untraced
       ? undefined
       : watch(marker, () => {

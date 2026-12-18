@@ -41,7 +41,7 @@ export async function identityFixture(
   );
   const row =
     surface === "sessions"
-      ? page.locator(".sessions-table tbody tr", { hasText: original.key })
+      ? page.locator(`.session-list .session-row[data-session-key="${original.key}"]`)
       : page.locator(`.sidebar-recent-session[data-session-key="${original.key}"]`);
   await row.waitFor({ state: "visible" });
   const replace = async (visibleName = row) => {

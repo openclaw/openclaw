@@ -2,7 +2,6 @@ import { For } from "solid-js";
 import { stripShellPreamble } from "../../../../../src/agents/tool-display-exec-shell.js";
 import { commandPreview } from "./chat-tool-row-presentation.ts";
 
-/** Detailed shell formatting loads with the command renderer, never chat boot. */
 export function shellCommandPreview(command: string): string {
   return commandPreview(stripShellPreamble(command).command || command);
 }
@@ -12,7 +11,6 @@ type CommandToken = { text: string; cls: "name" | "flag" | "str" | "num" | "op" 
 const COMMAND_HIGHLIGHT_MAX_CHARS = 2_000;
 const COMMAND_OP_CHARS = new Set(["|", ";", "&", "<", ">"]);
 
-/** Small shell-ish tokenizer for display colors only; never used for execution. */
 function tokenizeCommand(command: string): CommandToken[] {
   const tokens: CommandToken[] = [];
   let index = 0;

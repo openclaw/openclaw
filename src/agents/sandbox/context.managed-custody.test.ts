@@ -90,7 +90,6 @@ it.skipIf(process.platform === "win32")(
       path.join(template, "pnpm-workspace.yaml"),
       "packageImportMethod: clone-or-copy\nverifyDepsBeforeRun: false\n",
     );
-    // Translate the container namespace into private host paths, preserving store identity.
     const guestEnv = (env: Record<string, string>) =>
       Object.fromEntries(
         Object.entries(env).map(([key, value]) => [
@@ -105,7 +104,6 @@ it.skipIf(process.platform === "win32")(
           PATH: process.env.PATH,
           HOME: state.root,
           CI: "1",
-          // The runner provisions pnpm outside the isolated application HOME.
           COREPACK_HOME: process.env.COREPACK_HOME,
           COREPACK_ENABLE_NETWORK: "0",
           COREPACK_DEFAULT_TO_LATEST: "0",
@@ -323,7 +321,6 @@ it.each(["agent", "session", "shared"] as const)(
       `agent:main:principal:${hashTextSha256(id).slice(0, 32)}:workspace:${hashTextSha256(workspaceDir).slice(0, 32)}`,
     );
     expect(second).toEqual(first);
-    // Of 14 sessions, only the two profile sessions may share resources.
     for (const key of ["scopeKey", "workspaceDir"] as const) {
       expect.soft(new Set(allLayouts.map((layout) => layout[key])).size, key).toBe(13);
     }

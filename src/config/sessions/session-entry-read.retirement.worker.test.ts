@@ -13,7 +13,6 @@ test.for(["refusal", "eviction"] as const)(
     const { database, options, sessionKey, input: readInput } = store;
     const entry = { sessionId: "ordered-retirement-session", updatedAt: 1 };
     writeSessionEntry(database, sessionKey, entry);
-    // The test owns worker settlement, so discard the write's retained row facts.
     sessionChanges.invalidate({ sessionKey, storePath: database.path, factsInvalidated: true });
     let following: Promise<string> | undefined;
     let reads = 0;

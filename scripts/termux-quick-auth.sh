@@ -1,9 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/bash
-# Quick Auth Check - Minimal widget for Termux
-# Place in ~/.shortcuts/ for Termux:Widget
-#
-# One-tap: shows status toast
-# If expired: directly opens auth URL
+
+
+
+
+
 
 SERVER="${OPENCLAW_SERVER:-openclaw-host}"
 

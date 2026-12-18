@@ -50,7 +50,6 @@ describe("native plugin generation interop", () => {
           hosts[i] = replacement;
           expect(replacement.load("entry.cjs")).toMatchObject({ value: 42 });
         }
-        // The SDK and capture dispatcher each install at most one process hook.
         expect(boot).toBeLessThanOrEqual(2);
         expect(register.mock.calls.filter(([hooks]) => hooks.resolve)).toHaveLength(boot);
       } finally {
@@ -353,7 +352,6 @@ describe("native plugin generation interop", () => {
       const second = current.read();
       const results = Promise.all([first, second]);
       void results.catch(() => {});
-      // Let the second import reach the in-flight module before completing its dependency.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -717,7 +715,6 @@ describe("native plugin generation interop", () => {
         expect(entry.value).toBe(importedValue);
         expect(entry.reexported).toBe(importedValue);
         expect(entry.namespace.default).toBe(importedValue);
-        // Method results expose native namespaces; exported members are instance-bound views.
         const namespace = entry.readNamespace();
         expect(await entry.lazy()).toBe(namespace);
         if (first) {

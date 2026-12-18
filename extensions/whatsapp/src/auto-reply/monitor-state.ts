@@ -12,7 +12,7 @@ const LIFECYCLE_BY_HEALTH_STATE = {
   reconnecting: "recovering",
   conflict: "blocked",
   "logged-out": "blocked",
-  stopped: "blocked", // Retry exhaustion is terminal; manual stops bypass this mapping.
+  stopped: "blocked",
 } satisfies Record<WebChannelHealthState, NonNullable<WebChannelStatus["lifecycle"]>>;
 
 function isTerminalHealthState(healthState: WebChannelHealthState | undefined): boolean {

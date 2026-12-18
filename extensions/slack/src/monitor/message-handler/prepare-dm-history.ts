@@ -78,7 +78,6 @@ export async function resolveSlackDmHistoryContext(params: {
         ),
       ),
     ];
-    // Match thread history's bounded lookups; repeated authors share one request.
     const users = await runTasksWithConcurrency({
       tasks: userIds.map((userId) => async () => {
         const user = await params.ctx.resolveUserName(userId, params.eventScope);

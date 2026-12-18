@@ -5,21 +5,14 @@ import {
   longestDsmlTokenPrefixSuffixLength,
 } from "./deepseek-dsml-grammar.js";
 
-/**
- * DeepSeek DSML streaming text filter.
- * Removes provider-emitted DSML tool markup while buffering split tag prefixes
- * across streamed chunks.
- */
 const DSML_OPEN_TOKENS = [
   ...DEEPSEEK_DSML_TOOL_OPEN_TOKENS,
   ...DEEPSEEK_DSML_MARKERS.map((marker) => `<${marker}tool_use_error>`),
 ];
 const MAX_OPEN_TOKEN_LEN = Math.max(...DSML_OPEN_TOKENS.map((token) => token.length));
 
-/** Create an incremental text filter that strips DeepSeek DSML tool blocks. */
 export function createDeepSeekTextFilter() {
   let buffer = "";
-  // Only the matching delimiter and kind may end the block being suppressed.
   let closeToken: string | undefined;
 
   const consume = (final: boolean): string[] => {
@@ -38,8 +31,6 @@ export function createDeepSeekTextFilter() {
           closeToken = undefined;
           continue;
         }
-        // Keep a suffix that could still become a closing tag once the next
-        // streamed chunk arrives; on final flush, drop the unterminated block.
         const keep = final ? 0 : Math.min(buffer.length, closeToken.length - 1);
         buffer = buffer.slice(buffer.length - keep);
         if (final) {

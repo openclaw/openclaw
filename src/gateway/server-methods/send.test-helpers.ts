@@ -10,7 +10,6 @@ import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import {
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
-  type AgentRuntimeMessageActionContext,
 } from "../message-action-turn-capability.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -32,7 +31,6 @@ export function messageActionClientForTests(
       agentId: identity.agentId,
       runId: identity.operationalRunInstance.runId,
       sessionKey,
-      expiresWithRun: true,
     });
     identity.messageActionContext = { ...identity.messageActionContext, turnCapability };
     onTestFinished(() => {
@@ -58,7 +56,7 @@ export function resolveAgentIdFromSessionKeyForTests(params: {
 
 function messageActionContextFromSessionKeyForTests(
   sessionKey: string,
-): AgentRuntimeMessageActionContext {
+): NonNullable<AgentRuntimeIdentity["messageActionContext"]> {
   const [provider, peerKind, ...peer] = sessionKey.split(":").slice(2);
   const peerId = peer.join(":");
   const currentChatType: "direct" | "group" | "channel" | undefined =

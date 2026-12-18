@@ -65,7 +65,6 @@ export function createSubagentSweeperHarness(
               if (command.type !== "subagents.persistChanges") {
                 return execute(owner, (scope) => scope.execute(command, executeOptions), options);
               }
-              // Scheduling tests exercise publication through the real owner; native CAS has worker coverage.
               await acknowledgeMockSubagentRegistryWrite(
                 options?.createAdmission,
                 command.input.writeId,
@@ -104,6 +103,7 @@ export function createSubagentSweeperHarness(
     cleanupCollectorLaunchResources: vi.fn(async () => true),
     retireSupersededRun: vi.fn(),
     retireObligations: vi.fn(async () => {}),
+    detachRequester: vi.fn(async () => {}),
     getRunsForChildSession: childLookup,
     getRunsForCollectorGroup: collectorLookup,
   });

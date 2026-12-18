@@ -56,11 +56,9 @@ function createActiveRun(...[sessionKey, options]: Parameters<typeof createUnsco
   });
 }
 
-// Every visible run here stands for a started producer, which saves its own stopped partial.
 const armedRuns = new WeakMap<object, RpcSourceRef[]>();
 function createChatAbortContext(overrides: Parameters<typeof createUnarmedContext>[0] = {}) {
   const context = createUnarmedContext(overrides);
-  // Queued input never started, so it has no producer.
   const started = [...(overrides.sources ?? [])].filter(([, entry]) => entry.input.claim);
   for (const [runId, entry] of started) {
     armTestProducer(context, runId, entry);
@@ -149,7 +147,7 @@ async function stop(
 ) {
   const respond = vi.fn();
   await handleDirectExternalChatSend({
-    params: { message: "stop", idempotencyKey: "stop", ...params },
+    params: { message: "/stop", idempotencyKey: "stop", ...params },
     respond,
     context: context as never,
     req: {} as never,
@@ -543,7 +541,7 @@ describe("chat abort transcript persistence", () => {
     expect(findMessageWithIdempotencyKey(lines, "run-finalizing:assistant")).toBeUndefined();
   });
 
-  it("plain stop aborts raw-alias runs for the same backing session", async () => {
+  it("explicit stop aborts raw-alias runs for the same backing session", async () => {
     const { sessionId } = await createTranscriptFixture();
     const runId = "run-stop-raw-alias";
     const active = createActiveRun("alias-main", { sessionId });
@@ -641,7 +639,6 @@ describe("chat abort transcript persistence", () => {
             ...(exact && !legacy ? { runId: "run-work-global" } : {}),
           },
           respond,
-          // Owner routing is under test; these runs record no owner, which only an admin may stop.
           { connect: { scopes: ["operator.admin"] } } as never,
         );
       } finally {

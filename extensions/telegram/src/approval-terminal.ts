@@ -37,8 +37,6 @@ function truncateDetail(value: string): string {
 }
 
 function truncateApprovalId(value: string): string {
-  // Approval ids may contain path-safe Unicode that is still unsafe as a chat line.
-  // JSON escaping keeps the receipt single-line without changing ordinary ids.
   return truncateApprovalText(
     JSON.stringify(value).slice(1, -1),
     TELEGRAM_APPROVAL_ID_MAX_CHARS,
@@ -62,7 +60,6 @@ function appendApprovalSubject(
   }
 }
 
-/** Render the canonical first-answer result returned to a Telegram callback surface. */
 export function buildTelegramCanonicalApprovalTerminalText(params: {
   result: ApprovalResolveResult;
   fallbackApprovalId: string;
@@ -97,7 +94,6 @@ export function buildTelegramCanonicalApprovalTerminalText(params: {
   return finalizeTerminalText(lines);
 }
 
-/** Render a truthful receipt for a legacy callback without a canonical snapshot. */
 export function buildTelegramLegacyApprovalTerminalText(params: {
   approvalId: string;
   decision?: "allow-once" | "allow-always" | "deny";
@@ -119,12 +115,10 @@ export function buildTelegramLegacyApprovalTerminalText(params: {
   return finalizeTerminalText(lines);
 }
 
-/** Render a neutral terminal receipt for malformed callbacks in the reserved namespace. */
 export function buildTelegramInvalidApprovalTerminalText(): string {
   return "ℹ️ Approval action unavailable\nThis button is invalid or no longer actionable.";
 }
 
-/** Render a canonical native resolved event while retaining safe request context. */
 export function buildTelegramNativeResolvedApprovalText(view: ResolvedApprovalView): string {
   if (view.approvalKind === "system-agent") {
     return buildSystemAgentApprovalResolvedText({
@@ -143,7 +137,6 @@ export function buildTelegramNativeResolvedApprovalText(view: ResolvedApprovalVi
   return finalizeNativeApprovalText(view, lines);
 }
 
-/** Render a canonical native expiration event while retaining safe request context. */
 export function buildTelegramNativeExpiredApprovalText(view: ExpiredApprovalView): string {
   if (view.approvalKind === "system-agent") {
     return "⏱️ OpenClaw change expired. No change was made.";

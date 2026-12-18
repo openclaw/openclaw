@@ -12,6 +12,8 @@ import {
   InvalidDeliveryReceiptError,
   parseHandleEpoch,
   PipelineError,
+  ProtocolError,
+  signReceipt,
   type AuditStore,
   type GuardAdapter,
   type ReplayStore,
@@ -40,7 +42,6 @@ import type {
   ReefRejectionRecovery,
 } from "./types.js";
 
-/** Reserves a protocol-valid id before recipient-visible Reef delivery starts. */
 export const prepareReefMessageId = createMonotonicUlidFactory();
 
 const operationHandler = {
@@ -48,7 +49,6 @@ const operationHandler = {
   exportName: "runReefOutboundOperation",
 };
 
-/** Local policy or trust rejection that is safe to retire without retrying. */
 class ReefOutboundRejectedError extends Error {
   constructor(message: string) {
     super(message);
@@ -94,8 +94,6 @@ export function isPermanentReefOutboundRejection(error: unknown): boolean {
   if (error.stage === "deterministic" || error.reviewOutcome === "denied") {
     return true;
   }
-  // Guard transport/model failures use the explicit guard_failure category and
-  // may recover. An admitted policy denial is final until the owner intervenes.
   return (
     error.stage === "guard" &&
     error.verdict?.decision === "deny" &&
@@ -104,8 +102,6 @@ export function isPermanentReefOutboundRejection(error: unknown): boolean {
 }
 
 export class ReefMessageFlow {
-  // Entry ids whose last processing outcome parked (pending review, guard
-  // outage): their re-polls skip the duplicate durable read observation.
   private readonly parkedEntries = new Map<
     string,
     | { envelopeHash: string; policyVersion: string; expiresAt: number; assertCurrent: () => void }
@@ -180,8 +176,6 @@ export class ReefMessageFlow {
       signal?.throwIfAborted();
       state.assertCurrent();
     };
-    // The host captures one physical source and plugin generation synchronously.
-    // A recovery from another source cannot be combined with current audit/review owners.
     const operation = state.peers.createOperation!<ReefOutboundOperations>(
       [state.peers, state.deliveries, audit.head, audit.migration, audit.entries, reviews.store],
       operationHandler,
@@ -288,8 +282,6 @@ export class ReefMessageFlow {
       if (!envelope) {
         throw new Error("Reef outbound state recorded without a sealed envelope");
       }
-      // Guard/review/encryption may reject safely. Mark ambiguity only at the
-      // relay boundary, after the exact delivery binding has committed.
       await onPlatformSendDispatch?.();
       signal?.throwIfAborted();
       await transport.sendEnvelope(peer, envelope, signal, () => {
@@ -308,8 +300,6 @@ export class ReefMessageFlow {
       return [];
     }
     const rejections: ReefDeliveryRejection[] = [];
-    // A parked entry is re-polled every reconcile interval; one durable read
-    // observation per park keeps the audit chain from filling with retries.
     const unreadIds = entries.map((entry) => entry.id).filter((id) => !this.parkedEntries.has(id));
     let read: ReefAuditAppendEvent | undefined =
       unreadIds.length > 0
@@ -372,8 +362,6 @@ export class ReefMessageFlow {
       throw error;
     }
     if (!settlement) {
-      // No delivery effects precede quarantine. A failed group leaves the cursor
-      // unadvanced so the next attempt records both observations together.
       return this.quarantineReceipt({ peer, id }, read);
     }
     if (read) {
@@ -391,15 +379,6 @@ export class ReefMessageFlow {
         return undefined;
       }
       if (receipt.status === "accepted") {
-        // The owner was told this send looked undelivered; close that loop so
-        // silence after an overdue notice always means "still undelivered".
-        // Notify before consuming the binding: a failed dispatch leaves the
-        // record for the retried receipt, while a duplicate enqueue stays
-        // deduped by its context key. Skip conflicted records — the rejection
-        // notice path owns their follow-up. A rejection cannot appear during
-        // this await: receipts are the only rejection writer and the inbox
-        // dispatches entries strictly serially (ReefInboxConnection.serialize),
-        // so this snapshot stays authoritative until the consume below.
         if (delivery.overdueNotifiedAt !== undefined && !delivery.rejection) {
           this.options.authoritySignal?.throwIfAborted();
           settlement.assertCurrent();
@@ -437,8 +416,6 @@ export class ReefMessageFlow {
     entry: Pick<InboxEntry, "peer" | "id">,
     read?: ReefAuditAppendEvent,
   ): Promise<undefined> {
-    // A peer-protocol violation must not poison the relay cursor. Keep any
-    // outbound binding intact so a later valid receipt can still complete it.
     const invalid = {
       type: "invalid_delivery_receipt",
       payload: { id: entry.id, peer: entry.peer },
@@ -523,14 +500,8 @@ export class ReefMessageFlow {
         await this.options.transport.acknowledge(relayPeer, envelope.id, error.receipt);
         return;
       }
-      // Parked outcomes are domain states, not transport failures: the message
-      // stays un-acked at the relay and the next inbox poll re-attempts it.
-      // Pending reviews wait for the owner; guard_failure waits out a provider
-      // outage. Neither may tear down the inbox socket or reject the peer.
       if (error instanceof PipelineError && isParkedInboundPipelineError(error)) {
         if (pendingReview) {
-          // The review owner invalidates this fact on mutation. Unchanged polls
-          // need neither a replay claim nor another review/trust read.
           this.parkedEntries.set(entryId, {
             envelopeHash: sha256Hex(canonicalBytes(envelope)),
             policyVersion,
@@ -541,14 +512,34 @@ export class ReefMessageFlow {
         throw new ReefInboxEntryParkedError(error.message);
       }
       if (isPluginStateCapacityError(error)) {
-        // Shared replay state is at capacity. Park instead of tearing down the
-        // shared inbox: the entry stays un-acked at the relay and re-polls
-        // without head-of-line blocking entries from other peers.
         throw new ReefInboxEntryParkedError(
           "Reef replay state is at capacity; entry parked for retry",
         );
       }
-      throw error;
+      if (!isUndeliverable(error, envelope.ts)) {
+        throw error;
+      }
+      // Bounce mail that can never open so the sender learns and later mail keeps flowing.
+      const envelopeHash = sha256Hex(canonicalBytes(envelope));
+      const entry = await this.options.audit.appendEvent("inbox_undeliverable", {
+        id: envelope.id,
+        peer: relayPeer,
+        code: error.code,
+        envelopeHash,
+      });
+      const receipt = signReceipt(
+        {
+          id: envelope.id,
+          bodyHash: envelopeHash,
+          auditHead: entry.entryHash,
+          status: "rejected",
+          category: "undeliverable",
+        },
+        recipientSigningSecretKey,
+      );
+      await this.options.audit.appendEvent("receipt", { id: envelope.id, receipt });
+      await this.options.transport.acknowledge(relayPeer, envelope.id, receipt);
+      return;
     }
     if (!result.body || (await this.options.delivered.status(envelope.id)) === "delivered") {
       await this.options.transport.acknowledge(relayPeer, envelope.id, result.receipt);
@@ -578,8 +569,6 @@ export class ReefMessageFlow {
       await this.options.delivered.confirm(envelope.id);
     } catch (error) {
       if (isPluginStateCapacityError(error)) {
-        // Failed confirm means no delivered marker persisted, so the re-poll
-        // re-ingests the entry instead of unwinding the shared inbox.
         throw new ReefInboxEntryParkedError(
           "Reef delivered-marker store is at capacity; entry parked for retry",
         );
@@ -616,8 +605,24 @@ function isParkedInboundPipelineError(error: PipelineError): boolean {
   );
 }
 
-// PluginStateStoreError is not part of the plugin SDK import surface; its
-// stable error code identifies bounded-store capacity exhaustion (reject-new).
+// Retrying cannot open these. Future-dated mail (clock skew) and replay races stay retryable.
+function isUndeliverable(error: unknown, ts: number): error is ProtocolError {
+  if (!(error instanceof ProtocolError)) {
+    return false;
+  }
+  switch (error.code) {
+    case "bad_signature":
+    case "wrong_recipient":
+    case "too_large":
+    case "malformed":
+      return true;
+    case "expired":
+      return ts * 1000 < Date.now();
+    default:
+      return false;
+  }
+}
+
 function isPluginStateCapacityError(error: unknown): boolean {
   return (
     error instanceof Error &&

@@ -121,6 +121,7 @@ struct ChatImageProcessorTests {
 
         #expect(max(dimensions.width, dimensions.height) <= ChatImageProcessor.maxLongEdgePx)
         #expect(abs((Double(dimensions.width) / Double(dimensions.height)) - (4000.0 / 3000.0)) <= 0.02)
+        #expect(output.count <= ChatImageProcessor.maxPayloadBytes)
     }
 
     @Test func `resizes portrait long edge to upload limit`() throws {
@@ -147,13 +148,6 @@ struct ChatImageProcessorTests {
         let dimensions = try #require(self.dimensions(for: output))
 
         #expect(max(dimensions.width, dimensions.height) <= 400)
-    }
-
-    @Test func `output fits payload budget`() throws {
-        let source = try self.syntheticJPEG(width: 4000, height: 3000)
-        let output = try ChatImageProcessor.processForUpload(data: source)
-
-        #expect(output.count <= ChatImageProcessor.maxPayloadBytes)
     }
 
     @Test func `rejects non image data`() {

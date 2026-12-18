@@ -60,7 +60,6 @@ async function admit(sessionCtx: TemplateContext, owners: readonly string[] = ow
     cfg: owners.length ? { commands: { ownerAllowFrom: [...owners] } } : {},
     commandAuthorized: false,
   });
-  // Match get-reply-run-execute: retain admission on the queued run; rendering has no owner config.
   const followup = createFollowupRun({
     senderId: sessionCtx.SenderId,
     senderE164: sessionCtx.SenderE164,
@@ -122,7 +121,6 @@ describe("provider failures in configured shared rooms", () => {
           model: "gpt-5.5",
           profileId,
           status: 402,
-          // A saved login's cooldown is not a promise about a billing recovery.
           soonestCooldownExpiry: resetAt,
         }),
       cause: billing,
@@ -199,7 +197,6 @@ describe("provider failures in configured shared rooms", () => {
         { isError: true, text: "⚠️ Tool returned HTTP 503" },
         { nonTerminalToolErrorWarning: true },
       );
-      // The error-only overload case exercises the legacy formatter that can replace the whole batch.
       const siblings = overloaded ? [warning] : [{ text: "Earlier answer" }, warning];
       const followupRun = await admit(ctx);
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
@@ -229,18 +226,22 @@ describe("provider failures in configured shared rooms", () => {
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
       if (ctx === room || ctx === dm) {
-        expect(notice?.text).toBe(originalText);
+        expect(notice?.text).toBe(
+          ctx === dm ? originalText : originalText?.split("\n\nError details: ")[0],
+        );
         return;
       }
       expect(notice?.text).toMatch(
         overloaded ? /AI service is busy/iu : /AI service couldn’t complete/iu,
       );
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
-      expect(notice?.text).not.toMatch(privateLabels);
+      const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
+      expect(copy).not.toMatch(privateLabels);
+      expect(detail).toBeUndefined();
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {
-        expectMemberNotice(notice?.text);
+        expectMemberNotice(copy);
         expect(notice?.text).not.toContain("Models");
       }
       if (overloaded) {
@@ -374,7 +375,6 @@ describe("provider failures in configured shared rooms", () => {
     );
     expectMemberNotice(payload.text);
     expect(payload.text).toMatch(/rate.limit|limit|too many requests/iu);
-    // ICU versions differ in the separator between the date and time.
     expect(payload.text).toMatch(/Jan(?:uary)? 1, 2099\D+10:00(?::00)?\sAM (?:EST|GMT-5)/iu);
   });
 
@@ -537,7 +537,9 @@ describe("provider failures in configured shared rooms", () => {
         ],
       });
       const { text } = await replyTo(chain);
-      expect(text).toMatch(/context|too (?:large|long)/iu);
+      expect(text).toBe(
+        "⚠️ This chat has more information than the model can accept at once. If your message is long, try a shorter version.",
+      );
       expect(text).not.toMatch(/billing|sign in|credit/iu);
     },
   );

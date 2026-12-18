@@ -669,10 +669,9 @@ async fn node_protocol_fallback_uses_fresh_legacy_connect_material_and_recovers_
 #[tokio::test]
 async fn duplex_runtime_routes_ordered_input_and_progress() {
     let fixture = lifecycle_fixture();
-    let server_fixture = fixture.clone();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(serve_duplex_runtime(listener, server_fixture));
+    let server = tokio::spawn(serve_duplex_runtime(listener, fixture));
 
     let runtime = CommandRuntime::builder()
         .capability("example")

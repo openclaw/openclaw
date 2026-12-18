@@ -1,12 +1,3 @@
-// Gateway e2e proof: real delivery routes change approval response behavior.
-//
-// Without turn-source fields: plugin.approval.request expires immediately with
-// {decision: null} because there is no approval client and no turn-source route.
-//
-// With a connected approval-capable client: the approval stays alive and
-// returns {status: "accepted"} because it has a real delivery route.
-//
-// This test runs against a real gateway server with no Telegram required.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,7 +9,7 @@ import {
   parseApprovalRequestedEvent,
   resolveApprovalRequest,
 } from "../../../ui/src/app/exec-approval.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { clearSessionStoreCacheForTest } from "../../config/sessions/store-writer-state.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
@@ -189,8 +180,6 @@ describe("plugin.approval.request delivery routing (real gateway)", () => {
     );
     await server.startupSettled;
 
-    // No operator approval client; only a requester with write and approvals scopes.
-    // This is the state that triggers the no-route expiry in the unfixed code.
     requester = await connectGatewayClient({
       url,
       token,
@@ -224,21 +213,16 @@ describe("plugin.approval.request delivery routing (real gateway)", () => {
     await fs.rm(tempHome, { recursive: true, force: true, maxRetries: 5 }).catch(() => undefined);
     envSnapshot.restore();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
   });
 
-  // The E2E setup retires active plugins after each `it`, so each test owns a fresh Gateway.
   it("expires with decision:null when no turn-source route and no approval client", async () => {
-    // This is the bug: without turn-source fields, the gateway expires the record
-    // immediately (decision: null) because there is no delivery route.
     const result = await requester.request("plugin.approval.request", {
       pluginId: "test-plugin",
       title: "Confirm action",
       description: "Plugin wants to perform an action",
       twoPhase: true,
       timeoutMs: 10_000,
-      // No turnSourceChannel/turnSourceTo/turnSourceAccountId/turnSourceThreadId
     });
 
     expect(result).toMatchObject({ decision: null });
@@ -349,7 +333,6 @@ describe("plugin.approval.request delivery routing (real gateway)", () => {
       timeoutMs: 60_000,
     });
     const decided = createDeferredCore();
-    // The reviewer shares the helper's default test device identity with the tool caller.
     const reviewer = await connectGatewayClient({
       url,
       token,

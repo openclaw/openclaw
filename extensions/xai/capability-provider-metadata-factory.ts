@@ -87,8 +87,6 @@ export const DEFAULT_XAI_VIDEO_BASE_URL = "https://api.x.ai/v1";
 export const DEFAULT_XAI_VIDEO_MODEL = "grok-imagine-video";
 const XAI_VIDEO_15_MODEL = "grok-imagine-video-1.5";
 export const XAI_VIDEO_DEFAULT_TIMEOUT_MS = 600_000;
-// Classic text and reference-image generation accept these ratios:
-// https://docs.grok.com/developers/model-capabilities/video/generation#aspect-ratio
 export const XAI_VIDEO_ASPECT_RATIOS = new Set([
   "1:1",
   "16:9",
@@ -112,8 +110,12 @@ const XAI_CLASSIC_VIDEO_GENERATION_MODE = {
   supportsAspectRatio: true,
   aspectRatios: [...XAI_VIDEO_ASPECT_RATIOS],
 };
-// Clear the classic image-mode union when the submitted image is the first frame.
-const XAI_FIRST_FRAME_MODE = { enabled: true, supportsAspectRatio: false, aspectRatios: [] };
+const XAI_FIRST_FRAME_MODE = {
+  enabled: true,
+  supportsAspectRatio: false,
+  aspectRatios: [],
+  supportedImageRoles: ["first_frame"],
+};
 
 export function isXaiReferenceImageRole(role: string | undefined): boolean {
   return normalizeOptionalString(role)?.toLowerCase() === "reference_image";
@@ -139,6 +141,7 @@ const XAI_VIDEO_15_MODEL_IDS = new Set([
   XAI_VIDEO_15_MODEL,
   "grok-imagine-video-1.5-preview",
   "grok-imagine-video-1.5-2026-05-30",
+  "grok-imagine-video-1.5-lite",
 ]);
 
 export function isXaiVideo15Model(model: string | undefined): boolean {
@@ -169,6 +172,7 @@ export function createXaiVideoGenerationProviderMetadata(
         ...XAI_CLASSIC_VIDEO_GENERATION_MODE,
         enabled: true,
         maxInputImages: 7,
+        supportedImageRoles: ["first_frame", "reference_image"],
       },
       videoToVideo: {
         enabled: true,
@@ -192,6 +196,11 @@ export function createXaiVideoGenerationProviderMetadata(
 
 export type XaiRealtimeTranscriptionEncoding = "pcm" | "mulaw" | "alaw";
 
+export const XAI_TRANSCRIPTION_ENCODINGS = {
+  g711_ulaw: "mulaw",
+  g711_alaw: "alaw",
+} as const satisfies Record<string, XaiRealtimeTranscriptionEncoding>;
+
 function normalizeRealtimeTranscriptionEncoding(
   value: unknown,
 ): XaiRealtimeTranscriptionEncoding | undefined {
@@ -199,10 +208,13 @@ function normalizeRealtimeTranscriptionEncoding(
   if (!normalized) {
     return undefined;
   }
-  if (normalized === "ulaw" || normalized === "g711_ulaw" || normalized === "g711-mulaw") {
+  if (normalized === "g711_ulaw" || normalized === "g711_alaw") {
+    return XAI_TRANSCRIPTION_ENCODINGS[normalized];
+  }
+  if (normalized === "ulaw" || normalized === "g711-mulaw") {
     return "mulaw";
   }
-  if (normalized === "g711_alaw" || normalized === "g711-alaw") {
+  if (normalized === "g711-alaw") {
     return "alaw";
   }
   if (normalized === "pcm" || normalized === "mulaw" || normalized === "alaw") {
@@ -232,6 +244,10 @@ export function normalizeXaiRealtimeTranscriptionProviderConfig(
   };
 }
 
+export function resolveXaiTranscriptionLocality(): false | undefined {
+  return normalizeOptionalString(process.env.XAI_BASE_URL) ? undefined : false;
+}
+
 export function createXaiRealtimeTranscriptionProviderMetadata(
   context: Pick<
     PluginCapabilityCatalogHostContext,
@@ -244,7 +260,6 @@ export function createXaiRealtimeTranscriptionProviderMetadata(
     aliases: ["xai-realtime", "grok-stt-streaming"],
     autoSelectOrder: 25,
     resolveConfig: ({ rawConfig }) => normalizeXaiRealtimeTranscriptionProviderConfig(rawConfig),
-    // Retained for synchronous SDK consumers through 2026-12-31.
     isConfigured: ({ providerConfig, cfg }) =>
       Boolean(
         normalizeXaiRealtimeTranscriptionProviderConfig(providerConfig).apiKey ??
@@ -297,7 +312,6 @@ export function createXaiRealtimeVoiceProviderMetadata(
       supportsToolCalls: true,
       supportsSessionResumption: true,
     },
-    // Retained for synchronous SDK consumers through 2026-12-31.
     resolveConfig: ({ rawConfig }) => normalizeXaiRealtimeProviderConfig(rawConfig),
     isConfigured: ({ providerConfig, cfg, agentId }) => {
       const configApiKey = normalizeXaiRealtimeProviderConfig(providerConfig).apiKey;

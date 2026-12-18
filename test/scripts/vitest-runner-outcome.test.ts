@@ -115,8 +115,6 @@ it("settles a single E2E runtime before shared assets and readers", async () => 
   expect(lifecycle.spawn).toHaveBeenCalledOnce();
 });
 
-// Both public dispatch paths must reserve assertion exit 1 for a settled runner.
-// The process/worker mocks inject infrastructure failures, not assertion results.
 describe.each(["direct", "delegated"])("Vitest %s terminal classification", (entry) => {
   const args =
     entry === "direct"
@@ -339,7 +337,6 @@ describe("delegated numeric admission and first-native precedence", () => {
 
 describe("native Bun terminal classification", () => {
   beforeEach(() => {
-    // Mocked child completions do not own the Vitest worker's live IPC channel.
     if (process.channel) {
       vi.spyOn(process.channel, "unref").mockImplementation(() => {});
     }
@@ -427,6 +424,29 @@ const threeGroupPlan = {
     testFileCount: 1,
   })),
 };
+
+describe("extension batch inherited worker disposal", () => {
+  it.each([0, 1, 7, 143])("classifies cleanup failure after batch exit %s", async (code) => {
+    const descriptors = await import("../../scripts/lib/vitest-worker-descriptor.mts");
+    vi.spyOn(descriptors, "getVitestWorkerDescriptor").mockReturnValue({
+      directory: "/fixture/workers",
+    });
+    const failure = new Error("owned inherited worker cleanup failure");
+    lifecycle.dispose.mockRejectedValue(failure);
+    const listeners = [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+    const { runExtensionBatchPlan } = await import("../../scripts/test-extension-batch-run.mts");
+    await runVitestCli("test", async () => {
+      process.exitCode = await runExtensionBatchPlan(threeGroupPlan, {
+        env: environment,
+        runGroup: async () => code,
+      });
+    });
+    expect(process.exitCode).toBe(code <= 1 ? 2 : code);
+    expect(lifecycle.dispose).toHaveBeenCalledExactlyOnceWith({ interrupted: false });
+    expect(console.error).toHaveBeenCalledWith(failure);
+    expect([process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")]).toEqual(listeners);
+  });
+});
 
 describe.each(["delegated", "batch"])("%s scheduler exception outcomes", (entry) => {
   it.each([7, 143].flatMap((code) => [true, false].map((nativeFirst) => ({ code, nativeFirst }))))(

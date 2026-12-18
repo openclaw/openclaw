@@ -83,11 +83,9 @@ export function SessionDetailPanel(props: {
     const high = Math.max(start, end);
     const matches = range().matches;
     return entries().filter(({ log }) => {
-      // Keep undated entries visible; interval totals count dated entries separately.
       if (!(log.timestamp > 0)) {
         return true;
       }
-      // Log timestamps can be seconds or milliseconds.
       const timestamp = log.timestamp < 1e12 ? log.timestamp * 1000 : log.timestamp;
       return timestamp >= low && timestamp <= high && (!matches || matches(timestamp));
     });

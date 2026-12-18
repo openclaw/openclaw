@@ -45,7 +45,6 @@ it.for(["cancelled import", "failed import", "failed evidence", "cancelled close
       vi.doMock("vitest", () => ({
         expect,
         describe: (_name: string, body: () => void) => body(),
-        // Only the generation table is exercised; sibling bodies stay in their own suite.
         it: Object.assign(() => {}, {
           each: () => () => {},
           for:
@@ -100,7 +99,6 @@ it.for(["cancelled import", "failed import", "failed evidence", "cancelled close
           },
           doUnmock: (id: string) => {
             resets.push(released);
-            // Record premature reset without letting pre-fix code start real services.
             return released && vi.doUnmock(id);
           },
           restoreAllMocks: () => released && vi.restoreAllMocks(),
@@ -131,7 +129,6 @@ it.for(["cancelled import", "failed import", "failed evidence", "cancelled close
         if (fault === "cancelled import") {
           controller.abort(reason);
         }
-        // Vitest can start teardown while the cancelled body is still pending.
         let teardownDone = false;
         teardown = Promise.resolve(after()).then(() => (teardownDone = true));
         await setImmediate();

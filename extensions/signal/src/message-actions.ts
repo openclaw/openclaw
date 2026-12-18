@@ -34,8 +34,6 @@ export const signalMessageActions: ChannelMessageActionAdapter = {
     }
     return {
       actions: ["send", "react"],
-      // Group reactions name the reacted message's author. All-configured keeps
-      // them for Signal reactions advertised from bound or scheduled turns.
       schema: {
         actions: ["react"],
         visibility: "all-configured",

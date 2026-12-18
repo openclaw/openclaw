@@ -5,7 +5,6 @@ import type { ReplyPayload } from "../types.js";
 import type { SettledAgentTurn } from "./agent-runner-execution.types.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 
-/** Shared terminal facts keep foreground and queued automation delivery in agreement. */
 export function resolveAutomationReplyState(
   execution: SettledAgentTurn,
   params: {
@@ -26,6 +25,9 @@ export function resolveAutomationReplyState(
   const authoredSilence =
     successfulTerminal && result.meta?.terminalReply?.disposition === "silent";
   const pendingContinuation = hasPendingAutomationContinuation(result.meta);
+  if (successfulTerminal && pendingContinuation) {
+    opts?.onReplyPending?.();
+  }
   const automationNoChange =
     successfulTerminal &&
     !pendingContinuation &&
@@ -47,7 +49,6 @@ export function resolveAutomationReplyState(
   };
 }
 
-/** Reasoning can accompany an automation's deliverable result, never replace it. */
 export function retainAutomationReasoningWithFinal(payloads: ReplyPayload[]): ReplyPayload[] {
   return !payloads.some((payload) => payload.isError) &&
     payloads.some(

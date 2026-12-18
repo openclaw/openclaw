@@ -106,7 +106,6 @@ describe("Codex catalog worker transport", () => {
     }
     await outcome;
     if (!fails && !closing) {
-      // Recurring pages keep the replacement warm across minute-long idle gaps.
       for (let index = 2; index <= 3; index++) {
         vi.advanceTimersByTime(60_000);
         const next = harness.list();

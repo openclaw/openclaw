@@ -1,5 +1,3 @@
-// Source-child process tests launch real Node+tsx children and must not contend with
-// shared module graphs. Keep the owned list explicit so full and focused runs agree.
 export const cliProcessTestFiles = [
   "src/agents/agent-command-local.test.ts",
   "src/worker/native-worker.integration.test.ts",
@@ -19,7 +17,9 @@ export const cliProcessTestFiles = [
   "src/cli/acp-cli-exit.process.test.ts",
   "src/cli/agent-session-affinity.process.test.ts",
   "src/cli/agent-local-cold-start.process.test.ts",
+  "src/cli/agent-local-followup-exec.process.test.ts",
   "src/cli/agent-local-rpc-cleanup.process.test.ts",
+  "src/cli/agent-local-subagent-spawn.process.test.ts",
   "src/cli/capability-local-audio-path.process.test.ts",
   "src/cli/capability-web-output.process.test.ts",
   "src/cli/cli-process-child.test-helpers.test.ts",
@@ -70,7 +70,6 @@ export const cliProcessTestFiles = [
   "src/cli/cron-cli/cron-suppression.gateway.test.ts",
   "src/state/openclaw-database-verify.process.test.ts",
   "src/daemon/schtasks-process.windows.test.ts",
-  // These PostgreSQL conformance files boot real CLI processes under wall-clock guards.
   "src/gateway/server-database-engine-cron.postgres.test.ts",
   "src/infra/database-engine/config-preflight.postgres.test.ts",
   "src/infra/sqlite-readonly-worker.compile-cache.process.test.ts",

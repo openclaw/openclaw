@@ -10,7 +10,6 @@ import { captureSessionStoreReadTarget } from "./session-store-read-target.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import { getOwnedSessionTranscriptReader } from "./transcript-write-context.js";
 
-/** Resolve the physical session before write admission; reads thereafter use live host custody. */
 export async function prepareForeignLiveSessionPendingInputEntries(
   scope: SessionAccessScope & { sessionId: string },
   signal?: AbortSignal,
@@ -38,7 +37,6 @@ export async function prepareForeignLiveSessionPendingInputEntries(
   signal?.throwIfAborted();
   const sessionKey = resolveSqliteSessionKey(captured.sessionKey, resolved.agentId);
   const physical = await target?.resolve({ ...resolved, sessionKey });
-  // An uncreated store has no foreign custody; its path can still match later accepted input.
   reader?.assertCurrent();
   if (physical?.identity.key.startsWith("file:")) {
     await physical.assertReadCurrentAsync();

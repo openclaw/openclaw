@@ -38,7 +38,6 @@ function failPluginInspect(message: string, json: boolean | undefined): void {
 }
 
 function formatGlobalPluginDiagnostics(diagnostics: readonly PluginDiagnostic[]): string {
-  // Global discovery diagnostics also matter when the JSON result is an empty array.
   return diagnostics
     .filter(({ pluginId }) => !pluginId)
     .map(
@@ -78,8 +77,6 @@ export async function runPluginsInspectCommand(
   );
   const ownershipResolver = createInstalledPluginOwnershipResolver(metadataSnapshot.index);
   const resolveInstallRecord = (pluginId: string) => {
-    // Runtime child ids need the package owner's record; ambiguous ownership
-    // must not borrow provenance from an unrelated same-id install.
     const ownership = ownershipResolver.resolvePackage(pluginId);
     return ownership.ok ? ownership.value.installRecord : undefined;
   };

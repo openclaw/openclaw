@@ -86,12 +86,10 @@ export function createPendingLifecycleScheduler(params: {
         {
           runId: entry.runId,
           expectedEntry: entry,
-          // Yield or retry-start can commit after this timer fires, before terminal admission.
           recoveryCurrent: {
             prepare: async () => isCurrent(),
             isHostCurrent: isCurrent,
             onPublished: ({ execution, endedReason }) => {
-              // Deadline normalization can change a cancellation into this owner's timeout.
               publication = { execution, endedReason };
             },
           },

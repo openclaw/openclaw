@@ -18,7 +18,6 @@ describe.runIf(process.env.OPENCLAW_BROWSER_MCP_E2E === "1")("Chrome MCP frame l
             const frameUrl = "http://localhost:22222/frame";
             const pageUrl = "http://127.0.0.1:11111/labels";
             if (crossOrigin) {
-              // Adjacent backend IDs in separate renderers expose the MCP UID namespace collision.
               const collisionControls = fixture.controls(
                 16,
                 (index) => `<button aria-label="Identity ${index}"></button>`,

@@ -244,7 +244,10 @@ suite.define(() => {
 
       await gateway.setMethodResponse("sessions.catalog.list", result([]));
       await gateway.emitGatewayEvent("config.changed", {});
-      await page.getByRole("status").filter({ hasText: "No native CLI is available" }).waitFor();
+      await page
+        .getByRole("status")
+        .filter({ hasText: "No devices are listed for this CLI." })
+        .waitFor();
       expect(await destination.count()).toBe(0);
     },
   );

@@ -9,7 +9,6 @@ import { estimateAggregateUsageCostAsync } from "../utils/usage-format.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { hasBillableUsage, toDiagnosticUsage } from "./usage.js";
 
-/** Detached maintenance settles its own usage, never the foreground conversation's totals. */
 export async function emitInternalRunUsageDiagnostic(
   result: EmbeddedAgentRunResult,
   params: {

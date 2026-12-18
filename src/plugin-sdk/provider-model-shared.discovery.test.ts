@@ -52,6 +52,36 @@ function respondToDiscovery(requiredHeader?: string) {
 }
 
 describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
+  it("preserves explicit non-chat declarations alongside size without probing runtime props", async () => {
+    const parameterCount = 4_000_000_000;
+    const declarations = [
+      { capabilities: { chat: false } },
+      { model_type: "embedding" },
+      { inference: { chat: false } },
+      { capabilities: { chat: true } },
+      {},
+    ];
+    fetchWithSsrFGuard.mockResolvedValueOnce({
+      response: Response.json({
+        data: declarations.map((declaration, i) => ({
+          id: "opaque-" + i,
+          parameterCount,
+          ...declaration,
+        })),
+      }),
+      finalUrl: `${defaultBaseUrl}/models`,
+      release: async () => {},
+    });
+    const listing = await discover(id, {});
+    expect(listing).toMatchObject({
+      provider: { models: declarations.map((_, i) => ({ id: "opaque-" + i, parameterCount })) },
+    });
+    expect(
+      listing && "provider" in listing && listing.provider.models.map((m) => m.inference?.chat),
+    ).toEqual([false, false, false, undefined, undefined]);
+    expect(fetchWithSsrFGuard).toHaveBeenCalledOnce();
+  });
+
   it("lists advertised models using configured headers and request transport", async () => {
     const config: OpenClawConfig = {
       agents: { defaults: { models: { [`${id}/*`]: {} } } },

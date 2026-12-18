@@ -21,7 +21,6 @@ import {
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
-/** Read completed retained identities through the shared-state worker. */
 export async function listRetainedDeletedAgentIdsForCleanup(
   env: NodeJS.ProcessEnv,
 ): Promise<ReadonlySet<string>> {
@@ -58,12 +57,10 @@ function hasSqliteArtifacts(directory: string): boolean {
     if (!hasErrnoCode(error, "ENOENT")) {
       throw error;
     }
-    // A dangling directory is unavailable, rather than an empty legacy layout.
     return fs.lstatSync(directory, { throwIfNoEntry: false }) !== undefined;
   }
 }
 
-/** Recorded surviving owners can share retained files; directory-name inference cannot. */
 export function createAgentDatabaseDeletionClassifier(params: {
   env: NodeJS.ProcessEnv;
   retainedDeletions: AgentDeletionJournalDisposition;
@@ -99,7 +96,6 @@ export function createAgentDatabaseDeletionClassifier(params: {
                 (canonicalAgentFile && samePath(directory.path, recordedDirectory)),
             ),
           ];
-          // Only directory bindings or the canonical agents tree identify adjacent artifacts.
           const selectedByEnvironment =
             canonicalAgentFile &&
             [params.env.OPENCLAW_AGENT_DIR, params.env.PI_CODING_AGENT_DIR].some(
@@ -217,7 +213,6 @@ export function createRetainedAgentDatabaseMatcherFromSnapshot(
 ) {
   const agentDirectories = namespace !== "database" && namespace.kind === "agent-directory";
   if (!snapshot && namespace !== "database" && purpose === "maintenance") {
-    // Legacy inputs can predate SQLite; any surviving family still has unknown history.
     const unavailable =
       [resolveOpenClawStateSqlitePath(env), ...namespace.readDatabasePaths()].some(
         hasSqliteFileFamily,

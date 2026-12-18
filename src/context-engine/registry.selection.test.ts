@@ -319,7 +319,6 @@ describe("foreground admission", () => {
         expect(await listQuarantines()).toEqual([]);
         expect(log).not.toHaveBeenCalled();
         if (mode === "closed-scope") {
-          // The same registration remains usable by a fresh caller, without reactivation.
           const engine = await resolve();
           expect(configuredFactory).toHaveBeenCalledOnce();
           expect(fallbackFactory).not.toHaveBeenCalled();
@@ -392,7 +391,6 @@ describe("foreground admission", () => {
           await outcome.engine.dispose?.();
         }
         await resources.release();
-        // A rejected factory may still own cooperative descendants; admission joins them.
         expect(owner.hasPendingWork).toBe(true);
         expect(retired).not.toHaveBeenCalled();
         cleanupGate.resolve();
@@ -528,7 +526,6 @@ describe("quarantine health", () => {
     await withStateDirEnv("openclaw-context-engine-health-receipt-", async () => {
       await recordPersisted(makeQuarantine({ engineId: "other" }));
       await clearPersisted("lossless-claw", process.pid);
-      // Queue without awaiting: the clear must follow the accepted namespace write.
       const write = recordPersisted(makeQuarantine());
       await clearPersisted("lossless-claw", process.pid);
       await write;

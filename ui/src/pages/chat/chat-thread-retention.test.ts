@@ -9,7 +9,6 @@ import {
 } from "./chat-thread.ts";
 
 function hasLiveTarget(reference: WeakRef<object>): boolean {
-  // Keep JSC's dereferenced temporary out of the suspended async test frame.
   return reference.deref() !== undefined;
 }
 

@@ -1,14 +1,3 @@
-/**
- * Native MessageChannel cost of actor admission using synthetic Team-shaped entries.
- * Use --synthetic for a 32 KiB skills prompt without opening a database, or seed
- * --state-dir with team-shape-stress.ts and mock turns first; never pass live state.
- * node --import ./scripts/tsx.mjs scripts/perf/session-actor-admission-measure.ts \
- *   --synthetic --mode timing [--owner <baseline-command.ts>]
- * Repeat in alternating order with --mode allocation (collected objects included).
- * Setup reads one full actor snapshot outside measurement; 5,000 measured sends
- * exercise the production projection and native clone in one isolate. CPU includes
- * sender and receiver; this is owner transport cost, not whole-Gateway latency.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -37,7 +26,6 @@ assert(
   "Choose --synthetic or --state-dir <synthetic-state>",
 );
 assert(values.mode === "timing" || values.mode === "allocation");
-// Saved benchmark owners can still return their revision string in the snapshot.
 type Snapshot =
   | ReturnType<typeof projectSessionActorAuthority>
   | { target: SessionActorHotState["target"]; entryReference: string };

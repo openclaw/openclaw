@@ -14,7 +14,7 @@ How OpenClaw starts and reaches the Codex app-server, and every `appServer` fiel
 
 For ordinary harness turns, OpenClaw starts a managed Codex binary: a newer
 Codex you installed yourself, or the one shipped with the official plugin
-(currently `@openai/codex` `0.174.0`):
+(currently `@openai/codex` `0.178.0`):
 
 ```bash
 codex app-server --listen stdio://
@@ -29,10 +29,8 @@ when you intentionally want a different executable.
 ### Newer installed Codex
 
 New OpenAI models can require a newer Codex version than your OpenClaw release
-bundles. For GPT-6.2, [the issue report](https://github.com/openclaw/openclaw/issues/200972)
-cites Codex `0.166.0` as the minimum. Its successful test used `0.169.1`,
-so it does not establish the exact minimum. The current `0.174.0` bundle
-exceeds the reported minimum.
+bundles. [GPT-6.3 Astra](https://github.com/openai/codex/blob/58a34cdec07973026e933ce8ee6d436df11d22b9/codex-rs/models-manager/models.json#L4-L80)
+requires Codex `0.177.0` or newer. The bundled version meets that minimum.
 
 To get a newer compatible Codex between OpenClaw releases, install it on the
 Gateway host:
@@ -82,13 +80,16 @@ on `PATH` and uses it only when all of these hold:
 
 Otherwise OpenClaw uses the shipped binary. The Gateway logs one line with the
 chosen binary, its version, and the reason, for example
-`Codex app-server: using installed /usr/local/bin/codex 0.175.0 (newer than bundled 0.174.0)`
-or `Codex app-server: using bundled 0.174.0 (installed /usr/local/bin/codex 0.159.0 is not newer)`.
+`Codex app-server: using installed /usr/local/bin/codex 0.179.0 (newer than bundled 0.178.0)`
+or `Codex app-server: using bundled 0.178.0 (installed /usr/local/bin/codex 0.159.0 is not newer)`.
 
 If the selected Codex later fails to start, fails `initialize`, or reports
 another version (for example after an in-place upgrade), OpenClaw starts the
 shipped binary for that request before any thread or turn exists, logs one
-warning, and keeps using the shipped binary until the Gateway restarts. A
+warning, and keeps using the shipped binary until the Gateway restarts. A start
+that stops because its request was cancelled or became stale, such as a session
+change during a background activity recap, is not a failure and keeps the
+selected Codex. A
 Gateway restart repeats the selection, which picks up Codex installs, upgrades,
 and removals.
 
@@ -195,7 +196,7 @@ state, OpenClaw releases its subscription and waits for the app-server to unload
 the failed runtime. Retry your message after OpenClaw confirms the unload to
 continue the saved conversation.
 After the last subscriber leaves an idle thread, the server waits for
-`thread_unload_delay_secs`. Codex 0.174.0 defaults to 60 seconds and 0.164.0 to
+`thread_unload_delay_secs`. Codex 0.177.3 defaults to 60 seconds and 0.164.0 to
 30 minutes. The server can outlast OpenClaw’s check even with no other clients.
 If the thread stays loaded, check for other subscribers and confirm the previous
 turn’s outcome before retrying.
@@ -322,7 +323,7 @@ If the normal app-server runtime would be `danger-full-access`, enabling
 permission profile instead. Codex-managed network enforcement is sandboxed
 networking, so a full-access profile would not protect outbound traffic.
 
-The plugin ships stable Codex app-server `0.174.0` and prefers a newer
+The plugin ships stable Codex app-server `0.178.0` and prefers a newer
 installed Codex only under the rules in
 [Newer installed Codex](#newer-installed-codex). Explicit custom
 executables, remote app-servers, and macOS desktop binaries must report a

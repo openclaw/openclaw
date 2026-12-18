@@ -16,7 +16,6 @@ import {
 } from "./inference-runtime.test-support.js";
 import { prepareWorkerTurnModel } from "./worker-turn-model.js";
 
-// Capture the real implementation before setup replaces the module export with a spy.
 const prepareModelWithPolicy = prepareSimpleCompletionModel;
 
 const model: Model = {
@@ -54,7 +53,7 @@ async function modelFixture(
   });
   return Object.assign(lease, {
     runtime,
-    approve: (overrides: Partial<Approval> = {}) =>
+    approve: (overrides: Partial<Approval>) =>
       resolveApprovedWorkerModel({
         target: target(),
         modelRef: request().modelRef,
@@ -113,6 +112,26 @@ it.each(["wrong session", "revoked selection"] as const)(
     expect(runtime.prepareModel).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  { allow: [], modelId: "provider-catalog-only", approved: true },
+  {
+    allow: [`${request().modelRef.provider}/${logicalModel.id}`],
+    modelId: "known-but-unapproved",
+    approved: false,
+  },
+])("applies the agent model policy to $modelId", async ({ allow, modelId, approved }) => {
+  const policyConfig = {
+    ...requiredConfig(),
+    agents: { ...config.agents, defaults: { ...config.agents.defaults, modelPolicy: { allow } } },
+  };
+  await using fixture = await modelFixture({ config: policyConfig });
+  const result = await fixture.approve({
+    modelRef: { provider: request().modelRef.provider, model: modelId },
+  });
+  expect(result === undefined).toBe(!approved);
+  expect(fixture.runtime.prepareModel).toHaveBeenCalledTimes(approved ? 1 : 0);
+});
 
 it("approves a worker-local configured model without resolving Gateway credentials", async () => {
   await using fixture = await modelFixture(

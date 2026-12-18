@@ -6,7 +6,6 @@ import {
 } from "../infra/fs-safe-filesystem-worker.js";
 import { DEFAULT_POSIX_TMP_ROOT } from "../infra/tmp-openclaw-dir.js";
 
-/** Prefer workspace-owned scratch; read-only workspaces use the private temp owner. */
 export async function prepareAgentExecScratch(workspaceDir: string) {
   const reply = await runFsSafeFilesystemTask({
     type: "exec-scratch",

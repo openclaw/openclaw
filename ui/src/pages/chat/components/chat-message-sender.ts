@@ -30,6 +30,13 @@ export function isSourceOnlyUserGroup(
   );
 }
 
+export function isErrorCustomMessage(message: unknown): boolean {
+  const customType = asNullableRecord(message)?.customType;
+  return (
+    customType === "run-failed-before-reply" || customType === "cloud-workspace-recovery-failed"
+  );
+}
+
 export function resolveMessageGroupSenderLabel(
   group: Pick<MessageGroup, "role" | "sender" | "senderLabel" | "sourceClients"> & {
     messages: ReadonlyArray<{ message: unknown }>;
@@ -48,12 +55,7 @@ export function resolveMessageGroupSenderLabel(
     return messageClientSourcesLabel(group.sourceClients ?? []);
   }
   if (normalizedRole === "custom") {
-    const isError = group.messages.every(({ message }) => {
-      const customType = asNullableRecord(message)?.customType;
-      return (
-        customType === "run-failed-before-reply" || customType === "cloud-workspace-recovery-failed"
-      );
-    });
+    const isError = group.messages.every(({ message }) => isErrorCustomMessage(message));
     if (isError) {
       const isContention = group.messages.every(({ message }) => {
         const entry = asNullableRecord(message);

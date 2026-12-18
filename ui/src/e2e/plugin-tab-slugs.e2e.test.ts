@@ -89,7 +89,6 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat`);
       await openReports(page);
       await expectReports(page);
-      // A Gateway-advertised tab names the page by its label, not the generic "Plugin".
       await expect.poll(() => page.title()).toBe("Reports — OpenClaw");
     });
   });
@@ -173,7 +172,6 @@ suite.define(() => {
           )
           .toBe("scripts");
         await openReports(page);
-        // The first frame must receive the script policy without a corrective reload.
         const sandbox = await page.locator("openclaw-plugin-page iframe").getAttribute("sandbox");
         expect(sandbox?.split(/\s+/u)).toContain("allow-scripts");
         const frame = page.frameLocator("openclaw-plugin-page iframe");

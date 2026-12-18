@@ -5,7 +5,6 @@ export class ProviderCredentialsSavedError extends Error {
   }
 }
 
-/** A provider login committed credentials before its settings write failed. */
 export class ProviderAuthConfigApplyError extends ProviderCredentialsSavedError {
   constructor(cause: unknown) {
     super(

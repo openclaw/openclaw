@@ -25,7 +25,6 @@ beforeEach(() => {
   mocks.prepareLatestUpdateRestartSentinel.mockReset().mockResolvedValue(null);
 });
 
-// Post-attach orchestration keeps unrelated background discovery worker-free.
 vi.mock("../agents/session-dirs.js", () => ({
   resolveAgentSessionDirs: vi.fn(async () => []),
 }));

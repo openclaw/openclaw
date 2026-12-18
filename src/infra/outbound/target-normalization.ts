@@ -106,8 +106,6 @@ export function looksLikeTargetId(params: {
   const lookup = (params.plugin ?? resolveChannelPluginForTargetRead(params.channel))?.messaging
     ?.targetResolver?.looksLikeId;
   if (lookup) {
-    // Plugin heuristics win so provider-specific ids do not fall through to
-    // generic phone/mention checks.
     return lookup(params.raw, normalizedInput ?? params.raw);
   }
   return (
