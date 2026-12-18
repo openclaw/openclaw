@@ -79,6 +79,7 @@ import {
 import { readChannelOperatorRefusal, readVerifiedChannelRequester } from "../requester-profile.js";
 import type { RuntimeMsgContext } from "../templating.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
+import { resolveElevatedPermissions } from "./reply-elevated.js";
 import {
   captureInboundRequesterOrigin,
   resolveInboundConversationToolPolicy,
@@ -663,6 +664,10 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
   if (!refreshed.unavailableProfile && context.SenderName === refreshed.senderName) {
     return false;
   }
+  const { AgentId: agentId, Provider: provider } = context;
+  if (!agentId || !provider) {
+    throw new Error("Channel interaction lost its agent or provider before execution");
+  }
   const config = getSessionEventRuntimeConfig();
   const policies = (senderName?: string) => {
     const ctx = { ...context, SenderName: senderName };
@@ -670,16 +675,17 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
       sender: resolveSenderToolPolicy({
         ...captureInboundRequesterOrigin(ctx),
         config,
-        agentId: context.AgentId,
+        agentId,
       }),
       conversation: resolveInboundConversationToolPolicy({ ctx, config }),
+      elevated: resolveElevatedPermissions({ cfg: config, agentId, ctx, provider }).allowed,
     };
   };
   const current = policies(refreshed.senderName);
   if (!refreshed.unavailableProfile) {
     return !isDeepStrictEqual(current, policies(context.SenderName));
   }
-  const agent = context.AgentId ? resolveAgentConfig(config, context.AgentId) : undefined;
+  const agent = resolveAgentConfig(config, agentId);
   const keys = [
     ...Object.keys(agent?.tools?.toolsBySender ?? {}),
     ...Object.keys(config.tools?.toolsBySender ?? {}),

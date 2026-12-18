@@ -246,19 +246,25 @@ function interactionInputs(payload: Record<string, unknown>) {
   return payload.inputs.map((input) => requireRecord(input, "interaction input"));
 }
 describe("registerSlackInteractionEvents", () => {
-  it("acknowledges shortcuts and modals without accepting agent work on an unbound host", async () => {
+  it("refuses unbound shortcuts and modals until the channel owns capture", async () => {
     const { getShortcutHandler, submit, runtimeLog } = withActions(
       setupRegisteredInteractions({}, () => {
         Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
       }),
     );
-    expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining("follow-ups are disabled"));
     await getShortcutHandler()({ ack, body: shortcutBody() });
     expect(ack).toHaveBeenCalledOnce();
+    expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining("registered Slack channel"));
     await submit(modalView({ callback_id: "openclaw:routing_form" }, { userId: "U444" }), "U444");
     expect(ack).toHaveBeenCalledTimes(2);
     expect(captureInteraction).not.toHaveBeenCalled();
     expect(enqueueEvent).not.toHaveBeenCalled();
+    Object.assign(getSlackRuntime().system, {
+      captureChannelInteractionTargetV1: captureInteraction,
+    });
+    await getShortcutHandler()({ ack, body: shortcutBody() });
+    expect(captureInteraction).toHaveBeenCalledOnce();
+    expect(enqueueEvent).toHaveBeenCalledOnce();
   });
 
   it("routes global shortcuts to the actor's direct session", async () => {

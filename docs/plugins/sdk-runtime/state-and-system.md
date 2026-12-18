@@ -77,8 +77,8 @@ available for failed-open and process-exit cleanup.
     and Gateway ownership and rejects copied, fabricated, or revoked handles.
 
     Plugins cannot supply a sender to this API. For [Slack interactions](/channels/slack#interaction-permissions),
-    the host binds the verified sender during channel admission. The Slack
-    plugin skips the follow-up if the host lacks that support.
+    the host binds the verified sender to the target during channel
+    admission. OpenClaw refuses the follow-up without that binding.
 
     Event options require `agentId` and `sessionKey`; optional fields are
     `contextKey`, `idempotencyKey`, `deliveryContext`, `abortSignal`, `expectedTarget`, and

@@ -552,7 +552,7 @@ export function registerSlackBlockActionHandler(params: {
     });
     const route =
       agentText === undefined
-        ? await params.captureRoute?.(destination, {
+        ? await params.captureRoute(destination, {
             ctx: runtimeContext,
             eventScope,
             senderId: parsed.userId,
@@ -650,11 +650,13 @@ export function registerSlackBlockActionHandler(params: {
     if (!runtimeContext.isRuntimePolicyCurrent()) {
       return;
     }
-    if (!route) {
-      await respondEphemeral(
+    const reportRefusal = () =>
+      respondEphemeral(
         respond,
         "This action didn't reach the agent. Send your request as a message.",
       );
+    if (!route) {
+      await reportRefusal();
       return;
     }
     const teamId = args.context.teamId;
@@ -687,6 +689,11 @@ export function registerSlackBlockActionHandler(params: {
       route,
       contextParts.join(":"),
       runtimeContext.runtime.log,
+      () => {
+        if (runtimeContext.isInstallationCurrent() && runtimeContext.isRuntimePolicyCurrent()) {
+          void reportRefusal();
+        }
+      },
     );
     if (accepted && runtimeContext.isRuntimePolicyCurrent()) {
       await updateSlackLegacyBlockAction(actionContext);

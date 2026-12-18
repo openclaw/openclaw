@@ -283,7 +283,7 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      const route = await params.captureRoute?.(sessionRouting, {
+      const route = await params.captureRoute(sessionRouting, {
         ctx: runtimeCtx,
         eventScope,
         senderId: userId,

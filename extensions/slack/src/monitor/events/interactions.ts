@@ -23,9 +23,6 @@ export function registerSlackInteractionEvents(params: {
   params.ctx.app.shortcut(/.+/, async (args: SlackShortcutHandlerArgs) => {
     const { ack, body } = args;
     await ack();
-    if (!captureRoute) {
-      return;
-    }
     const runtimeContext = await params.ctx.readRuntimeContext();
     const eventScope = resolveSlackInteractionEventScope(runtimeContext, args, "shortcut");
     if (eventScope === null) {

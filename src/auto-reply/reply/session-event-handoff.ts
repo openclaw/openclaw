@@ -97,6 +97,10 @@ export { assertSessionEventTargetCurrent, captureSessionEventTargetForHost };
 export { combineSessionEventTargetsForHost } from "./session-event-target.js";
 export type { SessionEventReceipt, SessionEventTarget } from "./session-event-contract.js";
 
+export type InteractionExecution = {
+  readInteractionSenderName?: () => string | undefined;
+};
+
 const log = createSubsystemLogger("session-events");
 
 function wakeRouteMatchesOrigin(
@@ -669,6 +673,9 @@ export function enqueueSessionEventForHost(
       assertCurrent,
     });
     admittedContext = ctx;
+    const interactionExecution: InteractionExecution = readSessionEventInteraction(target)
+      ? { readInteractionSenderName: () => ctx.SenderName }
+      : {};
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);
     const requesterOrigin =
       !options.scheduledAutomation &&
@@ -744,6 +751,7 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          ...interactionExecution,
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId

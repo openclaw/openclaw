@@ -170,22 +170,28 @@ export type SlackInteractionEventRoute = Pick<SessionEventOptions, "agentId" | "
   Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
 
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
-  const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> =
-    getSlackRuntime().system;
-  const capture = system?.captureChannelInteractionTargetV1;
-  if (!capture) {
-    ctx.runtime.log?.(
-      "Slack interaction follow-ups are disabled. Use the Slack plugin bundled with this host for registered interaction capture.",
-    );
-    return undefined;
-  }
-  return captureSlackInteractionEventRoute.bind(undefined, capture, ctx.readRuntimeContext);
+  return captureSlackInteractionEventRoute.bind(
+    undefined,
+    getSlackRuntime(),
+    ctx.readRuntimeContext,
+  );
 }
 
 export type SlackInteractionCapture = ReturnType<typeof bindSlackInteractionCapture>;
 
+function assertRegisteredInteractionOwner(
+  system: PluginRuntime["system"],
+): asserts system is PluginRuntime["system"] & ChannelInteractionBindingV1 {
+  if (
+    !("captureChannelInteractionTargetV1" in system) ||
+    typeof system.captureChannelInteractionTargetV1 !== "function"
+  ) {
+    throw new Error("Only a registered Slack channel can capture interaction follow-ups");
+  }
+}
+
 async function captureSlackInteractionEventRoute(
-  capture: ChannelInteractionBindingV1["captureChannelInteractionTargetV1"],
+  runtime: PluginRuntime,
   readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
   route: Pick<SessionEventOptions, "agentId" | "sessionKey">,
   source: {
@@ -213,7 +219,8 @@ async function captureSlackInteractionEventRoute(
   const chatType = resolveSlackChatType(ingressChannelType);
   const conversationId = channelId ?? senderId;
   try {
-    const runtime = getSlackRuntime();
+    const system = runtime.system;
+    assertRegisteredInteractionOwner(system);
     const channelIngress = await resolveSlackCommandIngress({
       ctx,
       senderId,
@@ -255,7 +262,7 @@ async function captureSlackInteractionEventRoute(
       reply: { to: to ?? "" },
       message: { rawBody: "" },
     });
-    const expectedTarget = await capture(agentId, sessionKey, {
+    const expectedTarget = await system.captureChannelInteractionTargetV1(agentId, sessionKey, {
       context,
       reauthorize: async () => {
         if (!ctx.isInstallationCurrent()) {
@@ -319,6 +326,7 @@ export async function enqueueSlackInteractionEvent(
   route: SlackInteractionEventRoute,
   contextKey: string,
   log?: (message: string) => void,
+  onNotStarted?: () => void,
 ): Promise<boolean> {
   try {
     const receipt = getSlackRuntime().system.enqueueSessionEvent(
@@ -332,11 +340,23 @@ export async function enqueueSlackInteractionEvent(
     const accepted = await receipt.accepted;
     if (!accepted.ok) {
       log?.(`slack:interaction follow-up refused: ${accepted.error}`);
+      onNotStarted?.();
       return false;
     }
     void receipt.settled.then((outcome) => {
       if (outcome.status !== "completed") {
         log?.(`slack:interaction follow-up ${outcome.status}: ${outcome.error ?? "cancelled"}`);
+      }
+      if (
+        outcome.status === "failed" &&
+        !outcome.executionStarted &&
+        !outcome.delivered &&
+        !outcome.deliveryAttempted &&
+        !outcome.deliveryAmbiguous &&
+        !outcome.previouslyCommitted &&
+        !outcome.conversationResultCommitted
+      ) {
+        onNotStarted?.();
       }
     });
     return true;

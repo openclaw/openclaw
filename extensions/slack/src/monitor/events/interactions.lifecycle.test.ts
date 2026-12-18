@@ -93,21 +93,54 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
+  it.each(["before start", "after start", "after retirement", "after delivery"] as const)(
+    "limits private recovery to unstarted actions on the current installation (failure %s)",
+    async (phase) => {
+      const settled = createDeferred<Awaited<SessionEvent["settled"]>>();
+      enqueueSessionEventMock.mockReturnValueOnce({
+        id: "queued",
+        cancel: () => false,
+        accepted: Promise.resolve({ ok: true }),
+        settled: settled.promise,
+      });
+      const { app, ctx, getHandler } = setupInteractions();
+      await getHandler()({ ...interaction(), respond });
+      expect(app.client.chat.update).toHaveBeenCalledOnce();
+      expect(respond).not.toHaveBeenCalled();
+      ctx.isInstallationCurrent = () => phase !== "after retirement";
+      settled.resolve({
+        status: "failed",
+        executionStarted: phase === "after start",
+        delivered: phase === "after delivery",
+        error: "Profile unavailable",
+      });
+      await settled.promise;
+      if (phase !== "before start") {
+        expect(respond).not.toHaveBeenCalled();
+      } else {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          text: "This action didn't reach the agent. Send your request as a message.",
+          response_type: "ephemeral",
+          replace_original: false,
+        });
+      }
+      expect(app.client.chat.update).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each([false, true])(
     "refuses an unbound follow-up and offers recovery only for an unhandled button (handled: %s)",
     async (handled) => {
       const { getHandler, runtimeLog } = setupInteractions({}, () => {
         Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
       });
-      expect(runtimeLog).toHaveBeenCalledWith(
-        expect.stringContaining("registered interaction capture"),
-      );
       dispatchPluginInteractiveHandlerMock.mockResolvedValueOnce({
         matched: handled,
         handled,
         duplicate: false,
       });
       await getHandler()({ ...interaction(), respond });
+      expect(runtimeLog).toHaveBeenCalledWith(expect.stringContaining("registered Slack channel"));
       expect(ack).toHaveBeenCalledOnce();
       expect(capturePublicTarget).not.toHaveBeenCalled();
       expect(enqueueSessionEventMock).not.toHaveBeenCalled();

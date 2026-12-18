@@ -48,10 +48,14 @@ import {
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import * as dispatch from "../dispatch.js";
+import { runAgentTurnWithOutcome } from "./agent-runner-execution-outcome.js";
+import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
+import { resolveElevatedPermissions } from "./reply-elevated.js";
 import {
   captureInboundRequesterOrigin,
   resolveInboundConversationToolPolicy,
 } from "./reply-tool-authority-inbound.js";
+import { createQuietTypingSignaler } from "./reply.test-helpers.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 
 it.each([false, true])(
@@ -239,7 +243,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             },
           },
         },
-        tools: { toolsBySender: { "id:U1": { deny: ["write"] } } },
+        tools: {
+          toolsBySender: { "id:U1": { deny: ["write"] } },
+          elevated: { allowFrom: { slack: ["name:Cedar", "name:Willow"] } },
+        },
       };
       openOpenClawStateDatabase({ env });
       const publishOwners = async (owners: string[]) => {
@@ -335,8 +342,30 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
         .mockImplementation(async ({ ctx, cfg, replyOptions }) => {
           const execution = replyOptions?.internalEventExecution;
-          const capabilityProfile = await prepareConversationCapabilityProfile({
+          const sessionCtx = { ...ctx };
+          const elevated = resolveElevatedPermissions({
+            cfg: cfg ?? config,
+            ctx,
+            agentId: "main",
+            provider: channel,
+          });
+          const followupRun = createTestFollowupRun({
+            config: cfg ?? config,
+            internalEventExecution: execution,
+            sessionKey: ctx.SessionKey,
+            messageProvider: ctx.OriginatingChannel,
+            agentAccountId: ctx.AccountId,
+            senderId: ctx.SenderId,
+            senderName: ctx.SenderName,
             requesterOrigin: captureInboundRequesterOrigin(ctx),
+            bashElevated: {
+              enabled: elevated.enabled,
+              allowed: elevated.allowed,
+              defaultLevel: "off",
+            },
+          });
+          const capabilityProfile = await prepareConversationCapabilityProfile({
+            requesterOrigin: followupRun.run.requesterOrigin,
             config: cfg,
             agentId: "main",
             sessionKey: ctx.SessionKey,
@@ -359,7 +388,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 entries: {
                   main: {
                     ...config.agents?.entries?.main,
-                    tools: { toolsBySender: { "channel:slack:U1": { deny: ["read"] } } },
+                    tools: {
+                      toolsBySender: { "channel:slack:U1": { deny: ["read"] } },
+                      elevated: { allowFrom: { slack: ["name:Cedar"] } },
+                    },
                   },
                 },
               },
@@ -368,19 +400,56 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             execution?.assertCurrent?.();
           }
           await beforeShortcutStart?.();
-          await execution?.beforeStart?.();
-          execution?.onStarted?.("interaction-run");
-          starts.push({
-            ...attempt,
-            name: ctx.SenderName,
-            tools: projectConversationToolNames({
-              capabilityProfile,
-              toolNames: ["read", "write", "edit", "web_search"],
-              warn: (message) => {
-                throw new Error(message);
-              },
-            }),
-          });
+          const runId = `interaction-run-${attempts.length}`;
+          await runAgentTurnWithOutcome(
+            {
+              commandBody: ctx.Body ?? "",
+              sessionKey: ctx.SessionKey,
+              sessionCtx,
+              followupRun,
+              blockStreamingEnabled: false,
+              resolvedBlockStreamingBreak: "message_end",
+              resolvedVerboseLevel: "off",
+              typingSignals: createQuietTypingSignaler(),
+              blockReplyPipeline: null,
+              applyReplyToMode: (payload) => payload,
+              shouldEmitToolResult: () => false,
+              shouldEmitToolOutput: () => false,
+              pendingToolTasks: new Set(),
+              getActiveSessionEntry: () => undefined,
+            },
+            runId,
+            async () => {
+              execution?.onStarted(runId);
+              const { run } = followupRun;
+              starts.push({
+                ...attempt,
+                name: run.senderName,
+                requester: run.requesterOrigin?.senderName,
+                requesterAccount: run.requesterOrigin?.accountId,
+                sessionName: sessionCtx.SenderName,
+                elevated: run.bashElevated?.allowed,
+                tools: projectConversationToolNames({
+                  capabilityProfile,
+                  toolNames: ["read", "write", "edit", "web_search"],
+                  warn: (message) => {
+                    throw new Error(message);
+                  },
+                }),
+              });
+              return {
+                runId,
+                outcome: {
+                  kind: "settled",
+                  status: "ok",
+                  result: { payloads: [], meta: { durationMs: 0 } },
+                  resolved: { provider: "fixture", model: "fixture" },
+                  fallback: { exhausted: false, attempts: [] },
+                  autoCompactionCount: 0,
+                },
+              };
+            },
+          );
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         });
       await expect(capture(main, "U1", "asserted")).rejects.toThrow("verified channel interaction");
@@ -472,6 +541,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         { senderId: "U7", profileFailure: "nameless" },
         { senderId: "U9", global: true, initialName: "Ada" },
         { senderId: "U9", global: true, initialName: "Ada", refuse: true },
+        { senderId: "U1", initialName: "Cedar" },
+        { senderId: "U1", initialName: "Cedar", profileFailure: "ongoing", refuse: true },
       ];
       for (const { retire, refuse, ...profile } of scenarios) {
         const shortcut = instance.run(() =>
@@ -514,7 +585,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               `${profile.senderId} ${profile.profileFailure ?? profile.initialName ?? "recovered"}`,
             );
             if (profile.senderId === "U1") {
-              expect.soft(attempts.length - before).toBe(1);
+              expect.soft(attempts.length - before).toBe(profile.initialName === "Cedar" ? 2 : 1);
             }
           }
         } finally {
@@ -527,18 +598,41 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       profiles.set("U1", "Grace");
       await expectCompleted(byId(), "ID policy after rename");
       expect.soft(attempts.length - beforeRename).toBe(1);
-      expect(starts.slice(beforeRecovery)).toMatchObject([
+      expect.soft(starts.slice(beforeRecovery)).toMatchObject([
         { sender: "U5", roomPolicy: ["web_search"] },
         { sender: "U5", roomPolicy: ["web_search"] },
-        { sender: "U1", name: undefined, tools: ["write", "web_search"] },
+        {
+          sender: "U1",
+          name: undefined,
+          requester: undefined,
+          sessionName: undefined,
+          tools: ["write", "web_search"],
+        },
         { sender: "U5", name: "Ada", tools: ["read", "write", "edit"] },
         { sender: "U7", name: undefined, tools: ["read", "edit", "web_search"] },
         { sender: "U9", roomPolicy: undefined },
-        { sender: "U1", name: "Grace", tools: ["write", "web_search"] },
+        { sender: "U1", name: "Ada", requester: "Ada", elevated: false },
+        {
+          sender: "U1",
+          name: "Grace",
+          requester: "Grace",
+          requesterAccount: accountId,
+          sessionName: "Grace",
+          tools: ["write", "web_search"],
+        },
       ]);
       const missing = await capture(main, "U4");
       profiles.delete("U4");
       await expect(missing().settled).resolves.toMatchObject(stopped);
+
+      profiles.set("U1", "Cedar");
+      const elevated = await capture(main, "U1");
+      await expectCompleted(elevated(), "global and agent name rules match");
+      expect(starts.at(-1)).toMatchObject({ sender: "U1", name: "Cedar", elevated: true });
+      const narrowed = await capture(main, "U1");
+      profiles.set("U1", "Willow");
+      await expectCompleted(narrowed(), "only the global name rule matches after refresh");
+      expect(starts.at(-1)).toMatchObject({ sender: "U1", name: "Willow", elevated: false });
 
       const formerOwner = await capture(peer, "U2");
       await publishOwners(["slack:U3"]);
