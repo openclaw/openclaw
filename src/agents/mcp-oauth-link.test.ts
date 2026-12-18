@@ -1,7 +1,7 @@
 import { RegistrationRejectedError } from "@modelcontextprotocol/client";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import { resolveMcpOAuthLinkRedirectUrl, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import {
   createMcpOAuthSignInError,
   describeMcpOAuthSignInFailure,
@@ -63,4 +63,26 @@ describe("shared MCP sign-in links", () => {
       );
     },
   );
+});
+
+describe("shared MCP sign-in redirect scheme", () => {
+  it.each([
+    { tls: undefined, expected: "http://127.0.0.1:" },
+    { tls: { enabled: false }, expected: "http://127.0.0.1:" },
+    { tls: { enabled: true }, expected: "https://127.0.0.1:" },
+  ])("follows the Gateway listener scheme for %j", ({ tls, expected }) => {
+    const cfg = { gateway: tls === undefined ? {} : { tls } } satisfies OpenClawConfig;
+    expect(resolveMcpOAuthLinkRedirectUrl(cfg)).toMatch(
+      new RegExp(`^${expected.replace(/[.]/g, "\\.")}\\d+/oauth/mcp/callback$`),
+    );
+  });
+
+  it("keeps an explicit public origin ahead of the listener scheme", () => {
+    const cfg = {
+      gateway: { tls: { enabled: true }, publicOrigin: "https://gateway.example.com" },
+    } satisfies OpenClawConfig;
+    expect(resolveMcpOAuthLinkRedirectUrl(cfg)).toBe(
+      "https://gateway.example.com/oauth/mcp/callback",
+    );
+  });
 });
