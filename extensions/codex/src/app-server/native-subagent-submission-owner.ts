@@ -532,19 +532,20 @@ export class CodexNativeSubagentSubmissionOwner {
       return true;
     }
     const target = this.turnTarget(threadId, turnId);
-    const newStart = start && turnId && !known.observedTurns.has(turnId);
+    const deferred = typeof target === "boolean" ? undefined : target.custody.deferred;
+    if (start && deferred?.start) {
+      return false;
+    }
+    const newStart = start && turnId && !known.observedTurns.has(turnId) && !deferred?.completion;
+    if (newStart && queued && !queued.byTurn.has(turnId)) {
+      queued.current = undefined;
+    }
     if (typeof target === "boolean") {
-      if (target && newStart && queued) {
-        queued.current = undefined;
-      }
       return completion || target;
     }
     const { state, custody } = target;
-    if (start && custody.deferred?.start) {
-      return false;
-    }
-    const wait = custody.deferred ? undefined : this.beginObservation(state, custody);
-    if (newStart && wait !== false && !custody.deferred?.completion) {
+    const wait = deferred ? undefined : this.beginObservation(state, custody);
+    if (newStart && wait !== false) {
       const starts = queued ?? { byTurn: new Map<string, DeferredActivity>(), current: turnId };
       if (starts.byTurn.get(turnId)?.custody !== custody) {
         starts.byTurn.set(turnId, { custody });

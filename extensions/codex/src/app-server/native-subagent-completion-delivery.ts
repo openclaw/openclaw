@@ -65,6 +65,7 @@ export class CodexNativeSubagentCompletionDelivery {
     child.completionDelivery ??= registerAgentHarnessCompletion(registration);
     if (
       !state.owners.size &&
+      !this.dependencies.isParentThreadRetained(state.parentThreadId) &&
       !state.preparing &&
       !this.dependencies.hasRestoration(state, child.childThreadId)
     ) {

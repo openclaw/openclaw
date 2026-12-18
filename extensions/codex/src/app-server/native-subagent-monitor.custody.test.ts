@@ -729,9 +729,20 @@ it.each([
   expect(custody.live()).toEqual([]);
 });
 
-it.each(["systemError", "approval", "user_input", "cleared", "rejected"] as const)(
+const deferredStatusCases = [
+  ["systemError", undefined],
+  ["approval", "approval"],
+  ["user_input", "user_input"],
+  ["cleared", undefined],
+  ["rejected", "approval"],
+  ["rejected error", "approval"],
+  ["rejected wait", "approval"],
+  ["duplicate start", "user_input"],
+] as const;
+
+it.each(deferredStatusCases)(
   "applies the latest status to a deferred worker start (%s)",
-  async (mode) => {
+  async (mode, expectedWait) => {
     vi.useFakeTimers();
     const open = createDeferred<void>();
     let closed = false;
@@ -757,8 +768,18 @@ it.each(["systemError", "approval", "user_input", "cleared", "rejected"] as cons
       const flag = mode === "user_input" ? "waitingOnUserInput" : "waitingOnApproval";
       await status("active", mode === "cleared" ? [] : [flag]);
     }
-    if (mode === "rejected") {
+    if (mode === "rejected" || mode === "rejected error" || mode === "rejected wait") {
       await startTurn(client, "unrelated");
+      if (mode === "rejected error") {
+        await status("systemError");
+      }
+      if (mode === "rejected wait") {
+        await status("active", ["waitingOnUserInput"]);
+      }
+    }
+    if (mode === "duplicate start") {
+      await startTurn(client, "turn-b");
+      await status("active", ["waitingOnUserInput"]);
     }
     expect(custody.executions.size).toBe(0);
     expect(emit).not.toHaveBeenCalled();
@@ -773,7 +794,7 @@ it.each(["systemError", "approval", "user_input", "cleared", "rejected"] as cons
           executionId: "turn-b",
           ...(mode === "cleared"
             ? { state: "running" }
-            : { state: "waiting", wait: { kind: mode === "rejected" ? "approval" : mode } }),
+            : { state: "waiting", wait: { kind: expectedWait } }),
         }),
       });
       await completeTurn(client, "turn-b", "result B");
@@ -985,7 +1006,7 @@ async function queueFollowups(custody: AgentHarnessCompletionCustody, ...laterTu
   return { ...fixture, capture, expectDelivered };
 }
 
-it.each(["partial", "in-order", "late-B", "wait-activity"] as const)(
+it.each(["partial", "in-order", "late-B", "replayed B", "wait-activity"] as const)(
   "keeps status on the exact deferred submission (%s)",
   async (mode) => {
     vi.useFakeTimers();
@@ -1026,8 +1047,12 @@ it.each(["partial", "in-order", "late-B", "wait-activity"] as const)(
     }
     await startTurn(client, "turn-c");
     await status("active", ["waitingOnApproval"]);
-    if (mode === "late-B") {
+    if (mode === "late-B" || mode === "replayed B") {
       await completeTurn(client, "turn-b", "result B");
+    }
+    if (mode === "replayed B") {
+      await startTurn(client, "turn-b");
+      await status("active", ["waitingOnUserInput"]);
     }
     expect(wait).toHaveBeenCalledTimes(2);
     expect(custody.executions.size).toBe(0);
@@ -1074,7 +1099,7 @@ it.each(["partial", "in-order", "late-B", "wait-activity"] as const)(
       data: expect.objectContaining({
         executionId: "turn-c",
         state: "waiting",
-        wait: { kind: "approval" },
+        wait: { kind: mode === "replayed B" ? "user_input" : "approval" },
       }),
     });
     await completeTurn(client, "turn-c", "result C");
@@ -1309,6 +1334,64 @@ it.each(["stalled", "retry", "throw", "blocked", "adjacent", "closed"] as const)
   },
 );
 
+function completedFollowupHistory(...replies: string[]) {
+  const history = threadRead({ turnId: "turn-a", result: "result A" });
+  for (const reply of replies) {
+    const turn = threadRead({
+      turnId: `turn-${reply.toLowerCase()}`,
+      result: `result ${reply}`,
+      resultPhase: "final_answer",
+    });
+    history.thread.turns?.push(...(turn.thread.turns ?? []));
+  }
+  return history;
+}
+
+it.each(["before", "after"] as const)(
+  "drains a retained parent's replies in order when C starts %s B's empty completion",
+  async (when) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const { client, runtime, submissionStore, consume } = await queueFollowups(custody.root);
+    const history = completedFollowupHistory("B", "C");
+    const hold = createDeferred<typeof history>();
+    const read = vi.fn(() => hold.promise);
+    client.setThreadReadFactory("child-thread", read);
+    await startTurn(client, "turn-b");
+    if (when === "before") {
+      await startTurn(client, "turn-c");
+    }
+    const first = client.finishTurn("turn-b");
+    let later: Promise<void> | undefined;
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalled();
+      if (when === "after") {
+        await startTurn(client, "turn-c");
+      }
+      later = completeTurn(client, "turn-c", "result C");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    } finally {
+      hold.resolve(history);
+      await Promise.all([first, later]);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([reply]) => [
+        reply.childSessionKey,
+        reply.result,
+      ]),
+    ).toEqual([
+      [followupRunId, "result B"],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each(["first", "second"] as const)(
   "keeps all three follow-ups in history order when the %s receipt read stalls",
   async (delayed) => {
@@ -1319,16 +1402,7 @@ it.each(["first", "second"] as const)(
       await startTurn(client, "turn-b");
       await completeTurn(client, "turn-b", "result B");
     }
-    const history = threadRead({ turnId: "turn-a", result: "result A" });
-    const replies = ["B", "C", "D"];
-    for (const reply of replies) {
-      const turn = threadRead({
-        turnId: `turn-${reply.toLowerCase()}`,
-        result: `result ${reply}`,
-        resultPhase: "final_answer",
-      });
-      history.thread.turns?.push(...(turn.thread.turns ?? []));
-    }
+    const history = completedFollowupHistory("B", "C", "D");
     const first = createDeferred<ReturnType<typeof threadRead>>();
     const read = vi.fn(async () => history).mockReturnValueOnce(first.promise);
     client.setThreadReadFactory("child-thread", read);
