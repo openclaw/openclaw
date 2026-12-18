@@ -100,7 +100,7 @@ export async function agentExecCommand(
     toolCalls: toolBudget.toolCalls,
   });
   let commandResult: AgentExecCommandResult;
-  const runtimeCleanup = createAgentCleanupScope();
+  const runtimeCleanup = createAgentCleanupScope({ ownsOfflineState: !opts.stateDir });
   let temporaryStateDir: string | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
@@ -346,6 +346,10 @@ export async function agentExecCommand(
     });
   }
 
+  if (temporaryDatabaseScope && runtimeCleanup.outcome !== "uncertain") {
+    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+    await waitForLocalBackgroundWork(abortSignal, runtimeCleanup.stopBackgroundAdmission);
+  }
   let cleanupError: unknown =
     runtimeCleanup.outcome === "uncertain"
       ? new Error(
@@ -355,12 +359,6 @@ export async function agentExecCommand(
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
-  if (!cleanupError && temporaryDatabaseScope) {
-    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
-    await waitForLocalBackgroundWork(abortSignal, runtimeCleanup.stopBackgroundAdmission);
-  } else if (temporaryDatabaseScope) {
-    runtimeCleanup.stopBackgroundAdmission();
-  }
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =
       await import("../state/openclaw-agent-db-lifecycle.js");

@@ -12,7 +12,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
-  () => new AsyncLocalStorage<{ receipt: { uncertain: boolean }; background: AbortSignal }>(),
+  () => new AsyncLocalStorage<{ fail: () => void; background: AbortSignal }>(),
 );
 
 export function getAgentBackgroundAdmissionSignal(): AbortSignal | undefined {
@@ -20,10 +20,7 @@ export function getAgentBackgroundAdmissionSignal(): AbortSignal | undefined {
 }
 
 export function recordAgentCleanupFailure(): void {
-  const receipt = oneShotCleanup.getStore()?.receipt;
-  if (receipt) {
-    receipt.uncertain = true;
-  }
+  oneShotCleanup.getStore()?.fail();
 }
 
 export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
@@ -31,26 +28,31 @@ export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
   return (operation) => (scope ? oneShotCleanup.run(scope, operation) : operation());
 }
 
-export function createAgentCleanupScope() {
-  const receipt = { uncertain: false };
+export function createAgentCleanupScope(options?: { ownsOfflineState: boolean }) {
+  let uncertain = false;
   const admission = new AbortController();
+  const recordFailure = () => {
+    uncertain = true;
+    if (options?.ownsOfflineState) {
+      admission.abort();
+    }
+  };
   return {
+    recordFailure,
     stopBackgroundAdmission: () => admission.abort(),
     get outcome(): "closed" | "uncertain" {
-      return receipt.uncertain ? "uncertain" : "closed";
+      return uncertain ? "uncertain" : "closed";
     },
     async run<T>(operation: () => Promise<T>): Promise<T> {
       const parent = oneShotCleanup.getStore();
       const background = parent
         ? AbortSignal.any([parent.background, admission.signal])
         : admission.signal;
-      try {
-        return await oneShotCleanup.run({ receipt, background }, operation);
-      } finally {
-        if (receipt.uncertain && parent) {
-          parent.receipt.uncertain = true;
-        }
-      }
+      const fail = () => {
+        parent?.fail();
+        recordFailure();
+      };
+      return await oneShotCleanup.run({ fail, background }, operation);
     },
   };
 }

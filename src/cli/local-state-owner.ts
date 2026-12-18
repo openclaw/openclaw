@@ -447,17 +447,17 @@ export async function runWithLocalStateOwner<T>(params: {
               assertDatabaseAccess: lock.assertDatabaseAccess,
             });
       const { createAgentCleanupScope } = await import("../agents/run-cleanup-timeout.js");
-      const cleanup = createAgentCleanupScope();
-      let uncertainCleanup = false;
+      const cleanup = createAgentCleanupScope({ ownsOfflineState: Boolean(resources) });
       try {
         return await (resources ?? lock).run(() =>
           cleanup.run(() => runLocal(lock.assertCurrent, true)),
         );
       } catch (error) {
-        uncertainCleanup = hasCommandProcessCleanupError(error);
+        if (hasCommandProcessCleanupError(error)) {
+          cleanup.recordFailure();
+        }
         throw error;
       } finally {
-        uncertainCleanup ||= cleanup.outcome === "uncertain";
         if (resources) {
           await waitForLocalBackgroundWork(
             params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
@@ -465,7 +465,8 @@ export async function runWithLocalStateOwner<T>(params: {
           );
         }
         await resources?.close();
-        const retained = uncertainCleanup ? tryBorrowGatewayStateOwner(databasePath) : undefined;
+        const retained =
+          cleanup.outcome === "uncertain" ? tryBorrowGatewayStateOwner(databasePath) : undefined;
         await lock.release();
         retained?.assertCurrent();
       }
