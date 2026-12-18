@@ -54,10 +54,10 @@ it("reports the saved-memory outcome independently of workspace progress", async
   const file = { path: "MEMORY.md", sha256: "a" };
   const note = { path: "lancedb:one.md", sha256: "b" };
   await work.observe(
-    { files: [file, note], completed: [file.path], expectsLanceDb: true },
+    { files: [file], completed: [file.path], expectsLanceDb: true },
     undefined,
     undefined,
-    async () => [note.path],
+    async () => [],
   );
   expect(work.formatReport("Scribe status: done")).toMatch(
     /needs attention.*finish copying this agent’s saved memories/,
@@ -75,6 +75,7 @@ it("reports the saved-memory outcome independently of workspace progress", async
     expect(work.report()).toMatch(/needs attention.*Already imported: 1 file/);
   }
   expect(work.formatReport("Scribe status: failed — Index busy.")).toContain("Index busy.");
+  await work.observe({ files: [note], completed: [] });
   const row = { ...note, savedMemory: true as const };
   await work.observe({ completed: [row.path] }, row);
   await work.observe({ completed: [row.path], unchanged: true }, row);
