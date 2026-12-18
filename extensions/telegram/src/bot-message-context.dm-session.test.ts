@@ -49,11 +49,17 @@ import {
   from,
   harness,
   photo,
+  publishTelegramTestConfig,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
-import { resolveTelegramAccountTopicCacheScope, updateTopicMetadata } from "./topic-name-cache.js";
+import {
+  getTopicMetadata,
+  resolveTelegramAccountTopicCacheScope,
+  resolveTelegramTopicNameCacheScope,
+  updateTopicMetadata,
+} from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;
@@ -512,6 +518,34 @@ describe("Telegram recorded session destinations", () => {
     expect(entry(privateTopicKey)?.topicName).toBe("Results");
     await speak("Results");
     expect(harness.replySpy).toHaveBeenCalledTimes(3);
+  });
+
+  it("ignores private title updates from a previous bot after account replacement", async () => {
+    const telegram = cfg.channels!.telegram!;
+    telegram.botToken = "123456:original";
+    const bot = await createBot(false, true, cfg, true);
+    await seedLegacyPrivateTitle("Current");
+    const edit = (name: string) =>
+      receive(bot, serviceMessage({ message_thread_id: 77, forum_topic_edited: { name } }));
+    const change = (token: string) => {
+      telegram.botToken = token;
+      publishTelegramTestConfig(cfg);
+      return resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    };
+    const replacement = change("654321:replacement");
+    await updateTopicMetadata(chat.id, 77, { name: "Current" }, replacement, "edit", "observe");
+    await edit("Stale");
+    expect((await getTopicMetadata(chat.id, 77, replacement))?.name).toBe("Current");
+    expect(entry(privateTopicKey)?.topicName).toBe("Current");
+
+    const renewed = change("123456:renewed");
+    await edit("Welcome back");
+    expect(await getTopicMetadata(chat.id, 77, renewed)).toMatchObject({
+      name: "Welcome back",
+      botUserId: 123456,
+    });
+    expect(entry(privateTopicKey)?.topicName).toBe("Welcome back");
+    expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
   it("renames an existing private bot topic session from a title service update without a turn", async () => {

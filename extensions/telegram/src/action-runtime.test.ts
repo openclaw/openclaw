@@ -1088,8 +1088,27 @@ describe("Telegram registered action authority and input contracts", () => {
           ...directoryContext,
         });
       telegram.botToken = "123456:rotated";
-      expect((await list()).entries).toMatchObject([{ id: conversationId }]);
-      telegram.botToken = "654321:replacement";
+      telegram.direct = { "456": { topics: { "78": {} } } };
+      await openTelegramTopicProgress().register(
+        telegramTopicDeletionKey(accountId, "456", 78, 123456),
+        true,
+      );
+      const openProgress = topicProgress.openTelegramTopicProgress;
+      const rotate = vi
+        .spyOn(topicProgress, "openTelegramTopicProgress")
+        .mockImplementationOnce((assertCurrent) => {
+          telegram.botToken = "654321:replacement";
+          return openProgress(assertCurrent);
+        });
+      try {
+        const original = await list();
+        expect(original.entries).toMatchObject([{ id: conversationId }]);
+        expect(original.resolve({ target: conversationId })?.source).toBe("binding");
+        expect((await list()).entries).toMatchObject([{ id: "456:topic:78" }]);
+      } finally {
+        rotate.mockRestore();
+      }
+      delete telegram.direct;
       const replacement = await list();
       expect(replacement.entries).toEqual([]);
       expect(replacement.resolve({ target: conversationId })?.source).toBeUndefined();

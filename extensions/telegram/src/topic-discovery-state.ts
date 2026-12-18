@@ -80,10 +80,13 @@ export async function readDeletedTelegramTopics(
   accountId: string,
   chatId: string,
   cfg: OpenClawConfig,
+  owner?: { botUserId?: number },
 ) {
   const ids = new Set<number>();
   const direct = !chatId.startsWith("-");
-  const botUserId = direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined;
+  const botUserId = direct
+    ? (owner ?? { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") }).botUserId
+    : undefined;
   if (direct && !botUserId) {
     return ids;
   }

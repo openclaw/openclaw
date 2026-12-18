@@ -311,8 +311,29 @@ async function initializeThreadBindingManager(
         conversation: { ...input.conversation },
         metadata: normalizeMetadataForStore(input.metadata) ?? {},
       };
+      const address =
+        prepared.placement !== "child" && prepared.conversation.channel === "telegram"
+          ? telegramTargetForAccount(prepared.conversation.conversationId, accountId)
+          : undefined;
+      const privateTopic =
+        address &&
+        parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm";
+      const botUserId = privateTopic
+        ? resolveTelegramAccountBotId(params.cfg, accountId, "strict")
+        : undefined;
       return mutate(async () => {
-        const assertCurrent = prepared.assertCurrent;
+        const assertCurrent = () => {
+          prepared.assertCurrent?.();
+          if (
+            privateTopic &&
+            (!botUserId ||
+              botUserId !== resolveTelegramAccountBotId(params.cfg, accountId, "strict"))
+          ) {
+            throw new Error(
+              "Telegram bot unavailable or changed. Check the account and retry binding.",
+            );
+          }
+        };
         if (prepared.conversation.channel !== "telegram") {
           return null;
         }
@@ -321,6 +342,7 @@ async function initializeThreadBindingManager(
           return null;
         }
         const placement = prepared.placement === "child" ? "child" : "current";
+        assertCurrent();
         const metadata = { ...prepared.metadata };
         const existingBinding =
           placement === "current"
@@ -340,11 +362,11 @@ async function initializeThreadBindingManager(
           channel: "Telegram",
           assertCurrent: () => {
             assertManagerCurrent();
-            assertCurrent?.();
+            assertCurrent();
           },
         });
         assertManagerCurrent();
-        assertCurrent?.();
+        assertCurrent();
         let conversationId: string | undefined;
         let nativeTopicCreated = false;
 
@@ -378,7 +400,7 @@ async function initializeThreadBindingManager(
               cfg: params.cfg,
               token: tokenResolution.token,
               accountId,
-              ...(assertCurrent ? { assertPlatformSendAuthorized: assertCurrent } : {}),
+              assertPlatformSendAuthorized: assertCurrent,
             });
             conversationId = buildTelegramConversationId({
               chatId: result.chatId,
@@ -399,10 +421,9 @@ async function initializeThreadBindingManager(
           return null;
         }
         const mutation = captureBindingMutation(manager, runtime, conversationId);
-        const fileBotIds = new Map<string, number | undefined>();
         const record = fromSessionBindingInput({
           accountId,
-          existing: selectActiveTelegramBinding(params.cfg, mutation.previous, fileBotIds),
+          existing: selectActiveTelegramBinding(params.cfg, mutation.previous, { botUserId }),
           input: {
             targetSessionKey,
             targetKind,
@@ -410,21 +431,11 @@ async function initializeThreadBindingManager(
             metadata,
           },
         });
-        const address = telegramTargetForAccount(conversationId, accountId);
-        if (
-          address &&
-          parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm"
-        ) {
-          // Capture the bot at bind time. Account names survive bot replacement.
-          record.botUserId = resolveTelegramAccountBotId(
-            params.cfg,
-            accountId,
-            "strict",
-            fileBotIds,
-          );
+        if (botUserId) {
+          record.botUserId = botUserId;
         }
         if (!nativeTopicCreated) {
-          assertCurrent?.();
+          assertCurrent();
         }
         mutation.prepare(record);
         const committed =
@@ -439,7 +450,7 @@ async function initializeThreadBindingManager(
             assertCurrent: () => {
               mutation.assertCurrent();
               if (!nativeTopicCreated) {
-                assertCurrent?.();
+                assertCurrent();
               }
             },
           }));

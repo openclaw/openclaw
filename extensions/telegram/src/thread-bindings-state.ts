@@ -70,24 +70,32 @@ export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId
 export function selectActiveTelegramBinding(
   cfg: OpenClawConfig,
   binding: TelegramThreadBindingRecord | undefined,
-  fileBotIds?: Map<string, number | undefined>,
+  owner?: { botUserId?: number },
 ) {
-  return binding?.botUserId !== undefined &&
-    binding.botUserId !== resolveTelegramAccountBotId(cfg, binding.accountId, "inspect", fileBotIds)
-    ? undefined
-    : binding;
+  if (binding?.botUserId === undefined) {
+    return binding;
+  }
+  const current = owner
+    ? owner.botUserId
+    : resolveTelegramAccountBotId(cfg, binding.accountId, "inspect");
+  return binding.botUserId === current ? binding : undefined;
 }
 
 export function listBindingsForAccount(
   accountId: string,
   cfg?: OpenClawConfig,
+  owner?: { botUserId?: number },
 ): TelegramThreadBindingRecord[] {
-  const fileBotIds = new Map<string, number | undefined>();
-  return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
-    (entry) =>
-      entry.accountId === accountId &&
-      (!cfg || selectActiveTelegramBinding(cfg, entry, fileBotIds)),
-  );
+  return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter((entry) => {
+    if (entry.accountId !== accountId) {
+      return false;
+    }
+    if (!cfg || entry.botUserId === undefined) {
+      return true;
+    }
+    owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
+    return selectActiveTelegramBinding(cfg, entry, owner) !== undefined;
+  });
 }
 
 export function captureBindingMutation(

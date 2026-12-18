@@ -986,6 +986,61 @@ describe("Telegram conversation bindings", () => {
     expect(mayPost(current, "-100500")).toBe(false);
     expect(mayPost(current, "-100500:topic:1")).toBe(false);
   });
+  it("preserves the private binding when bot identity is missing or changes during a bind", async () => {
+    const accountId = "default";
+    const cfg = config({ tokenFile: "fixture.bot", accounts: defaultAccounts });
+    const read = tryReadSecretFileSyncMock.mockClear();
+    const unavailable = () =>
+      read.mockReturnValue({
+        status: "configured_unavailable",
+        diagnostic: {
+          code: "CREDENTIAL_FILE_UNAVAILABLE",
+          path: "channels.telegram.tokenFile",
+          reason: "symlink",
+        },
+      });
+    const useBot = (value: string) => read.mockReturnValue({ status: "available", value });
+    const conversationId = "456:topic:77";
+    const bind = (key: string) =>
+      getSessionBindingService().bind({
+        conversation: { channel: "telegram", accountId, conversationId },
+        placement: "current",
+        targetKind: "session",
+        targetSessionKey: "agent:main:fork:" + key,
+      });
+    try {
+      unavailable();
+      const manager = await fixture.createManager({ cfg, accountId, enableSweeper: false });
+      await expect(bind("missing")).rejects.toThrow(/bot unavailable or changed/);
+      expect(await fixture.storedBindings()).toEqual([]);
+      useBot("123456:original");
+      await bind("original");
+      const prior = await fixture.storedBindings();
+      expect(prior).toMatchObject([{ botUserId: 123456 }]);
+      unavailable();
+      await expect(bind("inactive")).rejects.toThrow(/bot unavailable or changed/);
+      expect(await fixture.storedBindings()).toEqual(prior);
+      // Admission reads the original bot. The next read sees a replacement
+      // at the same path, before the queued mutation can publish the binding.
+      useBot("654321:replacement").mockReturnValueOnce({
+        status: "available",
+        value: "123456:rotated",
+      });
+      await expect(bind("changed")).rejects.toThrow(/bot unavailable or changed/);
+      expect(await fixture.storedBindings()).toEqual(prior);
+      expect(manager.getByConversationId(conversationId)).toBeUndefined();
+      useBot("123456:restored");
+      expect(manager.getByConversationId(conversationId)?.targetSessionKey).toBe(
+        "agent:main:fork:original",
+      );
+      useBot("654321:replacement");
+      await bind("replacement");
+      expect(await fixture.storedBindings()).toMatchObject([{ botUserId: 654321 }]);
+    } finally {
+      read.mockReset();
+    }
+  });
+
   it("refreshes active binding ownership after replacing a bot file in place", async () => {
     const accountId = "default";
     const cfg = config({ tokenFile: "fixture.bot", accounts: defaultAccounts });

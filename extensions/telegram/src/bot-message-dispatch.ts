@@ -53,6 +53,7 @@ import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   getTopicMetadata,
   isAutomaticTelegramTopicName,
@@ -330,6 +331,12 @@ export const dispatchTelegramMessage = async (
   };
 
   let shouldLabelDmTopic = false;
+  const botUserId = dispatchContext.botUserId ?? dispatchContext.primaryCtx.me?.id;
+  // Naming is detached from the turn. A different bot may now own the
+  // account even though the API client still points to the original bot.
+  const isCurrentTopicBot = () =>
+    botUserId === undefined ||
+    botUserId === resolveTelegramAccountBotId(cfg, dispatchContext.accountId, "inspect");
   let topicNameScope: ReturnType<typeof resolveTelegramTopicNameCacheScope> | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
@@ -345,6 +352,7 @@ export const dispatchTelegramMessage = async (
         const { entry } = await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey);
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
+          botUserId,
           accountId: dispatchContext.accountId,
           defaultAgentId: dispatchContext.route.agentId,
         });
@@ -357,6 +365,7 @@ export const dispatchTelegramMessage = async (
             ? entry.topicNameSource
             : incoming;
         shouldLabelDmTopic =
+          isCurrentTopicBot() &&
           !entry?.label?.trim() &&
           dispatchContext.topicNameSource !== "created" &&
           entry?.topicNameSource !== "explicit" &&
@@ -578,6 +587,7 @@ export const dispatchTelegramMessage = async (
           topicNameScope,
         );
         if (
+          !isCurrentTopicBot() ||
           current?.label?.trim() ||
           current?.topicNameSource === "explicit" ||
           observed?.nameSource === "explicit" ||
@@ -595,6 +605,10 @@ export const dispatchTelegramMessage = async (
           if (!isTelegramTopicNotModifiedError(err)) {
             throw err;
           }
+        }
+        if (!isCurrentTopicBot()) {
+          logVerbose("auto-topic-label: account bot changed during rename");
+          return;
         }
         try {
           const saved = await updateTopicMetadata(
@@ -615,6 +629,7 @@ export const dispatchTelegramMessage = async (
         }
         const latest = await readTitle();
         if (
+          !isCurrentTopicBot() ||
           latest?.label?.trim() ||
           Boolean(latest) !== Boolean(current) ||
           latest?.topicName !== current?.topicName ||

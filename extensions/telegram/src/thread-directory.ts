@@ -87,7 +87,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   const deleted =
     kind === "direct-messages"
       ? new Set<number>()
-      : await readDeletedTelegramTopics(accountId, chatId, cfg);
+      : await readDeletedTelegramTopics(accountId, chatId, cfg, scope);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&
@@ -130,7 +130,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       includeBoundTopic(peer.id);
     }
   }
-  for (const binding of listBindingsForAccount(accountId, cfg)) {
+  for (const binding of listBindingsForAccount(accountId, cfg, scope)) {
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
