@@ -51,16 +51,16 @@ export async function textToSpeechCore(
     if (preferred) {
       const sourceExt = fileExtension.trim().toLowerCase().replace(/^\./, "");
       if (sourceExt !== preferred) {
-        const outcome = await withCommandProcessScope(
-          () =>
-            transcodeAudioBuffer({
-              audioBuffer,
-              sourceExtension: sourceExt,
-              targetExtension: preferred,
-              signal: params.signal,
-            }),
-          params.signal,
-        );
+        const convert = () =>
+          transcodeAudioBuffer({
+            audioBuffer,
+            sourceExtension: sourceExt,
+            targetExtension: preferred,
+            signal: params.signal,
+          });
+        const outcome = await (params.signal
+          ? withCommandProcessScope(convert, params.signal)
+          : convert());
         params.signal?.throwIfAborted();
         if (outcome.ok) {
           audioBuffer = outcome.buffer;
@@ -202,10 +202,10 @@ async function synthesizeSpeechInternal(
             target,
           }),
         });
-      return await withCommandProcessScope(
-        () => (params.signal ? runWithTrackedCancellation(params.signal, run) : run()),
-        params.signal,
-      );
+      const signal = params.signal;
+      return await (signal
+        ? withCommandProcessScope(() => runWithTrackedCancellation(signal, run), signal)
+        : run());
     },
   );
 }

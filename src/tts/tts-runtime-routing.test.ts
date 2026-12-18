@@ -191,6 +191,7 @@ describe("TTS runtime native voice-note routing", () => {
       expect(persist).not.toHaveBeenCalled();
       cleanup.resolve();
       expect(await pending).toBe(reason);
+      expect(persist).not.toHaveBeenCalled();
     } finally {
       cleanup.resolve();
       await pending;

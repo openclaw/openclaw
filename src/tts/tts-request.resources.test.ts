@@ -413,15 +413,17 @@ describe.each([
       const reason = new Error("speech stopped with cleanup pending");
       fixture.state.callbacks.trackTail = owner === "process" || owner === "abort" ? owner : true;
       fixture.state.prepareResume.resolve();
-      if (owner !== "abort") fixture.state.synthesizeResume.resolve();
+      if (owner === "async") fixture.state.synthesizeResume.resolve();
       await withFixtures([fixture], async () => {
         let settled = false;
-        const pending = settle(fixture.run({ signal: controller.signal })).then((result) => {
+        const pending = settle(
+          fixture.run(owner === "async" ? {} : { signal: controller.signal }),
+        ).then((result) => {
           settled = true;
           return result;
         });
         try {
-          if (owner === "abort") {
+          if (owner !== "async") {
             await waitForHook(fixture.state.synthesizeStarted.promise, pending);
             controller.abort(reason);
             fixture.state.synthesizeResume.resolve();
@@ -432,7 +434,7 @@ describe.each([
           expect(fixture.state.connections.every((entry) => entry.database.isOpen)).toBe(true);
           fixture.state.tailResume.resolve();
           const result = await pending;
-          if (owner === "abort") {
+          if (owner !== "async") {
             expect(result.error).toBe(reason);
           } else {
             expect(result.error).toBeUndefined();
