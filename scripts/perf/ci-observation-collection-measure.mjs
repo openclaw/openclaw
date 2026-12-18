@@ -1,14 +1,30 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const { values } = parseArgs({
-  options: { collector: { type: "string" }, counts: { type: "boolean", default: false } },
+  options: {
+    collector: { type: "string" },
+    counts: { type: "boolean", default: false },
+    input: { type: "string" },
+    scenario: { type: "string" },
+  },
 });
-const { collectTestObservations, compactTestObservations, maxDependencyEdges } = await import(
+assert.ok(!(values.input && values.scenario), "Choose input or scenario");
+assert.ok(
+  values.scenario === undefined || ["shared", "prefix", "small"].includes(values.scenario),
+  "Unknown encoding scenario",
+);
+const {
+  collectTestObservations,
+  compactTestObservations,
+  decodeTestObservations,
+  maxDependencyEdges,
+} = await import(
   values.collector
     ? pathToFileURL(path.resolve(values.collector)).href
     : new URL("../lib/ci-test-observations.mjs", import.meta.url).href
@@ -72,6 +88,48 @@ const log = [
   event("run", { reason: "passed", files: files.length, unhandledErrors: 0, elapsedMs: 100 }),
 ].join("\n");
 
+const encodingInput = (() => {
+  if (values.input) {
+    const input = JSON.parse(readFileSync(values.input, "utf8"));
+    return decodeTestObservations(input.observations ?? input);
+  }
+  if (!values.scenario) {
+    return undefined;
+  }
+  const lists =
+    values.scenario === "shared"
+      ? Array(500).fill(projection.inputs)
+      : values.scenario === "prefix"
+        ? Array.from({ length: 400 }, (_, index) => [...projection.inputs, `src/tail-${index}.ts`])
+        : [["src/a.ts"], ["src/a.ts"], [], null, ["src/a.ts", "src/b.ts"]];
+  return {
+    version: 1,
+    context,
+    invocations: [
+      {
+        id: "run-1",
+        dependencyRoot: "",
+        runtime: "bun",
+        runtimeVersion: "fixture",
+        platform: "linux",
+        arch: "x64",
+        complete: true,
+        elapsedMs: 100,
+        files: lists.map((dependencies, index) => ({
+          file: `src/example-${index}.test.ts`,
+          project: "unit",
+          pool: "forks",
+          complete: true,
+          outcome: "passed",
+          cases: { passed: 1, failed: 0, skipped: 0, pending: 0 },
+          durationMs: 12,
+          dependencies,
+        })),
+      },
+    ],
+  };
+})();
+
 function measure(phase) {
   const sorts = { calls: 0, elements: 0, localeComparisons: 0 };
   const original = Array.prototype.toSorted;
@@ -93,7 +151,7 @@ function measure(phase) {
   const started = performance.now();
   let observations;
   try {
-    observations = collectTestObservations(log, context, graph, projection);
+    observations = encodingInput ?? collectTestObservations(log, context, graph, projection);
   } finally {
     // oxlint-disable-next-line no-extend-native -- Restore the native method after count instrumentation.
     Array.prototype.toSorted = original;
@@ -113,25 +171,40 @@ function measure(phase) {
       return originalStringify(...args);
     };
   }
-  let serialized;
+  let serialized = "";
+  const iterations = values.scenario === "small" && phase === "warm" ? 1000 : 1;
+  const cpuBefore = process.cpuUsage();
   try {
-    serialized = JSON.stringify(compactTestObservations(observations));
+    for (let iteration = 0; iteration < iterations; iteration++) {
+      serialized = JSON.stringify(compactTestObservations(observations));
+    }
   } finally {
     JSON.stringify = originalStringify;
   }
   const finished = performance.now();
+  const cpu = process.cpuUsage(cpuBefore);
   const rows = observations.invocations[0].files;
-  assert.equal(rows.filter((row) => row.dependencies === null).length, 91);
-  assert.equal(rows.filter((row) => row.dependencies?.length > 2).length, 508);
-  assert.deepEqual(rows.at(-1).dependencies, ["src/native.ts", files.at(-1).file]);
-  const edges = rows.reduce((sum, row) => sum + (row.dependencies?.length ?? 0), 0);
-  assert.equal(edges, 8387082);
+  if (!encodingInput) {
+    assert.equal(rows.filter((row) => row.dependencies === null).length, 91);
+    assert.equal(rows.filter((row) => row.dependencies?.length > 2).length, 508);
+    assert.deepEqual(rows.at(-1).dependencies, ["src/native.ts", files.at(-1).file]);
+  }
+  const edges = observations.invocations.reduce(
+    (sum, invocation) =>
+      sum + invocation.files.reduce((total, row) => total + (row.dependencies?.length ?? 0), 0),
+    0,
+  );
+  if (!encodingInput) {
+    assert.equal(edges, 8387082);
+  }
   assert.ok(edges <= maxDependencyEdges);
   return {
     phase,
+    iterations,
     collectionMs: collected - started,
-    encodingMs: finished - collected,
-    collectionAndEncodingMs: finished - started,
+    encodingMs: (finished - collected) / iterations,
+    encodingCpuMs: (cpu.user + cpu.system) / 1000 / iterations,
+    collectionAndEncodingMs: (finished - started) / iterations,
     edges,
     bytes: Buffer.byteLength(serialized),
     sha256: createHash("sha256").update(serialized).digest("hex"),
@@ -143,7 +216,9 @@ const loadBefore = loadavg();
 const samples = [measure("cold"), ...(!values.counts ? [measure("warm")] : [])];
 console.log(
   JSON.stringify({
-    workload: "600-files-16509-inputs",
+    workload: values.input
+      ? "captured-observations"
+      : (values.scenario ?? "600-files-16509-inputs"),
     node: process.version,
     loadBefore,
     loadAfter: loadavg(),

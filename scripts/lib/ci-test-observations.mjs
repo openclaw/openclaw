@@ -365,15 +365,7 @@ export function compactTestObservations(observations) {
   if (lists.reduce((total, list) => total + list.length, 0) > maxDependencyEdges) {
     return compact;
   }
-  const uniqueByContent = new Map();
-  const canonicalLists = new Map();
-  for (const list of lists) {
-    const key = JSON.stringify(list);
-    const canonical = uniqueByContent.get(key) ?? list;
-    uniqueByContent.set(key, canonical);
-    canonicalLists.set(list, canonical);
-  }
-  const unique = [...uniqueByContent.values()].toSorted((left, right) => {
+  lists.sort((left, right) => {
     for (let index = 0; index < Math.min(left.length, right.length); index++) {
       if (left[index] !== right[index]) {
         return left[index] - right[index];
@@ -381,12 +373,17 @@ export function compactTestObservations(observations) {
     }
     return left.length - right.length;
   });
-  const references = new Map(unique.map((list, index) => [list, index]));
+  const references = new Map();
+  const dependencySets = [];
   let previous = [];
-  const dependencySets = unique.map((list) => {
+  for (const list of lists) {
     let prefix = 0;
     while (prefix < Math.min(previous.length, list.length) && previous[prefix] === list[prefix]) {
       prefix++;
+    }
+    if (dependencySets.length > 0 && prefix === previous.length && prefix === list.length) {
+      references.set(list, dependencySets.length - 1);
+      continue;
     }
     let suffix = 0;
     while (
@@ -395,9 +392,10 @@ export function compactTestObservations(observations) {
     ) {
       suffix++;
     }
+    references.set(list, dependencySets.length);
+    dependencySets.push([prefix, suffix].concat(list.slice(prefix, list.length - suffix)));
     previous = list;
-    return [prefix, suffix].concat(list.slice(prefix, list.length - suffix));
-  });
+  }
   const shared = {
     ...compact,
     dependencySets,
@@ -409,7 +407,7 @@ export function compactTestObservations(observations) {
           : {
               ...file,
               dependencies: null,
-              dependencySet: references.get(canonicalLists.get(file.dependencies)),
+              dependencySet: references.get(file.dependencies),
             },
       ),
     })),

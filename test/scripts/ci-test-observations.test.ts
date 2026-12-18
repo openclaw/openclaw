@@ -677,7 +677,7 @@ describe("CI observation export", () => {
     } finally {
       stringify.mockRestore();
     }
-    expect(listSerializations).toBe(20);
+    expect(listSerializations).toBe(0);
     expect(compact).toHaveProperty("dependencySets");
     for (const entry of compact.invocations[0]!.files) {
       expect(entry.dependencies).toBeNull();
@@ -707,6 +707,28 @@ describe("CI observation export", () => {
         ],
       }),
     ).toThrow("Dependency expansion exceeds limit");
+  });
+
+  it("preserves empty and prefix-related dependency lists in shared encoding", () => {
+    const original = collectTestObservations(receipts().join("\n"), context, dependencies);
+    const row = original.invocations[0]!.files[0]!;
+    const long = Array.from({ length: 100 }, (_, index) => `src/${index}.ts`);
+    original.invocations[0]!.files = [
+      [],
+      [],
+      long,
+      long.slice(0, -1),
+      long,
+      long.slice(1),
+      null,
+    ].map((paths, index) =>
+      Object.assign({}, row, { file: `src/shared-${index}.test.ts`, dependencies: paths }),
+    );
+    const before = structuredClone(original);
+    const compact = compactTestObservations(original);
+    expect(compact).toHaveProperty("dependencySets");
+    expect(decodeTestObservations(compact)).toEqual(before);
+    expect(original).toEqual(before);
   });
 
   it("preserves the incomplete snapshot when terminal receipts cannot be exported", () => {
