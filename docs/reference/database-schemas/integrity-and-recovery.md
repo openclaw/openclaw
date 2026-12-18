@@ -899,6 +899,8 @@ Periodic agent maintenance uses passive WAL checkpoints and bounded incremental 
 
 A `slow SQLite worker delivery` warning can include `walCheckpointOverlapMs`. This is the time in milliseconds that the worker spent running WAL checkpoints between posting and receiving the request. A worker can serve several databases. The overlap does not identify which database was checkpointed. The field is omitted for less than half a millisecond of overlap or when the request predates the worker's retained checkpoint timings.
 
+For `state.lease.renew`, a `slow SQLite transaction hold` warning from a lease heartbeat worker includes `leaseHeartbeatPhase`. The values `activation`, `automatic-renewal`, and `explicit-renew` distinguish the initial handoff, a scheduled renewal, and a requested renewal. This field describes the write that emitted the warning. It does not identify the lease owner or indicate that the lease was lost.
+
 After an admitted periodic PASSIVE checkpoint completes, the WAL owner makes one
 zero-lock-wait TRUNCATE attempt if the observed WAL still exceeds its existing
 64 MiB recycling limit. A concurrent reader or writer can defer recycling to the

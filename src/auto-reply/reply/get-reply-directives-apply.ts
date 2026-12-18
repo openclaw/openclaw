@@ -300,6 +300,7 @@ export async function applyInlineDirectiveOverrides(params: {
       canPersistStickyModelSelection,
       ...(stickyModelSelectionTarget ? { stickyModelSelectionTarget } : {}),
       ...currentLevels,
+      resolveThinkingCatalog: modelState.resolveThinkingCatalog,
       thinkingCatalog,
       messageProvider: ctx.Provider,
       surface: ctx.Surface,

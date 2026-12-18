@@ -105,6 +105,8 @@ checked after preparation and at the write boundary.
 
 GitHub publication options read independent account status and publication receipts concurrently. Cold receipt reads load the publication reader without initializing unrelated shared-state commands. The response still checks current session access and personal account authority after those reads settle. A publication that failed before capturing its workspace snapshot remains visible without waiting for pull-request discovery; there is no accepted snapshot to compare with published work. Recovery reads branch-list facts without waiting for pull-request diff statistics or check rollups. Successful commit/tree coverage proofs are reused for up to 90 seconds for the same repository, head, accepted snapshot, and credential scope; each read still checks current session access and the current pull-request candidates.
 
+If the five-second options deadline expires, the Gateway WebSocket response log lists unfinished reads in `githubOptionsPending`. Each started read has an elapsed time in milliseconds. For example, `sessionMs` measures session preparation and `sharedReceiptMs` measures the shared receipt lookup. Concurrent reads overlap, so their times can add up to more than five seconds. Clients receive the usual retryable error.
+
 Automatic publication recovery for the shared agent account stops after three failed attempts
 in one Gateway process.
 A publication older than one hour gets one final recovery attempt, including

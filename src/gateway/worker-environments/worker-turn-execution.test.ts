@@ -238,6 +238,59 @@ describe("worker turn execution", () => {
     expect(launchTurn.mock.calls[0]![0].plan.assignment).not.toHaveProperty("runtimeContext");
   });
 
+  it.each([
+    { modelProfile: "openclaw/small", bootstrapMaxChars: undefined, bounded: true },
+    { modelProfile: "openclaw/small", bootstrapMaxChars: 6_000, bounded: false },
+    { modelProfile: "openclaw/base", bootstrapMaxChars: undefined, bounded: false },
+  ])(
+    "applies the selected workspace budget before worker launch ($modelProfile, ceiling=$bootstrapMaxChars)",
+    async ({ modelProfile, bootstrapMaxChars, bounded }) => {
+      await seedActivePlacement();
+      const soul = "Worker identity.\n" + "x".repeat(5_000);
+      await writeFile(path.join(root, "SOUL.md"), soul);
+      const preparePrompt = vi.spyOn(workerPrompt, "prepareWorkerTurnPrompt");
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+        throw new WorkerRunnerCapacityError();
+      });
+      const input = turn("worker-profile-budget");
+      try {
+        const config = {
+          ...input.config,
+          agents: {
+            defaults: {
+              ...input.config.agents.defaults,
+              workspace: root,
+              modelProfile,
+              bootstrapMaxChars,
+            },
+          },
+        };
+        await expect(
+          execute(credentialedProvider(unusedTunnel({ launchTurn })), { ...input, config }),
+        ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+        const { assignment } = launchTurn.mock.calls[0]![0].plan;
+        const preparation = preparePrompt.mock.results.at(-1);
+        assert(preparation?.type === "return");
+        const prepared = await preparation.value;
+        const file = prepared.systemPromptReport?.injectedWorkspaceFiles?.find(
+          (entry) => entry.name === "SOUL.md",
+        );
+        expect(assignment.systemPrompt).toContain("Worker identity.");
+        expect(assignment).not.toHaveProperty("preparedModelProfile");
+        expect(file).toMatchObject({ rawChars: soul.length, truncated: bounded });
+        if (bounded) {
+          expect(file?.injectedChars).toBeLessThanOrEqual(2_000);
+          expect(assignment.systemPrompt).not.toContain(soul);
+        } else {
+          expect(assignment.systemPrompt).toContain(soul);
+        }
+      } finally {
+        preparePrompt.mockRestore();
+        input.preparedRunAdmission.close();
+      }
+    },
+  );
+
   it("reports published worker guidance without offering sessions_yield", async () => {
     await seedActivePlacement();
     const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");

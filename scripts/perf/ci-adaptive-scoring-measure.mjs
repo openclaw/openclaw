@@ -1,7 +1,18 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { captureAdaptiveModelRanking } from "../lib/ci-adaptive-model.mts";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { collectTestObservations } from "../lib/ci-test-observations.mjs";
+const { values } = parseArgs({ options: { scorer: { type: "string" } } });
+if (values.scorer === "") {
+  throw new Error("Scorer path must not be empty");
+}
+const { captureAdaptiveModelRanking } = await import(
+  values.scorer
+    ? pathToFileURL(path.resolve(values.scorer)).href
+    : new URL("../lib/ci-adaptive-model.mts", import.meta.url).href
+);
 const files = Array.from({ length: 800 }, (_, i) => ({
   file: "src/files/file-" + i + ".test.ts",
   project: "unit-fast",
@@ -45,12 +56,14 @@ for (const file of baseline.invocations[0].files) {
   file.dependencies = dependencies;
 }
 const changedFiles = Array.from({ length: 64 }, (_, i) => "src/changes/change-" + i + ".ts");
+const cpuBefore = process.cpuUsage();
 const result = captureAdaptiveModelRanking({
   current,
   baseline,
   changedFiles,
   prior: { artifactId: 1 },
 });
+const cpu = process.cpuUsage(cpuBefore);
 if (result.rows.length !== 800 || result.rows.some((row) => row.score === null)) {
   throw new Error("Incomplete scoring result");
 }
@@ -70,6 +83,8 @@ console.log(
     changedFiles: changedFiles.length,
     lookups,
     elapsedMs: result.elapsedMs,
+    cpuMs: (cpu.user + cpu.system) / 1000,
+    maxRssKiB: process.resourceUsage().maxRSS,
     semantics,
   }),
 );
