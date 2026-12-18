@@ -615,7 +615,8 @@ extension GatewayProcessManager {
                   let replacement = StaleGatewayServiceReplacement.replacing(cli, with: runtime)
             else { throw GatewayHostingError(message: Installation.ownershipFailure) }
             try await replacement.run()
-            return completion(await self.waitForGatewayReady() ? .ready : .failed(reason: self.lastFailureReason))
+            let ready = await self.waitForGatewayReady(launchAgentInstalled: true)
+            return completion(ready ? .ready : .failed(reason: self.lastFailureReason))
         }
         return try await self.repairPreparedBundledRuntime(
             runtime: runtime, source: source, expectedService: custody, preservedRuntime: preservedRuntime)
