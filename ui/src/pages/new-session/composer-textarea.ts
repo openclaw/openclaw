@@ -61,7 +61,7 @@ export function createNewSessionComposerTextarea() {
         return;
       }
       if (client && skillCommandDraftOwnerKey !== scope.draftOwnerKey) {
-        invalidateSessionSlashCommands(client, { agentId: scope.agentId.trim() });
+        invalidateSessionSlashCommands(client, { agentId: scope.agentId.trim() || undefined });
       }
       skillCommandClient = client;
       skillCommandAgentId = scope.agentId.trim();
