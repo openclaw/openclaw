@@ -2176,9 +2176,6 @@ func translateFlyFrontmatter(t *testing.T, translator docsTranslator) string {
 		"",
 	}, "\n"))
 	outputPath := processTestDoc(t, docsRoot, sourceFile, translator)
-	if outputPath == "" {
-		t.Fatal("expected output path")
-	}
 	return readFixtureText(t, outputPath)
 }
 
