@@ -151,6 +151,7 @@ const repositoryScriptEntries = [
   "scripts/ci-production-audit.mjs!",
   // tsdown builds this private macOS app worker protocol entry by path.
   "src/node-host/mac-worker-entry.ts!",
+  "src/gateway/mac-remote-credentials.ts!",
   // CI imports this selector from its trusted harness inside an inline Node script.
   ".github/actions/git-owner/test-prerequisites.mjs!",
   // The frozen Node compatibility action invokes this exact-candidate repair by path.
