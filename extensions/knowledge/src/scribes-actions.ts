@@ -170,8 +170,8 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
   const failure = (id: string, reason: "importStore" | "importTools" | "importIncomplete") => {
-    const row = host.agents.rows.find((agent) => agent.id === id);
-    const agent = [row?.identity?.name, row?.name, agents.find((agent) => agent.id === id)?.name]
+    const row = host.agents.rows.find((entry) => entry.id === id);
+    const agent = [row?.identity?.name, row?.name, agents.find((entry) => entry.id === id)?.name]
       .map((name) => name?.trim())
       .find((name) => name && name !== id);
     return new MemoryImportError(
