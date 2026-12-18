@@ -10,6 +10,7 @@ import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { mergeParamsWithApprovalOverrides } from "./agent-tools.before-tool-call.approval.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
@@ -139,8 +140,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
     },
   });
   initializeGlobalHookRunner(audit.registry);
-  const first = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
+  const startedGate = createEnteredGate();
   const details = Object.defineProperty({}, "errorCode", { get: () => expect.fail("unreadable") });
   const tool = wrapToolWithBeforeToolCallHook(
     {
@@ -150,8 +150,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
       parameters: Type.Object({}),
       async execute(_id, params) {
         if (typeof params === "object" && params !== null && Reflect.get(params, "wait")) {
-          started.resolve();
-          await first.promise;
+          await startedGate.hold();
           throw new Error("private-failure");
         }
         return { content: [], details };
@@ -160,9 +159,9 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
     { runId: "r", sessionId: "s" },
   );
   const pending = tool.execute("same", { wait: true, secret: "not-for-telemetry" });
-  await started.promise;
+  await startedGate.entered;
   await tool.execute("same", {});
-  first.resolve();
+  startedGate.release();
   await expect(pending).rejects.toThrow("private-failure");
   await tool.execute("blocked", { block: true });
   expect(new Set(hookIds).size).toBe(3);

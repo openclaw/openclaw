@@ -8,13 +8,10 @@ import {
   closeHttpServer,
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   closeMinimalGatewayServer,
   parseMinimalGatewayRequestFrame,
@@ -198,7 +195,7 @@ export async function verifyCompositeAcquisition(
     context,
     "composite-acquisition",
     async (peer) => {
-      const closing = createDeferred();
+      const closing = createTestCheckpoint();
       const release = createDeferred();
       peer.releaseOnCleanup(release.resolve);
       const closeError = new Error("synthetic server close failure");
@@ -217,11 +214,7 @@ export async function verifyCompositeAcquisition(
       const acquisition = peer.track(started).catch((error: unknown) => error);
       try {
         await withinTest(
-          awaitGateBeforeSettlement(
-            closing.promise,
-            started,
-            "Acquisition ended before server shutdown",
-          ),
+          closing.waitBefore(started, "Acquisition ended before server shutdown"),
           context.signal,
         );
         expect(process.env.OPENCLAW_GATEWAY_TOKEN).toBe("synthetic-owned-token");

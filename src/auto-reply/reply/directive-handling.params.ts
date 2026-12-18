@@ -29,6 +29,10 @@ export type HandleDirectiveOnlyParams = {
   modelPolicy?: ModelVisibilityPolicy;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   allowedModelCatalog: ModelCatalogEntry[];
+  resolveThinkingCatalog?: (selection: {
+    provider: string;
+    model: string;
+  }) => Promise<ModelCatalogEntry[] | undefined>;
   thinkingCatalog?: ModelCatalogEntry[];
   resetModelOverride: boolean;
   provider: string;

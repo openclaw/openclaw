@@ -28,6 +28,7 @@ import {
   CHAT_HISTORY_RECOVERY_CHANGED_EVENT,
 } from "./chat-history-events.ts";
 import { chatHistoryRequests, setChatError } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
 import { ChatPaneComposerHandoff } from "./chat-pane-attachment-handoff.ts";
 import { chatSessionPresentationKey, watchPresentation } from "./chat-pane-session-presentation.ts";
@@ -273,7 +274,10 @@ export function createPageState(
 
   state.cacheChatAvatarSource = (agentId, source) =>
     cacheChatAvatarSource(chatMessagesBySession, state, state, agentId, source);
-  state.refreshCurrentChat = () => refreshPageChat(state);
+  state.refreshCurrentChat = () =>
+    refreshPageChat(state, {
+      historyLoad: loadChatHistory(state, { supersedeInFlight: true, fresh: true }),
+    });
   state.resetToolStream = () => resetToolStream(state);
   state.resetChatInputHistoryNavigation = () => resetChatInputHistoryNavigation(state);
   state.scrollToBottom = (options) => {
@@ -281,7 +285,7 @@ export function createPageState(
     scheduleChatScroll(state, true, Boolean(options?.smooth), { source: "manual" });
   };
   state.handleChatScroll = (event) => handleChatScroll(state, event);
-  state.handleChatDraftChange = (...args) => handleChatDraftChange(state, ...args);
+  state.handleChatDraftChange = (next, mentions) => handleChatDraftChange(state, next, mentions);
   state.handleChatInputHistoryKey = createInputHistoryNavigation(state, context.gateway);
   initializeChatPaneSettings(state, page, context);
   attachChatRealtimePageActions(
@@ -320,12 +324,7 @@ export function createPageState(
       context,
       {
         connected: state.connected,
-        directComposerSend:
-          messageOverride === undefined &&
-          (options === undefined ||
-            (options.dictationAudio !== undefined &&
-              !options.followUpMode &&
-              !options.onOutboxAdmitted)),
+        directComposerSend: messageOverride === undefined && options === undefined,
         message,
         hasAttachments: state.chatAttachments.length > 0,
         isCommand,
@@ -335,7 +334,7 @@ export function createPageState(
     return handleSendChat(
       state,
       messageOverride,
-      onOutboxAdmitted ? { ...options, onOutboxAdmitted } : options,
+      onOutboxAdmitted ? { onOutboxAdmitted } : options,
       submissionAction,
     );
   };

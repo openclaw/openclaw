@@ -187,6 +187,7 @@ export function createChatComposerContext(
   };
   const slashMenuHost: SlashMenuHost = {
     ...skillMenuHost,
+    commandFilter: (command) => command.key !== "steer" || props.canSteerNow !== false,
     resolveArgOptions: (command) => resolveChatSlashCommandArgOptions(command, props),
     runCommand: () => submitDraft(props.getDraft?.() ?? props.draft),
     canRun: (inline, command, args = "") =>
@@ -224,6 +225,7 @@ export function createChatComposerContext(
     sendShortcut === "enter" &&
     showAbortableUi &&
     !props.suggestionComposer &&
+    props.canSteerNow !== false &&
     props.followUpMode !== undefined &&
     props.followUpMode !== "interrupt"
       ? props.followUpMode === "steer"
@@ -303,17 +305,11 @@ export function createChatComposerContext(
       void goalComposer.submit(submissionAction);
       return true;
     }
-    const audio = state.dictation?.takeClip(draft);
-    const completion = audio
-      ? props.onSend(followUpModeOverride, submissionAction, audio)
-      : props.onSend(followUpModeOverride, submissionAction);
+    const completion = props.onSend(followUpModeOverride, submissionAction);
     syncComposerDraftAfterSend(state.composerTextarea);
     if (completion) {
-      void completion
-        .then(settleSubmittedCommandMenus, () => undefined)
-        .finally(() => audio?.discard());
+      void completion.then(settleSubmittedCommandMenus, () => undefined);
     } else {
-      audio?.discard();
       settleSubmittedCommandMenus();
     }
     return true;
@@ -413,7 +409,6 @@ export function createChatComposerContext(
     if (target !== state.composerTextarea) {
       return;
     }
-    state.dictation?.discardClip();
     const hasInputIntent = consumeComposerInputIntent(state, draftKey);
     if (state.composerComposing || event.isComposing) {
       interaction.setComposition({ key: draftKey, value: target.value });
@@ -534,11 +529,6 @@ export function createChatComposerContext(
     state,
     devicePicker,
     interaction.setError,
-    !sendingForCurrentSession &&
-      !streaming &&
-      !showAbortableUi &&
-      !runWorking &&
-      !props.submitPending,
   );
   const dictation = props.gatewayClient || props.onToggleRealtimeTalk ? voice.dictation : undefined;
   const handleDictationStart = () => {

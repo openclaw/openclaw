@@ -1863,7 +1863,7 @@ function listImportGraphFiles(
   return files;
 }
 
-export function resolveImportSpecifiers(
+function resolveImportSpecifiers(
   importer: string,
   specifier: string,
   fileSet: ReadonlySet<string>,
@@ -1938,48 +1938,35 @@ const cachedImportGraphGrepMatches = new Map<string, ImportGraphEdges[] | null>(
 const cachedImportGraphEdges = new Map<string, ImportGraphEdges>();
 const cachedImportGraphAliases = new Map<string, ImportGraphAlias[]>();
 
-function readImportGraphManifest(
-  cwd: string,
-  file: string,
-  sources?: ReadonlyMap<string, string>,
-): Record<string, unknown> {
-  if (sources ? !sources.has(file) : !fs.existsSync(path.join(cwd, file))) {
+function readImportGraphManifest(cwd: string, file: string): Record<string, unknown> {
+  if (!fs.existsSync(path.join(cwd, file))) {
     return {};
   }
-  const value: unknown = JSON.parse(
-    sources ? sources.get(file)! : fs.readFileSync(path.join(cwd, file), "utf8"),
-  );
+  const value: unknown = JSON.parse(fs.readFileSync(path.join(cwd, file), "utf8"));
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error(`Invalid test selector manifest: ${file}`);
   }
   return Object.fromEntries(Object.entries(value));
 }
 
-export function getImportGraphAliases(
-  cwd: string,
-  sources?: ReadonlyMap<string, string>,
-): ImportGraphAlias[] {
-  const cached = sources ? undefined : cachedImportGraphAliases.get(cwd);
+function getImportGraphAliases(cwd: string): ImportGraphAlias[] {
+  const cached = cachedImportGraphAliases.get(cwd);
   if (cached) {
     return cached;
   }
   const aliases: ImportGraphAlias[] = [];
-  const files = sources
-    ? [...sources.keys()].filter((file) =>
-        /^(?:(?:packages|extensions)\/[^/]+\/)?package\.json$/u.test(file),
-      )
-    : (listTrackedTestPlanFiles(cwd, [
-        "package.json",
-        ":(glob)packages/*/package.json",
-        ":(glob)extensions/*/package.json",
-      ]) ?? [
-        "package.json",
-        ...["packages", "extensions"].flatMap((root) =>
-          fs.existsSync(path.join(cwd, root))
-            ? fs.readdirSync(path.join(cwd, root)).map((entry) => `${root}/${entry}/package.json`)
-            : [],
-        ),
-      ]);
+  const files = listTrackedTestPlanFiles(cwd, [
+    "package.json",
+    ":(glob)packages/*/package.json",
+    ":(glob)extensions/*/package.json",
+  ]) ?? [
+    "package.json",
+    ...["packages", "extensions"].flatMap((root) =>
+      fs.existsSync(path.join(cwd, root))
+        ? fs.readdirSync(path.join(cwd, root)).map((entry) => `${root}/${entry}/package.json`)
+        : [],
+    ),
+  ];
   const exportTargets = (value: unknown): string[] => {
     if (typeof value === "string") {
       return [value];
@@ -1987,7 +1974,7 @@ export function getImportGraphAliases(
     return value && typeof value === "object" ? Object.values(value).flatMap(exportTargets) : [];
   };
   for (const file of files) {
-    const manifest = readImportGraphManifest(cwd, file, sources);
+    const manifest = readImportGraphManifest(cwd, file);
     if (typeof manifest.name !== "string" || !manifest.exports) {
       continue;
     }
@@ -2016,7 +2003,7 @@ export function getImportGraphAliases(
       }
     }
   }
-  const config = readImportGraphManifest(cwd, "tsconfig.json", sources);
+  const config = readImportGraphManifest(cwd, "tsconfig.json");
   const compiler = config.compilerOptions;
   if (compiler && typeof compiler === "object" && "paths" in compiler) {
     const paths = compiler.paths;
@@ -2036,9 +2023,7 @@ export function getImportGraphAliases(
       (leftStar >= 0 && rightStar >= 0 ? rightStar - leftStar : 0)
     );
   });
-  if (!sources) {
-    cachedImportGraphAliases.set(cwd, aliases);
-  }
+  cachedImportGraphAliases.set(cwd, aliases);
   return aliases;
 }
 
