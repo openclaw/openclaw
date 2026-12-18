@@ -251,9 +251,9 @@ function unattributed(entry: CachedTopic | undefined) {
   return entry !== undefined && !entry.retired && entry.botUserId === undefined;
 }
 
-function hasUnattributedTopic(state: TopicNameStoreState, chatId: string) {
+function hasUnattributedTopic(store: TopicNameStore, chatId: string) {
   const prefix = cacheKey(chatId, "");
-  for (const [key, entry] of state.store) {
+  for (const [key, entry] of store) {
     if (key.startsWith(prefix) && unattributed(entry)) {
       return true;
     }
@@ -270,7 +270,7 @@ async function retirePendingTopics(
   if (typeof scope !== "object" || chatId.startsWith("-")) {
     return;
   }
-  if (key ? !unattributed(state.store.get(key)) : !hasUnattributedTopic(state, chatId)) {
+  if (key ? !unattributed(state.store.get(key)) : !hasUnattributedTopic(state.store, chatId)) {
     return;
   }
   // The deletion receipt commits before cache cleanup. On restart a replacement
@@ -487,6 +487,7 @@ export async function observeTelegramTopic(params: {
   botUserId?: number;
   chatId: string | number;
   thread: TelegramThreadSpec;
+  explicitBotUserId?: number;
   isDmTopic?: boolean;
 }) {
   const { id, scope: kind } = params.thread;
@@ -499,6 +500,7 @@ export async function observeTelegramTopic(params: {
       cfg: params.cfg,
       accountId: params.accountId,
       defaultAgentId: params.defaultAgentId,
+      ...(params.explicitBotUserId !== undefined ? { botUserId: params.explicitBotUserId } : {}),
     });
     // A send can finish after the configured bot changed. Its private topic ID
     // belongs to the sending bot, even if the account ID still matches.

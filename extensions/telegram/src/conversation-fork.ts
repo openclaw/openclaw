@@ -11,6 +11,7 @@ import {
 import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { parseTelegramTarget } from "./targets.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   parseTelegramTopicConversation,
@@ -57,6 +58,22 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   if (blocked) {
     return { ok: false, reason: blocked };
   }
+  const receivedBy = params.channelContext?.chat?.botUserId;
+  const expectedBotUserId =
+    !params.isGroup && typeof receivedBy === "number" ? receivedBy : undefined;
+  const matchesBot = (current: typeof cfg) =>
+    params.isGroup ||
+    (expectedBotUserId !== undefined &&
+      expectedBotUserId === resolveTelegramAccountBotId(current, params.accountId, "inspect"));
+  if (!matchesBot(cfg)) {
+    return {
+      ok: false,
+      reason: "Check the active Telegram bot and start /fork again in its topic.",
+    };
+  }
+  // A token file can change bots while the account configuration stays equal.
+  // Bind each private effect to the receiving bot, including delayed recap sends.
+  const owner = expectedBotUserId === undefined ? {} : { expectedBotUserId };
   const assertCurrent = () => {
     params.assertCurrent();
     params.signal?.throwIfAborted();
@@ -65,7 +82,8 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       current.channels?.telegram?.enabled === false ||
       !listTelegramAccountIds(current).includes(params.accountId) ||
       !isDeepStrictEqual(mergeTelegramAccountConfig(current, params.accountId), accountConfig) ||
-      accountConfig.enabled === false
+      accountConfig.enabled === false ||
+      !matchesBot(current)
     ) {
       throw new Error("Telegram account or policy changed; send a new /fork request.");
     }
@@ -91,7 +109,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       const fence = markdownCodeFence(text);
       return {
         text: [fence, text, fence].join("\n"),
-        channelData: { telegram: { linkPreview: false } },
+        channelData: { telegram: { linkPreview: false, ...owner } },
       };
     },
     create: async (targetSessionKey) => {
@@ -101,6 +119,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       const created = await createForumTopicTelegram(topic.chatId, title, {
         cfg,
         accountId: params.accountId,
+        ...owner,
         assertPlatformSendAuthorized: assertCurrent,
       });
       if (created.chatId !== topic.chatId) {
@@ -126,7 +145,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
             conversationId,
             parentConversationId: created.chatId,
           },
-          metadata: { threadName: title, boundBy: params.senderId },
+          metadata: { threadName: title, boundBy: params.senderId, ...owner },
           assertCurrent,
         });
         return { binding, url };

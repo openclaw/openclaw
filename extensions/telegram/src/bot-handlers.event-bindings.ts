@@ -34,6 +34,7 @@ import { migrateTelegramGroupConfig } from "./group-migration.js";
 import { getPreparedTelegramPollAnswer } from "./poll-answer-context.js";
 import { findTelegramPollRegistryEntry, retireTelegramPollRegistryEntry } from "./poll-registry.js";
 import { wasSentByBot } from "./sent-message-cache.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 
 const TELEGRAM_REACTION_THREAD_UNRESOLVED_REASON = "thread-context-unavailable";
 
@@ -292,6 +293,18 @@ export function createTelegramEventBindings({
           return;
         }
 
+        if (
+          recoveredThreadSpec?.scope === "dm" &&
+          cached?.isTopicMessage &&
+          !isTelegramTopicBotCurrent(
+            eventAuthContext.cfg,
+            accountId,
+            ctx.me?.id ?? opts.botInfo?.id,
+            params.explicitBotUserId,
+          )
+        ) {
+          return;
+        }
         const botHasTopicsEnabled =
           cached?.isTopicMessage === true || resolveTelegramBotHasTopicsEnabled(ctx.me);
         const conversationRoute = await resolveTelegramConversationRoute({

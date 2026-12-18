@@ -866,6 +866,31 @@ it.each(["mdl_prov", "cmd:option_a"])(
   },
 );
 
+it("checks the receiving bot before routing a private model callback", async () => {
+  const telegram = { ...openUnstreamed, botToken: "123456:first" };
+  const cfg = { ...privateTopicRoutes(), channels: { telegram } };
+  const bot = await createBot(false, true, cfg, true);
+  const deliver = async (id: string) => {
+    const query = callback(id, "mdl_prov", "dm", nextTelegramTestMessageId());
+    await bot.handleUpdate({
+      update_id: nextTelegramTestMessageId(),
+      callback_query: {
+        ...query,
+        message: { ...query.message, message_thread_id: 77, is_topic_message: true },
+      },
+    });
+  };
+  telegram.botToken = "654321:replacement";
+  publishTelegramTestConfig(cfg);
+  await deliver("model-replaced");
+  expect(harness.buildModelsProviderData).not.toHaveBeenCalled();
+
+  telegram.botToken = "123456:renewed";
+  publishTelegramTestConfig(cfg);
+  await deliver("model-renewed");
+  expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual(["ops"]);
+});
+
 it("uses the native private topic flag for model callbacks on a capable bot", async () => {
   const bot = await configuredBot(openUnstreamed, privateTopicRoutes(), true);
   for (const native of [false, true]) {

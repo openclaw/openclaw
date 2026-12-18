@@ -1,6 +1,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GatewayProtocolRequestError,
+  retainGatewayResponsePayload,
+} from "../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { jsonResult } from "../../agents/tools/common.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -123,7 +127,11 @@ describe("runMessageAction plugin dispatch", () => {
       { guildId: "123", target: "channel:456" },
       { channel_id: "456", target: "channel:456" },
       { guildId: "123", pageToken: "cursor" },
+      { guildId: "123", page_token: "cursor" },
+      { guild_id: "123", page_token: "cursor" },
       { target: "channel:456", includeArchived: true },
+      { target: "channel:456", include_archived: true },
+      { target: "channel:456", includeArchived: "true" },
       { target: "channel:456", before: "cursor" },
     ]) {
       await expect(
@@ -236,7 +244,7 @@ describe("runMessageAction plugin dispatch", () => {
     expectUncalled(mocks.callGatewayLeastPrivilege, prepareThreadListing, handleAction);
   });
 
-  it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
+  function setupScopedThreadListing() {
     const channel = "gatewaychat";
     const plugin = createActionPlugin(channel, {
       actions: ["thread-list"],
@@ -267,6 +275,44 @@ describe("runMessageAction plugin dispatch", () => {
         gateway: { clientName: "cli", mode: "cli" },
         params: { channel, ...scope },
       });
+    return { channel, prepareThreadListing, run };
+  }
+
+  it("suggests a Gateway update for an unsupported threads field", async () => {
+    const { run } = setupScopedThreadListing();
+    const message = "invalid conversations.list params: at root: unexpected property 'threads'";
+    const error = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message });
+    retainGatewayResponsePayload(error, undefined);
+    mocks.callGatewayLeastPrivilege.mockRejectedValueOnce(error);
+    await expect(run(false)).rejects.toMatchObject({
+      gatewayCode: "INVALID_REQUEST",
+      message: `${message}. Update the Gateway and retry.`,
+    });
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+  });
+
+  it("preserves validation and provider failures when listing threads", async () => {
+    const { run } = setupScopedThreadListing();
+    const message = "invalid conversations.list params: at root: unexpected property 'threads'";
+    const local = new GatewayProtocolRequestError({ code: "INVALID_REQUEST", message });
+    const provider = new GatewayProtocolRequestError({ code: "UNAVAILABLE", message });
+    const invalid = new GatewayProtocolRequestError({
+      code: "INVALID_REQUEST",
+      message: "invalid conversations.list params: at /threads: unexpected property 'notice'",
+    });
+    retainGatewayResponsePayload(provider, undefined);
+    retainGatewayResponsePayload(invalid, undefined);
+    for (const error of [local, provider, invalid]) {
+      const original = error.message;
+      mocks.callGatewayLeastPrivilege.mockRejectedValueOnce(error);
+      await expect(run(false)).rejects.toBe(error);
+      expect(error.message).toBe(original);
+    }
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(3);
+  });
+
+  it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
+    const { channel, prepareThreadListing, run } = setupScopedThreadListing();
     const page = { conversations: [], threads: { parent: "chat", partial: true, hasMore: false } };
     mocks.callGatewayLeastPrivilege.mockResolvedValue(page);
     await run(true, true);

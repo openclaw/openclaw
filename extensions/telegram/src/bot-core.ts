@@ -68,6 +68,7 @@ import {
 import type { TelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 import { createTelegramSequentializer } from "./sequentialize.js";
 import { createTelegramThreadBindingManager } from "./thread-bindings.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { prepareTelegramWidgetQueryContextAsync } from "./widgets/widget-query-context.js";
 
 export async function createTelegramBotCore(
@@ -298,8 +299,18 @@ export async function createTelegramBotCore(
     return resolveTelegramScopedGroupConfig(turnTelegramCfg, chatId, messageThreadId);
   };
 
+  // A standalone monitor can supply the only credential. Never turn an unavailable
+  // account token or a removed token file into an explicit monitor identity.
+  const explicitBotUserId =
+    account.enabled &&
+    account.tokenSource === "none" &&
+    !telegramCfg.botToken &&
+    !telegramCfg.tokenFile
+      ? resolveTelegramBotUserIdFromToken(opts.token)
+      : undefined;
   const botContext = {
     bot,
+    explicitBotUserId,
     runtime,
     opts: runtimeOpts,
     resolveTelegramGroupConfig,
@@ -357,6 +368,7 @@ export async function createTelegramBotCore(
   const threadBindingManager = threadBindingPolicy.enabled
     ? await createTelegramThreadBindingManager({
         cfg,
+        explicitBotUserId,
         accountId: account.accountId,
         idleTimeoutMs: resolveThreadBindingIdleTimeoutMsForChannel(threadBindingScope),
         maxAgeMs: resolveThreadBindingMaxAgeMsForChannel(threadBindingScope),

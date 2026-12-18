@@ -117,6 +117,54 @@ describe("Telegram registered adapter conformance over HTTP", () => {
   });
   afterEach(resetTelegramAccountThrottlersForTest);
 
+  it("checks the bot selected by a private fork again after a token file changes", async () => {
+    using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
+      adapterAvailable: true,
+      bindSupported: true,
+      unbindSupported: true,
+      placements: ["current"],
+    });
+    const tokenFile = path.join(mediaDir, "fork.bot");
+    const useBot = (value: string) => fs.writeFile(tokenFile, value, { mode: 0o600 });
+    const scoped = {
+      channels: { telegram: { apiRoot: cfg.channels.telegram.apiRoot, tokenFile } },
+    };
+    const prepare = telegramPlugin.conversationBindings?.prepareFork;
+    assert(prepare);
+    await useBot(cfg.channels.telegram.botToken);
+    const request = {
+      cfg: scoped,
+      accountId: "default",
+      source: { conversationId: "123:topic:7" },
+      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+      isGroup: false,
+      senderId: "123",
+      assertCurrent() {},
+    };
+    const prepared = await prepare(request);
+    assert(prepared.ok);
+    expect(capability).toHaveBeenCalledOnce();
+    const payload = prepared.formatRecap!("Private copy");
+    const recap = () => sendPayload(payload, { cfg: scoped, to: "123:topic:89" });
+
+    await useBot("654321:replacement");
+    expect((await prepare(request)).ok).toBe(false);
+    await expect(prepared.create("agent:main:fork:private")).rejects.toThrow(/account or policy/);
+    const { createForumTopicTelegram } = await import("./send-forum-topics.js");
+    await expect(
+      createForumTopicTelegram("123", "Private", { cfg: scoped, expectedBotUserId: 123456 }),
+    ).rejects.toMatchObject({ retryable: false });
+    await expect(recap()).rejects.toMatchObject({ retryable: false });
+    expect(requests).toEqual([]);
+
+    await useBot("123456:renewed");
+    assert(prepared.assertCurrent);
+    prepared.assertCurrent();
+    await recap();
+    expectMethods("sendMessage");
+    expectFields({ chat_id: "123", message_thread_id: 89 });
+  });
+
   it.each([false, true])(
     "renders copied recap as native code without mentions or previews (rich=%s)",
     async (richMessages) => {

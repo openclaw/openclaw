@@ -275,6 +275,7 @@ it.each([
     const input = agentInput();
     expect(input?.MessageThreadId).toBe(77);
     expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
+    expect(input?.ChannelContext?.chat?.botUserId).toBe(native ? bot.botInfo.id : undefined);
     expect(input?.ConversationRouteThreadOwnerId).toBe(native ? String(bot.botInfo.id) : undefined);
     expect(input?.SessionKey).toBe(
       enabled || native ? "agent:support:main:thread:42001:77" : "agent:support:main",

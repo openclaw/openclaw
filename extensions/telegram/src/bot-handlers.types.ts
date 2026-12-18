@@ -83,6 +83,7 @@ export type RegisterTelegramHandlerParams = {
   nativeCommandNames?: ReadonlyMap<string, string>;
   cfg: OpenClawConfig;
   accountId: string;
+  explicitBotUserId?: number;
   ownerAgentId: string;
   bot: Bot;
   opts: TelegramBotOptions;

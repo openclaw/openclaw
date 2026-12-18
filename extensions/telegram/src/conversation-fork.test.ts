@@ -75,12 +75,14 @@ describe("Telegram conversation fork", () => {
     const input = {
       ...params(),
       isGroup: false,
-      channelContext: { chat: { topicId: 7 } },
+      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
       source: { conversationId: "42:topic:7", parentConversationId: "42", threadId: "7" },
     };
     for (const invalid of [
       { ...input, channelContext: undefined },
-      { ...input, channelContext: { chat: { topicId: 8 } } },
+      { ...input, channelContext: { chat: { topicId: 7 } } },
+      { ...input, channelContext: { chat: { topicId: 7, botUserId: 654321 } } },
+      { ...input, channelContext: { chat: { topicId: 8, botUserId: 123456 } } },
       { ...input, senderId: "43" },
       { ...input, source: { ...input.source, parentConversationId: "43" } },
       { ...input, source: { ...input.source, threadId: "43:topic:7" } },
@@ -97,9 +99,18 @@ describe("Telegram conversation fork", () => {
     }
     const result = await prepared.create("agent:main:fork:private");
     expect(result.url).toBeUndefined();
+    expect(mocks.create).toHaveBeenCalledWith(
+      "42",
+      "Forked conversation",
+      expect.objectContaining({ expectedBotUserId: 123456 }),
+    );
+    expect(prepared.formatRecap?.("Private copy").channelData).toEqual({
+      telegram: { linkPreview: false, expectedBotUserId: 123456 },
+    });
     expect(mocks.bind).toHaveBeenCalledWith(
       expect.objectContaining({
         targetSessionKey: "agent:main:fork:private",
+        metadata: expect.objectContaining({ expectedBotUserId: 123456 }),
         conversation: {
           channel: "telegram",
           accountId: "work",
@@ -108,6 +119,27 @@ describe("Telegram conversation fork", () => {
         },
       }),
     );
+  });
+
+  it("reports the created private topic if the account switches bots before binding", async () => {
+    const request = params();
+    const prepared = await prepareTelegramConversationFork({
+      ...request,
+      isGroup: false,
+      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+      source: { conversationId: "42:topic:7" },
+    });
+    if (!prepared.ok) {
+      throw new Error(prepared.reason);
+    }
+    mocks.create.mockImplementationOnce(async () => {
+      request.cfg.channels.telegram.accounts.work.botToken = "654321:replacement";
+      return { chatId: "42", topicId: 89 };
+    });
+    await expect(prepared.create("agent:main:fork:private")).rejects.toThrow(
+      /topic 42:topic:89 was created, but its session binding was not confirmed/,
+    );
+    expect(mocks.bind).not.toHaveBeenCalled();
   });
 
   it("honors the topic creation switch and never binds a different chat", async () => {

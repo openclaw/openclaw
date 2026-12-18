@@ -861,9 +861,10 @@ describe("runGatewayConversationList", () => {
     expect(saved).toBe(true);
   });
 
-  it.each(["none", "one", "different"])(
+  it.each(["none", "one", "different", "unresolved"])(
     "retries thread backfill with %s of the expected routes available",
     async (routes) => {
+      let unresolved = routes === "unresolved";
       const onRegistered = vi.fn(async () => {});
       const fixture = directoryFixture(
         "reef",
@@ -872,7 +873,7 @@ describe("runGatewayConversationList", () => {
             parent,
             entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
             resolve: ({ target }) =>
-              target.startsWith(parent + "/")
+              target.startsWith(parent + "/") && !(unresolved && target === "chat/11")
                 ? { target, threadId: target.split("/")[1]! }
                 : undefined,
             onRegistered,
@@ -881,9 +882,11 @@ describe("runGatewayConversationList", () => {
         async ({ target }) => outboundRoute("reef", target),
         "project",
       );
-      fixture.resolveRoute.mockResolvedValueOnce(
-        routes === "different" ? outboundRoute("reef", "chat/22") : null,
-      );
+      if (!unresolved) {
+        fixture.resolveRoute.mockResolvedValueOnce(
+          routes === "different" ? outboundRoute("reef", "chat/22") : null,
+        );
+      }
       if (routes === "none") {
         fixture.resolveRoute.mockResolvedValueOnce(null);
       }
@@ -894,6 +897,7 @@ describe("runGatewayConversationList", () => {
       );
       expect(onRegistered).not.toHaveBeenCalled();
 
+      unresolved = false;
       const retried = await fixture.run(options);
       expect(retried.threads?.hasMore).toBe(true);
       expect(retried.conversations[0]?.target).toBe("chat/11");
@@ -905,12 +909,13 @@ describe("runGatewayConversationList", () => {
     const onRegistered = vi.fn(async () => {});
     const config = {};
     let current = config;
+    let targets = ["chat/11", "elsewhere/45"];
     const fixture = directoryFixture(
       "reef",
       {
         prepareThreadListing: async ({ parent }) => ({
           parent,
-          entries: ["chat/11", "elsewhere/45"].map((id) => ({ kind: "user", id })),
+          entries: targets.map((id) => ({ kind: "user", id })),
           resolve: ({ target }) =>
             target.startsWith(parent + "/") ? { target, threadId: "11" } : undefined,
           onRegistered,
@@ -927,7 +932,7 @@ describe("runGatewayConversationList", () => {
     const page = await fixture.run(query);
     expect(page.conversations).toMatchObject([{ target: "chat/11", threadId: "11" }]);
     expect(fixture.resolveRoute).toHaveBeenCalledTimes(1);
-    expect(onRegistered).toHaveBeenCalledOnce();
+    expect(onRegistered).not.toHaveBeenCalled();
     expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledWith(
       expect.anything(),
       expect.anything(),
@@ -935,6 +940,9 @@ describe("runGatewayConversationList", () => {
       expect.any(Function),
       { query: { channel: "reef" }, preserveExisting: true },
     );
+    targets = ["chat/11"];
+    await fixture.run(query);
+    expect(onRegistered).toHaveBeenCalledOnce();
     fixture.resolveRoute.mockImplementationOnce(async ({ target }) => {
       current = {};
       return outboundRoute("reef", target);

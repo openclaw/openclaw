@@ -126,7 +126,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       includeBoundTopic(peer.id);
     }
   }
-  for (const binding of listBindingsForAccount(accountId, cfg)) {
+  for (const binding of listBindingsForAccount(accountId, cfg, scope)) {
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
@@ -137,6 +137,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       legacy.push(id);
     }
   }
+  // Backfill registers addresses once. Later pages still need the source of each saved name.
+  const entryIds = [...sources.keys()];
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
@@ -150,7 +152,9 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     if (!registered) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
-        sources.set(id, "observed");
+        if (!sources.has(id)) {
+          entryIds.push(id);
+        }
       }
       if (enabled.length === legacy.length) {
         onRegistered = () => progress.register(key, true);
@@ -160,7 +164,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   return {
     parent: chatId,
     ...(direct && scope.botUserId ? { threadOwnerId: String(scope.botUserId) } : {}),
-    entries: [...sources.keys()].map((id) => ({
+    entries: entryIds.map((id) => ({
       kind: direct ? "user" : "group",
       id: address(id),
       name: snapshot.get(id)?.name,
@@ -197,7 +201,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
         target: address(id),
         threadId: String(id),
         name: topic?.name,
-        source: sources.get(id),
+        source: sources.get(id) ?? (direct && topic ? "imported" : undefined),
         observedAt: topic?.observedAt,
         closed: topic?.closed,
         hidden: topic?.hidden,
