@@ -1812,7 +1812,13 @@ function assertManualTarballUpdate(receipt, build, tarball) {
   const mutation = /swap|activat|restart|rollback|rolled-back/u;
   assert(
     !receipt.failedStep &&
-      receipt.steps.every(({ name }) => typeof name === "string" && !mutation.test(name)),
+      receipt.steps.every(
+        ({ name, command: stepCommand }) =>
+          typeof name === "string" &&
+          (!mutation.test(name) ||
+            (name === "advisory:node-restart" &&
+              stepCommand === "describe node package activation")),
+      ),
     "Unexpected package mutation or failure",
   );
   for (const { step, status } of run.steps) {

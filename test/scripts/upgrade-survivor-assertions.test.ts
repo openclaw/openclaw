@@ -400,6 +400,16 @@ describe("upgrade recovery result assertions", () => {
         after: build,
         steps: [{ step: "restart", status: "skipped" }],
       };
+      const install = { name: "package-install", exitCode: 0 };
+      const advice = {
+        name: "advisory:node-restart",
+        command: "describe node package activation",
+        cwd: root,
+        durationMs: 0,
+        exitCode: 0,
+        stdoutTail:
+          "Node-only hosts: this package update does not restart a retained node runtime.",
+      };
       const verify = (patch = {}, installed = tag, server = build) => {
         writeJson(receipt, {
           status: "ok",
@@ -408,7 +418,7 @@ describe("upgrade recovery result assertions", () => {
           run,
           before: build,
           after: build,
-          steps: [{ name: "package-install", exitCode: 0 }],
+          steps: [install, advice],
           postUpdate: { plugins: { status: "warning", changed: true } },
           ...patch,
         });
@@ -430,6 +440,10 @@ describe("upgrade recovery result assertions", () => {
         { before: { ...build, buildId: "old" } },
         { run: { ...run, status: "failed" } },
         { run: { ...run, steps: [] } },
+        { run: { ...run, steps: [...run.steps, { step: "restart", status: "completed" }] } },
+        { steps: [install, advice, { name: "gateway-restart", exitCode: 0 }] },
+        { steps: [install, { ...advice, command: "openclaw node restart" }] },
+        { steps: [install, { name: advice.name, exitCode: 0 }] },
         { run: { ...run, origin: { packageRelease: {} } } },
         { rollbackOutcome: { status: "succeeded" } },
         { run: { ...run, steps: [...run.steps, ...lifecycle.steps] } },
