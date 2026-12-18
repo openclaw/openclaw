@@ -277,7 +277,7 @@
   - changed-files:
       - any-glob-to-any-file:
           - "extensions/qa-channel/**"
-          - "docs/channels/qa-channel.md"
+          - "contributing/channels/qa-channel.md"
 "extensions: qa-lab":
   - changed-files:
       - any-glob-to-any-file:
@@ -287,7 +287,7 @@
           - "docs/concepts/qa-e2e-automation.md"
           - "docs/concepts/qa-e2e-automation/**"
           - "docs/concepts/personal-agent-benchmark-pack.md"
-          - "docs/channels/qa-channel.md"
+          - "contributing/channels/qa-channel.md"
 "channel: signal":
   - changed-files:
       - any-glob-to-any-file:
@@ -361,21 +361,21 @@
           - "apps/android/**"
           - "docs/platforms/android.md"
           - "docs/platforms/mobile-privacy-disclosures.md"
-          - "docs/platforms/mobile-store-release-readiness.md"
+          - "contributing/platforms/mobile-store-release-readiness.md"
 "app: wearos":
   - changed-files:
       - any-glob-to-any-file:
           - "apps/android/wear/**"
           - "apps/android/wear-shared/**"
           - "docs/platforms/mobile-privacy-disclosures.md"
-          - "docs/platforms/mobile-store-release-readiness.md"
+          - "contributing/platforms/mobile-store-release-readiness.md"
 "app: ios":
   - changed-files:
       - any-glob-to-any-file:
           - "apps/ios/**"
           - "docs/platforms/ios.md"
           - "docs/platforms/mobile-privacy-disclosures.md"
-          - "docs/platforms/mobile-store-release-readiness.md"
+          - "contributing/platforms/mobile-store-release-readiness.md"
 "app: macos":
   - changed-files:
       - any-glob-to-any-file:
@@ -750,7 +750,7 @@
           - "docs/plugins/codex-harness-runtime.md"
           - "docs/plugins/codex-harness-runtime/**"
           - "docs/plugins/codex-supervision.md"
-          - "docs/specs/codex-supervision.md"
+          - "contributing/specs/codex-supervision.md"
 "extensions: copilot":
   - changed-files:
       - any-glob-to-any-file:

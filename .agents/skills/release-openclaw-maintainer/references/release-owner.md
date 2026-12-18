@@ -134,7 +134,7 @@ Make intake explicit:
   and still dispatch a normal `validation_purpose=publish` request with the
   intended publication selection. If that C becomes the frozen candidate, the
   green run is its publication evidence; otherwise later candidates reuse what
-  the evidence rules allow. Follow the [evidence reuse rules](../../../../docs/reference/full-release-validation/evidence.md)
+  the evidence rules allow. Follow the [evidence reuse rules](../../../../contributing/reference/full-release-validation/evidence.md)
   for eligible prior work.
 - **Frozen/validating:** new opportunities normally queue for the next release;
   only confirmed blockers enter under the shared release boundaries. An explicit

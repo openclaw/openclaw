@@ -419,6 +419,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       state.chatSessionApprovalQueue = [];
       state.chatSessionApprovalReplay = undefined;
       state.guardianNotices = [];
+      state.chatContextHandoff = null;
       state.providerPolicyNotice = null;
       this.resetSessionPullRequests();
       this.resetOlderMessagesViewport();

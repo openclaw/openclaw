@@ -10,7 +10,7 @@ read_when:
 ## Test performance tooling
 
 For a busy Gateway's New Session → ACK → first assistant delta → first tool
-start waterfall, use the [session-start measurement harness](https://docs.openclaw.ai/reference/session-start-measurement).
+start waterfall, use the [session-start measurement harness](../session-start-measurement.md).
 
 - `pnpm test:perf:imports`: enables Vitest import-duration + import-breakdown reporting, while still using scoped lane routing for explicit file/directory targets. `pnpm test:perf:imports:changed` scopes the same profiling to files changed since `origin/main`.
 - `pnpm test:perf:changed:bench -- --ref <git-ref>` benchmarks the routed changed-mode path against the native root-project run for the same committed git diff; `pnpm test:perf:changed:bench -- --worktree` benchmarks the current worktree change set without committing first.
