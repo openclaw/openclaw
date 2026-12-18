@@ -19,6 +19,7 @@ it("registers navigation, accessories and widgets without evaluating the page", 
   try {
     expect(registrations.has("navigation/workboard")).toBe(true);
     expect(registrations.has("accessory/linked-card")).toBe(true);
+    expect(registrations.has("accessory/watched-cards")).toBe(true);
     expect(registrations.has("widget/board")).toBe(true);
     expect(page.evaluations).toBe(0);
     const registered = registrations.get("page/workboard") as ControlUiPage;

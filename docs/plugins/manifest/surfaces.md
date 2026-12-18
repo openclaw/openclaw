@@ -501,7 +501,7 @@ plugin code.
 | `navigation`  | A navigation entry that opens a plugin page.                   |
 | `panel`       | A panel within an existing view.                               |
 | `action`      | A user-facing action in an existing view.                      |
-| `accessory`   | A small addition such as a session-header accessory.           |
+| `accessory`   | A small session-header or composer addition.                   |
 | `widget`      | A dashboard widget.                                            |
 | `inline`      | A native view populated by tool-result data in a conversation. |
 | `replacement` | A replacement for a supported host UI surface.                 |

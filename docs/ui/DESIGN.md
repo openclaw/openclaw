@@ -339,7 +339,7 @@ dieser Fläche folgt dieser Datei oder ändert sie im selben Commit.
    einfache Chips); nur die Liste selbst ändert sich.
 3. **Farbe ist benannt, nicht frei** — jeder Slot trägt eine der acht Session-Farben; der Name ist die Identität.
 4. **Fehler am Feld** — eine ungültige Liste (leerer Name, Doppelung ohne Groß-/Kleinschreibung, `parallelizable`,
-   > 10) wird vor dem Schreiben gemeldet und Save blockiert, statt eine Ablehnung des Gateways durchzureichen.
+   > 10. wird vor dem Schreiben gemeldet und Save blockiert, statt eine Ablehnung des Gateways durchzureichen.
 5. **Grenzen sichtbar** — der Zähler (`n / 10 used`) und der gesperrte **Add**-Knopf machen das Limit sichtbar.
 
 ## Aufgabe der Oberfläche — Board-Palette
@@ -477,3 +477,38 @@ Diagramme".
 - [ ] ` ```mermaid ` wird im Karten-Detail und im Plugin-Renderer als Diagramm gemountet, nicht als Codeblock
 - [ ] Inline-Modus erzeugt kein `<p>`; Labels bleiben Phrasing-Content im `button role="radio"`
 - [ ] Roh-HTML/`javascript:` bleiben inert (Host-Sanitizer); keine neuen Deps
+
+---
+
+# DESIGN.md — Gepinnte wartende Workboard-Karten über dem Chat (2026-12-18)
+
+Weitere Fläche dieses Vertrags. Herleitung: `design-plan.md`, Abschnitt „Gepinnte wartende Workboard-Karten über
+dem Chat".
+
+## Prinzipien — Gepinnte wartende Karten
+
+1. **Generischer Host-Seam, Plugin-eigene Darstellung** — Core (`src/plugin-sdk/control-ui.ts`,
+   `ui/src/plugins/control-ui-contributions.solid.tsx`) kennt nur `ControlUiAccessory` mit
+   `placement: "session-header" | "composer"`. Alle Workboard-Regeln bleiben in `extensions/workboard/browser/`.
+2. **Null Höhe im Leerzustand** — Leere `[data-plugin-view-root]`-Hüllen zählen in `composer-surface.css` nicht als
+   sichtbarer Footer-Kontext; ohne wartende Karten entsteht kein Abstand über dem Eingabefeld.
+3. **Abschluss-Hygiene über `completedAt`** — Erledigte Karten (`done`) laufen 15 Minuten nach `completedAt` über
+   einen einzigen Timer ab oder werden lokal in `host.recoveryStorage` quittiert, ohne `wakeSessionKey` auf dem
+   Server zu löschen.
+
+## Design-Entscheidungen mit Grund — Gepinnte wartende Karten
+
+| Entscheidung                                                                        | Grund                                                                                                                                         | Datum      |
+| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `ControlUiAccessory.placement` um `"composer"` erweitert statt Core-Workboard-Mount | Hält `AGENTS.md` („Small core, capable plugins") und das 64-Byte-Startup-Budget der Control UI ein                                            | 2026-12-18 |
+| `readSessionLinkedCardIds` prüft zusätzlich `automation_json.wakeSessionKey`        | Findet auch Karten, bei denen eine andere Session oder der Operator `wakeSessionKey` gesetzt hat, ohne `kind: "session"`-Capture zu verändern | 2026-12-18 |
+| Geteilter Session-Query-Owner auf `activate(host)`-Ebene                            | Überlebt das Unmounten einzelner Views und halbiert die `workboard.cards.list`-Aufrufe zwischen Header und Composer                           | 2026-12-18 |
+| Rahmen mit `--muted` und Fläche `--bg-elevated` ohne `backdrop-filter`              | Erfüllt Nicht-Text-Kontrast ≥ 3:1 in Dunkel und Hell und vermeidet den Blur-Tell in `ui-design-gate.mjs`                                      | 2026-12-18 |
+
+## Prüfliste für Reviews — Gepinnte wartende Karten
+
+- [ ] Ohne wartende Karten bleibt `.chat-footer__context` unsichtbar (0 px Höhe, kein Layout-Shift)
+- [ ] Einzelkarte zeigt Status + Titel direkt im eingeklappten Kopf; Mehrfachkarten zeigen Zähler + Dringlichkeits-Rollup
+- [ ] Klick auf eine Kartenzeile öffnet `/workboard` mit `card={id}` und bereinigt bei Bedarf inkompatiblen Agent-Scope
+- [ ] `done`-Karten verschwinden nach 15 Minuten ab `completedAt` oder per Dismiss; Reopen macht sie wieder sichtbar
+- [ ] Ein gemeinsamer `workboard.cards.list`-Request pro Session-Änderung für Header-Chip und Composer-Pin zusammen

@@ -102,6 +102,7 @@ const automationSchema = sparseObject({
   dispatchCount: automationNumberSchema,
   lastDispatchAt: automationNumberSchema,
   wakeSessionKey: optionalStringSchema,
+  ask: optionalStringSchema,
 })
   .transform((value) => (Object.keys(value).length ? value : undefined))
   .optional()

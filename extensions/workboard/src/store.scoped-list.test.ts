@@ -179,6 +179,49 @@ describe("Workboard context and session-scoped reads", () => {
     await expect(store.listCards(undefined)).rejects.toThrow(SyntaxError);
   });
 
+  test("selects untouched cards whose wake session matches the listed session", async () => {
+    const { store, stores, dbPath } = setup();
+    const room = "agent:main:matrix:channel:!Room:example.org";
+    const wake = (id: string, wakeSessionKey: string, boardId = "ops") =>
+      fixtureCard(id, { metadata: { automation: { boardId, wakeSessionKey } } });
+    for (const card of [
+      wake("wake-lead", "Agent:Main:Lead"),
+      wake("wake-product", "agent:main:lead", "product"),
+      wake("wake-room", room),
+      wake("wake-other", "agent:main:other"),
+      fixtureCard("wake-malformed"),
+      fixtureCard("plain"),
+    ]) {
+      await stores.cards.register(card.id, { version: 1, card });
+    }
+    using raw = new DatabaseSync(dbPath);
+    const setAutomation = raw.prepare(
+      "UPDATE workboard_cards SET automation_json = ? WHERE id = ?",
+    );
+    setAutomation.run('{"wakeSessionKey":"agent:main:lead"', "wake-malformed");
+    const ids = async (boardId: string | undefined, sessionKey: string) =>
+      (await store.listCards(boardId, sessionKey)).cards.map((card) => card.id).toSorted();
+
+    expect(await ids(undefined, "agent:main:lead")).toEqual(["wake-lead", "wake-product"]);
+    expect(await ids("ops", "AGENT:MAIN:LEAD")).toEqual(["wake-lead"]);
+    expect(await ids(undefined, room)).toEqual(["wake-room"]);
+    expect(await ids(undefined, "agent:main:matrix:channel:!room:example.org")).toEqual([]);
+    expect(await ids("product", room)).toEqual([]);
+    setAutomation.run(null, "wake-malformed");
+
+    const captured = await store.captureSession({
+      title: "Capture",
+      sessionKey: "agent:main:lead",
+    });
+    expect(["wake-lead", "wake-product"]).not.toContain(captured.id);
+
+    await store.update("wake-lead", { wakeSessionKey: null });
+    await store.update("wake-product", { wakeSessionKey: "agent:main:other" });
+    expect(await ids(undefined, "agent:main:lead")).toEqual([captured.id]);
+    expect(await ids(undefined, "agent:main:other")).toEqual(["wake-other", "wake-product"]);
+    expect(await ids("ops", "agent:main:other")).toEqual(["wake-other"]);
+  });
+
   // Intercepts native SQLite statements and edits the underlying file mid-read.
   test("hydrates only the completed parents and recent assignee work included in context", async () => {
     const { store, stores, dbPath } = setup();

@@ -9,11 +9,14 @@ import { WORKBOARD_CHANGED_EVENT, type WorkboardBoardSummary } from "./lib/workb
 import { createLazyWorkboardPage } from "./pages/workboard/lazy-page.ts";
 import { workboardPageTarget } from "./pages/workboard/page-target.ts";
 import { createWorkboardSessionAccessory } from "./session-accessory.tsx";
+import { createWorkboardSessionCardQueries } from "./session-cards.ts";
+import { createWorkboardWatchedCardsAccessory } from "./watched-cards.tsx";
 import { createWorkboardWidget } from "./widgets.tsx";
 import "./styles/workboard.css";
 import "./styles/widgets.css";
 import "./styles/session-chip.css";
 import "./styles/sessions-board.css";
+import "./styles/watched-cards.css";
 
 type NavigationBoard = Pick<WorkboardBoardSummary, "id" | "name" | "kind" | "icon" | "color">;
 
@@ -108,6 +111,7 @@ export default defineControlUiPlugin({
       }
     };
     const catalog = new WorkboardCatalog(syncBoardNavigation, workboard);
+    const sessionCards = createWorkboardSessionCardQueries(host);
     const registrations = [
       host.ui.registerPage({
         id: "workboard",
@@ -135,7 +139,12 @@ export default defineControlUiPlugin({
       host.ui.registerAccessory({
         id: "linked-card",
         placement: "session-header",
-        mount: createWorkboardSessionAccessory(),
+        mount: createWorkboardSessionAccessory(sessionCards),
+      }),
+      host.ui.registerAccessory({
+        id: "watched-cards",
+        placement: "composer",
+        mount: createWorkboardWatchedCardsAccessory(sessionCards),
       }),
       ...(["mini", "card", "board"] as const).map((id) =>
         host.ui.registerWidget({
@@ -164,6 +173,7 @@ export default defineControlUiPlugin({
       for (const { dispose } of navigation.values()) {
         dispose();
       }
+      sessionCards.dispose();
       catalog.dispose();
       workboard.dispose();
       unbind();

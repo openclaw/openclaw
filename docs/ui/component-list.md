@@ -313,3 +313,27 @@ vorhandene `Markdown`-Host-Mount-Wrapper-Komponente.
 | Schreibende Normalisierung der Note (Umsortieren beim Save) | Die gespeicherte Zeichenkette ist die Wahrheit; die Struktur ist eine Render-Zeit-Projektion einer Kopie, der Editor schreibt das Original-Layout zurück |
 | Aufklapper mit eigenem Klick-Handler (`div`)                | Natives `<details>/<summary>` ist ohne Zusatzcode tastaturbedienbar und bringt den Fokusring mit                                                         |
 | Farbe als Träger eines Zustands                             | Marker und Fallback sagen ihren Zustand in Text; Farbe bleibt Dekoration aus Host-Variablen                                                              |
+
+---
+
+## Gepinnte wartende Workboard-Karten über dem Chat (2026-12-18)
+
+Plugin-eigene Bausteine in `extensions/workboard/browser/watched-cards.tsx`, gemountet als `ControlUiAccessory`
+mit `placement: "composer"`; Icons und Navigation sind Plugin-/Host-Bestand.
+
+| Name                                                                        | Zweck                                                                                                                             | Varianten                                                      | Zustände                                                                                                                      | Steht auf der Liste |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `WatchedCardsPin` (`section.workboard-watched-pin`)                         | Gepinnte Leiste über dem Chat-Composer für alle Karten mit `wakeSessionKey` dieser Session                                        | 1 Karte, N Karten                                              | verborgen (0 Karten), eingeklappt (Standard), aufgeklappt, Aufmerksamkeit (`blocked`/`review`), nur erledigte Karten (`done`) | fest                |
+| `WatchedCardsHeader` (`button.workboard-watched-pin__toggle`)               | Einzeiliger Aufklapp-Kopf (`aria-expanded`) mit Kanban-Icon, Zusammenfassung und Chevron                                          | Einzelkarte (Status + Titel), Rollup (Zähler + Status-Gruppen) | eingeklappt, aufgeklappt, hover, focus-visible                                                                                | fest                |
+| `WatchedCardRow` (`.workboard-watched-pin__row`)                            | Eine Zeile je wartender Karte: Link (`a.workboard-watched-pin__link`) zu `/workboard` + Status & Agent + optionaler Dismiss-Knopf | aktiv, Aufmerksamkeit (`blocked`/`review`), erledigt (`done`)  | normal, hover, focus-visible                                                                                                  | fest                |
+| `WatchedDismissButton` (`button.workboard-watched-pin__dismiss`)            | Blendet eine erledigte Karte (`×`) oder im Kopf alle erledigten Karten (`Clear completed`) lokal aus                              | Einzelzeile, Kopf-Aktion                                       | sichtbar (nur für `done`), hover, focus-visible                                                                               | fest                |
+| `WatchedLiveStatus` (`span.sr-only`, `role="status"`, `aria-live="polite"`) | Meldet Statuswechsel beobachteter Karten programmatisch an Screenreader                                                           | –                                                              | ruhend, aktualisiert                                                                                                          | fest                |
+
+### Nicht auf der Liste (bewusst abgelehnt) — Gepinnte wartende Karten
+
+| Element                                                   | Warum nicht                                                                                                                     |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| Einzelne gestapelte Box pro Karte                         | Verdrängt bei Swarm-/Multi-Slice-Läufen den Chat-Verlauf; ein Container mit Rollup skaliert auf N Karten                        |
+| Destruktiver „Unwatch"-Knopf direkt in der schmalen Zeile | Versehentlicher Klick würde den Server-Wake (`wakeSessionKey`) löschen; Abschalten bleibt im Karten-Drawer unter „Wake on move" |
+| Fortschritts-Prozentbalken mit geschätzten Prozenten      | Karten haben diskrete Spalten, keine Prozentwerte; erfundene Prozente widersprechen der Produktregel                            |
+| `div` mit `onClick` für Toggle oder Navigation            | Echte `<button type="button">` und `<a href=...>` liefern Tastaturbedienung, Fokusring und Mittelklick-Navigation nativ         |

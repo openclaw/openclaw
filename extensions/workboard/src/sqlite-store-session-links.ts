@@ -3,6 +3,7 @@ import {
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { WorkboardCardReadScope } from "./persistence-types.js";
 import { requiredString, stringValue, type WorkboardCardDatabase } from "./sqlite-store-records.js";
 import type { WorkboardSqlConnection } from "./sqlite-store-schema.js";
@@ -54,6 +55,29 @@ export function readSessionLinkedCardIds(
       [direct, execution].some(
         (candidate) => candidate && normalizeSessionKeyForComparison(candidate) === key,
       )
+    ) {
+      selected.add(requiredString(row, "id"));
+    }
+  }
+  let wakeCards = query
+    .selectFrom("workboard_cards")
+    .select(["id", "automation_json"])
+    .where("automation_json", "is not", null)
+    .where((eb) => eb(eb.fn<string>("lower", ["automation_json"]), "like", "%wakesessionkey%"));
+  if (scope.boardId !== undefined) {
+    wakeCards = wakeCards.where("board_id", "=", scope.boardId);
+  }
+  for (const row of iterateSqliteQuerySync(db, wakeCards)) {
+    let automation: unknown;
+    try {
+      automation = JSON.parse(stringValue(row, "automation_json") ?? "");
+    } catch {
+      continue;
+    }
+    if (
+      isRecord(automation) &&
+      typeof automation.wakeSessionKey === "string" &&
+      normalizeSessionKeyForComparison(automation.wakeSessionKey) === key
     ) {
       selected.add(requiredString(row, "id"));
     }

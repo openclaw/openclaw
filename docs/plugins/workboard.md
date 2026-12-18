@@ -153,7 +153,8 @@ internal export workflows.
 The revision includes the store epoch and, for scoped queries, the normalized
 `boardId` and requested `sessionKey`. The optional `sessionKey` filter takes a
 nonempty canonical session key and selects cards linked directly, through their
-execution, or through a recorded attempt or event. It can be combined with
+execution, or through a recorded attempt or event, plus cards whose wake session
+(`metadata.automation.wakeSessionKey`) matches it. It can be combined with
 `boardId`; omitting it pages across all cards in the selected board scope. Selection happens in the
 database before card notes, comments, events, and other details are loaded.
 Ordinary keys and Matrix/Signal structural segments compare without case;
@@ -161,7 +162,8 @@ opaque peer IDs and catalog source identifiers retain their exact identity. The
 Control UI and server filter share `normalizeSessionKeyForComparison` from
 `@openclaw/normalization-core`, exposed to the plugin through
 `openclaw/plugin-sdk/session-key-runtime`. Candidate matching reads only session-link
-fields before loading matching cards. Reconnects request a fresh snapshot of the
+fields, plus the automation record of cards that name a wake session, before
+loading matching cards. Reconnects request a fresh snapshot of the
 same scope. `plugin.workboard.changed` includes
 an event `revision` and a separate `cardsRevision`: session-fact notifications
 advance the event sequence without invalidating unchanged cards.
@@ -479,9 +481,11 @@ reconnect always performs a reload from the store. There is no routine full-card
 poll, and **Refresh** remains available as manual recovery.
 
 The sidebar catalog reads names and summaries from `workboard.boards.list`.
-The session-header chip reads only cards linked to its session through the
-`workboard.cards.list` session filter; neither downloads unrelated card history.
-These narrower reads preserve the existing rendering.
+The session-header chip and the watched-cards bar above the chat composer share
+one `workboard.cards.list` session-filtered read per session; neither downloads
+unrelated card history. A session hidden from view makes no reads and refreshes
+once when shown again if its cards changed meanwhile. These narrower reads
+preserve the existing rendering.
 
 The Gateway shares the first `workboard.cards.list` page per board filter at each
 store revision, including concurrent reads. Board summaries are shared across
@@ -711,6 +715,29 @@ records a warning. These moves wake no one:
 
 Wakes reach each session in move order. Delivery is best effort: a Gateway restart
 before delivery drops the wake instead of replaying it later.
+
+### Watched cards above the chat composer
+
+A session's chat shows the cards whose wake session is that session in a bar
+pinned above the composer. The bar is absent when no card wakes the session, so
+the composer doesn't move. Cards linked only through their execution show in the
+session-header chip instead.
+
+- **Collapsed** (the default): one card shows its status, title, assignee, and
+  **Open card**. Several cards show **Watching N cards** with up to three counts,
+  such as `1 blocked · 1 in review · 1 running`.
+- **Expanded**: select the bar to list every watched card. Select a card to open
+  its details on its board. The bar remembers whether it was expanded for each
+  session in the current browser tab.
+- **Order**: blocked cards that wait on a decision or an answer come first, then
+  other blocked cards, cards in review, running cards, queued cards, and done
+  cards. Within a group, the most recently updated card comes first.
+- **Done cards** stay for 15 minutes after completion, then leave the bar. Dismiss
+  one with its close button, or use **Clear completed** for all of them. A
+  dismissed card returns if it is reopened or completed again. Comments and edits
+  to a done card don't bring it back.
+
+The bar updates live from `plugin.workboard.changed`.
 
 ## Dispatch
 

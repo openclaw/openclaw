@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PluginControlUiDiagnostic } from "../../../packages/gateway-protocol/src/schema/plugins.js";
-import type { ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
+import type { ControlUiAccessory, ControlUiAction } from "../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
@@ -169,6 +169,7 @@ async function mountActions(
     agentId?: string;
     icon?: string;
     composerToolbar?: boolean;
+    accessories?: ControlUiAccessory[];
   } = {},
 ) {
   const request = vi.fn().mockResolvedValue({ ok: true });
@@ -221,7 +222,15 @@ async function mountActions(
               signal: actionSignal,
             },
           ]
-        : [],
+        : kind === "accessories"
+          ? (options.accessories ?? []).map((value) => ({
+              key: `fixture/${value.id}`,
+              pluginId: "fixture",
+              value,
+              host,
+              signal: abort.signal,
+            }))
+          : [],
     subscribe: (listener: () => void) => {
       pluginListeners.add(listener);
       return () => pluginListeners.delete(listener);
@@ -631,5 +640,87 @@ describe("native plugin session actions", () => {
     await expect(retiredRequest).rejects.toThrow("view has ended");
     await Promise.resolve();
     expect(invocation.signal.aborted).toBe(true);
+  });
+});
+
+describe("native plugin composer accessories", () => {
+  it("mounts composer accessories once beside composer actions and only in the composer kind", async () => {
+    const mounts: string[] = [];
+    const updates: boolean[] = [];
+    const dispose = vi.fn();
+    const accessory = (id: string, placement: ControlUiAccessory["placement"]) => ({
+      id,
+      placement,
+      mount: ((container, context) => {
+        mounts.push(`${id}:${context.props.sessionKey}`);
+        const content = document.createElement("p");
+        content.className = `${id}-fixture`;
+        container.append(content);
+        return { update: (next) => updates.push(next.presented), dispose };
+      }) satisfies ControlUiAccessory["mount"],
+    });
+    const { element } = await mountActions({
+      placement: "composer",
+      accessories: [accessory("pinned", "composer"), accessory("header", "session-header")],
+    });
+    const pinned = () => element.querySelectorAll(".pinned-fixture");
+    await vi.waitFor(() => expect(pinned()).toHaveLength(1));
+    expect(mounts).toEqual([`pinned:${sessionKey}`]);
+    expect(element.querySelector(".header-fixture")).toBeNull();
+    expect(element.querySelector("button")?.textContent).toBe("Review Ready");
+
+    element.presented = false;
+    await vi.waitFor(() => expect(updates.at(-1)).toBe(false));
+    element.presented = true;
+    await vi.waitFor(() => expect(updates.at(-1)).toBe(true));
+    expect(mounts).toHaveLength(1);
+
+    element.sessionKey = "agent:main:other";
+    await vi.waitFor(() =>
+      expect(mounts).toEqual([`pinned:${sessionKey}`, "pinned:agent:main:other"]),
+    );
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(pinned()).toHaveLength(1);
+
+    for (const kind of ["composer-toolbar", "header"] as const) {
+      element.kind = kind;
+      await vi.waitFor(() => expect(pinned()).toHaveLength(0));
+      expect(element.querySelector(".header-fixture")).toBeNull();
+    }
+    element.kind = "session-header";
+    await vi.waitFor(() => expect(element.querySelectorAll(".header-fixture")).toHaveLength(1));
+    expect(pinned()).toHaveLength(0);
+    element.kind = "composer";
+    await vi.waitFor(() => expect(pinned()).toHaveLength(1));
+    expect(element.querySelector(".header-fixture")).toBeNull();
+    expect(mounts.filter((entry) => entry.startsWith("pinned:"))).toHaveLength(3);
+  });
+
+  it("keeps an empty composer accessory free of rendered children until it appends content", async () => {
+    let target: HTMLElement | undefined;
+    const { element } = await mountActions({
+      accessories: [
+        {
+          id: "empty",
+          placement: "composer",
+          mount: (container) => {
+            target = container;
+          },
+        },
+      ],
+    });
+    element.kind = "composer";
+    await vi.waitFor(() => expect(target).toBeDefined());
+    const root = element.querySelector(":scope > openclaw-plugin-view > [data-plugin-view-root]");
+    expect(target).toBe(root);
+    expect(element.querySelector(":scope > :not(openclaw-plugin-view)")).toBeNull();
+    expect(
+      element.querySelector(":scope > openclaw-plugin-view > :not([data-plugin-view-root])"),
+    ).toBeNull();
+    const rendered = ":scope > openclaw-plugin-view > [data-plugin-view-root] > *";
+    expect(element.querySelector(rendered)).toBeNull();
+
+    target!.append(document.createElement("p"));
+    expect(element.querySelector(rendered)).not.toBeNull();
   });
 });

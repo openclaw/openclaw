@@ -298,6 +298,26 @@ describeBrowserLayout.concurrent("chat footer browser layout", () => {
     });
   });
 
+  it("keeps an empty composer accessory from exposing the footer context", async () => {
+    await withBrowserPage(openBrowserPage(1280, 800), async (page) => {
+      await page.setContent(`<style>${readUiCss()}</style>
+        <section class="chat">${conversation(
+          composerFooter(
+            "Composer",
+            `<div class="chat-footer__context"><openclaw-plugin-contributions><openclaw-plugin-view><div data-plugin-view-root style="display: contents"></div></openclaw-plugin-view></openclaw-plugin-contributions></div>`,
+          ),
+        )}</section>`);
+      expect(await style(page, ".chat-footer__context", "display")).toBe("none");
+      await page.locator("[data-plugin-view-root]").evaluate((root) => {
+        root.insertAdjacentHTML(
+          "beforeend",
+          "<section data-plugin-accessory>Watched card</section>",
+        );
+      });
+      expect(await style(page, ".chat-footer__context", "display")).toBe("flex");
+    });
+  });
+
   it("reserves the mobile activity strip before its metadata arrives", async () => {
     await withBrowserPage(openBrowserPage(390, 844), async (page) => {
       await page.setContent(`<style>${readUiCss()}${readStyleSheet("ui/src/styles/chat/composer-mobile.css")}${readStyleSheet("ui/src/pages/chat/components/chat-activity-pills.css")}</style>

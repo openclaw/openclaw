@@ -319,7 +319,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
     void promise.catch(() => setActionRead({ promise }));
     setActionRead({ promise });
   };
-  const accessories = (kind: "session-header") => (
+  const accessories = (kind: "session-header" | "composer") => (
     <For
       each={source()
         .read()
@@ -345,6 +345,7 @@ function PluginContributionsContent(props: ContributionsProps, host: Contributio
           when={props.kind === "session-header"}
           fallback={
             <>
+              {props.kind === "composer" ? accessories("composer") : null}
               <For each={actionRead() ? [actionRead()!] : []}>
                 {(read) => (
                   <Errored fallback={(error) => <span role="alert">{formatUiError(error())}</span>}>

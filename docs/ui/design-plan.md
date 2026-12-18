@@ -1,3 +1,5 @@
+<!-- markdownlint-disable MD024 -->
+
 # Design-Plan — Workboard Voice-Gate + Wirkungs-Protokoll (`board-talk-observability`)
 
 Zwei-Durchgang-Artefakt (Vault-Notiz §14.2): erst schreiben, dann gegen den Auftrag lesen und jede Zeile
@@ -108,7 +110,7 @@ umbrechen und die Spalte verschieben.
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | „Bestätigungsdialog mit Textfeld und zwei Buttons" | Das ist die generische Antwort auf jede Sprachbestätigung; sie sagt nichts über _diese_ Oberfläche — und der Dialog ist hier nicht die einzige Option.                                                                     | Geprüft wurde alternativ eine Inline-Leiste unter dem Mikrofon. Verworfen, weil der Seitenkopf einzeilig bleiben muss und die Karte denselben Bau braucht. Dialog **mit** Begründung im `DESIGN.md`, plus die Regel „Verwerfen über Escape".       |
 | Eigene Palette „Voice = Türkis"                    | Ein eigener Farbton für ein Feature ist genau die zweite Sprachpipeline, die der Auftrag verbietet, und `--accent-2` ist im Host schon vergeben.                                                                           | Keine eigene Farbe: der Host-Akzent trägt [Absenden], `--danger` nur den Fehler. Der Plan nennt die gebundenen Host-Werte mit Messwerten statt neuer Hex-Werte.                                                                                    |
-| Verlaufseintrag als Toast nach dem Absenden        | Standard-Feedback, aber the operator fragt nach „was wurde geändert und von wem" — ein Toast ist nach 4 s weg und überlebt keinen Reload.                                                                                         | Verlaufseintrag im Datenmodell (Karten-Events mit Urheber) und im UI am Ort der Änderung; die Bestätigung direkt nach dem Absenden bleibt kurz und nennt nur den Agenten.                                                                          |
+| Verlaufseintrag als Toast nach dem Absenden        | Standard-Feedback, aber the operator fragt nach „was wurde geändert und von wem" — ein Toast ist nach 4 s weg und überlebt keinen Reload.                                                                                  | Verlaufseintrag im Datenmodell (Karten-Events mit Urheber) und im UI am Ort der Änderung; die Bestätigung direkt nach dem Absenden bleibt kurz und nennt nur den Agenten.                                                                          |
 | „Board-Ebene = main" als Konstante annehmen        | Bequem und wahrscheinlich richtig, aber es ist eine Produktentscheidung: Der ausgeführte Turn läuft in der Dock-Unterhaltung des Boards, deren Agent der gewählte/Standard-Agent ist — nicht zwingend die Karte-Zuordnung. | Der Plan zeigt den **tatsächlich ausgeführten** Agenten an (aus der Dock-Unterhaltung) und trägt die offene Frage „soll ein kartengebundener Turn an den zugeordneten Agenten der Karte geroutet werden?" als Designfrage aus, statt sie zu raten. |
 | Zustandsmatrix nur mit „leer/gefüllt" für das Gate | Der häufigste Agentenfehler (§7): der Fehler- und der Berechtigungszustand fehlen, und die sind hier real (gesperrte Sitzung, send abgelehnt, Verlauf leer).                                                               | Matrix mit sechs Zuständen je Fläche, inklusive „keine Berechtigung" (nur Aufnahme erlaubt) und „Fehler" (Senden abgelehnt, Text bleibt erhalten).                                                                                                 |
 
@@ -330,7 +332,7 @@ die Dialogbreite 620 px kommt vom Host-Dialog.
 ## 5. Prinzipien — Artefakt teilen
 
 1. **Geteilt wird der Verweis, nie die Bytes.** → Der Request enthält nur `{ channel, accountId, to, message,
-idempotencyKey }`; die Vorschau zeigt genau `message`. Kein Upload-Feld, kein Anhang-Hinweis.
+   idempotencyKey }`; die Vorschau zeigt genau `message`. Kein Upload-Feld, kein Anhang-Hinweis.
 2. **Erst Send sendet.** → Kanalwechsel, Kontowechsel, Vorschlag wählen, Enter im leeren Feld: nichts davon
    ruft `send`. Abbrechen und Escape schließen ohne Request.
 3. **Der eingegebene Text ist die Wahrheit.** → Vorschläge aus `conversations.list` (nur mit Admin-Recht) füllen
@@ -616,3 +618,92 @@ Karten-Drawer                         Optionszeile (button role=radio)
 | „Markdown in die Option setzen (`innerHTML`)"   | Naheliegend, aber das würde den Host-Sanitizer umgehen und eine zweite Render-Quelle schaffen | Eigener Inline-Modus im bestehenden Host-Renderer (`renderInline` + derselbe DOMPurify-Durchlauf).                       |
 | „Input/Buttons in Optionen, damit mermaid geht" | Fences sind block-level; ein Diagramm passt nicht in ein Button-Label                         | Inline-Modus ist bewusst **phrasing-only**: Labels/Beschreibungen sind einzeilig; Diagramme gehören in Notes/Kommentare. |
 | „`<div>`-Wrapper in der Waiting-Zeile behalten" | Kleinster Eingriff — aber ein `<p>` mit Block-Markdown darin wäre ungültig                    | Waiting wird ein `<div>` mit Inline-Markdown; die Copy bleibt ein Satz ohne Blockstruktur.                               |
+
+---
+
+# Design-Plan — Gepinnte wartende Workboard-Karten über dem Chat (`workboard-watched-cards-pin`, 2026-12-18)
+
+Weitere Fläche dieses Vertrags. Wenn eine Chat-Session Karten auf dem Workboard anlegt oder als `wakeSessionKey`
+(`metadata.automation.wakeSessionKey`, PR #115) hinterlegt ist, erscheint über dem Chat-Composer
+(`.chat-footer__context`, `ControlUiAccessory` mit `placement: "composer"`) eine einklappbare Leiste mit
+Live-Aktualisierungen. Zwei-Durchgang-Artefakt (§14.2).
+
+## 1. Auftrag
+
+- **Ziel** (ein Satz, beobachtbar): Eine Chat-Session, die auf Statusänderungen einer oder mehrerer Workboard-Karten
+  wartet (`wakeSessionKey`), zeigt diese Karten live aktualisiert und einklappbar direkt über dem Chat-Eingabefeld
+  an, ohne alte erledigte Karten dauerhaft anzusammeln.
+- **Zielgruppe**: der Operator in der Control UI am Desktop (1280 px) und Mobilgerät (320–390 px), der aus einer
+  koordinierenden Session heraus delegierte Karten im Blick behalten und per Klick öffnen will.
+- **Kernaufgabe**: (1) im eingeklappten Streifen sofort erkennen, wie viele Karten warten und ob eine Karte blockiert
+  ist oder Review braucht; (2) aufklappen, Status/Agent/Aktualisierung je Karte prüfen und per Klick direkt in die
+  Karte auf `/workboard` springen; (3) frisch abgeschlossene (`done`) Karten wahrnehmen und bei Bedarf ausblenden.
+- **Nicht-Ziele**: keine Änderung der Server-Automation beim Ausblenden (Dismiss ändert `wakeSessionKey` nicht),
+  kein Polling-Timer gegen SQLite, keine Workboard-Spezifika im Core-Chat (`ui/`), keine Anzeige archivierter Karten.
+
+## 2. Palette (gebundene Host-Werte)
+
+Keine eigene Farbwelt; die Leiste sitzt in `.chat-footer__context` und nutzt ausschließlich die vorhandenen
+Control-UI-Tokens aus `ui/src/styles/base.css` (keine Roh-Hex-Werte im Stylesheet, kein `backdrop-filter: blur`).
+
+| Rolle                             | Dunkel          | Hell            | Herleitung                                                                             |
+| --------------------------------- | --------------- | --------------- | -------------------------------------------------------------------------------------- |
+| Fläche (Pin-Container)            | `--bg-elevated` | `--bg-elevated` | Abgehobene Karte über dem Composer, opak genug für klaren Textkontrast ohne Blur-Tell  |
+| Rahmen / Kontrollgrenze           | `--muted`       | `--muted`       | Gemessener Kontrast ≥ 3:1 gegen `--bg` / `--bg-elevated` (5,04:1 dunkel / 5,45:1 hell) |
+| Primärtext (Titel / Rollup)       | `--text-strong` | `--text-strong` | Kartentitel und Zähl-Zusammenfassung (≥ 15:1)                                          |
+| Sekundärtext (Meta / Zeit)        | `--muted`       | `--muted`       | Agent, Status-Zusatz und relative Zeit (≥ 5,0:1)                                       |
+| Aufmerksamkeit (Blocked / Review) | `--danger`      | `--danger`      | Nur wenn eine Karte blockiert ist oder Operator-Entscheidung/Review braucht (≥ 6,1:1)  |
+| Fokusring (der eine Akzent)       | `--accent`      | `--accent`      | Tastaturfokus (`2px solid var(--accent)`) auf Toggle, Kartenlink und Dismiss-Knopf     |
+
+## 3. Typografie
+
+Eine Familie (`--font-body`), feste Größen aus der Host-Skala: Kopfzeile und Karten-Titel `13px` (`font-weight: 600`
+für Zusammenfassung/Titel, `400` für Status-Meta), Zähler und Zeitangaben `12px` mit `font-variant-numeric: tabular-nums`.
+Keine Großbuchstaben-Labels (`text-transform: uppercase` verboten).
+
+## 4. Layout-Konzept
+
+```
+Eingeklappt (1 Karte, Standard):
+┌──────────────────────────────────────────────────────────────────────┐
+│ [⧉] Blocked · Fix OAuth token refresh · main              [▾]   │
+└──────────────────────────────────────────────────────────────────────┘
+
+Eingeklappt (Mehrere Karten, Swarm-Rollup):
+┌──────────────────────────────────────────────────────────────────────┐
+│ [⧉] Watching 3 cards · 1 review · 1 running · 1 ready         [▾]   │
+└──────────────────────────────────────────────────────────────────────┘
+
+Aufgeklappt (bis 180 px Scrollhöhe, 1 Zeile pro Karte):
+┌──────────────────────────────────────────────────────────────────────┐
+│ [⧉] Watching 3 cards · 1 review · 1 running · 1 completed [Clear][▴]│
+│ ──────────────────────────────────────────────────────────────────── │
+│ ● Fix OAuth token refresh            In review · main · 2m       │
+│ ● Migrate session links query        Running · main · 5m         │
+│ ✓ Add composer accessory contract    Done · main · 1m        [×] │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+Mobil (320 px): einzeiliger Kopf mit `min-width: 0` und `text-overflow: ellipsis`; interaktive Ziele mindestens
+`28×28 px` (Kopf-Toggle `min-height: 36px`, Zeilenlinks `min-height: 32px`, Dismiss `28×28 px`). Ohne wartende
+Karten rendert das Plugin null DOM-Elemente (0 px Höhe, kein Layout-Shift).
+
+## 5. Prinzipien
+
+1. **Kein Altlasten-Friedhof.** Aktive Karten (`status !== "done"`, nicht archiviert) bleiben sichtbar, solange
+   `wakeSessionKey` auf diese Session zeigt. Erledigte Karten (`done`) bleiben nur 15 Minuten nach `completedAt`
+   sichtbar und lassen sich sofort per `×` / `Clear completed` ausblenden (gespeichert unter Session + Karten-ID +
+   `completedAt` in `recoveryStorage`; erneutes Öffnen der Karte zeigt sie sofort wieder).
+2. **Ein Abfrage-Owner pro Session.** Header-Chip (`session-header`) und Composer-Pin (`composer`) teilen sich
+   denselben aktivierungsgebundenen `workboard.cards.list`-Owner: kein doppelter RPC-Burst, null Requests in
+   geparkten Tabs (`presented === false`).
+3. **Dichte wie im Swarm-Modus.** Standardmäßig eingeklappt auf eine 36–40-px-Zeile; aufgeklappt exakt eine Zeile
+   pro Karte, sortiert nach Dringlichkeit (`blocked` → `review` → `running` → `ready`/offen → `done`).
+
+## 6. Zweiter Durchgang
+
+| Teil des Plans                                      | Warum Standardausgabe                                                                   | Überarbeitet zu                                                                                               |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Jede wartende Karte einzeln über dem Chat stapeln   | Frisst bei 4–6 delegierten Karten das halbe Chat-Fenster                                | Ein gemeinsamer, einklappbarer Container mit Swarm-Rollup im Kopf und scrollbarer Liste (`max-height: 180px`) |
+| Alle Karten mit `wakeSessionKey` dauerhaft anzeigen | `wakeSessionKey` bleibt bei `done` gesetzt; stehende Sessions hätten hunderte alte Pins | 15-Minuten-Fenster ab `completedAt` + einzeln/gesamt ausblendbar per `completedAt`-Schlüssel                  |
+| Eigener `cards.list`-Poll im Composer-Widget        | Verdoppelt die Gateway-Last neben `session-accessory` (PR #116)                         | Geteilter Session-Query-Owner auf Plugin-Aktivierungsebene, Push über `plugin.workboard.changed`              |
