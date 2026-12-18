@@ -8,6 +8,7 @@ import {
 import {
   isPrimarySessionTranscriptFileName,
   isUsageCountedSessionTranscriptFileName,
+  parseSessionArchiveTimestamp,
   parseUsageCountedSessionIdFromFileName,
   resolveUsageCountedPrimaryFileName,
 } from "../config/sessions/artifacts.js";
@@ -227,6 +228,18 @@ async function listUsageCountedTranscriptFileSources(
   return minMtimeMs === undefined ? sources : sources.filter((file) => file.mtimeMs >= minMtimeMs);
 }
 
+export function compareUsageArchiveNames(left: string, right: string): number {
+  const leftTimestamp =
+    parseSessionArchiveTimestamp(left, "deleted") ??
+    parseSessionArchiveTimestamp(left, "reset") ??
+    0;
+  const rightTimestamp =
+    parseSessionArchiveTimestamp(right, "deleted") ??
+    parseSessionArchiveTimestamp(right, "reset") ??
+    0;
+  return rightTimestamp - leftTimestamp || right.localeCompare(left);
+}
+
 export function selectUsageCostSources<
   T extends Pick<UsageCostTranscriptFile, "sourcePath" | "mtimeMs">,
 >(results: readonly (T | undefined)[], keyOf: (file: T) => string) {
@@ -241,7 +254,12 @@ export function selectUsageCostSources<
       !prior ||
       isPrimarySessionTranscriptFileName(path.basename(file.sourcePath)) ||
       (!isPrimarySessionTranscriptFileName(path.basename(prior.sourcePath)) &&
-        file.mtimeMs >= prior.mtimeMs)
+        (file.mtimeMs > prior.mtimeMs ||
+          (file.mtimeMs === prior.mtimeMs &&
+            compareUsageArchiveNames(
+              path.basename(file.sourcePath),
+              path.basename(prior.sourcePath),
+            ) <= 0)))
     ) {
       selected.set(key, file);
     }
