@@ -268,9 +268,6 @@ export async function assertLegacySharedWorkspaceRetired(
   if (params.cfg.backend === "docker" || params.cfg.backend === "podman") {
     configuredBackends.add(params.cfg.backend);
   }
-  if (params.cfg.browser.enabled) {
-    configuredBackends.add("docker");
-  }
   const recordedMigrations = new Map<SharedWorkspaceRuntime, SharedWorkspaceMigration>();
   let currentDockerTarget: Promise<SandboxContainerEngineTarget> | undefined;
   let currentPodmanTarget: Promise<SandboxContainerEngineTarget> | undefined;
@@ -841,7 +838,15 @@ export async function assertLegacySharedWorkspaceRetired(
         );
       const ownsRequestedWorkspace =
         ownerWorkspace !== undefined &&
-        layoutOwner?.entry.sessionKey === params.scopeKey &&
+        layoutOwner !== undefined &&
+        (layoutOwner.entry.sessionKey === params.scopeKey ||
+          (ownerConfig?.workspaceAccess === "rw" &&
+            state.mounts.some(
+              (mount) =>
+                isIntentionalMount(mount) &&
+                normalizeMountContainerPath(mount.destination) ===
+                  normalizeMountContainerPath(dockerConfig?.workdir ?? params.cfg.docker.workdir),
+            ))) &&
         layoutOwner.entry.workspaceDir !== undefined &&
         layoutOwner.entry.workspaceDir.length > 0 &&
         getSandboxHostPathPolicyKey(

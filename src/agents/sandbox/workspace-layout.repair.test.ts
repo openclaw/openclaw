@@ -102,6 +102,13 @@ it("prepares shared roots in bounded passes and skips completed work", async () 
     image: "test",
     workspaceDir: privateDir,
   });
+  await updateRegistry({
+    containerName: "pathless-shared-checkout",
+    sessionKey: "shared",
+    createdAtMs: 1,
+    lastUsedAtMs: 1,
+    image: "test",
+  });
   const config: OpenClawConfig = {
     agents: {
       defaults: { sandbox: shared(roots[0]!) },

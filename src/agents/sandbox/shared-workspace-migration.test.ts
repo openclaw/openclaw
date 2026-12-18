@@ -1221,6 +1221,8 @@ it.each([
   owner.assertCurrent();
   legacyBackend = other;
   config.agents!.defaults!.sandbox!.backend = backend;
+  config.agents!.defaults!.sandbox!.browser = { enabled: true };
+  config.tools = { sandbox: { tools: { deny: ["browser"] } } };
   const execute = vi.mocked(execContainer).getMockImplementation()!;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
     if (engine.id === other) {
@@ -1276,6 +1278,29 @@ it.each(["docker", "podman"] as const)(
       workspaceDir: agentWorkspace,
     });
     mounts[0]!.Source = agentWorkspace;
+    expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
+    expect(legacyExists).toBe(true);
+    expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["docker", "podman"] as const)(
+  "preserves another scope's intentionally shared %s checkout with an auxiliary bind",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    config.agents!.defaults!.workspace = agentWorkspace;
+    config.agents!.defaults!.sandbox!.workspaceAccess = "rw";
+    await registerLegacy("agent:other:main", backend, false, {
+      workspaceDir: agentWorkspace,
+    });
+    mounts[0]!.Source = agentWorkspace;
+    mounts.push({
+      Type: "bind",
+      Source: path.join(state.root, "git-tools"),
+      Destination: "/openclaw/git-tools",
+      RW: false,
+    });
     expect((await prepare())?.workspaceDir).toBe(agentWorkspace);
     expect(legacyExists).toBe(true);
     expect(vi.mocked(preserveSharedWorkspaceRuntime)).not.toHaveBeenCalled();

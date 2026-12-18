@@ -158,7 +158,7 @@ async function prepareSharedWorkspaceRepairs(
       cfg.mode !== "off" &&
       cfg.scope === "shared" &&
       cfg.workspaceAccess !== "rw" &&
-      (cfg.backend === "docker" || cfg.backend === "podman" || cfg.browser.enabled)
+      (cfg.backend === "docker" || cfg.backend === "podman")
     ) {
       candidates.set(rootDir, sharedWorkspaceRepair(cfg));
     }
@@ -174,7 +174,7 @@ async function prepareSharedWorkspaceRepairs(
   const protectedPaths = recorded.flatMap(({ entry }) =>
     entry.workspaceDir ? [entry.workspaceDir] : [],
   );
-  const repairPaths: Array<string | undefined> = pendingMigrations.map((migration) =>
+  const repairPaths = pendingMigrations.map((migration) =>
     resolveSandboxHostPathViaExistingAncestor(migration.rootDir),
   );
   for (const { entry, rootDir } of recorded) {
@@ -187,7 +187,6 @@ async function prepareSharedWorkspaceRepairs(
     }
     const workspaceDir = entry.workspaceDir ?? rootDir;
     if (!workspaceDir) {
-      repairPaths.push(undefined);
       for (const [managedRoot, cfg] of managedRoots) {
         if (!agentWorkspaces.has(managedRoot)) {
           candidates.set(managedRoot, sharedWorkspaceRepair(cfg));
@@ -220,9 +219,7 @@ async function prepareSharedWorkspaceRepairs(
       }
       const legacy = repairPaths.some(
         (workspaceDir) =>
-          workspaceDir === undefined ||
-          isPathInside(canonicalRoot, workspaceDir) ||
-          isPathInside(workspaceDir, canonicalRoot),
+          isPathInside(canonicalRoot, workspaceDir) || isPathInside(workspaceDir, canonicalRoot),
       );
       if (legacy || !(await sharedWorkspaceFilesReady(repair))) {
         repairs.push(repair);
