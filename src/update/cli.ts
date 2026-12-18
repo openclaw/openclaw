@@ -676,16 +676,14 @@ async function followRun(
   try {
     while (remainingUpdateBudget(deadline) > 0) {
       try {
-        record =
-          (
-            await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
-              ...connection,
-              method: "update.runs.get",
-              params: { runId },
-              timeoutMs: 10_000,
-              signal: interrupt.signal,
-            })
-          ).run ?? prepared;
+        const { run } = await callGatewayBeforeDeadline<{ run: UpdateRunRecord | null }>(deadline, {
+          ...connection,
+          method: "update.runs.get",
+          params: { runId },
+          timeoutMs: 10_000,
+          signal: interrupt.signal,
+        });
+        record = run ?? prepared;
       } catch (error) {
         interrupt.signal.throwIfAborted();
         if (error === deadline.expired) {
@@ -694,8 +692,10 @@ async function followRun(
         const restarting =
           isGatewayTransportError(error) ||
           (error instanceof GatewayClientRequestError &&
-            error.retryable &&
-            error.gatewayCode === "UNAVAILABLE");
+            error.gatewayCode === "UNAVAILABLE" &&
+            (error.retryable ||
+              error.message ===
+                "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT"));
         if (!restarting) {
           throw error;
         }
