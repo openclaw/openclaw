@@ -401,6 +401,7 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
+    replayMistralThinking: endpointClass === "mistral-public",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
     declaredToolNames: converted?.projection.inputToolCount

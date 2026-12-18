@@ -17,7 +17,7 @@ regressions for real-world provider/model bugs.
 
 - [QA overview](https://docs.openclaw.ai/concepts/qa-e2e-automation) - architecture, command surface, scenario authoring, and the Matrix live lane.
 - [Maturity scorecard](https://docs.openclaw.ai/maturity/scorecard) - how release QA evidence supports stability and LTS decisions.
-- [QA channel](https://docs.openclaw.ai/channels/qa-channel) - the synthetic transport plugin used by repo-backed scenarios.
+- [QA channel](../channels/qa-channel.md) - the synthetic transport plugin used by repo-backed scenarios.
 
 This page covers the regular test suites and Docker/Parallels runners. [QA-specific runners](#qa-specific-runners) below lists the concrete `qa` invocations and points back at the references above.
 </Note>
@@ -77,4 +77,4 @@ resolves. Each entry points at the page that now holds the content.
 - [Testing live](testing-live.md)
 - [Testing updates and plugins](testing-updates-plugins.md)
 - [CI](https://docs.openclaw.ai/ci)
-- [OpenClaw agent runtime workflow](https://docs.openclaw.ai/openclaw-agent-runtime) - the build, test, and live-validation loop for agent runtime code in `src/agents/`
+- [OpenClaw agent runtime workflow](../openclaw-agent-runtime.md) - the build, test, and live-validation loop for agent runtime code in `src/agents/`
