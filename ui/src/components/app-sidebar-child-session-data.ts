@@ -4,7 +4,8 @@ import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { formatUiError } from "../lib/format-error.ts";
 import { isGatewayAccessDeniedError } from "../lib/gateway-errors.ts";
-import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
+import type { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
+import { loadChildSessionRows } from "../lib/sessions/child-session-query.ts";
 import type { SessionCapability, SessionListSnapshot } from "../lib/sessions/index.ts";
 import { preserveRosterPresentationMetadata } from "../lib/sessions/reconcile.ts";
 import {
@@ -17,7 +18,7 @@ import {
 import { matchesExistingSession } from "../lib/sessions/session-row-reconcile.ts";
 import { resolveUiSessionPlacementParentKey } from "../lib/sessions/sidebar-placement.ts";
 
-const MAX_SESSION_LINEAGE_DEPTH = 16;
+export const MAX_SESSION_LINEAGE_DEPTH = 16;
 
 export type RejectedLineageTarget = { key: string; agentId: string | null };
 
@@ -342,27 +343,19 @@ export function applySidebarChildSessionSnapshot(
     return;
   }
   if (!refreshed) {
-    const rows = owner.childSessionRowsByParent[parentKey];
-    if (rows) {
-      const current = sessions.projectRows(rows);
-      if (current.some((row, index) => row !== rows[index])) {
-        owner.childSessionRowsByParent = {
-          ...owner.childSessionRowsByParent,
-          [parentKey]: current,
-        };
-        owner.requestSessionDataUpdate();
+    const update = (field: "childSessionRowsByParent" | "involvedChildRowsByParent") => {
+      const rows = owner[field][parentKey];
+      if (rows) {
+        const current = sessions.projectRows(rows);
+        if (current.some((row, index) => row !== rows[index])) {
+          owner[field] = { ...owner[field], [parentKey]: current };
+          owner.requestSessionDataUpdate();
+        }
       }
-    }
-    const involved = query.scope.involvingMe && owner.involvedChildRowsByParent[parentKey];
-    if (involved) {
-      const current = sessions.projectRows(involved);
-      if (current.some((row, index) => row !== involved[index])) {
-        owner.involvedChildRowsByParent = {
-          ...owner.involvedChildRowsByParent,
-          [parentKey]: current,
-        };
-        owner.requestSessionDataUpdate();
-      }
+    };
+    update("childSessionRowsByParent");
+    if (query.scope.involvingMe) {
+      update("involvedChildRowsByParent");
     }
     return;
   }
@@ -375,6 +368,11 @@ export function applySidebarChildSessionSnapshot(
   query.hydration = (async () => {
     const isCurrent = () => ownsQuery() && childRead.isCurrent();
     try {
+      const { fetchChildSessionRows } =
+        loadChildSessionRows.peek() ?? (await loadChildSessionRows());
+      if (!isCurrent()) {
+        return;
+      }
       const rows = await fetchChildSessionRows({
         sessions,
         query: query.scope,
