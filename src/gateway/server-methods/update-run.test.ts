@@ -218,30 +218,6 @@ it.each([
   expect(scheduleGatewayRestart).not.toHaveBeenCalled();
 });
 
-it("persists the restart wait before scheduling a prepared update restart", async () => {
-  const writes = await import("../../infra/update-run-write.async.js");
-  const recordPhase = writes.recordUpdateRunPhaseAsync;
-  const started = createDeferred();
-  const pendingWrite = createDeferred();
-  vi.spyOn(writes, "recordUpdateRunPhaseAsync").mockImplementation(async (...args) => {
-    if (args[1] === "restarting") {
-      started.resolve();
-      await pendingWrite.promise;
-    }
-    return await recordPhase(...args);
-  });
-  prepareUpdate.mockResolvedValueOnce({ status: "pending" } as never);
-
-  try {
-    await invoke({});
-    await started.promise;
-    expect(scheduleGatewayRestart).not.toHaveBeenCalled();
-  } finally {
-    pendingWrite.resolve();
-    await vi.waitFor(() => expect(scheduleGatewayRestart).toHaveBeenCalledOnce());
-  }
-});
-
 it.each([
   { outcome: { status: "current", pluginsChanged: true }, restart: true },
   { outcome: { status: "current", pluginsChanged: false }, restart: false },

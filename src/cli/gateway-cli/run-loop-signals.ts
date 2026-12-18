@@ -88,16 +88,14 @@ export function createGatewayRunSignals(params: {
   };
   const enqueueSignal = (
     readIntent: boolean,
-    handle: (intent: GatewayRestartIntent | null, context: GatewayRunSignalContext) => void,
-    failed: (error: unknown, context: GatewayRunSignalContext, timedOut: boolean) => void,
+    handle: (intent: GatewayRestartIntent | null, acceptedAtMs: number) => void,
+    failed: (error: unknown, acceptedAtMs: number, timedOut: boolean) => void,
   ) => {
     const iteration = params.getIteration();
     const acceptedAtMs = performance.now();
     const controller = new AbortController();
     let waitingFor = "earlier signal settlement";
-    const admission = beginGatewayRestartSignalAdmission();
-    signalAdmission = admission ?? signalAdmission;
-    const context = { acceptedAtMs, admissionClosedAtMs: admission ? Date.now() : undefined };
+    signalAdmission = beginGatewayRestartSignalAdmission() ?? signalAdmission;
     const isCurrent = () =>
       signalsActive &&
       !params.isTerminal() &&
@@ -141,7 +139,7 @@ export function createGatewayRunSignals(params: {
       waitingFor = "restart-intent consumption";
       const restartIntent = consumeIntent ? await consumeIntent() : null;
       assertCurrent();
-      handle(restartIntent, context);
+      handle(restartIntent, acceptedAtMs);
     };
     const timeoutMs = Math.min(1_000, params.timeoutMs);
     const settled = raceWithTimeout(
@@ -157,7 +155,7 @@ export function createGatewayRunSignals(params: {
       { ref: false },
     ).catch((error: unknown) => {
       if (isCurrent()) {
-        failed(error, context, controller.signal.aborted);
+        failed(error, acceptedAtMs, controller.signal.aborted);
       }
     });
     signalSettlement = settled;
@@ -209,20 +207,20 @@ export function createGatewayRunSignals(params: {
     }
     enqueueSignal(
       true,
-      (restartIntent, context) => {
+      (restartIntent, acceptedAtMs) => {
         request(
           restartIntent ? "external-restart" : "stop",
           "SIGTERM",
           restartIntent?.reason,
           restartIntent ?? undefined,
           undefined,
-          { ...context, suspendHandoff },
+          { acceptedAtMs, suspendHandoff },
         );
       },
-      (err, context) => {
+      (err, acceptedAtMs) => {
         gatewayLog.error(`failed to handle SIGTERM: ${String(err)}`);
         request("stop", "SIGTERM", undefined, undefined, undefined, {
-          ...context,
+          acceptedAtMs,
           suspendHandoff,
         });
       },
@@ -239,10 +237,11 @@ export function createGatewayRunSignals(params: {
     }
     enqueueSignal(
       false,
-      (_intent, context) => request("stop", signal, undefined, undefined, undefined, context),
-      (error, context) => {
+      (_intent, acceptedAtMs) =>
+        request("stop", signal, undefined, undefined, undefined, { acceptedAtMs }),
+      (error, acceptedAtMs) => {
         gatewayLog.error(`failed to handle ${signal}: ${formatErrorMessage(error)}`);
-        request("stop", signal, undefined, undefined, undefined, context);
+        request("stop", signal, undefined, undefined, undefined, { acceptedAtMs });
       },
     );
   });
@@ -276,10 +275,7 @@ export function createGatewayRunSignals(params: {
       const reason = eagerLifecycleRuntime.peekGatewayRestartReason();
       const deferRestartDrain = params.isRuntimeResetPending();
       eagerLifecycleRuntime.markGatewayRestartHandled();
-      const handleRestart = (
-        durableIntent: GatewayRestartIntent | null,
-        context: GatewayRunSignalContext,
-      ) => {
+      const handleRestart = (durableIntent: GatewayRestartIntent | null, acceptedAtMs: number) => {
         const restartIntent = durableIntent
           ? {
               ...durableIntent,
@@ -323,10 +319,10 @@ export function createGatewayRunSignals(params: {
           restartIntent?.reason ?? (durableIntent ? "gateway.restart" : reason),
           restartIntent ?? undefined,
           undefined,
-          { ...context, deferRestartDrain },
+          { acceptedAtMs, deferRestartDrain },
         );
       };
-      enqueueSignal(true, handleRestart, (error, context, timedOut) => {
+      enqueueSignal(true, handleRestart, (error, acceptedAtMs, timedOut) => {
         if (!authorized && !timedOut) {
           restartSignalFailed(error, false);
           return;
@@ -335,7 +331,7 @@ export function createGatewayRunSignals(params: {
           `Handling SIGUSR2 without stored restart intent: ${formatErrorMessage(error)}`,
         );
         try {
-          handleRestart(null, context);
+          handleRestart(null, acceptedAtMs);
         } catch (err) {
           restartSignalFailed(err, false);
         }
