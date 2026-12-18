@@ -241,6 +241,53 @@ For managed chat, OpenClaw reads the total parameter count from the pinned
 recipe matching `params.modelPath`. A custom GGUF with the same display name
 doesn't inherit that count.
 
+#### Direct I/O on your own Linux CUDA build
+
+On Linux, when `localService.command` is an absolute path whose `--list-devices`
+lists a CUDA device and whose `--help` lists `--load-mode` (llama.cpp b10105 and
+later), OpenClaw writes `load-mode = dio # OpenClaw default` into each chat, OCR
+and vision model section of the router preset. With a CUDA build of b10809, a
+16.5 GB model that was not in the page cache loaded in 4.2-4.4 seconds instead
+of 17.0 (33.6 GB: 5.2 instead of 34.8). With the file already cached it took
+4.2-4.3 seconds instead of 3.4, and every reload reads the file from disk again.
+The managed builds, Windows, macOS and the embedding section keep llama.cpp's
+default.
+
+The Gateway runs both commands in the background when it starts, in the
+service's `cwd` and environment, and reuses the answer until the binary's
+modification time or size or the service's `cwd` or `env` changes. No request
+waits for them: until there is an answer, each section keeps its line as it is.
+A running router reloads a changed preset and stops the models it reloads, so
+while one reads the preset, a yes adds the line only to sections the update
+creates. Existing sections get it once the local model services have stopped
+(`localService.idleStopMs`) or after a Gateway restart.
+
+OpenClaw owns only that marked line. Any other load setting is your choice and
+removes it: `load-mode` (`lm`), the older `mlock`, `mmap`, `no-mmap`, `dio`,
+`direct-io`, `ndio`, `no-direct-io` and their `LLAMA_ARG_*` names, in the model's
+section, in `[*]`, in `localService.args` or `localService.env`, or above the
+first section or in `[default]` or `[*]` of llama.cpp's own `config.ini`
+(`/etc/llama.cpp/config.ini`, `$XDG_CONFIG_HOME/llama.cpp/config.ini`, a
+relative path read from the service's `cwd`). To keep mmap, set
+`load-mode = mmap` in `[*]`. A preset OpenClaw can't replace is used as it is
+when adding or removing the line is the only change.
+
+Known limits:
+
+- A preset path written another way (a symlink, `..`, a moved `cwd`) counts as a
+  new preset while a router started from the old path runs: one reload.
+- A yes that arrives between two overlapping first requests can reload the
+  router that the first one just started.
+- While another provider's local service runs, existing sections wait for it
+  to stop too.
+- A model outside `provider.models` has its section rebuilt on each request, as
+  before. Unless the answer is no, its load settings are kept, moved to the end
+  of the section.
+- An option value that looks like a load switch (`--alias --mlock`) counts as
+  your choice.
+- A failed probe runs again on the next preset update. Without a running
+  Gateway (setup from the CLI), no probe starts.
+
 Managed embeddings default to one server slot (`parallel = 1`), a 2,048-token
 context, and a 2,048-token physical batch (`ubatch-size`). Memory indexing reserves
 four positions for tokenizer overhead and the server's context boundary. These defaults also apply to custom
