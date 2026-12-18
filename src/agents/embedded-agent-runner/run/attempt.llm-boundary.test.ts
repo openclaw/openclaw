@@ -323,6 +323,22 @@ describe("normalizeMessagesForLlmBoundary", () => {
     );
   });
 
+  it("keeps an audio-only turn blank on replay without discarding literal user text", () => {
+    const clip = {
+      __openclaw: {
+        media: [{ url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true }],
+      },
+    };
+    const output = normalizeMessagesForLlmBoundary(
+      [
+        { ...user(""), ...clip },
+        { ...user(MEDIA_ONLY_USER_TEXT), ...clip },
+      ],
+      options,
+    );
+    expect(output).toMatchObject([{ content: "" }, { content: stamped(MEDIA_ONLY_USER_TEXT) }]);
+  });
+
   it("injects media-only text before timestamping without changing persisted facts", () => {
     const persisted = {
       ...user(""),
