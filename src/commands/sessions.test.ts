@@ -521,13 +521,25 @@ describe("sessionsCommand", () => {
         if (options?.workspaceDir === "/workspace/beta") {
           throw new Error("Saved catalog unavailable");
         }
-        return catalogState.catalog;
+        const model = {
+          provider: "llama-cpp",
+          id: "local-llama",
+          name: "Local",
+          contextTokens: options?.workspaceDir === "/workspace/alpha" ? 32_768 : 65_536,
+        };
+        return { entries: [model], routeVariants: [model] };
       },
       async () => {
         const payload = await readSessionsJson(store, { limit: "all" });
         expect(payload.sessions?.map((row) => row.key)).toEqual(
           dirs.map((_, index) => `agent:main:task-${index}`),
         );
+        expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+          32_768,
+          null,
+          32_768,
+          65_536,
+        ]);
       },
     );
     expect(peak).toBe(1);
