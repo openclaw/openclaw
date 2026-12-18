@@ -8,11 +8,15 @@ import type {
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
-import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
+import {
+  modelTransportRoutesMatch,
+  modelTransportRoutesPhysicallyMatch,
+} from "./model-compat-catalog.js";
 import {
   hasDeclaredModelReasoningEfforts,
   resolveCatalogOwnedModelCompat,
 } from "./model-thinking-compat.js";
+import { resolveVendorAlias } from "./vendor-model-alias.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -43,7 +47,15 @@ export type ExistingProviderConfig = ProviderConfig & {
 
 export type SourceModelFields = ReadonlyMap<
   string,
-  { inputOmitted: boolean; cost: ProviderConfig["models"][number]["cost"] | undefined }
+  {
+    inputOmitted: boolean;
+    contextWindowOmitted: boolean;
+    reasoningOmitted: boolean;
+    compatOmitted: boolean;
+    thinkingLevelMapOmitted: boolean;
+    maxTokensOmitted: boolean;
+    cost: ProviderConfig["models"][number]["cost"] | undefined;
+  }
 >;
 
 export type ProviderModelCatalog = {
@@ -77,7 +89,16 @@ export function buildSourceModelFields(
         (model) =>
           [
             JSON.stringify([providerId, model.id.trim()]),
-            { inputOmitted: !Object.hasOwn(model, "input"), cost: model.cost },
+            {
+              inputOmitted: !Object.hasOwn(model, "input"),
+              contextWindowOmitted: !Object.hasOwn(model, "contextWindow"),
+              reasoningOmitted: !Object.hasOwn(model, "reasoning"),
+              compatOmitted: model.compat === undefined,
+              thinkingLevelMapOmitted: model.thinkingLevelMap === undefined,
+              maxTokensOmitted:
+                !Object.hasOwn(model, "maxTokens") && provider.maxTokens === undefined,
+              cost: model.cost,
+            },
           ] as const,
       ),
     ),
@@ -133,25 +154,8 @@ export function mergeProviderModels(
       implicitModel.cost,
       sourceFields ? sourceFields.cost : explicitModel.cost,
     );
-    const input =
-      sourceFields?.inputOmitted && implicitModel.input !== undefined
-        ? implicitModel.input
-        : "input" in explicitModel
-          ? explicitModel.input
-          : implicitModel.input;
 
-    const contextWindow =
-      asPositiveFiniteNumber(explicitModel.contextWindow) ??
-      asPositiveFiniteNumber(implicitModel.contextWindow);
-    const contextTokens =
-      asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      asPositiveFiniteNumber(implicitModel.contextTokens);
     const explicitMaxTokens = asPositiveFiniteNumber(explicitModel.maxTokens);
-    const maxTokens = explicitMaxTokens ?? asPositiveFiniteNumber(implicitModel.maxTokens);
-    const maxTokensSource =
-      explicitMaxTokens === undefined
-        ? implicitModel.maxTokensSource
-        : explicitModel.maxTokensSource;
     const catalogRoute = {
       api: implicitModel.api ?? implicit.api,
       baseUrl: implicitModel.baseUrl ?? implicit.baseUrl,
@@ -160,13 +164,51 @@ export function mergeProviderModels(
       api: explicitModel.api ?? explicit.api ?? catalogRoute.api,
       baseUrl: explicitModel.baseUrl ?? explicit.baseUrl ?? catalogRoute.baseUrl,
     };
+    const alias = catalogRoute.api === "openai-completions" && resolveVendorAlias(id);
+    const useListing = alias && modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
+    const disableDefaults =
+      useListing && sourceFields?.reasoningOmitted && implicitModel.reasoning === false;
     const compat = resolveCatalogOwnedModelCompat({
       catalogRoute,
       catalogCompat: implicitModel.compat,
       configuredRoute,
-      configuredCompat: explicitModel.compat,
+      configuredCompat:
+        disableDefaults && sourceFields.compatOmitted ? undefined : explicitModel.compat,
     });
     const catalogRouteMatches = modelTransportRoutesMatch(catalogRoute, configuredRoute);
+    const input =
+      sourceFields?.inputOmitted && (!alias || useListing) && implicitModel.input !== undefined
+        ? implicitModel.input
+        : "input" in explicitModel
+          ? explicitModel.input
+          : implicitModel.input;
+    const listedWindow = asPositiveFiniteNumber(implicitModel.contextWindow);
+    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
+    const contextWindow =
+      sourceFields?.contextWindowOmitted && useListing && listedWindow
+        ? listedWindow
+        : (configuredWindow ?? listedWindow);
+    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
+    const contextTokens =
+      asPositiveFiniteNumber(explicitModel.contextTokens) ??
+      (useListing && inheritedTokens && configuredWindow
+        ? Math.min(inheritedTokens, configuredWindow)
+        : inheritedTokens);
+    const listedLimit = asPositiveFiniteNumber(implicitModel.maxTokens);
+    const useListedLimit =
+      explicitMaxTokens === undefined ||
+      (sourceFields?.maxTokensOmitted &&
+        useListing &&
+        listedLimit !== undefined &&
+        listedLimit < explicitMaxTokens);
+    const selectedLimit = useListedLimit ? listedLimit : explicitMaxTokens;
+    const maxTokens =
+      useListing && contextWindow && selectedLimit
+        ? Math.min(contextWindow, selectedLimit)
+        : selectedLimit;
+    const maxTokensSource = useListedLimit
+      ? implicitModel.maxTokensSource
+      : explicitModel.maxTokensSource;
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
@@ -199,7 +241,12 @@ export function mergeProviderModels(
       {
         input,
         cost,
-        reasoning: `reasoning` in explicitModel ? explicitModel.reasoning : implicitModel.reasoning,
+        reasoning:
+          sourceFields?.reasoningOmitted && useListing && implicitModel.reasoning !== undefined
+            ? implicitModel.reasoning
+            : "reasoning" in explicitModel
+              ? explicitModel.reasoning
+              : implicitModel.reasoning,
       },
       contextWindow === undefined ? {} : { contextWindow },
       contextTokens === undefined ? {} : { contextTokens },
@@ -208,6 +255,9 @@ export function mergeProviderModels(
       maxTokens === undefined ? {} : { maxTokens },
       maxTokensSource === undefined ? {} : { maxTokensSource },
       { compat },
+      ...(disableDefaults && sourceFields.thinkingLevelMapOmitted
+        ? [{ thinkingLevelMap: undefined }]
+        : []),
       {
         inference:
           explicitModel.inference ??

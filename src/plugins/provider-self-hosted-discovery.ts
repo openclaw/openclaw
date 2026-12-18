@@ -14,6 +14,7 @@ import { readProviderJsonResponse } from "../agents/provider-http-errors.js";
 import { resolveProviderTransportSsrFPolicy } from "../agents/provider-network-policy.js";
 import {
   buildProviderRequestDispatcherPolicy,
+  normalizeBaseUrl,
   resolveProviderRequestPolicyConfig,
   sanitizeConfiguredModelProviderRequest,
 } from "../agents/provider-request-config.js";
@@ -21,7 +22,11 @@ import {
   SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
   SELF_HOSTED_DEFAULT_COST,
 } from "../agents/self-hosted-provider-defaults.js";
-import { resolveMergedModelProviderEntry } from "../config/model-provider-config.js";
+import { resolveVendorAlias } from "../agents/vendor-model-alias.js";
+import {
+  createConfiguredProviderModelResolver,
+  resolveMergedModelProviderEntry,
+} from "../config/model-provider-config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -32,6 +37,9 @@ import {
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
+  readLiveModelChatCapability,
+  resolveListedModelDefaults,
+  readLiveModelMaxTokens,
   readOpenAICompatibleLiveModelId,
   selectLiveCatalogRows,
 } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
@@ -521,12 +529,23 @@ export async function discoverOpenAICompatibleLocalModels(
     }
   }
 
+  const configured = params.configuredProvider;
+  const savedModel =
+    configured &&
+    createConfiguredProviderModelResolver(
+      configured.catalogDeclaration ?? configured.config.models?.providers?.[configured.id],
+      configured.id,
+    );
   return result.rows.flatMap(({ model, props }) => {
     const modelId = normalizeOptionalString(model.id);
     if (!modelId) {
       return [];
     }
     const servingTokens = asPositiveSafeInteger(model.max_model_len);
+    const nonChat =
+      resolveVendorAlias(modelId) &&
+      (asOptionalRecord(model.inference)?.chat === false ||
+        readLiveModelChatCapability(model) === false);
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =
@@ -541,6 +560,13 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
+    const defaults = nonChat ? undefined : resolveListedModelDefaults(modelId, model);
+    const saved = defaults && savedModel?.(modelId);
+    const optedOut =
+      saved?.reasoning === false &&
+      normalizeBaseUrl(saved.baseUrl, params.baseUrl) === normalizeBaseUrl(params.baseUrl);
+    const reasoning =
+      !nonChat && !optedOut && (defaults?.reasoning ?? resolveSelfHostedModelReasoning(modelId));
     const modelConfig: ModelDefinitionConfig = {
       id: modelId,
       name:
@@ -549,17 +575,27 @@ export async function discoverOpenAICompatibleLocalModels(
         normalizeOptionalString(model.name) ??
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
-      reasoning: resolveSelfHostedModelReasoning(modelId),
-      input: ["text"],
+      reasoning,
+      ...(defaults && reasoning
+        ? {
+            thinkingLevelMap: defaults.thinkingLevelMap,
+            compat: { ...defaults.compat, thinkingRequired: true },
+          }
+        : {}),
+      ...(nonChat ? { inference: { chat: false } } : {}),
+      input: defaults?.input ?? ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
       maxTokens:
         params.maxTokens ??
-        resolveDefaultModelMaxTokens(
-          Math.min(
-            contextWindow,
-            runtimeContextTokens ?? contextWindow,
-            servingTokens ?? contextWindow,
+        Math.min(
+          defaults ? (readLiveModelMaxTokens(model) ?? Infinity) : Infinity,
+          resolveDefaultModelMaxTokens(
+            Math.min(
+              contextWindow,
+              runtimeContextTokens ?? contextWindow,
+              servingTokens ?? contextWindow,
+            ),
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
