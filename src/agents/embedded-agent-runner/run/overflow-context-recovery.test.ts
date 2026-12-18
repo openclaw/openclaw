@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import type { SessionTranscriptRuntimeTarget } from "../../../config/sessions/session-accessor.types.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import { buildContextEngineRuntimeSettings } from "../../../context-engine/runtime-settings.js";
@@ -298,6 +300,186 @@ describe("engine-requested compaction", () => {
       } finally {
         clearBoundaryMaintenance(runId);
       }
+    });
+  });
+});
+
+describe("request body too large (#194854)", () => {
+  const NGINX_413 =
+    "413 <html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n" +
+    "<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>";
+  const replaySafe = { replaySafe: true, hadPotentialSideEffects: false };
+  const image = { type: "image" as const, data: "aGVsbG8=", mimeType: "image/png" };
+  const visionModel: NonNullable<RecoveryParams["requestModel"]> = {
+    id: "fixture-model",
+    provider: "fixture-provider",
+    api: "openai-completions",
+    baseUrl: "http://127.0.0.1:1/v1",
+    input: ["text", "image"],
+  };
+
+  async function seedViewImage(manager: SessionManager, images: number) {
+    await manager.appendMessageAsync(makeUserMessage("describe these frames", 1));
+    await manager.appendMessageAsync({
+      ...buildEmbeddedRunnerAssistant({ stopReason: "toolUse" }),
+      content: [{ type: "toolCall", id: "call-1", name: "view_image", arguments: {} }],
+    });
+    await manager.appendMessageAsync({
+      ...makeTextToolResult("call-1", "view_image", `Loaded ${images} images`, false, 3),
+      content: [
+        { type: "text", text: `Loaded ${images} images` },
+        ...Array.from({ length: images }, () => ({ ...image })),
+      ],
+    });
+  }
+
+  function newestToolResult(manager: SessionManager) {
+    return manager
+      .buildSessionContext()
+      .messages.findLast((message) => message.role === "toolResult");
+  }
+
+  it.each([
+    ["plain text", "413 request entity too large"],
+    ["nginx HTML", NGINX_413],
+  ])(
+    "drops the images for a %s 413 and continues once without flushing or compacting",
+    async (_label, errorMessage) => {
+      const manager = SessionManager.inMemory("/tmp/workspace");
+      await seedViewImage(manager, 7);
+      await withRecovery(manager, "run-413", async (input) => {
+        const compact = vi.fn();
+        input.contextEngine.compact = compact;
+        const beforeRecoveryCompaction = vi.fn();
+        input.runParams.beforeRecoveryCompaction = beforeRecoveryCompaction;
+        const prepareCompactedTranscriptRetry = vi.fn(async () => {});
+        const recovery = {
+          ...input,
+          promptError: null,
+          assistantOverflowCandidate: {
+            message: buildEmbeddedRunnerAssistant({ stopReason: "error", errorMessage }),
+            classification: null,
+          },
+          attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+          requestModel: visionModel,
+          prepareCompactedTranscriptRetry,
+        };
+
+        const first = await recoverEmbeddedRunOverflow(recovery);
+        const afterFirst = newestToolResult(manager);
+        const second = await recoverEmbeddedRunOverflow(recovery);
+
+        expect([first, second]).toEqual([{ action: "retry" }, { action: "none" }]);
+        expect(afterFirst?.content).toEqual([
+          { type: "text", text: "Loaded 7 images" },
+          { type: "text", text: expect.stringContaining("7 images not sent") },
+        ]);
+        expect(JSON.stringify(afterFirst?.content)).toContain("HTTP 413");
+        expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
+        expect(compact).not.toHaveBeenCalled();
+        expect(beforeRecoveryCompaction).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  it("drops images across the whole rejected tool batch", async () => {
+    const manager = SessionManager.inMemory("/tmp/workspace");
+    await seedViewImage(manager, 2);
+    await manager.appendMessageAsync(makeTextToolResult("call-2", "read", "notes", false, 4));
+    await withRecovery(manager, "run-413-batch", async (input) => {
+      await expect(
+        recoverEmbeddedRunOverflow({
+          ...input,
+          promptError: new Error("413 request entity too large"),
+          attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+          requestModel: visionModel,
+        }),
+      ).resolves.toEqual({ action: "retry" });
+      const results = manager
+        .buildSessionContext()
+        .messages.filter((message) => message.role === "toolResult");
+      expect(JSON.stringify(results)).not.toContain('"type":"image"');
+      expect(JSON.stringify(results[0])).toContain("2 images not sent");
+    });
+  });
+
+  it.each(["stop", "error"] as const)(
+    "leaves an earlier turn's images alone when a later user message is rejected (%s)",
+    async (stopReason) => {
+      const manager = SessionManager.inMemory("/tmp/workspace");
+      await seedViewImage(manager, 2);
+      await manager.appendMessageAsync(
+        buildEmbeddedRunnerAssistant({
+          stopReason,
+          ...(stopReason === "error" ? { errorMessage: "upstream connect error" } : {}),
+        }),
+      );
+      await manager.appendMessageAsync(makeUserMessage("here is a big attachment", 5));
+      await withRecovery(manager, "run-413-later-turn", async (input) => {
+        await expect(
+          recoverEmbeddedRunOverflow({
+            ...input,
+            promptError: new Error("413 request entity too large"),
+            attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+            requestModel: visionModel,
+          }),
+        ).resolves.toEqual({ action: "none" });
+        expect(JSON.stringify(newestToolResult(manager))).toContain('"type":"image"');
+      });
+    },
+  );
+
+  it("does not drop images a text-only model never received", async () => {
+    const manager = SessionManager.inMemory("/tmp/workspace");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-413-text-model", async (input) => {
+      await expect(
+        recoverEmbeddedRunOverflow({
+          ...input,
+          promptError: new Error("413 request entity too large"),
+          attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+          requestModel: { ...visionModel, input: ["text"] },
+        }),
+      ).resolves.toEqual({ action: "none" });
+      expect(JSON.stringify(newestToolResult(manager))).toContain('"type":"image"');
+    });
+  });
+
+  it("never falls back to compaction for a structured body-size 413", async () => {
+    const manager = SessionManager.inMemory("/tmp/workspace");
+    await seedViewImage(manager, 0);
+    await withRecovery(manager, "run-413-structured", async (input) => {
+      const compact = vi.fn();
+      input.contextEngine.compact = compact;
+      const recovery = {
+        ...input,
+        promptError: new Error(
+          '413 {"error":{"type":"request_too_large","message":"Request entity too large"}}',
+        ),
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      };
+      await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "none" });
+      await expect(recoverEmbeddedRunOverflow(recovery)).resolves.toEqual({ action: "none" });
+      expect(compact).not.toHaveBeenCalled();
+    });
+  });
+
+  it("does not retry or compact when the newest tool result has no images", async () => {
+    const manager = SessionManager.inMemory("/tmp/workspace");
+    await seedViewImage(manager, 0);
+    await withRecovery(manager, "run-413-text", async (input) => {
+      const compact = vi.fn();
+      input.contextEngine.compact = compact;
+      await expect(
+        recoverEmbeddedRunOverflow({
+          ...input,
+          promptError: new Error("413 request entity too large"),
+          attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+          requestModel: visionModel,
+        }),
+      ).resolves.toEqual({ action: "none" });
+      expect(compact).not.toHaveBeenCalled();
     });
   });
 });

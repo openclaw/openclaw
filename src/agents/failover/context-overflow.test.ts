@@ -1,3 +1,4 @@
+import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { describe, expect, it } from "vitest";
 import {
   classifyFailoverReason,
@@ -98,5 +99,41 @@ describe("oMLX prefill memory pressure", () => {
       false,
     );
     expect(isContextOverflowError("context length exceeded")).toBe(true);
+  });
+});
+
+describe("HTTP 413 request bodies without token wording (#194854)", () => {
+  const NGINX_413 =
+    "413 <html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n" +
+    "<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>";
+
+  it.each([
+    ["plain text", "413 request entity too large"],
+    ["nginx HTML", NGINX_413],
+    ["serverless gateway", "413 Request Entity Too Large: FUNCTION_PAYLOAD_TOO_LARGE"],
+  ])("does not treat a %s body-size rejection as context overflow", (_label, message) => {
+    expect(isContextOverflowError(message)).toBe(false);
+    expect(isLikelyContextOverflowError(message)).toBe(false);
+    expect(classifyFailoverReason(message)).not.toBe("context_overflow");
+    expect(matchesContextOverflowMessage(message, "request-body-too-large")).toBe(true);
+  });
+
+  it("does not read a 413 out of an unrelated number", () => {
+    expect(
+      matchesContextOverflowMessage("400: image width 4130 is too large", "request-body-too-large"),
+    ).toBe(false);
+  });
+
+  it.each([
+    ["Groq request ceiling", GROQ_OVERSIZED_REQUEST_413, "context_overflow"],
+    ["Groq TPM rate limit", "413 request too large: 203557 tokens per minute (TPM)", "rate_limit"],
+    [
+      "abbreviated TPM ceiling",
+      "413 Request too large on TPM: Limit 8000, Requested 8098",
+      "context_overflow",
+    ],
+  ])("keeps the %s class", (_label, message, reason) => {
+    expect(classifyFailoverReason(message)).toBe(reason);
+    expect(matchesContextOverflowMessage(message, "request-body-too-large")).toBe(false);
   });
 });
