@@ -21,6 +21,7 @@ function HelpTitle(params: {
   label: string;
   triggerId: string;
   paragraphs: string[];
+  defaultHelp?: string;
 }) {
   return (
     <span class="model-providers__label-with-help">
@@ -42,6 +43,9 @@ function HelpTitle(params: {
           </button>
           <div slot="content" class="settings-section__help-panel">
             <For each={params.paragraphs}>{(text) => <p>{text}</p>}</For>
+            <Show when={params.defaultHelp}>
+              <p class="settings-section__help-default">{params.defaultHelp}</p>
+            </Show>
           </div>
         </openclaw-tooltip>
       </span>
@@ -75,7 +79,8 @@ function BehaviorSetting<Value extends string>(
           title={t(`quickSettings.model.${props.field}`)}
           label={t(`modelProviders.defaults.${props.field}HelpLabel`)}
           triggerId={`${props.prefix}-${props.field === "thinking" ? "thinking" : "fast-mode"}-help`}
-          paragraphs={[t(`modelProviders.defaults.${props.field}Help`), props.defaultHelp]}
+          paragraphs={[t(`modelProviders.defaults.${props.field}Help`)]}
+          defaultHelp={props.defaultHelp}
         />
       }
       control={
