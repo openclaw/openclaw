@@ -387,30 +387,8 @@ export async function prepareResult(
       : preparedReport;
     finalizeProgress?.finish(reportedRun);
     if (opts.json) {
-      const { coreDisposition, ...command } = reportedResult;
-      const retained =
-        coreDisposition &&
-        (result.status === "ok" ||
-          (result.status === "skipped" && result.reason === coreDisposition)) &&
-        !result.failedStep &&
-        reportedRun?.phase === "finished" &&
-        reportedRun.status === (result.status === "ok" ? "succeeded" : "skipped") &&
-        // Bind the retained artifact to this updater ledger receipt, not a chat session.
-        result.runId &&
-        Object.is(reportedRun.runId, result.runId) &&
-        [result.rollbackOutcome, reportedRun.verification.rollbackOutcome].every(
-          (outcome) => !outcome || outcome.status === "not-needed",
-        ) &&
-        [result.recovery, reportedRun.verification.recovery].every(
-          (recovery) =>
-            !recovery ||
-            (recovery.serviceRestartSafe &&
-              !recovery.packageRollbackVerified &&
-              recovery.service !== "failed"),
-        );
       defaultRuntime.writeJson({
-        ...command,
-        ...(retained ? { coreDisposition } : {}),
+        ...reportedResult,
         ...(reportedRun ? { run: toPublicUpdateRun(reportedRun) } : {}),
         reportPath,
       });

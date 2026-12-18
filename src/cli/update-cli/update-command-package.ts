@@ -596,7 +596,6 @@ export async function runPackageInstallUpdate(
       (packageUpdate.failedStep
         ? normalizeFallbackFailureReason(packageUpdate.failedStep.name)
         : undefined),
-    ...(packageUpdate.coreDisposition ? { coreDisposition: packageUpdate.coreDisposition } : {}),
     before,
     after: {
       version: packageUpdate.afterVersion,
