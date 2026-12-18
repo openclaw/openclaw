@@ -26,7 +26,7 @@ scenario:
     - Target run calls message(action=send) under the source-reply path.
     - The requester group sees the marker exactly once, with no duplicate during the post-delivery window.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - src/agents/tools/sessions-send-tool.ts
