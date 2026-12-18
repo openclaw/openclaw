@@ -545,6 +545,25 @@ $1
   [ "$blob_verb" != grep ] || [ -n "$blob_args" ] || return 1
   return 0
 }
+prepare_content_search() {
+  prepare_blobs "$@"
+  [ "$?" != 42 ] || run_history_with_miss_handler "$@"
+  if [ "$prepared_blobs" = 1 ]; then
+    GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
+    finish_content_search "$?"
+  fi
+}
+run_wide_log() {
+  log_wait=30
+  if command -p -v flock >/dev/null 2>&1; then
+    command -p flock -x -w "$log_wait" 9 2>/dev/null || return 1
+  else
+    command -p lockf -s -t "$log_wait" 9 2>/dev/null || return 1
+  fi
+  export OPENCLAW_GIT_LOG_ACTIVE=1
+  prepare_content_search "$@"
+  exec "$git" "$@"
+}
 shared_blobless_repository() {
   case $log_repository in shared) return 0 ;; other) return 1 ;; esac
   query_repository blobless "$@" && query_repository shared "$@"
@@ -809,7 +828,13 @@ revision_roots() {
   while [ "$#" -gt 0 ]; do
     arg=$1; shift
     case $verb:$arg in
-      checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|log:-n|show:-n|rev-list:-n)
+      log:--source) continue ;;
+      log:--no-walk|log:--no-walk=*) log_tips=1; continue ;;
+      log:--do-walk) log_tips=; continue ;;
+      log:--all) log_all=1; continue ;;
+      log:--stdin|log:-[0-9]*|log:-n[0-9]*|log:--max-count=*) log_direct=1; continue ;;
+      log:-n|log:--max-count) log_direct=1; [ "$#" -gt 0 ] && shift; continue ;;
+      checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|show:-n|rev-list:-n)
         [ "$#" -gt 0 ] && shift; continue ;;
       cat-file:blob|cat-file:tree|cat-file:commit|cat-file:tag) continue ;;
       rev-parse:--sq-quote|rev-parse:--parseopt|diff:--no-index|archive:--remote|archive:--remote=*) revisions=; return ;;
@@ -873,9 +898,10 @@ EOF
 prepare_commits() {
   revision_marker=
   unresolved_revision=
+  [ "$log_repository" != shared ] || revision_roots "$@"
   [ "$no_lazy_fetch" != 1 ] || return 0
   case \${GIT_NO_LAZY_FETCH:-} in 1|true|yes|on) return 0 ;; esac
-  revision_roots "$@"
+  [ "$log_repository" = shared ] || revision_roots "$@"
   if [ "$verb" = grep ] && blob_arguments "$@"; then
     while IFS= read -r arg; do append_revision_roots "$arg"; done <<EOF
 $blob_args
@@ -983,6 +1009,9 @@ esac
 if ! is_probe "$@"; then
   if [ "$prepare_history" = 1 ]; then
     log_repository=
+    log_all=
+    log_direct=
+    log_tips=
     if [ "$command" = log ]; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
@@ -999,15 +1028,11 @@ core.packedgitlimit '*) ;;
       fi
     fi
     prepare_commits "$@" || exit 2
-    case $verb in
-      log|blame|show|diff|merge-tree|grep)
-        prepare_blobs "$@"
-        [ "$?" != 42 ] || run_history_with_miss_handler "$@" ;;
-    esac
-    if [ "$prepared_blobs" = 1 ]; then
-      GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@"
-      finish_content_search "$?"
+    if [ "$log_repository" = shared ] && [ "$log_all" = 1 ] &&
+        [ -z "$log_tips$log_direct\${OPENCLAW_GIT_LOG_ACTIVE-}" ] && [ ! -e /dev/fd/9 ]; then
+      run_wide_log "$@" 9<"$common"
     fi
+    case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
   case $command in commit|rebase) check_local_prefetch "$@" ;; esac
   if [ "$projection_fetch" = 1 ]; then fetch_defaults "$@" || exit 2; fi

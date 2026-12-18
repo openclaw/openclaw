@@ -95,6 +95,7 @@ const owner = resolveGlobalSingleton(
     pidWatches: Map<number, Set<Watch>>;
     total: HostExecMemoryUsage;
     timer?: NodeJS.Timeout;
+    timerDue?: number;
     sampling: boolean;
     assessmentPending: boolean;
   } => ({
@@ -366,22 +367,40 @@ function assess() {
   });
 }
 
-function schedule() {
-  clearTimeout(owner.timer);
-  if (owner.sampling || !owner.watches.size) {
+function nextDue() {
+  let due = Infinity;
+  for (const watch of owner.watches) {
+    due = Math.min(due, watch.due);
+  }
+  return due;
+}
+
+function schedule(addedDue?: number) {
+  if (owner.sampling) {
     return;
   }
-  const due = Math.min(...Array.from(owner.watches, (watch) => watch.due));
+  // A new deadline can only move an armed timer earlier. Rescan after a batch,
+  // a budget change or removal of the earliest watch.
+  const due = addedDue === undefined ? nextDue() : Math.min(addedDue, owner.timerDue ?? Infinity);
+  if (due === owner.timerDue) {
+    return;
+  }
+  clearTimeout(owner.timer);
+  owner.timer = undefined;
+  owner.timerDue = undefined;
   if (!Number.isFinite(due)) {
     return;
   }
   owner.timer = runInDetachedAsyncContext(() =>
     setTimeout(() => sample(), Math.max(0, Math.ceil(due - performance.now()))),
   );
+  owner.timerDue = due;
   owner.timer.unref();
 }
 
 function sample() {
+  owner.timer = undefined;
+  owner.timerDue = undefined;
   owner.sampling = true;
   const due = Array.from(owner.watches).filter((watch) => watch.due <= performance.now() + 999);
   const census = { memory: shareReads(readMemory), children: shareReads(readChildren) };
@@ -443,17 +462,21 @@ export function watchHostExecMemory(
           );
         }
       } finally {
-        watch.due = performance.now() + intervalMs;
-        schedule();
+        if (owner.watches.has(watch)) {
+          watch.due = performance.now() + intervalMs;
+          schedule(watch.due);
+        }
       }
     }),
   };
   owner.watches.add(watch);
-  schedule();
+  schedule(watch.due);
   return () => {
     if (owner.watches.delete(watch)) {
       replaceSnapshot(watch, emptySnapshot);
-      schedule();
+      if (watch.due === owner.timerDue || !owner.watches.size) {
+        schedule();
+      }
     }
   };
 }

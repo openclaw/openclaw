@@ -125,8 +125,7 @@ const root = ${JSON.stringify(root)}, options = ${JSON.stringify(options)};
 const args = process.argv.slice(2);
 fs.appendFileSync(root + "/curl-calls", JSON.stringify({args, env:process.env}) + "\\n");
 if (args.includes("--version")) {
-  if (options.fault === "version") process.exit(2);
-  console.log("curl fixture\\nProtocols: " + (options.fault === "http" ? "https" : "http https"));
+  console.log("curl fixture\\nProtocols: http https");
   console.log("Features: " + (options.fault === "ipv6" ? "SSL" : "IPv6 SSL"));
   process.exit(0);
 }

@@ -88,13 +88,10 @@ description: Choose proportional OpenClaw tests/checks, diagnose failures, route
 
 ### Baseline and expected-failure exceptions
 
-Implementers may approve narrow baseline, snapshot, ignore or expected-failure entries only after verifying each against source and recording its reason in the PR. Blanket or unverified exceptions require approval. Never mask regressions or user-data changes. Exact shrink-only updates are maintenance. See the [cost budget](../../../contributing/help/testing/writing-tests.md#cost-budget).
+Implementers may approve narrow baseline, snapshot, ignore or expected-failure entries only after verifying each against source and recording its reason in the PR. Blanket or unverified exceptions require approval. Never mask regressions or user-data changes. See the [cost budget](../../../contributing/help/testing/writing-tests.md#cost-budget).
 
 For module mocks, follow the
 [fixture contract](../../../contributing/help/testing/fixtures.md#module-mocks-and-export-completeness).
-When an isolation annotation retires an existing baseline entry, commit the annotation and corresponding baseline removal together.
-Inspect the full baseline diff because `--prune` scans the whole checkout.
-Verify the updated baseline with a guard run without `--prune`.
 
 ### Test failure policy
 

@@ -1390,11 +1390,11 @@ jobs:
           fs.renameSync(temporary, output);
           NODE
 
-      - name: Check installed package tree budget
+      - name: Measure installed package tree
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/check-openclaw-installed-package-budget.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"
+          node scripts/measure-installed-package.mts "$RUNNER_TEMP/openclaw-npm12-prefix/lib/node_modules/openclaw"
 
       - name: Upload npm 12 installed tree inventory
         if: always() && steps.npm12_install.outcome == 'success'

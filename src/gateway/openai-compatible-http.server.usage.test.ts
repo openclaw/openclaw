@@ -156,6 +156,36 @@ describe("OpenAI-compatible HTTP usage", () => {
 
   it.each([
     {
+      name: "measured zero cache reads",
+      usage: {
+        input: 100,
+        output: 5,
+        cacheRead: 0,
+        total: 105,
+        cacheTelemetry: { state: "available" as const },
+      },
+      lastCallUsage: undefined,
+      expected: {
+        prompt_tokens: 100,
+        completion_tokens: 5,
+        total_tokens: 105,
+        prompt_tokens_details: { cached_tokens: 0 },
+      },
+    },
+    {
+      name: "incomplete cache coverage",
+      usage: {
+        input: 140,
+        output: 7,
+        cacheRead: 0,
+        total: 147,
+        cacheTelemetry: { state: "unavailable" as const },
+        cacheUnmeasuredInput: 40,
+      },
+      lastCallUsage: { input: 40, output: 2, total: 42 },
+      expected: { prompt_tokens: 140, completion_tokens: 7, total_tokens: 147 },
+    },
+    {
       name: "aggregate",
       usage: { input: 12, output: 5, cacheRead: 3, cacheWrite: 0, total: 20 },
       lastCallUsage: undefined,

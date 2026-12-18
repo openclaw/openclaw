@@ -618,7 +618,7 @@ def checkout():
     refs = [f"+{sha}:{target}"]
     base = os.environ.get("CHECKOUT_BASE_SHA") if kind == "linux-node" else None
     if base:
-        refs.append(f"+{base}:refs/remotes/origin/ci-ratchet-base")
+        refs.append(f"+{base}:refs/remotes/origin/ci-check-base")
     # Fetch full reader objects with the authenticated checkout, before its
     # credential scope ends and test workers create historical worktrees.
     refs.extend(prerequisites)
