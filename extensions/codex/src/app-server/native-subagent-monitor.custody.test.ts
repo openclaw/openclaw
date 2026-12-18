@@ -1751,6 +1751,35 @@ it.each([
   },
 );
 
+it("keeps a queued completion when an earlier read reports an interruption", async () => {
+  const { client, history, custody, expectBothDelivered, runtime } = await startQueuedWorker();
+  await startTurn(client, "turn-c");
+  const stale = completedFollowupHistory("B");
+  stale.thread.turns?.push(
+    ...(threadRead({ turnId: "turn-c", status: "interrupted" }).thread.turns ?? []),
+  );
+  const hold = createDeferred<typeof history>();
+  const reads = vi
+    .fn((): typeof history | Promise<typeof history> => history)
+    .mockReturnValueOnce(hold.promise);
+  client.setThreadReadFactory("child-thread", reads);
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(reads).toHaveBeenCalled();
+    await client.finishTurn("turn-c");
+  } finally {
+    hold.resolve(stale);
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  client.setThreadRead("child-thread", new Error("Worker unloaded"));
+  expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+  await completeTurn(client, "turn-c", "result C");
+  await completeTurn(client, "turn-b", "result B");
+  await vi.advanceTimersByTimeAsync(17_000);
+  await expectBothDelivered();
+  expect(custody.live()).toEqual([]);
+});
+
 it("routes the sole B final after C starts during recovery of empty B history", async () => {
   const { client, read, custody, runtime, expectBothDelivered } = await startQueuedWorker();
   const history = completedFollowupHistory();

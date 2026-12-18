@@ -491,6 +491,14 @@ class Monitor {
             return;
           }
           if (
+            existing.nativeTurnId === recovery.nativeTurnId &&
+            awaitsFinalMessage(existing) &&
+            existing.completionCustody?.isCurrent() !== false
+          ) {
+            await this.processRecoveredCompletion(state, existing, recovery);
+            return;
+          }
+          if (
             existing.nativeTurnId &&
             (!existing.settledWithoutCompletion ||
               !recovery.interruptedTurnIds?.has(existing.nativeTurnId))
@@ -1343,12 +1351,8 @@ class Monitor {
       const pending = known?.pendingTurns.find((candidate) => candidate.turnId === turnId);
       const end = readNativeTurnEnd(turn);
       if (known && pending?.completion) {
-        if (end === "completed" || end === "failed") {
-          const previous = pending.completion;
-          retainTurnCompletion(pending, notification);
-          if (previous !== pending.completion) {
-            this.submissions.settleQueuedExecution(known, pending);
-          }
+        if (retainTurnCompletion(pending, notification)) {
+          this.submissions.settleQueuedExecution(known, pending);
         }
         return;
       }
@@ -1474,7 +1478,7 @@ class Monitor {
           this.recovery.clearSystemErrorFallback(childState);
         }
       } else {
-        if (childState && !childState.settledWithoutCompletion) {
+        if (childState && !childState.settledWithoutCompletion && !awaitsFinalMessage(childState)) {
           this.resumeChild(childState, { scheduleRecovery: false });
           this.recovery.setRecoveryFallback(
             childState,
@@ -1716,8 +1720,10 @@ class Monitor {
       await this.processCompletion(state, childState, completion);
       return;
     }
-    this.resumeChild(childState, { scheduleRecovery: false });
-    this.recovery.setRecoveryFallback(childState, completion, Date.now());
+    if (!awaitsFinalMessage(childState)) {
+      this.resumeChild(childState, { scheduleRecovery: false });
+      this.recovery.setRecoveryFallback(childState, completion, Date.now());
+    }
     await this.recovery.reconcileRegisteredChild(childState).catch((error: unknown) => {
       logRecoveryFailure(childState.childThreadId, error);
       return false;
@@ -1806,7 +1812,7 @@ class Monitor {
       return this.processCompletion(state, child, completion, completion.completedAt);
     }
     const fallback = recovery.completion ?? recovery.fallbackCompletion;
-    if (fallback) {
+    if (fallback && !awaitsFinalMessage(child)) {
       this.recovery.setRecoveryFallback(child, fallback, fallback.completedAt ?? Date.now());
     }
     return undefined;

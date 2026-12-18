@@ -425,17 +425,26 @@ export function retainTurnCompletion(
   target: { completion?: CodexServerNotification; completionSource?: "history" },
   notification: CodexServerNotification,
   source?: "history",
-): void {
+): boolean {
   const previous = target.completion?.params;
-  if (
-    isJsonObject(previous) &&
-    isJsonObject(previous.turn) &&
-    (readNativeTurnEnd(previous.turn) !== "completed" || readLastAgentMessage(previous.turn))
-  ) {
-    return;
+  if (isJsonObject(previous) && isJsonObject(previous.turn)) {
+    if (readNativeTurnEnd(previous.turn) !== "completed" || readLastAgentMessage(previous.turn)) {
+      return false;
+    }
+    const params = notification.params;
+    const turn = isJsonObject(params) && isJsonObject(params.turn) ? params.turn : undefined;
+    const end = readNativeTurnEnd(turn);
+    if (
+      !turn ||
+      turn.id !== previous.turn.id ||
+      (end !== "failed" && (end !== "completed" || !readLastAgentMessage(turn)))
+    ) {
+      return false;
+    }
   }
   target.completion = notification;
   target.completionSource = source;
+  return true;
 }
 
 export function readTurnCompletion(

@@ -3899,10 +3899,10 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(await write(recovery)).toBe(false);
     expect(await f.assignments()).toEqual([]);
   });
-  it.each(["active", "notLoaded"] as const)(
-    "keeps status handling available after an empty queued completion (%s)",
+  it.each(["active", "notLoaded", "systemError", "unload", "register"] as const)(
+    "recovers an empty queued completion across worker updates (%s)",
     async (type) => {
-      const { f, client, parent } = await startQueuedTurns();
+      const { f, client, parent, first } = await startQueuedTurns();
       onTestFinished(() => {
         client.close();
         parent.closeCaller();
@@ -3922,22 +3922,56 @@ describe("native pending assignment inventory through registered monitor admissi
       await vi.waitFor(async () =>
         expect(await f.assignments()).toMatchObject([{ nativeTurnId: "third-turn" }]),
       );
-      await client.notify({
-        method: "thread/status/changed",
-        params: {
-          threadId: "child-thread",
-          status: type === "active" ? { type, activeFlags: [] } : { type },
-        },
-      });
-      expect(events).toEqual([]);
-      await completeChild(client, "Third reply", "third-turn");
-      await vi.advanceTimersByTimeAsync(5000);
+      const notify = (value: string) =>
+        client.notify({
+          method: "thread/status/changed",
+          params: {
+            threadId: "child-thread",
+            status: value === "active" ? { type: value, activeFlags: [] } : { type: value },
+          },
+        });
+      const fallback = type === "systemError" || type === "unload";
+      if (type === "register") {
+        const duringRegistration = vi.fn(() =>
+          prependHistory(
+            finalHistory("third-turn", "Third reply"),
+            prependHistory(finalHistory("followup-turn", "Second reply"), first),
+          ),
+        );
+        client.setThreadReadFactory("child-thread", duringRegistration);
+        const peer = await f.register(
+          client,
+          f.historyOwner(),
+          createNativeModelSourceFixture(["model-a"]),
+        );
+        try {
+          await peer.ready;
+          expect(duringRegistration).toHaveBeenCalled();
+        } finally {
+          client.setThreadRead("child-thread", new Error("Worker unloaded"));
+          await peer.unregister();
+          peer.closeCaller();
+        }
+      } else {
+        await notify(fallback ? "systemError" : type);
+        if (type === "unload") {
+          await notify("notLoaded");
+        }
+        expect(events).toEqual([]);
+        if (!fallback) {
+          await completeChild(client, "Third reply", "third-turn");
+        }
+      }
+      await vi.advanceTimersByTimeAsync(fallback ? 17_000 : 5000);
       await vi.waitFor(() =>
         expect(
           f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result]),
         ).toEqual([
           ["codex-thread:child-thread:turn:followup-turn", "Second reply"],
-          ["codex-thread:child-thread:turn:third-turn", "Third reply"],
+          [
+            "codex-thread:child-thread:turn:third-turn",
+            fallback ? "Subagent completed without a final assistant message." : "Third reply",
+          ],
         ]),
       );
       await vi.waitFor(async () => {
