@@ -1863,7 +1863,7 @@ function listImportGraphFiles(
   return files;
 }
 
-export function resolveImportSpecifiers(
+function resolveImportSpecifiers(
   importer: string,
   specifier: string,
   fileSet: ReadonlySet<string>,
@@ -1955,7 +1955,7 @@ function readImportGraphManifest(
   return Object.fromEntries(Object.entries(value));
 }
 
-export function getImportGraphAliases(
+function getImportGraphAliases(
   cwd: string,
   sources?: ReadonlyMap<string, string>,
 ): ImportGraphAlias[] {
