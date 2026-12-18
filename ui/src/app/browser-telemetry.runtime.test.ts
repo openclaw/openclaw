@@ -1,7 +1,9 @@
 /* @vitest-environment jsdom */
-import type { OTELApi } from "@grafana/faro-web-sdk";
+import { faro, type OTELApi } from "@grafana/faro-web-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createInteractionTracker } from "./browser-telemetry.runtime.ts";
+import { traceGatewayRequest } from "../api/gateway-request-trace.ts";
+import { createInteractionTracker, startBrowserTelemetry } from "./browser-telemetry.runtime.ts";
+import type { ApplicationGateway } from "./gateway.ts";
 
 type FakeSpan = { name: string; startTime?: number; endTime?: number; ended: number };
 
@@ -83,6 +85,47 @@ describe("Control UI interaction tracker", () => {
     request.release();
     vi.advanceTimersByTime(300);
     expect(spans[0]).toMatchObject({ ended: 1, endTime: startTime + 10_000 });
+  });
+
+  it("keeps an error on the click that was open when it was raised", async () => {
+    vi.useFakeTimers();
+    const batches: unknown[] = [];
+    const gateway = {
+      snapshot: {
+        phase: "connected",
+        client: { request: async (_method: string, batch: unknown) => batches.push(batch) },
+      },
+      subscribe: () => () => {},
+    } as unknown as ApplicationGateway;
+    stops.push(
+      startBrowserTelemetry({
+        gateway,
+        basePath: "",
+        sampleRate: 1,
+        appVersion: null,
+        onTracingOff: () => {},
+      }),
+    );
+    const button = document.body.appendChild(document.createElement("button"));
+
+    button.click();
+    const first = traceGatewayRequest("chat.send");
+    vi.advanceTimersByTime(50);
+    faro.api.pushError(new Error("boom"));
+    vi.advanceTimersByTime(50);
+    button.click();
+    const second = traceGatewayRequest("sessions.list");
+    await vi.advanceTimersByTimeAsync(300);
+
+    const traceIdOf = (trace: { traceparent: string } | undefined) =>
+      trace?.traceparent.split("-")[1];
+    expect(traceIdOf(first)).toBeDefined();
+    expect(traceIdOf(second)).not.toBe(traceIdOf(first));
+    const errors = batches.flatMap(
+      (batch) =>
+        (batch as { exceptions?: Array<{ trace?: { trace_id: string } }> }).exceptions ?? [],
+    );
+    expect(errors.map(({ trace }) => trace?.trace_id)).toEqual([traceIdOf(first)]);
   });
 
   it("exports nothing for clicks and keys that start no request", () => {

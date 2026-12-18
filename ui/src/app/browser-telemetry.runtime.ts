@@ -268,6 +268,9 @@ export function startBrowserTelemetry(params: {
       ...(params.appVersion ? { version: params.appVersion } : {}),
     },
     transports: [transport],
+    // Faro runs beforeSend when a batch flushes; sending each item at once binds errors to the
+    // interaction open when they were raised. The relay transport queues for the socket itself.
+    batching: { enabled: false },
     sessionTracking: { samplingRate: params.sampleRate },
     // Console output can contain message content; only errors, vitals, sessions and spans leave.
     instrumentations: [
