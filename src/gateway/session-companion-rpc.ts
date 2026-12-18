@@ -6,7 +6,6 @@ import {
   validateSessionsCompanionResetParams,
   validateSessionsCompanionStateParams,
 } from "../../packages/gateway-protocol/src/index.js";
-import { assertOperatorModelAllowed } from "../agents/admitted-run-context.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
@@ -164,26 +163,35 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         return;
       }
       const sourceCfg = context.getRuntimeConfig();
-      let selectedModel: { provider: string; model: string } | undefined;
-      if (model !== undefined) {
-        const { model: raw, profile } = splitTrailingAuthProfile(model.trim());
-        const fallback = resolveDefaultModelForAgent({ cfg: sourceCfg, agentId: target.agentId });
-        const resolved = profile
-          ? { error: "Side chat cannot pin a model account." }
-          : resolveAllowedModelRefCore({
-              cfg: sourceCfg,
-              agentId: target.agentId,
-              catalog: await context.loadGatewayModelCatalog({ agentId: target.agentId }),
-              defaultProvider: fallback?.provider ?? DEFAULT_PROVIDER,
-              defaultModel: fallback,
-              raw,
-            });
-        if ("error" in resolved) {
-          respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, resolved.error));
-          return;
-        }
-        selectedModel = { provider: resolved.ref.provider, model: resolved.ref.model };
-      }
+      // Resolved inside the registered ask so Stop and the deadline cover a slow catalog load.
+      const resolveModel =
+        model === undefined
+          ? undefined
+          : async () => {
+              const { model: raw, profile } = splitTrailingAuthProfile(model.trim());
+              if (profile) {
+                throw new SessionCompanionAskError(
+                  "model-unavailable",
+                  "Side chat cannot pin a model account.",
+                );
+              }
+              const fallback = resolveDefaultModelForAgent({
+                cfg: sourceCfg,
+                agentId: target.agentId,
+              });
+              const resolved = resolveAllowedModelRefCore({
+                cfg: sourceCfg,
+                agentId: target.agentId,
+                catalog: await context.loadGatewayModelCatalog({ agentId: target.agentId }),
+                defaultProvider: fallback?.provider ?? DEFAULT_PROVIDER,
+                defaultModel: fallback,
+                raw,
+              });
+              if ("error" in resolved) {
+                throw new SessionCompanionAskError("model-unavailable", resolved.error);
+              }
+              return { provider: resolved.ref.provider, model: resolved.ref.model };
+            };
       const sourceTargetScope = {
         agentId: target.agentId,
         sessionKey: target.sessionKey,
@@ -329,24 +337,6 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
         });
         assertSourceCurrent();
         assertInputCurrent?.();
-        if (selectedModel && capturedOperator) {
-          try {
-            assertOperatorModelAllowed(capturedOperator.authority, selectedModel);
-          } catch (error) {
-            if (error instanceof SessionMutationAuthorizationChangedError) {
-              throw error;
-            }
-            respond(
-              false,
-              undefined,
-              errorShape(
-                ErrorCodes.FORBIDDEN,
-                error instanceof Error ? error.message : "Side chat cannot use this model.",
-              ),
-            );
-            return;
-          }
-        }
         const result = await companion.ask({
           sessionKey: target.sessionKey,
           agentId: target.agentId,
@@ -366,7 +356,7 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           ...(params.askId ? { askId: params.askId } : {}),
           ...(selectionContext ? { selectionContext } : {}),
           ...(originalAttachments ? { attachments: originalAttachments } : {}),
-          ...(selectedModel ? { model: selectedModel } : {}),
+          ...(resolveModel ? { resolveModel } : {}),
           ownerId: resolveSessionCompanionOwnerId(client),
           connId,
           assertSourceCurrent,

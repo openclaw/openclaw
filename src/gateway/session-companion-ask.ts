@@ -95,7 +95,8 @@ export function createSessionCompanionAskRuntime(params: {
     askId?: string;
     selectionContext?: string;
     attachments?: ChatAttachment[];
-    model?: { provider: string; model: string };
+    /** Resolves an explicit model override after the ask registers (it may load the catalog). */
+    resolveModel?: () => Promise<{ provider: string; model: string }>;
     ownerId: string;
     connId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -180,18 +181,20 @@ export function createSessionCompanionAskRuntime(params: {
         signal,
         assertCurrent,
       });
-      const model = request.model ?? resolveSessionModelRef(cfg, entry, agentId);
+      const model = request.resolveModel
+        ? await racePromiseWithAbortSignal(request.resolveModel(), signal)
+        : resolveSessionModelRef(cfg, entry, agentId);
       if (!model) {
         throw new SessionCompanionAskError(
           "model-unavailable",
           "This session has no model. Choose one in the Side chat model picker.",
         );
       }
-      // A viewer's role can forbid the session's own model; retrying would not help.
+      // The asker's role can forbid the session's model or the override; retrying would not help.
       if (request.operatorAuthority?.modelPolicy?.allows(model) === false) {
         throw new SessionCompanionAskError(
           "model-unavailable",
-          "Your role can't use this session's model. Choose an allowed model in the Side chat model picker.",
+          "Your role can't use this model. Choose an allowed model in the Side chat model picker.",
         );
       }
       const sideQuestion = formatSessionCompanionQuestion({
@@ -218,7 +221,7 @@ export function createSessionCompanionAskRuntime(params: {
           owner: "side-chat",
           concurrentOwner: true,
           readOnly: true,
-          ...(request.model ? { explicitModel: true } : {}),
+          ...(request.resolveModel ? { explicitModel: true } : {}),
           prompt: { sideQuestion },
           question: sideQuestion,
           tools: [],

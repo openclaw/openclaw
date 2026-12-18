@@ -136,7 +136,7 @@ it("gives read-only viewers no tools and answers on an explicit model override",
 
   await ask("What changed?", {
     readOnlyViewer: true,
-    model: { provider: "other-provider", model: "other-model" },
+    resolveModel: async () => ({ provider: "other-provider", model: "other-model" }),
   });
 
   expect(lastFork()).toMatchObject({
@@ -235,6 +235,18 @@ it("stops an ask whose session read stalls and frees the thread", async () => {
   await expect(stalled).rejects.toMatchObject({ reason: "stopped" });
   expect(runSessionSideFork).not.toHaveBeenCalled();
   await expect(ask("Retry?")).resolves.toMatchObject({ answer: "Forked answer." });
+});
+
+it("stops an explicit-model ask while the model catalog is still loading", async () => {
+  const { ask, service } = createHarness();
+  const stalled = ask("Which model?", {
+    askId: "ask-1",
+    resolveModel: () => new Promise<never>(() => {}),
+  });
+
+  expect(service.reset({ ...target, cancelAskId: "ask-1" })).toBe(true);
+  await expect(stalled).rejects.toMatchObject({ reason: "stopped" });
+  expect(runSessionSideFork).not.toHaveBeenCalled();
 });
 
 it("times out after the Side chat limit even when the fork stalls and ignores abort", async () => {
