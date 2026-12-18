@@ -49,7 +49,7 @@ beforeEach(() => {
   );
   vi.spyOn(backup, "clonePostgresUpgrade").mockImplementation(async (source, target) => {
     fs.copyFileSync(source, target);
-    return { namespace: "prepared" };
+    return { namespace: "prepared", databaseIdentity: "a".repeat(64) };
   });
   vi.spyOn(backup, "retirePostgresUpgrade").mockResolvedValue();
 });
@@ -70,11 +70,12 @@ function fixture(relativeSource = "live.sqlite") {
   const targetPath = `${sourcePath}.pre-candidate`;
   const reuse = () =>
     reusePreparedPostgresRecovery({ releaseRoot, runId, sourcePath, targetPath, config });
+  const ownedPaths = new Set([sourcePath]);
   const scope = createOpenClawDatabaseMaintenanceScope({
     schemaMaintenance: true,
     assertOwnerCurrent() {},
     assertDatabaseAccess(databasePath) {
-      if (databasePath !== sourcePath) {
+      if (!ownedPaths.has(databasePath)) {
         throw new Error("Fixture does not own this database");
       }
     },
@@ -99,6 +100,7 @@ function fixture(relativeSource = "live.sqlite") {
     config,
     sourcePath,
     targetPath,
+    ownedPaths,
     prepare,
     reuse,
     scope,
@@ -146,7 +148,7 @@ it("does not reuse a capture without exclusive maintenance ownership", async () 
   expect(fs.existsSync(f.targetPath)).toBe(false);
 });
 
-it("uses drained agent custody under the shared-state maintenance lease", async () => {
+it("requires explicit agent custody in addition to the shared-state maintenance lease", async () => {
   const f = fixture("agents/main/agent/openclaw-agent.sqlite");
   await f.prepare();
   const scope = createOpenClawDatabaseMaintenanceScope({
@@ -158,7 +160,28 @@ it("uses drained agent custody under the shared-state maintenance lease", async 
       }
     },
   });
-  expect(await scope.run(f.reuse)).toBe(true);
+  await expect(scope.run(f.reuse)).rejects.toThrow(
+    "Shared-state lease does not admit this database path",
+  );
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+  expect(
+    await scope.run(async () => {
+      const agentScope = createOpenClawDatabaseMaintenanceScope({
+        schemaMaintenance: true,
+        assertOwnerCurrent() {},
+        assertDatabaseAccess(databasePath) {
+          if (databasePath !== f.sourcePath) {
+            throw new Error("Agent lease does not admit this database path");
+          }
+        },
+      });
+      try {
+        return await agentScope.run(f.reuse);
+      } finally {
+        await agentScope.close();
+      }
+    }),
+  ).toBe(true);
   expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
 });
 
@@ -189,7 +212,7 @@ it("does not retain a copy when the source changes during its capture", async ()
   vi.mocked(backup.clonePostgresUpgrade).mockImplementationOnce(async (source, target) => {
     fs.copyFileSync(source, target);
     writeValue(source, "acknowledged-during-capture");
-    return { namespace: "prepared" };
+    return { namespace: "prepared", databaseIdentity: "a".repeat(64) };
   });
   expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
   expect(await f.scope.run(f.reuse)).toBe(false);
@@ -285,7 +308,7 @@ it.each(["changed source", "failed image scan", "failed copy"])(
       if (failure === "failed copy") {
         throw new Error("copy failed");
       }
-      return { namespace: "prepared" };
+      return { namespace: "prepared", databaseIdentity: "a".repeat(64) };
     });
     vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
       if (failure === "failed image scan" && args[3]) {
@@ -406,6 +429,7 @@ it("retains the receipt when a recorded private anchor is missing", async () => 
 it("retains all anchors until a failed multi-image retirement can be retried", async () => {
   const f = fixture();
   const second = path.join(f.root, "second.sqlite");
+  f.ownedPaths.add(second);
   writeValue(second, "second-store");
   await preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath, second] });
   const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
@@ -666,6 +690,7 @@ it("refuses a changed metadata policy even when a recorded source digest matches
 it("keeps the adopted namespace when a second-store publication fails before the manifest", async () => {
   const f = fixture();
   const second = path.join(f.root, "second.sqlite");
+  f.ownedPaths.add(second);
   writeValue(second, "second-store");
   await f.prepare();
   vi.spyOn(imageInspection, "readBackupEngineImage").mockReturnValue({
@@ -766,6 +791,7 @@ it("binds metadata refresh and full-image verification to the recorded database"
     f.config,
     "a".repeat(64),
     fingerprint(f.sourcePath),
+    undefined,
   );
   expect(backup.fingerprintPostgresBackup).toHaveBeenLastCalledWith(
     expect.any(String),
@@ -962,3 +988,122 @@ it.each([false, true])(
     expect(backup.refreshPostgresUpdateRecovery).toHaveBeenCalledTimes(refreshMetadata ? 1 : 0);
   },
 );
+
+it.each([true, false])(
+  "rejects an unowned PostgreSQL target before publication (reuse=%s)",
+  async (allowPreparedPostgres) => {
+    const f = fixture();
+    await f.prepare();
+    const source = fingerprint(f.sourcePath);
+    const copying = vi.mocked(backup.clonePostgresUpgrade);
+    copying.mockClear();
+    const scope = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent() {},
+      assertDatabaseAccess() {
+        throw new Error("target custody denied");
+      },
+    });
+    await expect(
+      scope.run(() =>
+        publishStateUpgradeRestore(
+          {
+            file: path.join(f.root, "release", ".restore"),
+            stateDir: f.root,
+            runId: f.runId,
+            generation: "candidate",
+            existing: undefined,
+          },
+          {
+            targets: [{ path: f.sourcePath, engine: "postgres" }],
+            config: f.config,
+            allowPreparedPostgres,
+          },
+        ),
+      ),
+    ).rejects.toThrow("target custody denied");
+    expect(copying).not.toHaveBeenCalled();
+    expect(fs.existsSync(f.targetPath)).toBe(false);
+    expect(fs.existsSync(path.join(f.root, "release", ".restore"))).toBe(false);
+    expect(fingerprint(f.sourcePath)).toBe(source);
+  },
+);
+
+it("cancels metadata refresh when the maintenance custody signal is lost", async () => {
+  const f = fixture();
+  const scan = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => ({
+    ...(await scan(...args)),
+    refreshMetadata: true,
+  }));
+  await f.prepare();
+  const custody = new AbortController();
+  const options = {
+    schemaMaintenance: true as const,
+    signal: custody.signal,
+    assertOwnerCurrent() {
+      custody.signal.throwIfAborted();
+    },
+    assertDatabaseAccess(file: string) {
+      if (file !== f.sourcePath) {
+        throw new Error("target custody denied");
+      }
+    },
+  };
+  const scope = createOpenClawDatabaseMaintenanceScope(options);
+  let committed = false;
+  let suppliedSignal: unknown;
+  vi.mocked(backup.refreshPostgresUpdateRecovery).mockImplementation(async (...args) => {
+    const values: unknown[] = args;
+    suppliedSignal = values[5];
+    custody.abort(new Error("custody lost during scan"));
+    if (suppliedSignal instanceof AbortSignal) {
+      suppliedSignal.throwIfAborted();
+    }
+    committed = true;
+    return fingerprint(args[1]);
+  });
+  await expect(scope.run(f.reuse)).rejects.toThrow("custody lost during scan");
+  expect(suppliedSignal).toBe(custody.signal);
+  expect(committed).toBe(false);
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+});
+
+it("records the creating database identity for a replaced fresh publication", async () => {
+  const f = fixture();
+  await f.prepare();
+  const changedIdentity = "b".repeat(64);
+  const clone = vi.mocked(backup.clonePostgresUpgrade).getMockImplementation()!;
+  vi.mocked(backup.clonePostgresUpgrade).mockImplementation(async (...args) => ({
+    ...(await clone(...args)),
+    databaseIdentity: changedIdentity,
+  }));
+  writeValue(f.sourcePath, "first-fresh-copy");
+  const rename = fs.renameSync;
+  const manifest = path.join(f.root, "release", ".restore");
+  const failPublish = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+    if (String(to) === manifest) {
+      throw new Error("manifest publication interrupted");
+    }
+    return rename(from, to);
+  });
+  await expect(f.publish()).rejects.toThrow("manifest publication interrupted");
+  failPublish.mockRestore();
+  const firstImageHash = fingerprint(f.targetPath);
+  writeValue(f.sourcePath, "last-acknowledged-write");
+  await f.publish();
+  const retained = path.join(
+    f.root,
+    "release",
+    ".postgres-recovery",
+    `retained-${firstImageHash}.sqlite`,
+  );
+  expect(backup.retirePostgresUpgrade).toHaveBeenCalledWith(
+    retained,
+    f.config,
+    expect.any(Array),
+    changedIdentity,
+  );
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  expect(fs.existsSync(manifest)).toBe(true);
+});

@@ -338,7 +338,7 @@ export function clonePostgresUpgrade(
   signal?: AbortSignal,
   databaseIdentity?: string,
 ) {
-  return runBackupTask<{ namespace: string }>(
+  return runBackupTask<{ namespace: string; databaseIdentity: string }>(
     { operation: "clone-upgrade", params: { sourcePath, anchorPath, config, databaseIdentity } },
     () => signal?.throwIfAborted(),
     signal,
@@ -385,12 +385,14 @@ export function refreshPostgresUpdateRecovery(
   config: OpenClawConfig,
   databaseIdentity: string,
   imageGeneration: string,
+  signal?: AbortSignal,
 ) {
   return runBackupTask<string | false>(
     {
       operation: "refresh-update",
       params: { sourcePath, anchorPath, config, databaseIdentity, imageGeneration },
     },
-    () => {},
+    () => signal?.throwIfAborted(),
+    signal,
   );
 }

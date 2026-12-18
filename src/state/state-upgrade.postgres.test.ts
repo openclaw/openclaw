@@ -270,6 +270,219 @@ describe.skipIf(!connection)("PostgreSQL canonical startup migration", () => {
     expect(fs.readdirSync(root).some((name) => name.startsWith(".upgrade-"))).toBe(false);
   }, 60_000);
 
+  it("protects a floor-raising PostgreSQL agent under actual startup custody", async () => {
+    const root = directories.make("postgres-agent-custody-");
+    const statePath = path.join(root, "state", "openclaw.sqlite");
+    const agentPath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    fs.mkdirSync(path.dirname(agentPath), { recursive: true });
+    const storeId = randomUUID();
+    const namespace = `custody_state_${storeId.replaceAll("-", "")}`;
+    namespaces.add(namespace);
+    const descriptor = await statePortProvider.loadDescriptor();
+    {
+      using source = openNodeSqliteDatabase(path.join(root, "seed.sqlite"));
+      source.exec(descriptor.sqlite);
+      for (const fragment of descriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION};
+        INSERT INTO schema_meta VALUES ('primary', 'global', ${OPENCLAW_STATE_SCHEMA_VERSION}, NULL, NULL, 1, 1);
+        INSERT INTO config_machine_state VALUES ('upgrade-witness', '"original"', 1);`);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace },
+        descriptor,
+        storeId,
+        assertCurrent() {},
+      });
+    }
+    fs.rmSync(path.join(root, "seed.sqlite"));
+    {
+      using anchor = openNodeSqliteDatabase(statePath);
+      anchor.exec(
+        "CREATE TABLE openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL, schema TEXT NOT NULL)",
+      );
+      anchor
+        .prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)")
+        .run(storeId, namespace);
+    }
+    const agentNamespace = `custody_agent_${randomUUID().replaceAll("-", "")}`;
+    namespaces.add(agentNamespace);
+    const agentStoreId = randomUUID();
+    const agentDescriptor = await agentPortProvider.loadDescriptor(undefined, 42);
+    const agentSeedPath = path.join(root, "agent-seed.sqlite");
+    const sessionKey = "agent:main:main";
+    const entryJson = JSON.stringify({ sessionId: "retained", updatedAt: 1 });
+    {
+      using source = openNodeSqliteDatabase(agentSeedPath);
+      source.exec(agentDescriptor.sqlite);
+      for (const fragment of agentDescriptor.fragments ?? []) {
+        source.exec(fragment.sqlite);
+      }
+      source.exec(`PRAGMA user_version = 42;
+        INSERT INTO schema_meta (meta_key, role, schema_version, agent_id, created_at, updated_at)
+          VALUES ('primary', 'agent', 42, 'main', 1, 1);`);
+      source
+        .prepare(
+          "INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at) VALUES (?, ?, ?, 1)",
+        )
+        .run(sessionKey, "retained", entryJson);
+      await materializeDatabasePort({
+        source: { engine: "sqlite", db: source },
+        destination: { engine: "postgres", db: client, namespace: agentNamespace },
+        descriptor: agentDescriptor,
+        storeId: agentStoreId,
+        assertCurrent() {},
+      });
+    }
+    fs.rmSync(agentSeedPath);
+    {
+      using anchor = openNodeSqliteDatabase(agentPath);
+      anchor.exec(
+        "CREATE TABLE openclaw_engine_anchor (store_id TEXT NOT NULL, engine TEXT NOT NULL, schema TEXT NOT NULL)",
+      );
+      anchor
+        .prepare("INSERT INTO openclaw_engine_anchor VALUES (?, 'postgres', ?)")
+        .run(agentStoreId, agentNamespace);
+    }
+    const configPath = path.join(root, "openclaw.json");
+    const config: OpenClawConfig = {
+      database: {
+        families: { state: { engine: "postgres" }, agent: { engine: "postgres" } },
+        postgres: { connection },
+      },
+    };
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    const originalAnchor = fs.readFileSync(statePath);
+    const originalInode = fs.statSync(statePath).ino;
+    const originalAgentInode = fs.statSync(agentPath).ino;
+    const originalAgentAnchor = fs.readFileSync(agentPath);
+    const originalAgentMetadata = (
+      await client.query(
+        `SELECT version::int, to_jsonb(meta) ? 'min_reader' AS has_min_reader,
+          (to_jsonb(meta)->>'min_reader')::int AS min_reader
+          FROM "${agentNamespace}".openclaw_schema_meta meta WHERE store = 'agent'`,
+      )
+    ).rows;
+    expect(originalAgentMetadata).toEqual([
+      { version: 42, has_min_reader: false, min_reader: null },
+    ]);
+    expect(originalAgentMetadata[0].min_reader ?? originalAgentMetadata[0].version).toBeLessThan(
+      43,
+    );
+
+    const env = { ...process.env, OPENCLAW_STATE_DIR: root, OPENCLAW_CONFIG_PATH: configPath };
+    const prefix = resolvePrefix(env);
+    const target = path.join(prefix, "releases", "candidate", "openclaw");
+    fs.mkdirSync(target, { recursive: true });
+    const pending = await createTrialPending(
+      { runId: randomUUID(), target, previous: root, version: "synthetic" },
+      prefix,
+    );
+    await writeTrial({ ...pending, phase: "trial" }, prefix);
+    const result = await withDatabaseEngineSelection(
+      await resolveDatabaseEngineSelection(config, env),
+      async () => {
+        const lock = await acquireGatewayLock({
+          env,
+          role: "sqlite-maintenance",
+          allowInTests: true,
+        });
+        assert(lock);
+        try {
+          return await lock.run(async () => {
+            withEngineStoreAdmission(() => {
+              using anchor = openNodeSqliteDatabase(statePath);
+              const database = new PostgresSyncConnection(connection!, namespace, anchor, storeId);
+              try {
+                database.runTransaction(
+                  () => bindFreshClientCredentialStore(database, { path: statePath, env }),
+                  { maintenance: true },
+                );
+              } finally {
+                database.close();
+              }
+            });
+            return upgradeStateDirectory({ env, log: { info() {}, warn() {} } });
+          });
+        } finally {
+          await lock.release();
+        }
+      },
+    );
+    expect(
+      (
+        await client.query(
+          `SELECT value_json FROM "${namespace}".config_machine_state WHERE state_key = 'upgrade-witness'`,
+        )
+      ).rows,
+    ).toEqual([{ value_json: '"original"' }]);
+    expect(result).toEqual({ status: "upgraded" });
+    expect(readBackupEngine(statePath)).toMatchObject({ namespace });
+    expect(fs.readFileSync(statePath)).toEqual(originalAnchor);
+    expect(fs.statSync(statePath).ino).toBe(originalInode);
+    expect(fs.statSync(agentPath).ino).toBe(originalAgentInode);
+    expect(fs.readFileSync(agentPath)).toEqual(originalAgentAnchor);
+    expect(readBackupEngine(agentPath)).toMatchObject({ namespace: agentNamespace });
+    expect(
+      (
+        await client.query(
+          `SELECT version::int, to_jsonb(meta) ? 'min_reader' AS has_min_reader,
+          (to_jsonb(meta)->>'min_reader')::int AS min_reader
+          FROM "${agentNamespace}".openclaw_schema_meta meta WHERE store = 'agent'`,
+        )
+      ).rows,
+    ).toEqual([{ version: OPENCLAW_AGENT_SCHEMA_VERSION, has_min_reader: true, min_reader: 43 }]);
+    expect(
+      (
+        await client.query(
+          `SELECT current_session_id, entry_json FROM "${agentNamespace}".session_nodes WHERE session_key = $1`,
+          [sessionKey],
+        )
+      ).rows,
+    ).toEqual([{ current_session_id: "retained", entry_json: entryJson }]);
+    const manifest = JSON.parse(
+      fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
+    );
+    expect(manifest).toMatchObject({ v: 1, runId: pending.runId });
+    expect(manifest.files).toEqual([
+      { live: agentPath, preimage: expect.any(String) },
+      ...["-wal", "-shm", "-journal", ".seal"].map((suffix) => ({
+        live: `${agentPath}${suffix}`,
+        preimage: null,
+      })),
+    ]);
+    const preimagePath = manifest.files[0].preimage;
+    expect(path.dirname(preimagePath)).toBe(path.dirname(agentPath));
+    expect(path.basename(preimagePath)).toMatch(/^openclaw-agent\.sqlite\.pre-/u);
+    const preimage = readBackupEngine(preimagePath);
+    assert(preimage.engine === "postgres");
+    namespaces.add(preimage.namespace);
+    expect(preimage.namespace).not.toBe(agentNamespace);
+    expect(
+      (
+        await client.query(
+          `SELECT version::int, to_jsonb(meta) ? 'min_reader' AS has_min_reader,
+          (to_jsonb(meta)->>'min_reader')::int AS min_reader
+          FROM "${preimage.namespace}".openclaw_schema_meta meta WHERE store = 'agent'`,
+        )
+      ).rows,
+    ).toEqual(originalAgentMetadata);
+    expect(
+      (
+        await client.query(
+          `SELECT current_session_id, entry_json FROM "${preimage.namespace}".session_nodes WHERE session_key = $1`,
+          [sessionKey],
+        )
+      ).rows,
+    ).toEqual([{ current_session_id: "retained", entry_json: entryJson }]);
+    expect(
+      fs.readdirSync(path.dirname(statePath)).filter((name) => name.includes(".pre-")),
+    ).toEqual([]);
+    expect(fs.readdirSync(root).some((name) => name.startsWith(".upgrade-"))).toBe(false);
+  }, 60_000);
+
   it("leaves a configured in-tree PostgreSQL agent in place while upgrading SQLite state", async () => {
     const root = directories.make("postgres-configured-agent-upgrade-");
     const statePath = path.join(root, "state", "openclaw.sqlite");

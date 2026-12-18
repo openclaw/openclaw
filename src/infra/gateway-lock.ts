@@ -57,6 +57,7 @@ import { captureStalledGatewayStartup } from "./gateway-startup-owner.js";
 import { createGatewayStateProjection } from "./gateway-state-owner-lifecycle.js";
 import {
   acquireGatewayStateOwner,
+  captureStateDatabaseAccess,
   type GatewayStateProjection,
   GatewayStateOwnerContentionError,
   resolveGatewayStateOwnerPath,
@@ -623,6 +624,7 @@ export async function acquireGatewayLock(
     role === "sqlite-maintenance"
       ? createOpenClawDatabaseMaintenanceScope({
           schemaMaintenance: true,
+          signal: (await captureStateDatabaseAccess(databasePath)).processOwner?.signal,
           assertOwnerCurrent: (access) => assertStateOwnerCurrent(undefined, access),
           assertDatabaseAccess,
         })

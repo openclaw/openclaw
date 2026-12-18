@@ -53,6 +53,34 @@ const replacementSchema = captureSchema
   })
   .extend({ anchor_name: z.string().regex(/^retained-[a-f0-9]{64}\.sqlite$/u) });
 type Replacement = z.infer<typeof replacementSchema>;
+const publicationSchema = captureSchema.pick({
+  run_id: true,
+  source_path: true,
+  database_identity: true,
+  anchor_sha256: true,
+});
+type Publication = z.infer<typeof publicationSchema>;
+
+function readPublications(releaseRoot: string, runId: string): Publication[] {
+  const file = receiptFile(releaseRoot);
+  if (!fs.existsSync(file)) {
+    return [];
+  }
+  using db = openNodeSqliteDatabase(file, { readOnly: true });
+  if (db.prepare("PRAGMA user_version").get()?.user_version !== 1) {
+    throw new Error("Unsupported prepared PostgreSQL recovery receipt");
+  }
+  return db
+    .prepare("SELECT * FROM published_postgres_recovery")
+    .all()
+    .map((row) => {
+      const publication = publicationSchema.parse(row);
+      if (publication.run_id !== runId) {
+        throw new Error("Published PostgreSQL recovery receipt does not match this update");
+      }
+      return publication;
+    });
+}
 
 function allPostgres(config: OpenClawConfig): boolean {
   return listDatabaseEngineStores()
@@ -95,7 +123,7 @@ function readCaptures(releaseRoot: string, runId: string): Capture[] {
   });
 }
 
-function readReplacements(releaseRoot: string, captures: readonly Capture[]): Replacement[] {
+function readReplacements(releaseRoot: string, runId: string): Replacement[] {
   const file = receiptFile(releaseRoot);
   if (!fs.existsSync(file)) {
     return [];
@@ -106,12 +134,7 @@ function readReplacements(releaseRoot: string, captures: readonly Capture[]): Re
     const replacement = replacementSchema.parse(row);
     if (
       replacement.anchor_name !== `retained-${replacement.anchor_sha256}.sqlite` ||
-      !captures.some(
-        (capture) =>
-          capture.run_id === replacement.run_id &&
-          capture.source_path === replacement.source_path &&
-          capture.database_identity === replacement.database_identity,
-      )
+      replacement.run_id !== runId
     ) {
       throw new Error("Replaced PostgreSQL recovery receipt does not match this update");
     }
@@ -167,6 +190,12 @@ export async function preparePostgresRecovery(params: {
       published_anchor_sha256 TEXT,
       retired INTEGER NOT NULL DEFAULT 0 CHECK (retired IN (0, 1)),
       refresh_metadata INTEGER NOT NULL CHECK (refresh_metadata IN (0, 1))
+    ) STRICT;
+    CREATE TABLE published_postgres_recovery (
+      run_id TEXT NOT NULL,
+      source_path TEXT PRIMARY KEY,
+      database_identity TEXT NOT NULL,
+      anchor_sha256 TEXT NOT NULL
     ) STRICT;
     CREATE TABLE replaced_postgres_recovery (
       run_id TEXT NOT NULL,
@@ -283,6 +312,7 @@ export async function reusePreparedPostgresRecovery(params: {
   }
   const assertCurrent = () => {
     scope.assertOwnerCurrent();
+    scope.assertDatabaseAccess(params.sourcePath);
     if (!maintenanceOwnerHasSourceCustody(scope, params.sourcePath)) {
       throw new Error("Prepared PostgreSQL recovery requires drained source custody");
     }
@@ -296,7 +326,7 @@ export async function reusePreparedPostgresRecovery(params: {
       sha256FileSync(anchor) === capture.anchor_sha256 &&
       readBackupEngine(params.sourcePath).engine === "postgres"
     ) {
-      current = await fingerprintPostgresUpdate(params.sourcePath, params.config);
+      current = await fingerprintPostgresUpdate(params.sourcePath, params.config, scope.signal);
       valid =
         current.generation === capture.source_generation &&
         current.databaseIdentity === capture.database_identity &&
@@ -306,7 +336,7 @@ export async function reusePreparedPostgresRecovery(params: {
             anchor,
             params.config,
             undefined,
-            undefined,
+            scope.signal,
             capture.database_identity,
           )) === capture.image_generation);
     } else {
@@ -328,6 +358,7 @@ export async function reusePreparedPostgresRecovery(params: {
         params.config,
         capture.database_identity,
         capture.image_generation,
+        scope.signal,
       );
       if (refreshedImage !== false) {
         assertCurrent();
@@ -335,7 +366,7 @@ export async function reusePreparedPostgresRecovery(params: {
           anchor,
           params.config,
           undefined,
-          undefined,
+          scope.signal,
           capture.database_identity,
         );
         assertCurrent();
@@ -382,7 +413,7 @@ export async function retainPreparedPostgresRecoveryImage(params: {
     throw new Error("Prepared PostgreSQL recovery anchor is invalid; preserve it for inspection");
   }
   const expected = sha256FileSync(params.anchorPath);
-  let published: Capture | undefined;
+  let published: Publication | undefined;
   try {
     const captures = readCaptures(params.releaseRoot, params.runId);
     if (
@@ -398,8 +429,8 @@ export async function retainPreparedPostgresRecoveryImage(params: {
     ) {
       return true;
     }
-    published = captures.find(
-      (capture) => capture.retired === 0 && capture.published_anchor_sha256 === expected,
+    published = readPublications(params.releaseRoot, params.runId).find(
+      (publication) => publication.anchor_sha256 === expected,
     );
   } catch {}
   const retained = path.join(root, `retained-${expected}.sqlite`);
@@ -413,32 +444,36 @@ export async function retainPreparedPostgresRecoveryImage(params: {
     throw new Error("Retained PostgreSQL recovery anchor changed; preserve it for inspection");
   }
   if (published) {
-    using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-    db.exec("PRAGMA synchronous = FULL");
-    db.prepare(`INSERT INTO replaced_postgres_recovery
-      (run_id, source_path, anchor_name, database_identity, anchor_sha256)
-      SELECT run_id, source_path, ?, database_identity, published_anchor_sha256
-      FROM prepared_postgres_recovery
-      WHERE run_id = ? AND source_path = ? AND published_anchor_sha256 = ? AND retired = 0
-      ON CONFLICT(anchor_name) DO NOTHING`).run(
-      path.basename(retained),
-      params.runId,
-      published.source_path,
-      expected,
-    );
-    const replacement = replacementSchema.parse(
-      db
-        .prepare("SELECT * FROM replaced_postgres_recovery WHERE anchor_name = ?")
-        .get(path.basename(retained)),
-    );
-    if (
-      replacement.run_id !== params.runId ||
-      replacement.source_path !== published.source_path ||
-      replacement.database_identity !== published.database_identity ||
-      replacement.anchor_sha256 !== expected ||
-      replacement.retired !== 0
-    ) {
-      throw new Error("Replaced PostgreSQL recovery receipt changed; preserve it for inspection");
+    try {
+      using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
+      db.exec("PRAGMA synchronous = FULL");
+      db.prepare(`INSERT INTO replaced_postgres_recovery
+        (run_id, source_path, anchor_name, database_identity, anchor_sha256)
+        SELECT run_id, source_path, ?, database_identity, anchor_sha256
+        FROM published_postgres_recovery
+        WHERE run_id = ? AND source_path = ? AND anchor_sha256 = ?
+        ON CONFLICT(anchor_name) DO NOTHING`).run(
+        path.basename(retained),
+        params.runId,
+        published.source_path,
+        expected,
+      );
+      const replacement = replacementSchema.parse(
+        db
+          .prepare("SELECT * FROM replaced_postgres_recovery WHERE anchor_name = ?")
+          .get(path.basename(retained)),
+      );
+      if (
+        replacement.run_id !== params.runId ||
+        replacement.source_path !== published.source_path ||
+        replacement.database_identity !== published.database_identity ||
+        replacement.anchor_sha256 !== expected ||
+        replacement.retired !== 0
+      ) {
+        throw new Error("Replaced PostgreSQL recovery receipt changed; preserve it for inspection");
+      }
+    } catch {
+      return true;
     }
   }
   return true;
@@ -462,31 +497,53 @@ export function recordPreparedPostgresRecoveryPublication(params: {
   sourcePath: string;
   preimage: string;
   reused: boolean;
+  databaseIdentity?: string;
 }): void {
   const capture = readCaptures(params.releaseRoot, params.runId).find(
     (entry) => entry.source_path === params.sourcePath && entry.retired === 0,
   );
-  if (!capture) {
-    if (params.reused) {
-      throw new Error("Reused PostgreSQL recovery capture receipt is missing or retired");
-    }
-    return;
+  if (params.reused && !capture) {
+    throw new Error("Reused PostgreSQL recovery capture receipt is missing or retired");
   }
   const published = sha256FileSync(params.preimage);
-  if (params.reused && published !== capture.anchor_sha256) {
+  if (params.reused && published !== capture?.anchor_sha256) {
     throw new Error("Reused PostgreSQL recovery capture does not match its publication receipt");
   }
   if (!independentAnchorMatches(directory(params.releaseRoot), params.preimage, published)) {
     throw new Error("Published PostgreSQL recovery anchor must be independent");
   }
+  if (!fs.existsSync(receiptFile(params.releaseRoot)) && !params.reused) {
+    return;
+  }
+  const databaseIdentity = digest.parse(
+    params.reused ? capture?.database_identity : params.databaseIdentity,
+  );
   using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-  db.exec("PRAGMA synchronous = FULL");
-  const updated = db
-    .prepare(`UPDATE prepared_postgres_recovery SET published_anchor_sha256 = ?
-    WHERE run_id = ? AND source_path = ? AND anchor_sha256 = ? AND retired = 0`)
-    .run(published, params.runId, params.sourcePath, capture.anchor_sha256);
-  if (updated.changes !== 1) {
-    throw new Error("Prepared PostgreSQL publication receipt changed");
+  db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
+  try {
+    if (capture) {
+      const updated = db
+        .prepare(`UPDATE prepared_postgres_recovery SET published_anchor_sha256 = ?
+        WHERE run_id = ? AND source_path = ? AND anchor_sha256 = ? AND retired = 0`)
+        .run(published, params.runId, params.sourcePath, capture.anchor_sha256);
+      if (updated.changes !== 1) {
+        throw new Error("Prepared PostgreSQL publication receipt changed");
+      }
+    }
+    db.prepare(`INSERT INTO published_postgres_recovery
+      (run_id, source_path, database_identity, anchor_sha256) VALUES (?, ?, ?, ?)
+      ON CONFLICT(source_path) DO UPDATE SET
+        run_id = excluded.run_id, database_identity = excluded.database_identity,
+        anchor_sha256 = excluded.anchor_sha256`).run(
+      params.runId,
+      params.sourcePath,
+      databaseIdentity,
+      published,
+    );
+    db.exec("COMMIT");
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
   }
 }
 
@@ -502,7 +559,8 @@ export async function discardPreparedPostgresRecovery(params: {
     return;
   }
   const captures = readCaptures(params.releaseRoot, params.runId);
-  const replacements = readReplacements(params.releaseRoot, captures);
+  const publications = readPublications(params.releaseRoot, params.runId);
+  const replacements = readReplacements(params.releaseRoot, params.runId);
   const images = [...captures, ...replacements];
   const expected = new Set(["receipts.sqlite", ...images.map((capture) => capture.anchor_name)]);
   const entries = new Set(fs.readdirSync(root));
@@ -523,9 +581,14 @@ export async function discardPreparedPostgresRecovery(params: {
       "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
     );
   }
-  for (const capture of captures) {
-    const file = manifest?.files.find((entry) => entry.live === capture.source_path);
-    const published = capture.published_anchor_sha256;
+  const dispositions = new Map(
+    captures.map((capture) => [capture.source_path, capture.published_anchor_sha256]),
+  );
+  for (const publication of publications) {
+    dispositions.set(publication.source_path, publication.anchor_sha256);
+  }
+  for (const [sourcePath, published] of dispositions) {
+    const file = manifest?.files.find((entry) => entry.live === sourcePath);
     if (!published && !file) {
       continue;
     }
@@ -547,7 +610,9 @@ export async function discardPreparedPostgresRecovery(params: {
       );
     }
   }
-  const sources = new Set(captures.map((capture) => capture.source_path));
+  const sources = new Set(
+    [...captures, ...publications, ...replacements].map((capture) => capture.source_path),
+  );
   const protectedAnchors =
     manifest?.files.flatMap((file) =>
       sources.has(file.live)

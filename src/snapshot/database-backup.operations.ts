@@ -510,10 +510,8 @@ export async function clonePostgresUpgradeInWorker(params: {
   });
   const anchor = requirePostgresUpgradeAnchor(params.anchorPath);
   return withDatabasePortPostgres(params.config, anchor, async (client, baseDescriptor) => {
-    if (
-      params.databaseIdentity &&
-      (await readPostgresConnectionIdentity(client)) !== params.databaseIdentity
-    ) {
+    const databaseIdentity = await readPostgresConnectionIdentity(client);
+    if (params.databaseIdentity && databaseIdentity !== params.databaseIdentity) {
       throw new Error("Prepared PostgreSQL recovery belongs to a different database connection");
     }
     const source = { engine: "postgres" as const, db: client, namespace: anchor.namespace };
@@ -534,7 +532,7 @@ export async function clonePostgresUpgradeInWorker(params: {
       params.assertCurrent();
       using privateAnchor = openNodeSqliteDatabase(params.anchorPath);
       privateAnchor.prepare("UPDATE openclaw_engine_anchor SET schema = ?").run(namespace);
-      return { namespace };
+      return { namespace, databaseIdentity };
     } catch (error) {
       await discardPostgresNamespace(client, namespace);
       throw error;

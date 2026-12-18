@@ -190,11 +190,12 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
         )
       ).rows[0]?.value;
     };
+    const ownedPaths = new Set([sourcePath]);
     const scope = createOpenClawDatabaseMaintenanceScope({
       schemaMaintenance: true,
       assertOwnerCurrent() {},
       assertDatabaseAccess(file) {
-        if (file !== sourcePath) {
+        if (!ownedPaths.has(file)) {
           throw new Error("Fixture does not own this source");
         }
       },
@@ -242,6 +243,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       env,
       runId,
       scope,
+      ownedPaths,
     };
   }
 
@@ -397,6 +399,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
   it("retires an adopted image through its receipt after retry recaptures the changed store", async () => {
     const f = await fixture(41);
     const second = path.join(f.root, "state", "second.sqlite");
+    f.ownedPaths.add(second);
     await backup.clonePostgresUpgrade(f.sourcePath, second, f.config);
     await f.prepare();
     const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
@@ -439,6 +442,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     async (interruptRetirement) => {
       const f = await fixture(41);
       const second = path.join(f.root, "state", "second.sqlite");
+      f.ownedPaths.add(second);
       const clone = backup.clonePostgresUpgrade;
       await clone(f.sourcePath, second, f.config);
       await f.prepare();
@@ -515,6 +519,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     async (change) => {
       const f = await fixture(41);
       const second = path.join(f.root, "state", "second.sqlite");
+      f.ownedPaths.add(second);
       await backup.clonePostgresUpgrade(f.sourcePath, second, f.config);
       await f.prepare();
       const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
@@ -566,6 +571,101 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     },
     90_000,
   );
+
+  it("retires a replaced fresh publication when online capture produced no receipt row", async () => {
+    const f = await fixture(41);
+    const second = path.join(f.root, "state", "second.sqlite");
+    f.ownedPaths.add(second);
+    const clone = backup.clonePostgresUpgrade;
+    await clone(f.sourcePath, second, f.config);
+    const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+    let changed = false;
+    copying.mockImplementationOnce(async (...args) => {
+      const result = await clone(...args);
+      await f.write("acknowledged-during-online-copy");
+      changed = true;
+      return result;
+    });
+    const prepared = await f.prepare();
+    expect(changed).toBe(true);
+    expect(prepared).toEqual({ prepared: 0, changed: 1 });
+    copying
+      .mockImplementationOnce(clone)
+      .mockRejectedValueOnce(new Error("second store unavailable"));
+    await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+      "second store unavailable",
+    );
+    const old = readBackupEngine(f.preimage);
+    if (old.engine !== "postgres") {
+      throw new Error("Missing first recovery copy");
+    }
+    expect(await f.value(f.preimage)).toBe('"acknowledged-during-online-copy"');
+    await f.write("acknowledged-before-retry");
+    await f.publish([{ path: second, engine: "postgres" }]);
+    expect(await f.value(f.preimage)).toBe('"acknowledged-before-retry"');
+    expect(
+      (await f.client.query("SELECT to_regnamespace($1) AS value", [old.namespace])).rows[0]?.value,
+    ).toBeNull();
+    expect(fs.existsSync(path.join(path.dirname(f.releaseRoot), ".postgres-recovery"))).toBe(false);
+    await f.write("failed-trial-only-write");
+    retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+    runInNewContext(
+      `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+      { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+    );
+    expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
+  }, 90_000);
+
+  it("publishes an owned retry when replacement accounting becomes unwritable after retention", async () => {
+    const f = await fixture(41);
+    const second = path.join(f.root, "state", "second.sqlite");
+    f.ownedPaths.add(second);
+    const clone = backup.clonePostgresUpgrade;
+    await clone(f.sourcePath, second, f.config);
+    await f.prepare();
+    await f.write("acknowledged-before-first-copy");
+    const copying = vi.spyOn(backup, "clonePostgresUpgrade");
+    copying
+      .mockImplementationOnce(clone)
+      .mockRejectedValueOnce(new Error("second store unavailable"));
+    await expect(f.publish([{ path: second, engine: "postgres" }])).rejects.toThrow(
+      "second store unavailable",
+    );
+    const old = readBackupEngine(f.preimage);
+    if (old.engine !== "postgres") {
+      throw new Error("Missing first recovery copy");
+    }
+    const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+    {
+      using db = openNodeSqliteDatabase(path.join(root, "receipts.sqlite"));
+      db.exec(`CREATE TRIGGER reject_replacement BEFORE INSERT ON replaced_postgres_recovery
+        BEGIN SELECT RAISE(ABORT, 'replacement receipt unavailable'); END`);
+    }
+    await f.write("acknowledged-before-retry");
+    await expect(f.publish([{ path: second, engine: "postgres" }])).resolves.toBeUndefined();
+    const retained = fs
+      .readdirSync(root)
+      .filter((name) => /^retained-[a-f0-9]{64}\.sqlite$/u.test(name));
+    expect(retained).toHaveLength(1);
+    expect(readBackupEngine(path.join(root, retained[0]!))).toEqual(old);
+    expect(await f.value(path.join(root, retained[0]!))).toBe('"acknowledged-before-first-copy"');
+    expect(await f.value(f.preimage)).toBe('"acknowledged-before-retry"');
+    await expect(
+      discardUpdatePostgresRecovery({
+        releaseRoot: f.releaseRoot,
+        runId: f.runId,
+        env: f.env,
+        requireRestoreManifest: true,
+      }),
+    ).rejects.toThrow(/retained|inspection|incomplete/iu);
+    await f.write("failed-trial-only-write");
+    retireSqliteDatabaseAdmissionForPath(f.sourcePath);
+    runInNewContext(
+      `${LEGACY_ROLLBACK_SOURCE}\nrestoreState(collectPreserved(stateDir,suffix,0,4,[]),suffix);`,
+      { fs, path, stateDir: f.root, suffix: `.pre-${f.generation}` },
+    );
+    expect(await f.value(f.sourcePath)).toBe('"acknowledged-before-retry"');
+  }, 90_000);
 
   it("does not reuse an intermediate copy after source rows change back", async () => {
     const f = await fixture(41);
@@ -728,6 +828,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     "rejects a copied catalog change with identical rows and allocations: %s",
     async (change) => {
       const f = await fixture(41);
+      let catalogChanged = false;
       const clone = backup.clonePostgresUpgrade;
       const copying = vi.spyOn(backup, "clonePostgresUpgrade");
       copying.mockImplementationOnce(async (...args) => {
@@ -736,6 +837,10 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
           await f.client.query(
             `CREATE INDEX cutover_intermediate_index ON "${result.namespace}".config_machine_state (updated_at_ms)`,
           );
+          const witness = await f.client.query("SELECT to_regclass($1) IS NOT NULL AS present", [
+            `${quote(result.namespace)}.cutover_intermediate_index`,
+          ]);
+          expect(witness.rows[0]?.present).toBe(true);
         } else {
           const readChecks = () =>
             f.client.query<{ table: string; name: string; definition: string }>(
@@ -762,9 +867,12 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
               ?.definition,
           ).toBe("CHECK (true)");
         }
+        catalogChanged = true;
         return result;
       });
-      expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
+      const prepared = await f.prepare();
+      expect(catalogChanged).toBe(true);
+      expect(prepared).toEqual({ prepared: 0, changed: 1 });
       await f.publish();
       expect(copying).toHaveBeenCalledTimes(2);
       expect(await f.value(f.preimage)).toBe('"before-capture"');
@@ -911,6 +1019,7 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       const f = await fixture(changeHistory ? 42 : 41);
       await f.writeHistory("validating");
       const second = path.join(f.root, "state", "second.sqlite");
+      f.ownedPaths.add(second);
       const clone = backup.clonePostgresUpgrade;
       await clone(f.sourcePath, second, f.config);
       await f.prepare();

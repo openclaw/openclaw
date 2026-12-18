@@ -452,19 +452,16 @@ export async function upgradeStateDirectory(params: {
             );
           }
         }
-        const completeRestore = await measureStateUpgradeStep(
-          "recovery-publish",
-          publishStateUpgradeRestore,
-          restore,
-          {
+        const publishRestore = () =>
+          measureStateUpgradeStep("recovery-publish", publishStateUpgradeRestore, restore, {
             targets: restoreTargets,
             config,
             allowPreparedPostgres: inventory.targets.every(
               (target) => target.engine === "postgres",
             ),
-          },
-        );
+          });
         if (skipMigration) {
+          const completeRestore = await publishRestore();
           completeRestore?.();
           return { status: "current" };
         }
@@ -494,108 +491,122 @@ export async function upgradeStateDirectory(params: {
         const migrationResult = await runWithDoctorMigrationBackup(
           captureFreshDoctorMigrationTables,
           async (): Promise<StateUpgradeResult> => {
-            for (const file of restore?.existing?.files ?? []) {
-              if (file.preimage !== null) {
-                recordDoctorMigrationFullBackup(file.live, { path: file.preimage });
-              }
-            }
-            const credentialMigrations = outdated.filter(
-              (target) =>
-                target.kind === "state" &&
-                target.engine === "sqlite" &&
-                target.version < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
-            );
-            if (!restore && credentialMigrations.length > 0) {
-              const paths = credentialMigrations.map((target) => target.path);
-              const backup = await backupDoctorMigrationDatabases({
-                env,
-                databasePaths: paths,
-                pendingDatabasePaths: paths,
-                pendingMigrations: credentialMigrations.map((target) => ({
-                  kind: target.kind,
-                  path: target.path,
-                  foundVersion: target.version,
-                  supportedVersion: expectedVersion(target),
-                })),
-              });
-              logStateMigrationResult(backup, log);
-              if (backup.warnings.length > 0) {
-                throw new Error(backup.warnings.join("\n"));
-              }
-            }
-            try {
-              for (const target of outdated.filter((entry) => entry.kind === "state")) {
-                if (target.engine === "sqlite") {
-                  const prepared = await prepareOpenClawStateDatabaseSchema(
-                    { path: target.path, env },
-                    "doctor-preparation",
-                  );
-                  logStateMigrationResult(prepared, log);
-                  if (prepared.warnings.length > 0) {
-                    throw new Error(prepared.warnings.join("\n"));
+            const completeRestore = await withStateUpgradeDatabaseCustody(
+              protectedTargets,
+              env,
+              async () => {
+                const publishedRestore = await publishRestore();
+                for (const file of restore?.existing?.files ?? []) {
+                  if (file.preimage !== null) {
+                    recordDoctorMigrationFullBackup(file.live, { path: file.preimage });
                   }
                 }
-                await openOpenClawStateDatabaseForDoctor({
-                  path: target.path,
-                  env,
-                  ...(target.version < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION
-                    ? { clientCredentialMigrationFromVersion: target.version }
-                    : {}),
-                });
-                log.info(`Migrated ${target.path} in place from schema ${target.version}.`);
-              }
-              const agents = outdated.filter((target) => target.kind === "agent");
-              if (agents.length > 0) {
-                const [
-                  { openAgentEngineStore },
-                  { withAgentDatabaseMaintenanceLease },
-                  { ensureOpenClawAgentDatabaseSchema },
-                ] = await Promise.all([
-                  import("./openclaw-agent-db-engine.js"),
-                  import("./openclaw-agent-db-maintenance-lease.js"),
-                  import("./openclaw-agent-db-schema.js"),
-                ]);
-                await withAgentDatabaseMaintenanceLease(
-                  { env, processBound: true, schemaPolicy: "existing" },
-                  async (lease) => {
-                    for (const target of agents) {
-                      lease.assertOwned();
-                      try {
-                        using database = openNodeSqliteDatabase(target.path);
-                        if (target.engine === "postgres") {
-                          const engine = openAgentEngineStore(
-                            database,
-                            target.agentId!,
-                            target.path,
-                            true,
-                          );
-                          if (engine !== database) {
-                            engine.close();
-                          }
-                        } else {
-                          ensureOpenClawAgentDatabaseSchema(database, {
-                            agentId: target.agentId!,
-                            path: target.path,
-                            env,
-                            register: true,
-                            versionMigrationOnly: true,
-                            onMigrationWarning: (warning) => log.warn(warning),
-                          });
-                        }
-                      } catch (error) {
-                        if (sqliteErrorCode(error) === undefined) {
-                          throw error;
-                        }
-                        throw new Error(
-                          `${formatSchemaMigrationFailure("Failed migrating agent database schema", target.path, error)} ${SCHEMA_RECOVERY}`,
-                          { cause: error },
-                        );
-                      }
-                      log.info(`Migrated ${target.path} in place from schema ${target.version}.`);
-                    }
-                  },
+                const credentialMigrations = outdated.filter(
+                  (target) =>
+                    target.kind === "state" &&
+                    target.engine === "sqlite" &&
+                    target.version < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION,
                 );
-              }
+                if (!restore && credentialMigrations.length > 0) {
+                  const paths = credentialMigrations.map((target) => target.path);
+                  const backup = await backupDoctorMigrationDatabases({
+                    env,
+                    databasePaths: paths,
+                    pendingDatabasePaths: paths,
+                    pendingMigrations: credentialMigrations.map((target) => ({
+                      kind: target.kind,
+                      path: target.path,
+                      foundVersion: target.version,
+                      supportedVersion: expectedVersion(target),
+                    })),
+                  });
+                  logStateMigrationResult(backup, log);
+                  if (backup.warnings.length > 0) {
+                    throw new Error(backup.warnings.join("\n"));
+                  }
+                }
+                try {
+                  for (const target of outdated.filter((entry) => entry.kind === "state")) {
+                    if (target.engine === "sqlite") {
+                      const prepared = await prepareOpenClawStateDatabaseSchema(
+                        { path: target.path, env },
+                        "doctor-preparation",
+                      );
+                      logStateMigrationResult(prepared, log);
+                      if (prepared.warnings.length > 0) {
+                        throw new Error(prepared.warnings.join("\n"));
+                      }
+                    }
+                    await openOpenClawStateDatabaseForDoctor({
+                      path: target.path,
+                      env,
+                      ...(target.version < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION
+                        ? { clientCredentialMigrationFromVersion: target.version }
+                        : {}),
+                    });
+                    log.info(`Migrated ${target.path} in place from schema ${target.version}.`);
+                  }
+                  const agents = outdated.filter((target) => target.kind === "agent");
+                  if (agents.length > 0) {
+                    const [
+                      { openAgentEngineStore },
+                      { withAgentDatabaseMaintenanceLease },
+                      { ensureOpenClawAgentDatabaseSchema },
+                    ] = await Promise.all([
+                      import("./openclaw-agent-db-engine.js"),
+                      import("./openclaw-agent-db-maintenance-lease.js"),
+                      import("./openclaw-agent-db-schema.js"),
+                    ]);
+                    await withAgentDatabaseMaintenanceLease(
+                      { env, processBound: true, schemaPolicy: "existing" },
+                      async (lease) => {
+                        for (const target of agents) {
+                          lease.assertOwned();
+                          try {
+                            using database = openNodeSqliteDatabase(target.path);
+                            if (target.engine === "postgres") {
+                              const engine = openAgentEngineStore(
+                                database,
+                                target.agentId!,
+                                target.path,
+                                true,
+                              );
+                              if (engine !== database) {
+                                engine.close();
+                              }
+                            } else {
+                              ensureOpenClawAgentDatabaseSchema(database, {
+                                agentId: target.agentId!,
+                                path: target.path,
+                                env,
+                                register: true,
+                                versionMigrationOnly: true,
+                                onMigrationWarning: (warning) => log.warn(warning),
+                              });
+                            }
+                          } catch (error) {
+                            if (sqliteErrorCode(error) === undefined) {
+                              throw error;
+                            }
+                            throw new Error(
+                              `${formatSchemaMigrationFailure("Failed migrating agent database schema", target.path, error)} ${SCHEMA_RECOVERY}`,
+                              { cause: error },
+                            );
+                          }
+                          log.info(
+                            `Migrated ${target.path} in place from schema ${target.version}.`,
+                          );
+                        }
+                      },
+                    );
+                  }
+                } finally {
+                  await closeOpenClawStateDatabaseAsync();
+                }
+                return publishedRestore;
+              },
+            );
+            try {
               admitOpenClawMaintenanceLiveAuthorityReads(resolveOpenClawStateSqlitePath(env));
               if (
                 protectedTargets.length > 0 ||
@@ -831,6 +842,55 @@ export async function upgradeStateDirectory(params: {
     },
   );
   return result;
+}
+
+async function withStateUpgradeDatabaseCustody<T>(
+  targets: readonly DatabaseTarget[],
+  env: NodeJS.ProcessEnv,
+  run: () => Promise<T>,
+): Promise<T> {
+  const agents = new Set(
+    targets
+      .filter((target) => target.kind === "agent" && target.engine === "postgres")
+      .map((target) => path.resolve(target.path)),
+  );
+  if (agents.size === 0) {
+    return run();
+  }
+  const [
+    { getOpenClawDatabaseMaintenanceScope, createOpenClawDatabaseMaintenanceScope },
+    { withAgentDatabaseMaintenanceLease },
+  ] = await Promise.all([
+    import("./openclaw-state-db-async-lifecycle.js"),
+    import("./openclaw-agent-db-maintenance-lease.js"),
+  ]);
+  const parent = getOpenClawDatabaseMaintenanceScope();
+  if (!parent?.ownsSchemaMaintenance) {
+    throw new Error("PostgreSQL recovery requires exclusive maintenance ownership");
+  }
+  return withAgentDatabaseMaintenanceLease(
+    { env, processBound: true, schemaPolicy: "existing" },
+    async (lease) => {
+      const assertAgentOwnerCurrent = () => parent.run(() => lease.assertOwned());
+      const scope = createOpenClawDatabaseMaintenanceScope({
+        schemaMaintenance: true,
+        signal: lease.signal,
+        assertOwnerCurrent: assertAgentOwnerCurrent,
+        assertDatabaseAccess(databasePath) {
+          if (agents.has(path.resolve(databasePath))) {
+            assertAgentOwnerCurrent();
+          } else {
+            parent.assertDatabaseAccess(databasePath);
+          }
+        },
+      });
+      try {
+        return await scope.run(run);
+      } finally {
+        await scope.close();
+      }
+    },
+  );
 }
 
 function readPinnedVersions(statePath: string): Set<string> {

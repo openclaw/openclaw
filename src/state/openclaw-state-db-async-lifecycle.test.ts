@@ -505,3 +505,31 @@ describe("canonical shared-state resource drainage", () => {
     }
   });
 });
+
+it.each(["parent", "child"] as const)(
+  "cancels nested maintenance on %s custody loss",
+  async (owner) => {
+    const parentCustody = new AbortController();
+    const childCustody = new AbortController();
+    const parent = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      signal: parentCustody.signal,
+      assertOwnerCurrent() {},
+      assertDatabaseAccess() {},
+    });
+    await parent.run(async () => {
+      const child = createOpenClawDatabaseMaintenanceScope({ signal: childCustody.signal });
+      try {
+        child.assertAdmission();
+        const failure = new Error("maintenance custody lost");
+        (owner === "parent" ? parentCustody : childCustody).abort(failure);
+        expect(child.signal?.aborted).toBe(true);
+        expect(child.signal?.reason).toBe(failure);
+        expect(() => child.assertDatabaseAccess("owned.sqlite")).toThrow(failure);
+      } finally {
+        await child.close();
+      }
+    });
+    await parent.close();
+  },
+);

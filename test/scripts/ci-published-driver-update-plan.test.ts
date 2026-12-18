@@ -410,7 +410,14 @@ it("publishes a fixed fallback phase without overwriting detailed driver failure
   expect(f.read(file)).toBe(prior);
 });
 
-function runFakeCutover(marker: string, badOutput = "", hasLogicalMinReader = false) {
+function runFakeCutover(
+  marker: string,
+  badOutput = "",
+  {
+    hasLogicalMinReader = false,
+    packedOpenclaw,
+  }: { hasLogicalMinReader?: boolean; packedOpenclaw?: string } = {},
+) {
   const f = fixture("cutover-failure");
   const source = "a".repeat(40),
     version = "2026.12.14-beta.2",
@@ -462,7 +469,12 @@ function runFakeCutover(marker: string, badOutput = "", hasLogicalMinReader = fa
     ].join("\n"),
   );
   f.file("src/package.json", pkg);
-  f.file("package/package.json", pkg);
+  f.file(
+    "package/package.json",
+    packedOpenclaw === undefined
+      ? pkg
+      : `{"name":"openclaw","version":"${version}","openclaw":${packedOpenclaw}}`,
+  );
   f.file("package/dist/build-info.json", JSON.stringify({ version, commit: source, buildId: id }));
   expect(f.run("tar -czf candidate.tgz package", {}).status).toBe(0);
   const sdir = "scripts/e2e/lib/upgrade-survivor/";
@@ -483,7 +495,7 @@ function runFakeCutover(marker: string, badOutput = "", hasLogicalMinReader = fa
   f.file(
     "scripts/lib/docker-e2e-image.sh",
     [
-      'docker_e2e_docker_cmd() { case "$1 $2" in "image inspect") echo fixture;; "network create") echo network;; esac',
+      'docker_e2e_docker_cmd() { touch reached-docker; case "$1 $2" in "image inspect") echo fixture;; "network create") echo network;; esac',
       'if [[ $1 == create ]]; then echo pg; elif [[ $1 == inspect ]]; then echo \'[{"HostConfig":{"PortBindings":{},"Tmpfs":{"/var/lib/postgresql/data":""}},"Mounts":[]}]\'; fi; }',
       "docker_e2e_build_or_reuse() { :; }",
       'docker_e2e_docker_run_cmd() { echo marker >"$work/inputs/next.tgz"; cp "$PWD/builder.json" "$work/inputs/fixture.json"; case "$BAD_OUTPUT" in next.tgz|fixture.json) mv "$work/inputs/$BAD_OUTPUT" "$work/inputs/local-alias"; ln -s local-alias "$work/inputs/$BAD_OUTPUT";; esac; }',
@@ -506,6 +518,30 @@ function runFakeCutover(marker: string, badOutput = "", hasLogicalMinReader = fa
   );
   return { f, result };
 }
+
+it.each([
+  ["missing schemaVersions", "{}"],
+  ["missing agent", '{"schemaVersions":{"state":42}}'],
+  ["null state", '{"schemaVersions":{"state":null,"agent":48}}'],
+  ["boolean agent", '{"schemaVersions":{"state":42,"agent":true}}'],
+  ["string state", '{"schemaVersions":{"state":"42","agent":48}}'],
+  ["floating-point state", '{"schemaVersions":{"state":42.0,"agent":48}}'],
+  ["fractional agent", '{"schemaVersions":{"state":42,"agent":1.5}}'],
+  ["zero state", '{"schemaVersions":{"state":0,"agent":48}}'],
+  [
+    "agent at the exclusive upper bound",
+    '{"schemaVersions":{"state":42,"agent":9007199254740991}}',
+  ],
+])(
+  "rejects invalid packed cutover schemas before evidence or Docker: %s",
+  (_label, packedOpenclaw) => {
+    const { f, result } = runFakeCutover("", "", { packedOpenclaw });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("invalid or oversized cutover package metadata");
+    expect(existsSync(f.file("evidence"))).toBe(false);
+    expect(existsSync(f.file("reached-docker"))).toBe(false);
+  },
+);
 
 it.each(["next.tgz", "fixture.json"])(
   "refuses a non-regular successor output before hashing or reading: %s",
@@ -641,7 +677,11 @@ it.each([
     other = "b".repeat(40),
     version = "2026.12.14",
     buildId = "compiled-from-source-archive";
-  const pkg = JSON.stringify({ name: "openclaw", version });
+  const pkg = JSON.stringify({
+    name: "openclaw",
+    version,
+    openclaw: { schemaVersions: { state: 1, agent: Number.MAX_SAFE_INTEGER - 1 } },
+  });
   f.file("repo/scripts/install.sh", "#!/bin/sh\ntrue\n");
   f.file("repo/scripts/install-cli.sh", "#!/bin/sh\ntrue\n");
   f.file("src/package.json", pkg);
@@ -1352,7 +1392,7 @@ function cutoverDriverReceipts(mode: "reuse" | "recapture", hasLogicalMinReader 
 }
 
 function nestedReceiptFixture(hasLogicalMinReader = true, reportedPresence = hasLogicalMinReader) {
-  const { f } = runFakeCutover("", "", hasLogicalMinReader);
+  const { f } = runFakeCutover("", "", { hasLogicalMinReader });
   const library = "scripts/lib/docker-e2e-image.sh";
   f.file(
     library,

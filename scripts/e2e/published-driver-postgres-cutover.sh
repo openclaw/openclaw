@@ -18,10 +18,22 @@ def invalid_constant(_):
     raise ValueError()
 limit = int(sys.argv[1])
 data = sys.stdin.buffer.read(limit + 1)
-if len(data) > limit or not isinstance(json.loads(data.decode("utf-8"), parse_constant=invalid_constant), dict):
+if len(data) > limit:
     sys.exit(1)
-sys.stdout.buffer.write(data)
-' "$2" 2>/dev/null
+metadata = json.loads(data.decode("utf-8"), parse_constant=invalid_constant)
+if not isinstance(metadata, dict):
+    sys.exit(1)
+if len(sys.argv) == 3:
+    if metadata.get("name") != "openclaw" or metadata.get("version") != sys.argv[2]:
+        sys.exit(1)
+    versions = metadata["openclaw"]["schemaVersions"]
+    schemas = {key: versions[key] for key in ("state", "agent")}
+    if not all(type(v) is int and 0 < v < 2**53 - 1 for v in schemas.values()):
+        sys.exit(1)
+    print(json.dumps(schemas))
+else:
+    sys.stdout.buffer.write(data)
+' "${@:2}" 2>/dev/null
 }
 build=$(read_package_metadata package/dist/build-info.json 16384) || die 'invalid or oversized cutover build metadata'
 manifest="$(dirname "$archive")/install-smoke-candidate-payload.json"
@@ -61,8 +73,7 @@ jq -e '.buildId | type == "string" and test("\\A[A-Za-z0-9._-]{1,96}\\z")' <<<"$
 source_status=$(git -C "$source_dir" status --porcelain --untracked-files=normal)
 [[ -z "$source_status" ]] || die 'cutover source is not clean'
 version=$(jq -er '.version | select(type == "string" and length <= 96 and test("\\A[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9_.-]+)?\\z"))' "$source_dir/package.json")
-schemas=$(read_package_metadata package/package.json 1048576 | jq -ec --arg version "$version" \
-  'select(.name=="openclaw" and .version==$version) | .openclaw.schemaVersions | {state,agent}' 2>/dev/null) || die 'invalid or oversized cutover package metadata, or package/source version mismatch'
+schemas=$(read_package_metadata package/package.json 1048576 "$version") || die 'invalid or oversized cutover package metadata, or package/source version mismatch'
 jq -e --arg version "$version" '.version==$version' <<<"$build" >/dev/null || die 'cutover build/source version mismatch'
 [[ $(uname -s) == Linux ]] || die 'Linux Docker runner required'
 

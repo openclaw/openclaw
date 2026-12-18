@@ -83,17 +83,23 @@ export function createOpenClawDatabaseMaintenanceScope(
     | {
         schemaMaintenance?: false;
         sqliteIntegrityCheck?: "quick" | "full";
+        signal?: AbortSignal;
         assertOwnerCurrent?: (access?: "read") => void;
         assertDatabaseAccess?: (databasePath: string) => void;
       }
     | {
         schemaMaintenance: true;
         sqliteIntegrityCheck?: "quick" | "full";
+        signal?: AbortSignal;
         assertOwnerCurrent: (access?: "read") => void;
         assertDatabaseAccess?: (databasePath: string) => void;
       },
 ): OpenClawDatabaseMaintenanceScope {
   const parent = getOpenClawDatabaseMaintenanceScope();
+  const signal =
+    options?.signal && parent?.signal && options.signal !== parent.signal
+      ? AbortSignal.any([options.signal, parent.signal])
+      : (options?.signal ?? parent?.signal);
   const assertOwnerCurrent = options?.assertOwnerCurrent;
   const assertDatabaseAccess = options?.assertDatabaseAccess;
   const pending = new Set<Promise<unknown>>();
@@ -115,12 +121,14 @@ export function createOpenClawDatabaseMaintenanceScope(
     }
   };
   const scope: OpenClawDatabaseMaintenanceScope = {
+    signal,
     ownsSchemaMaintenance:
       options?.schemaMaintenance === true || parent?.ownsSchemaMaintenance === true,
     sqliteIntegrityCheck: options?.sqliteIntegrityCheck ?? parent?.sqliteIntegrityCheck,
     assertAdmissionLifecycle,
     assertOwnerCurrent(access) {
       assertOpen();
+      signal?.throwIfAborted();
       if (checkingOwner) {
         if (access === "read") {
           return;
@@ -139,6 +147,7 @@ export function createOpenClawDatabaseMaintenanceScope(
       try {
         parent?.assertOwnerCurrent(access);
         assertOwnerCurrent?.(access);
+        signal?.throwIfAborted();
       } finally {
         checkingOwner = false;
       }

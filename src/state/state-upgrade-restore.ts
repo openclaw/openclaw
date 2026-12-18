@@ -170,8 +170,11 @@ export async function publishStateUpgradeRestore(
     }
     scope.assertOwnerCurrent();
     for (const target of plan.targets) {
-      if (target.engine === "postgres" && !maintenanceOwnerHasSourceCustody(scope, target.path)) {
-        throw new Error("Prepared PostgreSQL recovery requires drained source custody");
+      if (target.engine === "postgres") {
+        scope.assertDatabaseAccess(target.path);
+        if (!maintenanceOwnerHasSourceCustody(scope, target.path)) {
+          throw new Error("Prepared PostgreSQL recovery requires drained source custody");
+        }
       }
     }
   };
@@ -254,6 +257,7 @@ export async function publishStateUpgradeRestore(
     const temporary = `${preimage}.tmp-${process.pid}`;
     const startedAt = performance.now();
     let reused = false;
+    let databaseIdentity: string | undefined;
     if (target.engine === "postgres") {
       assertCurrent();
       const retainExisting =
@@ -275,7 +279,13 @@ export async function publishStateUpgradeRestore(
         }));
       assertCurrent();
       if (!reused) {
-        await clonePostgresUpgrade(live, temporary, plan.config);
+        const copied = await clonePostgresUpgrade(
+          live,
+          temporary,
+          plan.config,
+          getOpenClawDatabaseMaintenanceScope()?.signal,
+        );
+        databaseIdentity = copied.databaseIdentity;
         assertCurrent();
       }
       if (fs.existsSync(preimage)) {
@@ -319,6 +329,7 @@ export async function publishStateUpgradeRestore(
           sourcePath: live,
           preimage,
           reused,
+          databaseIdentity,
         });
       } catch (error) {
         if (reused) {
