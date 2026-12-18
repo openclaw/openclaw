@@ -44,7 +44,10 @@ export function reviewOrigin(document: DocumentRecord): {
   cardId?: string;
   fallback: boolean;
 } {
-  const { agentId, sessionKey, cardId } = document.sources.at(-1) ?? {};
+  // An unattributed content update must not erase the last known routing pair.
+  // Never borrow a session from a different source when the agent changes.
+  const { agentId, sessionKey } = document.sources.findLast((source) => source.agentId) ?? {};
+  const cardId = document.sources.findLast((source) => source.cardId)?.cardId;
   return {
     agentId: agentId || "main",
     ...(agentId && sessionKey ? { sessionKey } : {}),

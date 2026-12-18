@@ -410,7 +410,7 @@ export class DocReviewService {
     return { ...read, text };
   }
 
-  async revise(input: AgentRevision, actor?: string): Promise<RevisionRecord> {
+  async revise(input: AgentRevision, actor: string | undefined): Promise<RevisionRecord> {
     return this.serialize(async () => {
       const {
         document,
@@ -426,7 +426,7 @@ export class DocReviewService {
           "Use mechanical write-back for PDF and DOCX",
         );
       }
-      if (actor && actor !== origin.agentId) {
+      if (!actor || actor !== origin.agentId) {
         throw new DocReviewError(
           "invalid-input",
           "Only the named review agent can revise this document",
@@ -447,7 +447,7 @@ export class DocReviewService {
         documentId: document.id,
         kind: "revision",
         createdAt: at,
-        author: actor ?? "agent",
+        author: actor,
         baseSha256: base.sha256,
         sha256,
         format: document.format,
@@ -1123,7 +1123,7 @@ export class DocReviewService {
       }
       await this.store.appendDocumentSource(documentId, {
         ...source,
-        ...(!source.agentId ? origin : {}),
+        ...(reviewOrigin(document).fallback ? origin : {}),
         cardId: origin.cardId,
         kind: "card",
         at: this.timestamp(),

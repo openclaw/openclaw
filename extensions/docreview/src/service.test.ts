@@ -32,6 +32,21 @@ describe("OpenReview service", () => {
     });
   }
 
+  it("retains the last known agent and card across unattributed updates", async () => {
+    const source = { name: "memo.md", reference: "card:memo" };
+    const origin = { agentId: "editor", sessionKey: "agent:editor:main", cardId: "card-1" };
+    const { document } = await service.ingestBytesIdempotent({
+      ...source,
+      origin,
+      bytes: encoder.encode("Draft"),
+    });
+    await service.ingestBytesIdempotent({ ...source, bytes: encoder.encode("Revision") });
+    expect((await service.readDocument(document.id)).origin).toEqual({
+      ...origin,
+      fallback: false,
+    });
+  });
+
   it("does not roll back a draft when the same attachment is delivered again", async () => {
     const attachment = {
       name: "memo.md",
@@ -57,6 +72,10 @@ describe("OpenReview service", () => {
       skipped: [],
     };
     await expect(service.revise(input, "other")).rejects.toThrow(/named review agent/);
+    const anonymous = createDocReviewTools(() => service).find(
+      (t) => t.name === "docreview_revise",
+    )!;
+    await expect(anonymous.execute("edit", input)).rejects.toThrow(/named review agent/);
     const next = await service.revise(input, "editor");
     expect(next.author).toBe("editor");
     expect((await service.ingestBytesIdempotent(attachment)).revision.id).toBe(next.id);
@@ -102,17 +121,19 @@ describe("OpenReview service", () => {
         appliedAnnotationIds: [mark.id],
         skipped: [{ annotationId: note.id, reason: "No date supplied" }],
       };
-      await expect(service.revise({ ...input, skipped: [] })).rejects.toThrow();
+      await expect(service.revise({ ...input, skipped: [] }, "main")).rejects.toThrow();
       await expect(
-        service.revise({ ...input, appliedAnnotationIds: [mark.id, mark.id] }),
+        service.revise({ ...input, appliedAnnotationIds: [mark.id, mark.id] }, "main"),
       ).rejects.toThrow();
       await expect(
-        service.revise({ ...input, skipped: [{ annotationId: note.id, reason: " " }] }),
+        service.revise({ ...input, skipped: [{ annotationId: note.id, reason: " " }] }, "main"),
       ).rejects.toThrow();
-      await expect(service.revise({ ...input, text: before.text! })).rejects.toThrow();
-      const tool = createDocReviewTools(() => service).find((t) => t.name === "docreview_revise")!;
+      await expect(service.revise({ ...input, text: before.text! }, "main")).rejects.toThrow();
+      const tool = createDocReviewTools(() => service, { agentId: "main" }).find(
+        (t) => t.name === "docreview_revise",
+      )!;
       await tool.execute("edit", input);
-      await expect(service.revise(input)).rejects.toThrow(/changed/);
+      await expect(service.revise(input, "main")).rejects.toThrow(/changed/);
       const after = await service.readDocument(documentId);
       expect(after.currentRevision.diff?.patch).toContain("+Hi.");
       expect(after.currentRevision.skipped).toEqual(input.skipped);
@@ -133,13 +154,16 @@ describe("OpenReview service", () => {
         appliedAnnotationIds: [next.id],
         text: "Dear reader,\n",
       };
-      await expect(service.revise({ ...second, reviewToken: after.reviewToken })).rejects.toThrow(
-        /changed/,
+      await expect(
+        service.revise({ ...second, reviewToken: after.reviewToken }, "main"),
+      ).rejects.toThrow(/changed/);
+      await service.revise(
+        {
+          ...second,
+          reviewToken: (await service.readDocument(documentId)).reviewToken,
+        },
+        "main",
       );
-      await service.revise({
-        ...second,
-        reviewToken: (await service.readDocument(documentId)).reviewToken,
-      });
       expect((await service.readDocument(documentId)).text).toBe(second.text);
       expect((await service.snapshot(documentId)).revisions).toHaveLength(3);
       expect(
