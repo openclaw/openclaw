@@ -141,7 +141,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 
 ## macOS companion app (advanced)
 
-- [macOS dev setup](/platforms/mac/dev-setup)
+- [macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md)
 - [macOS menu bar](/platforms/mac/menu-bar)
 - [macOS voice wake](/platforms/mac/voicewake)
 - [macOS voice overlay](/platforms/mac/voice-overlay)

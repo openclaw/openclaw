@@ -832,7 +832,7 @@
     },
     {
       "source": "/mac/dev-setup",
-      "destination": "/platforms/mac/dev-setup"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md"
     },
     {
       "source": "/mac/health",
@@ -1757,6 +1757,22 @@
     {
       "source": "/web/dashboard-architecture",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md"
+    },
+    {
+      "source": "/channels/qa-channel",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/channels/qa-channel.md"
+    },
+    {
+      "source": "/platforms/mac/dev-setup",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md"
+    },
+    {
+      "source": "/platforms/mac/openclaw-id-sign-in-testing",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/openclaw-id-sign-in-testing.md"
+    },
+    {
+      "source": "/platforms/mobile-store-release-readiness",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mobile-store-release-readiness.md"
     }
   ],
   "navigation": {
@@ -2832,7 +2848,6 @@
                   {
                     "group": "Setup",
                     "pages": [
-                      "platforms/mac/dev-setup",
                       "platforms/mac/menu-bar",
                       "platforms/mac/icon",
                       "platforms/mac/permissions",

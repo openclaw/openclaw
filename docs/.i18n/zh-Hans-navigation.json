@@ -361,7 +361,6 @@
         {
           "group": "macOS 配套应用",
           "pages": [
-            "zh-CN/platforms/mac/dev-setup",
             "zh-CN/platforms/mac/menu-bar",
             "zh-CN/platforms/mac/voicewake",
             "zh-CN/platforms/mac/voice-overlay",

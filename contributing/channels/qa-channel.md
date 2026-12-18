@@ -104,7 +104,7 @@ rows, and compares JSON plus human CLI inspection across Gateway restart:
 pnpm openclaw qa suite --scenario channel-participant-identity-inspection
 ```
 
-Runs scenarios in parallel against the QA gateway lane. See [QA overview](/concepts/qa-e2e-automation) for scenarios, profiles, and provider modes.
+Runs scenarios in parallel against the QA gateway lane. See [QA overview](https://docs.openclaw.ai/concepts/qa-e2e-automation) for scenarios, profiles, and provider modes.
 
 Docker-backed QA site (gateway + QA Lab debugger UI in one stack):
 
@@ -167,8 +167,8 @@ QA pass alone does not establish installed-package compatibility.
 
 ## Related
 
-- [QA overview](/concepts/qa-e2e-automation) - overall stack, transport adapters, the Matrix live lane, and scenario authoring
-- [Personal agent benchmark pack](/concepts/personal-agent-benchmark-pack) - the scenario pack that runs on this channel
-- [Pairing](/channels/pairing)
-- [Groups](/channels/groups)
-- [Channels overview](/channels)
+- [QA overview](https://docs.openclaw.ai/concepts/qa-e2e-automation) - overall stack, transport adapters, the Matrix live lane, and scenario authoring
+- [Personal agent benchmark pack](https://docs.openclaw.ai/concepts/personal-agent-benchmark-pack) - the scenario pack that runs on this channel
+- [Pairing](https://docs.openclaw.ai/channels/pairing)
+- [Groups](https://docs.openclaw.ai/channels/groups)
+- [Channels overview](https://docs.openclaw.ai/channels)

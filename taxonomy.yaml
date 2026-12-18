@@ -5477,7 +5477,6 @@ surfaces:
         docs:
           - docs/platforms/mac/bundled-gateway.md
           - docs/platforms/macos.md
-          - docs/platforms/mac/dev-setup.md
         search_anchors:
           - macos companion app local gateway and launchagent
           - local gateway and launchagent
