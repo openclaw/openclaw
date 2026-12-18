@@ -25,7 +25,7 @@ import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
-import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
@@ -897,7 +897,7 @@ async function resolveReplyFromConfig(
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
           (finalized.media ?? []).flatMap((fact, index) =>
-            fact.path ? [[index, fact.path] as const] : [],
+            fact.path && isWorkspaceMediaCandidate(fact) ? [[index, fact.path] as const] : [],
           ),
         )
       : new Map<number, string>();

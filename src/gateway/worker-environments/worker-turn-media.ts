@@ -25,6 +25,7 @@ import { getAgentScopedMediaLocalRoots } from "../../media/local-roots.js";
 import {
   applyRunHydrationSuppression,
   isImageMediaFact,
+  isWorkspaceMediaCandidate,
   readPersistedMediaFacts,
   type MediaFact,
 } from "../../media/media-facts.js";
@@ -61,7 +62,7 @@ function prepareInput(
     });
   return {
     parts,
-    media,
+    media: media.filter(isWorkspaceMediaCandidate),
     unownedImages,
     files: new Set<string>(),
   };

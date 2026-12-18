@@ -5,6 +5,13 @@ import { generateUUID } from "../../lib/uuid.ts";
 
 const RESTORED_ATTACHMENT_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u;
 
+export function restoreRecordingIntent(
+  type: unknown,
+  mimeType: string,
+): Pick<ChatAttachment, "recordedAudio"> {
+  return type === "native-audio" && mimeType === "audio/wav" ? { recordedAudio: true } : {};
+}
+
 export function restoreChatApiAttachments(attachments?: readonly unknown[]): ChatAttachment[] {
   return (attachments ?? []).flatMap((value) => {
     const attachment = asOptionalObjectRecord(value);
@@ -25,9 +32,7 @@ export function restoreChatApiAttachments(attachments?: readonly unknown[]): Cha
         id: generateUUID(),
         dataUrl: `data:${mimeType};base64,${content}`,
         mimeType,
-        ...(attachment.type === "native-audio" && mimeType === "audio/wav"
-          ? { recordedAudio: true as const }
-          : {}),
+        ...restoreRecordingIntent(attachment.type, mimeType),
         ...(attachment.origin === "paste" || attachment.origin === "file"
           ? { origin: attachment.origin }
           : {}),

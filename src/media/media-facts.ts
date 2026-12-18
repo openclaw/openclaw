@@ -387,8 +387,14 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
   };
 }
 
+export function isWorkspaceMediaCandidate(fact: MediaFactInput): boolean {
+  return fact.nativeAudio !== true;
+}
+
 export function hasStagedMediaFacts(media: readonly MediaFactInput[] | null | undefined): boolean {
-  const stageable = normalizeMediaFacts(media).filter((fact) => Boolean(fact.path));
+  const stageable = normalizeMediaFacts(media).filter(
+    (fact) => fact.path && isWorkspaceMediaCandidate(fact),
+  );
   return (
     stageable.length > 0 &&
     stageable.every((fact) => Boolean(fact.workspaceDir) || fact.staged === true)

@@ -31,7 +31,7 @@ import {
   resolveStagedInputMaxBytes,
 } from "../../media/configured-max-bytes.js";
 import { buildInboundMediaUriFromPath } from "../../media/inbound-media-path.js";
-import { normalizeMediaFacts } from "../../media/media-facts.js";
+import { isWorkspaceMediaCandidate, normalizeMediaFacts } from "../../media/media-facts.js";
 import { parseInboundMediaUri, resolveInboundMediaReference } from "../../media/media-reference.js";
 import {
   STAGED_INPUT_GITIGNORE,
@@ -131,11 +131,13 @@ async function stageSandboxMediaIntoWorkspace(
   assertInputCurrent();
   const media = normalizeMediaFacts(ctx.media);
   const pathEntries = media.flatMap((fact, index) =>
-    fact.path ? [{ index, path: fact.path }] : [],
+    fact.path && isWorkspaceMediaCandidate(fact) ? [{ index, path: fact.path }] : [],
   );
   if (pathEntries.length === 0 || !sessionKey) {
-    if (pathEntries.length === 0 && media.length > 0) {
-      console.warn(`Staging skipped: ${media.length} media fact(s) have no path`);
+    const missingPaths =
+      pathEntries.length === 0 ? media.filter(isWorkspaceMediaCandidate).length : 0;
+    if (missingPaths > 0) {
+      console.warn(`Staging skipped: ${missingPaths} media fact(s) have no path`);
     }
     return EMPTY_STAGE_RESULT;
   }

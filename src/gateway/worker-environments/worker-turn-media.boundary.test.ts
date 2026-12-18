@@ -10,6 +10,7 @@ import type { AgentMessage } from "../../agents/runtime/index.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import type { MediaFact } from "../../media/media-facts.js";
 import { saveMediaBuffer } from "../../media/store.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.message.js";
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import type { WorkerSessionWorkspace } from "./session-workspace.js";
 import type { WorkerTunnelHandle } from "./tunnel-contract.js";
@@ -94,6 +95,27 @@ async function mediaFixture(kind: WorkerSessionWorkspace["kind"], workspaceOnly 
     });
   return { gatewayWorkspace, localWorkspace, stageAttachments, staged, prepare };
 }
+
+it("keeps current and replayed native recordings out of worker transfers and attachment notes", async () => {
+  const f = await mediaFixture("local");
+  const saved = await saveMediaBuffer(Buffer.from("recording"), "audio/wav", "inbound");
+  const clip: MediaFact = {
+    path: saved.path,
+    url: `media://inbound/${saved.id}`,
+    contentType: "audio/wav",
+    nativeAudio: true,
+  };
+  const current = await f.prepare([clip]);
+  expect(f.stageAttachments).not.toHaveBeenCalled();
+  expect(current.prompt).toBe("Inspect this workspace");
+  const history = buildPersistedUserTurnMessage({ text: "Listen", media: [clip] });
+  const data = Buffer.from("ordinary document");
+  const document = await saveMediaBuffer(data, "text/plain", "inbound");
+  const next = await f.prepare([{ path: document.path, contentType: "text/plain" }], [history]);
+  expect(f.staged).toEqual([data]);
+  expect(next.prompt).toContain("[media attached:");
+  expect(next.history[0]).toHaveProperty(["content", 0, "text"], "Listen");
+});
 
 it.each(
   (["local", "repository"] as const).flatMap((kind) =>

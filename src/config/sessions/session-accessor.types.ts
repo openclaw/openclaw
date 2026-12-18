@@ -540,6 +540,13 @@ export type ForkSessionEntryFromParentTargetParams = {
   storePath: string;
 };
 
+export type SessionEditorMediaRef = {
+  path: string;
+  contentType: string;
+  fileName?: string;
+  nativeAudio?: true;
+};
+
 export type SessionMessageCutMutationResult =
   | {
       status: "created";
@@ -548,7 +555,7 @@ export type SessionMessageCutMutationResult =
       editorText?: string;
       editorAttachments?: Array<{ mimeType: string; data: string; fileName?: string }>;
       editorAttachmentsIncomplete?: boolean;
-      editorMediaRefs?: Array<{ path: string; contentType: string; fileName?: string }>;
+      editorMediaRefs?: SessionEditorMediaRef[];
     }
   | { status: "missing-session" }
   | { status: "missing-entry" }
