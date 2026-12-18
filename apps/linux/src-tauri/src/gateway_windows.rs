@@ -1356,6 +1356,13 @@ fn scoped_script(document: &Document, body: &str) -> String {
 
 impl GatewayWindows {
     #[cfg(target_os = "linux")]
+    fn forget_microphone(&self, app: &AppHandle, key: &str) -> Result<(), String> {
+        self.profiles.set_microphone_access(key, false)?;
+        self.publish(app);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     fn microphone_consent(
         &self,
         app: &AppHandle,
@@ -3086,9 +3093,7 @@ pub(crate) async fn gateway_request(
                     .microphone_target(app, &label, &source.lifetime, &url)
                     .and_then(|(_, key)| key)
                     .ok_or(STALE)?;
-                owner.profiles.set_microphone_access(&key, false)?;
-                owner.publish(app);
-                Ok(())
+                owner.forget_microphone(app, &key)
             })
             .await?;
         }
@@ -3358,6 +3363,15 @@ pub(crate) fn show_error(app: &AppHandle, label: &str, error: &str) {
         let allowed = json!([index, local.as_str()]);
         let _=view.eval(format!("if(window===window.top){{const current=new URL(location.href);current.search='';current.hash='';if({allowed}.includes(current.href)){{{notice}}}}}"));
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn show_microphone_access(app: &AppHandle, parent: Option<&gtk::Window>) {
+    let choices = app.state::<GatewayWindows>().profiles.microphone_choices();
+    let app = app.clone();
+    crate::microphone_linux::show_access(parent, choices, move |key| {
+        app.state::<GatewayWindows>().forget_microphone(&app, key)
+    });
 }
 
 fn fill_menu(app: &AppHandle, menu: &Submenu<tauri::Wry>, snapshot: &Value) -> tauri::Result<()> {

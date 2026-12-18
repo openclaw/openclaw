@@ -12,6 +12,66 @@ pub(crate) enum Consent {
     Allow,
 }
 
+pub(crate) fn show_access(
+    parent: Option<&gtk::Window>,
+    choices: Result<Vec<(String, String)>, String>,
+    forget: impl Fn(&str) -> Result<(), String> + 'static,
+) {
+    let dialog = gtk::MessageDialog::builder()
+        .title("Microphone access")
+        .text("Remembered microphone access")
+        .modal(true)
+        .destroy_with_parent(true)
+        .build();
+    dialog.set_transient_for(parent);
+    let gateways = gtk::ComboBoxText::new();
+    match choices {
+        Ok(choices) if !choices.is_empty() => {
+            dialog.set_secondary_text(Some(
+                "Forget access for one Gateway on this computer. Restart OpenClaw to clear temporary access in open windows.",
+            ));
+            if choices.len() > 1 {
+                gateways.append(None, "Choose a Gateway…");
+            }
+            for (key, label) in choices {
+                gateways.append(Some(&key), &label);
+            }
+            gateways.set_active(Some(0));
+            gateways.set_margin_start(20);
+            gateways.set_margin_end(20);
+            gateways.set_margin_bottom(16);
+            dialog.content_area().add(&gateways);
+            dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+            let button = dialog.add_button("Forget microphone access", gtk::ResponseType::Accept);
+            button.set_sensitive(gateways.active_id().is_some());
+            gateways
+                .connect_changed(move |combo| button.set_sensitive(combo.active_id().is_some()));
+        }
+        result => {
+            let text = result
+                .err()
+                .unwrap_or_else(|| "No Gateways have remembered access on this computer.".into());
+            dialog.set_secondary_text(Some(&text));
+            dialog.add_button("Close", gtk::ResponseType::Cancel);
+        }
+    }
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    dialog.connect_response(move |dialog, response| {
+        if response == gtk::ResponseType::Accept {
+            if let Some(key) = gateways.active_id() {
+                if let Err(error) = forget(&key) {
+                    dialog.set_secondary_text(Some(&format!("Could not forget access. {error}")));
+                    return;
+                }
+            }
+        }
+        // SAFETY: This is the last use of the dialog. Closing it would emit another response.
+        unsafe { dialog.destroy() };
+    });
+    dialog.show_all();
+    dialog.present();
+}
+
 pub fn install(
     view: &webkit2gtk::WebView,
     admit: impl Fn(&Url) -> Option<Consent> + 'static,
