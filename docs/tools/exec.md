@@ -109,7 +109,7 @@ On Linux the process uses a transient systemd user service; on macOS a transient
 The timeout depends on whether the call can return a running handle.
 
 - **Handle available** (gateway or sandbox host, `process` tool available, no `awaitResults`): a value below the configured exec timeout only ends the wait. The call returns the running session's handle and the command keeps running until the configured exec timeout. A value above it extends the kill deadline for this call.
-- **No handle** (node host, `awaitResults: true`, no `process` tool): the timeout limits command runtime. [Mac companion approval](/platforms/mac/xpc) can add waiting time before launch.
+- **No handle** (paired node, `awaitResults: true`, no `process` tool): the timeout limits command runtime. On a [saved SSH machine](#saved-ssh-machines), it ends the local wait. The remote command may still be running. [Mac companion approval](/platforms/mac/xpc) can add waiting time before launch.
 - **`background: true`**: the call returns at once, so the value is the service lifetime.
 
 Expiry of the kill deadline terminates the process even after `background` or `yieldMs` returns a session ID. `yieldMs` controls how long the tool waits before backgrounding. The `process` tool's `timeout` controls how long a poll waits, also in milliseconds.
@@ -213,7 +213,7 @@ Notes:
 
 | Key                                  | Default                  | Notes                                                                                                                                                                                                                                                                                    |
 | ------------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tools.exec.timeoutSeconds`          | `1800`                   | Default per-command exec timeout in seconds. A shorter per-call `timeoutSeconds` returns a handle and leaves this deadline in place when a handle is available; otherwise (node host, `awaitResults`, no `process` tool) it stops the command. A longer one extends it; `0` disables it. |
+| `tools.exec.timeoutSeconds`          | `1800`                   | Default command timeout in seconds. A shorter timeout ends the wait when a handle is available. Otherwise it stops the command, except on SSH where the command may continue remotely. A longer timeout extends the deadline. `0` disables it.                                           |
 | `tools.exec.host`                    | `auto`                   | Resolves to `sandbox` when a sandbox runtime is active, `gateway` otherwise.                                                                                                                                                                                                             |
 | `tools.exec.mode`                    | host-derived             | Saved execution mode. See [Modes](#modes) below.                                                                                                                                                                                                                                         |
 | `tools.exec.reviewer.model`          | configured agent primary | Optional provider/model override for `mode=auto` review.                                                                                                                                                                                                                                 |
@@ -338,7 +338,9 @@ To restrict an agent, open **Settings → Agents**, choose the agent, then open 
 
 Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. An admin can also select Lab in **New session**. The chat and workspace stay on the Gateway. SSH runs foreground commands without `env` overrides or a terminal (`pty`).
 
-Your existing exec approval settings apply. If approval is required, it covers one command. If the saved destination or its permissions change while approval is pending, OpenClaw checks them again before connecting.
+Your existing exec approval settings apply. In `full` mode, ordinary SSH commands run without a prompt. In `ask` and `auto` modes, a person must approve each SSH command. Saved allowlist entries don’t authorize SSH commands. OpenClaw checks the destination and the agent’s access again before connecting.
+
+If a command times out, check the remote machine before retrying. The command may still be running.
 
 ### macOS Local Network access
 
