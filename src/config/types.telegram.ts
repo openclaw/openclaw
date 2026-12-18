@@ -58,6 +58,7 @@ export type TelegramAccountConfig = CommonChannelMessagingConfig<
   TelegramPreviewStreamingConfig
 > &
   ChannelReactionConfig<"off" | "own" | "all", ReactionLevel, string> & {
+    ackReactionScope?: "group-mentions" | "group-all" | "direct" | "all" | "off" | "none";
     joinIntro?: boolean;
     execApprovals?: TelegramExecApprovalConfig;
     commands?: ProviderCommandsConfig;
