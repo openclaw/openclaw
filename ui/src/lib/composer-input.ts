@@ -48,7 +48,7 @@ export function syncComposerInput(input: HTMLTextAreaElement) {
   if (editor) {
     editor.requestSync();
   } else {
-    activations.get(input)?.();
+    void activations.get(input)?.();
   }
 }
 export function focusComposerInput(

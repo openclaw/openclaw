@@ -17,8 +17,8 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1200, height: 720 }, colorScheme: "light" },
       async ({ page }) => {
-        const editorLoaded = createDeferred<void>();
-        const editorReady = createDeferred<void>();
+        const editorLoaded = createDeferred();
+        const editorReady = createDeferred();
         if (prefix === "/") {
           await page.route("**/composer-editor-references.ts*", async (route) => {
             editorLoaded.resolve();
