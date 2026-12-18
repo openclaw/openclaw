@@ -12,6 +12,13 @@ function invalid(config: unknown) {
   return res.error.issues;
 }
 
+it("only enables linked DM roles on a specific Discord account", () => {
+  const entry = { dmAllowRoles: ["maintainer"] };
+  expect(schema.parse({ accounts: { work: entry } }).accounts?.work).toMatchObject(entry);
+  expect(schema.safeParse(entry).success).toBe(false);
+  expect(schema.safeParse({ accounts: { work: { dmAllowRoles: [" "] } } }).success).toBe(false);
+});
+
 it.each([
   ["2026.7.2-beta.3", true],
   ["2026.7.2-beta.4", false],
@@ -30,7 +37,6 @@ it.each([
       ? [{ policy: "allowlist", allowFrom: ["111111111111111111"] }, undefined, undefined]
       : [undefined, "allowlist", ["111111111111111111"]],
   );
-  // Check the public boundary: runtime preprocessing would hide a bad baseline cutoff.
   expect(
     validateJsonSchemaValue({
       schema: DiscordChannelConfigSchema.schema,

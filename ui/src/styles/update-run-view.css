@@ -121,7 +121,6 @@
   margin-left: 8px;
 }
 
-/* Keep the disclosure reachable while its independently scrolling body follows new work. */
 .update-run-view__step-scroll {
   max-height: 160px;
   overflow: auto;

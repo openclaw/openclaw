@@ -17,8 +17,16 @@ import {
   normalizeMessage,
 } from "../../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../../lib/chat/message-visibility.ts";
+import {
+  readToolApprovalReviewOutcome,
+  readToolApprovalReviews,
+} from "../../../lib/chat/tool-approval-reviews.ts";
 import { readPreparedActivity } from "../../../lib/chat/tool-call-grouping.ts";
-import { extractToolCardsCached, resolveToolCardOutcome } from "../../../lib/chat/tool-cards.ts";
+import {
+  extractToolCardsCached,
+  isRoutineWidgetReceipt,
+  resolveToolCardOutcome,
+} from "../../../lib/chat/tool-cards.ts";
 import {
   resolveSessionLaunchPresentation,
   readSubagentCancellation,
@@ -56,7 +64,7 @@ export type ProjectedActivity = ReturnType<typeof readPreparedActivity>[number] 
   sourceOrder?: number;
 };
 
-export function collectActivityGroup(
+function collectActivityGroup(
   groups: readonly MessageGroupData[],
   opts: NativeMessageGroupOptions,
 ) {
@@ -146,8 +154,6 @@ export function collectActivityGroup(
       preparedByCard.set(card, item);
     }
   }
-  // Successful waits are transport coordination, not completed narration. Per-ID
-  // errors (not found, not owned) have no completion row, so their wait stays.
   const errorWaits = new Set<ReturnType<typeof readPreparedActivity>[number]>();
   for (const card of cards) {
     if (
@@ -156,7 +162,6 @@ export function collectActivityGroup(
     ) {
       continue;
     }
-    // Live results carry the errors; persisted ones may keep only the compact count.
     const recorded = card.subagentCollectionErrors;
     const live = readCollectionErrorCount({
       ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
@@ -179,9 +184,21 @@ export function collectActivityGroup(
       return item && item.status !== "failed" && item.status !== "blocked" ? [item] : [];
     }),
   );
+  const visibleWidgetItems = new Set(
+    cards.flatMap((card) => {
+      const item = preparedByCard.get(card);
+      return item?.name === "show_widget" && !isRoutineWidgetReceipt(card) ? [item] : [];
+    }),
+  );
   const visibleActivity = activity.filter(
     (item) =>
       !hiddenActivity.has(item) &&
+      !(
+        item.name === "show_widget" &&
+        item.status !== "failed" &&
+        item.status !== "blocked" &&
+        !visibleWidgetItems.has(item)
+      ) &&
       !item.hideFromChannelProgress &&
       !item.suppressChannelProgress &&
       !(item.name === "agents_wait" && item.status === "completed" && !errorWaits.has(item)),
@@ -241,6 +258,33 @@ export function collectActivityGroup(
 
 export type ActivityGroupData = NonNullable<ReturnType<typeof collectActivityGroup>>;
 
+export function hasActivityMedia(entries: ActivityGroupData["entries"]) {
+  return entries.some(
+    ({ message }) =>
+      resolveMessageVisibleContent(message, normalizeMessage(message)) === "non-text",
+  );
+}
+
+export function collectRenderableActivityGroup(
+  groups: readonly MessageGroupData[],
+  options: NativeMessageGroupOptions,
+): ActivityGroupData | undefined {
+  const group = collectActivityGroup(groups, options);
+  if (
+    group &&
+    (group.cardGroups.length ||
+      group.visibleActivity.length ||
+      group.cards.some(
+        ({ details }) =>
+          readToolApprovalReviews(details).length || readToolApprovalReviewOutcome(details),
+      ) ||
+      hasActivityMedia(group.entries))
+  ) {
+    return group;
+  }
+  return undefined;
+}
+
 type ActivityEntry = { key: string } & (
   | { operation: ActivityOperationProps; activity?: never; message?: never }
   | {
@@ -277,8 +321,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
   state: State,
   inlineCommands = Boolean(options.inlineCommands),
 ) {
-  // Keyed entries can still render the previous snapshot while their parent updates.
-  // Operations and their object-keyed maps belong to the same projection.
   const context = { state, groups, options };
   const result: Array<{
     key: string;
@@ -309,7 +351,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
           ? ("stop" as const)
           : undefined;
     const previous = result.at(-1);
-    // An absorbed notice's name must remain visible even when other stops have no names.
     const coalescible =
       !(stop && operation?.card.recordedStopName) &&
       ((launch
@@ -377,7 +418,6 @@ export function segmentActivityGroup<State extends ActivityStructure>(
           previous.coalescible = false;
         }
       }
-      // A mixed command/edit envelope keeps its native inline presentation.
       const inline =
         inlineCommands && operations.some((operation) => isInlineCommandCard(operation.card));
       const nativeMessage =
@@ -460,22 +500,21 @@ export function segmentActivityGroup<State extends ActivityStructure>(
       }
     }
   }
-  // Appending a lifecycle card must not close the activity the reader already opened.
   if (result[0] && !result[0].standalone) {
     result[0].key = context.state.firstGroup.key;
   }
   return result;
 }
 
-/** Expansion and rendering use the same visible segments, including lifecycle barriers. */
 export function* activityDisclosureCalls(
   items: readonly SystemEventRenderItem[],
   bubbleMode = false,
   inlineCommands = false,
+  previousCalls?: ReadonlySet<string>,
 ): Iterable<readonly [string, string]> {
   for (const item of items) {
     if (item.kind === "agent-run-frame") {
-      yield* activityDisclosureCalls(item.parts, bubbleMode, inlineCommands);
+      yield* activityDisclosureCalls(item.parts, bubbleMode, inlineCommands, previousCalls);
       continue;
     }
     const activityGroups =
@@ -494,22 +533,31 @@ export function* activityDisclosureCalls(
         if (segment.standalone && !segment.lifecycle) {
           continue;
         }
-        const entry = segment.entries[0]!;
-        const operation = entry.operation?.group ?? entry.message?.operations[0];
-        // The first disclosure retains its original invocation when a wrapper gains children.
-        const card =
-          segment.key === state.firstGroup.key
-            ? (operation?.executionCards?.[0] ?? operation?.card)
-            : operation?.card;
-        const prepared = entry.activity;
-        const identity = card?.callId
-          ? JSON.stringify([card.runId ?? state.toolContexts.get(card)?.runId, card.callId])
-          : prepared?.toolCallId
-            ? state.activityKeys.get(prepared)
-            : undefined;
-        if (identity) {
-          const kind = segment.lifecycle ? "lifecycle" : "activity";
-          yield [`${kind}:${segment.key}`, `${kind}:${identity}`];
+        const kind = segment.lifecycle ? "lifecycle" : "activity";
+        let selectedCall: string | undefined;
+        for (const entry of segment.entries) {
+          const operation = entry.operation?.group ?? entry.message?.operations[0];
+          const card =
+            segment.key === state.firstGroup.key
+              ? (operation?.executionCards?.[0] ?? operation?.card)
+              : operation?.card;
+          const prepared = entry.activity;
+          const identity = card?.callId
+            ? JSON.stringify([card.runId ?? state.toolContexts.get(card)?.runId, card.callId])
+            : prepared?.toolCallId
+              ? state.activityKeys.get(prepared)
+              : undefined;
+          if (identity) {
+            const call = `${kind}:${identity}`;
+            selectedCall ??= call;
+            if (!previousCalls?.size || previousCalls.has(call)) {
+              selectedCall = call;
+              break;
+            }
+          }
+        }
+        if (selectedCall) {
+          yield [`${kind}:${segment.key}`, selectedCall];
         }
       }
     }

@@ -414,7 +414,6 @@ test("sessions.create persists trusted agent-runtime spawn permissions", async (
     },
     {
       context: {
-        // This fixture starts after authentication; token transport has its own tests.
         validateAgentRuntimeApprovalAuthority: () => true,
       },
       client: {

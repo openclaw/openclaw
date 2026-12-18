@@ -254,18 +254,12 @@ it.each(["startup", "doctor"] as const)(
         } else {
           expect(stored).not.toHaveProperty("pendingFinalDelivery");
         }
+        expect(stored).not.toHaveProperty("pendingDeliveryNotice");
         if (scope.agentId === "canonical") {
           expect(stored.lastRunError).toContain("unknown outcome");
         }
-        if (scope.agentId === "canonical") {
-          expect(stored.pendingDeliveryNotice).toMatchObject({
-            intentId: "old-final",
-            state: "owed",
-          });
-        }
         if (scope.agentId === "settled") {
           expect(stored.lastRunError).toBeUndefined();
-          expect(stored.pendingDeliveryNotice).toBeUndefined();
         }
         expect(stored.resumeAfterRestart).toEqual(scope.agentId === "pending" ? undefined : {});
         const entry = loadExactSessionEntry(scope)?.entry;

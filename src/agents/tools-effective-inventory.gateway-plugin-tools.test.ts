@@ -135,7 +135,7 @@ it("assembles full Gateway plugin tools without widening the selected model gene
             workspace: state.workspaceDir,
           },
         },
-        tools: { profile: "coding", alsoAllow: [toolName] },
+        tools: { profile: "coding", alsoAllow: [toolName, "computer"] },
         plugins: {
           allow: [providerPluginId, toolPluginId],
           load: { paths: [providerFile, toolFile] },
@@ -187,6 +187,7 @@ it("assembles full Gateway plugin tools without widening the selected model gene
         });
       try {
         const inventory = await resolveInventory(config);
+        expect(inventory).not.toContainEqual(expect.objectContaining({ id: "computer" }));
         expect(toolInstance.retainedWorkCount).toBe(0);
         expect(inventory).toContainEqual(
           expect.objectContaining({ id: toolName, source: "plugin", pluginId: toolPluginId }),

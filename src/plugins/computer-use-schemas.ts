@@ -4,7 +4,7 @@ import { closedObject } from "../../packages/gateway-protocol/src/schema/closed-
 export const COMPUTER_EXECUTION_ID_PATTERN =
   "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$";
 
-export const COMPUTER_USE_V2_ACTION_NAMES = [
+export const COMPUTER_USE_V2_BASE_ACTION_NAMES = [
   "screenshot",
   "left_click",
   "right_click",
@@ -45,6 +45,11 @@ export const COMPUTER_USE_V2_ACTION_NAMES = [
   "stop_recording",
   "replay_trajectory",
   "invoke_menu",
+] as const;
+
+export const COMPUTER_USE_V2_ACTION_NAMES = [
+  ...COMPUTER_USE_V2_BASE_ACTION_NAMES,
+  "run_steps",
 ] as const;
 
 export type ComputerUseV2ActionName = (typeof COMPUTER_USE_V2_ACTION_NAMES)[number];
@@ -157,7 +162,17 @@ const ComputerActV1ParamsSchema = Type.Union([
   }),
 ]);
 
-/** Canonical inner payload accepted by the `computer.act` node command. */
+export const ComputerWindowStepsSchema = Type.Array(
+  Type.Union([
+    closedObject({ click: Type.String({ minLength: 1 }) }),
+    closedObject({
+      type: Type.String({ minLength: 1 }),
+      elementRef: Type.String({ minLength: 1 }),
+    }),
+  ]),
+  { minItems: 1, maxItems: 64 },
+);
+
 export const ComputerActParamsSchema = Type.Union([
   ...ComputerActV1ParamsSchema.anyOf,
   actionObject(["list_apps", "list_windows", "get_cursor_position"], {}),
@@ -300,9 +315,13 @@ export const ComputerActParamsSchema = Type.Union([
     delayMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 10_000 })),
     stopOnError: Type.Optional(Type.Boolean()),
   }),
+  actionObject(["run_steps"], {
+    windowRef: Type.String({ minLength: 1 }),
+    observationId: Type.String({ minLength: 1 }),
+    steps: ComputerWindowStepsSchema,
+  }),
 ]);
 
-// Bound provider-controlled result collections before they cross the node-host wire contract.
 const COMPUTER_ACT_RESULT_MAX_ELEMENTS = 2_000;
 const COMPUTER_ACT_RESULT_MAX_DETAIL_KEYS = 64;
 
@@ -336,7 +355,6 @@ const ComputerObservationSchema = closedObject({
 
 export const ComputerActResultSchema = closedObject({
   ok: Type.Boolean(),
-  // v2026.8.1 nodes return these coordinates after input and upgrade independently.
   cursorX: Type.Optional(Type.Number()),
   cursorY: Type.Optional(Type.Number()),
   effect: Type.Optional(
@@ -390,7 +408,6 @@ export const ComputerUseCapabilityDescriptorSchema = closedObject({
   }),
 });
 
-/** Canonical inner payload accepted by the `screen.snapshot` node command. */
 export const ScreenSnapshotParamsSchema = closedObject({
   executionId: Type.Optional(Type.String({ pattern: COMPUTER_EXECUTION_ID_PATTERN })),
   screenIndex: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -399,7 +416,6 @@ export const ScreenSnapshotParamsSchema = closedObject({
   format: Type.Optional(Type.Enum(["jpeg", "png"], { type: "string" })),
 });
 
-/** Canonical inner payload returned by the `screen.snapshot` node command. */
 export const ScreenSnapshotResultSchema = Type.Object({
   format: Type.Enum(["jpeg", "png"], { type: "string" }),
   base64: Type.String({ minLength: 1 }),

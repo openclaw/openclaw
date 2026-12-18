@@ -73,8 +73,7 @@ working. Each entry points at the page that now holds the content.
 
 **[OpenAI models](/providers/openai/models)**
 
-- <a id="quick-choice" />[Quick choice](/providers/openai/models#quick-choice)
-- <a id="retired-subscription-model-references" />[Retired subscription model references](/providers/openai/models#retired-subscription-model-references)
+- <a id="quick-choice" /><a id="retired-subscription-model-references" />[Quick choice](/providers/openai/models#quick-choice)
 - <a id="gpt-6-astra" />[GPT-6 Astra](/providers/openai/models#gpt-6-astra)
 - <a id="async-tools%2C-steering%2C-and-reasoning-changes" /><a id="async-tools-steering-and-reasoning-changes" />[Async tools, steering, and reasoning changes](/providers/openai/models#async-tools-steering-and-reasoning-changes)
 - <a id="gpt-5.6-limited-preview" /><a id="gpt-5-6-limited-preview" />[GPT-5.6 limited preview](/providers/openai/models#gpt-5-6-limited-preview)
@@ -126,10 +125,7 @@ working. Each entry points at the page that now holds the content.
 - <a id="transport-websocket-vs-sse" />[Transport (WebSocket vs SSE)](/providers/openai/advanced#transport-websocket-vs-sse)
 - <a id="fast-mode" />[Fast mode](/providers/openai/advanced#fast-mode)
 - <a id="openai-api-fast-mode-with-service-tier" />[OpenAI API Fast mode with service_tier](/providers/openai/advanced#openai-api-fast-mode-with-service-tier)
-- <a id="server-side-compaction-responses-api" />[Server-side compaction (Responses API)](/providers/openai/advanced#server-side-compaction-responses-api)
-- <a id="enable-explicitly" />[Enable explicitly](/providers/openai/advanced#enable-explicitly)
-- <a id="custom-threshold" />[Custom threshold](/providers/openai/advanced#custom-threshold)
-- <a id="disable" />[Disable](/providers/openai/advanced#disable)
+- <a id="saved-item-conflicts-responses-api" />[Saved item conflicts (Responses API)](/providers/openai/advanced#saved-item-conflicts-responses-api)
 - <a id="strict-agentic-gpt-mode" />[Strict-agentic GPT mode](/providers/openai/advanced#strict-agentic-gpt-mode)
 - <a id="native-vs-openai-compatible-routes" />[Native vs OpenAI-compatible routes](/providers/openai/advanced#native-vs-openai-compatible-routes)
 

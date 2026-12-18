@@ -8,7 +8,6 @@ export type DeviceIdentityStoreOptions = {
   identityKey?: string;
 };
 
-/** Resolve once before awaiting work so another caller's environment cannot change the root. */
 export function resolveDeviceIdentityStore(options: DeviceIdentityStoreOptions = {}): {
   databasePath: string;
   identityKey: string;

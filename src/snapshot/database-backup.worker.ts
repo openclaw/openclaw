@@ -12,7 +12,6 @@ import {
 import {
   capturePostgresBackupInWorker,
   preparePostgresRestoreInWorker,
-  inspectPostgresUpgradeInWorker,
   preflightPostgresUpgradeInWorker,
   clonePostgresUpgradeInWorker,
   retirePostgresUpgradeInWorker,
@@ -21,9 +20,6 @@ import {
 } from "./database-backup.operations.js";
 
 serveWorkerTasks<BackupReply, BackupTask>((task, _channel, control) => {
-  if (task.operation === "inspect-upgrade") {
-    return control.runNativeSection(() => inspectPostgresUpgradeInWorker(task.params));
-  }
   if (task.operation === "preflight-upgrade") {
     return control.runNativeSection(() => preflightPostgresUpgradeInWorker(task.params));
   }

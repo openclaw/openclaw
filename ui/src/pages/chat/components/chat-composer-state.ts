@@ -20,10 +20,10 @@ function createChatComposerState(): ChatComposerState {
     queuedSubmit: null,
   });
   const [tasks, setTasks] = createSignal<ComposerTasks | null>(null);
-  // Signal writes commit on flush, so concurrent loads share this synchronous owner.
+  const [recallRevision, notifyRecall] = createSignal(0);
+  let pendingRecall: number | null = null;
   let owner: ComposerTasks | undefined;
   const state: ChatComposerState = {
-    // Admission survives composer remounts while the same goal mode is pending.
     goalPending: createSignal<ChatGoalDraftMode | null>(null),
     presentation,
     updatePresentation,
@@ -32,6 +32,14 @@ function createChatComposerState(): ChatComposerState {
     slashCommandDispatchConnected: false,
     composerComposing: false,
     editRevision: 0,
+    get pendingRecallRevision() {
+      recallRevision();
+      return pendingRecall;
+    },
+    set pendingRecallRevision(revision) {
+      pendingRecall = revision;
+      notifyRecall((value) => value + 1);
+    },
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composerInputIntentKey: null,
@@ -50,7 +58,6 @@ function createChatComposerState(): ChatComposerState {
     composerDraftScope: null,
     dictationSelection: null,
     tasks,
-    // One owner per pane, created once the runtime has loaded.
     loadTasks: () =>
       loadComposerTasksRuntime().then(({ createComposerTasks }) => {
         if (!owner) {
@@ -65,13 +72,11 @@ function createChatComposerState(): ChatComposerState {
   return state;
 }
 
-/** A mounted built-in composer presents the pane's tasks; a replacement composer cannot. */
 export function presentComposerTasks(state: ChatComposerState) {
   state.taskPresenters += 1;
   return () => {
     state.taskPresenters -= 1;
     if (state.taskPresenters === 0) {
-      // The next editor has fresh history, so the Undo receipt cannot restore anything.
       state.tasks()?.dismiss();
     }
   };
@@ -88,6 +93,10 @@ export function getChatComposerState(paneId: string): ChatComposerState {
   return state;
 }
 
+export function discardComposerRecording(paneId: string): void {
+  composerStates.get(paneId)?.dictation?.discardClip();
+}
+
 export function composerDraftKey(
   props: Pick<ChatComposerProps, "currentAgentId" | "sessionKey">,
 ): string {
@@ -98,6 +107,7 @@ export function commitComposerDraft(
   props: ChatComposerProps,
   value: string,
   mentions?: readonly HumanMention[],
+  ...origin: [source?: "dictation"]
 ): void {
   const currentDraft = props.getDraft ? props.getDraft() : props.draft;
   const currentMentions = props.getMentions?.() ?? props.mentions;
@@ -109,10 +119,9 @@ export function commitComposerDraft(
     return;
   }
   getChatComposerState(props.paneId).editRevision += 1;
-  props.onDraftChange(value, selected);
+  props.onDraftChange(value, selected, ...origin);
 }
 
-/** Enter before the session is ready submits this exact draft once the composer can. */
 export function queueComposerSubmit(state: ChatComposerState, draft: string | null): void {
   state.updatePresentation((presentation) => {
     presentation.queuedSubmit = draft;

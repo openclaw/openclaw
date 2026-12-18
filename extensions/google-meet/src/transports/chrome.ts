@@ -54,7 +54,6 @@ export function leaveChromeMeet(params: ChromeBrowserRouteParams & SessionTab) {
   return chromeTransport.leaveInBrowser({
     ...params,
     transport: params.transport ?? "chrome",
-    // Meet requires browser launch permission even for a reused tab.
     requireLaunch: true,
   });
 }
@@ -75,7 +74,6 @@ export function recoverCurrentMeetTab(
     url?: string;
   },
 ) {
-  // Recovery follows the current configured node; leave and captions follow the session pin.
   return chromeTransport.recoverCurrentTab({
     runtime: params.runtime,
     config: params.config,

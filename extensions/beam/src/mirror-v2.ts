@@ -90,8 +90,6 @@ function receipt(value: unknown, beamId: string): BeamMirrorV2Head {
   return { publicationId: value.publicationId, revision: value.revision, sha256: value.digest };
 }
 
-// Only the enrolled receiver origin can acknowledge an operation. Recheck live
-// consent after DNS preparation, immediately before the guarded request is sent.
 async function request(p: Omit<Destination, "beamId">, url: string, init: RequestInit) {
   const headers = new Headers(init.headers);
   if (p.token) {
@@ -142,7 +140,6 @@ async function request(p: Omit<Destination, "beamId">, url: string, init: Reques
       return { status: error.status, body: undefined };
     }
   }
-  // Keep transport details private. The original intent owns recovery after a lost acknowledgement.
   throw new Error("Beam mirror request could not be verified; retain the saved request");
 }
 
@@ -163,7 +160,6 @@ function savedPacket(p: Source) {
   return raw;
 }
 
-// An explicit enrollment must remain recoverable by the same publisher after credential rotation.
 export async function requireBeamMirrorPublisher(p: Omit<Destination, "beamId">): Promise<void> {
   const url = new URL("capabilities", receiverUrl(p.endpoint));
   const { status, body } = await request(p, url.href, { method: "GET" });
@@ -181,8 +177,6 @@ export async function requireBeamMirrorPublisher(p: Omit<Destination, "beamId">)
   }
 }
 
-/** The operator's explicit first share is the only create-capable call. A missing
- * receipt does not establish an enrollment, even if the head later has equal bytes. */
 export async function enrollBeamMirrorV2(p: Source & { requestId: string }): Promise<Outcome> {
   if (!validRequestId.test(p.requestId)) {
     throw new Error("Beam mirror enrollment requires a UUID");
@@ -219,8 +213,6 @@ async function readHead(p: Destination, url: URL): Promise<HeadResult> {
   };
 }
 
-// Matching bytes identify a candidate for an explicit rebind. They cannot establish
-// which receiver accepted a lost create or grant the scheduler an active enrollment.
 export async function inspectBeamMirrorV2Enrollment(
   p: Destination & { sha256: string; pendingSha256?: string },
 ): Promise<{ state: "observed"; head: BeamMirrorV2Head } | { state: "conflict" | "released" }> {
@@ -237,8 +229,6 @@ export async function inspectBeamMirrorV2Enrollment(
   if (seen.state === "released") {
     return { state: "released" };
   }
-  // Read access may be shared with other people. Only the original publisher
-  // has release authority on a writable generation.
   return seen.canRelease ? { state: "observed", head: seen.head } : { state: "conflict" };
 }
 
@@ -258,7 +248,6 @@ export async function publishBeamMirrorV2(
   ) {
     throw new Error("Beam mirror saved packet or write intent is invalid");
   }
-  // The receiver can discard idempotency receipts after its retention window.
   const age = Date.now() - intent.createdAt;
   if (age < 0 || age >= BEAM_RETENTION_MS) {
     return { state: "conflict" };
@@ -272,8 +261,6 @@ export async function publishBeamMirrorV2(
     return { state: "released" };
   }
   const head = seen.head;
-  // Equal content never establishes a binding. Across a lost response, only a replay
-  // using our original id and original revision can recover this operation's receipt.
   if (head.revision === intent.prior.revision) {
     if (head.sha256 !== intent.prior.sha256) {
       return { state: "conflict" };
@@ -308,8 +295,6 @@ async function write(
       isRecord(sent.body.error) &&
       sent.body.error.code === "released";
     if (released && prior) {
-      // A conflict response does not identify the publication that was released.
-      // Retire this enrollment only when the subsequent head names its bound generation.
       const current = await readHead(p, url);
       if (current.state === "released" && current.head.publicationId === prior.publicationId) {
         return { state: "released" };

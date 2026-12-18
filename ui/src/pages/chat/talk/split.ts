@@ -22,10 +22,6 @@ export type SplitTalkOptions = {
 const sentenceSegmenter = new Intl.Segmenter(undefined, { granularity: "sentence" });
 const fenceOpen = /^ {0,3}(`{3,}|~{3,})[^\n]*$/gm;
 
-/**
- * Sentence segments of a Markdown reply. A fenced code block stays one segment,
- * so the speech endpoint still sees the whole block and can apply its code-heavy fallback.
- */
 function* segmentReply(text: string): Generator<{ index: number; segment: string }> {
   let pos = 0;
   while (pos < text.length) {
@@ -42,14 +38,12 @@ function* segmentReply(text: string): Generator<{ index: number; segment: string
     const close = new RegExp(`^ {0,3}${marker[0]}{${marker.length},}[ \\t]*$`, "m");
     const bodyStart = open.index + open[0].length;
     const found = close.exec(text.slice(bodyStart));
-    // An unclosed fence runs to the end; the caller holds it back until the final reply.
     const stop = found ? bodyStart + found.index + found[0].length : text.length;
     yield { index: open.index, segment: text.slice(open.index, stop) };
     pos = stop;
   }
 }
 
-/** Split Talk uses the same capture, chat, and speech owners as the composer. */
 export class SplitTalkTransport implements RealtimeTalkTransport {
   private capture: ComposerDictationSession | null = null;
   private closed: RealtimeVoiceCloseOptions["disposition"];
@@ -62,6 +56,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     private readonly callbacks: RealtimeTalkCallbacks,
     private readonly options: SplitTalkOptions,
     private readonly inputDeviceId?: string,
+    private readonly onReplyCaptureReady?: (echoCancellation: boolean) => void,
   ) {}
 
   async start(): Promise<"ready" | "cancelled"> {
@@ -87,14 +82,28 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     this.callbacks.onInputLevel?.(0);
   }
 
-  private async listen(): Promise<void> {
+  hasEchoCancellation(): boolean {
+    return this.capture?.hasEchoCancellation() === true;
+  }
+
+  private async listen(afterReply = false): Promise<void> {
     if (this.closed) {
       return;
     }
+    let cuePending = afterReply;
     const capture = new ComposerDictationSession(
       this.client,
       {
-        onReady: () => this.callbacks.onStatus?.("listening"),
+        onReady: () => {
+          if (this.closed || this.capture !== capture) {
+            return;
+          }
+          this.callbacks.onStatus?.("listening");
+          if (cuePending && !this.closed && this.capture === capture) {
+            cuePending = false;
+            this.onReplyCaptureReady?.(capture.hasEchoCancellation());
+          }
+        },
         onError: (message) => this.fail(new Error(message)),
         onLevel: (level) => this.callbacks.onInputLevel?.(level),
         onTranscriptChange: () => undefined,
@@ -121,16 +130,17 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         return;
       }
       this.capture = null;
+      let afterReply = false;
       if (text) {
-        await this.speakReply(text);
+        afterReply = await this.speakReply(text);
       }
-      await this.listen();
+      await this.listen(afterReply);
     } catch (error) {
       this.fail(error);
     }
   }
 
-  private async speakReply(message: string): Promise<void> {
+  private async speakReply(message: string): Promise<boolean> {
     let output!: ReadableStreamDefaultController<SpeechSegment>;
     const sentences = new ReadableStream<SpeechSegment>({
       start(controller) {
@@ -145,9 +155,8 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       }
       if (!text.startsWith(prefix)) {
         if (!final) {
-          return; // Wait for the authoritative reply after a rewrite.
+          return;
         }
-        // Keep the queued sentences the final reply still starts with; separators may differ.
         let kept = 0;
         let unchanged = 0;
         for (const { index, segment } of segmentReply(text)) {
@@ -160,7 +169,6 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
           kept += 1;
           unchanged = index + segment.length;
         }
-        // Withdraw queued or prefetched speech the final reply no longer contains.
         for (const item of queued.splice(kept)) {
           item.withdraw.abort();
         }
@@ -169,7 +177,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       const remainder = text.slice(prefix.length);
       for (const { index, segment } of segmentReply(remainder)) {
         if (!final && index + segment.length === remainder.length) {
-          break; // The next snapshot can still extend the trailing segment.
+          break;
         }
         prefix += segment;
         if (segment.trim()) {
@@ -193,6 +201,7 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
         this.options.maxTextLength,
       ),
     ]);
+    return queued.length > 0;
   }
 
   private async send(message: string, onDelta: (text: string) => void): Promise<string> {
@@ -208,7 +217,6 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
       signal: controller.signal,
       onDelta,
     };
-    // A terminal event can precede the admission ACK; subscribe before sending.
     const answer = waitForChatResult(waiting);
     void answer.catch(() => undefined);
     try {
@@ -245,7 +253,6 @@ export class SplitTalkTransport implements RealtimeTalkTransport {
     if (this.closed) {
       return;
     }
-    // Status callbacks can synchronously stop Talk; commit detachment first.
     this.stop({ disposition: "detach" });
     this.callbacks.onStatus?.("error", formatUiError(error));
   }

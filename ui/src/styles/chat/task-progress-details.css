@@ -10,71 +10,64 @@
   margin-block-start: 10px;
 }
 
-/* Explicit desktop variant; the legacy Details wrapper can also be mounted on mobile. */
-.task-progress-details--desktop[data-desktop-details] .task-progress-details__title {
-  color: var(--muted);
-}
+.task-progress-details--desktop[data-desktop-details] {
+  .task-progress-details__title {
+    color: var(--muted);
+  }
 
-.task-progress-details--desktop[data-desktop-details]:not([open]) .task-progress-details__chevron {
-  display: none;
-}
+  &:not([open]) .task-progress-details__chevron {
+    display: none;
+  }
 
-.task-progress-details--desktop[data-desktop-details][open] .task-progress-details__chevron {
-  opacity: 0;
-}
+  &[open] .task-progress-details__chevron {
+    opacity: 0;
+  }
 
-/* Keep inline tooltip/menu wrappers on the same 24px axis as the heading. */
-.task-progress-details--desktop[data-desktop-details] .task-progress-details__actions,
-.task-progress-details--desktop[data-desktop-details] .task-progress-details__actions > *,
-.task-progress-details--desktop[data-desktop-details] .task-progress-details__expanded-refresh > * {
-  align-items: center;
-  line-height: 0;
-}
+  .task-progress-details__actions,
+  .task-progress-details__actions > *,
+  .task-progress-details__expanded-refresh > * {
+    align-items: center;
+    line-height: 0;
+  }
 
-.task-progress-details--desktop[data-desktop-details]
-  .task-progress-details__actions
-  .task-progress-details__expanded-refresh {
-  display: inline-flex;
-}
+  .task-progress-details__actions .task-progress-details__expanded-refresh {
+    display: inline-flex;
+  }
 
-/* Keep the same controls above the current step when the desktop card is collapsed. */
-.task-progress-details--desktop[data-desktop-details]:not([open]) .task-progress-details__summary {
-  display: grid;
-  grid-template-columns: var(--details-row-icon-slot, 16px) minmax(0, 1fr) auto;
-  grid-template-rows: 28px auto;
-  gap: 4px var(--details-row-gap, 8px);
-}
+  &:not([open]) {
+    .task-progress-details__summary {
+      display: grid;
+      grid-template-columns: var(--details-row-icon-slot, 16px) minmax(0, 1fr) auto;
+      grid-template-rows: 28px auto;
+      gap: 4px var(--details-row-gap, 8px);
+    }
 
-.task-progress-details--desktop[data-desktop-details]:not([open]) .task-progress-details__heading {
-  display: contents;
-}
+    .task-progress-details__heading {
+      display: contents;
+    }
 
-.task-progress-details--desktop[data-desktop-details]:not([open]) .task-progress-details__title {
-  display: block;
-  grid-area: 1 / 1 / 2 / 3;
-}
+    .task-progress-details__title {
+      display: block;
+      grid-area: 1 / 1 / 2 / 3;
+    }
 
-.task-progress-details--desktop[data-desktop-details]:not([open]) .task-progress-details__actions {
-  grid-area: 1 / 3;
-}
+    .task-progress-details__actions {
+      grid-area: 1 / 3;
+    }
 
-.task-progress-details--desktop[data-desktop-details]:not([open])
-  .task-progress-details__current-marker {
-  grid-area: 2 / 1;
-}
+    .task-progress-details__current-marker {
+      grid-area: 2 / 1;
+    }
 
-.task-progress-details--desktop[data-desktop-details]:not([open]) .task-progress-details__current {
-  grid-area: 2 / 2 / 3 / 4;
-}
+    .task-progress-details__current {
+      grid-area: 2 / 2 / 3 / 4;
+    }
 
-.task-progress-details--desktop[data-desktop-details]:not([open])
-  .task-progress-details__current[data-note] {
-  grid-column: 1 / -1;
-}
-
-.task-progress-details--desktop[data-desktop-details]:not([open])
-  .task-progress-details__refresh-status {
-  grid-column: 1 / -1;
+    .task-progress-details__current[data-note],
+    .task-progress-details__refresh-status {
+      grid-column: 1 / -1;
+    }
+  }
 }
 
 .task-progress-details__menu-group:empty {
@@ -104,10 +97,10 @@
 
 .task-progress-details--desktop[data-desktop-details][data-details-moving] {
   overflow: hidden;
-}
 
-.task-progress-details--desktop[data-desktop-details][data-details-moving]::details-content {
-  content-visibility: visible;
+  &::details-content {
+    content-visibility: visible;
+  }
 }
 
 .task-progress-details__summary {
@@ -118,10 +111,10 @@
   min-height: 28px;
   list-style: none;
   cursor: var(--cursor-action);
-}
 
-.task-progress-details__summary::-webkit-details-marker {
-  display: none;
+  &::-webkit-details-marker {
+    display: none;
+  }
 }
 
 .task-progress-details__heading {
@@ -207,11 +200,11 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
 
-.task-progress-details__actions .session-progress-card__options svg {
-  width: 16px;
-  height: 16px;
+  & .session-progress-card__options svg {
+    width: 16px;
+    height: 16px;
+  }
 }
 
 .task-progress-details__refresh {
@@ -225,11 +218,11 @@
   corner-shape: superellipse(7.5);
   background: transparent;
   color: var(--muted);
-}
 
-.task-progress-details__refresh:hover:not(:disabled) {
-  background: var(--bg-hover);
-  color: var(--text);
+  &:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
 }
 
 .task-progress-details__refresh:focus-visible,
@@ -247,10 +240,10 @@
 .task-progress-details__refresh-tooltip {
   display: grid;
   gap: 2px;
-}
 
-.task-progress-details__refresh-tooltip > :last-child {
-  opacity: 0.7;
+  & > :last-child {
+    opacity: 0.7;
+  }
 }
 
 .task-progress-details__body {
@@ -267,18 +260,14 @@
   padding-block-start: 6px;
 }
 
-/* Compact only this non-interactive checklist, without changing shared Details rows. */
 .task-progress-details--desktop[data-desktop-details] .task-progress-details__plan {
   --details-row-height: 24px;
   --details-row-padding-block: 2px;
   --details-row-list-gap: 2px;
-}
 
-.task-progress-details--desktop[data-desktop-details]
-  .task-progress-details__plan
-  .session-progress-card__markdown
-  + .session-progress-card__steps {
-  margin-block-start: 6px;
+  .session-progress-card__markdown + .session-progress-card__steps {
+    margin-block-start: 6px;
+  }
 }
 
 .task-progress-details__plan .session-progress-card__markdown {
@@ -296,49 +285,53 @@
   font-weight: 500;
 }
 
-.task-progress-details__plan .session-progress-card__markdown + .session-progress-card__steps {
-  margin-block-start: 12px;
+.task-progress-details__plan {
+  .session-progress-card__markdown + .session-progress-card__steps {
+    margin-block-start: 12px;
+  }
+
+  .session-progress-card__markdown a {
+    font-weight: 500;
+  }
+
+  .session-progress-card__steps {
+    gap: 8px;
+  }
+
+  .session-progress-card__step {
+    position: relative;
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 10px;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 20px;
+  }
+
+  .session-progress-card__step-text {
+    color: inherit;
+  }
+
+  .session-progress-card__step-marker {
+    width: 16px;
+    height: 20px;
+  }
+
+  .session-progress-card__step:not(:last-child)::after {
+    position: absolute;
+    top: calc(
+      var(--details-row-padding-block, 0px) + 14px + var(--session-progress-marker-size) / 2
+    );
+    left: calc(var(--details-row-padding, 0px) + 7.5px);
+    width: 1px;
+    height: calc(
+      100% + var(--details-row-list-gap, 8px) - var(--session-progress-marker-size) - 8px
+    );
+    background: var(--border-strong);
+    opacity: 0.4;
+    content: "";
+  }
 }
 
-.task-progress-details__plan .session-progress-card__markdown a {
-  font-weight: 500;
-}
-
-.task-progress-details__plan .session-progress-card__steps {
-  gap: 8px;
-}
-
-.task-progress-details__plan .session-progress-card__step {
-  position: relative;
-  grid-template-columns: 16px minmax(0, 1fr);
-  gap: 10px;
-  font-size: 13px;
-  font-weight: 400;
-  line-height: 20px;
-}
-
-.task-progress-details__plan .session-progress-card__step-text {
-  color: inherit;
-}
-
-.task-progress-details__plan .session-progress-card__step-marker {
-  width: 16px;
-  height: 20px;
-}
-
-/* Preserve the row rhythm and leave space around each original marker. */
-.task-progress-details__plan .session-progress-card__step:not(:last-child)::after {
-  position: absolute;
-  top: calc(var(--details-row-padding-block, 0px) + 14px + var(--session-progress-marker-size) / 2);
-  left: calc(var(--details-row-padding, 0px) + 7.5px);
-  width: 1px;
-  height: calc(100% + var(--details-row-list-gap, 8px) - var(--session-progress-marker-size) - 8px);
-  background: var(--border-strong);
-  opacity: 0.4;
-  content: "";
-}
-
-/* Keep the spinner and unfinished step markers aligned with the other inset glyphs. */
 .task-progress-details
   :is(.session-progress-card__current-marker, .session-progress-card__step-marker)
   > .session-run-spinner,
@@ -349,15 +342,12 @@
   height: calc(var(--session-progress-marker-size) - 2px);
 }
 
-/* Match the pending circle's optical correction at the same inset size. */
 .task-progress-details .session-progress-card__step-marker[data-status="paused"] > svg {
   scale: calc(24 / 21.5);
 }
 
-/* Keep the checklist's smaller type while sharing the desktop row geometry. */
 .chat-details-desktop-body .task-progress-details--desktop[data-desktop-details] {
   .session-progress-card__steps {
-    /* Size rows from their wrapped text, not WebKit’s stale grid tracks after reopening Details. */
     display: flex;
     flex-direction: column;
     row-gap: var(--details-row-list-gap, 4px);
@@ -383,11 +373,11 @@
 
   width: var(--details-row-icon-slot, 16px);
   height: var(--details-row-icon-slot, 16px);
-}
 
-.task-progress-details--desktop[data-desktop-details] .task-progress-details__current-marker svg {
-  width: var(--details-row-icon-size, 15px);
-  height: var(--details-row-icon-size, 15px);
+  svg {
+    width: var(--details-row-icon-size, 15px);
+    height: var(--details-row-icon-size, 15px);
+  }
 }
 
 .task-progress-details__refresh-status {
@@ -403,17 +393,17 @@
   color: var(--muted);
   font-size: 12px;
   line-height: 18px;
-}
 
-.task-progress-details__refresh-status:is([data-state="pending"], [data-state="updated"]) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  min-height: 0;
-  overflow: hidden;
-  padding: 0;
-  border: 0;
-  clip-path: inset(50%);
+  &:is([data-state="pending"], [data-state="updated"]) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    overflow: hidden;
+    padding: 0;
+    border: 0;
+    clip-path: inset(50%);
+  }
 }
 
 .task-progress-details__retry {

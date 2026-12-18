@@ -34,6 +34,10 @@ export function normalizeZalouserTarget(raw: string): string | undefined {
   return trimmed;
 }
 
+export function formatZalouserTarget(kind: "direct" | "group", id: string): string {
+  return kind === "group" ? `zalouser:group:${id}` : `zalouser:${id}`;
+}
+
 export function parseZalouserOutboundTarget(raw: string): {
   threadId: string;
   isGroup: boolean;
@@ -50,8 +54,6 @@ export function parseZalouserOutboundTarget(raw: string): {
     const threadId = normalized.slice("user:".length);
     return { threadId, isGroup: false };
   }
-  // Backward-compatible fallback for bare IDs.
-  // Group sends should use explicit `group:<id>` targets.
   return { threadId: normalized, isGroup: false };
 }
 
@@ -74,20 +76,18 @@ export function resolveZalouserOutboundSessionRoute(params: ChannelOutboundSessi
   if (!normalized) {
     return null;
   }
-  const isGroup = normalized.startsWith("group:");
+  const kind = normalized.startsWith("group:") ? "group" : "direct";
   const peerId = normalized.replace(/^(group|user):/i, "");
+  const address = formatZalouserTarget(kind, peerId);
   return buildChannelOutboundSessionRoute({
     cfg: params.cfg,
     agentId: params.agentId,
     channel: "zalouser",
     accountId: params.accountId,
-    recipientSessionExact: isGroup,
-    peer: {
-      kind: isGroup ? "group" : "direct",
-      id: peerId,
-    },
-    chatType: isGroup ? "group" : "direct",
-    from: isGroup ? `zalouser:group:${peerId}` : `zalouser:${peerId}`,
-    to: `zalouser:${peerId}`,
+    recipientSessionExact: kind === "group",
+    peer: { kind, id: peerId },
+    chatType: kind,
+    from: address,
+    to: address,
   });
 }

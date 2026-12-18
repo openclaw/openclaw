@@ -1,11 +1,19 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { splitTrailingAuthProfile } from "../../../../src/agents/model-ref-profile.js";
 import type { ModelAuthStatusResult, ProviderLoginOption } from "../../api/types.ts";
-import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
+import {
+  formatRawProviderLabel,
+  providerDisplayLabel,
+} from "../../components/provider-icon-data.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelSetupEnglish } from "../../i18n/locales/en-model-setup.ts";
 import { resolveAgentModelPrimary } from "../../lib/agents/display.ts";
-import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
+import { modelAccountLabel } from "../../lib/model-account-label.ts";
+import {
+  canonicalModelAuthProviderId,
+  hasDirectAccountRecovery,
+  needsAccountReconnect,
+} from "../../lib/model-auth.ts";
 import { buildModelProviderCards } from "./data.ts";
 import { hasProviderAccounts } from "./profiles-view.tsx";
 
@@ -18,11 +26,8 @@ export type LoginProvider = {
   label: string;
   choices: LoginChoice[];
   authProviders: string[];
-  /** Each provider whose key form this card offers; combined groups can hold several. */
   apiKeyProviders: string[];
-  /** Provider-declared name of its key option (for example "Gemini API key"). */
   apiKeyLabel?: string;
-  /** Setup suggests this provider first. */
   featured?: true;
 };
 
@@ -31,11 +36,13 @@ export function buildLoginProviders({
   pluginId,
   authStatus,
   allowQuickApiKey,
+  oauthOnly,
 }: {
   providers?: string[];
   pluginId?: string;
   authStatus?: ModelAuthStatusResult | null;
   allowQuickApiKey: boolean;
+  oauthOnly?: boolean;
 }): LoginProvider[] {
   const groups = new Map<string, LoginProvider>();
   const labels = new Map<string, Set<string>>();
@@ -62,11 +69,10 @@ export function buildLoginProviders({
     if (providers && !providers.includes(capability.provider)) {
       continue;
     }
-    // Providers that declare one manifest group share one card; each keeps its own auth owner.
     const groupId = capability.groupId?.trim();
     const loginOptions = capability.loginOptions ?? [];
     for (const option of loginOptions) {
-      if (pluginId && option.pluginId !== pluginId) {
+      if ((pluginId && option.pluginId !== pluginId) || (oauthOnly && option.kind === "secret")) {
         continue;
       }
       const group = ensureGroup(groupId || option.brandId, capability.provider, option.groupLabel);
@@ -80,9 +86,7 @@ export function buildLoginProviders({
         ? loginOptions.map((option) => option.brandId)
         : [groupId || capability.provider],
     );
-    // Quick-key support is independent of wizard choices. Keep the exact
-    // capability owner for the key form even when its login brand is an alias.
-    if (!pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
+    if (!oauthOnly && !pluginId && capability.quickApiKeySetup && allowQuickApiKey) {
       for (const id of brands) {
         const group = ensureGroup(id, capability.provider, capability.quickApiKeyGroupLabel);
         if (!group.apiKeyProviders.includes(capability.provider)) {
@@ -99,11 +103,14 @@ export function buildLoginProviders({
     }
   }
   for (const group of groups.values()) {
-    // One declared name labels the card; providers declaring different names share the brand name.
     const names = labels.get(group.id);
-    group.label = names?.size === 1 ? [...names][0]! : providerDisplayLabel(group.id);
+    group.label =
+      names?.size === 1
+        ? [...names][0]!
+        : group.authProviders.length > 1
+          ? formatRawProviderLabel(group.id)
+          : providerDisplayLabel(group.id);
   }
-  // Browser sign-in needs no key to paste, so those providers lead.
   return [...groups.values()].toSorted(
     (a, b) =>
       Number(b.choices.some((choice) => choice.kind !== "secret")) -
@@ -115,7 +122,7 @@ export function buildLoginProviders({
 
 type ModelConnectionIntent = Pick<
   import("./route.ts").ModelProvidersRouteData,
-  "connect" | "pluginId" | "provider"
+  "connect" | "pluginId" | "provider" | "connectProfile"
 >;
 
 export function pendingModelConnection<T extends ModelConnectionIntent>(
@@ -125,6 +132,7 @@ export function pendingModelConnection<T extends ModelConnectionIntent>(
 ): T | null {
   return next.connect !== previous?.connect ||
     next.pluginId !== previous?.pluginId ||
+    next.connectProfile !== previous?.connectProfile ||
     next.provider !== previous?.provider
     ? next.connect
       ? next
@@ -137,15 +145,37 @@ export function connectAction(
   login: Pick<import("./login-controller.ts").ModelProviderLogin, "busy" | "open">,
   search: HTMLInputElement | undefined,
   authStatus: ModelAuthStatusResult | null | undefined,
+  openApiKey: (provider: string, profileId: string) => void,
 ): (() => void) | undefined {
   if (!intent) {
     return undefined;
   }
-  const { pluginId, provider: providerId } = intent;
-  if (pluginId) {
+  const { pluginId, provider: providerId, connectProfile } = intent;
+  if (connectProfile !== undefined) {
+    if (login.busy || !authStatus || authStatus.unavailable) {
+      return undefined;
+    }
+    const providers = authStatus.providers.filter(
+      (entry) => canonicalModelAuthProviderId(entry.provider) === providerId,
+    );
+    for (const provider of providers) {
+      const profile = provider.profiles.find((entry) => entry.profileId === connectProfile);
+      if (!profile || !needsAccountReconnect(profile) || !hasDirectAccountRecovery(profile)) {
+        continue;
+      }
+      if (profile.type === "api_key") {
+        return () => openApiKey(provider.provider, profile.profileId);
+      }
+      const signInAs = modelAccountLabel(
+        profile,
+        providers.flatMap((entry) => entry.profiles),
+      );
+      return () => void login.open([provider.provider], { signInAs });
+    }
+  } else if (pluginId) {
     return login.busy ? undefined : () => void login.open(undefined, { pluginId });
   }
-  if (providerId) {
+  if (providerId && connectProfile === undefined) {
     const provider = canonicalModelAuthProviderId(providerId);
     const groups = buildLoginProviders({ authStatus, allowQuickApiKey: true });
     const group =
@@ -169,7 +199,6 @@ export function connectAction(
   return undefined;
 }
 
-/** Saved accounts this agent can already use with one login provider. */
 export function providerAccounts(group: LoginProvider, authStatus?: ModelAuthStatusResult | null) {
   return authStatus
     ? buildModelProviderCards({ authStatus, models: null, providerUsage: null }).filter((card) =>
@@ -191,7 +220,6 @@ export function filterLoginProviders(groups: LoginProvider[], query: string): Lo
   );
 }
 
-/** One way in and nothing saved: the method step would be a single button, so skip it. */
 export function directEntry(
   group: LoginProvider,
   authStatus?: ModelAuthStatusResult | null,

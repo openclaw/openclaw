@@ -97,7 +97,6 @@ function sameAcpSessionPayload(left: AcpSessionRow, right: AcpSessionRow): boole
   return isDeepStrictEqual({ ...left, session_key: right.session_key }, { ...right });
 }
 
-/** Rekey existing raw ACP metadata only under Doctor's offline maintenance owner. */
 export async function repairAcpSessionMetaKeysForDoctor(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -124,7 +123,7 @@ export async function repairAcpSessionMetaKeysForDoctor(params: {
   };
   const database = await openExistingOpenClawStateDatabaseReadOnly({
     env: params.env,
-    integrityCheck: params.integrityCheck ?? "quick",
+    integrityCheck: params.integrityCheck,
   });
   let rows: AcpSessionRow[] = [];
   if (database) {
@@ -332,7 +331,6 @@ export async function repairAcpSessionMetaKeysForDoctor(params: {
       }
     }
   }
-  /** Import embedded SQLite metadata before retiring the source field. Receipts prevent replay after closure. */
   const embeddedInput = { ...params, targets };
   const embeddedReport: { found: number; repaired: number; backups: string[]; warnings: string[] } =
     {
@@ -508,7 +506,7 @@ export async function repairAcpSessionMetaKeysForDoctor(params: {
           assertEmbeddedSourceCurrent();
           embeddedReport.repaired += rewriteDoctorSessionEntries({
             scope,
-            integrityCheck: embeddedInput.integrityCheck ?? "quick",
+            integrityCheck: embeddedInput.integrityCheck,
             sessionKeys: [sessionKey],
             updateDeliveryProjection: false,
             transform(current) {
@@ -540,8 +538,6 @@ export async function repairAcpSessionMetaKeysForDoctor(params: {
   return result;
 }
 
-// Canonical metadata plus a current binding proves free harness namespaces. Configured
-// binding keys still belong to the roster, even when their metadata survives retirement.
 function isRetiredClaimOwner(
   config: OpenClawConfig,
   target: { agentId: string; sessionKey: string },
@@ -646,8 +642,6 @@ export function updateAcpSessionIdentityForDoctor(
   const owner = resolveSessionStorePathForAcp({ cfg: scope.config, env: scope.env, ...claim });
   const resolved = resolveSqliteScope({ ...claim, env: scope.env, storePath: owner.storePath });
   const options = toDatabaseOptions(resolved);
-  // Open the read handle before the commit section; the maintenance owner excludes
-  // writers while the transaction rereads the exact entry binding and ACP row.
   const updated = withOpenClawAgentDatabaseReadOnly((agentDatabase) => {
     runOpenClawStateWriteTransaction(
       (database) => {

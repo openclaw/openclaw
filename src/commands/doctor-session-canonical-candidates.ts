@@ -53,6 +53,7 @@ export type CanonicalSessionCandidateFact = Omit<
 };
 
 type CanonicalSessionRepairGroup = {
+  groupKey: string;
   candidates: CanonicalSessionCandidateFact[];
   removedRows: number;
 };
@@ -75,7 +76,6 @@ function collectCanonicalSessionCandidateFacts(
       cfg: params.cfg,
       agentId,
       sessionKey,
-      // Only Doctor moves a removed default-agent head into its recorded store owner.
       preserveQualifiedAddress: !repairLegacyMainHead,
     });
   };
@@ -114,7 +114,6 @@ function collectCanonicalSessionCandidateFacts(
         break;
       }
       if (seen.has(current)) {
-        // Cycles keep the repeated row's key; caching that choice would change later roots.
         return current.canonicalKey;
       }
       seen.add(current);
@@ -127,7 +126,6 @@ function collectCanonicalSessionCandidateFacts(
       }
       current = owner;
     }
-    // Resolve each acyclic suffix once, without consuming stack per owner link.
     for (const visited of seen) {
       resolved.set(visited, canonicalKey);
     }
@@ -137,8 +135,6 @@ function collectCanonicalSessionCandidateFacts(
   for (const item of inventory) {
     item.canonicalKey = resolveCanonicalKey(item);
     const ownerAgentId = parseAgentSessionKey(item.storedKey)?.agentId ?? item.target.agentId;
-    // Never synthesize folded aliases from a canonical row: the lowercase peer may be a
-    // distinct case-sensitive session whose row was pruned. Only inventoried keys are proof.
     for (const key of [item.sessionKey, item.storedKey]) {
       for (const sqlitePath of [item.target.sqlitePath, "*"]) {
         const mappingKey = `${sqlitePath}\0${ownerAgentId}\0${key}`;
@@ -233,10 +229,8 @@ export function collectCanonicalSessionRepairPlan(
         : "";
     return `${candidate.canonicalKey}\0${sentinelOwner}`;
   });
-  // Keep only delivery-proven legacy spellings. The shared placement must independently
-  // match the same agent, current session ID and folded key before Doctor changes it.
   const placementKeys = new Map<string, CanonicalPlacementKey | null>();
-  const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey.values()].flatMap((group) => {
+  const groups: CanonicalSessionRepairGroup[] = [...byCanonicalKey].flatMap(([groupKey, group]) => {
     const first = group[0]!;
     const destination = resolveCanonicalSessionDestination({
       canonicalKey: first.canonicalKey,
@@ -278,7 +272,9 @@ export function collectCanonicalSessionRepairPlan(
         isSameDatabasePath(candidate.sqlitePath, destination.sqlitePath) &&
         candidate.sessionKey === candidate.canonicalKey,
     );
-    return [{ candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) }];
+    return [
+      { groupKey, candidates: group, removedRows: group.length - (canonicalRowSurvives ? 1 : 0) },
+    ];
   });
   return { groups, placementKeys };
 }

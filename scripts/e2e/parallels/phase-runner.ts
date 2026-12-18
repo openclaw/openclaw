@@ -1,4 +1,3 @@
-// Phase Runner script supports OpenClaw repository automation.
 import { appendFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,7 +15,6 @@ function appendTextTail(current: string, chunk: string, maxBytes: number): strin
   }
   const marker = `[phase log tail truncated to last ${maxBytes} bytes]\n`;
   const tailBytes = Math.max(0, maxBytes - Buffer.byteLength(marker));
-  // tailText owns the UTF-8-safe byte truncation; the marker keeps the tail self-describing.
   return `${marker}${tailText(combined, tailBytes)}`;
 }
 

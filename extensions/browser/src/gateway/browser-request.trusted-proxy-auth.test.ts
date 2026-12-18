@@ -24,7 +24,7 @@ const { stopBrowserControlService } = await import("../control-service.js");
 const { startBrowserControlServerFromConfig, stopBrowserControlServer } =
   await import("../server.js");
 const { getBridgeAuthForPort } = await import("../browser/bridge-auth-registry.js");
-const { captureRuntimeConfigAsyncReader, clearConfigCache, clearRuntimeConfigSnapshot } =
+const { captureRuntimeConfigAsyncReader, clearRuntimeConfigSnapshot } =
   await import("openclaw/plugin-sdk/runtime-config-snapshot");
 
 let root = "";
@@ -37,7 +37,6 @@ beforeEach(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-browser-tp-")));
   configPath = path.join(root, "config", "openclaw.json");
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
-  // Browser control derives its port from the Gateway port (+2); keep both free.
   const gatewayPort = (await getFreePort()) - 2;
   const config = {
     gateway: {
@@ -54,12 +53,9 @@ beforeEach(async () => {
   fs.writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
   vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-  // Credential bootstrap is skipped under test environments; exercise the production path.
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("VITEST", "0");
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
-  // The Gateway prepares its runtime snapshot from the config file at startup.
   await captureRuntimeConfigAsyncReader()();
 });
 
@@ -67,7 +63,6 @@ afterEach(async () => {
   await stopBrowserControlService();
   await stopBrowserControlServer();
   vi.unstubAllEnvs();
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   fs.rmSync(root, { recursive: true, force: true });
 });

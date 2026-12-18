@@ -1,7 +1,6 @@
 import type { AgentExecutorController } from "./agent-executor-controller.types.js";
 import { PluginCapabilityRemovedError } from "./removed-capability-error.js";
 
-/** Retained for published AgentsAPI imports; controller ownership cannot be recreated. */
 export function resolveAgentExecutorController(pluginId: string): AgentExecutorController {
   throw new PluginCapabilityRemovedError(
     "api.registerAgentExecutorController",

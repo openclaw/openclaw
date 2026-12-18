@@ -8,6 +8,7 @@ import { SubagentDesktopAvatar } from "./chat-subagent-avatar.tsx";
 import "./chat-subagents-mobile.css";
 import { SubagentListName } from "./chat-subagent-list-name.tsx";
 import { MobileStop, type ChatSubagentMobileStop } from "./chat-subagent-mobile-header.tsx";
+import { SubagentModel } from "./chat-subagent-model.tsx";
 import type { SubagentStopControl } from "./chat-subagents-presentation.ts";
 
 registerEnglishCatalog(registerChatSessionOptionalEnglish);
@@ -16,15 +17,15 @@ export type ChatSubagentMobileItem = {
   key: string;
   title: string;
   modelLabel?: string;
+  modelCompactLabel?: string;
+  modelProvider?: string;
   status: "running" | "waiting" | "queued" | "finished" | "failed" | "stopped";
   statusLabel: string;
-  /** The native elapsed-time element or formatted duration; no presenter timer. */
   elapsed?: JSX.Element;
-  /** Omitted when the native owner does not offer Stop for this run. */
   stop?: ChatSubagentMobileStop;
 };
 
-export type ChatSubagentsMobileListProps = {
+type ChatSubagentsMobileListProps = {
   running: readonly ChatSubagentMobileItem[];
   finished: readonly ChatSubagentMobileItem[];
   runningLabel: string;
@@ -32,15 +33,17 @@ export type ChatSubagentsMobileListProps = {
   noRunningLabel: string;
   finishedId: string;
   finishedOpen: boolean;
+  hasMore: boolean;
+  formatCount: (count: number) => string;
+  runningMore: JSX.Element;
+  finishedMore: JSX.Element;
   onToggleFinished: () => void;
   onOpen: (key: string) => void;
-  /** Parent-owned loading/error/retry and empty feedback. */
   notice?: JSX.Element;
   empty?: JSX.Element;
   loading: boolean;
   emptyLoading?: boolean;
   createStop: (key: () => string) => SubagentStopControl;
-  /** The navigation owner retains/restores list scroll across child navigation. */
   listRef?: (element: HTMLDivElement, firstButton: () => HTMLButtonElement | undefined) => void;
   onScrollPortRef?: (element: HTMLElement) => void | (() => void);
 };
@@ -104,9 +107,11 @@ function MobileRow(props: {
               {props.item.modelLabel && (
                 <>
                   {!finished() && props.item.elapsed && <span aria-hidden="true">·</span>}
-                  <span class="chat-subagents__model" title={props.item.modelLabel}>
-                    {props.item.modelLabel}
-                  </span>
+                  <SubagentModel
+                    label={props.item.modelLabel}
+                    compactLabel={props.item.modelCompactLabel}
+                    provider={props.item.modelProvider}
+                  />
                 </>
               )}
             </span>
@@ -141,16 +146,20 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
   return (
     <div
       class="chat-subagents-mobile"
+      tabindex="-1"
       style={{ padding: props.emptyLoading ? "0" : undefined }}
       ref={[(element) => props.listRef?.(element, firstButton), elementRef(props.onScrollPortRef)]}
       aria-busy={props.loading ? "true" : "false"}
     >
       {props.notice}
-      <Show when={props.running.length + props.finished.length} fallback={props.empty}>
+      <Show
+        when={props.running.length + props.finished.length || props.hasMore}
+        fallback={props.empty}
+      >
         <section class="chat-subagents-mobile__group">
           <h3 class="chat-subagents-mobile__heading">
             <span>{props.runningLabel}</span>
-            <span>{props.running.length}</span>
+            <span>{props.formatCount(props.running.length)}</span>
           </h3>
           <Show
             when={props.running.length}
@@ -169,6 +178,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
               </For>
             </div>
           </Show>
+          {props.runningMore}
         </section>
         <section class="chat-subagents-mobile__group">
           <button
@@ -183,7 +193,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
           >
             <span class="chat-subagents-mobile__heading">
               <span>{props.finishedLabel}</span>
-              <span>{props.finished.length}</span>
+              <span>{props.formatCount(props.finished.length)}</span>
             </span>
             <Icon name={props.finishedOpen ? "chevronDown" : "chevronRight"} />
           </button>
@@ -207,6 +217,7 @@ export function ChatSubagentsMobileList(props: ChatSubagentsMobileListProps) {
               </For>
             </Show>
           </div>
+          {props.finishedMore}
         </section>
       </Show>
     </div>

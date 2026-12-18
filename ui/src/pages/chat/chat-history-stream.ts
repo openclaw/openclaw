@@ -1,23 +1,28 @@
-import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
-import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
+import { dictationSizeGuidance, hasPendingDictationTurn } from "./chat-dictation.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
+import { isContextCompactionMessage } from "./chat-progress.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import {
   getChatRunOwner,
   getChatSessionProjection,
+  readChatRunFailure,
   readChatSessionProjectionScope,
   reduceChatSessionProjection,
   setChatRunOwner,
 } from "./history-merge.ts";
 import {
   adoptStartedChatRun,
+  hasSessionRunOutcome,
   reconcileChatRunFromSessionRow,
   setChatRunError,
+  settleDictationFromSessionRow,
 } from "./run-lifecycle.ts";
 import { materializeVisibleStreamState } from "./stream-reconciliation.ts";
 
@@ -58,18 +63,21 @@ function runProjectionsUnchanged(
   );
 }
 
-function hasExactHistoryTerminal(state: ChatState, runId: string): boolean {
-  return state.chatMessages.some((message) => {
-    const identity = readSessionMessageIdentity(message);
-    const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-    return (
-      identity?.role === "assistant" &&
-      !identity.isImported &&
-      (identity.id !== null || identity.sequence !== null) &&
-      identity.runId === runId &&
-      metadata?.runTerminal === true
-    );
-  });
+function latestHistoryTerminalRunId(state: ChatState) {
+  if (!state.chatRunId && !hasPendingDictationTurn(state)) {
+    return undefined;
+  }
+  const { identity, message } =
+    getChatSessionProjection(state).entries.findLast(
+      (entry) => !entry.pending && !isContextCompactionMessage(entry.message),
+    ) ?? {};
+  return identity?.role === "assistant" &&
+    !identity.isImported &&
+    (identity.id !== null || identity.sequence !== null) &&
+    identity.runId &&
+    hasTerminalRunOutcome(message, identity.runId)
+    ? identity.runId
+    : undefined;
 }
 
 export function readRunProjections(state: ChatState, sessionKey: string, agentId?: string) {
@@ -108,6 +116,12 @@ export function applyHistoryRun(
       return;
     }
     const localRunId = state.chatRunId?.trim();
+    const hasOutcome = hasSessionRunOutcome(sessionInfo);
+    const inferredRunId =
+      !sessionInfo.lastRunId && hasOutcome ? latestHistoryTerminalRunId(state) : undefined;
+    if (inferredRunId) {
+      settleDictationFromSessionRow(state, sessionInfo, inferredRunId);
+    }
     if (
       localRunId &&
       sessionInfo.lastRunId !== localRunId &&
@@ -118,41 +132,27 @@ export function applyHistoryRun(
         historyRun,
       })
     ) {
-      // Idle history retires the observed run without borrowing a later run's outcome.
       return;
     }
     const terminalRunId =
-      sessionInfo.lastRunId ??
-      (localRunId && hasExactHistoryTerminal(state, localRunId) ? localRunId : undefined);
+      sessionInfo.lastRunId ?? (inferredRunId === localRunId ? localRunId : undefined);
     const knownRun = terminalRunId ? currentRunProjections[terminalRunId] : undefined;
     if (
       terminalRunId &&
-      (sessionInfo.status === "done" ||
-        sessionInfo.status === "failed" ||
-        sessionInfo.status === "killed" ||
-        sessionInfo.status === "timeout") &&
-      sessionInfo.hasActiveRun !== true &&
-      !isSessionRunStateActive(sessionInfo) &&
+      hasOutcome &&
+      sessionInfo.status !== "interrupted" &&
       (!state.chatRunId || state.chatRunId === terminalRunId) &&
       !hasOtherSendingRun(terminalRunId) &&
       ((sessionInfo.status !== "killed" && !knownRun) ||
         state.chatRunId === terminalRunId ||
         getChatRunOwner(state) === terminalRunId)
     ) {
-      // A copied row cannot reclaim retired display ownership. The pane retains
-      // its accepted owner past active cleanup; unseen runs recover through the
-      // reducer, whose full diagnostic wins over the bounded history summary.
-      const failureNotice = getChatSessionProjection(state).entries.findLast(
-        (entry) =>
-          entry.identity?.runId === terminalRunId &&
-          !entry.identity.isImported &&
-          entry.identity.role === "custom" &&
-          asOptionalRecord(entry.message)?.customType === "run-failed-before-reply",
-      );
-      const failureDetails = asOptionalRecord(asOptionalRecord(failureNotice?.message)?.details);
+      const { message, cause } = readChatRunFailure(state, terminalRunId);
+      const failureDetails = asOptionalRecord(asOptionalRecord(message)?.details);
       const failureKind = failureDetails?.errorKind;
       const errorKind = failureKind === "state_contention" ? failureKind : undefined;
-      const failureText = extractText(failureNotice?.message);
+      const failureText =
+        dictationSizeGuidance(cause?.providerRuntimeFailureKind) ?? extractText(message);
       const failureMessage =
         errorKind && failureText && typeof failureDetails?.diagnostic === "string"
           ? `${failureText}\n\n${failureDetails.diagnostic}`
@@ -192,6 +192,8 @@ export function applyHistoryRun(
         state.chatRunError = null;
       }
       reconcileChatRunFromSessionRow(state, sessionInfo, { publishRunStatus: false });
+    } else {
+      settleDictationFromSessionRow(state, sessionInfo);
     }
     return;
   }
@@ -206,9 +208,6 @@ export function applyHistoryRun(
   ) {
     return;
   }
-  // Only a read issued while this pane still owned the old run can replace it.
-  // The exact active set proves that custody ended, not how the old run finished.
-  // A copied row, a late shared-read consumer, or a different session is not proof.
   const replacesOwnedRun = Boolean(
     state.chatRunId &&
     state.chatRunId !== inFlightRunId &&
@@ -227,11 +226,7 @@ export function applyHistoryRun(
       projectedInFlightRun?.status === "streaming" &&
       runProjectionsUnchanged(previousRunProjections, currentRunProjections, inFlightRunId))
   ) {
-    // Canonical run projections change on every live delta or terminal.
-    // Their identity fences ABA races where a run starts and finishes while
-    // history is pending; the same live run retains its ordered text baseline.
     adoptStartedChatRun(state, inFlightRunId, Date.now());
-    state.chatRunSessionAbortable = run.sessionAbortable === true;
   }
   if (state.chatRunId !== inFlightRunId) {
     return;

@@ -52,12 +52,10 @@ function QuestionPageContent(
   host: SolidBridgeElement<QuestionPageProps>,
 ) {
   const context = useApplication();
-  // The bridge owns this live value; callbacks must see changes before the next render.
   const questionId = () => host.questionId;
   let completion = Promise.withResolvers<QuestionPageRequestError>();
   const [request, setRequest] = createSignal({ completion: completion.promise });
   function beginRead() {
-    // Release presentation when the synchronous owner retires a lookup.
     completion.resolve(null);
     completion = Promise.withResolvers<QuestionPageRequestError>();
     setRequest({ completion: completion.promise });
@@ -91,7 +89,6 @@ function QuestionPageContent(
     equality: "revision",
   });
   const readPrompt = () => questions.read().find((candidate) => candidate.id === props.questionId);
-  // The approval page's return action; a session-bound question returns to its own conversation.
   const returnHref = () => {
     const prompt = readPrompt();
     return prompt?.sessionKey
@@ -105,12 +102,10 @@ function QuestionPageContent(
       : `${context.basePath}/chat`;
   };
   onSettled(() => {
-    // Native receipts retire operations before another question can dispatch.
     questionIdHandlers.set(host, () => {
       const id = questionId();
       const generation = ++operationGeneration;
       rememberPanelFocus();
-      // Keep successive native writes in one turn on a single lookup.
       queueMicrotask(() => {
         if (operationGeneration !== generation) {
           return;

@@ -183,7 +183,6 @@ describe("startGatewayEarlyRuntime", () => {
     });
     expect(mocks.refreshSkillsDiscovery).not.toHaveBeenCalled();
     expect(mocks.registerSkillsChangeListener).toHaveBeenCalledOnce();
-    // Delayed discovery reads the current owner, not early-startup metadata.
     metadata = createEmptyPluginMetadataSnapshot("/replacement");
     const starting = earlyRuntime.startMaintenance({});
     await scanStarted.promise;
@@ -217,6 +216,25 @@ describe("startGatewayEarlyRuntime", () => {
     await expect(
       startGatewayEarlyRuntime(earlyRuntimeInput({ minimalTestGateway: false, swapDiscovery })),
     ).rejects.toBe(startupError);
+  });
+
+  it("keeps maintenance and remote skills active with cron disabled", async () => {
+    const config = { cron: { enabled: false } };
+    const { time, scheduler, listener } = await startSkillEvents({
+      cfgAtStart: config,
+      getRuntimeConfig: () => config,
+    });
+
+    expect(mocks.startCronMaintenance).toHaveBeenCalledExactlyOnceWith(
+      scheduler,
+      expect.any(Function),
+    );
+    expect(mocks.setSkillsRemoteRegistry).toHaveBeenCalledExactlyOnceWith(expect.any(Object));
+    expect(mocks.primeRemoteSkillsCache).toHaveBeenCalledOnce();
+
+    listener({ reason: "watch" });
+    await time.advanceBy(30_000);
+    expect(mocks.refreshRemoteBinsForConnectedNodes).toHaveBeenCalledExactlyOnceWith(config);
   });
 
   it.each(["remote-node", "watch-available"] as const)(

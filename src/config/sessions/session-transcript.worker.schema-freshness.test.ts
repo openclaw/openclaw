@@ -10,6 +10,10 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { applyAgentDatabaseReaderRequest } from "../../infra/agent-database-readers.js";
 import * as nodeSqlite from "../../infra/node-sqlite.js";
 import type { UsageCostWorkerReply } from "../../infra/session-cost-usage-worker.types.js";
+import {
+  captureSqliteReaderOwner,
+  readSqliteOperationHoldContext,
+} from "../../infra/sqlite-reader-lifecycle.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import {
   getOpenClawAgentDatabaseValidationForTransfer,
@@ -18,6 +22,7 @@ import {
 import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { replaceSessionEntrySync } from "./session-accessor.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
+import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import type { ChatHistoryPageParams } from "./session-history-types.js";
 import { withTranscriptDatabase } from "./session-transcript-fixture.test-support.js";
 import type {
@@ -132,7 +137,6 @@ it("borrows canonical writer proof without a native reader and still fences fore
       canonicalReady,
     };
     await closeOpenClawAgentDatabaseByPathAsync(database.path);
-    // A reader worker starts without the writer's process-local validation metadata.
     releaseOpenClawAgentDatabaseReadValidation([{ path: database.path }]);
     expect(getOpenClawAgentDatabaseValidationForTransfer(database)).toBeUndefined();
     const request = {
@@ -180,6 +184,70 @@ it("borrows canonical writer proof without a native reader and still fences fore
     await expect(worker.read(request)).resolves.toMatchObject({ ok: true });
     Atomics.store(new Int32Array(validation.valid), 0, 0);
     await expect(worker.read(request)).resolves.toMatchObject(denied);
+  });
+});
+
+it("distinguishes maintenance reads over the same branch without exposing their selectors", async () => {
+  await withWorker("maintenance-diagnostics", async ({ database, scope }) => {
+    const entry = {
+      type: "custom",
+      id: "synthetic-leaf",
+      parentId: null,
+      customType: "openclaw.code-mode-store",
+      data: { set: { key: "synthetic-value" }, delete: [], networkContent: { key: true } },
+    };
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      entry,
+    ]);
+    for (const [request, expected] of [
+      [
+        { operation: "custom-branch", leafEntryId: entry.id, customType: entry.customType },
+        { events: [entry] },
+      ],
+      [
+        { operation: "code-mode-store", leafEntryId: entry.id },
+        {
+          store: {
+            incremental: false,
+            writes: new Map([["key", { value: "synthetic-value", networkContent: true }]]),
+          },
+        },
+      ],
+    ] as const) {
+      let context: ReturnType<typeof readSqliteOperationHoldContext> | undefined;
+      const reads = observeSqliteReadSql(
+        nodeSqlite.requireNodeSqlite().StatementSync.prototype,
+        (sql) => {
+          if (
+            sql.includes("transcript_events") &&
+            captureSqliteReaderOwner()?.operation === "sessions.transcript-maintenance"
+          ) {
+            context = readSqliteOperationHoldContext(undefined, false);
+          }
+        },
+      );
+      try {
+        await expect(
+          worker.read({
+            kind: "transcript-maintenance",
+            database: { agentId: database.agentId, path: database.path },
+            target: scope,
+            resolvedScope: scope,
+            request,
+          }),
+        ).resolves.toMatchObject({
+          ok: true,
+          value: { kind: "transcript-maintenance", ...expected },
+        });
+        expect(context).toEqual({
+          agentId: database.agentId,
+          maintenanceOperation: request.operation,
+        });
+      } finally {
+        reads.restore();
+      }
+    }
   });
 });
 
@@ -348,7 +416,6 @@ it.for([
       const { path } = opened;
       const database = { agentId: opened.agentId, path };
       const { sessionKey } = scope;
-      // The registered handler must use its real retained read-only scope, not a host writer.
       await closeOpenClawAgentDatabaseByPathAsync(path);
       const request: SessionTranscriptWorkerInput = {
         kind: "session-entry-list",
@@ -364,8 +431,6 @@ it.for([
       };
       const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
       const countOpens = () => opens.mock.calls.filter(([filename]) => filename === path).length;
-      // Foreign commits must be visible on the next read without a scheduled turn.
-      // Native SQLite and the retained reader remain real.
       vi.useFakeTimers({ toFake: ["setImmediate"] });
       let pending: Promise<unknown> | undefined;
       try {
@@ -377,7 +442,6 @@ it.for([
         pending = worker.read(request);
         await expect(racePromiseWithAbortSignal(pending, signal)).resolves.toMatchObject(expected);
         expect(countOpens()).toBe(1);
-        // A raw native peer reproduces a different worker/process: no local schema publication.
         {
           using writer = new (nodeSqlite.requireNodeSqlite().DatabaseSync)(path);
           writer.exec(sql);
@@ -393,7 +457,6 @@ it.for([
         } else {
           expect(result).toMatchObject(expected);
         }
-        // The same retained reader handles the changed file.
         expect(countOpens()).toBe(1);
         if (!error) {
           const receipt = getOpenClawAgentDatabaseValidationForTransfer(database);

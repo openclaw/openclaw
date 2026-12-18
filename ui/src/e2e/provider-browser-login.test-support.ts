@@ -4,18 +4,20 @@ import { createServer } from "node:https";
 import { createServer as createTcpServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Page } from "playwright";
+import { expect } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.ts";
 import {
   PROXY_FIXTURE_CERTIFICATE,
   PROXY_FIXTURE_KEY,
 } from "../../../src/test-helpers/proxy-tls-fixture.ts";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.ts";
-import { VERSION } from "../../../src/version.ts";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 
 export const loginProvider = "browser-login-fixture";
 const loginCredential = "synthetic-browser-login-key";
@@ -34,8 +36,8 @@ export type ProviderBrowserLoginOptions = {
   cwd?: string;
   entrypoint?: string[];
   bootstrap?: ProviderBrowserLoginBootstrap;
-  /** First run: no chosen model, only an available local one (like a running llama.cpp). */
   firstRun?: boolean;
+  beforeModelListing?: () => Promise<void>;
   agents?: OpenClawConfig["agents"];
 };
 
@@ -121,6 +123,7 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
             return response.writeHead(401).end();
           }
           if (url.pathname === "/models") {
+            await options.beforeModelListing?.();
             json([
               {
                 id: "ready",
@@ -230,16 +233,6 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
       const config: OpenClawConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
       await instance.state.writeConfig({
         ...config,
-        // A fresh install must not preserve a pre-migration implicit model.
-        ...(options.firstRun
-          ? {
-              meta: {
-                ...config.meta,
-                lastTouchedVersion: VERSION,
-                migrations: { ...config.meta?.migrations, utilityModelSeparation: true },
-              },
-            }
-          : {}),
         gateway: {
           ...config.gateway,
           tailscale: { mode: "serve" },
@@ -291,7 +284,6 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
           slots: { memory: "none" },
         },
       });
-      // Hand off the socket while retaining its safe-port claim across Gateway restarts.
       if (reservation.listener.listening) {
         await reservation.releaseListener();
       }
@@ -337,4 +329,22 @@ export async function startProviderBrowserLoginFixture(options: ProviderBrowserL
     await close();
     throw error;
   }
+}
+
+export async function connectPairedGateway(
+  page: Page,
+  instance: OpenClawTestInstance,
+): Promise<void> {
+  const secret = page.getByLabel("Gateway secret", { exact: true });
+  await secret.waitFor();
+  await secret.fill(instance.gatewayToken);
+  await page.locator(".login-gate__connect").click();
+  await page.locator('[data-kind="pairing-required"]').waitFor();
+  const devices = await instance.cli(["devices", "list", "--json"]);
+  expect(devices.code, devices.stderr).toBe(0);
+  const pending = JSON.parse(devices.stdout).pending;
+  expect(pending).toHaveLength(1);
+  const approved = await instance.cli(["devices", "approve", pending[0].requestId]);
+  expect(approved.code, approved.stderr).toBe(0);
+  await waitForControlUiGatewayReady(page);
 }

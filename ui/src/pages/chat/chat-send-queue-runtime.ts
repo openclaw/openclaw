@@ -15,7 +15,7 @@ import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
@@ -43,7 +43,6 @@ export function finishScopedChatSending(host: ChatHost, scope: StoredChatOutboxS
   host.chatSending = false;
 }
 
-/** Keep ambiguous transport outcomes pending under their original admission key. */
 export function settleQueuedChatSendFailure(
   host: ChatHost,
   queued: ChatQueueItem,
@@ -58,14 +57,16 @@ export function settleQueuedChatSendFailure(
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id);
   const activeLeafChanged = isActiveLeafChangedError(err);
+  const recording = options?.dictationAudio?.sentAudio ? options.dictationAudio : undefined;
+  if (recording && !activeLeafChanged) {
+    return "failed";
+  }
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
     : formatConnectError(err);
   const reportFailure = (message = error, display?: { inline?: boolean }) => {
     surfaceChatDeliveryFailure(host, sessionKey, prepared.agentId, message, display);
   };
-  // A review can hold an already-dispatched request. Its later failure cannot
-  // restore passive retry authority, even after the provider pause has cleared.
   if (readQueuedMessageById(host, id)?.sendState === "held") {
     return "pending";
   }
@@ -77,10 +78,7 @@ export function settleQueuedChatSendFailure(
     return "failed";
   }
   if (err instanceof GatewayProtocolRequestTimeoutError) {
-    // Keep the same key after refused or uncertain sends; admission deduplicates input.
     finishScopedChatSending(host, scope);
-    // A live receipt or another pane can retire this row before the ACK deadline.
-    // Missing custody is not a failed storage write, and must not resurrect it.
     if (!readQueuedMessageById(host, id)) {
       return "pending";
     }
@@ -105,9 +103,6 @@ export function settleQueuedChatSendFailure(
       err.message === "gateway not connected";
     const retryDelayMs = retryableGatewayDelayMs(err);
     const safelyRejected = failedBeforeTransport || retryDelayMs !== null;
-    // A live receipt or another pane can retire this row while the request was
-    // in flight. Missing custody is not a failed delivery: never resurrect the
-    // row into the composer or report a storage failure for it.
     if (!readQueuedMessageById(host, id)) {
       finishScopedChatSending(host, scope);
       return "pending";
@@ -169,18 +164,21 @@ export function settleQueuedChatSendFailure(
     }
     return "pending";
   }
-  // Release the completed send before exposing its Retry action.
   finishScopedChatSending(host, scope);
-  const restoreCommand =
-    options?.restoreOnTerminalFailure === true &&
-    restoreRejectedChatDelivery(host, prepared, options);
-  if (!restoreCommand) {
-    setState("failed", error);
+  if (recording) {
+    recording.reject(error);
+  } else {
+    const restoreCommand =
+      options?.restoreOnTerminalFailure === true &&
+      restoreRejectedChatDelivery(host, prepared, options);
+    if (!restoreCommand) {
+      setState("failed", error);
+    }
+    reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
   }
   if (visibleSessionMatches(host, sessionKey, prepared.agentId) && activeLeafChanged) {
-    void Promise.all([loadChatHistory(host), loadChatBranches(host)]);
+    void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
   }
-  reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
   return "failed";
 }
 

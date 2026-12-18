@@ -1,4 +1,3 @@
-// Device sign-in can confirm an approved OpenClaw ID profile binding, not establish one.
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 
@@ -17,8 +16,6 @@ const store = vi.hoisted(() => ({
   unlink: vi.fn(async () => ({ unlinked: true })),
   linksOf: vi.fn(async () => [{ accountId: "acct-other", email: "josh@id.test" }]),
 }));
-// The personal-profile authority owner has its own tests; here it admits the caller's own
-// profile, and the handler adds the route and Labs checks around it.
 vi.mock("../server-methods/personal-profile-authorization.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../server-methods/personal-profile-authorization.js")>()),
   preparePersonalProfileAction: vi.fn(
@@ -49,9 +46,7 @@ const personal = {
   authenticatedUserProfile: { profileId: "profile-josh" },
 };
 
-// Live connections; the device sign-in's custody check admits only these.
 const live = new Set<{ connId: string }>([personal]);
-// The issuer; the sign-in flow captures it when the handler module loads.
 let issuerFetch: ReturnType<typeof vi.fn>;
 
 let handlers: typeof import("../server-methods/openclaw-id.js").openclawIdHandlers;
@@ -75,7 +70,6 @@ beforeAll(async () => {
           user_code: "WDJB-MJHT",
           verification_uri: "https://issuer.example.test/device",
           expires_in: 600,
-          // A one-millisecond polling interval keeps the test on real time.
           interval: 0.001,
         });
       }
@@ -90,7 +84,6 @@ beforeAll(async () => {
       });
     })),
   );
-  // The sign-in flow captures fetch when the handler module loads.
   ({ openclawIdHandlers: handlers } = await import("../server-methods/openclaw-id.js"));
 });
 
@@ -156,11 +149,40 @@ describe("openclawId.account linking", () => {
     );
   });
 
+  it("reads a linked tunnel profile without allowing sign-in or link changes", async () => {
+    const tunnel = {
+      ...personal,
+      connId: "conn-tunnel",
+      internal: { ...personal.internal, openclawIdPeerKey: "tunnel-peer" },
+    };
+    live.add(tunnel);
+    store.linksOf.mockClear();
+    store.link.mockClear();
+    store.unlink.mockClear();
+    try {
+      expect(await call(tunnel, { action: "link_status", profileId: "someone-else" })).toEqual({
+        ok: true,
+        payload: { linked: [{ email: "josh@id.test", owner: false }] },
+        code: undefined,
+      });
+      expect(store.linksOf).toHaveBeenCalledExactlyOnceWith("profile-josh");
+      for (const action of ["device_begin", "device_poll", "link_held", "unlink"]) {
+        expect((await call(tunnel, { action })).code).toBe("not_personal_connection");
+      }
+      expect(store.link).not.toHaveBeenCalled();
+      expect(store.unlink).not.toHaveBeenCalled();
+    } finally {
+      live.delete(tunnel);
+    }
+  });
+
   it("refuses link status and unlink without a personal connection", async () => {
     store.unlink.mockClear();
     for (const client of [
       { internal: { isLocalClient: true } },
       { ...personal, authenticatedUserProfile: undefined },
+      { ...personal, authenticatedUserProfile: { profileId: "gateway-owner" } },
+      { ...personal, internal: { authenticatedOperator: true, syntheticClient: true } },
     ]) {
       for (const action of ["link_status", "unlink"]) {
         expect((await call(client, { action })).code).toBe("not_personal_connection");
@@ -194,7 +216,6 @@ describe("openclawId.account linking", () => {
       ok: true,
       payload: { link: "link_approval_required" },
     });
-    // An unlinked account on a profile that already holds another one needs an unlink first.
     store.linkedProfile.mockResolvedValueOnce(null);
     expect(await call(personal, { action: "link_held", idToken: held })).toMatchObject({
       ok: true,
@@ -206,12 +227,10 @@ describe("openclawId.account linking", () => {
       payload: { link: "linked_elsewhere" },
     });
 
-    // A token the issuer never sent here, with the same claims, falls back to a device code.
     const forged = held.replace(/\.[^.]*$/, ".forged");
     expect((await call(personal, { action: "link_held", idToken: forged })).code).toBe(
       "sign_in_not_held",
     );
-    // Another profile's live connection cannot reuse it; it signs in itself.
     const other = {
       ...personal,
       connId: "conn-other",
@@ -222,7 +241,6 @@ describe("openclawId.account linking", () => {
       "sign_in_not_held",
     );
     live.delete(other);
-    // Loopback, a connection without a personal profile, or one no longer live is refused.
     for (const client of [
       { internal: { isLocalClient: true } },
       { ...personal, authenticatedUserProfile: undefined },
@@ -232,7 +250,6 @@ describe("openclawId.account linking", () => {
         "not_personal_connection",
       );
     }
-    // A profile reassigned before the write is refused.
     const { preparePersonalProfileAction } =
       await import("../server-methods/personal-profile-authorization.js");
     vi.mocked(preparePersonalProfileAction).mockResolvedValueOnce({
@@ -243,7 +260,6 @@ describe("openclawId.account linking", () => {
     expect((await call(personal, { action: "link_held", idToken: held })).code).toBe(
       "not_personal_connection",
     );
-    // With Labs off nothing is linked.
     config.gateway.openclawId.enabled = false;
     expect((await call(personal, { action: "link_held", idToken: held })).ok).toBe(false);
     config.gateway.openclawId.enabled = true;

@@ -215,6 +215,7 @@ the main Gateway port keeps its existing JSON check responses.
 ```
 
 - Per-room keys: `requireMention` (default true), `enabled` (false disables the room), `allowFrom` (per-room sender allowlist), `tools` (allow/deny tool overrides), `skills` (limit loaded skills), `systemPrompt`.
+- A room with its own non-empty `allowFrom` admits only the senders on that list, also when `groupPolicy` is `"open"`. Under `"open"`, rooms without their own `allowFrom` admit every sender.
 - To allow no rooms, keep the allowlist empty or set `channels.nextcloud-talk.groupPolicy="disabled"`.
 
 ## Quoted replies

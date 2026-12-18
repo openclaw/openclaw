@@ -1,5 +1,8 @@
 import Foundation
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct ChatWorkingClawPose {
     let bodyRotation: CGFloat
@@ -11,13 +14,14 @@ struct ChatWorkingClawPose {
 
 enum ChatWorkingClawMotion {
     /// Two snips, followed by a pause in the slightly open resting pose.
-    private static let keyframes: [(progress: Double, body: CGFloat, jaw: CGFloat)] = [
+    static let period = 2.4
+    static let keyframes: [(progress: Double, body: CGFloat, jaw: CGFloat)] = [
         (0, 0, -10), (0.06, 0, -10), (0.10, -4, -26), (0.16, 3, 4),
         (0.22, -4, -24), (0.26, -4, -24), (0.32, 3, 4), (0.42, 0, -10),
     ]
 
     static func pose(elapsed: TimeInterval) -> ChatWorkingClawPose {
-        let duration: TimeInterval = 2.4
+        let duration = self.period
         let progress = max(0, elapsed).truncatingRemainder(dividingBy: duration) / duration
         for (start, end) in zip(self.keyframes, self.keyframes.dropFirst()) where progress <= end.progress {
             let linear = (progress - start.progress) / (end.progress - start.progress)
@@ -33,7 +37,9 @@ enum ChatWorkingClawMotion {
 struct ChatWorkingClawView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    #if !os(iOS)
     @State private var animationStartedAt = Date()
+    #endif
 
     var parked = false
     var tint: Color?
@@ -51,6 +57,15 @@ struct ChatWorkingClawView: View {
             if self.parked {
                 self.artwork(pose: .parked)
             } else {
+                #if os(iOS)
+                if self.reduceMotion || self.scenePhase != .active {
+                    self.artwork(pose: .resting)
+                } else {
+                    ChatAnimatedClaw(size: self.artworkSize, color: self.tint ?? OpenClawChatTheme.accent)
+                        .flipsForRightToLeftLayoutDirection(true)
+                        .frame(width: self.artworkSize, height: self.artworkSize)
+                }
+                #else
                 TimelineView(.animation(
                     minimumInterval: 1 / 30,
                     paused: self.reduceMotion || self.scenePhase != .active))
@@ -61,10 +76,12 @@ struct ChatWorkingClawView: View {
                             elapsed: context.date.timeIntervalSince(self.animationStartedAt))
                     self.artwork(pose: pose)
                 }
+                #endif
             }
         }
         .frame(width: 28, height: 24)
         .accessibilityHidden(true)
+        #if !os(iOS)
         .onChange(of: self.scenePhase) { _, phase in
             if phase == .active {
                 self.animationStartedAt = Date()
@@ -75,6 +92,7 @@ struct ChatWorkingClawView: View {
                 self.animationStartedAt = Date()
             }
         }
+        #endif
     }
 
     private func artwork(pose: ChatWorkingClawPose) -> some View {
@@ -89,6 +107,55 @@ struct ChatWorkingClawView: View {
         .rotationEffect(.degrees(pose.bodyRotation))
     }
 }
+
+#if os(iOS)
+/// The render server interpolates the two rotations without invalidating the transcript row.
+private struct ChatAnimatedClaw: UIViewRepresentable {
+    let size: CGFloat
+    let color: Color
+
+    final class LayersView: UIView {
+        let body = CAShapeLayer()
+        let jaw = CAShapeLayer()
+    }
+
+    func makeUIView(context: Context) -> LayersView {
+        let rect = CGRect(x: 0, y: 0, width: self.size, height: self.size)
+        let view = LayersView(frame: rect)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.layer.addSublayer(view.body)
+        view.body.addSublayer(view.jaw)
+        view.body.frame = rect
+        view.body.path = ChatWorkingClawBodyShape().path(in: rect).cgPath
+        view.jaw.anchorPoint = CGPoint(x: 8.6 / 24, y: 11.0 / 24)
+        view.jaw.frame = rect
+        view.jaw.path = ChatWorkingClawJawShape().path(in: rect).cgPath
+
+        let frames = ChatWorkingClawMotion.keyframes + [(1, 0, -10)]
+        let rotation = CAKeyframeAnimation(keyPath: "transform.rotation.z")
+        rotation.duration = ChatWorkingClawMotion.period
+        rotation.repeatCount = .infinity
+        rotation.keyTimes = frames.map { NSNumber(value: $0.progress) }
+        // With equally spaced x control points, y = 1 − (1 − t)³, as in the original two snips.
+        rotation.timingFunctions = Array(
+            repeating: CAMediaTimingFunction(controlPoints: 1.0 / 3, 1, 2.0 / 3, 1),
+            count: frames.count - 1)
+        rotation.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
+        rotation.values = frames.map { $0.body * .pi / 180 }
+        view.body.add(rotation, forKey: "snip")
+        rotation.values = frames.map { $0.jaw * .pi / 180 }
+        view.jaw.add(rotation, forKey: "snip")
+        return view
+    }
+
+    func updateUIView(_ view: LayersView, context: Context) {
+        let ink = self.color.resolve(in: context.environment).cgColor
+        view.body.fillColor = ink
+        view.jaw.fillColor = ink
+    }
+}
+#endif
 
 private struct ChatWorkingClawBodyShape: Shape {
     func path(in rect: CGRect) -> Path {

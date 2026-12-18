@@ -100,6 +100,7 @@ it.each(["current", "missing", "other run"] as const)(
         text: "",
         sessionId: "native",
         resumeCheckpointId: "send-uuid",
+        usage: { input: 10, output: 2 },
         ...createCliTurnInterruptRequest().sourceReplyEvidence(
           {
             mirrorKey: "final-send",
@@ -163,6 +164,16 @@ it.each(["current", "missing", "other run"] as const)(
     const entries = (
       await SessionManager.openBoundedAsync(target, { maxBytes: 64_000, maxEvents: 16 })
     ).getBranch();
+    const accounting = entries.filter(
+      (entry) =>
+        entry.type === "message" &&
+        "idempotencyKey" in entry.message &&
+        entry.message.idempotencyKey === "cli-usage:source-run",
+    );
+    expect(accounting).toMatchObject([
+      { message: { content: [], display: false, usage: { totalTokens: 12 } } },
+    ]);
+    expect(accounting[0]).not.toHaveProperty("message.__openclaw.externalId");
     const next = resolveCliTranscriptResumeStart({
       entries,
       binding: { ...binding, forkNextResume: true },
@@ -192,7 +203,6 @@ it.each(["current", "missing", "other run"] as const)(
   },
 );
 
-// Completed held answers are not narration: canonical consumers need both results.
 it.each([
   { transformed: false, finalInterim: false },
   { transformed: true, finalInterim: false },
@@ -234,7 +244,6 @@ it.each([
     if (!output) {
       throw new Error("Expected completed CLI output");
     }
-    // The process layer applies output replacements before the runner sees replies or output.
     execute.mockImplementation(async (_context, _session, options) => {
       for (const reply of replies) {
         options?.onNativeReply?.(
@@ -300,7 +309,6 @@ it.each([
     ...(interrupted ? { terminalInterruption: { reason: "aborted" } } : {}),
     ...(yielded ? { yielded: true } : {}),
   };
-  // The process layer applies output replacements before the runner sees the result.
   execute.mockResolvedValue(transformed ? transformCliResultText(parsed, replacements) : parsed);
   if (transformed) {
     context.backendResolved.textTransforms = { output: replacements };
@@ -317,7 +325,6 @@ it.each([
     expect(local[0]).not.toHaveProperty("__openclaw.externalId");
     return;
   }
-  // Narration stays in Claude's native rows; the canonical row is the final message.
   expect(local[0]).toMatchObject({
     content: [{ type: "text", text: transformed ? "Finished" : "Done" }],
     __openclaw: {
@@ -328,7 +335,6 @@ it.each([
   });
   const index = new MemoryCliSessionHistoryIndex();
   index.appendLocal(local.map((message, i) => ({ message, seq: i + 1 })));
-  // Claude wrote these native rows while the turn ran, before the canonical final committed.
   const startedAt = Date.now() - 10_000;
   for (const [offset, uuid, text] of [
     [0, "progress-uuid", "Checking now"],
@@ -347,7 +353,6 @@ it.each([
     });
   }
   index.finish();
-  // Each narration and the final answer appear once; the final is the canonical row.
   expect(index.count).toBe(3);
   expect(index.rows(0, 3).map((row) => row.local_seq)).toEqual([null, null, 1]);
   index.close();

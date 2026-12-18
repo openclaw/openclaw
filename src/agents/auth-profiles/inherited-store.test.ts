@@ -101,7 +101,6 @@ it("omits only the current inherited owner's pending admission", () => {
     ),
   ).toThrow(wrongOwner);
 
-  // A failed or replaced admission must not be hidden by an earlier pending read.
   const failed = createAgentDatabaseInspectionRefusal({
     agentId: "main",
     paths: [databasePath],
@@ -227,7 +226,6 @@ it.each([
   };
   expect((await read())?.profiles).toMatchObject({ ...inherited.profiles, ...local.profiles });
   closeAuthProfileReadPool();
-  // A replacement receives fresh admission; in-place foreign writes are not a runtime contract.
   replaceFile(mainPath, "not a SQLite database");
   await refreshAuthProfileFileState();
   await expect(read()).rejects.toThrow(AuthProfileStoreUnreadableError);

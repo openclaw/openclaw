@@ -41,7 +41,6 @@ export function createMockBoardProvider(rawSessionKey: string): BoardProvider & 
   const events = new EventStream<BoardCommandEvent>();
   const publish = (snapshot: BoardSnapshot) =>
     snapshot$.set({ ...snapshot, revision: snapshot.revision + 1 });
-  // Pinning belongs to provider.test.ts; presentation tests must configure it explicitly.
   async function unsupportedPin(): Promise<never> {
     throw new Error("Pinning is not configured in the board presentation fixture");
   }

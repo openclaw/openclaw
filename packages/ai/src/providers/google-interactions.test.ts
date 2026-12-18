@@ -78,6 +78,224 @@ describe("google-interactions provider", () => {
     messages: [{ role: "user", content: "Hello", timestamp: 0 }],
   };
 
+  it.each([
+    {
+      name: "matching creation model with a model-less completion",
+      created: { id: "int_1", model: "gemini-3-flash-preview" },
+      completed: { id: "int_1" },
+      expected: "gemini-3-flash-preview",
+    },
+    {
+      name: "matching completion model",
+      created: { id: "int_1" },
+      completed: { id: "int_1", model: " gemini-3-flash-preview " },
+      expected: "gemini-3-flash-preview",
+    },
+    {
+      name: "different completion model without a creation event",
+      completed: { id: "int_1", model: "gemini-other" },
+      expected: "gemini-other",
+    },
+    {
+      name: "same model on an ID-less creation and completion",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { id: "", model: "gemini-3-flash-preview" },
+      expected: "gemini-3-flash-preview",
+    },
+    {
+      name: "different requested model consistently reported without IDs",
+      created: { id: "", model: "gemini-other" },
+      completed: { model: "gemini-other" },
+      expected: "gemini-other",
+    },
+    {
+      name: "conflicting ID-less model reports",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-other" },
+    },
+    {
+      name: "creation alone supplies a model without IDs",
+      created: { model: "gemini-3-flash-preview" },
+      completed: {},
+    },
+    {
+      name: "completion alone supplies a model without IDs",
+      created: {},
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "ID-less completion without a creation event",
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "creation lacks an ID but completion has one",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { id: "int_1", model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "malformed ID is not a missing ID",
+      created: { id: 42, model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "duplicate ID-less creation",
+      created: { model: "gemini-3-flash-preview" },
+      duplicateCreated: { model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "duplicate ID-less completion",
+      created: { model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+      duplicateCompleted: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "an unrelated creation competes with ID-less evidence",
+      created: { model: "gemini-3-flash-preview" },
+      duplicateCreated: { id: "int_other", model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "missing and blank model reports",
+      created: { id: "int_1" },
+      completed: { id: "int_1", model: " " },
+    },
+    {
+      name: "conflicting model reports for the same interaction",
+      created: { id: "int_1", model: "gemini-3-flash-preview" },
+      completed: { id: "int_1", model: "gemini-other" },
+    },
+    {
+      name: "creation model from an unrelated interaction",
+      created: { id: "int_2", model: "gemini-3-flash-preview" },
+      completed: { id: "int_1" },
+    },
+    {
+      name: "completion model for an unrelated interaction",
+      created: { id: "int_2", model: "gemini-other" },
+      completed: { id: "int_1", model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "creation after completion does not confirm the terminal result",
+      completed: { id: "int_1" },
+      trailingCreated: { id: "int_1", model: "gemini-3-flash-preview" },
+    },
+    {
+      name: "completion lacks an interaction ID",
+      created: { id: "int_1", model: "gemini-3-flash-preview" },
+      completed: { model: "gemini-3-flash-preview" },
+    },
+  ])(
+    "preserves only provider-confirmed models: $name",
+    async ({
+      created,
+      completed,
+      duplicateCreated,
+      duplicateCompleted,
+      expected,
+      trailingCreated,
+    }) => {
+      const events = [
+        ...(created ? [{ event_type: "interaction.created", interaction: created }] : []),
+        ...(duplicateCreated
+          ? [{ event_type: "interaction.created", interaction: duplicateCreated }]
+          : []),
+        { event_type: "step.delta", delta: { type: "text", text: "reply" } },
+        { event_type: "interaction.completed", interaction: { ...completed, status: "completed" } },
+        ...(duplicateCompleted
+          ? [
+              {
+                event_type: "interaction.completed",
+                interaction: { ...duplicateCompleted, status: "completed" },
+              },
+            ]
+          : []),
+        ...(trailingCreated
+          ? [{ event_type: "interaction.created", interaction: trailingCreated }]
+          : []),
+      ];
+      mockSse(events.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""));
+      const model = makeInteractionsModel();
+      const result = await streamGoogleInteractions(model, basicContext, {
+        apiKey: "fixture-plan-token",
+        perUserQuota: true,
+      }).result();
+
+      expect(result).toMatchObject({
+        model: model.id,
+        stopReason: "stop",
+        content: [{ type: "text", text: "reply" }],
+      });
+      if (expected === undefined) {
+        expect(result).not.toHaveProperty("responseModel");
+      } else {
+        expect(result.responseModel).toBe(expected);
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "non-string completion model is not an omission",
+      created: '{"id":"int_1","model":"gemini-3-flash-preview"}',
+      completed: '{"id":"int_1","status":"completed","model":42}',
+    },
+    {
+      name: "non-string creation model invalidates confirmation",
+      created: '{"id":"int_1","model":null}',
+      completed: '{"id":"int_1","status":"completed","model":"gemini-3-flash-preview"}',
+    },
+    {
+      name: "unquoted unsafe integer IDs do not become identities",
+      created: '{"id":9007199254740993,"model":"gemini-3-flash-preview"}',
+      completed: '{"id":9007199254740993,"status":"completed"}',
+    },
+    {
+      name: "matching unsafe integer models do not become model names",
+      created: '{"model":9007199254740993}',
+      completed: '{"status":"completed","model":9007199254740993}',
+    },
+    {
+      name: "quoted numeric-looking IDs are legitimate strings",
+      created: '{"id":"9007199254740993","model":"gemini-3-flash-preview"}',
+      completed: '{"id":"9007199254740993","status":"completed"}',
+      expected: "gemini-3-flash-preview",
+    },
+  ])("validates model confirmation wire types: $name", async ({ created, completed, expected }) => {
+    const frame = (type: string, interaction: string) =>
+      'data: {"event_type":' + JSON.stringify(type) + ',"interaction":' + interaction + "}\n\n";
+    mockSse(
+      frame("interaction.created", created) +
+        'data: {"event_type":"step.delta","delta":{"type":"text","text":"reply"}}\n\n' +
+        frame("interaction.completed", completed),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "fixture-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("stop");
+    if (expected) {
+      expect(result.responseModel).toBe(expected);
+    } else {
+      expect(result).not.toHaveProperty("responseModel");
+    }
+  });
+
+  it("still preserves unsafe integers in tool arguments", async () => {
+    mockSse(
+      'data: {"event_type":"step.start","step":{"type":"function_call","id":"call_1","name":"lookup","arguments":{"id":9007199254740993}}}\n\n' +
+        completedSse(),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "fixture-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("toolUse");
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ type: "toolCall", arguments: { id: "9007199254740993" } }),
+    );
+  });
+
   it("sends plan requests without API billing or device headers and reports zero billed cost", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => sseResponse(completedSse()));
     vi.stubGlobal("fetch", fetchMock);
@@ -96,7 +314,6 @@ describe("google-interactions provider", () => {
       cost: { input: 10, output: 20, cacheRead: 5, cacheWrite: 5 },
       headers: { "X-Goog-Api-Key": "model-key", "x-GOOG-user-project": "model-project" },
     };
-    // The Google wrapper passes perUserQuota through the simple options bag.
     const options = {
       apiKey: "plan-token",
       perUserQuota: true,
@@ -153,7 +370,7 @@ describe("google-interactions provider", () => {
       "fetch",
       vi.fn(
         async () =>
-          new Response("daily limit", {
+          new Response("burst limit", {
             status: 429,
             headers: { "Retry-After": "60" },
           }),
@@ -163,9 +380,219 @@ describe("google-interactions provider", () => {
       apiKey: "plan-token",
       perUserQuota: true,
     }).result();
-    expect(result.errorMessage).toContain("HTTP 429: daily limit");
+    expect(result.errorMessage).toContain("HTTP 429: burst limit");
     expect(result.errorMessage).toContain("Retry-After: 60 seconds");
     expect(result.retryAfterMs).toBe(60_000);
+  });
+
+  it("reads only a bounded prefix of an oversized error body", async () => {
+    const payload = new Uint8Array(1024 * 1024).fill(0x61);
+    let pulled = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= payload.length) {
+          controller.close();
+          return;
+        }
+        const end = Math.min(pulled + 1024, payload.length);
+        controller.enqueue(payload.subarray(pulled, end));
+        pulled = end;
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body, { status: 429, headers: { "Retry-After": "60" } })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(pulled).toBeLessThan(64 * 1024);
+    expect(cancelled).toBe(true);
+    expect(result.errorMessage).toContain("HTTP 429: aaa");
+    expect(result.retryAfterMs).toBe(60_000);
+  });
+
+  it.each([
+    { status: 503, message: "Unavailable", perUserQuota: true, code: "google_plan_unavailable" },
+    {
+      status: 504,
+      message: "Deadline exceeded",
+      perUserQuota: true,
+      code: "google_plan_unavailable",
+    },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: true,
+      code: "google_plan_permission_propagating",
+    },
+    ...[
+      "ACCESS_TOKEN_SCOPE_INSUFFICIENT",
+      "Request had insufficient authentication scopes.",
+      "SERVICE_DISABLED",
+      "OAuth client is not authorized",
+    ].map((detail) => ({
+      status: 403,
+      message: `${detail}. Propagation of the new permission may take a few minutes.`,
+      perUserQuota: true,
+      code: "403",
+    })),
+    { status: 403, message: "Permission denied", perUserQuota: true, code: "403" },
+    { status: 403, message: "Permission may take a few minutes", perUserQuota: true, code: "403" },
+    { status: 401, message: "UNAUTHENTICATED", perUserQuota: true, code: "401" },
+    { status: 503, message: "Unavailable", perUserQuota: false, code: "503" },
+    { status: 504, message: "Deadline exceeded", perUserQuota: false, code: "504" },
+    {
+      status: 403,
+      message: "Propagation of the new permission may take a few minutes.",
+      perUserQuota: false,
+      code: "403",
+    },
+  ])(
+    "attributes opening failures without local replay: %j",
+    async ({ status, message, perUserQuota, code }) => {
+      const fetchMock = vi.fn(async () => Response.json({ error: { message } }, { status }));
+      vi.stubGlobal("fetch", fetchMock);
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(message);
+      expect(result.errorCode).toBe(code);
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: "RATE_LIMIT_EXCEEDED",
+          metadata: { quota_limit: "PlanTokensPerMonth" },
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: "MONTHLY_ALLOWANCE_EXHAUSTED",
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+          violations: [{ quotaMetric: "generativelanguage.googleapis.com/plan_tokens_per_month" }],
+        },
+      ],
+      message: "Request cannot be served.",
+      allowance: true,
+    },
+    {
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+          violations: [{ quotaId: "GenerateRequestsPerMinutePerUser" }],
+        },
+      ],
+      message: "Your monthly allowance is available, but requests are too frequent.",
+      allowance: false,
+    },
+    {
+      details: [],
+      message: "You've reached your monthly Google AI Ultra allowance in third-party apps.",
+      allowance: true,
+    },
+    {
+      details: [],
+      message: "Too many requests.",
+      allowance: false,
+    },
+  ])("classifies structured plan quotas: %j", async ({ details, message, allowance }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error: { code: 429, message, details } }, { status: 429 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe(allowance ? "google_plan_allowance_exhausted" : "429");
+    expect(result.errorType).toBe(allowance ? "usage_limit_reached" : undefined);
+    expect(result.retryAfterMs).toBeUndefined();
+  });
+
+  it.each([
+    { quotaValue: 0, quotaId: "PlanTokensPerMonth" },
+    { quotaValue: "0", quotaId: "GenerateRequestsPerMinutePerUser" },
+  ])("keeps zero quota distinct from spent allowance: %j", async ({ quotaValue, quotaId }) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json(
+          {
+            error: {
+              code: 429,
+              message: "Request cannot be served.",
+              details: [
+                {
+                  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                  metadata: { quota_limit: "PlanTokensPerMonth" },
+                },
+                {
+                  "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+                  violations: [{ quotaId: "PlanTokensPerMonth" }, { quotaId, quotaValue }],
+                },
+              ],
+            },
+          },
+          { status: 429 },
+        ),
+      ),
+    );
+    for (const perUserQuota of [true, false]) {
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "synthetic-token",
+        perUserQuota,
+      }).result();
+      expect(result.stopReason).toBe("error");
+      expect(result.errorCode).toBe(perUserQuota ? "google_plan_not_on_plan" : "429");
+      expect(result.errorType).toBeUndefined();
+    }
+  });
+
+  it.each([
+    {
+      code: "invalid_request",
+      message: "Model gemini-3-flash-preview is not supported for per-user quota requests.",
+    },
+    { code: "failed_precondition", message: "User location is not supported for the API use." },
+    { code: "invalid_request", message: "Unknown request parameter." },
+  ])("does not relabel API-key errors as plan refusals: %j", async (error) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ error }, { status: 400 })),
+    );
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-api-key",
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorCode).toBe("400");
+    expect(result.errorType).toBeUndefined();
   });
 
   it.each(
@@ -411,7 +838,6 @@ describe("google-interactions provider", () => {
     let cancelCalled = false;
     const encoder = new TextEncoder();
 
-    // ReadableStream that delivers a text delta and [DONE], then hangs forever unless cancelled
     const stream = makeStallingStream(
       [
         encoder.encode(
@@ -837,6 +1263,85 @@ describe("google-interactions provider", () => {
     expect(result.errorCode).toBe("gateway_timeout");
   });
 
+  it.each([
+    { status: 503, message: "Unavailable" },
+    { status: 504, message: "Deadline exceeded" },
+    { status: 403, message: "Propagation of the new permission may take a few minutes." },
+  ])("does not stamp plan policy after streaming starts: $status", async ({ status, message }) => {
+    const fetchMock = vi.fn(async () =>
+      sseResponse(
+        `data: ${JSON.stringify({ event_type: "error", error: { code: status, message } })}\n\n`,
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+      apiKey: "synthetic-plan-token",
+      perUserQuota: true,
+    }).result();
+    expect(result.stopReason).toBe("error");
+    expect(result.errorMessage).toContain(message);
+    expect(result.errorCode).not.toEqual(expect.stringMatching(/^google_plan_/));
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(["requires_continuation", "in_progress", "a_future_status"])(
+    "never reports a turn that ended with status %s as complete",
+    async (status) => {
+      mockSse(completedSse({ status }) + "data: [DONE]\n\n");
+
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-api-key",
+      }).result();
+
+      expect(result.stopReason).toBe("error");
+      expect(result.errorMessage).toContain(`status: ${status}`);
+    },
+  );
+
+  it.each([
+    [40, undefined, 40, "available"],
+    [40, 0, 0, "available"],
+    [40, 25, 25, "available"],
+    [0, undefined, 0, "available"],
+    [undefined, undefined, 0, "unavailable"],
+    [undefined, -1, 0, "unavailable"],
+    [undefined, 1.5, 0, "unavailable"],
+  ] as const)(
+    "keeps cumulative cache usage %s when completion reports %s",
+    async (first, final, read, state) => {
+      const step = (usage: Record<string, number>) =>
+        `data: ${JSON.stringify({ event_type: "step.stop", usage })}\n\n`;
+      mockSse(
+        step({
+          total_input_tokens: 100,
+          total_output_tokens: 3,
+          total_tokens: 103,
+          ...(first !== undefined && { total_cached_tokens: first }),
+        }) +
+          step({ total_output_tokens: 10 }) +
+          completedSse({
+            usage: {
+              total_output_tokens: 20,
+              ...(final !== undefined && { total_cached_tokens: final }),
+            },
+          }) +
+          "data: [DONE]\n\n",
+      );
+      const result = await streamGoogleInteractions(makeInteractionsModel(), basicContext, {
+        apiKey: "test-api-key",
+      }).result();
+      expect(result.usage).toMatchObject({
+        input: 100 - read,
+        output: 20,
+        cacheRead: read,
+        totalTokens: 120,
+        cacheTelemetry: { state },
+        usageReport: { state: "available" },
+        contextUsage: { state: "unavailable" },
+      });
+    },
+  );
+
   it.each(["completion", "step.stop"])("maps cumulative %s usage and costs", async (source) => {
     const cumulativeUsage = {
       total_input_tokens: 100,
@@ -910,6 +1415,11 @@ describe("google-interactions provider", () => {
 
   it.each([
     {
+      modelId: "gemini-3.5-flash",
+      reasoning: "medium" as const,
+      expected: { thinking_level: "medium", thinking_summaries: "auto" },
+    },
+    {
       modelId: "gemini-2.5-flash",
       reasoning: "low" as const,
       expected: { thinking_level: "low", thinking_summaries: "auto" },
@@ -954,7 +1464,37 @@ describe("google-interactions provider", () => {
       ).result();
 
       const request = requestJson(fetchMock.mock.calls[0]?.[1]?.body);
+      expect(request).toHaveProperty("model", modelId);
       expect(request).toHaveProperty("generation_config", { ...expected, top_p: 0.4, seed: 7 });
+    },
+  );
+
+  it.each([
+    { reasoning: "xhigh", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
+    { reasoning: "max", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
+    { reasoning: "xhigh", thinkingLevelMap: undefined, expected: "high" },
+  ] as const)(
+    "sends $expected for fixture reasoning=$reasoning map=$thinkingLevelMap",
+    async ({ reasoning, thinkingLevelMap, expected }) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+      await streamSimpleGoogleInteractions(
+        {
+          ...makeInteractionsModel(),
+          id: "fixture-thinking-row",
+          reasoning: true,
+          thinkingLevelMap,
+        },
+        basicContext,
+        { apiKey: "test-api-key", reasoning },
+      ).result();
+
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toHaveProperty(
+        "generation_config.thinking_level",
+        expected,
+      );
     },
   );
 });

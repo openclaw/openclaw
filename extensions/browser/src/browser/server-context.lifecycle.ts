@@ -1,9 +1,3 @@
-/**
- * Per-profile Browser lifecycle actor.
- *
- * Starts and destructive transitions share one settled serial tail. Ordinary
- * Tab/action work stays concurrent; transitions cancel it and wait for settlement.
- */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/logging-core";
@@ -30,7 +24,6 @@ type ProfileLifecycleTerminal = "deleted" | "config-removed";
 
 type ProfileLifecycleActor = {
   controller: AbortController;
-  /** Settled-only tail: failed starts/transitions never poison later work. */
   tail: Promise<void>;
   starts: Map<string, Promise<void>>;
   addressWarmupOnly?: boolean;
@@ -50,7 +43,6 @@ type ProfileTransitionOptions = {
   reason: string;
   terminal?: ProfileLifecycleTerminal;
   closeRelay?: boolean;
-  /** Bridge runtimes must not retire process-global adapters shared by another runtime. */
   closeSharedAdapters?: boolean;
   managedChrome?: "stop" | "release-profile-data";
   exposeReason?: boolean;
@@ -66,9 +58,6 @@ type ProfileLeaseContext = {
   signal: AbortSignal;
 };
 
-// Listeners inherit their creator's leases. Listener paths (the Gateway relay handshake) must
-// enter with `ownership: "lifecycle"`, which ignores inherited leases; caller ownership
-// nests only on the owning operation's await chain.
 const profileLeaseStorage = new AsyncLocalStorage<Map<ProfileRuntimeState, ProfileLeaseContext>>();
 const profileLifecycles = new WeakMap<ProfileRuntimeState, ProfileLifecycleActor>();
 const stoppingBrowserRuntimes = new WeakSet<BrowserServerState>();
@@ -89,7 +78,6 @@ function createProfileLifecycleActor(): ProfileLifecycleActor {
   };
 }
 
-/** Internal lifecycle state stays outside the public Browser runtime API shape. */
 export function getProfileLifecycle(runtime: ProfileRuntimeState): ProfileLifecycleActor {
   let actor = profileLifecycles.get(runtime);
   if (!actor) {
@@ -107,7 +95,6 @@ export function markBrowserRuntimeStopping(state: BrowserServerState): void {
   stoppingBrowserRuntimes.add(state);
 }
 
-/** Internal control flow: an owned unhealthy process needs a destructive fence. */
 export class ProfileRestartRequiredError extends Error {
   constructor() {
     super("Managed browser restart requires a lifecycle transition.");
@@ -154,7 +141,6 @@ function assertProfileCurrent(params: {
   }
 }
 
-/** Allow explicit lifecycle operations to repair a failed cleanup. */
 export function assertProfileLifecycleContext(params: {
   state: BrowserServerState;
   runtime: ProfileRuntimeState;
@@ -169,7 +155,6 @@ function combineSignals(lifecycleSignal: AbortSignal, callerSignal?: AbortSignal
   return AbortSignal.any([lifecycleSignal, callerSignal]);
 }
 
-/** Observe shared lifecycle work without transferring cancellation ownership. */
 export function waitForProfileOperation<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   signal?.throwIfAborted();
   return racePromiseWithAbortSignal(promise, signal, (aborted) =>
@@ -186,7 +171,6 @@ function createLease(actor: ProfileLifecycleActor): () => void {
   };
 }
 
-/** Return the current runtime object; terminal tombstones stay until exact cleanup removes them. */
 export function getOrCreateProfileRuntime(
   state: BrowserServerState,
   profile: ResolvedBrowserProfile,
@@ -201,7 +185,6 @@ export function getOrCreateProfileRuntime(
   return created;
 }
 
-/** Track an exact managed-process handle before it can be adopted or retired. */
 export function registerProfileHandle(
   runtime: ProfileRuntimeState,
   running: RunningChrome,
@@ -215,7 +198,6 @@ export function registerProfileHandle(
   return true;
 }
 
-/** A conflicting explicit mode supersedes only a pending speculative start. */
 export function prepareAddressWarmupForStart(
   state: () => BrowserServerState,
   runtime: ProfileRuntimeState,
@@ -260,7 +242,6 @@ export function observeAddressWarmupPages(
   return actor.addressWarmupOnly;
 }
 
-/** An address edit may launch Chrome, but never close a browser someone has since used. */
 export function scheduleAddressWarmupExpiry(
   state: BrowserServerState,
   runtime: ProfileRuntimeState,
@@ -273,7 +254,6 @@ export function scheduleAddressWarmupExpiry(
     if (!unclaimed()) {
       return;
     }
-    // A human or CDP client can navigate without going through this actor.
     const pages = await readPages().catch(async () => {
       await sleepWithAbort(1_000, undefined, { ref: false });
       return unclaimed() ? await readPages() : null;
@@ -294,7 +274,6 @@ export function scheduleAddressWarmupExpiry(
   }, 30_000).unref();
 }
 
-/** Release only the exact managed-process handle that completed cleanup. */
 export function releaseProfileHandle(runtime: ProfileRuntimeState, running: RunningChrome): void {
   getProfileLifecycle(runtime).handles.delete(running);
   if (runtime.running === running) {
@@ -302,7 +281,6 @@ export function releaseProfileHandle(runtime: ProfileRuntimeState, running: Runn
   }
 }
 
-/** Check the captured lifecycle signal at resource effect boundaries. */
 export function isProfileOperationCurrent(params: {
   state: BrowserServerState;
   runtime: ProfileRuntimeState;
@@ -317,17 +295,10 @@ export function isProfileOperationCurrent(params: {
   );
 }
 
-/**
- * Run ordinary profile work under a concurrent settlement lease.
- *
- * Passing the current lifecycle signal denotes nested work already covered by
- * an outer lease; this avoids self-deadlock while preserving cancellation.
- */
 export async function withProfileOperationLease<T>(params: {
   state: BrowserServerState;
   runtime: ProfileRuntimeState;
   signal?: AbortSignal;
-  /** Shared producers belong to the lifecycle, never to their first caller. */
   ownership?: "caller" | "lifecycle";
   run: (signal: AbortSignal) => Promise<T>;
   commit?: (result: T) => void | Promise<void>;
@@ -367,9 +338,6 @@ export async function withProfileOperationLease<T>(params: {
     const result = await profileLeaseStorage.run(leases, async () => await params.run(signal));
     signal.throwIfAborted();
     assertProfileCurrent(params);
-    // This assertion is the operation's linearization point. Once admitted,
-    // an async persistent commit keeps its lease until complete; a later
-    // reset/delete/stop drains behind it instead of partially cancelling it.
     await params.commit?.(result);
     return result;
   } finally {
@@ -377,7 +345,6 @@ export async function withProfileOperationLease<T>(params: {
   }
 }
 
-/** Queue one lifecycle-owned start, coalescing callers with the same start key. */
 export function enqueueProfileStart(params: {
   state: BrowserServerState;
   runtime: ProfileRuntimeState;
@@ -430,10 +397,6 @@ function capturePlaywrightRetirement(
   return retirement;
 }
 
-/**
- * Synchronously cancel current work, eagerly begin owned adapter
- * teardown, then serialize exact-handle cleanup behind older starts and leases.
- */
 export function beginProfileTransition(
   params: ProfileTransitionOptions,
 ): Promise<ProfileTransitionResult> {
@@ -457,7 +420,6 @@ export function beginProfileTransition(
   if (params.terminal) {
     actor.terminal = params.terminal;
   }
-  // Every successor owns the visible transition slot, including clearing it.
   actor.transitionReason = params.exposeReason ? params.reason : null;
   const closeSharedAdapters = params.closeSharedAdapters !== false;
   const usesChromeMcp = getBrowserProfileCapabilities(ownerProfile).usesChromeMcp;
@@ -477,7 +439,6 @@ export function beginProfileTransition(
   };
   captureRelay();
 
-  // Start closing MCP before waiting for a start, lease, or older transition.
   const eagerMcpClose =
     closeSharedAdapters && usesChromeMcp
       ? (getChromeMcpModule
@@ -501,8 +462,6 @@ export function beginProfileTransition(
         }
         let firstError: Error | undefined;
         const cleanupActor = getProfileLifecycle(runtime);
-        // `running` remains part of the public runtime shape. Include handles
-        // installed by older callers that predate lifecycle registration.
         const managedHandles = new Set(cleanupActor.handles);
         if (runtime.running) {
           managedHandles.add(runtime.running);
@@ -557,9 +516,13 @@ export function beginProfileTransition(
         if (managedChrome) {
           const { mode, profile, resolved } = managedChrome;
           const result = await stopOwnedOpenClawChrome(resolved, profile);
-          if (mode === "release-profile-data" && result.status === "unverified") {
+          if (result.status === "unverified") {
+            const operation =
+              mode === "stop"
+                ? `stop browser profile "${profile.name}"`
+                : `release browser profile "${profile.name}" data`;
             throw new BrowserProfileUnavailableError(
-              `Cannot release browser profile "${profile.name}" data: ${result.reason}. Close that browser and retry.`,
+              `Cannot ${operation}: ${result.reason}. Close that browser and retry.`,
             );
           }
           stopped = result.status === "stopped" || stopped;
@@ -569,9 +532,6 @@ export function beginProfileTransition(
         actor.blockedReason = null;
         return { stopped };
       };
-      // Drain actor starts and leases before taking the cross-runtime lock:
-      // pending work can itself need it. Once cleanup enters, hold the lock
-      // through resource drains and afterCleanup, including nested stopOwned.
       return managedChrome
         ? await withChromeProfileLifecycleLock(ownerProfile.name, cleanup)
         : await cleanup();

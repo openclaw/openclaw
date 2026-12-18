@@ -1,5 +1,3 @@
-// Keep the shipped single-bar forms and the doubled full-width form observed
-// in provider output identical across tool recovery and visible-text filtering.
 export const DEEPSEEK_DSML_MARKERS = ["|", "｜", "｜｜"].flatMap((bar) => [
   `${bar}DSML${bar}`,
   `${bar}DSML${bar} `,

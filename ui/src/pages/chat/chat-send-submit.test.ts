@@ -1,11 +1,18 @@
 // @vitest-environment node
+import { setImmediate as afterMicrotasks } from "node:timers/promises";
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core/expect";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { setDictationAudioEnabled } from "../../app/settings.ts";
+import * as dialogs from "../../components/confirm-dialog.ts";
+import { i18n } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import { publishMcpAppContext } from "../../lib/mcp-app-context.ts";
 import * as toast from "../../lib/toast.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
@@ -14,28 +21,568 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { trackDictationTurn } from "./chat-dictation-recovery.ts";
+import { createDictationAudio } from "./chat-dictation.test-support.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
   createBrowserAnnotationAttachment,
   createImmediateCommandHost,
+  expectRequestCounts,
   findChatSendPayload,
   makeChatHost,
 } from "./chat-host.test-support.ts";
-import { retryQueuedChatMessage, resumeStoredChatOutboxes } from "./chat-send-actions.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { createChatPaneRunRecoveryActions } from "./chat-pane-run-recovery.ts";
+import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
+import {
+  moveQueuedChatMessage,
+  retryQueuedChatMessage,
+  resumeStoredChatOutboxes,
+} from "./chat-send-actions.ts";
+import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { createChatWorkContextAttachment } from "./components/chat-work-context-attachment.ts";
 import { getChatSessionProjection } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
+import {
+  beginQueuedMessageEdit,
+  cancelQueuedMessageEdit,
+  updateQueuedMessageEdit,
+} from "./queued-message-edit.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 
 useChatSendBrowserFixture();
 
+function publishAppContext(host: ChatHost) {
+  publishMcpAppContext(expectDefined(host.client, "recovery client"), {
+    viewId: "app-view",
+    sessionKey: host.sessionKey,
+    title: "Changed app context",
+    state: {
+      updateId: "changed-app",
+      content: [{ type: "resource_link", name: "Changed app", uri: "https://example.test/app" }],
+    },
+  });
+}
+
+it.each(["app", "work", "resume"])(
+  "sends dictated text once with %s context instead of audio",
+  async (kind) => {
+    const dictationAudio = createDictationAudio();
+    const workContext = { page: "workboard", title: "Welcome email" };
+    const host = makeChatHost({
+      chatMessage: "Keep these words",
+      currentSessionId: "session-a",
+      getWorkContext: () => (kind === "work" ? workContext : undefined),
+      requestHandlers: {
+        "chat.dictationSupport": { supported: true },
+        "chat.send": { status: "started" },
+      },
+    });
+    if (kind === "app") {
+      publishAppContext(host);
+    }
+    if (kind === "resume") {
+      host.reconnectResumeSessionId = "session-a";
+    }
+    await handleSendChat(host, undefined, {
+      dictationAudio,
+    });
+    expectRequestCounts(host.request, { "chat.send": 1, "chat.dictationSupport": 0 });
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe("Keep these words");
+    expect(payload).not.toHaveProperty("dictationAudio");
+    if (kind === "resume") {
+      expect(payload).toMatchObject({ sessionId: "session-a", __controlUiReconnectResume: true });
+      expect(host.reconnectResumeSessionId).toBeNull();
+    } else if (kind === "app") {
+      expect(payload.appContext).toEqual([
+        { title: "Changed app", uri: "https://example.test/app" },
+      ]);
+    } else {
+      expect(payload.workContext).toMatchObject(workContext);
+    }
+  },
+);
+
+async function holdDictationPreflight(onHandoff?: (host: ChatHost) => void) {
+  const dictationAudio = createDictationAudio();
+  const support = createDeferred<{ supported: boolean; maxRequestBytes?: number }>();
+  const send = vi.fn().mockResolvedValue({ status: "started" });
+  const sessionKey = "agent:main:dictation-preflight";
+  const sessionId = "idle-session";
+  const row = { key: sessionKey, sessionId, kind: "direct", updatedAt: 1, hasActiveRun: false };
+  const host = makeChatHost({
+    sessionKey,
+    currentSessionId: sessionId,
+    chatMessage: "Keep these words",
+    requestHandlers: {
+      "chat.dictationSupport": support.promise,
+      "chat.history": { sessionId, messages: [], sessionInfo: row },
+      "chat.send": send,
+    },
+  });
+  const submitting = handleSendChat(host, undefined, {
+    dictationAudio,
+    onOutboxAdmitted: () => {
+      if (onHandoff) {
+        queueMicrotask(() => onHandoff(host));
+      }
+    },
+  });
+  await vi.waitFor(() => expectRequestCounts(host.request, { "chat.dictationSupport": 1 }));
+  await resumeStoredChatOutboxes(host, {
+    type: "event",
+    event: "sessions.changed",
+    payload: { sessionKey, ...row },
+  });
+  expect(send).not.toHaveBeenCalled();
+  const item = expectDefined(host.chatQueue[0], "pending transcript");
+  async function release(supported: boolean, maxRequestBytes?: number) {
+    support.resolve({ supported, maxRequestBytes });
+    await submitting;
+    expect(chatOutboxOwner(host).admissions.has({ sessionKey, agentId: item.agentId })).toBe(false);
+  }
+  return { host, item, send, dictationAudio, release };
+}
+
+it.each(["supported", "unsupported", "quota"])(
+  "holds the transcript through session updates during dictation preflight: %s",
+  async (mode) => {
+    const { host, send, release } = await holdDictationPreflight();
+    if (mode === "quota") {
+      vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+        throw new DOMException("quota exceeded", "QuotaExceededError");
+      });
+    }
+    await release(mode === "supported");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(findChatSendPayload(host).dictationAudio).toEqual(
+      mode === "supported" ? { wavBase64: "clip" } : undefined,
+    );
+    await resumeStoredChatOutboxes(host);
+    expect(send).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["error", "ok"])(
+  "resumes a waiting text successor after a terminal dictation acknowledgement: %s",
+  async (status) => {
+    const { host, item, send, release } = await holdDictationPreflight();
+    send.mockResolvedValueOnce({ status }).mockResolvedValue({ status: "ok" });
+    host.chatMessage = "Next message";
+    await handleSendChat(host);
+    expect(send).not.toHaveBeenCalled();
+    await release(true);
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+    expect(send.mock.calls.map(([p]) => [p.message, Boolean(p.dictationAudio)])).toEqual([
+      [item.text, true],
+      ["Next message", false],
+    ]);
+    expect(host.chatMessage).toBe(status === "error" ? item.text : "");
+  },
+);
+
+it("resumes the original chat's text successor after leaving during dictation preflight", async () => {
+  const { host, send, release } = await holdDictationPreflight();
+  const sessionKey = host.sessionKey;
+  send.mockResolvedValue({ status: "ok" });
+  host.chatMessage = "Follow-up";
+  await handleSendChat(host);
+  expect(send).not.toHaveBeenCalled();
+  host.sessionKey = "agent:main:elsewhere";
+  host.currentSessionId = "other";
+  host.chatMessage = "Different draft";
+  chatOutboxOwner(host).syncHost(host);
+  await release(true);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  expect(send.mock.calls[0]?.[0]).toMatchObject({ sessionKey, message: "Follow-up" });
+  expect(send.mock.calls[0]?.[0]).not.toHaveProperty("dictationAudio");
+  expect(host.chatMessage).toBe("Different draft");
+});
+
+function movePeerAhead(host: ChatHost) {
+  const item = expectDefined(host.chatQueue[0], "pending recording");
+  const owner = chatOutboxOwner(host);
+  const scope = { sessionKey: host.sessionKey, agentId: item.agentId };
+  owner.keep(
+    host,
+    scope,
+    {
+      ...item,
+      id: "peer",
+      sendRunId: "other",
+      text: "Other",
+      createdAt: item.createdAt + 10,
+      orderKey: undefined,
+    },
+    true,
+  );
+  expect(moveQueuedChatMessage(host, "peer", item.id)).toBe("moved");
+  const position = owner.locate(host, item.id)?.item.orderKey;
+  expect(position).not.toBe(item.orderKey);
+  return position;
+}
+
+it.each(["support", "handoff"])(
+  "drains connected dictation in the new order after moving during %s",
+  async (phase) => {
+    const { host, item, send, release } = await holdDictationPreflight(
+      phase === "handoff" ? movePeerAhead : undefined,
+    );
+    if (phase === "support") {
+      movePeerAhead(host);
+    }
+    send.mockResolvedValue({ status: "ok" });
+    await release(true);
+    await resumeStoredChatOutboxes(host);
+    expect(host.chatMessage).toBe("");
+    expect(host.chatError).toBeNull();
+    expect(send.mock.calls.map(([payload]) => payload.message)).toEqual(["Other", item.text]);
+    expect(send.mock.calls.every(([payload]) => !payload.dictationAudio)).toBe(true);
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
+it("keeps a reordered recording interrupted until a deliberate retry", async () => {
+  const { host, item, send, release } = await holdDictationPreflight();
+  const owner = chatOutboxOwner(host);
+  const position = movePeerAhead(host);
+  host.chatMessage = "Newer draft";
+  host.connected = false;
+  host.connectionEpoch++;
+  markQueuedChatSendsWaitingForReconnect(host);
+  await release(true);
+  expect(owner.locate(host, item.id)?.item).toMatchObject({
+    orderKey: position,
+    sendState: "failed",
+  });
+  owner.remove(host, "peer", { discard: true });
+  host.connected = true;
+  await resumeStoredChatOutboxes(host);
+  expect(send).not.toHaveBeenCalled();
+  expect(host.chatMessage).toBe("Newer draft");
+  await retryQueuedChatMessage(host, item.id, { source: "user" });
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
+});
+
+it.each([
+  ["support", "blank"],
+  ["support", "new draft"],
+  ["support", "other session"],
+  ["handoff", "blank"],
+  ["handoff", "new draft"],
+] as const)(
+  "recovers dictation interrupted during %s without sending into a stale composer: %s",
+  async (phase, mode) => {
+    const interrupt = (host: ChatHost) => {
+      if (mode === "other session") {
+        host.sessionKey = "agent:main:other";
+      } else {
+        host.connected = false;
+        host.connectionEpoch++;
+        markQueuedChatSendsWaitingForReconnect(host);
+      }
+      if (mode !== "blank") {
+        host.chatMessage = "A newer draft";
+      }
+    };
+    const { host, item, send, release } = await holdDictationPreflight(
+      phase === "handoff" ? interrupt : undefined,
+    );
+    if (phase === "support") {
+      interrupt(host);
+    }
+    await release(true);
+    host.connected = true;
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    const retained = chatOutboxOwner(host).locate(host, item.id)?.item;
+    if (mode === "blank") {
+      expect(host.chatMessage).toBe(item.text);
+      expect(retained).toBeUndefined();
+    } else {
+      expect(host.chatMessage).toBe("A newer draft");
+      expect(retained).toMatchObject({
+        sessionKey: item.sessionKey,
+        text: item.text,
+        sendState: "failed",
+      });
+    }
+  },
+);
+
+it.each(["support", "handoff"])(
+  "never sends a recording into a replacement session during %s",
+  async (phase) => {
+    const replace = (host: ChatHost) => {
+      host.currentSessionId = "replacement";
+      host.chatDisplayedLeafEntryId = null;
+      host.chatMessage = "Replacement draft";
+    };
+    const { host, send, release } = await holdDictationPreflight(
+      phase === "handoff" ? replace : undefined,
+    );
+    if (phase === "support") {
+      replace(host);
+    }
+    await release(true);
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(host.chatMessage).toBe("Replacement draft");
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
+async function expectRetiredDictation({
+  host,
+  send,
+  dictationAudio,
+}: Awaited<ReturnType<typeof holdDictationPreflight>>) {
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(dictationAudio.available).toBe(false);
+  expect(host.chatQueue).toEqual([]);
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+  expect(host.chatError).toBeNull();
+  await resumeStoredChatOutboxes(host);
+  expect(send).toHaveBeenCalledTimes(1);
+}
+
+it.each([false, true])(
+  "keeps the same edit rules when the editor opens during delivery setup (changed %s)",
+  async (changed) => {
+    const opened = createDeferred();
+    const pending = await holdDictationPreflight((pane) => {
+      const row = expectDefined(pane.chatQueue[0], "queued dictation");
+      expect(beginQueuedMessageEdit(pane, row.id)).toBe("started");
+      if (changed) {
+        expect(updateQueuedMessageEdit(pane, row.text)).toBe(true);
+      }
+      opened.resolve();
+    });
+    const { host, send, release } = pending;
+    const settled = release(true);
+    await opened.promise;
+    await afterMicrotasks();
+    expect(send).not.toHaveBeenCalled();
+    expect(cancelQueuedMessageEdit(host)).toBe(true);
+    await settled;
+    await resumeStoredChatOutboxes(host);
+    await expectRetiredDictation(pending);
+    expect(findChatSendPayload(host).dictationAudio).toEqual(
+      changed ? undefined : { wavBase64: "clip" },
+    );
+  },
+);
+
+describe.each(["cancel", "submit"])("queued editor %s", (action) => {
+  describe.each(["before", "after"])("support resolves %s editor closes", (order) => {
+    it.each(["changed", "identical", "untouched", "unsupported"])(
+      "sends the selected transcript once: %s",
+      async (mode) => {
+        const pending = await holdDictationPreflight();
+        const { host, item, send, dictationAudio, release } = pending;
+        expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+        if (mode === "changed" || mode === "identical") {
+          expect(updateQueuedMessageEdit(host, mode === "identical" ? item.text : "Changed")).toBe(
+            true,
+          );
+          expect(dictationAudio.available).toBe(false);
+        }
+        const supported = mode !== "unsupported";
+        const settled = order === "before" ? release(supported) : undefined;
+        if (settled && mode !== "untouched") {
+          await settled;
+        } else {
+          await afterMicrotasks();
+        }
+        await resumeStoredChatOutboxes(host);
+        expect(send).not.toHaveBeenCalled();
+        const edited = action === "submit" && mode === "changed";
+        if (action === "cancel") {
+          expect(cancelQueuedMessageEdit(host)).toBe(true);
+        } else {
+          await handleSendChat(host, edited ? "Changed" : item.text, {
+            resumeQueuedMessageEditId: item.id,
+          });
+        }
+        await (settled ?? release(supported));
+        if (action === "cancel") {
+          await resumeStoredChatOutboxes(host);
+        }
+        await expectRetiredDictation(pending);
+        const payload = findChatSendPayload(host);
+        expect(payload.message).toBe(edited ? "Changed" : item.text);
+        if (mode === "untouched") {
+          expect(payload.dictationAudio).toEqual({ wavBase64: "clip" });
+        } else {
+          expect(payload).not.toHaveProperty("dictationAudio");
+        }
+      },
+    );
+  });
+});
+
+it.each(["save edit", "save after reconnect", "keep draft", "send text"])(
+  "respects a queued editor already open when a size limit arrives: %s",
+  async (action) => {
+    const choice = vi.spyOn(dialogs, "showConfirmDialog").mockResolvedValue(action === "send text");
+    onTestFinished(() => choice.mockRestore());
+    const pending = await holdDictationPreflight();
+    const { host, item, send, release } = pending;
+    expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+    const settled = release(true, 4);
+    await afterMicrotasks();
+    expect(choice).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(pending.dictationAudio.available).toBe(false);
+    if (action === "save after reconnect") {
+      host.connected = false;
+      host.connectionEpoch++;
+      markQueuedChatSendsWaitingForReconnect(host);
+      await settled;
+      host.connected = true;
+      await resumeStoredChatOutboxes(host);
+      expect(send).not.toHaveBeenCalled();
+    }
+    const save = action === "save edit" || action === "save after reconnect";
+    if (save) {
+      expect(updateQueuedMessageEdit(host, "Use these words")).toBe(true);
+      await handleSendChat(host, "Use these words", { resumeQueuedMessageEditId: item.id });
+    } else {
+      expect(cancelQueuedMessageEdit(host)).toBe(true);
+    }
+    await settled;
+    await resumeStoredChatOutboxes(host);
+    expect(choice).toHaveBeenCalledTimes(save ? 0 : 1);
+    expect(host.chatQueuedEdit).toBeNull();
+    if (action === "keep draft") {
+      expect(send).not.toHaveBeenCalled();
+      expect(host.chatMessage).toBe(item.text);
+      expect(host.chatQueue).toEqual([]);
+      return;
+    }
+    await expectRetiredDictation(pending);
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe(save ? "Use these words" : item.text);
+    expect(payload).not.toHaveProperty("dictationAudio");
+  },
+);
+
+it.each(["pending", "supported", "unsupported", "edited", "revoked"])(
+  "requires explicit text retry after reconnect and edit cancellation: %s",
+  async (mode) => {
+    const pending = await holdDictationPreflight();
+    const { host, item, send, dictationAudio, release } = pending;
+    expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+    if (mode === "edited") {
+      expect(updateQueuedMessageEdit(host, "Changed")).toBe(true);
+    }
+    const settled = mode === "pending" ? undefined : release(mode !== "unsupported");
+    await afterMicrotasks();
+    if (mode === "revoked") {
+      setDictationAudioEnabled(false);
+      await afterMicrotasks();
+    }
+    host.connected = false;
+    host.connectionEpoch++;
+    markQueuedChatSendsWaitingForReconnect(host);
+    expect(dictationAudio.available).toBe(false);
+    const draft = mode === "pending" ? "" : "A newer draft";
+    host.chatMessage = draft;
+    await (settled ?? release(true));
+    host.connected = true;
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(cancelQueuedMessageEdit(host)).toBe(true);
+    await resumeStoredChatOutboxes(host);
+    expect(send).not.toHaveBeenCalled();
+    expect(host.chatQueue).toMatchObject([
+      {
+        id: item.id,
+        text: item.text,
+        sendState: "failed",
+        sendError: expect.stringContaining("again as text"),
+      },
+    ]);
+    await retryQueuedChatMessage(host, item.id, { source: "user" });
+    expect(host.chatMessage).toBe(draft);
+    await expectRetiredDictation(pending);
+    expect(findChatSendPayload(host).message).toBe(item.text);
+    expect(findChatSendPayload(host)).not.toHaveProperty("dictationAudio");
+  },
+);
+
+it("recovers each outstanding dictation independently after returning to its chat", () => {
+  const host = makeChatHost({ chatMessage: "", sessionKey: "agent:main:a" });
+  const first = trackDictationTurn(host, "client-a", host.sessionKey, undefined, "Draft A");
+  host.sessionKey = "agent:main:b";
+  const second = trackDictationTurn(host, "client-b", host.sessionKey, undefined, "Draft B");
+  second("accepted-b");
+  first("accepted-a");
+  for (const id of ["a", "b"]) {
+    host.sessionKey = `agent:main:${id}`;
+    host.chatMessage = "";
+    reconcileChatRunLifecycle(host, { runId: `client-${id}`, outcome: "interrupted" });
+    expect(host.chatMessage).toBe("");
+    reconcileChatRunLifecycle(host, { runId: `accepted-${id}`, outcome: "interrupted" });
+    expect(host.chatMessage).toBe(`Draft ${id.toUpperCase()}`);
+    expect(host.chatError).toContain("again as text");
+  }
+});
+
+it.each(["rejected", "uncertain", "provider"])(
+  "keeps %s dictation out of the outbox and retries only as text",
+  async (failure) => {
+    const dictationAudio = createDictationAudio();
+    const send = vi.fn().mockResolvedValue({ status: "started" });
+    if (failure === "uncertain") {
+      send.mockRejectedValueOnce(
+        new GatewayProtocolRequestTimeoutError({
+          method: "chat.send",
+          timeoutMs: 30000,
+          requestSent: true,
+        }),
+      );
+    } else if (failure === "rejected") {
+      send.mockResolvedValueOnce({ status: "error" });
+    }
+    const host = makeChatHost({
+      chatMessage: "Keep these words",
+      requestHandlers: { "chat.dictationSupport": { supported: true }, "chat.send": send },
+    });
+    await handleSendChat(host, undefined, {
+      dictationAudio,
+    });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ dictationAudio: { wavBase64: "clip" } }),
+    );
+    if (failure === "provider") {
+      handleChatGatewayEvent(host, {
+        sessionKey: host.sessionKey,
+        runId: String(findChatSendPayload(host).idempotencyKey),
+        state: "error",
+        errorMessage: "Provider rejected audio",
+      });
+    }
+    expect(host.chatMessage).toBe("Keep these words");
+    expect(host.chatError).toContain("again as text");
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    await handleSendChat(host);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.[0]).not.toHaveProperty("dictationAudio");
+  },
+);
+
 describe("attachment frame admission", () => {
+  const sizeLimitError =
+    "The attachments exceed the size limit (brief.pdf). Use smaller files or send fewer at once if each fits on its own.";
   const frameLimitedHello = (maxPayload: number) => ({
     ...sessionMutationGatewayHello(),
     policy: { maxPayload, attachments: { maxBytes: 100, maxImageBytes: 100 } },
@@ -67,11 +614,7 @@ describe("attachment frame admission", () => {
 
       expect(await handleSendChat(host)).toBeUndefined();
 
-      expect(host.request).not.toHaveBeenCalledWith(
-        "chat.send",
-        expect.anything(),
-        expect.anything(),
-      );
+      expectRequestCounts(host.request, { "chat.send": 0 });
       expect(host.chatMessage).toBe(message);
       expect(host.chatMentions).toEqual(mentions);
       expect(host.chatReplyTarget).toEqual(replyTarget);
@@ -81,7 +624,7 @@ describe("attachment frame admission", () => {
       expect(listStoredChatOutboxes(host)).toEqual([]);
       expect(showToast).toHaveBeenCalledExactlyOnceWith({
         severity: "error",
-        message: "Too large to send: brief.pdf",
+        message: sizeLimitError,
       });
     },
   );
@@ -113,28 +656,20 @@ describe("attachment frame admission", () => {
     const expectedRow = {
       id: original.id,
       sendState: "failed",
-      sendError: "Too large to send: brief.pdf",
+      sendError: sizeLimitError,
       sendAttempts: 0,
       attachmentPayload: original.attachmentPayload,
     };
 
     await resumeStoredChatOutboxes(restored);
 
-    expect(source.request).not.toHaveBeenCalledWith(
-      "chat.send",
-      expect.anything(),
-      expect.anything(),
-    );
+    expectRequestCounts(source.request, { "chat.send": 0 });
     expect(listStoredChatOutboxes(restored)[0]?.queue[0]).toMatchObject(expectedRow);
-    expect(restored.chatError).toBe("Too large to send: brief.pdf");
+    expect(restored.chatError).toBe(sizeLimitError);
 
-    await retryQueuedChatMessage(restored, original.id);
+    await retryQueuedChatMessage(restored, original.id, { source: "user" });
 
-    expect(source.request).not.toHaveBeenCalledWith(
-      "chat.send",
-      expect.anything(),
-      expect.anything(),
-    );
+    expectRequestCounts(source.request, { "chat.send": 0 });
     const failed = queuedAttachmentBatch(restored);
     expect(failed).toMatchObject(expectedRow);
     const hydrated = await prepareOutboxPayload(restored, failed);
@@ -147,6 +682,69 @@ describe("attachment frame admission", () => {
 
 describe("structured Goal admission", () => {
   const intent = { kind: "session-goal-start", version: 1, issuedAtMs: 1_788_000_000_000 } as const;
+
+  it.each([undefined, { id: " goal-a ", updatedAt: -1.5 }])(
+    "durably restores an attachment-backed Goal intent with precondition %j",
+    async (expectedCompletedGoal) => {
+      const captured = { ...intent, ...(expectedCompletedGoal ? { expectedCompletedGoal } : {}) };
+      const send = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new GatewayProtocolRequestTimeoutError({
+            method: "chat.send",
+            timeoutMs: 30_000,
+            requestSent: true,
+          }),
+        )
+        .mockResolvedValue({ status: "started" });
+      const attachment = createStagedAttachment("guarded-goal-file");
+      const source = makeChatHost({
+        chatMessage: "Keep this guarded objective",
+        chatAttachments: [attachment],
+        currentSessionId: "incarnation-a",
+        requestHandlers: { "chat.send": send },
+      });
+      await handleSendChat(source, undefined, { intent: captured });
+      expect(send).toHaveBeenCalledTimes(1);
+      const stored = expectDefined(listStoredChatOutboxes(source)[0]?.queue[0], "durable Goal row");
+      expect(stored).toMatchObject({ intent: captured, sendState: "waiting-reconnect" });
+      expect(stored?.attachmentPayload).toBeDefined();
+      reloadChatDocumentStorage([attachment]);
+      const restored = makeChatHost({ client: source.client, currentSessionId: "incarnation-a" });
+      await resumeStoredChatOutboxes(restored);
+      await retryQueuedChatMessage(restored, stored.id, { source: "user" });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({
+        intent: captured,
+        message: "Keep this guarded objective",
+        idempotencyKey: send.mock.calls[0]?.[0].idempotencyKey,
+        attachments: [expect.objectContaining({ fileName: "brief.pdf" })],
+      });
+      expect(listStoredChatOutboxes(restored)).toEqual([]);
+    },
+  );
+
+  it.each([
+    { unexpected: true },
+    { expectedCompletedGoal: null },
+    { expectedCompletedGoal: [] },
+    { expectedCompletedGoal: { id: "g" } },
+    { expectedCompletedGoal: { updatedAt: 1 } },
+    { expectedCompletedGoal: { id: "", updatedAt: 1 } },
+    { expectedCompletedGoal: { id: 1, updatedAt: 1 } },
+    { expectedCompletedGoal: { id: "g", updatedAt: "1" } },
+    { expectedCompletedGoal: { id: "g", updatedAt: Infinity } },
+    { expectedCompletedGoal: { id: "g", updatedAt: 1, status: "complete" } },
+  ])("rejects malformed stored Goal metadata %j without dropping its intent", (metadata) => {
+    expect(
+      normalizeStoredQueueItem({
+        id: "bad",
+        text: "Guarded objective",
+        createdAt: 1,
+        intent: { ...intent, ...metadata },
+      }),
+    ).toBeNull();
+  });
 
   it("keeps an idle Goal behind an older queued message", async () => {
     const host = makeChatHost({
@@ -263,7 +861,6 @@ describe("structured Goal admission", () => {
     expect(host.chatMessage).toBe("Start this exactly once");
     expect(host.chatGoalDraftMode).toBe(goalMode);
 
-    // Restored outboxes retry an already minted request; they must not mint another run.
     reject = false;
     host.chatGoalDraftMode = null;
     host.chatMessage = "A separate conversation draft";
@@ -279,7 +876,6 @@ describe("structured Goal admission", () => {
       sendState: "failed" as const,
       sessionKey: host.sessionKey,
     };
-    // The same browser persistence owner used on reconnect restores this immutable row.
     const { admitQueuedMessageForSession } =
       await import("./chat-outbox-admission.test-support.ts");
     expect(
@@ -287,7 +883,7 @@ describe("structured Goal admission", () => {
     ).toBe(true);
     host.currentSessionId = "incarnation-b";
     host.chatDisplayedLeafEntryId = "leaf-b";
-    await retryQueuedChatMessage(host, queued.id);
+    await retryQueuedChatMessage(host, queued.id, { source: "user" });
     const requests = host.request.mock.calls.filter(([method]) => method === "chat.send");
     expect(requests).toHaveLength(2);
     expect(requests[1]?.[1]).toEqual(original);
@@ -395,7 +991,124 @@ describe("reply submission", () => {
   );
 });
 
+describe("failure recovery submission", () => {
+  it.each([
+    { locale: "en", messageId: "quoted-message", text: "Quoted reply without a transcript ID" },
+    {
+      locale: "es",
+      messageId: "stored-message",
+      sourceMessageId: "stored-source",
+      text: "A different selected reply",
+    },
+  ] as const)(
+    "keeps the retry payload independent of $locale and $messageId",
+    async ({ locale, ...reply }) => {
+      onTestFinished(() => i18n.setLocale("en"));
+      await i18n.setLocale(locale);
+      expect(i18n.getLocale()).toBe(locale);
+      const context = {
+        page: "chat",
+        title: "Changed ambient work",
+        sessionKey: "agent:main:work",
+      };
+      const host = makeChatHost({
+        chatMessage: "Keep this unrelated draft",
+        chatReplyTarget: reply,
+        getWorkContext: () => context,
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      publishAppContext(host);
+      const submit = vi.fn(async (message?: string, options?: ChatSendSubmitOptions) => {
+        await handleSendChat(host, message, options);
+      });
+      const actions = createChatPaneRunRecoveryActions(
+        Object.assign(host, { handleSendChat: submit }),
+        {
+          canSend: true,
+          isCurrent: () => true,
+          latestFailedRunId: () => "failed-run",
+          readConfirmedModel: () => ({ modelProvider: "fixture", model: "model" }),
+        },
+      );
+
+      actions.onRetryRun?.("failed-run");
+      expect(submit).toHaveBeenCalledOnce();
+      await submit.mock.results[0]?.value;
+
+      const request = findChatSendPayload(host);
+      expect(request.message).toBe(
+        "Continue from where you stopped. Check which actions already completed before retrying anything.",
+      );
+      expect(request.idempotencyKey).toBe("retry:failed-run");
+      expect(request).not.toHaveProperty("replyToId");
+      expect(request).not.toHaveProperty("workContext");
+      expect(request).not.toHaveProperty("appContext");
+      expect(host.chatMessage).toBe("Keep this unrelated draft");
+      expect(host.chatReplyTarget).toEqual(reply);
+    },
+  );
+  it("retains app context for ordinary sends", async () => {
+    const ordinary = makeChatHost({
+      chatMessage: "Send the ordinary draft",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    publishAppContext(ordinary);
+    await handleSendChat(ordinary);
+    expect(findChatSendPayload(ordinary).appContext).toEqual([
+      { title: "Changed app", uri: "https://example.test/app" },
+    ]);
+  });
+});
+
 describe("Home work context admission", () => {
+  it.each([
+    ["a Goal", "Draft the welcome email", true],
+    ["!status", "!status", false],
+    ["an unknown command", "/review-this", false],
+  ])(
+    "keeps an attached plugin reference after %s, which carries no context",
+    async (_, text, goal) => {
+      const reference = createChatWorkContextAttachment({
+        page: "workboard",
+        title: "Welcome email",
+      });
+      const host = makeChatHost({
+        chatMessage: text,
+        chatAttachments: [reference],
+        requestHandlers: { "chat.send": { status: "started" } },
+      });
+      await handleSendChat(
+        host,
+        undefined,
+        goal ? { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } } : undefined,
+      );
+      expect(findChatSendPayload(host)).not.toHaveProperty("workContext");
+      expect(host.chatAttachments).toEqual([reference]);
+    },
+  );
+
+  it("sends an attached plugin reference once as work context, never as a file", async () => {
+    const card = { page: "workboard", title: "Welcome email", detail: { cardId: "card-1" } };
+    const host = makeChatHost({
+      chatMessage: "Draft a reply",
+      chatAttachments: [createChatWorkContextAttachment(card)],
+      getWorkContext: () => undefined,
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    await handleSendChat(host);
+    expect(findChatSendPayload(host)).toMatchObject({
+      message: "Draft a reply",
+      workContext: card,
+    });
+    expect(findChatSendPayload(host).attachments).toBeUndefined();
+    expect(host.chatAttachments).toEqual([]);
+    host.chatMessage = "And another";
+    await handleSendChat(host);
+    const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
+    expect(sends).toHaveLength(2);
+    expect(sends[1]?.[1]).not.toHaveProperty("workContext");
+  });
+
   it.each([
     "queued",
     "included",
@@ -407,10 +1120,10 @@ describe("Home work context admission", () => {
     "stop",
     "",
   ])("captures ambient context only for ordinary input (%j)", async (mode) => {
-    const ordinary = ["queued", "included", "excluded"].includes(mode);
+    const ordinary = ["queued", "included", "excluded", "stop"].includes(mode);
     const context = { page: "chat", title: "Original work", sessionKey: "agent:main:parser" };
     const getWorkContext = vi.fn(() => (mode === "excluded" ? undefined : context));
-    const message = ordinary ? "Explain this task" : mode;
+    const message = ordinary && mode !== "stop" ? "Explain this task" : mode;
     const host = makeChatHost({
       connected: mode !== "queued",
       chatMessage: message,
@@ -429,7 +1142,7 @@ describe("Home work context admission", () => {
     } else if (ordinary) {
       expect(findChatSendPayload(host).message).toBe(message);
       expect(findChatSendPayload(host).workContext).toEqual(
-        mode === "included" ? context : undefined,
+        mode === "included" || mode === "stop" ? context : undefined,
       );
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(message);
     } else {
@@ -442,6 +1155,23 @@ describe("Home work context admission", () => {
 });
 
 describe("handleSendChat immediate local commands", () => {
+  it.each(["widget", "typed"])("sends %s stop as text during an active run", async (source) => {
+    const host = makeChatHost({
+      chatMessage: "stop",
+      chatRunId: "active-source-run",
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    if (source === "widget") {
+      await handleSendChat(host, "stop", { widgetPrompt: true });
+      expect(findChatSendPayload(host).widgetPrompt).toBe(true);
+      expect(host.chatQueue).toEqual([]);
+    } else {
+      await handleSendChat(host);
+    }
+    expect(findChatSendPayload(host).message).toBe("stop");
+    expect(host.request.mock.calls.some(([method]) => method.endsWith(".abort"))).toBe(false);
+  });
+
   it.each(["completed", "failed"] as const)(
     "runs /fork immediately and retains staged files when %s",
     async (result) => {
@@ -553,7 +1283,7 @@ describe("handleSendChat immediate local commands", () => {
       expect(exportCurrentChat).not.toHaveBeenCalled();
       expect(host.request).not.toHaveBeenCalled();
       expect(host.chatError).toBe(
-        "The web app exports Markdown through your browser. Run /export without a file path.",
+        "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       );
       expect(host.chatMessage).toBe(draft);
       expect(host.chatAttachments).toEqual([attachment]);
@@ -588,28 +1318,20 @@ describe("handleSendChat immediate local commands", () => {
     "settles staged attachments when session creation succeeds: %s",
     async (created) => {
       const attachment = createStagedAttachment("new-session-att");
-      const attachmentsBySession = new Map<string, ChatAttachment[]>();
+      let attachmentsAtCreation: ChatAttachment[] | undefined;
       const replyTarget = { messageId: "quoted-before-new", text: "Keep this quote" };
       const host = createImmediateCommandHost("/new", attachment, { chatReplyTarget: replyTarget });
       host.createChatSession = vi.fn(async () => {
-        if (!created) {
-          return false;
+        if (created) {
+          attachmentsAtCreation = [...host.chatAttachments];
+          host.sessionKey = "agent:main:new";
         }
-        const previousSessionKey = host.sessionKey;
-        const nextSessionKey = "agent:main:new";
-        // Capture before switching, as session creation does before the old draft falls back.
-        const createdSessionAttachments = [...host.chatAttachments];
-        attachmentsBySession.set(previousSessionKey, [...host.chatAttachments]);
-        host.sessionKey = nextSessionKey;
-        host.chatAttachments = createdSessionAttachments;
-        attachmentsBySession.set(nextSessionKey, [...host.chatAttachments]);
-        return true;
+        return created;
       });
       await handleSendChat(host);
       expect(host.createChatSession).toHaveBeenCalledOnce();
       if (created) {
-        expect(attachmentsBySession.get("agent:main")).toStrictEqual([]);
-        expect(attachmentsBySession.get("agent:main:new")).toStrictEqual([]);
+        expect(attachmentsAtCreation).toStrictEqual([]);
         expect(host.chatAttachments).toStrictEqual([]);
       } else {
         expect(host.chatMessage).toBe("/new");
@@ -668,11 +1390,7 @@ describe("handleSendChat session ownership", () => {
           expect(host.chatRunError).toBeNull();
         }
         if (pendingHistory) {
-          expect(host.request).not.toHaveBeenCalledWith(
-            "chat.send",
-            expect.anything(),
-            expect.anything(),
-          );
+          expectRequestCounts(host.request, { "chat.send": 0 });
           refresh.resolve(failed);
           await loading;
         }
@@ -816,11 +1534,7 @@ describe("handleSendChat session ownership", () => {
       await drain;
       await loading;
       expect(host.chatRunError?.summary).toContain("Earlier preparation failed");
-      expect(host.request).not.toHaveBeenCalledWith(
-        "chat.send",
-        expect.anything(),
-        expect.anything(),
-      );
+      expectRequestCounts(host.request, { "chat.send": 0 });
       expect(host.chatQueue).toMatchObject([
         { text: "offline later turn", sendAttempts: 0, sendRunId: originalId },
       ]);
@@ -828,11 +1542,7 @@ describe("handleSendChat session ownership", () => {
       pending = true;
       readiness.mockReturnValue(true);
       await resumeStoredChatOutboxes(host);
-      expect(host.request).not.toHaveBeenCalledWith(
-        "chat.send",
-        expect.anything(),
-        expect.anything(),
-      );
+      expectRequestCounts(host.request, { "chat.send": 0 });
       pending = false;
       await resumeStoredChatOutboxes(host);
       expect(host.chatRunError).toBeNull();
@@ -854,7 +1564,7 @@ describe("handleSendChat session ownership", () => {
     const scope = vi.spyOn(host.client!, "recoveryScope", "get").mockReturnValue("bob-account");
     host.connected = true;
     await resumeStoredChatOutboxes(host);
-    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    expectRequestCounts(host.request, { "chat.send": 0 });
     expect(listStoredChatOutboxes(host)).toEqual([]);
     scope.mockRestore();
     expect(listStoredChatOutboxes(host)[0]?.queue[0]?.text).toBe("Alice offline input");

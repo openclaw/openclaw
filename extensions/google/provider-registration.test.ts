@@ -5,8 +5,19 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import { buildGoogleProvider } from "./provider-registration.js";
 
-const streamFns = vi.hoisted(() => ({ moduleLoads: 0, generativeAi: vi.fn(), vertex: vi.fn() }));
+const streamFns = vi.hoisted(() => ({
+  runtimeLoads: 0,
+  moduleLoads: 0,
+  generativeAi: vi.fn(),
+  vertex: vi.fn(),
+}));
 
+vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal) => {
+  streamFns.runtimeLoads++;
+  return {
+    ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-transport-runtime")>()),
+  };
+});
 // mock-isolation: count lazy imports without SDK/state-worker initialization; real lifecycle is tested separately.
 vi.mock("./transport-stream.js", () => {
   streamFns.moduleLoads++;
@@ -55,6 +66,7 @@ function normalizeVideo(overrides: Partial<Model>) {
 
 describe("buildGoogleProvider createStreamFn", () => {
   it("keeps transport unloaded through registration and selection until the first stream", async () => {
+    expect(provider.supportsSystemPromptCacheBoundary).toBe(true);
     const vertex = createStream();
     const generativeAi = createStream({
       provider: "google",
@@ -68,6 +80,7 @@ describe("buildGoogleProvider createStreamFn", () => {
       }),
     ).toBeUndefined();
     expect.soft(streamFns.moduleLoads).toBe(0);
+    expect(streamFns.runtimeLoads).toBe(0);
     assert(vertex && generativeAi, "Google registration must select both transports");
     const requestModel = model();
     const context = { messages: [] };
@@ -194,8 +207,6 @@ describe("Google catalog transport defaults", () => {
       { baseUrl, scope: "model-endpoint", api: undefined },
       ...apis.flatMap((api) =>
         ["provider", "model"]
-          // Catalog routes admit a provider-wide API that matches the catalog row;
-          // AI Studio selects Interactions per model (or by the Gemini default).
           .filter(
             (scope) =>
               !(scope === "provider" && api === "google-interactions" && baseUrl === endpoints[0]),
@@ -221,8 +232,6 @@ describe("Google catalog transport defaults", () => {
           ? [{ ...flash, api, baseUrl, id: "gemini-3.8-flash" }]
           : [],
     };
-    // Core overrides already applied the effective endpoint; the catalog row
-    // carries no API, so the provider hook alone decides the transport.
     const resolved = provider.normalizeResolvedModel?.({
       provider: "google",
       modelId: catalogModel.id,
@@ -249,6 +258,46 @@ describe("Google catalog transport defaults", () => {
     });
     expect(resolved?.api).toBe(api);
   });
+
+  it.each([
+    ["google-generative-ai", endpoints[0], "preferred"],
+    ["google-interactions", endpoints[0], "preferred"],
+    ["google-generative-ai", endpoints[1], undefined],
+    ["google-interactions", endpoints[1], undefined],
+    ["openai-responses", endpoints[0], undefined],
+  ] as const)("defaults the known model preference only on %s at %s", (api, baseUrl, expected) => {
+    const resolved = provider.normalizeResolvedModel?.({
+      provider: "google",
+      modelId: "gemini-4-neon",
+      model: model({ provider: "google", id: "gemini-4-neon", api, baseUrl }),
+      config: {},
+    });
+    expect(resolved?.compat?.codeMode).toBe(expected);
+  });
+
+  it.each([undefined, "capable"] as const)(
+    "retains live compat while defaulting a missing preference (%s)",
+    (codeMode) => {
+      const resolved = provider.normalizeResolvedModel?.({
+        provider: "google",
+        modelId: "gemini-4-neon",
+        model: {
+          ...model({
+            provider: "google",
+            id: "gemini-4-neon",
+            api: "google-interactions",
+            baseUrl: endpoints[0],
+          }),
+          compat: { supportsTemperature: false, ...(codeMode ? { codeMode } : {}) },
+        },
+        config: {},
+      });
+      expect(resolved?.compat).toEqual({
+        supportsTemperature: false,
+        codeMode: codeMode ?? "preferred",
+      });
+    },
+  );
 });
 
 it("names the base model and thinking setting for a thinking-level model id", () => {

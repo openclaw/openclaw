@@ -76,7 +76,7 @@ describe("OpenRouter provider catalog", () => {
     clearLiveCatalogCacheForTests();
   });
 
-  it("discovers text models and preserves bundled routes", async () => {
+  it("lists exactly the live text models after a successful discovery", async () => {
     const release = vi.fn(async () => undefined);
     const fetchGuard = catalogFetch(
       [
@@ -113,7 +113,9 @@ describe("OpenRouter provider catalog", () => {
 
     const ids = provider.models.map((model) => model.id);
     expect(provider.apiKey).toBe("OPENROUTER_API_KEY");
-    expect(ids).toEqual(expect.arrayContaining(["openrouter/auto", "acme/partial-pricing"]));
+    expect(ids).toContain("acme/partial-pricing");
+    expect(ids).not.toContain("openrouter/auto");
+    expect(ids).not.toContain("moonshotai/kimi-k2.5");
     expect(ids).not.toContain("google/gemini-3.1-flash-image");
     expect(ids).not.toContain("typesafe/jev-1.13");
     expect(provider.models.find((model) => model.id === "acme/partial-pricing")).toMatchObject({
@@ -140,12 +142,10 @@ describe("OpenRouter provider catalog", () => {
     expect(
       provider.models.find((model) => model.id === "custom/legacy-model")?.compat,
     ).toBeUndefined();
-    expect(provider.models.find((model) => model.id === "openrouter/auto")?.compat).toBeUndefined();
     for (const [id, supportsTools] of [
       ["acme/partial-pricing", true],
       ["acme/no-tools", false],
       ["custom/legacy-model", true],
-      ["openrouter/auto", true],
     ] as const) {
       const request = buildOpenAICompletionsParams(
         requestModel(provider, id),

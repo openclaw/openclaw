@@ -6,7 +6,6 @@ export function isExpectedRunCancellation(error: unknown): boolean {
     return true;
   }
   if (error instanceof AggregateError) {
-    // Cancellation must not hide an independent cleanup failure.
     return (
       error.errors.length > 0 &&
       error.errors.every(isExpectedRunCancellation) &&

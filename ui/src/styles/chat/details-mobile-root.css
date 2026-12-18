@@ -1,4 +1,3 @@
-/* The mobile host owns the scroll container, its conditional fades and the surrounding dock. */
 .chat-details-mobile-root {
   display: flex;
   flex-direction: column;
@@ -111,11 +110,6 @@
   font: 400 12px/20px var(--mono);
 }
 
-/* Root rows have no inner divider; the collection page keeps its own divider. */
-.chat-details-mobile-root__group > .chat-pr-mobile__row + .chat-pr-mobile__row {
-  border-top: 0;
-}
-
 .chat-details-mobile-root__avatars {
   display: flex;
   padding-inline-start: 4px;
@@ -150,7 +144,6 @@
   font-size: 11px;
 }
 
-/* The section heading owns the title; the card is only the current step or note. */
 .chat-details-mobile-root__entry[data-details-destination="task-progress"]
   .chat-details-mobile-root__label {
   overflow: hidden;
@@ -171,168 +164,153 @@
   justify-content: center;
   width: var(--mobile-list-lead);
   height: var(--mobile-list-lead);
+
+  &[data-status="in_progress"] {
+    color: var(--accent);
+  }
+
+  &[data-status="completed"] {
+    color: var(--ok);
+  }
 }
 
-.chat-details-mobile-root__step-marker[data-status="in_progress"] {
-  color: var(--accent);
-}
+:is(.chat-details-mobile-root) {
+  .chat-details-subagents--mobile {
+    --details-subagent-surface: var(--mobile-list-surface);
+    border-radius: var(--mobile-list-radius);
+    font: 400 14px/20px var(--font-body);
+  }
 
-.chat-details-mobile-root__step-marker[data-status="completed"] {
-  color: var(--ok);
-}
+  .chat-details-subagents--mobile .chat-details-subagents__name {
+    overflow: hidden;
+    overflow-wrap: normal;
+    white-space: nowrap;
+  }
 
-/* The full Subagents listing and desktop colors stay with the Subagents presenter. */
-.chat-details-mobile-root .chat-details-subagents--mobile {
-  --details-subagent-surface: var(--mobile-list-surface);
-  border-radius: var(--mobile-list-radius);
-  font: 400 14px/20px var(--font-body);
-}
+  .chat-details-subagents--mobile .chat-details-subagents__name[data-scrollable="true"] {
+    mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
+  }
 
-.chat-details-mobile-root .chat-details-subagents--mobile .chat-details-subagents__name {
-  overflow: hidden;
-  overflow-wrap: normal;
-  white-space: nowrap;
-}
+  .chat-details-subagents__spinner {
+    color: var(--accent);
+  }
 
-.chat-details-mobile-root
-  .chat-details-subagents--mobile
-  .chat-details-subagents__name[data-scrollable="true"] {
-  mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);
-}
+  .chat-details-subagents__check {
+    color: var(--ok);
+  }
 
-.chat-details-mobile-root .chat-details-subagents__spinner {
-  color: var(--accent);
-}
+  .chat-details-subagents__count {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
 
-.chat-details-mobile-root .chat-details-subagents__check {
-  color: var(--ok);
-}
+  .chat-details-subagents__list {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-.chat-details-mobile-root .chat-details-subagents__count {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
+  .chat-details-subagents__list > [role="listitem"] {
+    min-width: 0;
+  }
 
-.chat-details-mobile-root .chat-details-subagents__list {
-  grid-template-columns: minmax(0, 1fr);
-}
+  :is(.chat-pr-mobile__row),
+  :is(.chat-sharing-options),
+  :is(.chat-details-subagents__row),
+  :is(.chat-environment-mobile__row) {
+    min-height: 44px;
+    padding: 8px var(--mobile-list-inset);
+    gap: var(--mobile-list-gap);
+    color: var(--text);
+    font: 400 14px/20px var(--font-body);
+  }
 
-.chat-details-mobile-root .chat-details-subagents__list > [role="listitem"] {
-  min-width: 0;
-}
+  :is(.chat-pr-mobile__row-title),
+  :is(.chat-sharing-options__label),
+  :is(.chat-details-subagents__name) {
+    font: inherit;
+  }
 
-/* Root rows supplied by native owners share the same mobile list geometry. */
-.chat-details-mobile-root
-  :is(
-    .chat-pr-mobile__row,
-    .chat-sharing-options,
-    .chat-details-subagents__row,
-    .chat-environment-mobile__row
-  ) {
-  min-height: 44px;
-  padding: 8px var(--mobile-list-inset);
-  gap: var(--mobile-list-gap);
-  color: var(--text);
-  font: 400 14px/20px var(--font-body);
-}
+  :is(.chat-pr-mobile__row-meta, .chat-environment-mobile__row > small) {
+    font: 400 12px/18px var(--font-body);
+    color: var(--muted);
+  }
 
-.chat-details-mobile-root
-  :is(.chat-pr-mobile__row-title, .chat-sharing-options__label, .chat-details-subagents__name) {
-  font: inherit;
-}
-
-.chat-details-mobile-root :is(.chat-pr-mobile__row-meta, .chat-environment-mobile__row > small) {
-  font: 400 12px/18px var(--font-body);
-  color: var(--muted);
-}
-
-.chat-details-mobile-root .chat-pr-mobile__row-copy {
-  gap: 0;
-}
-
-.chat-details-mobile-root
   :is(
     .chat-pr-mobile__chevron,
     .chat-sharing-options__chevron,
     .chat-details-subagents__chevron,
     .chat-environment__action > svg:last-child
   ) {
-  flex: 0 0 14px;
-  width: 14px;
-  height: 14px;
-  color: var(--muted);
-  opacity: 1;
-}
+    flex: 0 0 14px;
+    width: 14px;
+    height: 14px;
+    color: var(--muted);
+    opacity: 1;
+  }
 
-.chat-details-mobile-root
   :is(
     .chat-sharing-options__icon,
     .chat-environment-mobile__row > svg,
     .chat-environment__action > svg:first-child
   ) {
-  flex: 0 0 var(--mobile-list-lead);
-  width: var(--mobile-list-lead);
-  height: var(--mobile-list-icon);
-  color: var(--muted);
-}
+    flex: 0 0 var(--mobile-list-lead);
+    width: var(--mobile-list-lead);
+    height: var(--mobile-list-icon);
+    color: var(--muted);
+  }
 
-.chat-details-mobile-root .chat-pr-mobile__state-icon {
-  flex: 0 0 var(--mobile-list-lead);
-  width: var(--mobile-list-lead);
-  height: var(--mobile-list-icon);
-}
+  .chat-pr-mobile__state-icon {
+    flex: 0 0 var(--mobile-list-lead);
+    width: var(--mobile-list-lead);
+    height: var(--mobile-list-icon);
+  }
 
-.chat-details-mobile-root .chat-sharing-options {
-  background: transparent;
-}
+  .chat-sharing-options {
+    background: transparent;
+  }
 
-.chat-details-mobile-root .chat-environment-mobile > h3 {
-  margin: 0 0 6px 12px;
-  color: var(--muted);
-  font: 500 12px/18px var(--font-body);
-}
+  .chat-environment-mobile > h3 {
+    margin: 0 0 6px 12px;
+    color: var(--muted);
+    font: 500 12px/18px var(--font-body);
+  }
 
-.chat-details-mobile-root .chat-environment-mobile__group {
-  padding: 0;
-  border-radius: var(--mobile-list-radius);
-  background: var(--mobile-list-surface);
-}
+  .chat-environment-mobile__group {
+    padding: 0;
+    border-radius: var(--mobile-list-radius);
+    background: var(--mobile-list-surface);
+  }
 
-.chat-details-mobile-root .chat-environment-mobile__row {
-  position: relative;
-  border: 0;
-}
+  .chat-environment-mobile__row {
+    position: relative;
+    border: 0;
+  }
 
-.chat-details-mobile-root .chat-environment__action {
-  gap: var(--mobile-list-gap);
-  padding: 0;
-  min-height: 28px;
-}
+  .chat-environment__action {
+    gap: var(--mobile-list-gap);
+    padding: 0;
+    min-height: 28px;
+  }
 
-.chat-details-mobile-root .chat-details-subagents__avatar {
-  flex: 0 0 var(--mobile-list-lead);
-  width: var(--mobile-list-lead);
-  height: var(--mobile-list-lead);
-  background: transparent;
-  color: var(--muted);
-}
+  .chat-details-subagents__avatar,
+  .chat-details-subagents__stack {
+    flex: 0 0 var(--mobile-list-lead);
+    width: var(--mobile-list-lead);
+  }
 
-/* The count already says how many; one glyph keeps the label on the shared axis. */
-.chat-details-mobile-root .chat-details-subagents__stack {
-  flex: 0 0 var(--mobile-list-lead);
-  width: var(--mobile-list-lead);
-}
+  .chat-details-subagents__avatar {
+    height: var(--mobile-list-lead);
+    background: transparent;
+    color: var(--muted);
+  }
 
-.chat-details-mobile-root .chat-details-subagents__stack > :not(:first-child) {
-  display: none;
-}
+  .chat-details-subagents__stack > :not(:first-child) {
+    display: none;
+  }
 
-.chat-details-mobile-root
-  .chat-details-subagents__list
-  > [role="listitem"]
-  + [role="listitem"]::before {
-  content: none;
+  .chat-details-subagents__list > [role="listitem"] + [role="listitem"]::before {
+    content: none;
+  }
 }
 
 .chat-details-mobile-processes .chat-details-mobile-processes__show-all {

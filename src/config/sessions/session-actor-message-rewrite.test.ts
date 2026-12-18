@@ -190,6 +190,18 @@ it.each([
     ).toBe(text === message.content);
     if (lostResponse) {
       expect(outcome.failure?.message).toBe("synthetic lost response after commit");
+      expect(
+        outcome.receipt.transcript.authorityReceipts?.[0]?.facts.get(f.scope.sessionKey),
+      ).toMatchObject({
+        kind: "postimage",
+        value: {
+          generation: outcome.receipt.transcript.after.generation,
+          unchangedPrefix: {
+            previousGeneration: before.transcript.version.generation,
+            firstChangedSeq: rewrite.selection.target.anchor.rawSeq,
+          },
+        },
+      });
     }
     f.restartActor();
     await f.reopenDatabase();

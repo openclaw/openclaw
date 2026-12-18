@@ -13,6 +13,13 @@ export type {
   ResponseFrame,
 } from "./schema/frames.js";
 
+export function computerUseForGateway<T>(descriptor: T, supportsWindowSteps: boolean) {
+  if (supportsWindowSteps || !isProtocolRecord(descriptor) || !Array.isArray(descriptor.actions)) {
+    return descriptor;
+  }
+  return { ...descriptor, actions: descriptor.actions.filter((action) => action !== "run_steps") };
+}
+
 function isGatewayErrorShape(value: unknown): boolean {
   if (!isProtocolRecord(value)) {
     return false;
@@ -26,8 +33,6 @@ function isGatewayErrorShape(value: unknown): boolean {
   return value.retryAfterMs === undefined || asNonNegativeInteger(value.retryAfterMs) !== undefined;
 }
 
-// These lightweight guards validate dispatch-critical envelope fields without
-// compiling the full schemas or rejecting additive payload fields.
 export function isGatewayEventFrame(value: unknown): value is EventFrame {
   if (
     !isProtocolRecord(value) ||

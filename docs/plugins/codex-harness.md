@@ -38,14 +38,18 @@ changes that would release it without trying fallback models. Wait for that work
 to finish or stop it before retrying. The original thread and its configuration
 remain available.
 
-To diagnose a blocked reply after context refresh, set the existing
-[log file level](/gateway/logging) to `debug`. The
-`codex app-server context-engine binding changed; starting a new thread` record
+When a changed runtime identity, tool catalog, MCP, web search, network proxy,
+plugin app or context-engine configuration requires a new native thread, the
+Gateway logs an info record such as
+`codex app-server context-engine binding changed; starting a new thread` before
+the replacement. The new thread starts without the previous prompt cache. To
+diagnose a blocked reply after context refresh, read the context-engine record. It
 includes `backgroundRetentionReason`: `retained`, `client-mismatch`,
 `engine-policy-mismatch`, `tool-mismatch`, `not-background-only`,
 `plugin-policy-mismatch`, or `immutable-config-mismatch`. It reports the first
 failed check; later checks have not run. `retained` means preparation qualified,
-not that a successor has committed. A subsequent
+not that a successor has committed. With the
+[log file level](/gateway/logging) set to `debug`, a subsequent
 `codex app-server retained thread release blocked` record reports whether the
 physical owner still has a claim, protection, or background-only custody, and
 whether it differs from the requesting client. These diagnostic fields contain
@@ -59,9 +63,15 @@ native resume fails, OpenClaw refuses the acknowledgment before creating or savi
 a replacement. Restore the original tools and runtime configuration and retry
 from the original conversation. The review remains pending until Codex accepts
 the continuation; acknowledgment does not bypass the review checks or repair a
-binding that was already replaced by an earlier failed attempt.
+binding that was already replaced by an earlier failed attempt. When the stored
+binding no longer points at the reviewed thread, the acknowledgment fails with
+that cause before any native request; reset the chat or start a new one.
 
 ## Shared output projection
+
+When Codex uses fallback metadata because it has no metadata for the selected
+model, OpenClaw logs that diagnostic instead of posting it to chat. This does
+not change model routing.
 
 Codex uses the shared native harness projection owners for bounded tool output,
 attributed assistant and tool messages, and presentation callback settlement.
@@ -72,6 +82,11 @@ attempt cancellation and settlement deadline.
 Growing final-answer text uses the assistant stream. Answer-candidate telemetry
 publishes snapshots when a candidate starts, completes with authoritative text,
 is superseded, or is selected; it does not repeat the full answer for every delta.
+
+When Codex automatically switches its Responses connection from WebSockets to
+HTTPS, OpenClaw logs the switch without the provider's error details. Chat still
+shows **Retrying** when Codex reports a retry, and a terminal failure is still
+shown if recovery fails.
 
 After a transient provider retry, final-answer recovery uses the original
 persisted user prompt and the completed tool results. It can produce a summary
@@ -107,11 +122,18 @@ keep native work from appearing stalled. Terminal interaction also informs proce
 cleanup. These notifications remain enabled. Older app-servers that do not recognize
 the optional capability ignore it; the normal minimum-version check still applies.
 
-Local app-server process creation and stdio forwarding run in a dedicated worker
-thread. A slow executable launch therefore leaves the Gateway event loop available
-for other requests. The worker preserves the Gateway's parent-process identity,
-so existing orphan registration and descendant cleanup still apply. Each retained
-app-server has one transport worker; shared-client idle retirement closes both.
+On unhosted Linux Gateways, the spawn broker starts local app-servers in their own
+process groups and hands their stdio sockets directly to the transport. Orphan
+registration tracks both the Gateway and the broker process that started the
+app-server. Hosted Gateways, macOS, Windows, and Linux runtimes without broker
+socket handoff use the dedicated stdio worker. Shared-client idle retirement
+closes the transport and its app-server.
+
+To count short-lived Codex starts, search the Gateway log at info level for
+`Codex bounded app-server started`. Each line records the launch purpose and
+whether the completion carried operator authority. `admission=unspecified`
+indicates that the caller did not supply an admission classification. These lines
+count child starts, including starts followed by a failed handshake.
 
 The native session catalog keeps one resident index per Codex home, shared across
 agents, working-directory filters, searches, and pages. After a config reload,
@@ -594,6 +616,11 @@ to the Gateway host and follows OpenClaw exec policy. `gateway_process` uses the
 existing per-session OpenClaw process scope for background follow-up. Prefer
 Codex native shell for ordinary local work.
 
+For an automation's finite `payload.toolsAllow`, author these capabilities as
+`exec` and `process`: the host-created `gateway_exec` and `gateway_process`
+aliases are captured under those canonical names. The saved Gateway target and
+approval restrictions remain in force. See [Automation tool policy](/automation/cron-jobs/payloads#agent-turn-options).
+
 A native shell command can yield a session handle before it exits. When a
 successful turn ends with that exact command still owned by the native thread,
 its tool row records **Outcome unknown** and explains that the process is still
@@ -627,26 +654,31 @@ disable interruption guidance globally or rewrite the native rollout.
 
 ### Stop and cancellation
 
-Stopping an active Codex run interrupts its turn. After a parent yields to native
-children, Stop waits for its admitted descendants to reach real terminal events
-and finish completion settlement. A child that completes successfully during
-Stop keeps its result. Stop does not cancel a sibling run or a replacement
-session generation. After Stop settles, you can send another message in the same
-chat without reconnecting.
-Stop also retires an already-interrupted child without interrupting its finished
-turn again, so that child cannot keep its parent session blocked.
-Before retiring a canceled native child, Stop also waits for its owned process
-cleanup. An interrupted turn alone does not prove its commands stopped. This
-includes children whose parent has yielded and children interrupted before Stop.
-If its previous native process is already closing, Stop cancels the waiting run
-without waiting for physical exit. A replacement writer still waits for that exit.
+Stop interrupts the active Codex turn, not sibling runs or a replacement
+session. After Stop finishes, you can send another message in the same chat
+without reconnecting.
+
+If a parent yielded to native children, Stop waits for its admitted descendants
+to finish and record their results. Children that finish successfully keep their
+results. Stop waits for each canceled child's processes to exit, even if the
+turn was already interrupted. It doesn't interrupt a finished turn again.
+
+Stop cancels a pending handoff without waiting for the old process to exit.
+Before resuming, the next turn still needs confirmation that the old process
+exited or the thread unloaded. If it misses the shutdown notice, it checks the
+old thread again without interrupting other chats. It waits up to ten seconds
+for confirmation, less if startup times out first. If it times out, retry in the
+same chat after a few seconds. Other sessions can keep using the replacement client.
+
 Session-wide Stop preserves the caller's request ownership, protected-run, and
 side-run restrictions. Native descendants retain host-captured request custody
 after their foreground parent finishes; restored observations without that
 custody cannot acquire cancellation authority from session or run IDs alone.
 
-With the OpenClaw sandbox
-exec-server, cleanup stops the concrete processes admitted by that turn and
+With the OpenClaw sandbox exec-server, each admitted sandbox context keeps its
+local execution endpoint until its owned Codex process exits. For an externally
+owned app-server, the endpoint stays open until Gateway shutdown. Turn cleanup
+stops the concrete processes admitted by that turn and
 preserves independent background work in the same reused thread. Each process
 retains its original source until settlement, including after foreground
 completion. Visitor Access expiry and revocation stop the guest's retained
@@ -751,8 +783,9 @@ In Codex V1, `resume_agent` can find a worker even when `send_input` reports
 app-server address or credentials can give the same chat a new native parent
 thread. Check the parent's history and confirm what the worker finished,
 including any file changes or remote writes. If the outcome is unclear, don't
-resend the task. If the earlier work is settled, start the next task with
-`sessions_spawn` and pass only the confirmed results it needs.
+resend the task. If the earlier work is settled and a different worker is
+acceptable, use `spawn_agent` with `fork_context: false` for the next task.
+Pass only the confirmed results it needs.
 
 For Codex V1 follow-ups, the parent binding keeps a successful submission receipt until OpenClaw
 records the matching turn as an assignment. This allows recovery after a yield or restart.
@@ -774,15 +807,17 @@ is still being recovered or repeated identical results make a receipt ambiguous,
 OpenClaw preserves the later pending delivery instead of risking a lost result;
 this can cause an additional continuation.
 
-Codex owns native subagent execution and controls. Threads that OpenClaw starts
-or resumes have native multi-agent turned off, so new delegation uses
-`sessions_spawn`. Native children that exist already (from a thread Codex started
-itself, or from before this change) are still observed. For an admitted native
+Codex owns native subagent execution and controls. OpenClaw leaves Codex native
+multi-agent (`spawn_agent`, `send_input`, `resume_agent`, `wait_agent`,
+`close_agent` and the v2 tools) at Codex's default, which is on, unless your
+Codex config turns it off or the turn is restricted. Both subagent surfaces are
+available: native children run Codex-native tools only and cannot run OpenClaw
+tools yet; `sessions_spawn` children run OpenClaw tools and can use other agents,
+other models, ACP and visible sessions. Follow up through the parent session,
+which can use Codex's native collaboration tools. For an admitted native
 assignment, OpenClaw's harness observes the child and routes results after the
 parent yields. The native foreground parent already receives completion messages, so OpenClaw does not
-send another continuation for a result it has consumed. After a cold resume, an
-OpenClaw parent cannot send more input to an earlier native child; start the
-next task with `sessions_spawn`. Stored submission and result
+send another continuation for a result it has consumed. Stored submission and result
 receipts are recovery evidence, not permission to adopt a child or deliver to a
 replacement parent.
 
@@ -796,12 +831,35 @@ For native Codex V1 agents, a completed `wait` result also records delivery to
 the foreground parent. OpenClaw does not start another continuation for that
 same child result after the parent replies.
 
+## Choosing subagent tools
+
+Both subagent surfaces are available by default. Choose the tools your agents need:
+
+- **Codex-only:** deny `sessions_spawn` and `subagents` in the OpenClaw tool policy.
+  Codex's native `spawn_agent` stays available.
+- **OpenClaw-only:** turn off Codex native multi-agent in your Codex config with
+  the same three settings OpenClaw uses for restricted turns: `agents.enabled = false`,
+  `features.multi_agent = false` and `features.multi_agent_v2 = false` in
+  `config.toml`. `features.multi_agent` alone is not enough: a model can select
+  native multi-agent by itself, and `multi_agent_v2` keeps it on when enabled.
+  Keep `sessions_spawn` and `subagents` available in the OpenClaw tool policy.
+- **Both (default):** keep both surfaces enabled. OpenClaw's `sessions_spawn` is
+  needed to delegate to other providers, OpenClaw agents, or Agent Client Protocol
+  (ACP) harnesses. Native Codex children cannot run OpenClaw tools.
+
+Denying a session or conversation tool does not disable native delegation.
+If you used `tools.deny: ["sessions_spawn"]` to block all delegation, also set
+`agents.enabled=false`, `features.multi_agent=false` and `features.multi_agent_v2=false`
+in your Codex config.
+Hidden OpenClaw children at their configured depth cap still lose native
+delegation, regardless of these tool denies.
+
 ## Requirements
 
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
-  `@openai/codex` `0.172.0` and uses a newer stable `codex` from `PATH` only
+  `@openai/codex` `0.178.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned
@@ -1021,6 +1079,6 @@ nine child pages below. The anchors from the single-page version still resolve h
 - [Plugin hooks](/plugins/hooks)
 - [Diagnostics export](/gateway/diagnostics)
 - [Status](/cli/status)
-- [Testing](/help/testing-live#live-codex-app-server-harness-smoke)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md#live-codex-app-server-harness-smoke)
 - [ACP agents](/tools/acp-agents) — how ACP agents are configured and bound
 - [ACP agents — setup](/tools/acp-agents-setup) — configuring this harness as an ACP agent

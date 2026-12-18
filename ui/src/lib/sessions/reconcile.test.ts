@@ -1,10 +1,11 @@
 // @vitest-environment node
-import { expect, it, test } from "vitest";
+import { expect, it, test, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { resolveChatThinkingSelectState } from "../chat/thinking.ts";
 import { reconcileSessionChanged, reconcileSessionHistory } from "./reconcile.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
+import * as sessionKeys from "./session-key.ts";
 
 const key = "agent:main:main";
 const identity = {
@@ -18,6 +19,53 @@ function sessionRow(overrides: Partial<GatewaySessionRow> = {}): GatewaySessionR
 }
 
 const buildResult = (...sessions: SessionsListResult["sessions"]) => sessionsResult(sessions);
+
+it("does not resolve unrelated row ownership while applying a targeted event", () => {
+  const unrelated = sessionRow({ key: "agent:main:unrelated", sessionId: "unrelated" });
+  const selected = sessionRow({ key: "agent:main:selected", sessionId: "selected" });
+  const current = buildResult(unrelated, selected);
+  const parse = vi.spyOn(sessionKeys, "parseAgentSessionKey");
+  try {
+    const next = reconcileSessionChanged(current, {
+      sessionKey: selected.key,
+      agentId: "main",
+      sessionId: selected.sessionId,
+      reason: "patch",
+      label: "New label",
+      updatedAt: 2,
+    }).result;
+    expect(next?.sessions.find((row) => row.key === selected.key)?.label).toBe("New label");
+    expect(next?.sessions.find((row) => row.key === unrelated.key)).toBe(unrelated);
+    expect(parse.mock.calls.filter(([parsedKey]) => parsedKey === unrelated.key)).toHaveLength(0);
+  } finally {
+    parse.mockRestore();
+  }
+});
+
+it("compares unchanged history once and only confirms fields received", () => {
+  const incoming = sessionRow({ sessionId: "same", label: "Task" });
+  let reads = 0;
+  const existing = {
+    ...incoming,
+    derivedTitle: "Title",
+    get label() {
+      reads += 1;
+      return incoming.label;
+    },
+  };
+  const current = buildResult(existing);
+  const observe = vi.fn();
+  const reconcile = (row: GatewaySessionRow) =>
+    reconcileSessionHistory(current, row, undefined, {}, false, { observe });
+
+  expect(reconcile({ ...incoming, derivedTitle: "Title" })).toBe(current);
+  expect(reads).toBe(1);
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(observe.mock.calls[0]?.[0]).toBe(existing);
+
+  expect(reconcile(incoming)).toBe(current);
+  expect(observe).toHaveBeenCalledTimes(1);
+});
 
 it("replaces an unknown owner without donating another owner's presentation", () => {
   const row = sessionRow({ key: "unknown", kind: "unknown", sessionId: "shared-session" });
@@ -70,6 +118,7 @@ it.each([
   ).toEqual({
     value: ownAgent ? "high" : "low",
     displayLabel: ownAgent ? "Inherited: High" : "Inherited: Low",
+    named: true,
   });
   expect(next?.defaults).toEqual(ownAgent ? workDefaults : defaults);
   expect(next?.sessions.map((row) => row.sessionId)).toEqual(ownAgent ? ["work-session"] : []);
@@ -158,7 +207,6 @@ test("sessions.changed deletes every nested null tombstone, not a hand-kept list
   for (const field of Object.keys(fields)) {
     expect(row?.[field], field).toBeUndefined();
   }
-  // Unlike optional fields, null pin provenance and null read admission are decisions.
   expect(row).toMatchObject(kept);
 });
 

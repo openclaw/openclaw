@@ -7,7 +7,7 @@ import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { buildWorkspaceSkillStatus, prepareWorkspaceSkillStatus } from "../discovery/status.js";
 import { installSkill } from "./install.js";
-import { installSkillFromSource } from "./source-install.js";
+import { installSkillFromSource, isSkillSourceInstallSpec } from "./source-install.js";
 
 async function writeSkill(
   dir: string,
@@ -444,4 +444,19 @@ describe("installSkillFromSource", () => {
       );
     },
   );
+
+  it.each([
+    [".\\demo", true],
+    ["..\\package-probe\\demo", true],
+    ["~\\skills\\demo", true],
+    ["./demo", true],
+    ["../demo", true],
+    ["~/demo", true],
+    [".", true],
+    ["..", true],
+    ["demo", false],
+    ["@scope/demo", false],
+  ])("recognizes Windows and POSIX relative source install specs: %s -> %s", (spec, expected) => {
+    expect(isSkillSourceInstallSpec(spec)).toBe(expected);
+  });
 });

@@ -108,7 +108,6 @@ function reply(row: (typeof cases)[number]) {
 }
 const fetch = vi.fn<typeof globalThis.fetch>();
 beforeEach(() => {
-  // Only external DNS/fetch are fixtures; registration, codecs, auth assembly and HTTP guard are real.
   mockPinnedHostnameResolution();
   for (const key of [
     "HTTP_PROXY",

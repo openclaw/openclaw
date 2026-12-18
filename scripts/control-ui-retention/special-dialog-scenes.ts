@@ -16,7 +16,6 @@ const newSession = {
   path: "/new",
   ready: "openclaw-new-session-page",
 } as const;
-// Seed once per document without retaining Page objects or browser callbacks.
 const usageSeeded = new WeakSet<Page>();
 const privateSeeded = new WeakSet<Page>();
 const paletteIntercepted = new WeakSet<Page>();
@@ -156,8 +155,6 @@ export const specialDialogScenes: Scene[] = [
           "ui/src/components/command-palette.tsx",
           path.resolve(process.env.OPENCLAW_RETENTION_BUNDLE ?? "dist/control-ui"),
         );
-        // Keep recovery probes unavailable so an observed failure cannot reload
-        // the measured document. Both handlers belong to this page/context.
         await page.route("**/*", async (route) => {
           if (route.request().method() === "HEAD") {
             await route.fulfill({ status: 503 });

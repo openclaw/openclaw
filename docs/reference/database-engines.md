@@ -1079,7 +1079,7 @@ Do not drop namespaces or lower schema markers to force an older build to start.
 The generated shared-state `state.postgres.sql` and `fragment-*.postgres.sql`
 files contain runtime DDL only. Their caller supplies the transaction and
 `search_path`; no second wrapped copy is generated. For manual readiness checks,
-see [applying the generated state DDL](/reference/database-schemas/storage-changes#shared-state-postgresql-schema-generation).
+see [applying the generated state DDL](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#shared-state-postgresql-schema-generation).
 The generated agent DDL likewise leaves the transaction and search path to its owner.
 
 PostgreSQL text cannot contain NUL characters. Values containing NUL fail with an
@@ -1114,7 +1114,8 @@ it does not impose a history cutoff. Individual oversized events retain bounded
 byte slicing.
 
 The engine boundary publishes Node.js `diagnostics_channel` events on
-`openclaw.database.statement` and `openclaw.database.request`. Subscriptions are
+`openclaw.database.statement`, `openclaw.database.slow_statement`, and
+`openclaw.database.request`. Subscriptions are
 isolate-local: statement events are emitted in the database worker, and request
 events on the host. Subscribe in each process or worker you want to measure:
 
@@ -1135,9 +1136,14 @@ Both include `engine` (`"sqlite"` or `"postgres"`),
 also include normalized `sql` with literals redacted; neither event includes
 bindings. Request events count the worker boundary separately from the statements
 that the request executes. This lets census tools compare both engines without
-inferring them from SQL. Outside the scoped deletion diagnostic below, when no
-subscriber is present, the boundary skips timing, SQL normalization, and event
-construction.
+inferring them from SQL. Statement execution measures elapsed time for both
+engines (including SQLite iterators) so any statement at or above 100 ms logs a
+`slow database statement` warning with `engine`, the 16-character SHA-256 `id`,
+`operation`, `durationMs`, optional `rows`/`changes`, `outcome`, `threadId`, and
+`isMainThread` (omitting SQL text and bindings), and publishes the redacted SQL
+preview to `openclaw.database.slow_statement` when subscribed. Below 100 ms with
+no subscriber, SQL normalization and event construction are skipped. Request
+events still skip timing and event construction when unsubscribed.
 
 Slow `session.lifecycle.delete` transaction warnings additionally split legacy
 `sqlMs` into `statementExecutionMs` and `callbackOtherMs`. Statement execution includes

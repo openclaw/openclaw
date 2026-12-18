@@ -1,4 +1,4 @@
-/** Model descriptors and prompt metadata without runtime discovery or credential policy. */
+export { registerAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 export { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 export { resolveModelServiceTierContextTokens } from "@openclaw/model-catalog-core/model-catalog-types";
 export {
@@ -6,16 +6,17 @@ export {
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
 export { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
+/** @deprecated MiniMax retired MiniMax-M2.7; no bundled plugin uses this rewrite. */
 export { resolveMinimaxFastModelId } from "../llm/providers/minimax-fast-mode.js";
 export {
   normalizeOpenAIServiceTier,
   supportsOpenAIResponsesFastMode,
 } from "../llm/providers/openai-fast-mode.js";
 export {
-  isGpt5ModelId,
   resolveGpt5PromptOverlayMode,
   resolveGpt5SystemPromptContribution,
 } from "../agents/gpt5-prompt-overlay.js";
+export { isGpt5ModelId } from "../agents/model-selection-profile-classes.js";
 export {
   buildManifestModelProviderConfig,
   findCatalogTemplate,

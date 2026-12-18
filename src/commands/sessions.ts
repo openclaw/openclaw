@@ -3,6 +3,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import pLimit from "p-limit";
 import type {
   ModelChoice,
   ModelRuntimeChoice,
@@ -106,8 +107,6 @@ const colorByPct = (label: string, pct: number | null, rich: boolean) => {
   return theme.muted(label);
 };
 
-// Matches `openclaw status` semantics: show the recorded total whenever one
-// exists, and withhold only the percentage when freshness provenance is missing.
 const formatTokensCell = (
   total: number | undefined,
   freshTotal: number | undefined,
@@ -158,7 +157,6 @@ function stripChannelRecipientPrefix(
   if (!raw.toLowerCase().startsWith(prefix)) {
     return raw;
   }
-  // Topic scope is routing detail, not the peer id used by runtime-policy display.
   return resolveBaseConversationId(normalizedChannel, raw.slice(prefix.length));
 }
 
@@ -205,6 +203,7 @@ export async function sessionsCommand(
       agentId: target.agentId,
       storePath: target.storePath,
       projection: "list",
+      clone: false,
     })
       .filter(({ entry }) => activeSince === undefined || entry.updatedAt >= activeSince)
       .map(({ sessionKey, entry }) => ({ agentId: target.agentId, entry, sessionKey }));
@@ -233,6 +232,7 @@ export async function sessionsCommand(
     })),
   });
   const catalogs = new Map<string, Promise<ModelCatalogSnapshot | undefined>>();
+  const limitSavedCatalog = pLimit(1);
   let catalogWarningShown = false;
   const warnCatalogUnavailable = () => {
     if (!catalogWarningShown) {
@@ -255,16 +255,12 @@ export async function sessionsCommand(
     sessionEntries.map(async ({ acpSessionKey, agentId, entry, row }, index) => {
       const acpMeta = acpSessionMetadata[index];
       const acpRuntime = acpMeta != null;
-      // ACP rows need stored-key metadata before model/runtime resolution so
-      // bridge sessions and true ACP runtime sessions display differently.
       let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
-      /** True ACP sessions use the child runtime's model, not the configured fallback. */
       if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
         const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
         modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
       }
       if (!modelRef) {
-        // No stored and no configured model leaves nothing model-derived to show.
         return Object.assign(row, {
           agentId,
           acpRuntime,
@@ -290,14 +286,18 @@ export async function sessionsCommand(
       let pendingCatalog = catalogs.get(catalogKey);
       if (!pendingCatalog) {
         const readSavedCatalog = () =>
-          loadPreparedModelCatalogSnapshot({
-            config: cfg,
-            agentId,
-            workspaceDir: entry.spawnedWorkspaceDir,
-            readOnly: true,
-            providerDiscoveryProviderIds: [modelRef.provider],
-          }).catch(() => undefined);
-        // The agent catalog cannot supply another spawned workspace's capacity.
+          limitSavedCatalog(() => {
+            if (signal?.aborted) {
+              return undefined;
+            }
+            return loadPreparedModelCatalogSnapshot({
+              config: cfg,
+              agentId,
+              workspaceDir: entry.spawnedWorkspaceDir,
+              readOnly: true,
+              providerDiscoveryProviderIds: [modelRef.provider],
+            }).catch(() => undefined);
+          });
         const useGatewayCatalog =
           gatewayOwner &&
           (!entry.spawnedWorkspaceDir ||
@@ -336,6 +336,7 @@ export async function sessionsCommand(
         catalogs.set(catalogKey, pendingCatalog);
       }
       const catalog = await pendingCatalog;
+      catalogs.delete(catalogKey);
       const logicalEntry = findModelInCatalog(
         catalog?.entries ?? [],
         modelRef.provider,
@@ -399,8 +400,6 @@ export async function sessionsCommand(
           stripChannelRecipientPrefix(to, channel) ??
           stripChannelRecipientPrefix(from, channel);
 
-        // Direct-message runtime policy can route by native user id, stripped
-        // recipient, or sender; expose the derived key when it differs from the row.
         const resolvedPolicySessionKey = resolveRuntimePolicySessionKey({
           agentId,
           cfg,
@@ -474,6 +473,10 @@ export async function sessionsCommand(
       sessions: rows.map(({ displayModelRef: modelRef, runtimeLabel, ...row }) => {
         void runtimeLabel;
         return Object.assign(row, {
+          createdActor: row.createdActor && structuredClone(row.createdActor),
+          owner: row.owner && structuredClone(row.owner),
+          participants: row.participants && structuredClone(row.participants),
+          usageReport: row.usageReport && structuredClone(row.usageReport),
           totalTokens: resolveSessionTotalTokens(row) ?? null,
           totalTokensFresh: resolveFreshSessionTotalTokens(row) !== undefined,
           contextTokens: row.contextTokens ?? null,

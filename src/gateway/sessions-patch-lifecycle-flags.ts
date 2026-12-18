@@ -3,12 +3,36 @@ import { SessionsPatchMutationSchema } from "../../packages/gateway-protocol/src
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isSubagentSessionKey } from "../routing/session-key.js";
-import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
+import {
+  isIncognitoSessionKey,
+  isSubagentSessionKey,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
+import {
+  isCronSessionDisplayKey,
+  isSubagentSessionRow,
+} from "../shared/session-list-visibility.js";
+import {
+  isAgentMainSessionKey,
+  resolveProtectedSessionVisibilityError,
+} from "./server-methods/sessions-shared.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
 
+export function isPersistentSidebarSession(cfg: OpenClawConfig, key: string, entry: SessionEntry) {
+  return (
+    Boolean(entry.sessionId) &&
+    entry.archivedAt === undefined &&
+    !entry.incognito &&
+    !entry.pluginOwnerId &&
+    !isIncognitoSessionKey(key) &&
+    !isSubagentSessionRow(key, entry) &&
+    !isCronSessionDisplayKey(key) &&
+    Boolean(parseAgentSessionKey(key)) &&
+    !isAgentMainSessionKey(cfg, key)
+  );
+}
+
 export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
-  // Target and compare-and-swap fields in a guarded batch are not mutations.
   const fields = Object.entries(patch)
     .filter(
       ([key, value]) =>
@@ -28,7 +52,6 @@ export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
   return fields.length > 0 && fields.every((field) => field === "icon" || field === "color");
 }
 
-/** Same eligibility decision at tool scheduling and at the sidebar writer's commit. */
 export function resolveSessionSnoozeError(
   cfg: OpenClawConfig,
   storeKey: string,
@@ -59,6 +82,25 @@ export function applySessionPatchLifecycleFlags(params: {
   archivedBy?: SessionEntry["archivedBy"];
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
+  if (patch.sidebarParentKey !== undefined) {
+    const parent = patch.sidebarParentKey.trim();
+    if (
+      !existingEntry ||
+      !isPersistentSidebarSession(params.cfg, storeKey, next) ||
+      parseAgentSessionKey(parent)?.agentId !== parseAgentSessionKey(storeKey)?.agentId ||
+      parent === storeKey ||
+      patch.sidebarRoot !== undefined ||
+      patch.archived !== undefined ||
+      next.category?.trim() ||
+      patch.category !== undefined
+    ) {
+      return invalid(
+        "Move an active ungrouped chat under another active session in the same agent.",
+      ).error;
+    }
+    next.$sidebarParentKey = parent;
+    delete next.sidebarRoot;
+  }
   if ("sidebarRoot" in patch) {
     if (patch.sidebarRoot === true) {
       if (isSubagentSessionKey(storeKey)) {
@@ -66,13 +108,16 @@ export function applySessionPatchLifecycleFlags(params: {
           .error;
       }
       next.sidebarRoot = true;
+      delete next.$sidebarParentKey;
     } else {
       delete next.sidebarRoot;
     }
   }
+  if (typeof patch.category === "string" && next.$sidebarParentKey) {
+    return invalid("Chat placement changed. Refresh before moving it to a group.").error;
+  }
   if ("archived" in patch) {
     if (patch.archived === true) {
-      // Archived sessions leave the active quick-access set in the same write.
       if (next.archivedAt === undefined) {
         next.archivedAt = now;
         next.archiveReason = "manual";
@@ -121,7 +166,6 @@ export function applySessionPatchLifecycleFlags(params: {
         return invalid("cannot pin a child session; pin its parent session instead").error;
       }
       next.pinnedAt ??= now;
-      // Pinning promotes the session into the active quick-access set immediately.
       delete next.snoozedUntil;
       delete next.snoozedAt;
     } else {
@@ -131,8 +175,6 @@ export function applySessionPatchLifecycleFlags(params: {
 
   if ("unread" in patch) {
     if (patch.unread === true) {
-      // This timestamp is also the conditional-ack revision. Repeated writes in
-      // one clock tick must still represent distinct manual unread intent.
       next.markedUnreadAt = Math.max(now, (existingEntry?.markedUnreadAt ?? 0) + 1);
     } else {
       next.lastReadAt = now;

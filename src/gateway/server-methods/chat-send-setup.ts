@@ -1,5 +1,4 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import type { SessionGoalOperation } from "../../config/sessions/goals-operations.js";
 import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
@@ -19,36 +18,28 @@ import {
 } from "./chat-send-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Normalize, prepare, and exclusively admit one new chat.send request. */
 export async function prepareAndAdmitChatSend(
-  {
-    params,
-    respond,
-    context,
-    client,
-    hasCurrentClientAuthority,
-    sessionMutationAuthorization,
-  }: Pick<
-    GatewayRequestHandlerOptions,
-    | "params"
-    | "respond"
-    | "context"
-    | "client"
-    | "hasCurrentClientAuthority"
-    | "sessionMutationAuthorization"
-  >,
+  handler: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
   options?: {
     sessionCreate?: boolean;
     trustedSystemInput?: boolean;
     activeSteer?: { runId: string; profileId: string };
     isDirectExternalUser?: boolean;
-    goalResume?: SessionGoalOperation & { action: "resume" };
+    goalContinuation?: true;
     providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   },
   diagnostics?: ChatSendDiagnostics,
   releaseSessionStorage?: () => void,
 ) {
+  const {
+    params,
+    respond,
+    context,
+    client,
+    hasCurrentClientAuthority,
+    sessionMutationAuthorization,
+  } = handler;
   const phase = diagnostics?.scope("admission");
   const assertCurrent = sessionMutationAuthorization?.assertCurrent;
   const withCurrent = sessionMutationAuthorization?.withCurrent;
@@ -60,7 +51,7 @@ export async function prepareAndAdmitChatSend(
     ...(params.useTalkSettings === true ? { talkSettings: context.getRuntimeConfig().talk } : {}),
     ...(options?.activeSteer ? { activeSteer: options.activeSteer } : {}),
     ...(options?.trustedSystemInput ? { trustedSystemInput: true } : {}),
-    ...(options?.goalResume ? { goalResume: options.goalResume } : {}),
+    ...(options?.goalContinuation ? { goalContinuation: true } : {}),
     ...(options?.providerReviewAcknowledgment
       ? { providerReviewAcknowledgment: options.providerReviewAcknowledgment }
       : {}),
@@ -78,13 +69,24 @@ export async function prepareAndAdmitChatSend(
     );
     return undefined;
   }
-  if (normalization instanceof Promise || normalizedRequest.value.goalOperation) {
+  if (normalization instanceof Promise || normalizedRequest.value.goalContinuation) {
     try {
       assertCurrent?.();
     } catch (error) {
       respondChatSendAdmissionError(error, respond);
       return undefined;
     }
+  }
+  if (
+    normalizedRequest.value.hasDictationAudio &&
+    (!options?.isDirectExternalUser || sessionMutationAuthorization?.participationCeiling)
+  ) {
+    respond(
+      false,
+      undefined,
+      errorShape(ErrorCodes.FORBIDDEN, "Dictation audio is unavailable. Send again as text."),
+    );
+    return undefined;
   }
   if (sessionMutationAuthorization?.participationCeiling) {
     const attached = applyChatSendParticipation(normalizedRequest.value);
@@ -172,18 +174,35 @@ export async function prepareAndAdmitChatSend(
     respond(false, undefined, nativeRestriction);
     return undefined;
   }
+  if (request.hasDictationAudio) {
+    const { supportsChatDictation } = await import("./chat-dictation.js");
+    if (!(await supportsChatDictation(handler, session, request.p.thinking))) {
+      respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Dictation audio is no longer supported. Send again as text.",
+        ),
+      );
+      return undefined;
+    }
+  }
   phase?.mark("runAdmission");
-  const admitted = await admitChatSend({
-    ...preparation,
-    session,
-    sessionCreate: options?.sessionCreate,
-    onAdmissionOwned,
-    hasCurrentClientAuthority,
-    sessionMutationAuthorization,
-    withPreparedCurrent: sessionMutationAuthorization?.withPreparedCurrent,
-    followRegistration: sessionMutationAuthorization?.followRegistration,
-    diagnostics,
-  });
+  const admitted = await admitChatSend(
+    {
+      ...preparation,
+      session,
+      sessionCreate: options?.sessionCreate,
+      onAdmissionOwned,
+      hasCurrentClientAuthority,
+      sessionMutationAuthorization,
+      withPreparedCurrent: sessionMutationAuthorization?.withPreparedCurrent,
+      followRegistration: sessionMutationAuthorization?.followRegistration,
+      diagnostics,
+    },
+    handler,
+  );
   if (!admitted.ok) {
     return undefined;
   }
@@ -192,5 +211,6 @@ export async function prepareAndAdmitChatSend(
     request,
     session,
     admission: admitted.value,
+    ...(normalizedRequest.wavBase64 ? { wavBase64: normalizedRequest.wavBase64 } : {}),
   };
 }

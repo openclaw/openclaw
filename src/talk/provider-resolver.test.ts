@@ -56,6 +56,36 @@ const providers: RealtimeVoiceProviderPlugin[] = [
   }),
 ];
 
+it("selects a named duplex endpoint without inheriting the adapter or OpenAI credentials", async () => {
+  const adapter = makeProvider("vllm-omni-duplex", {
+    isConfiguredAsync: async ({ providerConfig }) => typeof providerConfig.baseUrl === "string",
+  });
+  const openai = makeProvider("openai", {
+    aliases: ["openai-realtime"],
+    isConfiguredAsync: async () => true,
+  });
+  const providerConfigs = {
+    openai: { model: "gpt-realtime-2.1", apiKey: "test-openai-key" },
+    "vllm-omni-duplex": { apiKey: "test-adapter-key" },
+    haru: {
+      protocol: "vllm-omni-duplex",
+      model: "higurashi-ai/Haru-4B",
+      baseUrl: "ws://localhost:8000/v1/realtime",
+    },
+  };
+  const params = {
+    providers: [adapter, openai],
+    providerConfigs,
+    surface: "gateway-relay" as const,
+  };
+  const hosted = await resolveProviderAsync({ ...params, configuredProviderId: "openai-realtime" });
+  expect(hosted.provider.id).toBe("openai");
+  expect(hosted.providerConfig).toEqual(providerConfigs.openai);
+  const custom = await resolveProviderAsync({ ...params, configuredProviderId: "haru" });
+  expect(custom.provider.id).toBe("haru");
+  expect(custom.providerConfig).toEqual(providerConfigs.haru);
+});
+
 it("awaits async provider hooks in priority order and applies session overrides", async () => {
   const legacy = legacyHook();
   const attempted: string[] = [];

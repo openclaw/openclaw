@@ -81,7 +81,6 @@ export function createWebSearchTool(options?: {
   config?: OpenClawConfig;
   enabled?: boolean;
   agentDir?: string;
-  sandboxed?: boolean;
   runtimeWebSearch?: RuntimeWebSearchMetadata;
   lateBindRuntimeConfig?: boolean;
   modelSelection?: WebSearchProviderToolExecutionContext["modelSelection"];
@@ -100,11 +99,8 @@ export function createWebSearchTool(options?: {
     parameters: WebSearchSchema,
     outputSchema: WebSearchOutputSchema,
     execute: async (_toolCallId, args, signal) => {
-      // Late binding lets long-lived agents pick up runtime web-search credentials/config without
-      // rebuilding the tool object.
       const {
         config,
-        preferRuntimeProviders,
         providerSelectionId,
         runtimeMetadata: runtimeWebSearch,
       } = resolveWebToolRuntimeContext({
@@ -126,9 +122,7 @@ export function createWebSearchTool(options?: {
       const result = await runWebSearch({
         config,
         agentDir: options?.agentDir,
-        sandboxed: options?.sandboxed,
         runtimeWebSearch,
-        preferRuntimeProviders,
         args: toolArgs,
         modelSelection: options?.modelSelection,
         assertCurrent: options?.assertInvocationCurrent,

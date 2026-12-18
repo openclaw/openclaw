@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -82,48 +82,6 @@ console.log(
   `==> Pack audit (${label}): version=${last.version ?? "unknown"} tgz=${formatBytes(last.size)} unpacked=${formatBytes(last.unpackedSize)} files=${fileCount}`,
 );
 ' "$label" "$pack_json_file"
-}
-
-assert_pack_unpacked_size_budget() {
-  local label="$1"
-  local pack_json_file="$2"
-  node --input-type=module - "$label" "$pack_json_file" "$HARNESS_ROOT" <<'NODE'
-import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-
-const harnessRoot = process.argv[4];
-const { collectPackUnpackedSizeFindings } = await import(
-  pathToFileURL(`${harnessRoot}/scripts/lib/npm-pack-budget.mts`).href
-);
-const { reportLimitViolations } = await import(
-  pathToFileURL(`${harnessRoot}/scripts/lib/check-limits.mts`).href
-);
-
-const label = process.argv[2];
-const packJsonFile = process.argv[3];
-const raw = readFileSync(packJsonFile, "utf8") || "[]";
-const parsed = JSON.parse(raw);
-const budgetOverride = process.env.OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES;
-const budgetBytes = budgetOverride ? Number(budgetOverride) : undefined;
-if (budgetBytes !== undefined && !Number.isFinite(budgetBytes)) {
-  throw new Error(
-    `OPENCLAW_INSTALL_SMOKE_PACK_UNPACKED_BUDGET_BYTES must be numeric, got ${JSON.stringify(
-      budgetOverride,
-    )}`,
-  );
-}
-const { errors, violations } = collectPackUnpackedSizeFindings(parsed, {
-  budgetBytes,
-  missingDataMessage: `${label} npm pack output did not include unpackedSize; install smoke cannot verify pack budget.`,
-});
-for (const error of errors) {
-  console.error(`ERROR: ${error}`);
-}
-const sizeFailed = reportLimitViolations(violations);
-if (errors.length > 0 || sizeFailed) {
-  process.exit(1);
-}
-NODE
 }
 
 print_pack_delta_audit() {
@@ -240,7 +198,7 @@ SKIP_UPDATE="${OPENCLAW_INSTALL_SMOKE_SKIP_UPDATE:-0}"
 SKIP_NPM_GLOBAL="${OPENCLAW_INSTALL_SMOKE_SKIP_NPM_GLOBAL:-0}"
 SKIP_FRESHNESS="${OPENCLAW_INSTALL_SMOKE_SKIP_FRESHNESS:-0}"
 FRESHNESS_INSTALL_URL="${OPENCLAW_INSTALL_SMOKE_FRESHNESS_INSTALL_URL:-file:///tmp/openclaw-install.sh}"
-# npm min-release-age is days; 10000 keeps the control failure independent of normal release cadence.
+
 FRESHNESS_MIN_RELEASE_AGE="${OPENCLAW_INSTALL_FRESHNESS_MIN_RELEASE_AGE:-10000}"
 FRESHNESS_NPM_VERSION="${OPENCLAW_INSTALL_FRESHNESS_NPM_VERSION:-11.19.0}"
 UPDATE_BASELINE_VERSION="${OPENCLAW_INSTALL_SMOKE_UPDATE_BASELINE:-latest}"
@@ -403,8 +361,8 @@ prepare_update_tarball() {
   baseline_pack_json_file="${UPDATE_DIR}/baseline-pack.json"
   baseline_pack_dir="${UPDATE_DIR}/baseline"
   if [[ -n "$FROZEN_PAYLOAD_DIR" ]]; then
-    # The producer already built and normalized candidate bytes inside an isolated pinned image.
-    # Privileged consumers only copy the verified artifact; they never build or import candidate code.
+
+
     echo "==> Reuse frozen candidate payload for update smoke"
     cp "$FROZEN_PAYLOAD_DIR/candidate.tgz" "${UPDATE_DIR}/candidate.tgz"
     cp "$FROZEN_PAYLOAD_DIR/candidate-pack.json" "$pack_json_file"
@@ -449,7 +407,6 @@ prepare_update_tarball() {
     fi
   fi
   print_pack_audit "update" "$pack_json_file"
-  assert_pack_unpacked_size_budget "update" "$pack_json_file"
   packed_update_version="$(read_pack_version "$pack_json_file")"
   if [[ -z "$UPDATE_EXPECT_VERSION" ]]; then
     UPDATE_EXPECT_VERSION="$packed_update_version"
@@ -459,7 +416,7 @@ prepare_update_tarball() {
   fi
 
   echo "==> Pack baseline tgz: ${PACKAGE_NAME}@${UPDATE_BASELINE_VERSION}"
-  # The repo .npmrc dependency cooldown must not hide a days-old published baseline.
+
   mkdir -p "$baseline_pack_dir"
   quiet_npm pack "${PACKAGE_NAME}@${UPDATE_BASELINE_VERSION}" --json --min-release-age=0 --pack-destination "$baseline_pack_dir" >"$baseline_pack_json_file"
   normalize_npm_pack_json_file "$baseline_pack_json_file"

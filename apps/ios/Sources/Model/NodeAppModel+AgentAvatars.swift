@@ -27,19 +27,17 @@ struct IOSResolvedAgentIdentity: Equatable {
 
 /// The last known agents of one Gateway owner, so a cold start draws the agent's name and avatar
 /// from its first frame instead of a placeholder that the network answer then replaces.
-struct IOSCachedAgentIdentities {
+@MainActor
+final class IOSCachedAgentIdentities {
     let ownerID: String
     let agents: [OpenClawChatCachedAgentIdentity]
-    let images: [String: UIImage]
+    private(set) var images: [String: UIImage]
+    private var invalidPortraitIDs: Set<String> = []
 
-    init(ownerID: String, agents: [OpenClawChatCachedAgentIdentity]) {
+    init(ownerID: String, agents: [OpenClawChatCachedAgentIdentity], images: [String: UIImage] = [:]) {
         self.ownerID = ownerID
         self.agents = agents
-        self.images = agents.reduce(into: [:]) { images, agent in
-            if let data = agent.avatar, let image = AgentIdentityPresentation.image(data: data) {
-                images[agent.agentID] = image
-            }
-        }
+        self.images = images
     }
 
     var defaultAgentID: String? {
@@ -48,6 +46,17 @@ struct IOSCachedAgentIdentities {
 
     func agent(_ agentID: String) -> OpenClawChatCachedAgentIdentity? {
         self.agents.first { $0.agentID == agentID }
+    }
+
+    func image(for agentID: String) -> UIImage? {
+        if let image = self.images[agentID] { return image }
+        guard !self.invalidPortraitIDs.contains(agentID), let data = self.agent(agentID)?.avatar else { return nil }
+        guard let image = AgentIdentityPresentation.image(data: data) else {
+            self.invalidPortraitIDs.insert(agentID)
+            return nil
+        }
+        self.images[agentID] = image
+        return image
     }
 }
 
@@ -69,6 +78,7 @@ extension NodeAppModel {
     var cachedAgentIdentities: IOSCachedAgentIdentities {
         let ownerID = self.chatViewModelOwnerID
         if let memo = self.cachedAgentIdentitiesMemo, memo.ownerID == ownerID { return memo }
+        guard self.hasPreparedClientDatabases else { return IOSCachedAgentIdentities(ownerID: ownerID, agents: []) }
         let memo = IOSCachedAgentIdentities(
             ownerID: ownerID,
             agents: self.makeChatOfflineStore()?.loadAgentIdentities() ?? [])
@@ -91,7 +101,7 @@ extension NodeAppModel {
     func agentAvatarImage(for agentID: String) -> UIImage? {
         let live = self.loadedAgentAvatarRequest == self.agentAvatarRequest ? self.agentAvatarImages[agentID] : nil
         if live != nil || self.hasResolvedAgentAvatar(for: agentID) { return live }
-        return self.cachedAgentIdentities.images[agentID]
+        return self.cachedAgentIdentities.image(for: agentID)
     }
 
     func hasResolvedAgentAvatar(for agentID: String) -> Bool {
@@ -195,16 +205,28 @@ extension NodeAppModel {
             }
         }
         guard !Task.isCancelled, request == self.agentAvatarRequest else { return }
-        if request.isConnected, route != nil, !request.entries.isEmpty, let store = self.makeChatOfflineStore(),
+        self.refreshShareRecentAgentLook()
+        if request.isConnected, route != nil, !request.entries.isEmpty,
+           let store = await self.prepareChatOfflineStore(),
+           !Task.isCancelled, request == self.agentAvatarRequest,
            GatewayStableIdentifier.matches(store.gatewayID, gatewayID)
         {
             let previous = self.cachedAgentIdentities
+            var images: [String: UIImage] = [:]
             let identities = request.entries.map { entry in
                 let emoji = self.gatewayAgents.first { $0.id == entry.agentID }?.identity?["emoji"]?.value as? String
                 // A portrait that failed to load this time keeps its last known image.
                 let source = entry.source ?? self.agentIdentities[entry.agentID]?.avatarSource
-                let avatar = self.agentAvatarImages[entry.agentID]?.pngData()
-                    ?? (source == nil ? nil : previous.agent(entry.agentID)?.avatar)
+                let avatar: Data?
+                if let live = self.agentAvatarImages[entry.agentID], let encoded = live.pngData() {
+                    avatar = encoded
+                    images[entry.agentID] = live
+                } else if source != nil {
+                    avatar = previous.agent(entry.agentID)?.avatar
+                    images[entry.agentID] = previous.images[entry.agentID]
+                } else {
+                    avatar = nil
+                }
                 return OpenClawChatCachedAgentIdentity(
                     agentID: entry.agentID,
                     rosterName: entry.rosterName,
@@ -213,9 +235,11 @@ extension NodeAppModel {
                     isDefault: entry.agentID == self.gatewayDefaultAgentId,
                     avatar: avatar)
             }
-            self.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(ownerID: request.ownerID, agents: identities)
+            self.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(
+                ownerID: request.ownerID, agents: identities, images: images)
             await store.storeAgentIdentities(identities)
         }
+        self.updateShareRelayRouteIfConfigured()
         self.chatPresentation.sync(appModel: self)
     }
 }

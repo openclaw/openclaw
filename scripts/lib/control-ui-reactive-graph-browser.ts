@@ -1,4 +1,3 @@
-// Imported only by the opt-in graph benchmark build, never by the application.
 type Cause = { seq: number; nodeId?: number; name: string; causes?: Cause[] };
 type Run = {
   nodeId: number;
@@ -248,7 +247,6 @@ export function installControlUiReactiveGraph(
   }
   const controller: ReactiveGraphController = {
     start(nextLabel) {
-      // A second hold resets the capture window without losing prior output facts.
       const nextRelease = attribution.enable({
         log: false,
         values: "none",

@@ -1,4 +1,3 @@
-// Authorized prompt enrichment runs after the CLI session continuity decision and reports it.
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -131,6 +130,7 @@ it("applies turn-authorized prompt enrichment after CLI tool preparation", async
       toolAuthorityFingerprint: "turn-authority",
       activeToolNames: [],
       assertHostActive: expect.any(Function),
+      projectMemoryBudget: expect.any(Object),
     },
   );
 });
@@ -166,7 +166,6 @@ it.each([
       expect.any(Object),
       expect.any(Object),
     );
-    // The enrichment reaches the same prepared request that starts the replacement session.
     expect(context.params.prompt).toMatch(/^restored context\n\n/);
   },
 );
@@ -190,7 +189,6 @@ it("renders one system prompt for every turn source of a conversation", async ()
     messageProvider: "telegram",
     agentAccountId: "default",
   });
-  // sessions_send turns run on the internal channel with no route of their own.
   const peer = await prepareAuthorized({
     ...conversation,
     messageChannel: "webchat",

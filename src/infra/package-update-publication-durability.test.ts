@@ -63,7 +63,6 @@ const withFixture = fixture.withFixture;
 it.skipIf(process.platform === "win32")(
   "journals a plain package reached through a symlinked prefix",
   withFixture(async (f) => {
-    // packageRoot is <prefix>/lib/node_modules/openclaw; spell it through a link to the prefix.
     const prefix = path.dirname(path.dirname(path.dirname(f.packageRoot)));
     const alias = `${prefix}-alias`;
     fs.symlinkSync(prefix, alias);
@@ -97,7 +96,7 @@ it
     let now = Date.now() + (changed === "initially-fresh" ? 0 : 6_000);
     vi.spyOn(Date, "now").mockImplementation(() => now);
     if (!expectedPathExchangeRoute) {
-      publishWithoutPathExchange(); // A tried and refused exchange rereads one manifest.
+      publishWithoutPathExchange();
     }
     await withPublicationFence(f.packageRoot, async (fence) => {
       const prepared = await prepareFixtureActivation(f, fence);
@@ -159,8 +158,6 @@ it
       await expect(publishing).resolves.toMatchObject({ phase: "publication-complete" });
       expect(read(f.launcher)).toBe("candidate launcher\n");
       if (changed === "initially-fresh") {
-        // Re-read recent previous-package bytes once after they settle;
-        // the private candidate does not enter the content verifier.
         expect(hash.mock.calls.length).toBeGreaterThan(0);
         expect(
           hash.mock.calls.every(([file]) => file.startsWith(`${f.packageRoot}${path.sep}`)),
@@ -172,7 +169,6 @@ it
       } else {
         expect(hash).not.toHaveBeenCalled();
       }
-      // Version checks still read manifests without rescanning candidate payloads.
       if (changed !== "initially-fresh") {
         expect(packageOpens).toHaveLength(4);
         expect(packageOpens.every((file) => path.basename(file) === "package.json")).toBe(true);
@@ -193,7 +189,6 @@ it.skipIf(process.platform === "win32").each([
   ["displace", "installation"],
   ["publish", "anchor"],
   ["publish", "installation"],
-  // One exchange does both moves; its parents are persisted before the callback.
   ...(expectedPathExchangeRoute
     ? ([
         ["exchange", "anchor"],
@@ -260,8 +255,6 @@ it.skipIf(process.platform === "win32").each([
       intent: { kind: step },
       publications: [],
     });
-    // Reopening observes the completed rename, but its missing durability
-    // acknowledgement must still prevent every subsequent effect.
     await expect(recover("repair")).rejects.toBe(failure);
     expect(refused).toBe(2);
     expect(journal.read()).toEqual(pending);
@@ -346,8 +339,6 @@ it.skipIf(process.platform === "win32").each([
     await withPublicationFence(f.packageRoot, async (fence) => {
       const prepared = await prepareFixtureActivation(f, fence);
       expect(prepared).toBeDefined();
-      // Exercise the actual publication owner without the outer swap's automatic
-      // compensation, leaving the interrupted operation available for recovery.
       await expect(prepared!.publish(false)).rejects.toThrow("launcher durability interrupted");
     });
     expect(refused + probe.refused).toBeGreaterThan(0);
@@ -355,9 +346,7 @@ it.skipIf(process.platform === "win32").each([
       let current: fs.BigIntStats | undefined;
       try {
         current = fs.fstatSync(handle.fd, { bigint: true });
-      } catch {
-        /* Closed. */
-      }
+      } catch {}
       expect(current?.dev === handle.dev && current?.ino === handle.ino).toBe(false);
     }
     const journal = openPackageActivationJournal(anchor);
@@ -377,7 +366,6 @@ it.skipIf(process.platform === "win32").each([
       expect(read(f.launcher)).toBe("old launcher\n");
       expect(probe.handles.length).toBeGreaterThan(0);
     }
-    // The same recorded operation can finish only once the persistence boundary works.
     probe.restore();
     syncSpy.mockRestore();
     await expect(recover("repair")).resolves.toMatchObject({ phase: "publication-complete" });
@@ -429,8 +417,6 @@ it.skipIf(process.platform === "win32")(
             preparing,
             "Preparation settled before the integrity pause.",
           );
-          // Deliberately end the genuine executor scope while the admitted preparation
-          // is paused. The test still owns and joins that escaped operation below.
         });
         expect(original).toBeTypeOf("function");
         expect(() => original!()).toThrow();

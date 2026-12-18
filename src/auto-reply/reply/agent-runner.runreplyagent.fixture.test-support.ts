@@ -19,8 +19,6 @@ export function createReplyAgentSessionFixture() {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     afterEach(async () => {
       try {
-        // Reply completion starts asynchronous recovery-owner release. Join it before
-        // deleting stores so late cleanup cannot recreate a previous case's database.
         await Promise.all(
           [...sessionKeys].map((sessionKey) => waitForReplyRunSuccessorAdmission(sessionKey, null)),
         );

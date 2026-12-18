@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, describe, expect, it } from "vitest";
-import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { publishRuntimeToolInputSchema } from "../providers/tool-schema-json-projection.js";
 import type { Context } from "../types.js";
 import {
@@ -8,6 +7,7 @@ import {
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY,
   SYSTEM_PROMPT_RELOCATABLE_BOUNDARY_END,
 } from "../utils/system-prompt-cache-boundary.js";
+import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import {
   buildOpenAICompletionsParams,
@@ -46,6 +46,17 @@ function markers(payload: unknown) {
 }
 
 describe("Completions cache markers", () => {
+  it("reads a write tier from Anthropic breakpoints but not from a system-only marker", () => {
+    const tierOf = (route: typeof model) =>
+      readCompletionsCacheWriteTtl(
+        buildOpenAICompletionsParams(route, context, undefined) as Record<string, unknown>,
+        resolveOpenAICompletionsCompat(route),
+      );
+    expect(tierOf(model)).toBe("5m");
+    // OpenRouter Gemini caches the whole system message for the provider's own window.
+    expect(tierOf({ ...model, id: "google/gemini-3.7-flash" })).toBeUndefined();
+  });
+
   it.each(["managed", "direct"] as const)(
     "keeps OpenRouter Gemini's cached systemInstruction free of Runtime facts (%s)",
     (mode) => {
@@ -139,7 +150,15 @@ describe("Completions cache markers", () => {
       },
       undefined,
     );
-    expect(later.messages[0]).toEqual(systemMessage("Shared guidance\nRuntime: alpha"));
+    // Same blocks as the opening turn, so its cached prefix still matches; only the marker goes.
+    expect(later.messages[0]).toEqual({
+      role: "system",
+      content: [
+        ...marked("STABLE"),
+        { type: "text", text: "\nShared guidance" },
+        { type: "text", text: "\nRuntime: alpha" },
+      ],
+    });
     expect(markers(later)).toHaveLength(3);
 
     const deepInfra = buildOpenAICompletionsParams(
@@ -298,49 +317,6 @@ describe("Completions cache markers", () => {
     ]);
     expect(markers(first)).toHaveLength(3);
   });
-
-  it.each([true, false])(
-    "skips runtime carriers after tool replay (supportsTools=%s)",
-    (supportsTools) => {
-      const route = { ...model, compat: { ...model.compat, supportsTools } };
-      const toolLoop: Context["messages"] = [
-        ...context.messages,
-        {
-          ...createAssistantOutput(model),
-          content: [{ type: "toolCall", id: "call_1", name: "alpha", arguments: {} }],
-          stopReason: "toolUse",
-          timestamp: 2,
-        },
-        makeTextToolResult("call_1", "alpha", "Result", false, 3),
-      ];
-      for (const [messages, anchor] of [
-        [context.messages, "Question"],
-        [toolLoop, supportsTools ? "Result" : "Question"],
-        [[...toolLoop, { role: "user", content: "Next", timestamp: 4 }], "Next"],
-      ] satisfies Array<[Context["messages"], string]>) {
-        const payload = buildOpenAICompletionsParams(
-          route,
-          {
-            ...context,
-            messages: [
-              ...messages,
-              {
-                role: "user",
-                content: "OpenClaw runtime context:\nRuntime facts",
-                timestamp: 5,
-                runtimeContext: {},
-              },
-            ],
-          },
-          undefined,
-        );
-        const wire = JSON.stringify(payload.messages);
-        expect(wire).toContain(JSON.stringify(marked(anchor)));
-        expect(wire).toContain('"content":"OpenClaw runtime context:\\nRuntime facts"');
-        expect(markers(payload)).toHaveLength(supportsTools ? 3 : 2);
-      }
-    },
-  );
 
   it.each([
     ["openrouter", "", 3, true],

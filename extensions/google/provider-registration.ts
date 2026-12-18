@@ -3,6 +3,7 @@ import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-liv
 import { resolveMergedModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { createProviderApiKeyAuthMethod } from "openclaw/plugin-sdk/provider-entry";
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import { registerGoogleAudioInputStream } from "./audio-input-stream.js";
 import { normalizeGoogleModelId } from "./model-id.js";
 import { formatGoogleOauthApiKey } from "./oauth-token-shared.js";
 import { GOOGLE_GEMINI_DEFAULT_MODEL, applyGoogleGeminiModelDefault } from "./onboard.js";
@@ -10,7 +11,10 @@ import { classifyGooglePlanError, formatGooglePlanError } from "./plan-errors.js
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
 import { googlePlanAuthMethod, refreshGooglePlanCredential } from "./plan-oauth.js";
 import { loadGoogleLiveCatalog } from "./provider-catalog-runtime.js";
-import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
+import {
+  buildGoogleStaticCatalogProvider,
+  GOOGLE_GEMINI_TEXT_MODEL_BY_ID,
+} from "./provider-catalog.js";
 import googleProviderDiscovery from "./provider-discovery.js";
 import { GOOGLE_GEMINI_PROVIDER_HOOKS } from "./provider-hooks.js";
 import {
@@ -41,6 +45,11 @@ const loadInteractionsStream = createLazyRuntimeSurface(
   (runtime) => runtime.createGoogleInteractionsTransportStreamFn(),
 );
 
+const loadPlanUsage = createLazyRuntimeSurface(
+  () => import("./plan-usage.js"),
+  (runtime) => runtime.fetchGooglePlanUsage,
+);
+
 export function buildGoogleProvider(): ProviderPlugin {
   return {
     ...googleProviderDiscovery,
@@ -64,7 +73,7 @@ export function buildGoogleProvider(): ProviderPlugin {
           choiceId: "gemini-api-key",
           choiceLabel: "Gemini API key",
           groupId: "google",
-          groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+          groupLabel: "Google",
           groupHint: "Sign in with Google to use Gemini models",
         },
       }),
@@ -83,7 +92,6 @@ export function buildGoogleProvider(): ProviderPlugin {
         if (!auth.apiKey) {
           return null;
         }
-        // Plan tokens cannot call models.list; Google publishes the plan's fixed model list.
         if (auth.mode === "oauth") {
           const catalog = buildGoogleStaticCatalogProvider();
           return {
@@ -133,6 +141,20 @@ export function buildGoogleProvider(): ProviderPlugin {
     },
     normalizeModelId: ({ modelId }) => normalizeGoogleModelId(modelId),
     normalizeResolvedModel: (ctx) => {
+      const api = resolveGoogleModelApi({
+        provider: ctx.provider,
+        modelId: ctx.modelId,
+        api: ctx.model.api,
+        baseUrl: ctx.model.baseUrl,
+        providerConfig: resolveMergedModelProviderConfig(ctx.config, ctx.provider),
+      });
+      const codeMode =
+        ctx.model.compat?.codeMode === undefined &&
+        ctx.provider === "google" &&
+        (api === "google-generative-ai" || api === "google-interactions") &&
+        isOfficialGoogleAiStudioBaseUrl(ctx.model.baseUrl)
+          ? GOOGLE_GEMINI_TEXT_MODEL_BY_ID.get(ctx.modelId)?.compat?.codeMode
+          : undefined;
       const input = (ctx.model.input as string[]).filter((type) => type !== "video");
       const supportsVideo =
         ctx.provider === "google" &&
@@ -141,13 +163,8 @@ export function buildGoogleProvider(): ProviderPlugin {
         isGoogleGeminiTextModelId(ctx.modelId);
       return {
         ...ctx.model,
-        api: resolveGoogleModelApi({
-          provider: ctx.provider,
-          modelId: ctx.modelId,
-          api: ctx.model.api,
-          baseUrl: ctx.model.baseUrl,
-          providerConfig: resolveMergedModelProviderConfig(ctx.config, ctx.provider),
-        }),
+        api,
+        ...(codeMode ? { compat: { ...ctx.model.compat, codeMode } } : {}),
         input: supportsVideo ? [...input, "video"] : input,
       } as typeof ctx.model;
     },
@@ -162,6 +179,25 @@ export function buildGoogleProvider(): ProviderPlugin {
         ? `Thinking level is a separate setting, not part of the model id. Use google/${suffixed.baseModelId} and set thinking to ${suffixed.thinkingLevel} (for example \`/think ${suffixed.thinkingLevel}\`).`
         : undefined;
     },
+    supportsSystemPromptCacheBoundary: true,
+    async resolveRequestOutputTokens(model, options) {
+      if (model.api === "google-interactions") {
+        return options.maxTokens;
+      }
+      if (
+        !options.maxTokens ||
+        (model.api !== "google-generative-ai" && model.api !== "google-vertex")
+      ) {
+        return undefined;
+      }
+      const { buildGoogleGenerationConfig, buildGoogleSimpleThinking } =
+        await import("openclaw/plugin-sdk/provider-transport-runtime");
+      return buildGoogleGenerationConfig(
+        model,
+        buildGoogleSimpleThinking(model, options),
+        options.maxTokens,
+      ).maxOutputTokens;
+    },
     createStreamFn: ({ model }) => {
       if (
         model.api === "google-vertex" ||
@@ -171,7 +207,9 @@ export function buildGoogleProvider(): ProviderPlugin {
         return async (...args) => (await loadVertexStream())(...args);
       }
       if (model.api === "google-generative-ai") {
-        return async (...args) => (await loadGenerativeAiStream())(...args);
+        return registerGoogleAudioInputStream(async (...args) =>
+          (await loadGenerativeAiStream())(...args),
+        );
       }
       if (model.api === "google-interactions") {
         return async (...args) => (await loadInteractionsStream())(...args);
@@ -179,19 +217,21 @@ export function buildGoogleProvider(): ProviderPlugin {
       return undefined;
     },
     ...GOOGLE_GEMINI_PROVIDER_HOOKS,
-    // Google AI Ultra plan sign-in: an OAuth credential always runs on the plan route.
     formatApiKey: formatGoogleOauthApiKey,
     refreshOAuth: refreshGooglePlanCredential,
-    // Google publishes no usage endpoint for either the plan or API keys.
-    resolveUsageAuth: ({ provider }) => (provider === "google" ? { handled: true } : undefined),
+    resolveUsageAuth: async (ctx) => {
+      if (ctx.provider !== "google") {
+        return undefined;
+      }
+      const auth = await ctx.resolveOAuthToken();
+      return auth?.subscriptionType === "google-ai-ultra" ? auth : { handled: true };
+    },
+    fetchUsageSnapshot: async (ctx) =>
+      ctx.provider === "google" ? await (await loadPlanUsage())(ctx) : undefined,
     classifyFailoverReason: (ctx) =>
       classifyGooglePlanError(ctx) ?? GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason(ctx),
     formatUserFacingError: formatGooglePlanError,
     resolveFastModeSupport: resolveGoogleFastModeSupport,
-    // Gemini 2.5+ delivers reasoning via native thinkingParts (thinkingConfig.includeThoughts).
-    // Tagged mode simultaneously injects <think>/<final> which the model opens before a tool
-    // call, never closes, leaving the post-tool turn empty (payloads=0). The CLI backend keeps
-    // tagged mode because it emits JSON text, not native thought parts.
     resolveReasoningOutputMode: (ctx): "native" | "tagged" => {
       if (
         ctx.provider === "google" ||

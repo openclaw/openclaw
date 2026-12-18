@@ -8,7 +8,8 @@ import { streamedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
-const { postJsonRequestMock, fetchWithTimeoutMock } = getProviderHttpMocks();
+const { postJsonRequestMock, fetchWithTimeoutMock, pollProviderOperationJsonMock } =
+  getProviderHttpMocks();
 const model = "seedance-1-0-pro-250528";
 const videoUrl = "https://example.com/byteplus.mp4";
 const imageUrl = "https://example.com/first-frame.png";
@@ -189,10 +190,25 @@ it.each([
 });
 
 it.each([
+  ["non-object", [], "failed: malformed JSON response"],
+  ["missing ID", {}, "response missing task id"],
+  ["numeric ID", { id: 42 }, "response missing task id"],
+  ["blank ID", { id: " " }, "response missing task id"],
+] as const)("rejects a submit response with %s before polling", async (_name, payload, error) => {
+  const release = vi.fn(async () => {});
+  postJsonRequestMock.mockResolvedValueOnce({ response: streamedJsonResponse(payload), release });
+
+  await expect(generateVideo()).rejects.toMatchObject({
+    message: `BytePlus video generation ${error}`,
+  });
+  expect(release).toHaveBeenCalledOnce();
+  expect(pollProviderOperationJsonMock).not.toHaveBeenCalled();
+});
+
+it.each([
   ["submit", "BytePlus video generation failed"],
   ["poll", "BytePlus video status request failed"],
 ])("bounds the %s JSON body and cancels an oversized stream", async (stage, label) => {
-  // Twice the shared 16 MiB cap proves cancellation before the stream ends.
   const stream = oversizedJsonResponse({ chunkCount: 32, chunkSize: 1024 * 1024 });
   const release = vi.fn(async () => {});
   if (stage === "submit") {

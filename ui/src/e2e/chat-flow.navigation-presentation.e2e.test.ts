@@ -15,6 +15,7 @@ import {
 import {
   SESSION_DRAG_MIME,
   captureSessionAccessibilityProof,
+  captureUiProof,
   chatSessionListResponse,
   controlUiSessionPath,
   createChatFlowE2eSuite,
@@ -75,9 +76,136 @@ suite.define(() => {
     await page.keyboard.press("Enter");
     await page.locator("openclaw-profile-page").waitFor();
     expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
-    expect(await page.evaluate(() => document.activeElement?.closest(".chat-thread") == null)).toBe(
-      true,
+    await expect
+      .poll(() => page.evaluate(() => document.activeElement?.closest(".chat-thread") == null))
+      .toBe(true);
+  });
+
+  it.each([
+    "Design notes",
+    "Design notes [release]: cover selection and accessibility feedback for the final review",
+  ])("drops a sidebar session into the current message without opening it: %s", async (title) => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(
+      suite,
+      {
+        sessionKey: current,
+        sessions: [
+          sessionRow(current, "Release review", 2),
+          sessionRow(source, title, 1, { displayName: title }),
+        ],
+        sessionTranscripts: {
+          [current]: { messages: [timedText("assistant", `For the release, see ${source}.`)] },
+          [source]: { messages: [timedText("assistant", "Use the amber cover.")] },
+        },
+      },
+      { viewport: { height: 820, width: 1280 } },
     );
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    const question = "Which cover did we choose?";
+    await field.fill(question);
+    const row = page.locator(`.sidebar-recent-session[data-session-key="${source}"]`);
+    await row.hover();
+    await page.mouse.down();
+    await field.hover();
+    await field.hover({ position: { x: 12, y: 10 } });
+    await page.getByText("Add to message", { exact: true }).waitFor();
+    await captureUiProof(suite, page, "session-reference", "hover.png");
+    await page.mouse.up();
+    const chip = page.locator(".chat-composer-editor .markdown-session-link--titled");
+    const label = chip.getByText(title, { exact: true });
+    await label.waitFor({ timeout: 6500 });
+    const sent = page
+      .locator(".chat-text a.markdown-session-link--titled")
+      .filter({ hasText: title })
+      .first();
+    await sent.waitFor();
+    const appearance = (node: Element) => {
+      const style = getComputedStyle(node);
+      return [
+        style.backgroundColor,
+        style.color,
+        style.fontWeight,
+        style.borderRadius,
+        getComputedStyle(node, "::before").maskImage,
+      ];
+    };
+    expect(await chip.evaluate(appearance)).toEqual(await sent.evaluate(appearance));
+    expect(await label.textContent()).toBe(title);
+    expect(await label.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
+      title !== "Design notes",
+    );
+    expect(await label.evaluate((node) => getComputedStyle(node).textOverflow)).toBe("ellipsis");
+    await page.mouse.move(1020, 490);
+    await page.locator(".session-hovercard:visible").first().waitFor({ state: "hidden" });
+    await captureUiProof(
+      suite,
+      page,
+      "session-reference",
+      title === "Design notes" ? "named.png" : "long.png",
+    );
+    expect(new URL(page.url()).pathname).toBe(controlUiSessionPath(current));
+    await expectCount(page.locator("openclaw-chat-pane:visible"), 1);
+    const editor = page.locator("[data-composer-editor]");
+    expect(await editor.textContent()).not.toContain(source);
+    const message = (await field.inputValue()).trim();
+    expect(message).toContain(question);
+    expect(message).toContain("/chat?session=" + source);
+    await editor.press("End");
+    await editor.press("Backspace");
+    await editor.press("Backspace");
+    expect((await field.inputValue()).trim()).toBe(question);
+    await editor.press("ControlOrMeta+z");
+    await label.waitFor();
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    await page.getByRole("button", { name: "Send message", exact: true }).click();
+    expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+      sessionKey: current,
+      message,
+    });
+  });
+
+  it("keeps the draft usable when the drag preview module fails", async () => {
+    const current = "agent:main:release-review";
+    const source = "agent:main:design-notes";
+    const { page, gateway } = await chatFixture(suite, {
+      sessionKey: current,
+      sessions: [sessionRow(current, "Release review", 2), sessionRow(source, "Design notes", 1)],
+    });
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, current));
+    const field = chatComposer(page);
+    await field.fill("Keep this draft.");
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const preview = "**/chat-drop-preview-*.js";
+    await page.route(preview, (route) =>
+      route.fulfill({
+        contentType: "text/javascript",
+        body: 'throw new Error("preview unavailable")',
+      }),
+    );
+    const row = page.locator('.sidebar-recent-session[data-session-key="' + source + '"]');
+    await row.hover();
+    await page.mouse.down();
+    await Promise.all([
+      page.waitForResponse(preview, { timeout: 6500 }),
+      field.hover().then(() => field.hover({ position: { x: 12, y: 10 } })),
+    ]);
+    await page.evaluate(
+      () =>
+        new Promise<void>((done) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => done()));
+        }),
+    );
+    await page.mouse.up();
+    await page
+      .locator(".chat-composer-editor .markdown-session-link--titled")
+      .waitFor({ timeout: 6500 });
+    expect(await field.inputValue()).toContain("Keep this draft. [Design notes]");
+    expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    expect(errors).toEqual([]);
   });
 
   it("opens the conversation named by a released session link in a reply", async () => {
@@ -191,7 +319,6 @@ suite.define(() => {
         ),
       )
       .toEqual([true, true]);
-    // Loading is published before foreground subscription admission and RPC dispatch.
     await gateway.waitForRequest("chat.startup");
     expect(await gateway.getRequests("chat.startup")).toHaveLength(1);
 
@@ -279,7 +406,6 @@ suite.define(() => {
           .evaluateAll((nodes) => nodes.filter((node) => node.checkVisibility()).length),
       )
       .toBe(0);
-    // A hidden resize must preserve the mounted transcript and its reader anchor.
     await page.setViewportSize({ height: 720, width: 1100 });
     await waitForChatScrollIdle(page);
     await page.setViewportSize({ height: 720, width: 1280 });
@@ -340,7 +466,6 @@ suite.define(() => {
     await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:session-a"));
     await page.getByText("Split toolbar proof.").waitFor({ timeout: 10_000 });
 
-    // Desktop renders no topbar row: the sidebar owns navigation.
     await expect.poll(() => page.locator(".topbar").isVisible()).toBe(false);
 
     const layout = page.locator(".chat-pane__identity-actions .chat-header-session-menu__trigger");
@@ -409,7 +534,6 @@ suite.define(() => {
       .poll(async () => (await gateway.getRequests("chat.startup")).length)
       .toBeGreaterThan(startupRequestsBeforeSplit);
 
-    // Each pane owns the same in-flow header in classic and split layouts.
     const panes = page.locator("openclaw-chat-pane.chat-split-view__pane");
     const headers = page.locator(".chat-pane__header");
     await expectCount(panes, 2);
@@ -431,7 +555,6 @@ suite.define(() => {
         return visible.every(Boolean);
       })
       .toBe(true);
-    // Each pane retains its own native session Actions; panel controls live in the frame.
     await expectCount(headers.first().locator("openclaw-chat-header-session-menu"), 1);
     await expectCount(page.locator(".chat-workspace-rail"), 0);
 
@@ -457,7 +580,6 @@ suite.define(() => {
       );
     }
 
-    // Activate through the composer; a retained hovercard can cover a pane-relative pixel.
     await panes.first().locator(".agent-chat__composer-combobox textarea").click();
     await expect.poll(() => cells.first().getAttribute("class")).toContain("--active");
     await expect.poll(visibleActionLabels).toEqual([activeActions, ["Details"]]);
@@ -532,7 +654,6 @@ suite.define(() => {
       .poll(() => new URL(page.url()).pathname)
       .toBe(controlUiSessionPath("agent:main:session-a"));
 
-    // Start with no retained pane preview and target the visible header.
     const targetBox = await targetHeader.boundingBox();
     if (!targetBox) {
       throw new Error("expected the pane header to have a layout box");
@@ -644,7 +765,6 @@ suite.define(() => {
       for (const text of ["46k / 200k · 23%", "Cost", "$0.023"]) {
         await expectTextContains(popover, text);
       }
-      // The run's token counts live in its row label tooltip; the cost cell explains its parts.
       const run = popover.locator('[data-chat-usage-row="run"]');
       expect(await run.locator('[role="rowheader"]').getAttribute("title")).toBe(
         "In 757.3k · Out 42.3k",
@@ -702,16 +822,12 @@ suite.define(() => {
     const composer = chatComposer(page);
     await composer.waitFor({ state: "visible", timeout: 10_000 });
 
-    // The chat boot hydrates the sidebar session list; that request stays
-    // deferred here while the composer must remain fully usable.
     await gateway.waitForRequest("sessions.list", { match: rosterMatch });
 
     await composer.fill("draft while sessions load");
     expect(await composer.inputValue()).toBe("draft while sessions load");
     await composer.fill("");
 
-    // The background hydrate must not take the shared sessions loading
-    // flag, which would disable New session for the whole request.
     const newThread = page.getByRole("link", { name: "New session" }).first();
     expect(await newThread.isEnabled()).toBe(true);
 
@@ -727,7 +843,6 @@ suite.define(() => {
     );
     const pinnedSessionKey = "agent:main:session-pinned";
     const createdOrder = [pinnedSessionKey, ...createdSessionKeys];
-    // Personal pins lead the list in their Pinned section regardless of sort mode.
     const updatedOrder = [pinnedSessionKey, ...createdSessionKeys.toReversed()];
     const sessions = chatSessionListResponse([
       sessionRow(pinnedSessionKey, "Pinned Session", 50, { createdAt: 2_000 }),
@@ -758,7 +873,6 @@ suite.define(() => {
     await page
       .locator('.sidebar-recent-session[data-session-key="agent:main:session-a"]')
       .waitFor({ timeout: 10_000 });
-    // Pinned rows sit above, and do not occupy, the fifteen-row Sessions page.
     const pinnedLink = page.locator(
       `[data-session-section="pinned"] .sidebar-recent-session[data-session-key="${pinnedSessionKey}"] a.sidebar-recent-session__link`,
     );
@@ -854,6 +968,10 @@ suite.define(() => {
     const tree = row.locator("..");
     const list = tree.locator('xpath=ancestor::*[@role="list"][1]');
     await expectText(label, readableTitle);
+    await page.waitForFunction((sessionKey) => {
+      const readiness = window.openclawControlUi?.snapshot();
+      return readiness?.routeReady === true && readiness.sessionKey === sessionKey;
+    }, key);
     expect(await list.getAttribute("role")).toBe("list");
     expect(await tree.getAttribute("role")).toBe("listitem");
     expect(await row.getAttribute("role")).toBeNull();
@@ -865,7 +983,6 @@ suite.define(() => {
     await captureSessionAccessibilityProof(suite, page, "after-derived-title");
 
     const listCountBeforePatch = (await gateway.getRequests("sessions.list", rosterMatch)).length;
-    // Unread remains shared session metadata; personal pinning no longer patches or refreshes it.
     await row.click({ button: "right" });
     await page.getByRole("menuitem", { name: "Mark as unread", exact: true }).click();
 
@@ -880,9 +997,8 @@ suite.define(() => {
       })
       .toContainEqual(expect.objectContaining({ includeDerivedTitles: true }));
     await expectText(label, readableTitle);
-    expect(await link.getAttribute("aria-current")).toBe("page");
-    // The retained title can match before the refresh renders Unread.
     await expect.poll(() => link.ariaSnapshot()).toContain(`link "Unread ${readableTitle}"`);
+    expect(await link.getAttribute("aria-current")).toBe("page");
     expect(await link.getByRole("img", { name: "Unread", exact: true }).count()).toBe(1);
     await captureSessionAccessibilityProof(suite, page, "after-patch-refresh");
   });

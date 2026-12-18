@@ -65,6 +65,10 @@ openclaw directory peers list --channel zalouser --query "name"
 openclaw directory groups list --channel zalouser --query "work"
 ```
 
+Use `zalouser:<id>` or `user:<id>` for a direct chat. For a group, use `group:<id>` as listed by `directory groups list`. Zalo IDs alone do not show the chat kind.
+
+The Zalo User tool calls this destination `threadId`. It identifies the user or group. OpenClaw records it as the conversation ID and leaves the message thread unset.
+
 ## Limits
 
 - Outbound text is chunked to 2000 characters (Zalo client limit).

@@ -162,7 +162,14 @@ describe("Feishu plugin adapters", () => {
     const account = feishuPlugin.config.resolveAccount(cfg, "default");
     expect(
       await feishuPlugin.security?.collectWarnings?.({ cfg, accountId: "default", account }),
-    ).toMatchObject([{ checkId: "channels.feishu.groups.open", severity: "warn" }]);
+    ).toMatchObject([
+      {
+        checkId: "channels.feishu.groups.open",
+        severity: "warn",
+        detail:
+          'Feishu[default] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set groupPolicy="allowlist" and groupAllowFrom for this Feishu account to restrict groups.',
+      },
+    ]);
   });
   it("probes the selected account credentials", async () => {
     const localCfg = config({
@@ -828,6 +835,42 @@ const sendAttachment = (
   );
 
 describe("Feishu attachment intent", () => {
+  const thread = { to: "chat:oc_group_1", messageId: "om_parent", caption: "Fallback caption" };
+  it.each([
+    { params: {}, expected: thread.caption },
+    { params: { message: "   " }, expected: thread.caption },
+    { params: { message: "Primary reply" }, expected: "Primary reply" },
+    { params: { text: "Explicit text", message: "Primary reply" }, expected: "Explicit text" },
+  ])("selects thread attachment text for %j", async ({ params, expected }) => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await run("thread-reply", { ...thread, media: "/tmp/media.png", ...params });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      text: expected,
+      mediaUrl: "/tmp/media.png",
+      threadId: "om_parent",
+    });
+  });
+
+  it("rejects a thread caption without media", async () => {
+    await expect(run("thread-reply", thread)).rejects.toThrow(
+      "Feishu thread-reply requires text/message, media, or card.",
+    );
+  });
+
+  it("does not fall back to raw caption on send when message is empty", async () => {
+    feishuOutboundSendMediaMock.mockResolvedValueOnce({ channel: "feishu", ...receipt });
+    await run("send", {
+      to: "chat:oc_group_1",
+      media: "/tmp/media.png",
+      message: "",
+      caption: '[tool:read] {"path":"sample.txt"}',
+    });
+    expect(args(feishuOutboundSendMediaMock)).toMatchObject({
+      text: "",
+      mediaUrl: "/tmp/media.png",
+    });
+  });
+
   it.each([
     { action: "thread-reply", params: { media: "/tmp/media.png" } },
     { action: "send", params: { media_urls: "/tmp/media.png" } },
@@ -1351,4 +1394,3 @@ describe("Feishu topic routing", () => {
     await expect(run("search", {})).rejects.toThrow('Unsupported Feishu action: "search"');
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

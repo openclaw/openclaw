@@ -4,7 +4,7 @@ import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
-import type { WebhookSecurityConfig } from "../config.js";
+import type { VoiceCallTtsConfig, WebhookSecurityConfig } from "../config.js";
 import { getHeader } from "../http-headers.js";
 import { generateDtmfRedirectTwiml } from "../manager/twiml.js";
 import type { MediaStreamHandler } from "../media-stream.js";
@@ -31,15 +31,10 @@ import { resolveTwilioApiBaseUrl, type TwilioRegion } from "./twilio-region.js";
 import { TwilioApiError, createTwilioApi } from "./twilio/api.js";
 
 export interface TwilioProviderOptions {
-  /** Allow ngrok free tier compatibility mode (loopback only, less secure) */
   allowNgrokFreeTierLoopbackBypass?: boolean;
-  /** Override public URL for signature verification */
   publicUrl?: string;
-  /** Path for media stream WebSocket (e.g., /voice/stream) */
   streamPath?: string;
-  /** Skip webhook signature verification (development only) */
   skipVerification?: boolean;
-  /** Webhook security options (forwarded headers/allowlist) */
   webhookSecurity?: WebhookSecurityConfig;
 }
 
@@ -54,7 +49,6 @@ function buildSpeechGather(webhookUrl: string, language?: string, turnToken?: st
   const locale = language || "en-US";
   const redirectUrl = new URL(actionUrl);
   redirectUrl.searchParams.set("flow", "listen");
-  // Consecutive silence callbacks have identical forms; give each Gather its own replay identity.
   redirectUrl.searchParams.set("gatherToken", crypto.randomUUID());
   redirectUrl.searchParams.set("language", locale);
   return `<Gather input="speech" speechTimeout="auto" timeout="120" language="${escapeXml(locale)}" action="${escapeXml(actionUrl.toString())}" method="POST"></Gather>
@@ -99,7 +93,6 @@ export class TwilioProvider implements VoiceCallProvider {
   private readonly callWebhookUrls = new Map<string, string>();
   private readonly options: TwilioProviderOptions;
 
-  /** Current public webhook URL (set when tunnel starts or from config) */
   private currentPublicUrl: string | null = null;
 
   private ttsProvider: TelephonyTtsProvider | null = null;
@@ -108,16 +101,10 @@ export class TwilioProvider implements VoiceCallProvider {
   private playbackMarkSequence = 0;
 
   private readonly callStreamMap = new Map<string, string>();
-  /** Per-call tokens for media stream authentication */
   private streamAuthTokens = new Map<string, string>();
 
-  /** Storage for one-use pre-connect TwiML content */
   private readonly twimlStorage = new Map<string, string>();
 
-  /**
-   * Release all process-local metadata owned by one Twilio call.
-   * Terminal webhooks can be replayed, so this must stay idempotent.
-   */
   private releaseCallState(providerCallId: string, callId?: string): void {
     const webhookUrl = this.callWebhookUrls.get(providerCallId);
     let resolvedCallId = callId;
@@ -193,7 +180,6 @@ export class TwilioProvider implements VoiceCallProvider {
     return safeEqualSecret(expected, token);
   }
 
-  /** Interrupt active playback and queued TTS on barge-in. */
   clearTtsQueue(callSid: string, reason = "unspecified"): void {
     const streamSid = this.callStreamMap.get(callSid);
     if (!streamSid || !this.mediaStreamHandler) {
@@ -386,11 +372,8 @@ export class TwilioProvider implements VoiceCallProvider {
   <Pause length="30"/>
 </Response>`;
 
-  private static readonly QUEUE_TWIML = `<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-  <Say voice="alice">Please hold while we connect you.</Say>
-  <Enqueue waitUrl="/voice/hold-music">hold-queue</Enqueue>
-</Response>`;
+  private static readonly BUSY_TWIML =
+    '<?xml version="1.0" encoding="UTF-8"?><Response><Reject reason="busy"/></Response>';
 
   private generateTwimlResponse(ctx: WebhookContext): string {
     const params = new URLSearchParams(ctx.rawBody);
@@ -401,7 +384,6 @@ export class TwilioProvider implements VoiceCallProvider {
     const direction = params.get("Direction");
     const callSid = params.get("CallSid") || undefined;
     const storedTwiml = callId ? this.twimlStorage.get(callId) : undefined;
-    // Preserve eager URL validation even for callbacks that return non-streaming TwiML.
     const streamUrl = callSid ? this.getStreamUrl() : null;
 
     if (callId && !isStatusCallback && storedTwiml) {
@@ -422,7 +404,7 @@ export class TwilioProvider implements VoiceCallProvider {
     }
     if (direction === "inbound") {
       if (this.callStreamMap.size > 0) {
-        return TwilioProvider.QUEUE_TWIML;
+        return TwilioProvider.BUSY_TWIML;
       }
     } else if (!(callId && direction?.startsWith("outbound")) && callStatus !== "in-progress") {
       return TwilioProvider.EMPTY_TWIML;
@@ -484,9 +466,6 @@ export class TwilioProvider implements VoiceCallProvider {
   }
 
   getStreamConnectXml(streamUrl: string): string {
-    // Extract token from URL and pass via <Parameter> instead of query string.
-    // Twilio strips query params from WebSocket URLs, but delivers <Parameter>
-    // values in the "start" message's customParameters field.
     const parsed = new URL(streamUrl);
     const token = parsed.searchParams.get("token");
     parsed.searchParams.delete("token");
@@ -503,11 +482,6 @@ export class TwilioProvider implements VoiceCallProvider {
 </Response>`;
   }
 
-  /**
-   * Initiate an outbound call via Twilio API.
-   * If preConnectTwiml is provided, the first webhook request receives that
-   * TwiML before normal dynamic TwiML resumes.
-   */
   async initiateCall(input: InitiateCallInput): Promise<InitiateCallResult> {
     const url = new URL(input.webhookUrl);
     url.searchParams.set("callId", input.callId);
@@ -585,14 +559,6 @@ export class TwilioProvider implements VoiceCallProvider {
     this.releaseCallState(input.providerCallId, input.callId);
   }
 
-  /**
-   * Play TTS audio via Twilio.
-   *
-   * Two modes:
-   * 1. Core TTS + Media Streams: when an active stream exists, stream playback is required.
-   *    If telephony TTS is unavailable in that state, playback fails rather than mixing paths.
-   * 2. TwiML <Say>: fallback only when there is no active stream for the call.
-   */
   async playTts(input: PlayTtsInput): Promise<void> {
     const streamSid = this.callStreamMap.get(input.providerCallId);
     if (streamSid) {
@@ -603,7 +569,7 @@ export class TwilioProvider implements VoiceCallProvider {
       }
 
       try {
-        await this.playTtsViaStream(input.text, streamSid);
+        await this.playTtsViaStream(input.text, streamSid, input.tts);
         return;
       } catch (err) {
         console.warn(`[voice-call] Telephony TTS failed callId=${input.callId}`);
@@ -640,12 +606,15 @@ export class TwilioProvider implements VoiceCallProvider {
     );
   }
 
-  private async playTtsViaStream(text: string, streamSid: string): Promise<void> {
+  private async playTtsViaStream(
+    text: string,
+    streamSid: string,
+    tts: VoiceCallTtsConfig | undefined,
+  ): Promise<void> {
     if (!this.ttsProvider || !this.mediaStreamHandler) {
       throw new Error("TTS provider and media stream handler required");
     }
 
-    // Stream audio in 20ms chunks (160 bytes at 8kHz mu-law)
     const CHUNK_SIZE = 160;
     const CHUNK_DELAY_MS = 20;
     const SILENCE_CHUNK = Buffer.alloc(CHUNK_SIZE, 0xff);
@@ -665,7 +634,7 @@ export class TwilioProvider implements VoiceCallProvider {
       const synthTimeoutMs = ttsProvider.synthesisTimeoutMs;
       try {
         muLawAudio = await raceWithTimeout(
-          ttsProvider.synthesizeForTelephony(text),
+          ttsProvider.synthesizeForTelephony(text, tts),
           synthTimeoutMs,
           () => {
             throw new Error(`Telephony TTS synthesis timed out after ${synthTimeoutMs}ms`);
@@ -701,7 +670,6 @@ export class TwilioProvider implements VoiceCallProvider {
           );
         }
 
-        // Drift-corrected pacing: schedule against an absolute clock to avoid cumulative delay.
         const waitMs = nextChunkDueAt - Date.now();
         if (waitMs > 0) {
           try {
@@ -740,7 +708,6 @@ export class TwilioProvider implements VoiceCallProvider {
     return webhookUrl;
   }
 
-  // Twilio's <Gather> automatically stops on speech end.
   async stopListening(_input: StopListeningInput): Promise<void> {}
 }
 

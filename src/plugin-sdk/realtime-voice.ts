@@ -1,4 +1,6 @@
-/** Production-private runtime seam for bundled and separately published official plugins. */
+import type { resolveSandboxedSessionCreation as ResolveSandboxedSessionCreation } from "../gateway/operator-session-run.js";
+import type { TrustedSessionCreation } from "../gateway/session-creation-provenance.js";
+
 export {
   registerRealtimeVoiceSelection,
   type RealtimeVoiceSelectionHandle,
@@ -105,6 +107,13 @@ export {
   resolveRealtimeVoiceSessionPolicy,
   type RealtimeVoiceWakeNamePolicy,
 } from "../talk/realtime-session-policy.js";
+export async function resolveSandboxedSessionCreation(
+  ...args: Parameters<typeof ResolveSandboxedSessionCreation>
+): Promise<TrustedSessionCreation | undefined> {
+  const runtime = await import("../gateway/operator-session-run.js");
+  return runtime.resolveSandboxedSessionCreation(...args);
+}
+
 export {
   assertRealtimeVoiceAgentConsultModelSelectionUnlocked,
   assertRealtimeVoiceAgentConsultModelSelectionUnlockedAsync,

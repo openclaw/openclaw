@@ -27,6 +27,8 @@ Tool scaffolds use
 `defineToolPlugin` and generate `package.json` scripts `plugin:build` and
 `plugin:validate` that build then call `openclaw plugins build`/`validate`.
 
+All three starters declare [`reload.turnHandover`](/plugins/sdk-runtime#reload-safe-plugins) so running turns can switch versions at the next model step. Remove it before adding in-memory state that later calls in the same turn need. Building an existing plugin does not opt it in.
+
 `plugins build` imports the built entry, reads its static tool metadata, writes
 `openclaw.plugin.json`, and keeps `package.json`'s `openclaw.extensions` aligned.
 `plugins validate` checks that the generated manifest, package metadata, and
@@ -73,6 +75,11 @@ Plugin APIs are [experimental](/plugins/sdk-overview#api-stability). The
 scaffold’s native browser UI is available by default once the plugin is enabled;
 there is no Labs opt-in. Existing advanced opt-outs remain honored. See
 [Enable custom plugin UI](/plugins/feature-plugins#enable-custom-plugin-ui).
+
+`plugins validate` and `plugins pack` accept tool and feature entries, and native
+entries whose `openclaw.plugin.json` is authored by hand (`definePluginEntry`,
+`defineChannelPluginEntry`, or a `register(api)` function). Native entries are
+checked without running `register`.
 
 `plugins pack` validates a built project, bundles its backend dependencies, and
 writes an archive containing compiled code and UI with no install scripts or
