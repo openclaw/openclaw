@@ -7,6 +7,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.j
 import { useInProcessWorktreeCapacityTransport } from "./capacity.test-support.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
+import { nativeWorktreeFilesystem } from "./filesystem-native.js";
 import { git } from "./git-fixture.test-support.js";
 import { ManagedWorktreeService } from "./service.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
@@ -95,3 +96,29 @@ it.each(["ready", "consumer-rejection"])(
     expect(onPromptReady).toHaveBeenCalledOnce();
   },
 );
+
+it("protects the registration while Git fallback rebuilds the marker", async () => {
+  await service.create({ repoRoot: repo, name: "warm", baseRef: "HEAD" });
+  const backend = createCopyWorktreeBackend();
+  let failedPath: string | undefined;
+  backend.cloneTemplate = async (_source, destination) => {
+    failedPath = destination;
+    throw new Error("template clone failed");
+  };
+  vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
+  let pruned = false;
+  const remove = nativeWorktreeFilesystem.remove;
+  vi.spyOn(nativeWorktreeFilesystem, "remove").mockImplementation(async (target, options) => {
+    await remove(target, options);
+    if (target === failedPath) {
+      await git(repo, "worktree", "prune", "--expire", "now");
+      pruned = true;
+    }
+  });
+
+  const created = await service.create({ repoRoot: repo, name: "fallback", baseRef: "HEAD" });
+  expect(pruned).toBe(true);
+  expect(await git(created.path, "symbolic-ref", "HEAD")).toBe("refs/heads/openclaw/fallback");
+  expect(await git(created.path, "status", "--porcelain")).toBe("");
+  expect(await git(repo, "worktree", "list", "--porcelain")).not.toContain("\nlocked");
+});
