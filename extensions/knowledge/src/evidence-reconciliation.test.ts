@@ -124,10 +124,12 @@ it("preview is read-only; expanded and compact migrations preserve semantics, au
   expect(full!.body).toBe(before!.body);
   expect(semantic(full!.metadata)).toStrictEqual(semantic(before!.metadata));
   expect(full!.writtenByAgentId, "representation conversion is not a new author").toBe("main");
+  const compactInput = await f.input(saved.id, { dryRun: false });
   const compact = await f.storage.reconcileEvidence(
-    await f.input(saved.id, { dryRun: false }),
+    { ...compactInput, expectedVaultId: f.config.vaultId },
     f.access,
   );
+  expect(await f.storage.reconcileEvidence(compactInput, f.access)).toStrictEqual(compact);
   expect(compact.revision).toBe(before!.revision + 2);
   const after = await f.record(saved.id);
   expect(meta(after!.raw).evidence[0].path).toBe(undefined);

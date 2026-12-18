@@ -58,10 +58,11 @@ export class StorageEdits extends StoragePublication {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "editBody", input }));
+      intent = digest(canonical({ operation: "editBody", input })),
+      replay = { operation: "editBody", input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
@@ -102,7 +103,7 @@ export class StorageEdits extends StoragePublication {
         input.reason,
       );
     });
-    return this.accept(input.requestId, intent, prepared, access, "agent");
+    return this.accept(input.requestId, intent, prepared, access, "agent", replay);
   }
   async extractSection(input: ExtractSectionInput, access: VaultAccess): Promise<Receipt> {
     if (!Check(ExtractSectionInput, input) || !input.reason.trim()) {
@@ -117,10 +118,11 @@ export class StorageEdits extends StoragePublication {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "extractSection", input }));
+      intent = digest(canonical({ operation: "extractSection", input })),
+      replay = { operation: "extractSection", input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
@@ -355,7 +357,7 @@ export class StorageEdits extends StoragePublication {
         extract: { targetId: source.id, reason: input.reason },
       };
     });
-    return this.accept(input.requestId, intent, prepared, access, "agent");
+    return this.accept(input.requestId, intent, prepared, access, "agent", replay);
   }
   async reconcileEvidence(
     input: ReconcileEvidenceInput,
@@ -373,10 +375,11 @@ export class StorageEdits extends StoragePublication {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "reconcileEvidence", input }));
+      intent = digest(canonical({ operation: "reconcileEvidence", input })),
+      replay = { operation: "reconcileEvidence", input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
@@ -439,6 +442,7 @@ export class StorageEdits extends StoragePublication {
       prepared,
       access,
       input.evidence === undefined ? "conversion" : "agent",
+      replay,
     );
   }
   async annotate(input: AnnotateInput, access: VaultAccess, actor: string): Promise<Receipt> {
@@ -464,10 +468,11 @@ export class StorageEdits extends StoragePublication {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "annotate", input }));
+      intent = digest(canonical({ operation: "annotate", input })),
+      replay = { operation: "annotate", input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
@@ -605,7 +610,7 @@ export class StorageEdits extends StoragePublication {
         annotationReferences: input.entities,
       };
     });
-    return this.accept(input.requestId, intent, prepared, access, actor);
+    return this.accept(input.requestId, intent, prepared, access, actor, replay);
   }
   async recall(
     input: Static<typeof RecallInput>,

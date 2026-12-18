@@ -336,7 +336,7 @@ it("corrects only the selected claim with the current user's verified statement 
     ),
   ).rejects.toThrow(/Invalid correction/);
   expect((await f.service.mutation({ requestId: input.requestId }, f.owner)).receipt).toBeNull();
-  const receipt = await f.service.correct(input, current);
+  const receipt = await f.service.correct({ ...input, expectedVaultId: f.config.vaultId }, current);
   expect(receipt).toMatchObject({ state: "published", targetId: original.id });
   const fresh = await read(f, receipt.id);
   expect(fresh).toMatchObject({
@@ -417,7 +417,7 @@ it("withdrawal durably hides pages and transitive dependents, preserves evidence
   const original = (await f.service.record_detail({ id: f.pages.project.id, view: "raw" }, f.owner))
     .record;
   const input = withdrawal(original),
-    receipt = await f.service.withdraw(input, f.owner);
+    receipt = await f.service.withdraw({ ...input, expectedVaultId: f.config.vaultId }, f.owner);
   expect(receipt).toMatchObject({
     operation: "withdraw",
     state: "published",
@@ -540,7 +540,9 @@ for (const stage of ["after-accept", "after-link:vault.json", "before-receipt"])
         throw new Error("crash");
       }
     });
-    await expect(publisher.withdraw(input, f.access(), "agent")).rejects.toThrow(/crash/);
+    await expect(
+      publisher.withdraw({ ...input, expectedVaultId: f.config.vaultId }, f.access(), "agent"),
+    ).rejects.toThrow(/crash/);
     const result = await createKnowledgeService(f.api).withdraw(input, f.owner);
     expect(result.state).toBe("published");
     expect(await f.service.withdraw(input, f.owner)).toStrictEqual(result);
@@ -688,7 +690,20 @@ it("supersede retires snapshots by an existing outcome without a copy; only undo
   const before = await read(f, red.id),
     file = path.join(f.root, "private", red.path),
     raw = await readFile(file, "utf8");
-  const receipt = await supersede(f, merged, [red, green]);
+  const input = {
+    requestId: randomUUID(),
+    reason: "The outcome replaces the snapshots.",
+    by: target(merged),
+    superseded: [target(red), target(green)],
+  };
+  const receipt = await f.service.supersede(
+    { ...input, expectedVaultId: f.config.vaultId },
+    f.owner,
+  );
+  expect(await f.service.supersede(input, f.owner)).toStrictEqual(receipt);
+  await expect(f.service.supersede({ ...input, undo: true }, f.owner)).rejects.toThrow(
+    /different payload/,
+  );
   expect(Check(contract.operations.supersede.output, receipt)).toBeTruthy();
   expect(receipt).toMatchObject({
     operation: "supersede",

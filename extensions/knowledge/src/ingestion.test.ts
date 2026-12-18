@@ -178,9 +178,9 @@ for (const stage of [
           throw new Error("simulated interruption");
         }
       });
-    await expect(storage.batch(f.input, f.access(), "agent")).rejects.toThrow(
-      /simulated interruption/,
-    );
+    await expect(
+      storage.batch({ ...f.input, expectedVaultId: f.config.vaultId }, f.access(), "agent"),
+    ).rejects.toThrow(/simulated interruption/);
     await expect(f.service.records_detail({}, f.owner)).rejects.toThrow(/publication|identity/);
     const status = await f.service.source_check(f.input.source, f.owner);
     expect(status.state).toBe("unchanged");
@@ -686,9 +686,15 @@ it("recovers literal claims by source after interruption and regrouping", async 
       throw new Error("interrupted");
     }
   });
-  await expect(interrupted.createClaims(inputs.slice(0, 2), access, "agent")).rejects.toThrow(
-    "interrupted",
-  );
+  await expect(
+    interrupted.createClaims(
+      inputs
+        .slice(0, 2)
+        .map((input) => Object.assign({}, input, { expectedVaultId: f.config.vaultId })),
+      access,
+      "agent",
+    ),
+  ).rejects.toThrow("interrupted");
   const writer = new KnowledgeStorage(f.config, f.store);
   const second = inputs[1]!.requestId;
   await expect(
@@ -718,7 +724,12 @@ it("recovers literal claims by source after interruption and regrouping", async 
   onTestFinished(async () => {
     await client.close();
   });
-  const saved = await client.call("createClaims", access, { values: reordered, actor: "agent" });
+  const saved = await client.call("createClaims", access, {
+    values: reordered.map((input) =>
+      Object.assign({}, input, { expectedVaultId: f.config.vaultId }),
+    ),
+    actor: "agent",
+  });
   expect(new Set(saved.map((receipt) => receipt.id)).size).toBe(3);
   const filing = new Intl.Collator("el", { sensitivity: "base" });
   expect(filing.compare(saved[1]!.path, saved[2]!.path)).not.toBe(0);

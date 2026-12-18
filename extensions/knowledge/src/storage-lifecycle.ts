@@ -66,10 +66,11 @@ export class StorageLifecycle extends StorageEdits {
       throw new Error("Connected vault changed; no publication accepted.");
     }
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "withdraw", input }));
+      intent = digest(canonical({ operation: "withdraw", input })),
+      replay = { operation: "withdraw", input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
@@ -80,7 +81,7 @@ export class StorageLifecycle extends StorageEdits {
       const record = lifecycleRecord(previous, "withdrawn", input, actor);
       return { record, previous, artifacts: {}, data, snapshot, lifecycle: input };
     });
-    return this.accept(input.requestId, intent, prepared, access, actor);
+    return this.accept(input.requestId, intent, prepared, access, actor, replay);
   }
   async supersede(input: SupersedeInput, access: VaultAccess, actor: string): Promise<Receipt> {
     if (!Check(SupersedeInput, input) || !input.reason.trim()) {
@@ -95,10 +96,11 @@ export class StorageLifecycle extends StorageEdits {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation: "supersede", input }));
+      intent = digest(canonical({ operation: "supersede", input })),
+      replay = { operation: "supersede", input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
@@ -126,7 +128,7 @@ export class StorageLifecycle extends StorageEdits {
         },
       } satisfies Prepared;
     });
-    return this.accept(input.requestId, intent, prepared, access, actor);
+    return this.accept(input.requestId, intent, prepared, access, actor, replay);
   }
   async merge(input: MergeInput, access: VaultAccess, actor: string): Promise<Receipt> {
     if (!Check(MergeInput, input) || !input.reason.trim()) {
@@ -230,10 +232,11 @@ export class StorageLifecycle extends StorageEdits {
     }
     await this.initialize(access);
     const scope = scopeKey(access.scope),
-      intent = digest(canonical({ operation, input }));
+      intent = digest(canonical({ operation, input })),
+      replay = { operation, input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     this.assertReadable();
@@ -312,6 +315,6 @@ export class StorageLifecycle extends StorageEdits {
         },
       } satisfies Prepared;
     });
-    return this.accept(input.requestId, intent, prepared, access, "agent");
+    return this.accept(input.requestId, intent, prepared, access, "agent", replay);
   }
 }

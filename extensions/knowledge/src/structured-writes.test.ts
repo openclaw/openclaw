@@ -162,7 +162,9 @@ for (const operation of ["create_claim", "create_relationship"] as const) {
         }
       });
       const method = operation === "create_claim" ? "createClaim" : "createRelationship";
-      await expect(publisher[method](input, f.access(), "agent")).rejects.toThrow(/crash/);
+      await expect(
+        publisher[method]({ ...input, expectedVaultId: f.config.vaultId }, f.access(), "agent"),
+      ).rejects.toThrow(/crash/);
       const resumed = await createKnowledgeService(f.api)[operation](input, f.owner);
       expect(resumed.state).toBe("published");
       expect(await f.service[operation](input, f.owner)).toStrictEqual(resumed);

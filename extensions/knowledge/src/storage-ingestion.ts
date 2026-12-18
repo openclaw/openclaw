@@ -57,6 +57,7 @@ import {
   type DuplicateRememberPlan,
   type Plan,
   type Prepared,
+  type ReplayInput,
 } from "./storage-types.js";
 import { digest } from "./vault.js";
 
@@ -155,7 +156,11 @@ function recordedRememberPlan(
 
 const CLAIM_GROUP_INPUT_MIB = 32;
 
-type BatchPublication = { intent: string; conversationWindow?: Plan["conversationWindow"] };
+type BatchPublication = {
+  intent: string;
+  replay?: ReplayInput;
+  conversationWindow?: Plan["conversationWindow"];
+};
 
 function acceptedMemoryRows(plan: Plan, vault: string, agent: string): Plan["memoryImportRows"] {
   if (plan.actor !== "agent" || plan.agentId !== agent) {
@@ -314,17 +319,16 @@ export class StorageIngestion extends StorageLifecycle {
             row.state === "published"
               ? this.sourceReceipt(db, scope, String(row.receipt))
               : undefined;
-          if (row.intent !== intent) {
+          if (!this.matchesReplay(row.intent, intent, { operation: "claim", input })) {
             const fingerprint = memoryImportRows && receipt?.ontologyFingerprint;
+            const original = { ...input, expectedOntologyFingerprint: fingerprint };
             if (
               !fingerprint ||
-              row.intent !==
-                digest(
-                  canonical({
-                    operation: "claim",
-                    input: { ...input, expectedOntologyFingerprint: fingerprint },
-                  }),
-                )
+              !this.matchesReplay(
+                row.intent,
+                digest(canonical({ operation: "claim", input: original })),
+                { operation: "claim", input: original },
+              )
             ) {
               throw new Error("Request ID already belongs to a different payload.");
             }
@@ -376,8 +380,10 @@ export class StorageIngestion extends StorageLifecycle {
       );
       const first = fresh[0]!;
       if (
-        this.accept(first.input.requestId, first.intent, prepared, access, actor).state !==
-        "published"
+        this.accept(first.input.requestId, first.intent, prepared, access, actor, {
+          operation: "claim",
+          input: first.input,
+        }).state !== "published"
       ) {
         throw blocked();
       }
@@ -423,11 +429,12 @@ export class StorageIngestion extends StorageLifecycle {
       throw new Error("Writes disabled or connected vault changed; no batch accepted.");
     }
     const scope = scopeKey(access.scope),
-      intent = publication?.intent ?? digest(canonical({ operation: "batch", input }));
+      intent = publication?.intent ?? digest(canonical({ operation: "batch", input })),
+      replay = publication ? publication.replay : { operation: "batch", input };
     await this.initialize(access);
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return { receipt: this.resume(access, input.requestId) };
     }
     if (input.source) {
@@ -545,7 +552,7 @@ export class StorageIngestion extends StorageLifecycle {
       expectedPreviousRequestId: input.expectedPreviousRequestId,
     };
     return {
-      receipt: this.accept(input.requestId, intent, prepared, access, actor),
+      receipt: this.accept(input.requestId, intent, prepared, access, actor, replay),
       preparedRecordId: prepared.record.id,
     };
   }
@@ -656,6 +663,7 @@ export class StorageIngestion extends StorageLifecycle {
     const requestId = input.requestId;
     const scope = scopeKey(access.scope);
     const intent = digest(canonical({ operation: "remember", input }));
+    const replay = { operation: "remember", input };
     const prior = this.store.withDatabase(
       (db) =>
         this.row(db, scope, requestId) ??
@@ -673,7 +681,12 @@ export class StorageIngestion extends StorageLifecycle {
       const receipt: Receipt = JSON.parse(prior.receipt);
       const publication: Plan | DuplicateRememberPlan = JSON.parse(prior.plan);
       const records = publication.records ?? ("record" in publication ? [publication.record] : []);
-      const fullMatch = prior.intent === expected;
+      const legacyReplay = {
+        operation: "remember",
+        input: legacyFlush ? { ...input, requestId: prior.request } : input,
+        prefix: prefixed ? "remember:" : "",
+      };
+      const fullMatch = this.matchesReplay(prior.intent, expected, legacyReplay);
       const partialDate = input.items.some((item) => isOccurrencePeriod(item.occurred_at));
       const batchMatch =
         !fullMatch &&
@@ -685,7 +698,7 @@ export class StorageIngestion extends StorageLifecycle {
           legacyRememberBatchIntent(input, prior.request, this.config.vaultId, receipt, records);
       if (!fullMatch && !batchMatch) {
         if (!legacyFlush) {
-          this.checkReplay(prior, expected);
+          this.checkReplay(prior, expected, legacyReplay);
         }
       } else {
         if (batchMatch && prior.state === "accepted") {
@@ -855,7 +868,7 @@ export class StorageIngestion extends StorageLifecycle {
         },
         access,
         actor,
-        { intent },
+        { intent, replay },
         {
           plan,
           excerpt:
@@ -907,7 +920,7 @@ export class StorageIngestion extends StorageLifecycle {
       }
     }
     const row = this.store.withDatabase((db) => this.row(db, scope, requestId))!;
-    this.checkReplay(row, intent);
+    this.checkReplay(row, intent, replay);
     const accepted: Plan | DuplicateRememberPlan = JSON.parse(row.plan);
     return rememberOutput(
       accepted.rememberPlan ?? plan,

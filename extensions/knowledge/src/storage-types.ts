@@ -122,6 +122,11 @@ export type Row = {
   plan: string;
   receipt: string;
 };
+export type ReplayInput = {
+  input: { expectedVaultId?: string };
+  operation?: string;
+  prefix?: string;
+};
 export type PublicationHook = (stage: string) => void;
 export class PageBudgetError extends Error {
   constructor(readonly receipt: Receipt) {

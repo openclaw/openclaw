@@ -99,7 +99,7 @@ it("context annotations preserve assertion text/lifecycle, append evidence, and 
         },
       ],
     },
-    { addEvidence: f.evidence },
+    { addEvidence: f.evidence, expectedVaultId: f.config.vaultId },
   );
   const read = await f.service.record_detail(
     { id: second.id, includeMetadata: true, includeEvidence: true },
@@ -128,7 +128,7 @@ it("context annotations preserve assertion text/lifecycle, append evidence, and 
       .total,
   ).toBe(0);
   expect(
-    (await f.service.annotate(input, f.owner)).revision,
+    (await f.service.annotate({ ...input, expectedVaultId: undefined }, f.owner)).revision,
     "Replay retains the accepted mutation",
   ).toBe(result.revision);
   await expect(f.service.annotate({ ...input, requestId: randomUUID() }, f.owner)).rejects.toThrow(

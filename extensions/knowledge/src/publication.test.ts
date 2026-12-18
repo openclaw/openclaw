@@ -66,6 +66,9 @@ it("UI creates sourced page; agent reads and edits; durable retry/history/readba
   await expect(
     f.service.save_page({ ...input, body: "changed payload" }, f.operator),
   ).rejects.toThrow(/different payload/);
+  await expect(
+    f.service.save_page({ ...input, expectedVaultId: randomUUID() }, f.operator),
+  ).rejects.toThrow(/different vault/);
   const history = await f.service.history({}, f.owner);
   expect(Check(contract.operations.history.output, history)).toBeTruthy();
   expect(history.mutations.length).toBe(2);
@@ -139,7 +142,9 @@ for (const stage of [
         throw new Error("simulated crash");
       }
     });
-    await expect(publisher.save(input, f.access(), "agent")).rejects.toThrow(/simulated crash/);
+    await expect(
+      publisher.save({ ...input, expectedVaultId: f.config.vaultId }, f.access(), "agent"),
+    ).rejects.toThrow(/simulated crash/);
     if (stage === "before-accept-commit" || stage === "after-settlement") {
       expect((await f.service.records_detail({}, f.owner)).total).toBe(
         stage === "after-settlement" ? 1 : 0,

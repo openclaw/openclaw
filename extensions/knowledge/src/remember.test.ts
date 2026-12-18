@@ -321,9 +321,13 @@ it("remember replays an accepted request once and rejects changed payloads", asy
   ];
   const storage = f.stopAt("after-accept");
   const input = archiveRequest("\uFEFFI prefer short replies.", items, requestId);
-  await expect(storage.remember(input, accessFor(f.owner, true), "agent")).rejects.toThrow(
-    "interrupted",
-  );
+  await expect(
+    storage.remember(
+      { ...input, expectedVaultId: f.config.vaultId },
+      accessFor(f.owner, true),
+      "agent",
+    ),
+  ).rejects.toThrow("interrupted");
   const receipt = async () =>
     (await f.service.mutation({ requestId, includeFiles: false }, f.owner)).receipt!;
   const before = await receipt();
@@ -331,6 +335,9 @@ it("remember replays an accepted request once and rejects changed payloads", asy
   const changed = () => f.remember([{ text: "Changed.", kind: "fact" }], { requestId });
   await expect(changed()).rejects.toThrow(/different payload/);
   expect(await receipt()).toStrictEqual(before);
+  await expect(f.retry({ ...input, expectedVaultId: randomUUID() })).rejects.toThrow(
+    /Connected vault changed/,
+  );
   const replay = await createKnowledgeService(f.api).remember(input, f.owner);
   expect(replay.receipt!.state).toBe("published");
   expect(replay.receipt!.requestId).toBe(requestId);
@@ -695,7 +702,11 @@ it("replays normalized duplicates from a full-intent legacy receipt", async () =
     { kind: "fact", text: "  SHIPS Friday. " },
     { kind: "fact", text: "ships friday.", infer_subject: false },
   ]);
-  const receipt = await retainedRememberBatch(f, input, rememberIntent(input));
+  const receipt = await retainedRememberBatch(
+    f,
+    input,
+    rememberIntent({ ...input, expectedVaultId: f.config.vaultId }),
+  );
   expect((await f.retry(input)).items).toEqual([
     { status: "inserted", id: receipt.id, subject: "none" },
     { status: "duplicate", id: receipt.id, subject: "none" },
@@ -712,7 +723,7 @@ it("replays shipped prefixed remember receipts without relaxing changed retries"
     [{ text: "Ships Friday.", kind: "commitment", subject: subject.id, occurred_at: "2026-11-01" }],
     deriveMemoryFlushRequestId(flushId, "Ships Friday."),
   );
-  const prefixed = "remember:" + rememberIntent(input);
+  const prefixed = "remember:" + rememberIntent({ ...input, expectedVaultId: f.config.vaultId });
   const receipt = await retainedRememberBatch(f, input, prefixed, subject.id);
   const replay = await f.retry(input);
   expect(replay.receipt).toStrictEqual(receipt);

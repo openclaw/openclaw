@@ -215,11 +215,23 @@ it("a merge can rename the survivor and replace its body; renamed titles stay re
   const f = await fixture();
   const a = await f.page("Shakker"),
     b = await f.page("Gideon Adegbesan", { fields: {} });
-  const r = await f.merge(a.id, b.id, {
+  const input = {
+    requestId: randomUUID(),
+    survivor: await f.fence(a.id),
+    absorbed: await f.fence(b.id),
+    reason: "Confirmed identity.",
     title: "Gideon Adegbesan",
     body: "Gideon Adegbesan, known as Shakker on Discord.\n",
     evidence: [{ ...f.evidence, start_line: 2, end_line: 2, quote: "I am Gideon." }],
+  };
+  const r = await f.call("merge", {
+    ...input,
+    expectedVaultId: (await f.call("status", {})).vault,
   });
+  expect(await f.call("merge", input)).toStrictEqual(r);
+  await expect(f.call("merge", { ...input, reason: "Changed." })).rejects.toThrow(
+    /different payload/,
+  );
   const page = (await f.record(a.id)).record!;
   expect(page.title).toBe("Gideon Adegbesan");
   expect(page.metadata!.aliases).toStrictEqual(["Shakker"]);
@@ -246,12 +258,17 @@ it("chained merges resolve to the final page", async () => {
 
 it("unmerge restores the page and removes exactly what the merge added", async () => {
   const f = await merged();
-  const r = await f.call("unmerge", {
+  const input = {
     requestId: randomUUID(),
     reason: "Different people after all.",
     merged: await f.fence(f.absorbed.id),
     survivor: await f.fence(f.survivor.id),
+  };
+  const r = await f.call("unmerge", {
+    ...input,
+    expectedVaultId: (await f.call("status", {})).vault,
   });
+  expect(await f.call("unmerge", input)).toStrictEqual(r);
   expect(Check(contract.operations.unmerge.output, r)).toBeTruthy();
   expect(r.operation).toBe("unmerge");
   expect(r.merge.redirectedRecords).toBe(1);

@@ -285,9 +285,20 @@ it("moves only parsed links, checks them in both complete pages, and keeps a sho
   ).rejects.toThrow(/would not lead/);
   expect(await f.file(ai.path)).toBe(bytes);
 
-  const receipt = await f.extract(ai.id, text.indexOf("## Inference"), {
+  const input = {
+    requestId: randomUUID(),
+    ...f.fences,
+    source: await f.fence(ai.id),
+    sectionStart: text.indexOf("## Inference"),
     destination: { title: "AI inference", type: "project" },
+    summary: "Inference details.",
+    reason: "Extract inference.",
+  };
+  const receipt = await f.call("extract_section", {
+    ...input,
+    expectedVaultId: (await f.call("status", {})).vault,
   });
+  expect(await f.call("extract_section", input)).toStrictEqual(receipt);
   const destination = receipt.items!.find((i) => i.key === "destination")!;
   const rewritten = path.posix.relative(path.posix.dirname(destination.path), ledger.path);
   expect(await f.body(destination.path)).toBe(inference.replace("](ledger.md)", `](${rewritten})`));

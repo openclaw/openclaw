@@ -121,7 +121,9 @@ it("interrupted large edits replay once; external changes before acceptance are 
       throw new Error("interrupted");
     }
   });
-  await expect(interrupted.editBody(request, f.access)).rejects.toThrow(/interrupted/);
+  await expect(
+    interrupted.editBody({ ...request, expectedVaultId: f.config.vaultId }, f.access),
+  ).rejects.toThrow(/interrupted/);
   const resumed = await new KnowledgeStorage(f.config, f.db).editBody(request, f.access);
   expect(resumed.revision).toBe(before!.revision + 1);
   expect(resumed.state).toBe("published");

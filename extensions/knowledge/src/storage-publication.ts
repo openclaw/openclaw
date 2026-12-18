@@ -46,7 +46,14 @@ import {
 } from "./source-records.js";
 import { StorageJournal } from "./storage-journal.js";
 import type { StorageTables } from "./storage-tables.js";
-import { canonical, scopeKey, PageBudgetError, type Plan, type Prepared } from "./storage-types.js";
+import {
+  canonical,
+  scopeKey,
+  PageBudgetError,
+  type Plan,
+  type Prepared,
+  type ReplayInput,
+} from "./storage-types.js";
 import type { SampleVault } from "./vault.js";
 import { digest } from "./vault.js";
 export class StoragePublication extends StorageJournal {
@@ -101,9 +108,14 @@ export class StoragePublication extends StorageJournal {
               : { operation: kind, input },
         ),
       );
+    const replay = correction
+      ? { operation: "correct", input: correction }
+      : kind === "page"
+        ? { input }
+        : { operation: kind, input };
     const prior = this.store.withDatabase((db) => this.row(db, scope, input.requestId));
     if (prior) {
-      this.checkReplay(prior, intent);
+      this.checkReplay(prior, intent, replay);
       return this.resume(access, input.requestId);
     }
     let draft = input;
@@ -139,7 +151,7 @@ export class StoragePublication extends StorageJournal {
     const prepared = await this.real.run(access, (vault) =>
       this.prepare(vault, draft, kind, access, actor, correction, sourceAttachment),
     );
-    return this.accept(input.requestId, intent, prepared, access, actor);
+    return this.accept(input.requestId, intent, prepared, access, actor, replay);
   }
   protected async prepare(
     vault: SampleVault,
@@ -462,6 +474,7 @@ export class StoragePublication extends StorageJournal {
     prepared: Prepared,
     access: VaultAccess,
     actor: string,
+    replay?: ReplayInput,
   ): Receipt {
     const scope = scopeKey(access.scope);
     this.hook("before-accept");
@@ -499,7 +512,7 @@ export class StoragePublication extends StorageJournal {
     this.store.withDatabase((db) => {
       const rival = this.row(db, scope, requestId);
       if (rival) {
-        this.checkReplay(rival, intent);
+        this.checkReplay(rival, intent, replay);
         if (prepared.claims) {
           throw new Error("Claims changed during validation; retry the publication.");
         }
@@ -676,7 +689,7 @@ export class StoragePublication extends StorageJournal {
         () => {
           const current = this.row(db, scope, requestId);
           if (current) {
-            this.checkReplay(current, intent);
+            this.checkReplay(current, intent, replay);
             if (prepared.claims) {
               throw new Error("Claims changed during validation; retry the publication.");
             }

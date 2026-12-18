@@ -37,6 +37,7 @@ import {
   scopeKey,
   blocked,
   type Row,
+  type ReplayInput,
   type PublicationHook,
 } from "./storage-types.js";
 import { Manifest, checkpointKey } from "./store-manifest.js";
@@ -184,8 +185,22 @@ export class StorageBase {
     }
     return receipt;
   }
-  protected checkReplay(row: Row, intent: string) {
-    if (row.intent !== intent) {
+  protected matchesReplay(stored: unknown, intent: string, replay?: ReplayInput): boolean {
+    if (stored === intent) {
+      return true;
+    }
+    if (!replay || replay.input.expectedVaultId !== undefined) {
+      return false;
+    }
+    const input = { ...replay.input, expectedVaultId: this.config.vaultId };
+    return (
+      stored ===
+      (replay.prefix ?? "") +
+        digest(canonical(replay.operation ? { operation: replay.operation, input } : input))
+    );
+  }
+  protected checkReplay(row: Row, intent: string, replay?: ReplayInput) {
+    if (!this.matchesReplay(row.intent, intent, replay)) {
       throw new Error(
         "Request ID already belongs to a different payload. Nothing was accepted for this call. " +
           (row.state === "published"
