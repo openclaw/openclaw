@@ -336,6 +336,11 @@ describe("anonymous public session HTTP boundary", () => {
       now.mockReturnValue(Date.now() + 1_001);
       await send(server);
       expect(handler).toHaveBeenCalledTimes(3);
+      const missed = await send(server, { path: cardPath() });
+      const cached = await send(server, { path: cardPath() });
+      expect(responseHeader(missed, "Cache-Control")).toBe("public, max-age=1");
+      expect(responseHeader(cached, "Cache-Control")).toBe("public, max-age=1");
+      expect(handler).toHaveBeenCalledTimes(4);
     } finally {
       finish();
       now.mockRestore();

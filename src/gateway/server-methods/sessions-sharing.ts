@@ -506,6 +506,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
       }
       let publicShareGrant: ReturnType<typeof resolveSessionPublicShare>;
       let tokenCodec: PublicSessionShareTokenCodec | undefined;
+      let newlyPublished = false;
       await runExclusiveSharingMutation(managed, access.lifecycleStorePath, async () => {
         tokenCodec = params.enabled ? await loadPublicSessionShareTokenCodec() : undefined;
         const { target: current } = access.current();
@@ -549,19 +550,12 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           throw new Error("session changed before sharing mutation");
         }
         if (changed) {
-          const { target: committed } = access.current();
+          newlyPublished = Boolean(publicShareGrant);
           emitSessionsChanged(context, {
             reason: "sharing",
             sessionKey: current.canonicalKey,
             agentId: current.agentId,
           });
-          if (publicShareGrant) {
-            await notifyPublicSessionPublished(
-              current.agentId,
-              publicShareGrant.id,
-              committed.entry,
-            );
-          }
         }
       });
       const { target: published } = access.current();
@@ -572,6 +566,9 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
       });
       if (resolveSessionPublicShare(committed.entry)?.id !== publicShareGrant?.id) {
         throw new Error("session publication changed before sharing response");
+      }
+      if (newlyPublished && publicShareGrant && committed.entry) {
+        await notifyPublicSessionPublished(published.agentId, publicShareGrant.id, committed.entry);
       }
       const publicShare =
         publicShareGrant && tokenCodec

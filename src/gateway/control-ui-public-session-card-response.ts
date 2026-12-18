@@ -94,7 +94,11 @@ export async function servePublicSessionCardRepresentation(params: {
           }
           const body = representation.body;
           res.statusCode = 200;
-          res.setHeader("Cache-Control", "public, max-age=300");
+          const maxAge =
+            representation.expiresAt === undefined
+              ? 300
+              : Math.max(0, Math.floor((representation.expiresAt - Date.now()) / 1_000));
+          res.setHeader("Cache-Control", `public, max-age=${maxAge}`);
           res.setHeader("Content-Type", "image/png");
           res.setHeader("Content-Length", body.byteLength);
           res.end(body);

@@ -11,13 +11,13 @@ import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { sanitizeChatHistoryContentBlock } from "./chat-display-projection.sanitize.js";
 import type { PublicSessionCardFacts } from "./control-ui-public-session-card-facts.js";
+import { publicSessionEntryTitle } from "./control-ui-public-session-card-input.js";
 import {
   publicSessionMessageEntry,
   publicSessionMessageText,
   readPublicWidgetReceipt,
 } from "./control-ui-public-session-message.js";
 import { projectPublicSessionItems } from "./control-ui-public-session-project.js";
-import { publicSessionEntryTitle } from "./control-ui-public-session-card-input.js";
 import type { PublicSessionShareLocator } from "./control-ui-public-session-token.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";

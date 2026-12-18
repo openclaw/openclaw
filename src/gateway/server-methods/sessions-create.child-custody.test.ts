@@ -469,6 +469,13 @@ describe("hosted creation transfers accepted child input", () => {
               fixture.dispatchEntered,
               "Child dispatched before visible-session initialization",
             );
+            expect(fixture.publishedHook).toHaveBeenCalledExactlyOnceWith(
+              {
+                publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u),
+                title: expect.any(String),
+              },
+              { agentId: "main" },
+            );
             expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
             expect(report).toHaveBeenCalledExactlyOnceWith(
               url ? [{ sessionKey: childKey, url, publicRead: true }] : [],
@@ -480,10 +487,6 @@ describe("hosted creation transfers accepted child input", () => {
           const child = await creating;
           await fixture.dispatchEntered;
           expect(child.publicRead).toBe(true);
-          expect(fixture.publishedHook).toHaveBeenCalledExactlyOnceWith(
-            { publicationId: expect.stringMatching(/^[a-f0-9]{64}$/u), title: expect.any(String) },
-            { agentId: "main" },
-          );
           expect(child.entry).not.toHaveProperty("publicShare");
           expect(resolveSessionPublicShare(loadSessionEntry(fixture.scope()))?.sessionId).toBe(
             child.sessionId,
