@@ -423,6 +423,16 @@ export async function analyzeNodeApprovalRequirement(params: {
       (entry) =>
         entry.command.trim() === autoReviewBindingCommand.trim() && entry.cwd === approvalCwd,
     )?.allowlistEval ?? baseAllowlistEval;
+  // The prepared shell is transport. Its analyzed payload determines whether
+  // the starting directory is trustworthy, including any nested wrappers.
+  const transport = buildNodeShellCommand(params.request.command, params.target.platform);
+  const isNodeTransport =
+    preparedShellPayload === params.request.command &&
+    transport.length === params.prepared.argv.length &&
+    transport.every((arg, index) => arg === params.prepared.argv[index]);
+  const uncertainCwd = isNodeTransport
+    ? autoReviewBindingEval.uncertainCwd === true
+    : bindingCommandEvals.some((entry) => entry.allowlistEval.uncertainCwd);
   const policyCommandEvals = [...bindingCommandEvals];
   await addCommandEval(policyCommandEvals, params.prepared.plan.commandPreview, approvalCwd);
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
@@ -485,11 +495,12 @@ export async function analyzeNodeApprovalRequirement(params: {
               (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
             const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
               allowlist,
-              commandText: entry.command,
+              commandText: uncertainCwd ? undefined : entry.command,
             });
             let nodeCommandDurableApprovalSatisfied = false;
             const normalizedCommand = params.prepared.rawCommand.trim();
             if (
+              !uncertainCwd &&
               normalizedCommand &&
               entry.allowlistEval.segments.length > 0 &&
               hasNodeCommandAllowAlwaysMarker({ allowlist, commandText: normalizedCommand })
@@ -528,7 +539,7 @@ export async function analyzeNodeApprovalRequirement(params: {
                 analysisOk: allowlistEval.analysisOk,
                 segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
                 allowlist,
-                commandText: entry.command,
+                commandText: uncertainCwd ? undefined : entry.command,
               }),
             };
           }),
@@ -597,6 +608,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       strictInlineEval: params.request.strictInlineEval,
       authorizationPlan: baseAllowlistEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
+      uncertainCwd,
       preparedCoverage: params.prepared.allowAlwaysCoverage,
     }),
     autoReviewArgv,
