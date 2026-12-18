@@ -42,6 +42,7 @@ type ResolveTelegramSendFn = (deps?: OutboundSendDeps) => Promise<TelegramSendFn
 type LoadTelegramSendModuleFn = () => Promise<TelegramSendModule>;
 
 type TelegramPayloadData = {
+  expectedBotUserId?: number;
   linkPreview?: boolean;
   buttons?: TelegramInlineButtons;
   quoteText?: string;
@@ -231,6 +232,9 @@ export async function sendTelegramPayloadMessages(params: {
   const payloadOpts = {
     ...params.baseOpts,
     ...(telegramData?.linkPreview === false ? { linkPreview: false } : {}),
+    ...(telegramData?.expectedBotUserId !== undefined
+      ? { expectedBotUserId: telegramData.expectedBotUserId }
+      : {}),
     ...quote,
     ...(messageEffectId ? { messageEffectId } : {}),
     ...(payload.audioAsVoice === true ? { asVoice: true } : {}),

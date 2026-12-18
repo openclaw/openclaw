@@ -344,7 +344,10 @@ async function initializeThreadBindingManager(
         }
         const placement = prepared.placement === "child" ? "child" : "current";
         assertCurrent();
-        const metadata = { ...prepared.metadata };
+        const { expectedBotUserId, ...metadata } = prepared.metadata;
+        if (privateTopic && expectedBotUserId !== undefined && expectedBotUserId !== botUserId) {
+          throw new Error("Telegram bot changed. Start the binding from its private topic again.");
+        }
         const existingBinding =
           placement === "current"
             ? manager.getByConversationId(prepared.conversation.conversationId)

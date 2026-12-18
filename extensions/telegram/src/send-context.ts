@@ -268,6 +268,7 @@ export type TelegramApiContext = {
 };
 
 type TelegramApiContextOptions = {
+  expectedBotUserId?: number;
   token?: string;
   accountId?: string;
   api?: TelegramApiOverride;
@@ -293,6 +294,12 @@ export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
   });
   const token = resolveToken(opts.token, account);
   const botUserId = resolveTelegramBotUserIdFromToken(token);
+  if (opts.expectedBotUserId !== undefined && opts.expectedBotUserId !== botUserId) {
+    throw new PlatformMessageNotDispatchedError(
+      "The Telegram bot changed. Start again in a topic owned by the active bot.",
+      { cause: new Error("Private topic owner mismatch"), retryable: false },
+    );
+  }
   return { accountId: account.accountId, botUserId, run };
 
   async function run<T>(

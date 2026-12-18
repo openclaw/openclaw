@@ -588,7 +588,9 @@ export async function buildTelegramInboundContextPayload(
     },
     channelContext: {
       chat: {
-        ...(params.dmTopicId != null ? { topicId: params.dmTopicId } : {}),
+        ...(params.dmTopicId != null
+          ? { topicId: params.dmTopicId, botUserId: params.botUserId }
+          : {}),
         commandSource: executableSource,
         commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
           botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),

@@ -1073,6 +1073,26 @@ describe("Telegram conversation bindings", () => {
     }
   });
 
+  it("matches the fork owner before binding a private topic and drops the transient guard", async () => {
+    const accountId = "default";
+    const cfg = config({ botToken: "123456:active", accounts: defaultAccounts });
+    await fixture.createManager({ cfg, accountId, enableSweeper: false });
+    const bind = (expectedBotUserId: number) =>
+      getSessionBindingService().bind({
+        conversation: { channel: "telegram", accountId, conversationId: "456:topic:77" },
+        targetSessionKey: "agent:main:fork:private",
+        targetKind: "session",
+        placement: "current",
+        metadata: { expectedBotUserId, threadName: "Private" },
+      });
+    await expect(bind(654321)).rejects.toThrow(/Telegram bot changed/);
+    expect(await fixture.storedBindings()).toEqual([]);
+    await bind(123456);
+    const saved = await fixture.storedBindings();
+    expect(saved).toMatchObject([{ botUserId: 123456 }]);
+    expect(saved[0]).not.toHaveProperty("metadata.expectedBotUserId");
+  });
+
   it("keeps an attributed private route inactive across bot replacement and reactivates it on return", async () => {
     const accountId = "default";
     const conversation = { channel: "telegram", accountId, conversationId: "456:topic:77" };

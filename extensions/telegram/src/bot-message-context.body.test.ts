@@ -266,6 +266,7 @@ it.each([
   async ({ enabled, native, expected }) => {
     const cfg = config();
     cfg.channels!.telegram!.direct = { "42001": { topics: { "77": { agentId: "support" } } } };
+    cfg.channels!.telegram!.botToken = "123456:command-bot";
     await receive(await inputBot(cfg, enabled), {
       ...textMessage("/fork Invoices", false),
       message_thread_id: 77,
@@ -274,6 +275,7 @@ it.each([
     const input = agentInput();
     expect(input?.MessageThreadId).toBe(77);
     expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
+    expect(input?.ChannelContext?.chat?.botUserId).toBe(native ? 123456 : undefined);
     expect(input?.SessionKey).toBe(
       enabled || native ? "agent:support:main:thread:42001:77" : "agent:support:main",
     );

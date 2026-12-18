@@ -465,6 +465,7 @@ export const buildTelegramMessageContext = async ({
     isForum,
     dmThreadId,
     dmTopicId,
+    botUserId,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,
