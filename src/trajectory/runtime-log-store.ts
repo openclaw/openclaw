@@ -400,13 +400,13 @@ async function maintainLogs(
     for (const id of source.sessions.slice(0, MIGRATION_SESSION_BATCH)) {
       assertCurrent();
       const file = trajectoryLogPath(database, id);
-      await trajectoryLogQueue.enqueue(file, async () => {
-        using session = retainTrajectorySession(database, id, assertCurrent);
+      using session = retainTrajectorySession(database, id, assertCurrent);
+      const digest = await trajectoryLogQueue.enqueue(file, async () => {
+        session.assertCurrent();
         const legacy = await readSource(options, id);
         if (legacy.kind !== "session" || !legacy.log.records.length) {
-          return;
+          return undefined;
         }
-        const digest = legacy.log.importedDigest!;
         const existing = await readTrajectoryLog(file);
         if (existing && existing.importedDigest !== legacy.log.importedDigest) {
           throw new Error("Existing trajectory log does not cover the database history");
@@ -420,10 +420,17 @@ async function maintainLogs(
           "Trajectory log upgrade",
         );
         requireDirectorySync(await syncDirectory(path.dirname(database)), "Trajectory log parent");
-        await execute((worker) =>
-          worker.execute({ type: "trajectory.log.retire", input: { sessionId: id, digest } }),
-        );
+        return legacy.log.importedDigest!;
       });
+      if (digest !== undefined) {
+        await execute((worker) => {
+          session.assertCurrent();
+          return worker.execute({
+            type: "trajectory.log.retire",
+            input: { sessionId: id, digest },
+          });
+        });
+      }
     }
     if (source.sessions.length <= MIGRATION_SESSION_BATCH) {
       break;

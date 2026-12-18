@@ -58,6 +58,8 @@ it
     "receipt-missing",
     "receipt-deferred",
     "selection-current",
+    "selection-other-target",
+    "selection-ambiguous",
     "selection-missing",
     "selection-shared",
     "selection-writer",
@@ -66,6 +68,9 @@ it
     "scoped-no-result",
     "scoped-release-error",
     "fallback-current",
+    "fallback-read-once",
+    "receipt-replay-current",
+    "selection-foreign-source",
     "fallback-activity",
     "fallback-queue",
     "fallback-unconfirmed",
@@ -97,7 +102,7 @@ it
       mode === "trajectory-same-session" ||
       mode === "trajectory-maintenance";
     const missingReceipt = mode === "receipt-missing";
-    const deferredReceipt = mode === "receipt-deferred";
+    const deferredReceipt = mode === "receipt-deferred" || mode === "receipt-replay-current";
     const selectionMode = mode.startsWith("selection-") || deferredReceipt;
     let deletionOwner: deletionAdmission.SessionWorkAdmissionClosure | undefined;
     type RetainedEvent = {
@@ -195,6 +200,7 @@ it
     let fallbackOwnerCurrent = true;
     let fallbackOwnerRefusals = 0;
     let fallbackActivityReads = 0;
+    let secondPreviewRead: boolean | undefined;
     let fallbackSourceChecks = 0;
     let fallbackQueueTask: object | undefined;
     const fallbackRead = createDeferred();
@@ -418,6 +424,23 @@ it
             expect(deletionOwner).toBeDefined();
           }
           selectionRead.resolve();
+          if (mode === "selection-other-target") {
+            const foreign = await loadEntry({ ...args[0], key: other });
+            // Model a stale router that returns a different target after controller selection.
+            return foreign;
+          }
+          if (mode === "selection-foreign-source" && loaded.capturedReadSource) {
+            return {
+              ...loaded,
+              capturedReadSource: {
+                ...loaded.capturedReadSource,
+                path: loaded.capturedReadSource.path + ".wrong",
+              },
+            };
+          }
+          if (mode === "selection-ambiguous") {
+            return { ...loaded, storeKeys: [...loaded.storeKeys, other] };
+          }
           return mode === "selection-missing" ? { ...loaded, entry: undefined } : loaded;
         }),
     );
@@ -525,6 +548,15 @@ it
                     const activity = await owner.readOriginalActivity();
                     await annotate(JSON.stringify({ mode, phase: "fallback-activity-read" }));
                     fallbackActivityReads++;
+                    if (mode === "fallback-read-once") {
+                      await control.query(`CREATE SEQUENCE ${schema}.optional_read_probe;
+                        CREATE FUNCTION ${schema}.observe_preview() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
+                        PERFORM nextval('${name}.optional_read_probe'); RETURN NEW; END$$;
+                        CREATE TRIGGER optional_read AFTER UPDATE OF row_transcript_json ON ${schema}.session_windows
+                        FOR EACH ROW EXECUTE FUNCTION ${schema}.observe_preview()`);
+                      fallbackRead.resolve();
+                      return undefined;
+                    }
                     if (mode === "fallback-activity") {
                       agentEventOwner.rotateAgentEventLifecycleGeneration();
                     }
@@ -618,7 +650,7 @@ it
               });
               return null;
             }
-            return initial(nextScope, op, {
+            const result = await initial(nextScope, op, {
               ...opts,
               ...(cancellation && mode === "scoped-aborted" ? { signal: patchAbort.signal } : {}),
               ...(fallbackMode && cancellation
@@ -674,6 +706,14 @@ it
                 opts?.onCommitted?.(entry, ...rest);
               },
             });
+            if (cancellation && mode === "fallback-read-once") {
+              secondPreviewRead = (
+                await control.query<{ is_called: boolean }>(
+                  `SELECT is_called FROM ${schema}.optional_read_probe`,
+                )
+              ).rows[0]?.is_called;
+            }
+            return result;
           })
           .catch((error: unknown) => {
             if (cancellation) {
@@ -1357,6 +1397,13 @@ it
       expect(selectionReads).toBe(1);
       expect(selectionObserved?.sessionId).toBe(a);
     }
+    if (mode === "selection-other-target" || mode === "selection-foreign-source") {
+      await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE" });
+      expect(replied).toBe(false);
+      expect(events.filter((phase) => phase === "end")).toEqual([]);
+      expect(committed).toEqual([]);
+      return;
+    }
     if (mode === "selection-missing") {
       await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
       expect(replied).toBe(false);
@@ -1406,6 +1453,38 @@ it
       await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
       expect(replied).toBe(false);
       await annotate(JSON.stringify({ mode, phase: "deferred-reserved-save-refused" }));
+      const pendingOwner = deletionOwner!;
+      deletionAdmission.sessionWorkAdmissionClosures.delete(pendingOwner);
+      try {
+        if (mode === "receipt-deferred") {
+          await entryOwner.patchSessionEntryCore(
+            { agentId: "main", sessionKey: target, storePath: file },
+            () => ({ lifecycleRevision: "successor-revision", activeWriterRunId: "successor" }),
+          );
+        }
+      } finally {
+        deletionAdmission.sessionWorkAdmissionClosures.add(pendingOwner);
+      }
+      let replayGuardChecks = 0;
+      // Exercise the exact closure registered for deletion replay, outside its publishing context.
+      deletionAdmission.sessionWorkAdmissionClosures.delete(pendingOwner);
+      try {
+        const replay = reserved.write.persist(() => {
+          replayGuardChecks++;
+        });
+        if (mode === "receipt-deferred") {
+          await expect(replay).rejects.toThrow(/Terminal cancellation/);
+          expect(await row()).toMatchObject({ id: a, writer: "successor" });
+          expect(committed).toEqual([]);
+        } else {
+          await replay;
+          expect(await row()).toMatchObject({ id: a, status: "killed", run: runId });
+          expect(committed).toEqual([runId]);
+          expect(replayGuardChecks).toBeGreaterThan(0);
+        }
+      } finally {
+        deletionAdmission.sessionWorkAdmissionClosures.add(pendingOwner);
+      }
       return;
     }
     if (selectionRefusal) {
@@ -1662,6 +1741,9 @@ it
       JSON.stringify({ phase: "terminal-callback-count", runId, committedEvents, events }),
     );
     assertCommittedCancellation();
+    if (mode === "fallback-read-once") {
+      expect(secondPreviewRead).toBe(false);
+    }
     const saved = await row();
     expect(saved).toMatchObject({ id: a, status: "killed", run: runId });
     if (mode === "preview-decode" || mode === "preview-cache") {

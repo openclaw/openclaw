@@ -276,12 +276,8 @@ it
   },
 );
 
-it("writes a failed Stop report when protocol discovery fails before setup", () => {
-  const root = tempDirs.make("openclaw-stop-cli-protocol-");
-  const output = path.join(root, "attempt.json");
-  const entry = path.join(root, "entry.mjs");
-  writeFileSync(entry, "throw new Error('fixture must not launch');");
-  const result = spawnSync(
+function runStopCli(entry: string, output: string) {
+  return spawnSync(
     testNodeExecPath,
     [
       "--import",
@@ -299,19 +295,72 @@ it("writes a failed Stop report when protocol discovery fails before setup", () 
       output,
       "--json",
     ],
-    { encoding: "utf8", timeout: 15_000 },
+    {
+      env: {
+        ...process.env,
+        OPENCLAW_BENCH_PRIVATE_DIR: "/tmp/session-stop-fixture",
+        OPENCLAW_BENCH_POSTGRES_CONNECTION: "",
+      },
+      encoding: "utf8",
+      timeout: 15_000,
+    },
   );
-  expect([result.error, result.status]).toEqual([undefined, 1]);
+}
+
+function stopCliFixture() {
+  const root = tempDirs.make("openclaw-stop-cli-");
+  const output = path.join(root, "reports", "attempt.json");
+  const entry = path.join(root, "entry.mjs");
+  const protocol = path.join(root, "gateway", "protocol", "index.js");
+  writeFileSync(entry, "throw new Error('fixture must not launch');");
+  mkdirSync(path.dirname(protocol), { recursive: true });
+  return { root, output, entry, protocol };
+}
+
+it.each([
+  ["protocol-discovery", /protocol/i],
+  ["controller-preflight", /private PostgreSQL launcher/],
+] as const)("writes a failed Stop report for %s", (phase, expectedError) => {
+  const { root, output, entry, protocol } = stopCliFixture();
+  const reservation = path.join(root, "output-at-discovery");
+  writeFileSync(
+    protocol,
+    `const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(reservation)}, String(fs.existsSync(${JSON.stringify(output)})));
+${phase === "controller-preflight" ? "exports.PROTOCOL_VERSION = 3;" : ""}`,
+  );
+  const result = runStopCli(entry, output);
+  expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
   expect(existsSync(output), result.stderr).toBe(true);
   const report = JSON.parse(readFileSync(output, "utf8"));
   expect(JSON.parse(result.stdout)).toEqual(report);
   expect(report).toMatchObject({
     scenario: "postgres-stop-cancel",
     valid: false,
-    failedPhase: "protocol-discovery",
+    failedPhase: phase,
     samples: [],
     performanceQualification: false,
   });
-  expect(report.errors[0]).toMatch(/protocol/);
+  expect(report.errors[0]).toMatch(expectedError);
   expect(report).not.toHaveProperty("cleanup");
+  expect(readFileSync(reservation, "utf8")).toBe("true");
+});
+
+it("refuses to reuse a Stop report before protocol discovery", () => {
+  const { root, output, entry, protocol } = stopCliFixture();
+  const imported = path.join(root, "discovered");
+  writeFileSync(
+    protocol,
+    `require("node:fs").writeFileSync(${JSON.stringify(imported)}, "discovered");
+throw new Error("synthetic protocol rejection");`,
+  );
+  mkdirSync(path.dirname(output), { recursive: true });
+  const earlierReport = '{"valid":false,"attempt":1}\n';
+  writeFileSync(output, earlierReport);
+  const result = runStopCli(entry, output);
+  expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
+  expect(readFileSync(output, "utf8")).toBe(earlierReport);
+  expect(existsSync(imported)).toBe(false);
+  expect(result.stderr).toContain("EEXIST");
+  expect(result.stdout).toBe("");
 });

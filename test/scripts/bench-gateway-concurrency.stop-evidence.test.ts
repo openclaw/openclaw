@@ -130,6 +130,7 @@ async function runFault(fault: Fault) {
   let appendFailed = false;
   let waiterFailed = false;
   let positives = 0;
+  const timeoutMs = 2_000;
   let clockOffset = 0;
   const nativeNow = performance.now.bind(performance);
   vi.spyOn(performance, "now").mockImplementation(() => nativeNow() + clockOffset);
@@ -197,15 +198,16 @@ async function runFault(fault: Fault) {
           appendFailed = true;
           throw new Error("append observer unavailable");
         }
-        if (
-          fault === "wrong-append-role" &&
-          sql.includes("transcript_events") &&
-          /message_role\s*=\s*'assistant'/.test(sql) &&
-          /event_type\s*=\s*'message'/.test(sql)
-        ) {
-          return [];
-        }
         if (released || (fault === "early-append-row" && injected)) {
+          if (
+            fault === "wrong-append-role" &&
+            sql.includes("transcript_events") &&
+            /message_role\s*=\s*'assistant'/.test(sql) &&
+            /event_type\s*=\s*'message'/.test(sql)
+          ) {
+            clockOffset = timeoutMs;
+            return [];
+          }
           if (fault === "stale-post-release" && positives++ > 0) {
             return [];
           }
@@ -264,7 +266,7 @@ async function runFault(fault: Fault) {
         ? 40
         : 0,
       warm: false,
-      timeoutMs: 2000,
+      timeoutMs,
       connect: async ({ onEvent }) => ({
         close() {},
         waitClosed: async () => {},
@@ -608,6 +610,15 @@ it.skipIf(process.platform !== "linux")(
     expect(sample.appendReply).toEqual({ sessionId: "s2", messageId: "m2" });
     expect(sample.appendCorrelation).toBeUndefined();
     expect(sample.appendReads.every((read) => !read.matched)).toBe(true);
-    expect(sample.failures.length).toBeGreaterThan(0);
+    const releasedAt = sample.timestamps.releaseCompleted!;
+    expect(
+      sample.appendReads.filter(
+        (read) => read.issuedAt >= releasedAt && !read.error && read.completedAt >= read.issuedAt,
+      ),
+    ).toContainEqual(expect.objectContaining({ matched: false, value: [] }));
+    expect(sample.failures).toContainEqual({
+      operation: "append-correlation",
+      error: "Error: Stop observation deadline exceeded",
+    });
   },
 );

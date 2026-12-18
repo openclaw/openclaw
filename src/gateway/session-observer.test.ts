@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { SessionObserverDigest } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import * as pluginMetadata from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -17,10 +18,12 @@ import {
 } from "./session-observer-suite.test-support.js";
 import {
   createObserverTimerTracker,
+  type PersistDigestParams,
   declareObserverVisibility,
   event as observerEvent,
   flushObserver,
   modelMessage,
+  persistedLiveDigest,
   startAndAddToolNotes,
 } from "./session-observer.test-utils.js";
 import { notifyGatewaySessionReset } from "./session-reset-notifications.js";
@@ -1375,3 +1378,223 @@ it.for(["confirmed", "rejected", "hidden", "short", "reset", "disposed"] as cons
     }
   },
 );
+
+it.for(["later", "covered", "rejected", "hidden"] as const)(
+  "updates a watched cancellation assessment only for outstanding notes: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const row: { sessionId: string; updatedAt: number; observerDigest?: SessionObserverDigest } = {
+      sessionId: "session-id",
+      updatedAt: 0,
+    };
+    const completeModel = vi
+      .fn()
+      .mockResolvedValueOnce(message("Reading"))
+      .mockResolvedValueOnce(message("Reviewed later activity"));
+    const h = createHarness({
+      completeModel,
+      observedCancellationSave,
+      readSession: vi.fn(() => row),
+      persistDigest: vi.fn(async ({ digest }: PersistDigestParams) => {
+        row.observerDigest = digest;
+        return true;
+      }),
+    });
+    try {
+      await startAndAddToolNotes(h.observer);
+      await advance(12_000);
+      expect(row.observerDigest?.headline).toBe("Reading");
+      if (mode !== "covered") {
+        await emitEvent(h, "tool", { phase: "start", name: "read", args: { path: "later.ts" } });
+      }
+      await h.observer.handleEventAsync(terminal);
+      expect(completeModel).toHaveBeenCalledTimes(1);
+      if (mode === "hidden") {
+        h.observer.setConnectionVisibility("conn-1", false);
+      }
+      if (mode === "rejected") {
+        save.reject(new Error("unconfirmed save"));
+      } else {
+        save.resolve();
+      }
+      await advance(0);
+      expect(completeModel).toHaveBeenCalledTimes(mode === "later" ? 2 : 1);
+      if (mode === "later") {
+        const prompt = completeModel.mock.calls[1]?.[0].prompt;
+        expect(prompt).toContain("later.ts");
+        expect(prompt).not.toContain("src/file-0.ts");
+      }
+      expect(row.observerDigest).toMatchObject({
+        headline: mode === "later" ? "Reviewed later activity" : "Reading",
+        health: mode === "rejected" ? "on-track" : "failed",
+      });
+    } finally {
+      save.resolve();
+    }
+  },
+);
+
+it.for([0, Infinity])(
+  "uses the finite lifecycle start for a late watched Stop: %s",
+  async (startedAt) => {
+    vi.setSystemTime(35_000);
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    terminal.data.startedAt = startedAt;
+    const h = createHarness({ observedCancellationSave });
+    try {
+      await emitEvent(h, "tool", { phase: "start", name: "read", args: { path: "last.ts" } });
+      await h.observer.handleEventAsync(terminal);
+      expect(h.completeModel).not.toHaveBeenCalled();
+      save.resolve();
+      await advance(0);
+      expect(h.completeModel).toHaveBeenCalledTimes(startedAt === 0 ? 1 : 0);
+      if (startedAt === 0) {
+        expectBroadcast(h, { runId: terminal.runId, health: "failed" });
+      }
+    } finally {
+      save.resolve();
+    }
+  },
+);
+
+it.for([
+  "confirmed",
+  "stored",
+  "rejected",
+  "reset",
+  "other-reset",
+  "disposed",
+  "hidden",
+  "broad",
+  "no-route",
+  "short",
+  "no-session-id",
+  "different-session",
+  "no-terminal-owner",
+  "no-revision",
+  "other-digest",
+  "replaced-at-owner-read",
+  "parked-successor",
+  "different-terminal-owner",
+  "successor",
+  "different-writer",
+  "not-killed",
+] as const)("admits a first-event watched Stop only for its saved owner: %s", async (mode) => {
+  vi.setSystemTime(40_000);
+  const { save, terminal, observedCancellationSave } = exactCancellation();
+  terminal.sessionId = mode === "no-session-id" ? undefined : "session-id";
+  if (mode === "short") {
+    terminal.data.startedAt = 10_001;
+  }
+  const row: SessionEntry = {
+    sessionId: "session-id",
+    lifecycleRevision: "revision-a",
+    updatedAt: 0,
+    lifecycleRunId: terminal.runId,
+  };
+  const readSession = vi.fn(() => row);
+  if (mode === "replaced-at-owner-read") {
+    readSession
+      .mockImplementationOnce(() => row)
+      .mockImplementation(() => ({
+        ...row,
+        lifecycleRevision: "revision-b",
+        lifecycleRunId: "next-run",
+        lastRunId: undefined,
+      }));
+  }
+  const h = createHarness({
+    observedCancellationSave,
+    readSession,
+    ...(mode === "broad" ? { subscribe: false, broadSubscribe: true } : {}),
+    ...(mode === "no-route" ? { config: { agents: { defaults: { utilityModel: "" } } } } : {}),
+  });
+  try {
+    await h.observer.handleEventAsync(terminal);
+    expect(h.readSession).not.toHaveBeenCalled();
+    expect(h.completeModel).not.toHaveBeenCalled();
+    row.lifecycleRunId = mode === "successor" ? "next-run" : undefined;
+    row.activeWriterRunId = mode === "different-writer" ? "next-writer" : undefined;
+    row.lastRunId =
+      mode === "no-terminal-owner"
+        ? undefined
+        : mode === "different-terminal-owner"
+          ? "client-alias"
+          : terminal.runId;
+    row.status = mode === "not-killed" ? "done" : "killed";
+    row.updatedAt = 40_000;
+    if (mode === "different-session") {
+      row.sessionId = "next-session";
+    }
+    if (mode === "no-revision") {
+      row.lifecycleRevision = undefined;
+    }
+    if (mode === "stored" || mode === "other-digest") {
+      row.observerDigest = persistedLiveDigest({
+        runId: mode === "stored" ? terminal.runId : "previous-run",
+        sessionId: row.sessionId,
+        lifecycleRevision: row.lifecycleRevision,
+      });
+    }
+    if (mode === "hidden") {
+      h.observer.setConnectionVisibility("conn-1", false);
+    }
+    if (mode === "parked-successor") {
+      await emitEvent(h, "lifecycle", { phase: "start" }, { runId: "next-run" });
+      h.observer.setConnectionVisibility("conn-1", false);
+      h.observer.setConnectionVisibility("conn-1", true);
+    }
+    if (mode === "reset") {
+      row.lifecycleRevision = "revision-b";
+    }
+    if (mode === "reset" || mode === "other-reset") {
+      notifyGatewaySessionReset(
+        mode === "reset" ? "agent:main:session-1" : "agent:main:other",
+        "main",
+      );
+      await advance(0);
+    }
+    const closing = mode === "disposed" ? h.observer.disposeAsync() : undefined;
+    if (mode === "rejected") {
+      save.reject(new Error("unconfirmed save"));
+    } else {
+      save.resolve();
+    }
+    await advance(0);
+    await closing;
+    const assessed = mode === "confirmed" || mode === "other-reset" || mode === "other-digest";
+    expect(h.completeModel).toHaveBeenCalledTimes(assessed ? 1 : 0);
+    expect(h.persistDigest).toHaveBeenCalledTimes(assessed || mode === "stored" ? 1 : 0);
+    if (assessed || mode === "stored") {
+      expectBroadcast(h, {
+        runId: terminal.runId,
+        sessionId: row.sessionId,
+        lifecycleRevision: row.lifecycleRevision,
+        health: "failed",
+        ...(mode === "stored" ? { headline: "Still working" } : {}),
+        revision: mode === "stored" || mode === "other-digest" ? 8 : 1,
+      });
+    } else {
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+    }
+  } finally {
+    save.resolve();
+  }
+});
+
+it("keeps the earlier retained start when the terminal reports a later start", async () => {
+  const { save, terminal, observedCancellationSave } = exactCancellation();
+  const h = createHarness({ observedCancellationSave });
+  try {
+    await emitEvent(h, "lifecycle", { phase: "start", startedAt: 0 });
+    terminal.data.startedAt = 35_000;
+    await h.observer.handleEventAsync(terminal);
+    expect(h.completeModel).not.toHaveBeenCalled();
+    save.resolve();
+    await advance(0);
+    expect(h.completeModel).toHaveBeenCalledOnce();
+    expectBroadcast(h, { runId: terminal.runId, health: "failed" });
+  } finally {
+    save.resolve();
+  }
+});

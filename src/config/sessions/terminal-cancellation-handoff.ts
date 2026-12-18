@@ -9,7 +9,7 @@ export type RpcCancellationOwner = {
   path: string;
   lifecycleGeneration: string;
   lifecycleRevision: string;
-  assertCurrent(): void;
+  assertCurrent(this: void): void;
 };
 
 type CapturedTarget = RpcCancellationOwner & {

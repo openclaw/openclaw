@@ -105,6 +105,10 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     if (requiresCommitReceipt && !sessionEntry.entry) {
       throw new Error("Reserved RPC cancellation target disappeared before persistence");
     }
+    const target = captureTerminalCancellationTarget(params.event, sessionEntry);
+    if (requiresCommitReceipt && !target) {
+      throw new Error("Reserved RPC cancellation did not select its original physical target");
+    }
     try {
       await persistPreparedGatewaySessionLifecycleEvent(
         params,
@@ -113,6 +117,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         config,
         resumeOnShutdown,
         restartOperatorSource,
+        { target, requiresCommitReceipt },
       );
     } catch (error) {
       if (
@@ -133,6 +138,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 config,
                 resumeOnShutdown,
                 restartOperatorSource,
+                { target, requiresCommitReceipt, deletionGuard: assertCommitAllowed },
               ),
           },
         ) ||
@@ -149,8 +155,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   config: OpenClawConfig,
-  resumeOnShutdown?: true,
-  restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
+  resumeOnShutdown: true | undefined,
+  restartOperatorSource: ReturnType<typeof captureSessionRestartOperatorSource>,
+  {
+    target,
+    requiresCommitReceipt,
+    deletionGuard,
+  }: {
+    target: ReturnType<typeof captureTerminalCancellationTarget>;
+    requiresCommitReceipt: boolean;
+    deletionGuard?: () => void;
+  },
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -198,10 +213,13 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     !parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId &&
     !(params.clientRunId && params.clientRunId !== params.event.runId) &&
     !(params.event.clientRunId && params.event.clientRunId !== params.event.runId)
-      ? captureTerminalCancellationTarget(params.event, sessionEntry)
+      ? target
       : undefined;
+  if (requiresCommitReceipt && !candidate) {
+    throw new Error("Reserved RPC cancellation cannot use an ordinary lifecycle projection");
+  }
   const allowSessionWrite =
-    candidate && sessionEntry.capturedReadSource
+    candidate && !deletionGuard && sessionEntry.capturedReadSource
       ? await (async () => {
           const { readSessionMembersInWorker } =
             await import("../config/sessions/session-sharing-store.js");
@@ -288,6 +306,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   };
   candidate?.(operation, readActivity, {
     allowSessionWrite: allowSessionWrite ? undefined : false,
+    ...(deletionGuard ? { deletionGuard } : {}),
   });
   const write = () =>
     applySessionEntryTargetOperation(
@@ -297,7 +316,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         readSource: sessionEntry.capturedReadSource,
         target: {
           canonicalKey: sessionEntry.canonicalKey,
-          storeKeys: sessionEntry.storeKeys,
+          storeKeys: requiresCommitReceipt ? [sessionEntry.canonicalKey] : sessionEntry.storeKeys,
         },
       },
       operation,

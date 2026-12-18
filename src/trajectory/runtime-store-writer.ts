@@ -246,20 +246,26 @@ function buildSqliteTrajectoryRuntimeSink(
   }[] = [];
   let sequence = 0;
   let reservedBytes = 0;
+  const backlogBytes = 2 * params.maxRuntimeFileBytes;
+  let flushAfterCapacity = false;
+  const canReserve = () =>
+    reservedBytes + queuedBytes <= backlogBytes ||
+    (pendingEvents.size === 1 && (reservedBytes <= backlogBytes || reserved.length === 1));
   let activeFlushes = 0;
   let unsettledAppend: SqliteWorkerError | undefined;
   const trimPending = () => {
+    const limit = Math.min(params.maxRuntimeFileBytes, Math.max(0, backlogBytes - reservedBytes));
     if (
       !discardPrevious &&
-      queuedBytes > params.maxRuntimeFileBytes &&
+      queuedBytes > limit &&
       pendingEvents.size > 1 &&
       readRetentionPolicy().trajectoryArchiveGuard
     ) {
       createSubsystemLogger("trajectory").warn(
-        `Trajectory archive capture queue exceeded its byte limit; uncommitted events will be discarded (queuedBytes=${queuedBytes}, maxBytes=${params.maxRuntimeFileBytes}).`,
+        `Trajectory archive capture queue exceeded its byte limit; uncommitted events will be discarded (queuedBytes=${queuedBytes}, maxBytes=${limit}).`,
       );
     }
-    while (queuedBytes > params.maxRuntimeFileBytes && pendingEvents.size > 1) {
+    while (queuedBytes > limit && pendingEvents.size > 1) {
       const [oldest, bytes] = pendingEvents.entries().next().value!;
       pendingEvents.delete(oldest);
       queuedBytes -= bytes;
@@ -317,9 +323,7 @@ function buildSqliteTrajectoryRuntimeSink(
       throw unsettledAppend;
     }
     if (pendingEvents.size) {
-      if (reservedBytes > params.maxRuntimeFileBytes) {
-        throw new Error("Trajectory flush backlog is full; retry after the pending append settles");
-      }
+      flushAfterCapacity = false;
       reserved.push({
         cutoff: ++sequence,
         events: pendingEvents,
@@ -342,36 +346,30 @@ function buildSqliteTrajectoryRuntimeSink(
           throw unsettledAppend;
         }
         const batches = reserved.filter((batch) => batch.cutoff <= cutoff);
-        if (!batches.length) {
-          return;
-        }
-        const discardAt = batches.findLastIndex((batch) => batch.discardPrevious);
-        const events: SerializedTrajectoryEvent[] = [];
-        for (const batch of batches.slice(Math.max(0, discardAt))) {
-          for (const event of batch.events.keys()) {
-            events.push(event);
-          }
-        }
-        await append(
-          {
-            events,
-            discardPrevious: discardAt >= 0,
-            maxRuntimeBytes: params.maxRuntimeFileBytes,
-            sessionId: marker.sessionId,
-          },
-          (outcome) => {
-            if (outcome === "committed") {
-              for (const batch of reserved.splice(0, batches.length)) {
-                reservedBytes -= batch.bytes;
+        for (const batch of batches) {
+          await append(
+            {
+              events: [...batch.events.keys()],
+              discardPrevious: batch.discardPrevious,
+              maxRuntimeBytes: params.maxRuntimeFileBytes,
+              sessionId: marker.sessionId,
+            },
+            (outcome) => {
+              if (outcome === "committed") {
+                const index = reserved.indexOf(batch);
+                if (index >= 0) {
+                  reserved.splice(index, 1);
+                  reservedBytes -= batch.bytes;
+                }
+              } else {
+                unsettledAppend = new SqliteWorkerError(
+                  "Trajectory append outcome is unknown; pending events cannot be replayed",
+                  "outcome-unknown",
+                );
               }
-            } else {
-              unsettledAppend = new SqliteWorkerError(
-                "Trajectory append outcome is unknown; pending events cannot be replayed",
-                "outcome-unknown",
-              );
-            }
-          },
-        );
+            },
+          );
+        }
       });
     } finally {
       if (--activeFlushes === 0 && reserved.length && !unsettledAppend) {
@@ -396,6 +394,29 @@ function buildSqliteTrajectoryRuntimeSink(
       }
     }
   };
+  let fileFlush: Promise<void> | undefined;
+  const flush = () => {
+    if (!unsettledAppend && pendingEvents.size && !canReserve()) {
+      flushAfterCapacity = true;
+      return Promise.reject(
+        new Error("Trajectory flush backlog is full; retry after the pending append settles"),
+      );
+    }
+    if (!postgres && fileFlush && !pendingEvents.size) {
+      return fileFlush;
+    }
+    const task = flushPending();
+    if (!postgres) {
+      fileFlush = task;
+      const clear = () => {
+        if (fileFlush === task) {
+          fileFlush = undefined;
+        }
+      };
+      void task.then(clear, clear);
+    }
+    return task;
+  };
   let backgroundFlush = false;
   let backgroundFailed = false;
   const scheduleFlush = () => {
@@ -403,12 +424,14 @@ function buildSqliteTrajectoryRuntimeSink(
       backgroundFlush ||
       backgroundFailed ||
       unsettledAppend ||
-      (pendingEvents.size < 32 && !discardPrevious)
+      !pendingEvents.size ||
+      !canReserve() ||
+      (pendingEvents.size < 32 && !discardPrevious && !flushAfterCapacity)
     ) {
       return;
     }
     backgroundFlush = true;
-    void runOutsideStoreWriterContext(flushPending)
+    void runOutsideStoreWriterContext(flush)
       .catch(() => {
         backgroundFailed = true;
       })
@@ -423,11 +446,9 @@ function buildSqliteTrajectoryRuntimeSink(
         ? `pendingRows=${reserved.reduce((rows, batch) => rows + batch.events.size, pendingEvents.size)} queuedBytes=${queuedBytes + reservedBytes} activeOperation=${postgres ? "sqlite-append" : "log-append"}`
         : undefined,
     flush: async () => {
-      try {
-        await flushPending();
-      } finally {
-        backgroundFailed = false;
-      }
+      await flush();
+      backgroundFailed = false;
+      scheduleFlush();
     },
     write: (event: TrajectoryEvent, line: string) => {
       const bytes = Buffer.byteLength(line, "utf8") + 1;
@@ -529,6 +550,7 @@ async function runPostgresTrajectoryWrite(
           if (input.sessionId !== target.sessionId) {
             throw new Error("Trajectory append changed its admitted session");
           }
+          transaction = undefined;
           const written = await owned.runExisting(source, async (worker) => {
             const fileIdentity = owned.fileIdentity;
             const windowFacts = fileIdentity

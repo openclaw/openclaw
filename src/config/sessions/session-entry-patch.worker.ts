@@ -278,7 +278,7 @@ export function commitSessionEntryPatch(
           ) {
             throw new Error("Terminal cancellation preimage changed before commit");
           }
-          if (!input.preserveActivity) {
+          if (!input.preserveActivity && !terminal.activityAlreadyRead) {
             if (!readOptionalActivity) {
               throw new Error("Missing terminal activity reader");
             }

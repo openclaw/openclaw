@@ -276,6 +276,85 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
     }
   });
 
+  it("commits earlier nested batches before applying a later discard", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    try {
+      await runOpenClawAgentWriteAdmission(a.options, async () => {
+        for (let index = 1; index < 32; index++) {
+          a.sink.write(a.event, JSON.stringify(a.event));
+        }
+        const later = { ...a.event, type: "later", data: { text: "x".repeat(36000) } };
+        const last = { ...later, type: "last" };
+        a.sink.write(later, JSON.stringify(later));
+        a.sink.write(last, JSON.stringify(last));
+        await a.sink.flush();
+        const rows = await observer.query(
+          `SELECT seq, event_json::jsonb->>'type' AS type FROM ${a.schema}.trajectory_runtime_events WHERE session_id=$1`,
+          [a.target.sessionId],
+        );
+        expect(rows.rows.map((row) => [Number(row.seq), row.type])).toEqual([[32, "last"]]);
+      });
+    } finally {
+      await runOpenClawAgentWriteAdmission(a.options, async () => {});
+      await observer.end();
+    }
+  });
+
+  it("retries only the refused batch after an earlier nested batch committed", async ({
+    annotate,
+  }) => {
+    const a = await fixture();
+    const observer = await connect();
+    const table = a.schema + ".trajectory_runtime_events";
+    try {
+      await observer.query(
+        `ALTER TABLE ${table} ADD CONSTRAINT test_trajectory_refusal CHECK (run_id <> 'refuse-once')`,
+      );
+      await runOpenClawAgentWriteAdmission(a.options, async () => {
+        const prefix = [a.event];
+        for (let index = 1; index < 32; index++) {
+          const event = { ...a.event, type: `prefix.${index}` };
+          prefix.push(event);
+          a.sink.write(event, JSON.stringify(event));
+        }
+        const last = { ...a.event, runId: "refuse-once", type: "last" };
+        a.sink.write(last, JSON.stringify(last));
+        await expect(a.sink.flush()).rejects.toThrow();
+        expect(await a.rows(observer)).toEqual(prefix.map((event) => ({ event })));
+        const stored = withEngineStoreAdmission(
+          () =>
+            openOpenClawAgentDatabase(a.options)
+              .db.prepare(
+                "SELECT sum(coalesce(event_utf8_bytes, octet_length(event_json)) + 1) AS bytes FROM trajectory_runtime_events WHERE session_id = ?",
+              )
+              .get(a.target.sessionId)?.bytes,
+        );
+        const incoming = Buffer.byteLength(JSON.stringify(last)) + 1;
+        expect(Number(stored) + incoming).toBeLessThan(65536);
+        await annotate(
+          JSON.stringify({
+            aggregateType: typeof stored,
+            aggregateBytes: String(stored),
+            incoming,
+            retainedBeforeRetry: prefix.length,
+          }),
+        );
+        await observer.query(`ALTER TABLE ${table} DROP CONSTRAINT test_trajectory_refusal`);
+        await a.sink.flush();
+        const recovered = await a.rows(observer);
+        expect(recovered).toEqual([...prefix, last].map((event) => ({ event })));
+        await annotate(`Verified ${recovered.length} durable rows in order after retry`);
+      });
+    } finally {
+      await runOpenClawAgentWriteAdmission(a.options, async () => {});
+      await observer.query(
+        `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS test_trajectory_refusal`,
+      );
+      await observer.end();
+    }
+  });
+
   it("keeps an earlier prepared maintenance acquisition ahead of trajectory discovery", async () => {
     const a = await fixture();
     const observer = await connect();
@@ -367,6 +446,52 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
       release.resolve();
       await Promise.allSettled([barrier, append]);
       diagnostics.unsubscribe(observe);
+    }
+  });
+
+  it("settles a nested terminal cutoff behind two full writer prefixes", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    const entered = createDeferredCore();
+    const flushNow = createDeferredCore();
+    const release = createDeferredCore();
+    const write = (type: string) => {
+      const item = { ...a.event, type, data: { text: "x".repeat(55000) } };
+      a.sink.write(item, JSON.stringify(item));
+    };
+    let outcome: string | undefined;
+    let nested: Promise<void> | undefined;
+    const held = runOpenClawAgentWriteAdmission(a.options, async () => {
+      entered.resolve();
+      await flushNow.promise;
+      write("session.ended");
+      nested = a.sink.flush().then(
+        () => {
+          outcome = "committed";
+        },
+        (error: unknown) => {
+          outcome = error instanceof Error ? error.message : String(error);
+        },
+      );
+      await release.promise;
+    });
+    const earlier: Promise<void>[] = [];
+    try {
+      await entered.promise;
+      for (const type of ["first", "second"]) {
+        write(type);
+        earlier.push(a.sink.flush());
+      }
+      flushNow.resolve();
+      await expect.poll(() => outcome).toBe("committed");
+      expect((await a.rows(observer)).map(({ event }) => event.type)).toEqual(["session.ended"]);
+    } finally {
+      flushNow.resolve();
+      release.resolve();
+      await held;
+      await Promise.allSettled(earlier);
+      await nested;
+      await observer.end();
     }
   });
 });

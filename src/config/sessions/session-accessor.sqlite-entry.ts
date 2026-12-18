@@ -45,7 +45,10 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import type { SessionEntryListScope } from "./session-accessor.types.js";
 import { patchSessionActorEntryInScope } from "./session-actor-entry-adapter.js";
-import { getSessionActorStorageBinding } from "./session-actor-storage-binding.js";
+import {
+  captureSessionActorStorageOwner,
+  getSessionActorStorageBinding,
+} from "./session-actor-storage-binding.js";
 import { assertCanonicalSessionKeyWrite } from "./session-canonical-row.js";
 import { readSessionEntryPatchPredicate } from "./session-entry-patch-guard.js";
 import {
@@ -283,10 +286,22 @@ async function patchSessionEntryTargetInScope(
   options: SqliteSessionEntryPatchOptions,
   cancellation?: SqliteSessionEntrySnapshotPatchParams["cancellation"],
 ): Promise<SessionEntry | null> {
-  const memory = patchSessionActorEntryInScope(
-    { ...scope, sessionKey: scope.target.canonicalKey },
-    { update, options, sessionKey: scope.target.canonicalKey },
-  );
+  const actorScope = { ...scope, sessionKey: scope.target.canonicalKey };
+  if (
+    cancellation &&
+    (getSessionActorStorageBinding(actorScope) ||
+      captureSessionActorStorageOwner(actorScope, {
+        assertCurrent: cancellation.assertCurrent,
+        authorize: cancellation.assertCurrent,
+      }))
+  ) {
+    throw new Error("Terminal cancellation selected a memory actor instead of its physical store");
+  }
+  const memory = patchSessionActorEntryInScope(actorScope, {
+    update,
+    options,
+    sessionKey: scope.target.canonicalKey,
+  });
   if (memory) {
     return (await memory).entry;
   }
@@ -419,6 +434,7 @@ async function patchSqliteSessionEntrySnapshot(
         })
       : undefined;
   const cancellation = params.cancellation;
+  let readOriginalActivity = false;
   type Scoped = {
     execution: NonNullable<typeof options.retainedExecution>;
     sessionWrite: NonNullable<AgentDatabaseRequestExecutionSource["sessionWrite"]>;
@@ -477,6 +493,7 @@ async function patchSqliteSessionEntrySnapshot(
                 ? {
                     terminalCancellation: {
                       source: cancellation.source,
+                      activityAlreadyRead: readOriginalActivity || undefined,
                       sessionId: cancellation.sessionId,
                       runId: cancellation.runId,
                       lifecycleRevision: cancellation.lifecycleRevision,
@@ -505,6 +522,7 @@ async function patchSqliteSessionEntrySnapshot(
     const ordinary = async () => {
       if (typeof params.update !== "function" && params.update.kind === "lifecycle") {
         params.update.lifecycle.visibleActivityAt = await terminal.readOriginalActivity();
+        readOriginalActivity = true;
       }
       terminal.assertCurrent();
       return exclusive();
@@ -532,7 +550,10 @@ async function patchSqliteSessionEntrySnapshot(
     ) {
       throw new Error("Terminal cancellation changed its admitted target");
     }
-    if (!useWorker || terminal.allowSessionWrite === false) {
+    if (!useWorker) {
+      throw new Error("Terminal cancellation has no worker for its confirmed commit receipt");
+    }
+    if (terminal.allowSessionWrite === false) {
       return ordinary();
     }
     const execution = captureOpenClawAgentDatabaseExecution(databaseOptions, {

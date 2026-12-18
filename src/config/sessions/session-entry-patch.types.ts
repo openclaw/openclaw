@@ -93,6 +93,7 @@ export type SessionEntryPatchReduction = Omit<
     sessionKey: string;
     lifecycleRevision: string;
     lifecycleGeneration: string;
+    activityAlreadyRead?: true;
     sessionTransaction?: true;
   };
   fallbackEntry?: SessionEntry;

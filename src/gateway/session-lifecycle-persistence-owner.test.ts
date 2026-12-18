@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 
+const readPhase = vi.hoisted(() => vi.fn());
 const persistLifecycle = vi.hoisted(() => vi.fn());
 const ownerStatus = vi.hoisted(() => vi.fn());
 const runtimeConfig = vi.hoisted<{ value: OpenClawConfig }>(() => ({ value: {} }));
@@ -12,12 +13,16 @@ vi.mock("../config/io.js", async (importOriginal) => ({
 
 // mock-isolation: Hold persistence settlement without opening a database.
 vi.mock("./session-lifecycle-state.js", () => ({
-  prepareGatewaySessionLifecycleEvent: (params: unknown) => () => persistLifecycle(params),
+  prepareGatewaySessionLifecycleEvent: (params: unknown) => {
+    readPhase(params);
+    return () => persistLifecycle(params);
+  },
 }));
 vi.mock("../infra/agent-run-registry.js", () => ({
   getAgentRunContextOwnerStatus: ownerStatus,
 }));
 
+import * as cancellation from "../sessions/terminal-cancellation-save.js";
 import { createSessionLifecyclePersistenceOwner } from "./session-lifecycle-persistence-owner.js";
 
 type PersistenceParams = Parameters<
@@ -41,6 +46,7 @@ describe("session lifecycle persistence owner", () => {
   beforeEach(() => {
     runtimeConfig.value = {};
     persistLifecycle.mockReset();
+    readPhase.mockReset();
     ownerStatus.mockReset().mockReturnValue("active");
   });
 
@@ -64,6 +70,45 @@ describe("session lifecycle persistence owner", () => {
     await Promise.all([firstPrepared, successorPrepared]);
     expect(persistLifecycle).toHaveBeenCalledTimes(2);
     await owner.drain();
+  });
+
+  it("selects the exact cancellation row only after the preceding start commits", async () => {
+    const gate = createDeferred();
+    let durableWriter: string | undefined;
+    const reads: (string | undefined)[] = [];
+    const end = {
+      ...terminal.event,
+      data: { phase: "end", status: "cancelled", aborted: true, stopReason: "rpc" },
+    };
+    using capture = vi
+      .spyOn(cancellation, "isCapturedRpcCancellationEvent")
+      .mockImplementation((event) => event === end);
+    readPhase.mockImplementation((p: PersistenceParams) => {
+      if (p.event === end) {
+        reads.push(durableWriter);
+      }
+    });
+    persistLifecycle.mockImplementation(async (p: PersistenceParams) => {
+      if (p.event.data?.phase === "start") {
+        await gate.promise;
+        durableWriter = p.event.runId;
+      }
+    });
+    const owner = createSessionLifecyclePersistenceOwner();
+    const start = owner.observe({
+      ...terminal,
+      event: { ...terminal.event, data: { phase: "start" } },
+    });
+    const save = owner.observe({ ...terminal, event: end });
+    try {
+      expect(reads).toEqual([]);
+    } finally {
+      gate.resolve();
+      await Promise.allSettled([start, save]);
+      await owner.drain();
+    }
+    expect(capture).toHaveBeenCalled();
+    expect(reads).toEqual([end.runId]);
   });
 
   it("preserves private lifecycle metadata for the durable write", async () => {

@@ -175,8 +175,7 @@ export function captureTerminalCancellationTarget(
     source.agentId !== owner.agentId ||
     selection.agentId !== owner.agentId ||
     selection.canonicalKey !== owner.sessionKey ||
-    selection.storeKeys.length !== 1 ||
-    selection.storeKeys[0] !== owner.sessionKey ||
+    !selection.storeKeys.includes(owner.sessionKey) ||
     event.runId !== owner.runId ||
     event.sessionId !== owner.sessionId ||
     event.lifecycleGeneration !== owner.lifecycleGeneration ||
@@ -196,11 +195,11 @@ export function captureTerminalCancellationTarget(
   ) {
     throw new Error("Terminal cancellation target changed before selection");
   }
-  const allowSessionWrite = isUnsharedTerminalTarget(entry);
+  const allowSessionWrite = selection.storeKeys.length === 1 && isUnsharedTerminalTarget(entry);
   return (
     operation: SessionEntryPatchOperation,
     readOriginalActivity: () => Promise<number | undefined>,
-    options?: { allowSessionWrite?: false },
+    options?: { allowSessionWrite?: false; deletionGuard?: () => void },
   ) => {
     if (
       operation.kind !== "lifecycle" ||
@@ -213,6 +212,7 @@ export function captureTerminalCancellationTarget(
     }
     bindTerminalCancellationTarget(operation, {
       ...owner,
+      ...(options?.deletionGuard ? { assertCurrent: options.deletionGuard } : {}),
       source: Object.freeze({ ...source }),
       readOriginalActivity,
       allowSessionWrite: allowSessionWrite ? options?.allowSessionWrite : false,

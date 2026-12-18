@@ -17,6 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -3752,8 +3753,14 @@ async function main(): Promise<void> {
   const options = parseOptions(argv);
   if (options.stopCancellation) {
     const stop = options.stopCancellation;
-    const result = await readGatewayProtocolVersion(options.entry).then(
-      async (protocolVersion) => {
+    if (options.output) {
+      mkdirSync(path.dirname(options.output), { recursive: true });
+    }
+    await using output = options.output ? await open(options.output, "wx") : undefined;
+    let failedPhase = "protocol-discovery";
+    const result = await readGatewayProtocolVersion(options.entry)
+      .then(async (protocolVersion) => {
+        failedPhase = "controller-preflight";
         const { runGatewayStopBenchmark } = await import("./lib/gateway-bench-stop.ts");
         return runGatewayStopBenchmark({
           ...options,
@@ -3762,24 +3769,20 @@ async function main(): Promise<void> {
           connect: ({ port, token, deadlineAt, onEvent }) =>
             connectGateway(port, deadlineAt, protocolVersion, false, onEvent, false, token),
         });
-      },
-      (error: unknown) => ({
+      })
+      .catch((error: unknown) => ({
         schemaVersion: 2,
         scenario: "postgres-stop-cancel",
         valid: false,
-        failedPhase: "protocol-discovery",
+        failedPhase,
         errors: [error instanceof Error ? error.message : String(error)],
         samples: [],
         performanceQualification: false,
         stopSucceeded: false,
         attributionComplete: false,
-      }),
-    );
+      }));
     const resultJson = `${redactLiveBenchmarkText(JSON.stringify(result, null, 2))}\n`;
-    if (options.output) {
-      mkdirSync(path.dirname(options.output), { recursive: true });
-      writeFileSync(options.output, resultJson);
-    }
+    await output?.writeFile(resultJson);
     if (options.json || !options.output) {
       console.log(resultJson);
     }
