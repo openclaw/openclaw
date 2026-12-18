@@ -670,6 +670,7 @@ describe("Control UI performance budgets", () => {
 
   it.each([
     ["chat", "requests"],
+    ["chat", "gzip"],
     ["new", "gzip"],
   ] as const)("enforces the %s boot %s limit in Actions", (route, metric) => {
     const fixture = createCliFixture();

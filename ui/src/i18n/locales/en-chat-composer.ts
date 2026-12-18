@@ -287,6 +287,17 @@ const catalog = {
       selectionConfirmationFailed: "OpenClaw couldn’t confirm the voice change. Restart the call.",
     },
     sendErrors: {
+      dictationContextRejected:
+        "The message and chat history are too large even without audio. Shorten the message or start a new chat.",
+      dictationSizeRejected:
+        "The recording didn’t fit in the full request. It wasn’t sent to the model. You can send the transcript again as text.",
+      dictationTooLarge: "Recording too large to send",
+      dictationTooLargeChoice:
+        "The full recording won’t fit with this message. Nothing was sent. Keep the transcript as a draft or send it without audio.",
+      sendTextOnly: "Send text only",
+      keepDraft: "Keep draft",
+      dictationResend:
+        "Audio delivery wasn’t confirmed. Check the conversation before sending the transcript again as text.",
       disconnected: "Reconnect to continue.",
       newSessionBusy:
         "Wait for the current reply and queued messages before starting a new session.",
