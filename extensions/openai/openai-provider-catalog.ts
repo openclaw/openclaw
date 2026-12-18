@@ -1,3 +1,4 @@
+import { splitTrailingAuthProfile } from "openclaw/plugin-sdk/model-ref-parse";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -297,24 +298,29 @@ function isSameOpenAIEndpoint(left: string, right: string): boolean {
   );
 }
 
-// A media entry that pins an OpenAI profile to its own baseUrl sends that key to another server,
-// such as a self-hosted Whisper endpoint. Such a key is not an OpenAI account credential, so
-// catalog discovery skips it unless an explicit provider binding or some media route still sends
-// it to the catalog endpoint.
+function readChatModelProfileIds(ctx: ProviderCatalogContext) {
+  const agents = ctx.config.agents;
+  return [agents?.defaults, ...Object.values(agents?.entries ?? {})]
+    .flatMap((agent) => [agent?.model, agent?.utilityModel])
+    .flatMap((model) =>
+      typeof model === "string" ? [model] : [model?.primary].concat(model?.fallbacks ?? []),
+    )
+    .flatMap((ref) => (ref ? [splitTrailingAuthProfile(ref).profile] : []));
+}
+
 function resolveOtherEndpointProfileIds(ctx: ProviderCatalogContext, catalogBaseUrl: string) {
   const media = ctx.config.tools?.media;
   const elsewhere = new Set<string>();
-  const here = new Set<string>();
   const providerConfig = Object.entries(ctx.config.models?.providers ?? {}).find(
     ([providerId]) => normalizeProviderId(providerId) === PROVIDER_ID,
   )?.[1];
-  const boundProfileId =
-    typeof providerConfig?.apiKey === "string"
-      ? normalizeOptionalString(providerConfig.apiKey)
-      : undefined;
-  if (boundProfileId) {
-    here.add(boundProfileId);
-  }
+  const here = new Set(
+    [
+      ctx.selectedProfileId,
+      typeof providerConfig?.apiKey === "string" ? providerConfig.apiKey : undefined,
+      ...readChatModelProfileIds(ctx),
+    ].flatMap((profileId) => normalizeOptionalString(profileId) ?? []),
+  );
   for (const entry of media?.models ?? []) {
     const profileId = normalizeOptionalString(entry.profile ?? entry.preferredProfile);
     if (!profileId || normalizeProviderId(entry.provider ?? "") !== PROVIDER_ID) {
