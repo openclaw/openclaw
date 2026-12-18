@@ -589,7 +589,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         ...(question ? { message: question } : {}),
       });
       if (!current()) {
-        return false;
+        return created?.initialRun.status === "started";
       }
       if (!created) {
         throw new Error(state.sessionsError ?? t("newSession.createFailed"));
@@ -601,13 +601,10 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       if (rejected) {
         showToast({ severity: "error", message: rejected.error });
       }
-      return opened !== false;
+      return opened !== false || created.initialRun.status === "started";
     } catch (error) {
       if (current()) {
         showToast({ severity: "error", message: formatUiError(error) });
-        if (question && !state.chatMessage) {
-          state.handleChatDraftChange(question);
-        }
       }
       return false;
     } finally {

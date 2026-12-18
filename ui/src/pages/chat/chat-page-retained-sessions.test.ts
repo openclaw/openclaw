@@ -715,6 +715,7 @@ describe("chat page retained sessions", () => {
     { entry: "button", scope: "global" },
     { entry: "command", scope: "global" },
     { entry: "edge-drop", scope: "global" },
+    { entry: "side-chat", scope: "global" },
     { entry: "button", scope: "per-sender" },
     { entry: "command", scope: "per-sender" },
     { entry: "edge-drop", scope: "per-sender" },
@@ -735,6 +736,11 @@ describe("chat page retained sessions", () => {
       await settleChatPage(page);
       if (entry === "button") {
         paneIn(page).viewport?.onOpenSplitView?.();
+      } else if (entry === "side-chat") {
+        const pane = paneIn(page);
+        expect(
+          pane.onPaneSessionChange?.(pane.paneId, workSessionKey, { splitRight: { draft: "" } }),
+        ).toBe(true);
       } else if (entry === "command") {
         command({
           command: { kind: "split", direction: "right", sessionKey: workSessionKey },

@@ -18,8 +18,11 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.create");
       await page.keyboard.press("ControlOrMeta+Shift+S");
       await inputs.click();
-      await page.keyboard.type("Keep typing here");
-      expect(await inputs.inputValue()).toBe("Keep typing here");
+      await inputs.fill("/btw Keep this question");
+      await inputs.press("Enter");
+      await expect.poll(() => inputs.inputValue()).toBe("/btw Keep this question");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await inputs.fill("Keep typing here");
       await gateway.resolveDeferred("sessions.create");
       await expect.poll(() => inputs.count()).toBe(2);
       expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
