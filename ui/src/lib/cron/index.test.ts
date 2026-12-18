@@ -163,7 +163,7 @@ it("preserves an explicit zero timeout in the saved payload", async () => {
 });
 
 function patchOf(call: Record<string, unknown>) {
-  return requireRecord(call.patch, "cron.update patch");
+  return requireRecord(JSON.parse(JSON.stringify(call.patch)), "cron.update patch");
 }
 
 function sent(request: ReturnType<typeof createMethodRequest>, method = "cron.add") {
