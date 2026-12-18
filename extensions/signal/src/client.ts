@@ -601,18 +601,28 @@ export async function streamSignalEvents(params: {
       await processLine(line);
       lineEnd = buffer.indexOf("\n");
     }
-    bufferedBytes = Buffer.byteLength(buffer, "utf8");
+    bufferedBytes = 0;
   };
 
   try {
     for await (const chunk of streamResponse as AsyncIterable<Buffer | string>) {
       const value = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-      bufferedBytes += value.byteLength;
-      if (bufferedBytes > MAX_SIGNAL_SSE_BUFFER_BYTES) {
-        throw new Error("Signal SSE buffer exceeded size limit");
+      let start = 0;
+      while (start < value.byteLength) {
+        const newline = value.indexOf(0x0a, start);
+        const end = newline === -1 ? value.byteLength : newline;
+        bufferedBytes += end - start;
+        if (bufferedBytes > MAX_SIGNAL_SSE_BUFFER_BYTES) {
+          throw new Error("Signal SSE buffer exceeded size limit");
+        }
+        if (newline === -1) {
+          buffer += decoder.decode(value.subarray(start), { stream: true });
+          break;
+        }
+        buffer += decoder.decode(value.subarray(start, newline + 1), { stream: true });
+        await drainCompleteLines();
+        start = newline + 1;
       }
-      buffer += decoder.decode(value, { stream: true });
-      await drainCompleteLines();
     }
     const tail = decoder.decode();
     if (tail) {

@@ -32,6 +32,7 @@ export type PreparedModelRuntimeAuthMutation = {
 
 type PreparedModelRuntimeAuthTransaction = {
   adoptedBy?: PreparedModelRuntimeReplacementGateId;
+  publishedOwners: Set<PreparedModelRuntimeOwner>;
   ownerGates: Map<
     PreparedModelRuntimeOwner,
     Deferred<PreparedModelRuntimeSnapshot> & { retries?: number }
@@ -79,6 +80,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
     const transaction =
       this.#transaction ??
       (this.#transaction = {
+        publishedOwners: new Set(),
         ownerGates: new Map(),
         publicationQueued: false,
         profileSetChanged: false,
@@ -156,6 +158,7 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       const published =
         owners.get(ownerKey(owner.input)) ?? resolveConfiguredOwner(owners, owner.input);
       if (published?.snapshot && !published.needsRefresh && !published.pending) {
+        transaction.publishedOwners.add(published);
         gate.resolve(published.snapshot);
       } else {
         gate.reject(
@@ -211,7 +214,8 @@ export class PreparedModelRuntimeAuthPublicationOwner {
       }
       throw error;
     }
-    for (const { owner, gate, snapshot } of completed) {
+    for (const { owner, gate, published, snapshot } of completed) {
+      transaction.publishedOwners.add(published);
       transaction.ownerGates.delete(owner);
       gate.resolve(snapshot);
     }

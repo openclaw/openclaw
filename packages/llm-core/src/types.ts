@@ -181,6 +181,7 @@ export interface ToolCall {
   partialJson?: string;
   argumentsSignature?: { value: string; raw: string };
   thoughtSignature?: string;
+  thoughtSignatureFormat?: "google" | "provider_specific_fields" | "tool_call" | "function";
   executionMode?: "sequential" | "parallel";
 }
 
@@ -541,6 +542,7 @@ export interface OpenAIResponsesCompat {
 }
 
 export interface AnthropicMessagesCompat {
+  supportsTemperature?: boolean;
   /** Explicit false disables tool schemas, controls and native replay on this model. */
   supportsTools?: boolean;
   supportsEagerToolInputStreaming?: boolean;

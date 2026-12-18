@@ -166,6 +166,53 @@ it("scans with publisher tooling while the plugin npm preflight child runs", () 
   );
 });
 
+it.each(["beta", "stable", "full"])(
+  "dispatches the release QA performance contract for %s",
+  (profile) => {
+    const dispatch = allSteps.find((entry) =>
+      String(entry.run).includes("dispatch_child openclaw-performance.yml"),
+    );
+    assert(typeof dispatch?.run === "string");
+    const block = dispatch.run.match(/^ {2}performance\)\n([\s\S]*?)^ {4};;$/mu)?.[1];
+    assert(block, "missing performance dispatch branch");
+    const root = tempDirs.make("release-qa-performance-");
+    const output = execFileSync(
+      "bash",
+      ["-euc", 'dispatch_child() { printf "%s\\n" "$@"; };\n' + block],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          TARGET_SHA: "b".repeat(40),
+          RELEASE_PROFILE: profile,
+          GITHUB_RUN_ID: "77",
+          GITHUB_RUN_ATTEMPT: "1",
+          GITHUB_STEP_SUMMARY: join(root, "summary"),
+        },
+      },
+    );
+    const [workflowName, title, ...args] = output.trim().split("\n");
+    expect(workflowName).toBe("openclaw-performance.yml");
+    expect(title).toBe("OpenClaw Performance full-release-validation-77-1");
+    expect(args).toContain("mode=qa-lab");
+    expect(
+      releaseChildDispatchInputs(
+        readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
+        args,
+      ),
+    ).toMatchObject({
+      target_ref: "b".repeat(40),
+      mode: "qa-lab",
+      profile: "release",
+      repeat: "3",
+      deep_profile: "false",
+      live_openai_candidate: "false",
+      fail_on_regression: String(profile !== "beta"),
+      publish_reports: "false",
+    });
+  },
+);
+
 describe("full release same-parent recovery workflow", () => {
   it("normalizes scalar dispatch defaults and rejects unfamiliar declarations", () => {
     const contents = `on:

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import * as leaseStorage from "../state/openclaw-state-lease-worker-storage.js";
 import { createPluginLifecycleLeaseTestClock } from "./config-reload.test-support.js";
@@ -10,13 +11,9 @@ it("settles a contended reload lease after its holder releases with the fake clo
   signal,
 }) => {
   vi.useFakeTimers();
-  const holderEntered = createDeferred();
-  const releaseHolder = createDeferred();
-  const holder = withPluginLifecycleLease({ signal }, async () => {
-    holderEntered.resolve();
-    await releaseHolder.promise;
-  });
-  await Promise.race([holderEntered.promise, holder]);
+  const holderGate = createEnteredGate();
+  const holder = withPluginLifecycleLease({ signal }, holderGate.wait);
+  await Promise.race([holderGate.entered, holder]);
   const clock = createPluginLifecycleLeaseTestClock();
   const contention = createDeferred();
   const acquire = leaseStorage.acquireLease;
@@ -31,14 +28,14 @@ it("settles a contended reload lease after its holder releases with the fake clo
   const queued = withPluginLifecycleLease({ signal }, entered);
   try {
     await Promise.race([contention.promise, queued]);
-    releaseHolder.resolve();
+    holderGate.release();
     await holder;
     expect(entered).not.toHaveBeenCalled();
     await clock.waitFor(queued);
     await clock.waitForFirstLease();
     expect(entered).toHaveBeenCalledOnce();
   } finally {
-    releaseHolder.resolve();
+    holderGate.release();
     await holder;
     acquisition.mockRestore();
   }

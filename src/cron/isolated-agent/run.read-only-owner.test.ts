@@ -6,6 +6,7 @@ import { createOpenClawCodingTools } from "../../agents/agent-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   SESSION,
   SESSION_ID,
@@ -58,6 +59,20 @@ beforeEach(() => {
 it.each([
   { target: "isolated", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "read-only", expected: "read-only", retarget: true },
+  {
+    target: "isolated",
+    mode: "read-only",
+    expected: "read-only",
+    retarget: true,
+    creatorDepth: 2,
+  },
+  {
+    target: "isolated",
+    mode: "read-only",
+    expected: "read-only",
+    retarget: true,
+    creatorLineageParentDepth: 2,
+  },
   { target: "current", mode: "read-only", expected: "read-only" },
   { target: "isolated", mode: "workspace", expected: undefined },
   { target: "isolated", mode: undefined, expected: undefined },
@@ -66,6 +81,10 @@ it.each([
   async (scenario) => {
     const { target, mode, expected } = scenario;
     const agentId = "retarget" in scenario ? "worker" : "main";
+    const creatorDepth = "creatorDepth" in scenario ? scenario.creatorDepth : undefined;
+    const creatorLineageParentDepth =
+      "creatorLineageParentDepth" in scenario ? scenario.creatorLineageParentDepth : undefined;
+    const lineageParentKey = "agent:main:subagent:parent";
     const config = await prepareAuthorityConfig({
       gateway: {
         roles: {
@@ -84,6 +103,17 @@ it.each([
     if (agentId === "worker") {
       config.agents = { ...config.agents, entries: { ...config.agents?.entries, worker: {} } };
     }
+    if (creatorLineageParentDepth !== undefined) {
+      replaceSessionEntrySync(
+        { sessionKey: lineageParentKey },
+        {
+          sessionId: "lineage-parent",
+          updatedAt: Date.now(),
+          lifecycleRevision: "lineage-parent",
+          spawnDepth: creatorLineageParentDepth,
+        },
+      );
+    }
     replaceSessionEntrySync(
       { sessionKey: SESSION },
       {
@@ -94,6 +124,8 @@ it.each([
         lifecycleRevision: "original",
         createdActor: owner(),
         ...(mode ? { permissionMode: mode } : {}),
+        ...(creatorDepth !== undefined ? { spawnDepth: creatorDepth } : {}),
+        ...(creatorLineageParentDepth !== undefined ? { spawnedBy: lineageParentKey } : {}),
       },
     );
     const fixture = createCronFixture(undefined, config);
@@ -144,6 +176,18 @@ it.each([
     }
     expect(seen?.sessionKey).toContain(`agent:${agentId}:cron:`);
     expect(readRunExecutionGrant(seen ?? {})?.permissionMode).toBe(expected);
+    const expectedRunDepth =
+      creatorDepth ??
+      (creatorLineageParentDepth !== undefined ? creatorLineageParentDepth + 1 : undefined);
+    if (expectedRunDepth !== undefined) {
+      const runKey = expectDefined(seen?.sessionKey, "run session key");
+      const runEntry = await readSessionEntryReadOnlyInWorker({
+        agentId,
+        sessionKey: runKey,
+        projection: "list",
+      });
+      expect(runEntry?.spawnDepth).toBe(expectedRunDepth);
+    }
     if (expected === "read-only") {
       const tools = createOpenClawCodingTools({
         config,

@@ -72,7 +72,7 @@ when reconnecting, local setup becomes available again. If the service ownership
 record cannot be read, installation stops: check the LaunchAgent and retry.
 
 Unbundled DEBUG builds use a separate installer and channel chooser. See
-[macOS development setup](/platforms/mac/dev-setup).
+[macOS development setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md).
 
 ### Set up Chrome
 
@@ -119,7 +119,7 @@ for unbundled development setups.
 
 1. Find the app version in **About OpenClaw**, or run
    `openclaw-mac status --json` to see its version and build.
-2. Use Node 26.12.1+ (recommended) or Node 24.22.1+.
+2. Use Node 26.15.1+ (recommended) or Node 24.24.0+.
 3. Install the matching OpenClaw version:
 
    ```bash
@@ -341,7 +341,7 @@ bundled private worker is not a Node LaunchAgent.
 Package the rebuild with the release identity. A default debug package has
 separate permissions, default-profile preferences, and saved Gateway profiles.
 It also prompts for login-keychain access to the release app's Keychain items.
-See [Replace an installed release app](/platforms/mac/dev-setup#replace-an-installed-release-app).
+See [Replace an installed release app](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md#replace-an-installed-release-app).
 
 ### Existing app-managed Node services
 
@@ -554,8 +554,10 @@ After an in-place app update, the app hands its new runtime to the
 Gateway itself. The new build checks the saved configuration without opening
 state, then the service restarts once into a trial. The new Gateway migrates its
 databases at boot; if it cannot start, the launcher restores the previous build
-and its pre-migration databases and the app reports the failure. Credentials are
-prepared only after the trial settles. Releases run on the stable
+and its pre-migration databases and the app reports the failure. If the Gateway
+already serves a newer release than the app's build, the app keeps it and
+starts no trial. Credentials are prepared only after the trial
+settles. Releases run on the stable
 `runtime/service/bun`, which follows the newest app, and keep the SQLite library
 the service was converted with; the app retains that build's library while the
 service uses it.

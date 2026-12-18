@@ -64,7 +64,6 @@ describe("session archive identity", () => {
       await fs.mkdir(path.dirname(storePath), { recursive: true });
       await state.writeConfig({ session: { store: storePath } });
       config.clearRuntimeConfigSnapshot();
-      config.clearConfigCache();
       await config.captureRuntimeConfigAsyncReader()();
       await upsertSessionEntryCore(identity, { sessionId, updatedAt: 1 });
       await appendTranscriptMessage(identity, {

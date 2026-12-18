@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { bindCronJobAdmittedRun, resetCronActiveJobs } from "../cron/active-jobs.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
@@ -51,6 +50,7 @@ import * as cronGrant from "./bash-tools.exec-cron-grant.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
 const commitExecAuthorizationMock = vi.hoisted(() =>
@@ -580,8 +580,7 @@ it("denies native execution when a committed grant expires before its consume re
 }) => {
   const expiresAtMs = 4_000_000_000_000;
   await prepareCronRun(true, expiresAtMs);
-  const consumed = createDeferredCore();
-  const releaseReply = createDeferredCore();
+  const replyGate = createEnteredGate();
   const prepare = cronGrant.prepareCronStandingGrantConsumption;
   const delayedReply = vi
     .spyOn(cronGrant, "prepareCronStandingGrantConsumption")
@@ -594,8 +593,7 @@ it("denies native execution when a committed grant expires before its consume re
         ...prepared,
         async consume(...input: Parameters<typeof prepared.consume>) {
           const result = await prepared.consume(...input);
-          consumed.resolve();
-          await releaseReply.promise;
+          await replyGate.hold();
           return result;
         },
       };
@@ -607,14 +605,11 @@ it("denies native execution when a committed grant expires before its consume re
   let execution: ReturnType<typeof runNativeCron> | undefined;
   try {
     execution = runNativeCron(await runCron());
-    await withinTest(
-      awaitGateBeforeSettlement(consumed.promise, execution, "Exec missed the consume reply gate"),
-      signal,
-    );
+    await replyGate.waitForEntry(execution, "Exec missed the consume reply gate", signal);
     expect(await readGrantUseCounts()).toEqual([1]);
     expect(approved()).toEqual([]);
     clock.mockReturnValue(expiresAtMs);
-    releaseReply.resolve();
+    replyGate.release();
     await expectNativeDenied(execution, "standing grant no longer valid (expired)");
     await expect(execution).rejects.toMatchObject({
       result: { content: [{ type: "text" }], details: { code: "SYSTEM_RUN_DENIED" } },
@@ -622,7 +617,7 @@ it("denies native execution when a committed grant expires before its consume re
     expect(approved()).toEqual([]);
     await expectNoNativeEffects(1);
   } finally {
-    releaseReply.resolve();
+    replyGate.release();
     await Promise.allSettled([execution]);
     clock.mockRestore();
     security.stop();
