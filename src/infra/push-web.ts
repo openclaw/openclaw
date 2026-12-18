@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined, normalizeOptionalString } from "@openclaw/normalization-core";
 import {
   extractErrorCode,
@@ -105,6 +106,27 @@ const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
 };
 
 const webPushEndpointAgent = new https.Agent({ keepAlive: true, lookup: lookupWebPushEndpoint });
+
+// Push services close idle keep-alive sockets, and short network drops happen; a send that never
+// got an HTTP response is retried once on a fresh connection.
+const WEB_PUSH_TRANSIENT_ERROR_CODES = new Set([
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "ETIMEDOUT",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "EAI_AGAIN",
+]);
+const WEB_PUSH_RETRY_DELAY_MS = 1_500;
+
+function isTransientWebPushError(error: unknown): boolean {
+  if (isRecord(error) && typeof error.statusCode === "number") {
+    return false;
+  }
+  const code = extractErrorCode(error);
+  return code !== undefined && WEB_PUSH_TRANSIENT_ERROR_CODES.has(code);
+}
 
 function assertLegacyWebPushMigrationComplete(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();
@@ -271,10 +293,23 @@ export async function prepareWebPushNotificationSender(
           const agent = shouldUseEnvHttpProxyForUrl(subscription.endpoint)
             ? undefined
             : webPushEndpointAgent;
-          const result = await webPush.sendNotification(pushSubscription, encodedPayload, {
-            ...deliveryOptions,
-            headers,
-            ...(agent ? { agent } : {}),
+          const send = () =>
+            webPush.sendNotification(pushSubscription, encodedPayload, {
+              ...deliveryOptions,
+              headers,
+              ...(agent ? { agent } : {}),
+            });
+          const result = await send().catch(async (error: unknown) => {
+            if (!isTransientWebPushError(error)) {
+              throw error;
+            }
+            log.debug("Web Push delivery retrying after a transient network error", {
+              subscriptionId: subscription.subscriptionId,
+              endpointHost: new URL(subscription.endpoint).host,
+              errorCode: extractErrorCode(error),
+            });
+            await delay(WEB_PUSH_RETRY_DELAY_MS);
+            return await send();
           });
           return {
             ok: true,
