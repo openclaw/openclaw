@@ -380,7 +380,6 @@ function tool(id: string, label: string, description: string, choices: string[],
     },
   };
 }
-export type ConsoleTool = ReturnType<typeof tool>;
 export const consoleTools = [
   ...Object.entries(families).map(([id, [title, description]]) => {
     const choices = actions.filter((r) => r.group === id).map((r) => r.action);

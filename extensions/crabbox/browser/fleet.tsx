@@ -43,7 +43,7 @@ function Metric(props: { label: string; count: number; icon: IconName; tone?: st
     </div>
   );
 }
-export function LaunchForm(props: FleetProps) {
+function LaunchForm(props: FleetProps) {
   const [id, setId] = createSignal(() => props.inventory.profiles[0]?.id ?? "");
   const profile = createMemo(() => props.inventory.profiles.find((x) => x.id === id()));
   const [os, setOs] = createSignal("");

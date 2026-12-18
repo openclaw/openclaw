@@ -190,6 +190,37 @@ it("opens an off-roster panel but never reuses status without a matching session
   expect(activityForSession(activity, { ...row, lifecycleRevision: "new" })).toBeUndefined();
   expect(activityForSession(activity, current)).toBeUndefined();
 });
+it("finishes a looked-up call after the session returns to the roster without reopening it", async () => {
+  const { current, open, tool } = setup();
+  const notify = vi.fn();
+  const worker = {
+    ...current,
+    sessionId: "same",
+    lifecycleRevision: "original",
+    placement: { providerId: "crabbox", state: "active" },
+  };
+  const receive = watchCrabboxCalls(
+    () => current,
+    open,
+    notify,
+    async () => ({ session: worker }),
+  );
+  const start = tool("exec");
+  receive(start);
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(open).toHaveBeenCalledTimes(1);
+  Object.assign(current, worker);
+  receive({ ...start, data: { ...start.data, phase: "result" } });
+  expect(notify).toHaveBeenLastCalledWith(
+    expect.objectContaining({ state: "finished", lifecycleRevision: "original" }),
+  );
+  receive(tool("read"));
+  expect(open).toHaveBeenCalledTimes(1);
+  Object.assign(current, { lifecycleRevision: "next" });
+  receive(tool("read"));
+  expect(open).toHaveBeenCalledTimes(2);
+});
 it("does not consult placement on explicit tool calls or when unneeded", () => {
   const { current, open, tool } = setup();
   const lookup = vi.fn();

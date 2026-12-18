@@ -1,6 +1,5 @@
 import type { EnvironmentsListResult, ToolsInvokeResult } from "@openclaw/gateway-protocol";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
-import { describeAction } from "../src/console/catalog.js";
 import { scalar, leaseView, record } from "../src/console/lease.js";
 
 export type Target = { sessionKey: string; agentId?: string };
@@ -111,14 +110,6 @@ export async function invoke(
 
 export function submitSession(request: Request, target: Target, args: Params) {
   return invoke(request, target, "crabbox", args);
-}
-export function submitCli(request: Request, target: Target, args: Params) {
-  const name = ["recent", "get", "cancel"].includes(scalar(args.action))
-    ? "crabbox_activity"
-    : ["catalog", "describe", "help"].includes(scalar(args.action))
-      ? "crabbox_guide"
-      : describeAction(args.action).tool;
-  return invoke(request, target, name, args);
 }
 export async function collection(
   ui: { current: () => boolean; call: (input: Params) => Promise<Params> },

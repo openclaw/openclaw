@@ -1,4 +1,3 @@
-import type { ControlUiAccessory } from "openclaw/plugin-sdk/control-ui";
 import { consoleTools } from "../src/console/catalog.js";
 import { record } from "../src/console/lease.js";
 
@@ -15,6 +14,13 @@ export type ToolActivity = Conversation & {
   state: "running" | "finished" | "failed";
 };
 type Activity = ToolActivity & { call: string; run: string };
+type Generation = Pick<Conversation, "sessionId" | "lifecycleRevision">;
+function sameGeneration(a: Generation, b: Generation) {
+  return (
+    (!a.sessionId || !b.sessionId || a.sessionId === b.sessionId) &&
+    (!a.lifecycleRevision || !b.lifecycleRevision || a.lifecycleRevision === b.lifecycleRevision)
+  );
+}
 export function activityForSession(
   value: ToolActivity | undefined,
   current: { sessionKey: string; agentId?: string; sessionId?: string; lifecycleRevision?: string },
@@ -38,13 +44,17 @@ export function watchCrabboxCalls(
   notify?: (activity: ToolActivity) => void,
   lookup?: (key: string) => Promise<unknown>,
 ) {
-  const handled = new Set<string>();
+  const handled = new Map<string, Generation>();
   let latest: Activity | undefined;
-  let resolution: { run: string; response: Promise<unknown> } | undefined;
-  function remember(run: string) {
-    handled.add(run);
+  let resolution: { run: string; generation: Generation; response: Promise<unknown> } | undefined;
+  function wasHandled(run: string, generation: Generation) {
+    const previous = handled.get(run);
+    return previous !== undefined && sameGeneration(previous, generation);
+  }
+  function remember(run: string, { sessionId, lifecycleRevision }: Generation) {
+    handled.set(run, { sessionId, lifecycleRevision });
     if (handled.size > 64) {
-      const first = handled.values().next();
+      const first = handled.keys().next();
       if (!first.done) {
         handled.delete(first.value);
       }
@@ -53,8 +63,8 @@ export function watchCrabboxCalls(
   function show(item: Activity) {
     const { sessionKey, sessionId, lifecycleRevision, agentId, name, state, run } = item;
     notify?.({ sessionKey, sessionId, lifecycleRevision, agentId, name, state });
-    if (!handled.has(run)) {
-      remember(run);
+    if (!wasHandled(run, item)) {
+      remember(run, item);
       open({ sessionKey, agentId });
     }
   }
@@ -92,11 +102,12 @@ export function watchCrabboxCalls(
     ) {
       return;
     }
-    const run = JSON.stringify([sessionKey, sessionId, lifecycleRevision, runId]);
+    const run = JSON.stringify([agentId, sessionKey, runId]);
+    const generation = { sessionId, lifecycleRevision };
     if (data.phase !== "start") {
-      if (latest?.run === run && latest.call === call) {
+      if (latest?.run === run && latest.call === call && sameGeneration(latest, generation)) {
         latest.state = data.isError === true ? "failed" : "finished";
-        if (handled.has(run)) {
+        if (wasHandled(run, latest)) {
           show(latest);
           latest = undefined;
         }
@@ -115,7 +126,7 @@ export function watchCrabboxCalls(
       args.presentation === "desktop" ||
       args.presentation === "portal"
     ) {
-      remember(run);
+      remember(run, generation);
       latest = undefined;
       return;
     }
@@ -134,16 +145,16 @@ export function watchCrabboxCalls(
       show(item);
       return;
     }
-    if (placement || !lookup || handled.has(run)) {
+    if (placement || !lookup || wasHandled(run, generation)) {
       return;
     }
     latest = item;
-    if (resolution?.run !== run) {
-      resolution = { run, response: lookup(sessionKey) };
+    if (resolution?.run !== run || !sameGeneration(resolution.generation, generation)) {
+      resolution = { run, generation, response: lookup(sessionKey) };
     }
     void resolution.response
       .then((value) => {
-        if (latest !== item || handled.has(run) || !record(value) || !record(value.session)) {
+        if (latest !== item || wasHandled(run, item) || !record(value) || !record(value.session)) {
           return;
         }
         const view = current();
@@ -152,7 +163,8 @@ export function watchCrabboxCalls(
           view.agentId !== agentId ||
           !view.presented ||
           !view.visible ||
-          view.lifecycleRevision !== lifecycleRevision ||
+          !sameGeneration(view, item) ||
+          (view.lifecycleRevision && view.lifecycleRevision !== value.session.lifecycleRevision) ||
           (lifecycleRevision && value.session.lifecycleRevision !== lifecycleRevision) ||
           (sessionId && sessionId !== value.session.sessionId) ||
           (view.sessionId && view.sessionId !== value.session.sessionId)
@@ -171,65 +183,5 @@ export function watchCrabboxCalls(
         }
       })
       .catch(() => {});
-  };
-}
-
-export function createPanelTrigger(notify: (activity: ToolActivity) => void): ControlUiAccessory {
-  return {
-    id: "tool-activity",
-    placement: "session-header",
-    mount(_container, initial) {
-      let context = initial;
-      let disposed = false;
-      const receive = watchCrabboxCalls(
-        () => {
-          const { host, props, signal } = context;
-          const agentId = props.agentId ?? props.sessionKey.match(/^agent:([^:]+):/u)?.[1] ?? "";
-          if (
-            disposed ||
-            signal.aborted ||
-            !context.presented ||
-            !host.connection.connected ||
-            !host.connection.canRead
-          ) {
-            return {
-              agentId,
-              sessionKey: props.sessionKey,
-              presented: false,
-              visible: false,
-              placement: undefined,
-            };
-          }
-          const row = host.sessions.rows.find((item) => item.key === props.sessionKey);
-          return {
-            agentId,
-            sessionKey: props.sessionKey,
-            sessionId: row?.sessionId,
-            lifecycleRevision: row?.lifecycleRevision,
-            placement: row && "placement" in row ? row.placement : undefined,
-            presented: true,
-            visible:
-              document.visibilityState === "visible" &&
-              host.sessions.normalizeKey(host.sessions.selectedKey) ===
-                host.sessions.normalizeKey(props.sessionKey),
-          };
-        },
-        (target) => context.host.ui.openPanel("console", target),
-        notify,
-        (key) => context.host.request("sessions.describe", { key }),
-      );
-      const stops = ["agent", "session.tool"].map((name) => initial.host.onEvent(name, receive));
-      return {
-        update(next) {
-          context = next;
-        },
-        dispose() {
-          disposed = true;
-          for (const stop of stops) {
-            stop();
-          }
-        },
-      };
-    },
   };
 }

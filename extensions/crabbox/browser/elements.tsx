@@ -125,7 +125,7 @@ export function Copy(props: { value: string; host: ControlUiHost }) {
   }
   return <Button label="Copy" iconOnly icon="copy" run={() => void copy()} />;
 }
-export function Output(props: { value: unknown; host: ControlUiHost }) {
+function Output(props: { value: unknown; host: ControlUiHost }) {
   const value = () =>
     typeof props.value === "string" ? props.value : (JSON.stringify(props.value, null, 2) ?? "");
   return (

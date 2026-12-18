@@ -1,8 +1,9 @@
 /** @jsxImportSource @solidjs/web */
 
-import { untrack, createMemo, createSignal, For, Show } from "solid-js";
+import { untrack, createMemo, createSignal, For, Show, onSettled } from "solid-js";
 import {
   actions,
+  CLI_VERSION,
   describeAction,
   docsFor,
   families,
@@ -161,6 +162,23 @@ function Command(props: { ui: Control; route: Route; seed: Params; pending: bool
   const choices = fieldsOf(route);
   const [failure, setFailure] = createSignal("");
   let form: HTMLFormElement | undefined;
+  const [access, setAccess] = createSignal<Route["access"]>();
+  const planFor = (request: Params) =>
+    planCommand(request, {
+      provider: props.ui.provider,
+      guarded: props.ui.mode === "guarded",
+    });
+  function assess() {
+    if (!form) {
+      return;
+    }
+    try {
+      setAccess(planFor(collect(form, route, choices)).access);
+    } catch {
+      setAccess(undefined);
+    }
+  }
+  onSettled(assess);
   const submit = async (preview: boolean) => {
     if (!form || !form.reportValidity() || props.pending) {
       return;
@@ -168,10 +186,7 @@ function Command(props: { ui: Control; route: Route; seed: Params; pending: bool
     try {
       const request = collect(form, route, choices);
       setFailure("");
-      const plan = planCommand(
-        { ...request, preview },
-        { provider: props.ui.provider, guarded: props.ui.mode === "guarded" },
-      );
+      const plan = planFor({ ...request, preview });
       if (props.ui.mode === "off" && !preview) {
         throw new Error("Direct CLI access is disabled.");
       }
@@ -195,14 +210,14 @@ function Command(props: { ui: Control; route: Route; seed: Params; pending: bool
     );
   const disabled = () =>
     props.ui.mode === "off" ||
-    (props.ui.mode === "guarded" && route.access !== "read" && route.action !== "run") ||
-    (props.ui.mode === "observe" && route.access !== "read" && route.action !== "job run");
+    access() === undefined ||
+    (props.ui.mode === "observe" && access() !== "read");
   return (
     <section class="cb-card cb-editor">
       <div class="cb-spread">
         <div class="cb-row">
           <Heading title={route.action} />
-          <Status state={route.access} />
+          <Status state={access() ?? "incomplete"} />
         </div>
         <a class="cb-link" href={docsFor(route.action)} target="_blank" rel="noopener noreferrer">
           Docs <Icon name="external" />
@@ -211,7 +226,7 @@ function Command(props: { ui: Control; route: Route; seed: Params; pending: bool
       <span class="cb-sub">{route.summary}</span>
       <code class="cb-code">{route.tool}</code>
       <Show when={route.newer}>
-        <Notice message="Requires a CLI newer than 0.85.1." />
+        <Notice message={"Requires a CLI newer than " + CLI_VERSION + "."} />
       </Show>
       <Show when={props.ui.mode === "off"}>
         <Notice message="Preview only. Direct CLI commands require an owner and a configured console." />
@@ -221,6 +236,8 @@ function Command(props: { ui: Control; route: Route; seed: Params; pending: bool
       </Show>
       <form
         class="cb-form"
+        onInput={assess}
+        onChange={assess}
         ref={(node) => {
           form = node;
         }}
@@ -318,11 +335,13 @@ function Command(props: { ui: Control; route: Route; seed: Params; pending: bool
           <Button label="Preview" disabled={props.pending} run={() => submit(true)} />
           <button class="cb-btn cb-primary" type="submit" disabled={props.pending || disabled()}>
             <Icon name="play" />
-            {route.access === "handoff"
+            {access() === "handoff"
               ? "Get handoff"
-              : route.access === "read"
+              : access() === "read"
                 ? "Run query"
-                : "Request approval"}
+                : access() === "review"
+                  ? "Request approval"
+                  : "Check inputs"}
           </button>
         </div>
       </form>

@@ -9,13 +9,12 @@ import {
 import { untrack, createSignal, For, onSettled, Show } from "solid-js";
 import { leaseView, record, scalar, type Machine } from "../src/console/lease.js";
 import { planCommand } from "../src/console/plan.js";
-import { activityForSession, createPanelTrigger, type ToolActivity } from "./auto-panel.js";
+import { activityForSession, type ToolActivity } from "./auto-panel.js";
 import {
   boundTarget,
   collection,
   dispatchProfile,
   loadMachines,
-  submitCli,
   submitSession,
   type Inventory,
   type Launch,
@@ -25,6 +24,7 @@ import {
 import { Editor, type Control } from "./editor.js";
 import { Button, Icon, Mini, Notice, Result, errorText, type IconName } from "./elements.js";
 import { Fleet, Records } from "./fleet.js";
+import { createPanelTrigger, submitCli } from "./host.js";
 import "./style.css";
 
 const sections: [string, string, IconName][] = [
