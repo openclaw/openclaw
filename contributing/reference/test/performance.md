@@ -431,6 +431,17 @@ diagnostics distinguish queueing, input preparation, transfer, and execution.
 The HTTP check measures responsiveness of the computation's owning process;
 paired-node wire tests provide the full Gateway dispatch and reconciliation proof.
 
+On unhosted Linux with a capable spawn broker, the broker launches Git for
+workspace patch preparation, apply, and recovery. Run the fork guard with
+`--git` to trace those operations. The guard expects zero process creations from
+Gateway threads once the broker is warm. Use `--direct` to exercise the
+brokerless fallback and verify that the guard detects its worker launches.
+
+```bash
+node --import ./scripts/tsx.mjs scripts/perf/codex-stdio-fork-guard.ts \
+  --git --state-dir /path/to/new-proof-directory
+```
+
 Use `--scenarios reconcile --sizes 20000 --changed-files 100 --file-bytes 128`
 to measure sparse checkpoint updates through real Git patch application and
 accepted-manifest verification. This scenario creates real files sequentially
