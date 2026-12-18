@@ -132,8 +132,8 @@ describe("finalized tool descriptor snapshots", () => {
     };
     const coreSchema = createCronToolSchema({ management: true });
     const inputs = [coreSchema, pluginSchema];
-    const expected = inputs.map((schema) => {
-      const json = JSON.stringify(schema);
+    const expected = inputs.map((parameters) => {
+      const json = JSON.stringify(parameters);
       const canonical = normalization.stableStringify(JSON.parse(json));
       return {
         json,
@@ -156,8 +156,8 @@ describe("finalized tool descriptor snapshots", () => {
         hookContext: { agentId, sessionId: `session-${index}` },
         preparedModelRuntime: { metadataSnapshot: snapshot },
       });
-      return [0, 1].map((index) => {
-        const projected = built.tool(index).parameters;
+      return [0, 1].map((toolIndex) => {
+        const projected = built.tool(toolIndex).parameters;
         const publication = getPublishedRuntimeToolInputSchema(projected);
         assert.ok(publication);
         return publication;
