@@ -389,6 +389,7 @@ it("keeps legacy Retry busy state on its requesting conversation", async () => {
     agentId: "main",
     sendAttempts: 1,
     sendRunId: "legacy-run",
+    sessionId: "legacy-session",
   });
   const admission = captureChatOutboxAdmission(host, stored, "main");
   expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
