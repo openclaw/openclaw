@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type {
   UserModelAccount,
   UsersAuthConnectCatalogResult,
@@ -17,6 +17,7 @@ import {
   createApplicationGatewaySnapshot,
 } from "../../test-helpers/application-context-fixtures.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { choosePickerValue, openPicker } from "../../test-helpers/select-picker.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
@@ -238,10 +239,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 
 it("shows Address unavailable for a connected relative Gateway URL", async () => {
   const h = await mount(undefined, { gatewayUrl: "/?probe=fictional-address" });

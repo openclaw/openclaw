@@ -9,7 +9,7 @@ import {
   writeSessionPlacementRecovery,
 } from "../lib/sessions/session-placement-recovery.ts";
 import { chatStartupStatusLabel } from "../pages/chat/chat-run-startup.ts";
-import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
+import { restoreMocksAndGlobals, useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { createActiveSessionPlacement } from "../test-helpers/session-placement.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import createRuntime from "./session-placement-startup.runtime.ts";
@@ -28,11 +28,7 @@ describe("application placement delivery recovery", () => {
   beforeEach(() => {
     sessionStorage.clear();
   });
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  useMockCleanup({ realTimers: true, unstubGlobals: true });
 
   it.each(["reply-first", "store-first"] as const)(
     "keeps the first prompt when an early describe misses the dispatching session (%s)",

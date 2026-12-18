@@ -3,6 +3,7 @@ import { createComponent } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { finishElementAnimations } from "../test-helpers/animations.ts";
 import { installTestLinkReader } from "../test-helpers/link-reader.ts";
+import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { linkReaderHovercardBootstrap } from "./link-reader-hovercard-registration.ts";
 import { createPortaledHovercard, createPortaledHovercardOwner } from "./portaled-hovercard.ts";
@@ -88,11 +89,7 @@ describe("openclaw-tooltip", () => {
     vi.useFakeTimers();
   });
 
-  afterEach(() => {
-    document.body.replaceChildren();
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  useMockCleanup({ clearBody: true, realTimers: true });
 
   it.each([true, false])(
     "preserves focus options without opening a tooltip (wrapped=%s)",

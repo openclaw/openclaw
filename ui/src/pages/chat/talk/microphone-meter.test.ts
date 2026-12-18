@@ -1,7 +1,8 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createFrameClock } from "../../../test-helpers/animation-frame-clock.ts";
+import { useMockCleanup } from "../../../test-helpers/mock-cleanup.ts";
 import { createMicrophoneMeter } from "./microphone-meter.ts";
 
 const observation = vi.hoisted(() => ({
@@ -23,11 +24,7 @@ vi.mock("../../../lib/reactive/observers.ts", async (importOriginal) => ({
     };
   },
 }));
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ clearBody: true, unstubGlobals: true });
 const BARS = 15;
 function mount(status: "listening" | "thinking" = "listening", level = 0, noContext = false) {
   let now = 0;

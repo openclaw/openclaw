@@ -1,10 +1,11 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import type { UsersSelfProfile } from "../../../../packages/gateway-protocol/src/index.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import "../../app/user-prefs-request.ts";
 import { i18n } from "../../i18n/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   createConnectedContext,
@@ -50,10 +51,7 @@ beforeEach(async () => {
   await i18n.setLocale("en");
 });
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("shows the read-only SSO email with Git credit disabled", async () => {
   const { page, request } = mount(

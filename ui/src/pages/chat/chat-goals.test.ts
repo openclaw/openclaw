@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createEffect, createRoot, flush } from "@solidjs/signals";
 import { Value } from "typebox/value";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionsGoalUpdateParamsSchema } from "../../../../packages/gateway-protocol/src/schema/sessions-goal.js";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
@@ -10,6 +10,7 @@ import type { SessionGoal } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   chatGoalOperations,
   chatGoalPresentation,
@@ -28,11 +29,7 @@ const goal: SessionGoal = createSessionGoalFixture("goal-a", "Review the UI", {
   tokensUsed: 10,
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ realTimers: true, unstubGlobals: true });
 
 function loseAck(): never {
   throw new Error("ACK lost");

@@ -1,10 +1,11 @@
 import type { ConversationListItem } from "@openclaw/gateway-protocol";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { getCronFeedback } from "../../lib/cron/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { click, expectCalls, inputValue, waitForElement } from "./cron-assertions.test-support.ts";
 import { cronListResponse, operatorHello, waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
@@ -73,10 +74,7 @@ function digestJob(id = "daily-digest", overrides: Partial<CronJob> = {}) {
   });
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("keeps primary account directory targets out of failure-alert suggestions", async () => {
   const savedJob = createCronViewJob("saved-route", {
