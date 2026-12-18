@@ -398,6 +398,7 @@ export function applyJobResult(
           errorClassification: result.errorClassification,
           lastErrorReason: job.state.lastErrorReason,
           executionStarted: result.executionStarted,
+          hadPotentialSideEffects: result.hadPotentialSideEffects,
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
@@ -479,6 +480,7 @@ export function applyJobResult(
         errorClassification: result.errorClassification,
         lastErrorReason: job.state.lastErrorReason,
         executionStarted: result.executionStarted,
+        hadPotentialSideEffects: result.hadPotentialSideEffects,
         consecutiveErrors: job.state.consecutiveErrors,
       });
       const holdsForRetry =
@@ -494,7 +496,11 @@ export function applyJobResult(
           normalNext =
             paced !== undefined && paced >= retryFloorMs
               ? paced
-              : computeNaturalNext(retryDecision.retryable || previousConsecutiveErrors > 0);
+              : computeNaturalNext(
+                  retryDecision.retryable ||
+                    result.hadPotentialSideEffects === true ||
+                    previousConsecutiveErrors > 0,
+                );
           normalNextComputed = true;
         }
         return normalNext;

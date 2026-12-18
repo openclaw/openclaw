@@ -790,7 +790,7 @@ See [BTW side questions](/tools/btw) for the full behavior.
   <Card title="Skills" href="/tools/skills" icon="puzzle-piece">
     How skill slash commands are registered and gated.
   </Card>
-  <Card title="Creating skills" href="/tools/creating-skills" icon="hammer">
+  <Card title="Creating skills" href="/tools/skills#create-a-skill" icon="hammer">
     Build a skill that registers its own slash command.
   </Card>
   <Card title="BTW" href="/tools/btw" icon="comments">

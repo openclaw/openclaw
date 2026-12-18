@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
@@ -179,6 +180,7 @@ it.for(["stop", "timeout"] as const)(
         activeLeases: 1,
         closed: false,
       });
+      const debug = vi.spyOn(embeddedAgentLog, "debug");
       const resumed = await startOrResumeThread({ ...common, client: successor });
       expect(resumed).toMatchObject({
         threadId: target.threadId,
@@ -301,6 +303,14 @@ it.for(["stop", "timeout"] as const)(
           expect(JSON.stringify(captures[4]?.input)).toContain(siblingInstructions);
           expect(old.getCloseError()).toBeUndefined();
         }
+        const timeouts = debug.mock.calls.filter(
+          ([message]) => message === "codex app-server retired writer shutdown timed out",
+        );
+        expect(timeouts.map(([, metadata]) => metadata)).toEqual(
+          mode === "stop"
+            ? []
+            : [{ lastObservation: expect.stringMatching(/^(thread_loaded|read_pending)$/) }],
+        );
         const siblingInput = JSON.stringify(captures[2]?.input);
         expect(siblingInput).toContain(siblingInstructions);
         expect(siblingInput).not.toContain(planHeading);
