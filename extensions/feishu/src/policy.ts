@@ -9,6 +9,7 @@ import {
   type ChannelIngressIdentitySubjectInput,
   type ResolveChannelMessageIngressParams,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
+import { resolveChannelGroups } from "openclaw/plugin-sdk/channel-policy";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/context-visibility-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -221,7 +222,7 @@ export async function resolveFeishuGroupSenderActivationIngressAccess(params: {
 }
 
 function resolveFeishuExplicitGroupConfigKey(params: {
-  cfg?: FeishuConfig;
+  cfg?: Pick<FeishuConfig, "groups">;
   groupId?: string | null;
 }): string | undefined {
   const groups = params.cfg?.groups ?? {};
@@ -238,7 +239,10 @@ function resolveFeishuExplicitGroupConfigKey(params: {
   );
 }
 
-export function resolveFeishuGroupConfig(params: { cfg?: FeishuConfig; groupId?: string | null }) {
+export function resolveFeishuGroupConfig(params: {
+  cfg?: Pick<FeishuConfig, "groups">;
+  groupId?: string | null;
+}) {
   if (!params.groupId?.trim()) {
     return undefined;
   }
@@ -256,7 +260,9 @@ export function hasExplicitFeishuGroupConfig(params: {
 
 export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
   return resolveFeishuGroupConfig({
-    cfg: resolveFeishuAccount(params).config,
+    cfg: {
+      groups: resolveChannelGroups(params.cfg, "feishu", resolveFeishuAccount(params).accountId),
+    },
     groupId: params.groupId,
   })?.tools;
 }

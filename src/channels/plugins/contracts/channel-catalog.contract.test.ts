@@ -121,25 +121,29 @@ it.each([
   },
 );
 it.each([
-  ["work", "oc_shared", ["read"]],
-  ["personal", "oc_shared", ["read", "write"]],
-  ["WORK", "oc_shared", ["read"]],
-  ["work", "oc_upper", ["write"]],
-  ["work", "oc_missing", ["read"]],
-  ["inherited", "oc_shared", ["read", "write"]],
-  ["default", "oc_shared", ["read", "write"]],
-  [undefined, "oc_shared", ["read", "write"]],
+  ["work", "oc_shared", ["read"], undefined],
+  ["personal", "oc_shared", ["write"], undefined],
+  ["WORK", "oc_shared", ["read"], undefined],
+  ["work", "oc_upper", ["write"], undefined],
+  ["work", "oc_missing", ["read"], undefined],
+  ["inherited", "oc_shared", ["read", "write"], undefined],
+  ["default", "oc_shared", ["read", "write"], undefined],
+  [undefined, "oc_shared", ["read", "write"], undefined],
+  ["work", "oc_team", ["read", "edit"], { Work: { groups: {} } }],
 ] as const)(
   "limits Feishu coding tools for account %s in %s to %j",
-  async (accountId, groupId, expectedTools) => {
+  async (accountId, groupId, expectedTools, accounts) => {
     const cfg: OpenClawConfig = {
       ...config,
-      tools: { allow: ["read", "write"] },
+      tools: { allow: ["read", "write", "edit"] },
       channels: {
         feishu: {
           defaultAccount: "work",
-          groups: { "*": { tools: { allow: ["*"] } } },
-          accounts: {
+          groups: {
+            "*": { tools: { allow: ["read", "write"] } },
+            OC_TEAM: { tools: { deny: ["write"] } },
+          },
+          accounts: accounts ?? {
             Work: {
               groups: {
                 oc_shared: { tools: { allow: ["read"] } },
@@ -147,7 +151,7 @@ it.each([
                 "*": { tools: { allow: ["read"] } },
               },
             },
-            personal: { groups: { oc_shared: { tools: { allow: ["read", "write"] } } } },
+            personal: { groups: { oc_shared: { tools: { allow: ["write"] } } } },
             inherited: {},
           },
         },
