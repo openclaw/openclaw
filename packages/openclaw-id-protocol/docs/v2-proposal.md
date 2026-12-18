@@ -27,7 +27,7 @@ Choose the action that matches the problem:
 - **Reset all remote access** when trust is lost. Initiate at the Gateway and independently
   approve the exact reset through the owning OpenClaw ID account. Neither step alone
   suffices. No old kit or working remote client is required.
-- **[Unlink](#account-unlink)** from the account to retire the address permanently, for
+- **[Unlink](#account-unlink)** from the account to retire the claw ID permanently, for
   any reason, whether the Gateway is online or offline. Do not unlink to move a claw.
 
 ## Portable identity and active registration
@@ -245,7 +245,9 @@ in both directions. Include these cases, not just successful signature checks:
   release or publication. Stop ID service on holder loss, including expiry while offline.
 - Reject kit-only takeover, stale binding or grants, a revoked device after restore and
   a copy predating reset or unlink. Test account Unlink online and offline for any reason.
-  Retry safely and confirm no copy restores the retired address.
+  Retry safely and confirm no copy restores the retired claw. Reuse the hostname with
+  a new claw ID and generation on the same account. Reject a different account, the
+  retired ID or generation, and the old devices, invitations and routes.
 - Exercise local UI and host CLI initiation over SSH. Reject ID-tunnel initiation, a code
   without independent reauthentication and approval, wrong account, changed plan, expired
   request, unchanged keys and stale predecessor. Verify reset preserves address and data,
@@ -326,26 +328,30 @@ HKDF, sorted JSON and WebCrypto generated the independent IDs and transcript dig
 Offer **Unlink** in the owning OpenClaw ID account, whether the claw is online or
 offline, even if both the host and recovery kit are lost. Require a fresh authorization-code
 sign-in with recent `auth_time` (the same rule as reset approval) and explicit confirmation
-of the selected claw and permanent loss of its address. Account control is sufficient.
+of the selected claw and permanent loss of its remote identity. Account control is sufficient.
 No recovery kit, owner device or Gateway signature is required. A local Control UI or CLI
 shortcut only opens this account flow. It cannot authorize the operation, and is not
 available over the tunnel. The machine-signed [v1 unlink](discovery.md#unlinking) is unchanged.
 
 Discovery checks the owning account, confirmation, hostname and current binding digest
 at commit. Serialize with setup, publication, upgrade, reset and registration lease changes.
-Atomically record the outcome under the account and operation ID, retire the claw ID and
-hostname, withdraw routing and end the registration. No copy can restore the retired
-address. Keep name reuse policy in Discovery; currently even the same account cannot
-reuse the name. Reconcile a lost response against the recorded outcome, not a second
-operation. Do not expose account information or credentials in public retirement responses.
+Atomically record the outcome under the account and operation ID, permanently retire
+the claw ID, withdraw routing and end the registration. Reconcile a lost response
+against the recorded outcome, not a second operation. Do not expose account information
+or credentials in public retirement responses.
+
+Only the same account can reuse the hostname (`<name>-<account tag>.<domain>`) in
+normal setup. Discovery requires a new claw ID and a fresh generation. The account
+tag stays reserved to its owner. Reusing the address never restores the retired claw:
+reject its devices, invitations and routes even when the hostname matches. An old
+copy cannot reclaim the address or retire the replacement.
 
 On renewal or next startup, a definitive retirement from Discovery for this claw ends
 remote access. Stop the tunnel and clear v2 registration, grants and trust. A missing
 route, refused lease or network error is not retirement. Keep local data, configuration
 and automations; work depending on remote access follows the usual access-loss rules.
-Members see a connection error. To enable remote access again, use normal setup with
-a new address. Unlink never grants access, moves a claw, wipes a machine or proves it
-has stopped running.
+Members see a connection error. To enable remote access again, use normal setup.
+Unlink never grants access, moves a claw, wipes a machine or proves it has stopped running.
 
 ## Joint binding evidence (local proposal)
 
