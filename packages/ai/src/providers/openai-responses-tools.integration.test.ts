@@ -58,6 +58,7 @@ it.each([
   ...(["provider", "transport"] as const).flatMap((entrypoint) =>
     [
       { endpointClass: "custom", supportsStrictMode: undefined, strict: false },
+      { endpointClass: "local", supportsStrictMode: undefined, strict: false },
       { endpointClass: "custom", supportsStrictMode: false, strict: undefined },
       { endpointClass: "custom", supportsStrictMode: true, strict: false },
       { endpointClass: "openai-public", supportsStrictMode: undefined, strict: false },

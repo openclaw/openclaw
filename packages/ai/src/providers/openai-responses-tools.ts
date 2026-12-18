@@ -82,7 +82,7 @@ function resolveResponsesStrictToolSetting(
   const { defaults, capabilities } = detectOpenAICompletionsCompat(model);
   return defaults.supportsStrictMode ||
     (resolveOpenAIThinkingApi(model.api) === "openai-responses" &&
-      capabilities.endpointClass === "custom")
+      (capabilities.endpointClass === "custom" || capabilities.endpointClass === "local"))
     ? false
     : undefined;
 }
