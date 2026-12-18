@@ -11,7 +11,10 @@ import {
   releaseCodexAppServerLiveThread,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
-import { createNativeSubagentSubmissionStore } from "./native-subagent-assignment-store.js";
+import {
+  createNativeSubagentAssignmentStore,
+  createNativeSubagentSubmissionStore,
+} from "./native-subagent-assignment-store.js";
 import { createNativeSubagentCompletionCustodyFixture as createCustody } from "./native-subagent-custody.test-support.js";
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
@@ -385,6 +388,7 @@ async function createSubmissionFixture(
   completionCustody?: AgentHarnessCompletionCustody,
   withModelSource = false,
   beforeCompletion?: (client: Client) => Promise<void>,
+  storage?: "failed" | "refused" | "unavailable" | "assignment",
 ) {
   const identity = { kind: "session" as const, agentId: "main", sessionId: "parent-session" };
   const binding = {
@@ -414,7 +418,7 @@ async function createSubmissionFixture(
     runtime.captureAgentHarnessCompletionCustody.mockResolvedValueOnce(completionCustody);
   }
   const holds = { client: 0, parent: 0, child: 0 };
-  const submissionStore = createNativeSubagentSubmissionStore({
+  const stores = {
     bindingStore,
     identity,
     owner,
@@ -425,9 +429,20 @@ async function createSubmissionFixture(
       }
     },
     assertLifecycleCurrentAsync: async () => {},
-  });
+  };
+  const submissionStore = createNativeSubagentSubmissionStore(stores);
   const storePath = "/sessions/index.sqlite";
   const consume = vi.spyOn(submissionStore, "consume");
+  const assignmentStore =
+    storage === "assignment" ? createNativeSubagentAssignmentStore(stores) : undefined;
+  const record =
+    storage && storage !== "unavailable" ? vi.spyOn(submissionStore, "record") : undefined;
+  if (storage === "failed") {
+    record?.mockRejectedValueOnce(new Error("Test write failure"));
+  }
+  if (storage === "refused" || storage === "assignment") {
+    record?.mockResolvedValueOnce(false);
+  }
   const parent = await registerCodexNativeSubagentMonitor({
     requesterStorePath: storePath,
     client: client.client,
@@ -438,7 +453,8 @@ async function createSubmissionFixture(
     requesterSessionKey: "agent:main:main",
     completionScope: createCompletionScope("agent:main:main"),
     historyOwner: owner,
-    submissionStore,
+    assignmentStore,
+    submissionStore: storage === "unavailable" ? undefined : submissionStore,
     runtime,
     retainClient: () => {
       holds.client += 1;
@@ -461,6 +477,9 @@ async function createSubmissionFixture(
     client.close();
     await parent.unregister();
   });
+  if (assignmentStore) {
+    await parent.ready;
+  }
   parent.bindTurn("parent-turn-a");
   await notifyChildStarted(client);
   await client.notify(turnStartedNotification("turn-a"));
@@ -499,7 +518,11 @@ async function createSubmissionFixture(
         submissionId,
       }),
     );
-    await vi.waitFor(async () => expect(await submissionStore.read()).toHaveLength(1));
+    if (!storage) {
+      await vi.waitFor(async () => expect(await submissionStore.read()).toHaveLength(1));
+    } else if (record) {
+      await vi.waitFor(() => expect(record).toHaveBeenCalledOnce());
+    }
     if (detach) {
       await parent.unregister();
       expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
@@ -526,6 +549,7 @@ async function createSubmissionFixture(
         ?.children.find((child) => child.id === "child-thread")?.status,
     consume,
     submissionStore,
+    assignmentStore,
     unsubscribe,
     submit,
     acknowledgeInitialResult,
@@ -728,6 +752,97 @@ it.each([
   expect(await submissionStore.read()).toEqual([]);
   expect(custody.live()).toEqual([]);
 });
+
+it.each(["unavailable", "failed", "refused", "assignment"] as const)(
+  "preserves the local observer until a restart path is saved (%s)",
+  async (storage) => {
+    vi.useFakeTimers();
+    const recoverable = storage === "assignment";
+    const resume = vi.fn(() => recoverable);
+    const custody = createCustody(resume);
+    const { client, submit, runtime, submissionStore, assignmentStore } =
+      await createSubmissionFixture(true, custody.root, true, undefined, storage);
+    await submit("turn-b");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await submissionStore.read()).toEqual([]);
+    if (recoverable) {
+      expect(await assignmentStore?.read()).toMatchObject([{ nativeTurnId: "turn-b" }]);
+      expect(custody.executions.size).toBe(0);
+    } else {
+      expect(custody.executions.size).toBeGreaterThan(0);
+    }
+    await startTurn(client, "turn-b");
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ childSessionKey: followupRunId, result: "result B" }),
+    );
+    if (recoverable) {
+      expect(resume).toHaveBeenCalled();
+      expect(await assignmentStore?.read()).toEqual([]);
+    } else {
+      expect(resume).not.toHaveBeenCalled();
+    }
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each(["idle", "systemError"] as const)(
+  "keeps terminal worker status off the preceding active turn (%s)",
+  async (type) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    let closed = false;
+    const custody = createCustody(() => (closed ? () => open.promise : true));
+    const { client, runtime, submissionStore, consume } = await queueFollowups(custody.root);
+    const emit = vi.fn();
+    runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+    const status = (type: string, activeFlags: string[] = []) =>
+      client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type, activeFlags } },
+      });
+    await startTurn(client, "turn-b");
+    await status("active", ["waitingOnApproval"]);
+    expect(emit).toHaveBeenLastCalledWith({
+      stream: "execution",
+      data: expect.objectContaining({
+        executionId: "turn-b",
+        state: "waiting",
+        wait: { kind: "approval" },
+      }),
+    });
+    closed = true;
+    await startTurn(client, "turn-c");
+    if (type === "systemError") {
+      await status("idle");
+    }
+    await completeTurn(client, "turn-c", "result C");
+    emit.mockClear();
+    await status(type);
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(emit).not.toHaveBeenCalled();
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    closed = false;
+    open.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]),
+    ).toEqual([
+      [followupRunId, "result B"],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
 
 const deferredStatusCases = [
   ["systemError", undefined],

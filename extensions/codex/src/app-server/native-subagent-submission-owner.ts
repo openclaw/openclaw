@@ -58,6 +58,7 @@ type SubmissionCustody = {
   owner?: ParentOwner;
   release: () => void;
   recorded: Promise<void>;
+  restartProtected: boolean;
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -70,6 +71,7 @@ type SubmissionCustody = {
 type DeferredActivity = {
   custody: SubmissionCustody;
   status?: CodexServerNotification;
+  completed?: true;
   statusSuperseded?: true;
   wait?: CollaborationWait;
 };
@@ -430,17 +432,26 @@ export class CodexNativeSubagentSubmissionOwner {
       owner,
       release: foreground ? this.dependencies.retain(state, receipt.childThreadId) : () => {},
       recorded: Promise.resolve(),
+      restartProtected: !persist,
       phase: foreground ? "captured" : "detached",
       attempt: 0,
     };
     entries.set(key, custody);
     this.pending.set(state, entries);
     if (persist) {
-      this.dependencies.recordPendingAssignment(
+      const assignment = this.dependencies.recordPendingAssignment(
         state,
         receipt,
         this.nativeParentThreadId(state, receipt.childThreadId),
       );
+      if (assignment) {
+        void this.track(
+          state,
+          assignment.then(() => {
+            custody.restartProtected = true;
+          }),
+        );
+      }
     }
     if (persist && state.submissionStore) {
       custody.recorded = this.track(
@@ -453,6 +464,7 @@ export class CodexNativeSubagentSubmissionOwner {
           ) {
             throw new Error("Native submission binding changed before receipt persistence.");
           }
+          custody.restartProtected = true;
         })(),
       );
       void custody.recorded.catch((error: unknown) => {
@@ -503,7 +515,7 @@ export class CodexNativeSubagentSubmissionOwner {
       } else if (method === "thread/status/changed" && queued.current) {
         const activity = queued.byTurn.get(queued.current);
         if (activity) {
-          if (isJsonObject(params) && isJsonObject(params.status)) {
+          if (!activity.completed && isJsonObject(params) && isJsonObject(params.status)) {
             activity.status = notification;
             activity.statusSuperseded = undefined;
             if (params.status.type !== "active") {
@@ -525,7 +537,12 @@ export class CodexNativeSubagentSubmissionOwner {
           }
         }
       } else if (completion && turnId) {
-        queued.byTurn.delete(turnId);
+        const activity = queued.byTurn.get(turnId);
+        if (activity?.custody.deferred) {
+          activity.completed = true;
+        } else {
+          queued.byTurn.delete(turnId);
+        }
       }
     }
     if (!start && !completion) {
@@ -588,6 +605,7 @@ export class CodexNativeSubagentSubmissionOwner {
     queued.byTurn.delete(child.nativeTurnId);
     const { custody, status, wait } = entry;
     if (
+      entry.completed ||
       custody.phase === "settled" ||
       custody.completionCustody?.isCurrent() === false ||
       !this.isCurrent(known.parent)
@@ -739,7 +757,7 @@ export class CodexNativeSubagentSubmissionOwner {
       const observed = readTurnCompletion(params.turn, submission.childThreadId, "notification");
       const completion = observed && resolveNativeModelCompletion(pending, observed);
       if (completion && !isNoFinalCompletion(completion)) {
-        this.dependencies.recordPendingAssignment(
+        void this.dependencies.recordPendingAssignment(
           known.parent,
           submission,
           this.nativeParentThreadId(known.parent, submission.childThreadId),
@@ -758,7 +776,12 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   private pauseWhileWaiting(state: ParentState, custody: SubmissionCustody): void {
-    if (custody.phase !== "detached" || !custody.timer || custody.resumeExecution) {
+    if (
+      !custody.restartProtected ||
+      custody.phase !== "detached" ||
+      !custody.timer ||
+      custody.resumeExecution
+    ) {
       return;
     }
     const known = this.dependencies.knownChildren.get(custody.receipt.childThreadId);

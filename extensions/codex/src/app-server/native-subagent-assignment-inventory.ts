@@ -385,7 +385,7 @@ export class CodexNativeSubagentAssignmentInventory {
     submission: CodexNativeSubagentSubmission,
     nativeParentThreadId: string,
     answer?: { completion: CodexNativeSubagentCompletion; custody?: AgentHarnessCompletionCustody },
-  ): void {
+  ): Promise<void> | undefined {
     if (!state.historyOwner || !state.assignmentStore || answer?.custody?.isCurrent() === false) {
       return;
     }
@@ -406,7 +406,7 @@ export class CodexNativeSubagentAssignmentInventory {
       }),
     };
     const pending = answer?.custody?.retain();
-    void this.enqueue(state, async () => {
+    return this.enqueue(state, async () => {
       try {
         const assertCurrent = () => {
           this.dependencies.assertCurrent(state);
