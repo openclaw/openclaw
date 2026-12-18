@@ -62,7 +62,15 @@ export async function preparePackage(params: {
     let archivePath = params.archivePath;
     if (!archivePath) {
       await run(
-        [...params.npm, "pack", params.spec, "--ignore-scripts", "--quiet"],
+        [
+          ...params.npm,
+          "pack",
+          params.spec,
+          "--ignore-scripts",
+          "--quiet",
+          "--no-dry-run",
+          "--pack-destination=.",
+        ],
         params.staging,
       );
       const packages = (await fs.readdir(params.staging, { withFileTypes: true })).filter(
@@ -196,6 +204,8 @@ export async function preparePackage(params: {
           prefix,
           "--globalconfig",
           globalConfig,
+          "--no-dry-run",
+          "--no-package-lock-only",
           "--omit=dev",
           "--no-fund",
           "--no-audit",
