@@ -2379,17 +2379,34 @@ class WearChatEventFlowTest {
 
   @Test
   fun abortingAnAmbiguousPendingSendRetiresItsRetryKey() {
-    for (terminalBeforeAck in listOf(null, "event", "history")) {
+    for (terminalBeforeAck in listOf(null, "event", "history", "reconnected-event", "reconnected-history")) {
       withFlow { flow ->
+        val reconnected = terminalBeforeAck?.startsWith("reconnected") == true
         flow.sendFails = terminalBeforeAck == null
-        if (terminalBeforeAck != null) flow.sendGate = CompletableDeferred()
+        flow.dropSendAck = reconnected
+        if (terminalBeforeAck != null && !reconnected) flow.sendGate = CompletableDeferred()
         flow.send()
         val firstRun = flow.runId
+        if (reconnected) {
+          flow.changeReachablePhone(null)
+          flow.historyRun = inFlightHistory(firstRun, "")
+          flow.changeReachablePhone("phone-a")
+          assertEquals(firstRun, flow.state.activeRunId)
+          assertNull(flow.state.pendingReply)
+          assertEquals(
+            firstRun,
+            flow.vm.drafts.value[flow.state.draftTarget]
+              ?.attempt
+              ?.idempotencyKey,
+          )
+          flow.dropSendAck = false
+          flow.historyRun = null
+        }
         flow.abortGate = CompletableDeferred()
         flow.vm.abort()
         flow.idle()
         if (terminalBeforeAck != null) {
-          if (terminalBeforeAck == "event") {
+          if (terminalBeforeAck.endsWith("event")) {
             flow.emit("error")
           } else {
             flow.historyTerminal = "failedRunId" to firstRun
@@ -2415,13 +2432,24 @@ class WearChatEventFlowTest {
 
   @Test
   fun exactAbortKeepsOnlyAnInterveningNonemptyEdit() {
-    for (terminalBeforeAck in listOf(false, true)) {
+    for (ownerState in listOf("ambiguous", "terminal", "reconnected")) {
       for (edit in listOf("Next message", "", "Hello")) {
         withFlow { flow ->
           val owner = checkNotNull(flow.state.draftTarget)
+          val terminalBeforeAck = ownerState != "ambiguous"
           flow.sendFails = !terminalBeforeAck
-          if (terminalBeforeAck) flow.sendGate = CompletableDeferred()
+          flow.dropSendAck = ownerState == "reconnected"
+          if (ownerState == "terminal") flow.sendGate = CompletableDeferred()
           flow.send()
+          if (ownerState == "reconnected") {
+            flow.changeReachablePhone(null)
+            flow.historyRun = inFlightHistory(flow.runId, "")
+            flow.changeReachablePhone("phone-a")
+            assertEquals(flow.runId, flow.state.activeRunId)
+            assertNull(flow.state.pendingReply)
+            flow.dropSendAck = false
+            flow.historyRun = null
+          }
           flow.abortGate = CompletableDeferred()
           flow.vm.abort()
           flow.idle()
@@ -2450,6 +2478,9 @@ class WearChatEventFlowTest {
             flow.vm.drafts.value[owner]
               ?.attempt,
           )
+          assertEquals(WearReplyOutcome.Canceled, flow.state.replyCompletion?.outcome)
+          assertEquals(listOf(flow.runId), flow.abortRuns)
+          assertEquals("Editing during Stop must not send a replacement", listOf(flow.runId), flow.sentRunIds)
         }
       }
     }
@@ -2457,18 +2488,39 @@ class WearChatEventFlowTest {
 
   @Test
   fun unsuccessfulExactAbortKeepsAnObservedFailureAvailableToSend() {
-    for (failed in listOf(false, true)) {
+    for ((terminal, failed) in listOf("event" to false, "event" to true, "reconnected-event" to false, "reconnected-history" to true, "reconnected-restored-unknown" to false)) {
       withFlow { flow ->
+        if (terminal.endsWith("unknown")) flow.recreateViewModel()
         val target = checkNotNull(flow.state.draftTarget)
-        flow.sendGate = CompletableDeferred()
+        val reconnected = terminal.startsWith("reconnected")
+        flow.dropSendAck = reconnected
+        if (!reconnected) flow.sendGate = CompletableDeferred()
         flow.send()
         val firstRun = flow.runId
+        if (reconnected) {
+          flow.changeReachablePhone(null)
+          flow.historyRun = inFlightHistory(firstRun, "")
+          flow.changeReachablePhone("phone-a")
+          if (terminal.endsWith("unknown")) flow.recreateViewModel()
+          assertEquals(firstRun, flow.state.activeRunId)
+          assertNull(flow.state.pendingReply)
+          flow.dropSendAck = false
+          flow.historyRun = null
+        }
         flow.abortGate = CompletableDeferred()
         flow.abortAccepted = false
         flow.abortFails = failed
         flow.vm.abort()
         flow.idle()
-        flow.emit("error")
+        assertEquals(listOf(firstRun), flow.abortRuns)
+        if (terminal.endsWith("event")) {
+          flow.emit("error")
+        } else if (terminal.endsWith("history")) {
+          flow.historyTerminal = "failedRunId" to firstRun
+          flow.vm.refresh()
+          flow.idle()
+        }
+        assertEquals("Wait for Stop before admitting another send", false, flow.vm.sendReply("Hello"))
         flow.sendGate?.complete(Unit)
         flow.idle()
         flow.abortGate?.complete(Unit)
@@ -2478,14 +2530,25 @@ class WearChatEventFlowTest {
           flow.vm.drafts.value[target]
             ?.text,
         )
-        assertNull(
-          flow.vm.drafts.value[target]
-            ?.attempt,
-        )
-        assertEquals(WearReplyOutcome.Error, flow.state.replyCompletion?.outcome)
+        if (terminal.endsWith("unknown")) {
+          assertEquals(
+            firstRun,
+            flow.vm.drafts.value[target]
+              ?.attempt
+              ?.idempotencyKey,
+          )
+          assertNull(flow.state.replyCompletion)
+        } else {
+          assertNull(
+            flow.vm.drafts.value[target]
+              ?.attempt,
+          )
+          assertEquals(WearReplyOutcome.Error, flow.state.replyCompletion?.outcome)
+        }
         assertEquals("A failed Stop must not resend the message", listOf(firstRun), flow.sentRunIds)
         flow.send()
-        assertTrue("A known failure needs a fresh send, not an uncertain retry", flow.runId != firstRun)
+        assertEquals(listOf("Hello", "Hello"), flow.sentMessages)
+        assertEquals("Only a known failure needs a fresh send", !terminal.endsWith("unknown"), flow.runId != firstRun)
       }
     }
   }
