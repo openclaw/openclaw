@@ -150,6 +150,9 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     const lookup = argv.find((arg) => arg.includes("pulls?head="));
     if (lookup) {
       const head = decodeURIComponent(/head=([^&]+)/u.exec(lookup)![1]!);
+      const workspaceHead = (await workspace.git("ls-remote", remote, head.split(":")[1]!)).split(
+        /\s/u,
+      )[0];
       return commandResult(
         JSON.stringify(
           pulls
@@ -158,7 +161,11 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
                 pull.head === head &&
                 !(lookup.includes("state=open") && github.merged.has(pull.url)),
             )
-            .map((pull) => ({ html_url: pull.url, base: { ref: "main" } })),
+            .map((pull) => ({
+              html_url: pull.url,
+              head: { ref: head.split(":")[1], sha: workspaceHead, repo: repository },
+              base: { ref: "main", repo: repository },
+            })),
         ),
       );
     }
@@ -280,7 +287,10 @@ describe("first publication of a generated fallback branch", () => {
     mocks.runCommand.mockImplementation(async (args: string[], options) => {
       const result = await transport(args, options);
       if (offline && f.pulls.length && args[0] === "gh") {
-        return { ...commandResult("", 1), stderr: Buffer.from("gh: Gateway Timeout (HTTP 504)") };
+        const reason = args.includes("POST")
+          ? "Gateway Timeout (HTTP 504)"
+          : "API rate limit exceeded (HTTP 403)";
+        return { ...commandResult("", 1), stderr: Buffer.from(reason) };
       }
       return result;
     });

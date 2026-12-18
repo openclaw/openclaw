@@ -55,7 +55,17 @@ vi.mock("../process/exec.js", async (original) => {
       }
       if (endpoint.startsWith("repos/openclaw/openclaw/pulls?head=")) {
         const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
-        return reply(github.pulls.filter((pull) => pull.head === head));
+        const repo = { full_name: "openclaw/openclaw" };
+        const ref = head.split(":")[1]!;
+        return reply(
+          github.pulls
+            .filter((pull) => pull.head === head)
+            .map((pull) => ({
+              html_url: pull.html_url,
+              head: { ref, sha: git(github.bare, "rev-parse", "refs/heads/" + ref), repo },
+              base: { ref: pull.base, repo },
+            })),
+        );
       }
       if (endpoint === "repos/openclaw/openclaw/pulls" && argv.includes("POST")) {
         github.posts += 1;

@@ -13,7 +13,7 @@ import {
   GitHubPublicationRecoveryPendingError,
   GitHubPublicationUnconfirmedError,
   GitHubPublicationWorkspaceChangedError,
-  gitHubPublicationRejectionStatus,
+  isGitHubPublicationRejection,
   type GitHubPublicationFailureCode,
 } from "./github-publication-failure.js";
 import {
@@ -41,6 +41,8 @@ export type GitHubPublicationTarget = {
 
 type GitHubPublicationContentRow = {
   head_commit?: string | null;
+  base_branch?: string | null;
+  repository?: string | null;
   request_id: string;
   agent_id: string;
   session_id: string;
@@ -159,7 +161,7 @@ export async function publishGitHubWorktree(params: {
     if (result.code !== 0 || result.error) {
       const stderr = result.stderr.toString("utf8");
       const message = gitHubPublicationFailureLine(stderr, secrets);
-      if (gitHubPublicationRejectionStatus(stderr)) {
+      if (isGitHubPublicationRejection(stderr, body === undefined)) {
         throw new GitHubPublicationKnownFailure(message, { code: "github_rejected" });
       }
       throw new Error(message);
@@ -202,11 +204,11 @@ export async function publishGitHubWorktree(params: {
     return { url, headCommit };
   };
 
-  const findOpenPullRequest = async (recovering = Boolean(row.head_commit)) => {
-    const head = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
+  const findOpenPullRequest = async (expectedHead?: string) => {
+    const headFilter = encodeURIComponent(`${target.pushOwner}:${target.branch}`);
     try {
       const found = await api(
-        `repos/${target.repository}/pulls?head=${head}&state=open&per_page=1`,
+        `repos/${target.repository}/pulls?head=${headFilter}&state=open&per_page=1`,
       );
       if (Array.isArray(found) && found.length === 0) {
         return undefined;
@@ -215,10 +217,28 @@ export async function publishGitHubWorktree(params: {
       if (!isRecord(first) || typeof first.html_url !== "string" || !first.html_url) {
         throw new Error("GitHub returned an invalid pull request lookup.");
       }
+      if (expectedHead) {
+        const { head, base } = first;
+        if (!isRecord(head) || !isRecord(head.repo) || !isRecord(base) || !isRecord(base.repo)) {
+          throw new Error("GitHub omitted the pull request branches.");
+        }
+        if (
+          head.ref !== target.branch ||
+          head.sha !== expectedHead ||
+          head.repo.full_name !== target.pushRepository ||
+          base.ref !== (row.base_branch ?? target.baseBranch) ||
+          base.repo.full_name !== (row.repository ?? target.repository)
+        ) {
+          throw new GitHubPublicationKnownFailure(
+            "The pull request head or base changed during publication recovery. Review the pull request before retrying",
+            { code: "push_rejected" },
+          );
+        }
+      }
       return first.html_url;
     } catch (error) {
       if (
-        !recovering ||
+        !expectedHead ||
         isAbortError(error) ||
         error instanceof GitHubPublicationKnownFailure ||
         error instanceof GitHubPublicationRecoveryPendingError
@@ -245,7 +265,7 @@ export async function publishGitHubWorktree(params: {
   }
 
   if (row.head_commit && !existing) {
-    existing = await findOpenPullRequest();
+    existing = await findOpenPullRequest(row.head_commit);
     if (existing) {
       const recovered = await verifyRecoveredPullRequest(existing, row.head_commit);
       await params.recordPush?.(recovered.headCommit);
@@ -499,7 +519,7 @@ export async function publishGitHubWorktree(params: {
     if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
       throw error;
     }
-    const found = await findOpenPullRequest(true).catch((lookupError: unknown) => {
+    const found = await findOpenPullRequest(headCommit).catch((lookupError: unknown) => {
       throw error instanceof GitHubPublicationKnownFailure ? error : lookupError;
     });
     if (found) {

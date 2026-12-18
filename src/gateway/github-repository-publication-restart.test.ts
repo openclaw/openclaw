@@ -234,8 +234,8 @@ it.each(["error", "api"] as const)(
   },
 );
 
-it.each(["same", "moved"])(
-  "recovers a lost create only with the %s remote head",
+it.each(["same", "moved", "retargeted"])(
+  "checks the original head and base after a lost create: %s",
   async (branch) => {
     const f = await createRepositoryPublicationFixture(checkpoint);
     const transport = mocks.runCommand.getMockImplementation()!;
@@ -247,7 +247,10 @@ it.each(["same", "moved"])(
         ((outage === "github" && (args[0] === "gh" || args.includes("fetch"))) ||
           (outage === "head" && args.includes("ls-remote")))
       ) {
-        return { ...commandResult("", 1), stderr: Buffer.from("gh: Bad Gateway (HTTP 502)") };
+        const reason = args.includes("GET")
+          ? "Too Many Requests (HTTP 429)"
+          : "Bad Gateway (HTTP 502)";
+        return { ...commandResult("", 1), stderr: Buffer.from(reason) };
       }
       return result;
     });
@@ -269,10 +272,12 @@ it.each(["same", "moved"])(
     outage = undefined;
     if (branch === "moved") {
       f.runtime.head = f.baseCommit;
+    } else if (branch === "retargeted") {
+      f.runtime.pr!.baseRef = "other-base";
     }
     await f.coordinator.resumeSessionRequests();
     expect(await f.coordinator.readAsync(first.requestId)).toMatchObject(
-      branch === "moved"
+      branch !== "same"
         ? { status: "failed", code: "push_rejected" }
         : { status: "published", requestId: first.requestId, headCommit: head, url },
     );
