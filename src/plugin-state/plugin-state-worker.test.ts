@@ -25,6 +25,7 @@ import { PostgresSyncConnection } from "../infra/postgres-sync/connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SQLITE_WORKER_MAX_RESULT_BYTES } from "../infra/sqlite-worker-contract.js";
 import { holdForeignWriter } from "../infra/sqlite-worker-shared-state-admission.test-support.js";
+import * as workerStore from "../infra/sqlite-worker-store.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import {
   appendMemoryHostEvent,
@@ -410,6 +411,35 @@ it.for(["revoked", "closing"])(
     expect(await store.observe("workspace")).toMatchObject({ value: "owner" });
   },
 );
+
+it("rechecks ownership after a busy BEGIN before deleting a recorded reservation", async ({
+  state,
+}) => {
+  const store = openStore<number>("fixture", "pending", { env: state.env });
+  await store.register("record", 3);
+  const blocker = holdForeignWriter(captureOpenClawStateWorkerContext({ env: state.env }));
+  const create = workerStore.createSqliteWorkerWriteAdmission;
+  const stages: string[] = [];
+  try {
+    vi.spyOn(workerStore, "createSqliteWorkerWriteAdmission").mockImplementation((check, ...rest) =>
+      create(
+        (request) => {
+          check(request);
+          stages.push(request.stage);
+          if (stages.length === 2) {
+            blocker.release();
+          }
+        },
+        ...rest,
+      ),
+    );
+    await expect(store.delete("record")).resolves.toBe(true);
+  } finally {
+    blocker.close();
+  }
+  expect(stages).toEqual(["transaction", "transaction", "commit"]);
+  expect(await store.lookup("record")).toBeUndefined();
+});
 
 it("observes a nonresident key while another connection holds the writer", async ({ state }) => {
   const pluginId = "observe-fixture";
