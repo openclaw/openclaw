@@ -25,6 +25,7 @@ export function createGatewayMaintenanceStateForTest(params?: {
   const worktreeGc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(worktreeGcResult);
   vi.spyOn(managedWorktrees, "collectArtifacts").mockResolvedValue(worktreeGcResult);
   vi.spyOn(hostIoPressure, "createHostIoPressureProbe").mockReturnValue(async () => false);
+  vi.spyOn(hostIoPressure, "createBtrfsReservationProbe").mockReturnValue(async () => false);
   vi.spyOn(managedWorktrees, "maintainGit").mockResolvedValue(undefined);
   vi.spyOn(localWorkspaceGc, "sweepLocalWorkspaceManifests").mockResolvedValue(undefined);
   vi.spyOn(scratchMaintenance, "prepareScratchMaintenanceTargets").mockResolvedValue({

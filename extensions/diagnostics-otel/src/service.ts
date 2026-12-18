@@ -40,6 +40,7 @@ import { createModelRecorders } from "./service-recorders-model.js";
 import { createOperationsRecorders } from "./service-recorders-operations.js";
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
+import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { resolveTraceOptions, rootSamplingOff } from "./service-trace-options.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 import type { OtelLogsExporter, TelemetryExporterDiagnosticEvent } from "./service-types.js";
@@ -509,7 +510,6 @@ export function createDiagnosticsOtelService(
         ? active.traceProvider.getTracer("openclaw")
         : trace.getTracer("openclaw");
       const diagnosticsTrace = createDiagnosticsTraceRuntime(tracer, { captureContent });
-      active.stopActiveTrustedSpans = diagnosticsTrace.stopActiveTrustedSpans;
       const diagnosticMetrics = createDiagnosticsMetrics(meter, otel.metricNamePrefix);
 
       const diagnosticsLogs = createDiagnosticsLogExporter({
@@ -548,12 +548,17 @@ export function createDiagnosticsOtelService(
         tracesEnabled: tracesActive,
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
+      const dispatchSpans = createRpcDispatchSpans();
+      active.stopActiveTrustedSpans = () => {
+        dispatchSpans.endAll(Date.now());
+        diagnosticsTrace.stopActiveTrustedSpans();
+      };
       const recorders = {
         ...createUsageRecorders(recorderRuntime),
-        ...createOperationsRecorders(recorderRuntime),
+        ...createOperationsRecorders(recorderRuntime, dispatchSpans),
         ...createHarnessRecorders(recorderRuntime),
         ...createModelRecorders(recorderRuntime),
-        ...createToolAndSystemRecorders(recorderRuntime),
+        ...createToolAndSystemRecorders(recorderRuntime, dispatchSpans),
         "log.record": (evt, metadata) => recordLogEvent?.(evt, metadata),
         "security.event": (evt, metadata) => recordLogEvent?.(evt, metadata),
       } satisfies DiagnosticHandlers;
@@ -565,7 +570,7 @@ export function createDiagnosticsOtelService(
         }),
         metricsActive
           ? tracesActive
-            ? { exclude: ["worker.request"] }
+            ? {}
             : {
                 exclude: ["diagnostic.phase.completed", "worker.request"],
                 includePromptStats: false,
@@ -573,7 +578,6 @@ export function createDiagnosticsOtelService(
           : tracesActive
             ? {
                 exclude: [
-                  "worker.request",
                   "gateway.event_loop.sample",
                   "diagnostic.gc",
                   "gateway.ws.event",
