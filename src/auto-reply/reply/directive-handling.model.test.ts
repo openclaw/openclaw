@@ -1067,6 +1067,48 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     },
   );
 
+  it.each(["/model openai/gpt-4o", "/model openai/gpt-4o /think off"])(
+    "keeps the user's selection after an older agent patch fails: %s",
+    async (body) => {
+      const { sessionEntry, storePath } = await persistedSession(
+        {
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-4-6",
+          modelFallback: {
+            source: "agent-patch",
+            ts: 1,
+            prevProvider: "openai",
+            prevModel: "gpt-5.4",
+          },
+        },
+        {},
+      );
+      const scope = { sessionKey, storePath };
+      const guard = await createAgentPatchedSessionModelRunGuard({
+        ...scope,
+        cfg: baseConfig(),
+        agentId: "main",
+      });
+      const result = await applyInlineDirectiveOverrides(
+        createInlineDirectiveParams({
+          ...scope,
+          body,
+          sessionEntry,
+          allowedModels: allowedModelCatalog,
+        }),
+      );
+      expect(result).toMatchObject({
+        kind: "reply",
+        reply: { text: expect.stringContaining("gpt-4o") },
+      });
+      await guard.fail(new Error("Model unavailable"), "model_not_found");
+      expect(loadSessionEntry(scope)).toMatchObject({
+        providerOverride: "openai",
+        modelOverride: "gpt-4o",
+      });
+    },
+  );
+
   it("rejects stale preferences after a concurrent model change", async () => {
     const marker = {
       source: "agent-patch" as const,
