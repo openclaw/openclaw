@@ -76,21 +76,31 @@ describe("slack group policy", () => {
     ).toEqual(denied);
   });
 
-  it("keeps the room fallback when the ID rule belongs to another sender", () => {
+  it.each([
+    { fallback: "*", deny: ["write"], qualified: [] },
+    { fallback: "name:ada", deny: ["edit"], qualified: ["edit", "write"] },
+    { fallback: "room defaults", deny: ["exec"], qualified: ["exec", "write"] },
+  ])("prefers a standalone Slack rule over $fallback", ({ fallback, deny, qualified }) => {
     const params = {
       cfg: channelConfig({
         C01234567: {
+          tools: denied,
           toolsBySender: {
             "id:U87654321": senderAllowed,
-            "channel:slack:U12345678": allowed,
-            "*": denied,
+            "channel:slack:U12345678": { deny: qualified },
+            ...(fallback === "room defaults" ? {} : { [fallback]: { deny } }),
           },
         },
       }),
       groupId: "C01234567",
       senderId: "U12345678",
+      senderName: "Ada",
     };
-    expect(slackPlugin.groups?.resolveToolPolicy?.(params)).toEqual(denied);
+    const resolve = slackPlugin.groups?.resolveToolPolicy;
+    expect(resolveSlackGroupToolPolicy(params)).toEqual({ deny });
+    expect(resolve?.({ ...params, senderPolicyMode: "never" })).toEqual(denied);
+    expect(resolve?.({ ...params, senderId: "U87654321" })).toEqual(senderAllowed);
+    expect(resolve?.(params)).toEqual({ deny: qualified });
   });
 
   it("keeps a resolved name policy bound to its channel ID after a rename", () => {

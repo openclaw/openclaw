@@ -35,6 +35,12 @@ OpenClaw applies the [sender's tool policy](/gateway/config-tools/tool-policy#to
 to the person who uses a button, shortcut, or modal. This applies even in
 a shared session or when you select someone else's message.
 
+For messages and verified interactions in a Slack channel, a `toolsBySender`
+rule such as `channel:slack:U12345678` takes precedence over `id:U12345678`,
+name and wildcard rules, and the channel's default `tools` policy. You don't
+need a matching `id:` entry. Review existing Slack-specific rules because
+they can give a sender more or fewer tools than the fallback policy.
+
 Reply buttons created by the agent follow the same checks as a Slack
 message from you. For other buttons, shortcuts, and modals that queue an
 agent turn, OpenClaw rechecks access and refreshes your Slack profile

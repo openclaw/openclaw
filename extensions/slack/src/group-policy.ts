@@ -139,36 +139,13 @@ export function resolveSlackGroupToolSenderKeys(params: ChannelGroupContext): st
   return Object.keys(resolveSlackGroupPolicyScope(params).entry?.toolsBySender ?? {});
 }
 
-function hasSenderIdRule(
-  policies: GroupToolPolicyBySenderConfig | undefined,
-  senderId: string | null | undefined,
-): boolean {
-  if (!senderId || !policies) {
-    return false;
-  }
-  if (Object.hasOwn(policies, `id:${senderId}`)) {
-    return true;
-  }
-  const id = senderId.trim().toLowerCase();
-  return Object.keys(policies).some((key) => {
-    const rule = key.trim().toLowerCase();
-    return rule.startsWith("id:") && rule.slice(3).trim() === id;
-  });
-}
-
 function resolveGroupTools(
   params: ChannelGroupContext,
-  provider?: "slack",
+  messageProvider?: "slack",
 ): GroupToolPolicyConfig | undefined {
-  const scope = resolveSlackGroupPolicyScope(params);
   return resolveScopeToolsPolicy({
-    ...scope,
-    messageProvider:
-      provider &&
-      params.senderPolicyMode !== "never" &&
-      hasSenderIdRule(scope.entry?.toolsBySender, params.senderId)
-        ? provider
-        : undefined,
+    ...resolveSlackGroupPolicyScope(params),
+    messageProvider,
     senderPolicyMode: params.senderPolicyMode,
     senderId: params.senderId,
     senderName: params.senderName,

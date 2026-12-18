@@ -236,6 +236,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                   "channel:slack:U12345678": { deny: ["edit", "write"] },
                   "id:U87654321": { deny: ["edit", "write"] },
                   "channel:slack:U87654321": { deny: ["edit"] },
+                  "channel:slack:U22222222": { deny: [] },
+                  "channel:slack:U33333333": { deny: ["web_search", "write"] },
                   "name:ada": { deny: ["web_search"] },
                   "*": { deny: ["write"] },
                 },
@@ -536,6 +538,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const scenarios: (ShortcutProfile & { retire?: "stop" | "replace"; refuse?: boolean })[] = [
         { senderId: "U12345678", initialName: "Ada" },
         { senderId: "U87654321", initialName: "Ada" },
+        { senderId: "U22222222", profileFailure: "nameless" },
+        { senderId: "U33333333", initialName: "Ada" },
         { senderId: "U5" },
         { senderId: "U5", initialName: "Grace" },
         { senderId: "U5", initialName: "Grace", retire: "stop" },
@@ -607,6 +611,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       expect.soft(starts.slice(beforeRecovery)).toMatchObject([
         { sender: "U12345678", roomPolicy: ["edit", "write"], tools: ["read", "web_search"] },
         { sender: "U87654321", roomPolicy: ["edit"], tools: ["read", "write", "web_search"] },
+        { sender: "U22222222", roomPolicy: [], tools: ["read", "write", "edit", "web_search"] },
+        { sender: "U33333333", roomPolicy: ["web_search", "write"], tools: ["read", "edit"] },
         { sender: "U5", roomPolicy: ["web_search"] },
         { sender: "U5", roomPolicy: ["web_search"] },
         {
