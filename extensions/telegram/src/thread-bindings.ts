@@ -41,7 +41,7 @@ import {
   getThreadBindingsState,
   listBindingsForAccount,
   selectActiveTelegramBinding,
-  withForumBindingVisibility,
+  withTopicBindingVisibility,
 } from "./thread-bindings-state.js";
 import {
   normalizeMetadataForStore,
@@ -120,17 +120,28 @@ async function initializeThreadBindingManager(
   function bindingTopic(conversationId: string) {
     const address = telegramTargetForAccount(conversationId, accountId);
     const topic = address ? parseTelegramTopicConversation({ conversationId: address }) : null;
-    if (topic?.thread.scope !== "forum" || topic.thread.id === undefined) {
-      return { scope: topic?.thread.scope };
-    }
-    if (!isNumericTelegramChatId(topic.chatId)) {
+    const scope = topic?.thread.scope;
+    if (scope === "forum" && topic && !isNumericTelegramChatId(topic.chatId)) {
       return { scope: "unresolved-forum" };
     }
+    return { scope, chatId: topic?.chatId, threadId: topic?.thread.id };
+  }
+
+  function topicVisibility(
+    topic: ReturnType<typeof bindingTopic> | undefined,
+    botUserId?: number,
+  ): TelegramThreadBindingRecord["topicVisibility"] {
+    // A forum's receipt is shared. Never assign a saved private row to the bot
+    // that happens to be configured when the account restarts.
+    if (
+      !topic?.chatId ||
+      topic.threadId === undefined ||
+      !(topic.scope === "forum" || (topic.scope === "dm" && botUserId))
+    ) {
+      return undefined;
+    }
     return {
-      scope: topic.thread.scope,
-      forum: {
-        key: telegramTopicDeletionKey(accountId, topic.chatId, topic.thread.id, undefined, apiRoot),
-      },
+      key: telegramTopicDeletionKey(accountId, topic.chatId, topic.threadId, botUserId, apiRoot),
     };
   }
 
@@ -142,8 +153,9 @@ async function initializeThreadBindingManager(
       return false;
     }
     const topic = bindingTopic(entry.conversationId);
-    if (topic.forum) {
-      entry.forum = topic.forum;
+    const visibility = topicVisibility(topic, entry.botUserId);
+    if (visibility) {
+      entry.topicVisibility = visibility;
     }
     // A reassigned username must not restore a binding in a different forum.
     if (topic.scope === "unresolved-forum") {
@@ -164,11 +176,12 @@ async function initializeThreadBindingManager(
     );
   }
   const unverified = new Set<string>();
-  await withForumBindingVisibility(
+  await withTopicBindingVisibility(
     restored,
     () => {
       for (const entry of restored) {
-        if (entry.forum && (entry.forum.deleted || unverified.has(entry.forum.key))) {
+        const visibility = entry.topicVisibility;
+        if (visibility && (visibility.deleted || unverified.has(visibility.key))) {
           continue;
         }
         // A token file can change without restarting the manager. Retain all bots
@@ -183,7 +196,7 @@ async function initializeThreadBindingManager(
   );
   if (unverified.size) {
     createSubsystemLogger("telegram/bindings").warn(
-      `Skipped ${unverified.size} forum topics for ${accountId} because deletion records could not be read. Check local storage and restart the Telegram account to restore bindings.`,
+      `Skipped ${unverified.size} topics for ${accountId} because deletion records could not be read. Check local storage and restart the Telegram account to restore bindings.`,
     );
   }
 
@@ -243,7 +256,7 @@ async function initializeThreadBindingManager(
             })
           : undefined;
       const exact =
-        topic.forum || owner?.botUserId
+        topic.scope === "forum" || owner?.botUserId
           ? routes.get(
               resolveStoredBindingKey({
                 ...address,
@@ -353,8 +366,8 @@ async function initializeThreadBindingManager(
       }
       const key = resolveStoredBindingKey(binding);
       if (next) {
-        if (binding.forum) {
-          next.forum = binding.forum;
+        if (binding.topicVisibility) {
+          next.topicVisibility = binding.topicVisibility;
         }
         getThreadBindingsState().bindingsByAccountConversation.set(key, next);
       } else {
@@ -523,28 +536,37 @@ async function initializeThreadBindingManager(
         if (botUserId) {
           record.botUserId = botUserId;
         }
-        const forum = nativeTopicCreated ? bindingTopic(conversationId).forum : topic?.forum;
-        if (botUserId || forum) {
+        const visibility = topicVisibility(
+          nativeTopicCreated ? bindingTopic(conversationId) : topic,
+          botUserId,
+        );
+        if (visibility) {
           record.topicEndpoint = endpoint;
-        }
-        if (forum) {
-          record.forum = forum;
+          record.topicVisibility = visibility;
         }
         const mutation = captureBindingMutation(manager, runtime, record);
+        const legacy =
+          record.topicEndpoint && existing && !existing.topicEndpoint
+            ? captureBindingMutation(manager, runtime, existing)
+            : undefined;
         const assertVisible = () => {
-          if (record.forum?.deleted) {
-            throw new Error("This Telegram topic was deleted. Choose another forum topic.");
+          if (visibility?.deleted) {
+            throw new Error("This Telegram topic was deleted. Choose another topic.");
           }
         };
-        await withForumBindingVisibility([record], async () => {
+        await withTopicBindingVisibility([record], async () => {
           const assertBindingCurrent = () => {
             mutation.assertCurrent();
+            legacy?.assertCurrent();
             assertVisible();
             if (!nativeTopicCreated) {
               assertCurrent();
             }
           };
           assertBindingCurrent();
+          // A synchronous SDK touch can see the committed deletion before the worker
+          // responds. Mark both keys pending so it cannot recreate the retired route.
+          legacy?.prepare(null);
           mutation.prepare(record);
           const committed =
             manager.shouldPersistMutations() &&
@@ -553,23 +575,13 @@ async function initializeThreadBindingManager(
               accountId,
               persist: true,
               binding: record,
+              replaceLegacy: legacy?.previous,
               reason: "bind",
               throwOnError: true,
               assertCurrent: assertBindingCurrent,
             }));
+          legacy?.publish(null, committed);
           mutation.publish(record, committed);
-          // An explicit bind replaces the old unscoped route. Leaving it in
-          // storage would bring it back after the new binding was detached.
-          if (record.topicEndpoint && existing && !existing.topicEndpoint) {
-            if (committed) {
-              await removeStoredBindingIfUnchanged(runtime, existing, assertCurrent);
-            }
-            const routes = getThreadBindingsState().bindingsByAccountConversation;
-            const oldKey = resolveStoredBindingKey(existing);
-            if (routes.get(oldKey) === existing) {
-              routes.delete(oldKey);
-            }
-          }
         });
         assertVisible();
         logVerbose(

@@ -379,6 +379,46 @@ describe("topic-name-cache", () => {
     },
   );
 
+  it("isolates forum status and activity without relocating a legacy title", async () => {
+    const owner = (apiRoot: string) =>
+      resolveTelegramTopicNameCacheScope({
+        cfg: { channels: { telegram: { apiRoot } } },
+        accountId: "work",
+        ownerAgentId: "main",
+      });
+    const original = owner("https://api.telegram.org");
+    const other = owner("https://example.org/test");
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${original.cacheId}`,
+      maxEntries: 2048,
+    });
+    const legacy = { name: "Builds", updatedAt: 17 };
+    const chat = "-1001";
+    await cache.register("-1001:77", legacy);
+    const read = (scope: typeof original) => readTelegramSessionTopic(chat, 77, scope, "forum");
+    const list = async (scope: typeof original) =>
+      (await readTelegramTopicSnapshot(chat, scope, "forum")).get(77);
+    for (const closed of [true, false]) {
+      await updateTopicMetadata(chat, 77, { closed }, other, "edit", "observe");
+      resetTelegramTopicNameCacheForTest();
+      const status = { name: "Builds", closed, observedAt: expect.any(Number) };
+      expect(await read(other)).toMatchObject(status);
+      expect(await list(other)).toMatchObject(status);
+      expect(await read(original)).toEqual(legacy);
+      expect(await list(original)).toEqual(legacy);
+    }
+    const captured = await observeTelegramTopicForDeletion(chat, 77, other);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await forgetTelegramTopic(chat, 77, captured, other.topicEndpoint, other.botUserId);
+      resetTelegramTopicNameCacheForTest();
+      expect(await read(original)).toEqual(legacy);
+      expect(await cache.lookup("-1001:77")).toEqual(legacy);
+    }
+    await getTopicMetadata(chat, 77, other, "observe");
+    expect((await list(other))?.observedAt).toBeGreaterThan(0);
+    expect(await list(original)).toEqual(legacy);
+  });
+
   it("keeps existing General metadata across a visibility update and store reopen", async () => {
     const scope = "general-upgrade";
     const chat = { id: -1001, type: "supergroup" as const, title: "Build" };

@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/acp-runtime";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { PluginStateOperationDefinitions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -215,7 +216,7 @@ describe("telegram thread bindings", () => {
   });
 
   it("shares forum deletion with a binding being published on another account", async () => {
-    const { retireTelegramForumBindings } = await import("./thread-bindings-state.js");
+    const { retireTelegramTopicBindings } = await import("./thread-bindings-state.js");
     const { openTelegramTopicProgress, telegramTopicDeletionKey } =
       await import("./topic-discovery-state.js");
     const accountId = "other";
@@ -229,7 +230,7 @@ describe("telegram thread bindings", () => {
       await Promise.race([paused.entered.promise, result]);
       const key = telegramTopicDeletionKey("default", "-1001", 77);
       await openTelegramTopicProgress().register(key, true);
-      retireTelegramForumBindings(key);
+      retireTelegramTopicBindings(key);
     } finally {
       paused.release.resolve();
     }
@@ -237,6 +238,51 @@ describe("telegram thread bindings", () => {
     await expect(attach()).rejects.toThrow(/topic was deleted/);
     expect(manager.listBindings()).toEqual([]);
     expect(await storedBindings()).toHaveLength(1);
+  });
+
+  it("checks each restored private binding against its own bot and endpoint", async () => {
+    const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+      await import("./topic-discovery-state.js");
+    const accountId = "default";
+    const id = "456:topic:77";
+    const telegram = { botToken: "123456:original", apiRoot: "https://api.telegram.org" };
+    const open = () => createManager({ accountId, cfg: { channels: { telegram } } });
+    const attach = (name: string) =>
+      bind(accountId, "agent:main:" + name, {
+        conversation: conversationFor(accountId, id),
+        placement: "current",
+        targetKind: "session",
+      });
+    const first = await open();
+    await attach("original");
+    telegram.botToken = "654321:other";
+    await attach("other");
+    await first.stop();
+    telegram.apiRoot = "https://example.org/test";
+    telegram.botToken = "123456:original";
+    const separate = await open();
+    await attach("separate");
+    await separate.stop();
+
+    const key = telegramTopicDeletionKey(accountId, "456", 77, 123456);
+    await openTelegramTopicProgress().register(key, true);
+    telegram.apiRoot = "https://api.telegram.org/";
+    telegram.botToken = "654321:other";
+    const restored = await open();
+    expect(restored.getByConversationId(id)?.targetSessionKey).toBe("agent:main:other");
+    telegram.botToken = "123456:rotated";
+    expect(restored.getByConversationId(id)).toBeUndefined();
+    expect(restored.listBindings()).toEqual([]);
+    expect(await restored.touchConversation(id)).toBeNull();
+    await expect(attach("again")).rejects.toThrow(/topic was deleted/);
+    telegram.botToken = "654321:again";
+    expect(restored.getByConversationId(id)?.targetSessionKey).toBe("agent:main:other");
+    await restored.stop();
+
+    telegram.apiRoot = "https://example.org/test";
+    telegram.botToken = "123456:rotated";
+    expect((await open()).getByConversationId(id)?.targetSessionKey).toBe("agent:main:separate");
+    expect(await storedBindings()).toHaveLength(3);
   });
 
   it("shares forum receipts across equivalent Bot API URLs and keeps proxy paths separate", async () => {
@@ -494,7 +540,7 @@ describe("telegram thread bindings", () => {
     expect((await open()).getByConversationId(address)).toBeUndefined();
   });
 
-  it("does not revive an upgraded binding after an explicit rebind and detach", async () => {
+  async function openLegacyBinding() {
     const accountId = "default";
     const conversationId = "-1001:topic:77";
     const legacy = {
@@ -508,11 +554,18 @@ describe("telegram thread bindings", () => {
     await fixture.store.register(resolveStoredBindingKey(legacy), legacy);
     const original = await createManager({ accountId });
     expect(original.getByConversationId(conversationId)).toMatchObject(legacy);
-    await bind(accountId, "agent:main:current", {
-      conversation: conversationFor(accountId, conversationId),
-      placement: "current",
-      targetKind: "session",
-    });
+    const replace = () =>
+      bind(accountId, "agent:main:current", {
+        conversation: conversationFor(accountId, conversationId),
+        placement: "current",
+        targetKind: "session",
+      });
+    return { legacy, original, replace, accountId, conversationId };
+  }
+
+  it("does not revive an upgraded binding after an explicit rebind and detach", async () => {
+    const { accountId, conversationId, original, replace } = await openLegacyBinding();
+    await replace();
     expect(await storedBindings()).toMatchObject([
       { topicEndpoint: "telegram", targetSessionKey: "agent:main:current" },
     ]);
@@ -521,6 +574,87 @@ describe("telegram thread bindings", () => {
     expect(
       (await createManager({ accountId })).getByConversationId(conversationId),
     ).toBeUndefined();
+  });
+
+  it.each(["DELETE", "INSERT"])(
+    "keeps a legacy binding intact if replacement fails at %s",
+    async (operation) => {
+      const { accountId, conversationId, original, replace, legacy } = await openLegacyBinding();
+      const { db } = openOpenClawStateDatabase();
+      db.exec(`CREATE TRIGGER fail_binding_upgrade BEFORE ${operation} ON plugin_state_entries
+        WHEN ${operation === "INSERT" ? "NEW" : "OLD"}.namespace = 'telegram.thread-bindings'
+        BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END`);
+      try {
+        await expect(replace()).rejects.toThrow();
+      } finally {
+        db.exec("DROP TRIGGER fail_binding_upgrade");
+      }
+      expect(original.getByConversationId(conversationId)).toMatchObject(legacy);
+      expect(await storedBindings()).toEqual([legacy]);
+      await replace();
+      expect(original.getByConversationId(conversationId)?.targetSessionKey).toBe(
+        "agent:main:current",
+      );
+      await original.unbindConversation({ conversationId });
+      await original.stop();
+      expect(await storedBindings()).toEqual([]);
+      expect((await createManager({ accountId })).listBindings()).toEqual([]);
+    },
+  );
+
+  it("rejects a legacy replacement if either stored route changed", async () => {
+    const { original, replace, legacy, conversationId } = await openLegacyBinding();
+    const key = resolveStoredBindingKey(legacy);
+    const newer = { ...legacy, targetSessionKey: "agent:main:newer", boundAt: 2 };
+    await fixture.store.register(key, newer);
+    await expect(replace()).rejects.toThrow(/binding changed/);
+    expect(await storedBindings()).toEqual([newer]);
+    await fixture.store.register(key, legacy);
+    const scoped = { ...newer, topicEndpoint: "telegram" };
+    await fixture.store.register(resolveStoredBindingKey(scoped), scoped);
+    await expect(replace()).rejects.toThrow(/binding changed/);
+    expect(await storedBindings()).toHaveLength(2);
+    expect(await fixture.store.lookup(resolveStoredBindingKey(scoped))).toEqual(scoped);
+    expect(original.getByConversationId(conversationId)).toMatchObject(legacy);
+  });
+
+  it("does not recreate a retired legacy key during a synchronous SDK touch", async () => {
+    installThreadBindingStore(fixture.store, true);
+    const { original, replace, conversationId } = await openLegacyBinding();
+    const store = fixture.store;
+    const create = store.createOperation;
+    if (!create) {
+      throw new Error("Expected worker state operations");
+    }
+    let touched = false;
+    store.createOperation = <Operations extends PluginStateOperationDefinitions>(
+      ...args: Parameters<typeof create<Operations>>
+    ) => {
+      const operation = create<Operations>(...args);
+      const run = operation.execute.bind(operation);
+      operation.execute = async (...input) => {
+        const receipt = await run(...input);
+        original.updateConversationSync(conversationId, (current) => ({
+          ...current,
+          lastActivityAt: 42,
+        }));
+        touched = true;
+        return receipt;
+      };
+      return operation;
+    };
+    try {
+      await replace();
+    } finally {
+      store.createOperation = create;
+    }
+    expect(touched).toBe(true);
+    expect(original.getByConversationId(conversationId)?.targetSessionKey).toBe(
+      "agent:main:current",
+    );
+    expect(await storedBindings()).toMatchObject([{ targetSessionKey: "agent:main:current" }]);
+    await original.unbindConversation({ conversationId });
+    expect(await storedBindings()).toEqual([]);
   });
 
   it("records the private bot at bind time independently of caller metadata", async () => {

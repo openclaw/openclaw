@@ -13,7 +13,7 @@ export type TelegramThreadBindingRecord =
     topicEndpoint?: string;
     // Process-local visibility follows the live record through touches. The
     // stored row stays account-owned and sanitizeStoredBinding omits this.
-    forum?: { key: string; deleted?: true };
+    topicVisibility?: { key: string; deleted?: true };
     idleTimeoutMs?: number;
     maxAgeMs?: number;
     metadata?: Record<string, unknown>;
