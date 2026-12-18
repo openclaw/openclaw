@@ -300,10 +300,10 @@ describe("memory manager reindex recovery", () => {
         await expect(sync).resolves.toBeUndefined();
         expect(admissions).toContain("commit");
         expect(
-          chunkTexts(published)
-            .map((row) => row.text)
-            .sort(),
-        ).toEqual(replacements.sort());
+          queryRows(published, "SELECT text FROM memory_index_chunks ORDER BY text").map(
+            (row) => row.text,
+          ),
+        ).toEqual(replacements.toSorted());
       } else {
         await expect(sync).rejects.toBe(cancelled);
         expect(snapshot()).toEqual(original);
@@ -325,10 +325,10 @@ describe("memory manager reindex recovery", () => {
         const retry = await openManager(cfg, new AbortController().signal);
         await retry.sync({ reason: "cli", force: true });
         expect(
-          chunkTexts(published)
-            .map((row) => row.text)
-            .sort(),
-        ).toEqual(replacements.sort());
+          queryRows(published, "SELECT text FROM memory_index_chunks ORDER BY text").map(
+            (row) => row.text,
+          ),
+        ).toEqual(replacements.toSorted());
       }
     },
   );

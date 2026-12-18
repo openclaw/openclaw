@@ -300,9 +300,9 @@ describe("cold transcript storage workers", () => {
         }),
       ).join("\n"),
     );
-    const archiveReady = createDeferred<void>();
-    const releaseArchive = createDeferred<void>();
-    const stopped = createDeferred<void>();
+    const archiveReady = createDeferred();
+    const releaseArchive = createDeferred();
+    const stopped = createDeferred();
     const controller = new AbortController();
     const reason = new Error("batch export stopped after restoration");
     const siblingRows = transcriptRows(fixture, fixture.secondScope.sessionId);
