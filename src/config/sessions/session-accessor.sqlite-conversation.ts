@@ -210,7 +210,7 @@ export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
   encoded: string | undefined,
   updatedAt: number,
-  preserveExisting = false,
+  preserveExistingRefs?: readonly string[],
 ): ConversationPublication | undefined {
   if (encoded === undefined) {
     return undefined;
@@ -257,7 +257,7 @@ export function upsertConversationIdentities(
         .orderBy((eb) => eb.cast<number>(eb("field.key", "/", eb.lit(columns.length)), "integer")),
     )
     .onConflict((conflict) =>
-      preserveExisting
+      preserveExistingRefs
         ? conflict.column("conversation_id").doNothing()
         : conflict.column("conversation_id").doUpdateSet((eb) => ({
             channel: eb.ref("excluded.channel"),
@@ -274,20 +274,11 @@ export function upsertConversationIdentities(
             updated_at: updatedAt,
           })),
     );
-  if (preserveExisting) {
-    executeSqliteQuerySync(database.db, insert);
-    const current = executeSqliteQuerySync(
-      database.db,
-      db
-        .selectFrom("conversations")
-        .innerJoin(fields, "field.value", "conversations.conversation_id")
-        .where((eb) => eb(eb("field.key", "%", columns.length), "=", 0))
-        .selectAll("conversations"),
-    ).rows;
-    return conversationPublication.stageRows(database, { catalogues: current });
-  }
   const rows = executeSqliteQuerySync(database.db, insert.returningAll()).rows;
-  return conversationPublication.stageRows(database, { catalogues: rows });
+  return conversationPublication.stageRows(database, {
+    catalogues: rows,
+    preserveExistingRefs,
+  });
 }
 
 export function linkSessionConversation(params: {
