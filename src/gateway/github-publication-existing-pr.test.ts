@@ -595,6 +595,7 @@ describe("shared publication to a prepared original PR", () => {
       const f = await fixture(true, scenario !== "unlinked");
       if (scenario === "wrong author") {
         f.pr.user.id = 202;
+        f.headRepo.owner.id = 202;
       }
       if (scenario === "maintainer edits disabled") {
         f.pr.maintainer_can_modify = false;
