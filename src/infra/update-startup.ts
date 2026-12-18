@@ -49,6 +49,7 @@ import { canRunDevGitCampaign, resolveDevGitUpdate } from "./update-startup-refr
 import {
   getUpdateAvailable,
   getUpdateSchedule,
+  resolveHostUpdateSchedule,
   retireUpdateTarget,
   setUpdateAvailableCache,
   setUpdateScheduleCache,
@@ -71,7 +72,12 @@ type UpdateCheckState = {
 };
 
 export async function getUpdateEffectiveChannel(): Promise<UpdateChannel> {
-  const { status } = await currentUpdateCheckLifecycle().initialize();
+  const lifecycle = currentUpdateCheckLifecycle();
+  const host = resolveHostUpdateSchedule(null, lifecycle.installStatus?.status);
+  if (host) {
+    return host.channel;
+  }
+  const { status } = await lifecycle.initialize();
   return resolveEffectiveUpdateChannel({
     currentVersion: VERSION,
     installKind: status.installKind,
@@ -269,6 +275,11 @@ async function runGatewayUpdateCheckOwned(
   const packageRefreshRevision = lifecycle.packageRefreshRevision;
   const cfg = params.getConfig();
   const configChannel = normalizeUpdateChannel(cfg.update?.channel);
+  const host = resolveHostUpdateSchedule(configChannel, lifecycle.installStatus?.status);
+  if (host) {
+    retireUpdateTarget(host, updateCampaign, params);
+    return;
+  }
   const configuredSchedule = cfg.update?.auto?.schedule;
   const runAuto: AutoUpdateRunner = async (runParams) => {
     const { runAutoUpdateCommand } = await import("./update-startup-auto-run.js");

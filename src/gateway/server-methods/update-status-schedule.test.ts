@@ -145,11 +145,13 @@ async function requestStatus(
   getRuntimeConfig: () => OpenClawConfig,
   params: { refreshCheckout?: boolean } = {},
   logGateway?: { warn: ReturnType<typeof vi.fn> },
+  caps?: string[],
 ) {
   const respond = vi.fn();
   await updateStatusHandlers["update.status"]!({
     params,
     respond,
+    client: { connect: { caps } },
     context: { getRuntimeConfig, logGateway },
   } as never);
   return respond;
@@ -398,6 +400,29 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(result).toEqual({ sentinel: null, updateAvailable: null });
   expect(getUpdateSchedule()).toBeNull();
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
+});
+
+it("serves a cached host install only to capable clients without cold discovery", async () => {
+  const host = { kind: "host", owner: createMacosAppInstallOwner() } as const;
+  cache({ channel: "stable", autoEnabled: false, install: host });
+  const config = makeConfig(null, true, false);
+  expect((await status(config)).schedule).toEqual({ channel: "stable", autoEnabled: false });
+  for (const channel of ["stable", "beta"] as const) {
+    const cfg = channel === "stable" ? config : makeConfig(channel, true);
+    const respond = await requestStatus(() => cfg, {}, undefined, ["update-host-install"]);
+    expectPartialReply(respond, { schedule: { channel, autoEnabled: false, install: host } });
+  }
+  const refreshed = await requestStatus(
+    () => makeConfig("dev", true),
+    { refreshCheckout: true },
+    undefined,
+    ["update-host-install"],
+  );
+  expectPartialReply(refreshed, {
+    schedule: { channel: "dev", autoEnabled: false, install: host },
+  });
+  expect(install).not.toHaveBeenCalled();
+  expect(registry).not.toHaveBeenCalled();
 });
 
 it("preserves host-managed policy when authored automatic updates are enabled", async () => {

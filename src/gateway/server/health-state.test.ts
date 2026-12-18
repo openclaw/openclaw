@@ -2,11 +2,13 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createMacosAppInstallOwner } from "../../commands/test-runtime-config-helpers.js";
 import {
   resetGatewayWorkAdmission,
   tryBeginGatewaySuspendAdmission,
 } from "../../process/gateway-work-admission.js";
 import type { HealthSummary } from "../health/types.js";
+import { makeGatewayClient } from "../server-request-context.test-support.js";
 import type { GatewayEventLoopHealth } from "./event-loop-health.js";
 
 const {
@@ -220,6 +222,23 @@ describe("buildGatewaySnapshot update metadata", () => {
 
     expect(snapshot.updateAvailable).toBe(updateAvailable);
     expect(snapshot.updateSchedule).toBe(updateSchedule);
+  });
+
+  it("includes host ownership only in opted-in update detail snapshots", async () => {
+    const { buildGatewaySnapshot } = await loadHealthState();
+    const legacy = { channel: "stable", autoEnabled: false };
+    const schedule = { ...legacy, install: { kind: "host", owner: createMacosAppInstallOwner() } };
+    getUpdateScheduleMock.mockReturnValue(schedule);
+    const read = (caps: string[], includeUpdateDetails = true) =>
+      buildGatewaySnapshot({
+        client: makeGatewayClient({ connId: "reader", clientId: "test", caps }),
+        includeUpdateDetails,
+        revisionProjector,
+      }).updateSchedule;
+
+    expect(read([])).toStrictEqual(legacy);
+    expect(read(["update-host-install"])).toStrictEqual(schedule);
+    expect(read(["update-host-install"], false)).toBeUndefined();
   });
 });
 
