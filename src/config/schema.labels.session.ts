@@ -58,6 +58,7 @@ export const SESSION_FIELD_LABELS: Record<string, string> = {
   "session.maintenance.resetArchiveRetention": "Session Reset Archive Retention",
   "session.maintenance.maxDiskBytes": "Session Max Disk Budget",
   "session.maintenance.highWaterBytes": "Session Disk High-water Target",
+  "session.maintenance.trajectoryMaxAge": "Session Trajectory Max Age",
   "session.maintenance.trajectoryMaxBytes": "Session Trajectory Byte Budget",
   "session.maintenance.trajectoryArchiveGuard": "Trajectory Archive Guard",
 };

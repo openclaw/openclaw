@@ -32,7 +32,7 @@ import {
 } from "./runtime-log.js";
 import {
   GLOBAL_MAX_BYTES,
-  RETENTION_MAX_AGE_MS,
+  TRAJECTORY_RUNTIME_RETENTION_MAX_AGE_MS,
   type TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
 import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
@@ -557,6 +557,10 @@ async function maintainLogs(
     }
   }
   const maxBytes = Math.max(1, Math.floor(policy.maxGlobalRuntimeBytes ?? GLOBAL_MAX_BYTES));
+  const maxAgeMs = Math.max(
+    1,
+    Math.floor(policy.maxAgeMs ?? TRAJECTORY_RUNTIME_RETENTION_MAX_AGE_MS),
+  );
   let deleted = 0;
   let deletedBytes = 0;
   let refresh = false;
@@ -579,7 +583,7 @@ async function maintainLogs(
           let needsBudget = false;
           for (const run of trajectoryLogRuns(log, encoding)) {
             if (selected.get(run.runId) === run.lastSeq) {
-              if (run.newest >= now - RETENTION_MAX_AGE_MS) {
+              if (run.newest >= now - maxAgeMs) {
                 if (!currentBudgetScans.has(database)) {
                   continue;
                 }
@@ -637,7 +641,7 @@ async function maintainLogs(
       const right = retentionOrder(b, encoding);
       return left < right ? -1 : left > right ? 1 : 0;
     })) {
-      if (run.newest >= now - RETENTION_MAX_AGE_MS && totalBytes <= maxBytes) {
+      if (run.newest >= now - maxAgeMs && totalBytes <= maxBytes) {
         break;
       }
       if (

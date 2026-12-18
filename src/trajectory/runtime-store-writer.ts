@@ -226,7 +226,11 @@ function buildSqliteTrajectoryRuntimeSink(
         "Trajectory archive guard requires per-agent SQLite stores. The shared store keeps ordinary trajectory retention.",
       );
     }
-    return { maxGlobalRuntimeBytes: policy.maxGlobalRuntimeBytes, trajectoryArchiveGuard: false };
+    return {
+      maxAgeMs: policy.maxAgeMs,
+      maxGlobalRuntimeBytes: policy.maxGlobalRuntimeBytes,
+      trajectoryArchiveGuard: false,
+    };
   };
   let pendingEvents = new Map<SerializedTrajectoryEvent, number>();
   let queuedBytes = 0;

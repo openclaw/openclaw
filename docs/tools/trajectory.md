@@ -186,12 +186,16 @@ or when the queue exceeds the rolling limit. A crash can lose recent events
 even after a turn finishes.
 
 Each session keeps the most recent 10 MiB of runtime events. Global cleanup runs
-on first use and hourly thereafter. It removes whole runs older than 14 days,
-then the oldest remaining runs until the total fits
+on first use and hourly thereafter. It removes whole runs older than
+`session.maintenance.trajectoryMaxAge` (14 days by default), then the oldest
+remaining runs until the total fits
 `session.maintenance.trajectoryMaxBytes` (512 MiB by default). The session
 that triggered cleanup uses its own rolling window. Limits count event bytes
 and line endings before compression. The rolling window uses UTF-8. Global
 cleanup uses the agent database's text encoding, including UTF-16 on older stores.
+Incognito capture applies both limits in the session memory actor on append,
+where the cutoff is read from the published config, so a changed value reaches
+existing recorders. PostgreSQL keeps its existing retention behavior.
 
 Pre-July 2026 `.trajectory.jsonl` and
 `.trajectory-path.json` sidecars are no longer read or followed. Existing files
