@@ -2,7 +2,9 @@ import { resolveChannelTtsVoiceDelivery } from "../channels/plugins/tts-capabili
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose } from "../globals.js";
 import { transcodeAudioBuffer } from "../media/audio-transcode.js";
+import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
+import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { truncateUtf16Safe } from "../utils.js";
 import { assertSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { normalizeSpeechText } from "./speech-text.js";
@@ -49,12 +51,16 @@ export async function textToSpeechCore(
     if (preferred) {
       const sourceExt = fileExtension.trim().toLowerCase().replace(/^\./, "");
       if (sourceExt !== preferred) {
-        const outcome = await transcodeAudioBuffer({
-          audioBuffer,
-          sourceExtension: sourceExt,
-          targetExtension: preferred,
-          signal: params.signal,
-        });
+        const outcome = await withCommandProcessScope(
+          () =>
+            transcodeAudioBuffer({
+              audioBuffer,
+              sourceExtension: sourceExt,
+              targetExtension: preferred,
+              signal: params.signal,
+            }),
+          params.signal,
+        );
         params.signal?.throwIfAborted();
         if (outcome.ok) {
           audioBuffer = outcome.buffer;
@@ -172,29 +178,34 @@ async function synthesizeSpeechInternal(
       }
 
       const target = resolveTtsSynthesisTarget(params.channel);
-      return await executeTtsProviderAttempts({
-        ...setup,
-        isTalk,
-        synthesisText,
-        providerOverrides: params.overrides?.providerOverrides,
-        timeoutMs: params.timeoutMs,
-        signal: params.signal,
-        target,
-        logLabel: "TTS",
-        selectOperation: ({ resolvedProvider }) => ({
-          kind: "ready",
-          synthesize: (request) => resolvedProvider.provider.synthesize(request),
-        }),
-        buildSuccess: ({ synthesis, ...metadata }) => ({
-          success: true,
-          ...metadata,
-          audioBuffer: synthesis.audioBuffer,
-          outputFormat: synthesis.outputFormat,
-          voiceCompatible: synthesis.voiceCompatible,
-          fileExtension: synthesis.fileExtension,
+      const run = (signal?: AbortSignal): Promise<TtsSynthesisResult> =>
+        executeTtsProviderAttempts({
+          ...setup,
+          isTalk,
+          synthesisText,
+          providerOverrides: params.overrides?.providerOverrides,
+          timeoutMs: params.timeoutMs,
+          signal,
           target,
-        }),
-      });
+          logLabel: "TTS",
+          selectOperation: ({ resolvedProvider }) => ({
+            kind: "ready",
+            synthesize: (request) => resolvedProvider.provider.synthesize(request),
+          }),
+          buildSuccess: ({ synthesis, ...metadata }) => ({
+            success: true,
+            ...metadata,
+            audioBuffer: synthesis.audioBuffer,
+            outputFormat: synthesis.outputFormat,
+            voiceCompatible: synthesis.voiceCompatible,
+            fileExtension: synthesis.fileExtension,
+            target,
+          }),
+        });
+      return await withCommandProcessScope(
+        () => (params.signal ? runWithTrackedCancellation(params.signal, run) : run()),
+        params.signal,
+      );
     },
   );
 }
