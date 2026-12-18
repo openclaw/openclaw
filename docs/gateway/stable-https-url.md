@@ -13,6 +13,8 @@ The result is `https://<host>.<tailnet>.ts.net`, reachable from permitted device
 
 If you need a public URL, use [Tailscale Funnel](/gateway/tailscale#public-internet-funnel-%2B-shared-password) instead. Funnel is public, and OpenClaw requires password auth for it.
 
+Using Headscale or your own HTTPS certificate? Follow [Headscale and external HTTPS](/gateway/tailscale#headscale-and-external-https) for a private reverse-proxy setup.
+
 ## Before you begin
 
 You need:
