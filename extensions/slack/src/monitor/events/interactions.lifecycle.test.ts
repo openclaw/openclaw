@@ -1,13 +1,26 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { describe, expect, it, vi } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getSlackRuntime } from "../../runtime.js";
+import { createMonitorTestContext } from "../monitor-context.test-support.js";
+import { createSlackRuntimeContextReader } from "../runtime-policy.js";
 import {
   getSlackInteractionMocks,
+  registerSlackInteractionEvents,
   setupInteractions,
   type DispatchPluginInteractiveHandlerResult,
 } from "./interactions.test-runtime.js";
-import { actionBody, button, plainText, singleButtonBlocks } from "./interactions.test-support.js";
+import {
+  actionBody,
+  button,
+  createContext,
+  plainText,
+  singleButtonBlocks,
+} from "./interactions.test-support.js";
 
 const {
   ack,
@@ -93,7 +106,13 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
-  it.each(["before start", "after start", "after retirement", "after delivery"] as const)(
+  it.each([
+    "before start",
+    "after logging reload",
+    "after start",
+    "after retirement",
+    "after delivery",
+  ] as const)(
     "limits private recovery to unstarted actions on the current installation (failure %s)",
     async (phase) => {
       const settled = createDeferred<Awaited<SessionEvent["settled"]>>();
@@ -103,11 +122,23 @@ describe("Slack interaction lifecycle", () => {
         accepted: Promise.resolve({ ok: true }),
         settled: settled.promise,
       });
-      const { app, ctx, getHandler } = setupInteractions();
+      const cfg = { channels: { slack: { groupPolicy: "open" as const } } };
+      setRuntimeConfigSnapshot(cfg, cfg);
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { ctx, app, getHandler } = createContext({ cfg });
+      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx);
+      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
+      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const tapped = await monitor.readRuntimeContext();
       await getHandler()({ ...interaction(), respond });
       expect(app.client.chat.update).toHaveBeenCalledOnce();
       expect(respond).not.toHaveBeenCalled();
-      ctx.isInstallationCurrent = () => phase !== "after retirement";
+      if (phase === "after logging reload") {
+        const reloaded = { ...cfg, logging: { level: "debug" as const } };
+        setRuntimeConfigSnapshot(reloaded, reloaded);
+        expect(tapped.isRuntimePolicyCurrent()).toBe(false);
+      }
+      monitor.isInstallationCurrent = () => phase !== "after retirement";
       settled.resolve({
         status: "failed",
         executionStarted: phase === "after start",
@@ -115,14 +146,16 @@ describe("Slack interaction lifecycle", () => {
         error: "Profile unavailable",
       });
       await settled.promise;
-      if (phase !== "before start") {
+      if (phase !== "before start" && phase !== "after logging reload") {
         expect(respond).not.toHaveBeenCalled();
       } else {
-        expect(respond).toHaveBeenCalledExactlyOnceWith({
-          text: "This action didn't reach the agent. Send your request as a message.",
-          response_type: "ephemeral",
-          replace_original: false,
-        });
+        await vi.waitFor(() =>
+          expect(respond).toHaveBeenCalledExactlyOnceWith({
+            text: "This action didn't reach the agent. Send your request as a message.",
+            response_type: "ephemeral",
+            replace_original: false,
+          }),
+        );
       }
       expect(app.client.chat.update).toHaveBeenCalledOnce();
     },
@@ -172,6 +205,26 @@ describe("Slack interaction lifecycle", () => {
     allowed = false;
     await expect(source?.reauthorize()).resolves.toBe(false);
   });
+
+  it.each(["C1", "*"])(
+    "limits profile outage checks to the matched Slack scope %s",
+    async (scope) => {
+      const channels = {
+        [scope]: { users: [], toolsBySender: { "name:Ada": { deny: ["edit"] } } },
+        C99: { users: [], toolsBySender: { "name:Cedar": { deny: ["read"] } } },
+      };
+      const { getHandler } = setupInteractions({
+        cfg: { channels: { slack: { channels } } },
+        channelsConfig: channels,
+        resolveUserName: async () => ({ error: new Error("Profile unavailable") }),
+      });
+      await getHandler()(interaction());
+      const source = captureInteraction.mock.calls[0]?.[2];
+      await expect(source?.reauthorize()).resolves.toEqual({
+        unavailableProfile: { conversationSenderKeys: ["name:Ada"] },
+      });
+    },
+  );
 
   it("drops an interaction when its policy retires during plugin dispatch", async () => {
     const { started, dispatch } = pauseDispatch();

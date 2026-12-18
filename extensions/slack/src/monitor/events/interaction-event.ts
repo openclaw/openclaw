@@ -1,6 +1,7 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { resolveSlackGroupToolSenderKeys } from "../../group-policy.js";
 import { getSlackRuntime } from "../../runtime.js";
 import { truncateSlackText } from "../../truncate.js";
 import type { SlackMessageEvent } from "../../types.js";
@@ -179,6 +180,22 @@ export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
 
 export type SlackInteractionCapture = ReturnType<typeof bindSlackInteractionCapture>;
 
+export function bindSlackInteractionPolicyReader(
+  ctx: SlackMonitorContext,
+  readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
+) {
+  const { accountId, installationIdentity } = ctx;
+  return async () => {
+    if (!ctx.isInstallationCurrent()) {
+      return undefined;
+    }
+    const current = await readRuntimeContext();
+    return current.accountId === accountId && current.installationIdentity === installationIdentity
+      ? current
+      : undefined;
+  };
+}
+
 function assertRegisteredInteractionOwner(
   system: PluginRuntime["system"],
 ): asserts system is PluginRuntime["system"] & ChannelInteractionBindingV1 {
@@ -210,7 +227,8 @@ async function captureSlackInteractionEventRoute(
   const { ctx, eventScope, senderId, senderName, channelType, channelName, threadTs, channelId } =
     source;
   const { agentId, sessionKey } = route;
-  const { accountId, installationIdentity } = ctx;
+  const { accountId } = ctx;
+  const readCurrent = bindSlackInteractionPolicyReader(ctx, readRuntimeContext);
   const teamId = eventScope?.teamId ?? ctx.teamId;
   const kind = channelType === "im" ? "user" : "channel";
   const id = source.sessionOnly ? undefined : kind === "user" ? senderId : channelId;
@@ -265,14 +283,8 @@ async function captureSlackInteractionEventRoute(
     const expectedTarget = await system.captureChannelInteractionTargetV1(agentId, sessionKey, {
       context,
       reauthorize: async () => {
-        if (!ctx.isInstallationCurrent()) {
-          return false;
-        }
-        const current = await readRuntimeContext();
-        if (
-          current.accountId !== accountId ||
-          current.installationIdentity !== installationIdentity
-        ) {
+        const current = await readCurrent();
+        if (!current) {
           return false;
         }
         const auth = await authorizeSlackSystemEventSender({
@@ -300,9 +312,13 @@ async function captureSlackInteractionEventRoute(
               conversationSenderKeys:
                 chatType === "direct"
                   ? []
-                  : Object.values(current.channelsConfig ?? {}).flatMap((room) =>
-                      Object.keys(room.toolsBySender ?? {}),
-                    ),
+                  : resolveSlackGroupToolSenderKeys({
+                      cfg: current.cfg,
+                      accountId,
+                      groupId: conversationId,
+                      groupSpace: teamId,
+                      groupChannel: channelName,
+                    }),
             },
           };
         }
@@ -326,7 +342,7 @@ export async function enqueueSlackInteractionEvent(
   route: SlackInteractionEventRoute,
   contextKey: string,
   log?: (message: string) => void,
-  onNotStarted?: () => void,
+  onNotStarted?: () => Promise<void>,
 ): Promise<boolean> {
   try {
     const receipt = getSlackRuntime().system.enqueueSessionEvent(
@@ -340,25 +356,29 @@ export async function enqueueSlackInteractionEvent(
     const accepted = await receipt.accepted;
     if (!accepted.ok) {
       log?.(`slack:interaction follow-up refused: ${accepted.error}`);
-      onNotStarted?.();
+      await onNotStarted?.();
       return false;
     }
-    void receipt.settled.then((outcome) => {
-      if (outcome.status !== "completed") {
-        log?.(`slack:interaction follow-up ${outcome.status}: ${outcome.error ?? "cancelled"}`);
-      }
-      if (
-        outcome.status === "failed" &&
-        !outcome.executionStarted &&
-        !outcome.delivered &&
-        !outcome.deliveryAttempted &&
-        !outcome.deliveryAmbiguous &&
-        !outcome.previouslyCommitted &&
-        !outcome.conversationResultCommitted
-      ) {
-        onNotStarted?.();
-      }
-    });
+    void receipt.settled
+      .then(async (outcome) => {
+        if (outcome.status !== "completed") {
+          log?.(`slack:interaction follow-up ${outcome.status}: ${outcome.error ?? "cancelled"}`);
+        }
+        if (
+          outcome.status === "failed" &&
+          !outcome.executionStarted &&
+          !outcome.delivered &&
+          !outcome.deliveryAttempted &&
+          !outcome.deliveryAmbiguous &&
+          !outcome.previouslyCommitted &&
+          !outcome.conversationResultCommitted
+        ) {
+          await onNotStarted?.();
+        }
+      })
+      .catch(() => {
+        log?.("slack:interaction could not report follow-up status");
+      });
     return true;
   } catch (error) {
     log?.(`slack:interaction follow-up refused: ${String(error)}`);

@@ -43,7 +43,11 @@ import { resolveSlackInteractionEventScope } from "../event-scope.js";
 import { resolveSlackSenderAuthentication } from "../ingress.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { escapeSlackMrkdwn } from "../mrkdwn.js";
-import { enqueueSlackInteractionEvent, type SlackInteractionCapture } from "./interaction-event.js";
+import {
+  bindSlackInteractionPolicyReader,
+  enqueueSlackInteractionEvent,
+  type SlackInteractionCapture,
+} from "./interaction-event.js";
 import { deliverSlackAgentButtonTap } from "./interactions.agent-button.js";
 import { resolveSlackPluginApprovalSender } from "./interactions.approval-sender.js";
 import {
@@ -684,14 +688,19 @@ export function registerSlackBlockActionHandler(params: {
       parsed.actionId,
       normalizeOptionalString(parsed.typedActionWithText.action_ts) ?? parsed.typedBody.trigger_id,
     ].filter(Boolean);
+    const readCurrent = bindSlackInteractionPolicyReader(
+      runtimeContext,
+      params.ctx.readRuntimeContext,
+    );
     const accepted = await enqueueSlackInteractionEvent(
       eventPayload,
       route,
       contextParts.join(":"),
       runtimeContext.runtime.log,
-      () => {
-        if (runtimeContext.isInstallationCurrent() && runtimeContext.isRuntimePolicyCurrent()) {
-          void reportRefusal();
+      async () => {
+        const current = await readCurrent();
+        if (current && runtimeContext.isInstallationCurrent() && current.isRuntimePolicyCurrent()) {
+          await reportRefusal();
         }
       },
     );

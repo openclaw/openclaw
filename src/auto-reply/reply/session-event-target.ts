@@ -669,6 +669,11 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
     throw new Error("Channel interaction lost its agent or provider before execution");
   }
   const config = getSessionEventRuntimeConfig();
+  const elevated = (ctx: RuntimeMsgContext) =>
+    resolveElevatedPermissions({ cfg: config, agentId, ctx, provider }).allowed;
+  const elevatedChanged =
+    context.SenderName !== refreshed.senderName &&
+    elevated(context) !== elevated({ ...context, SenderName: refreshed.senderName });
   const policies = (senderName?: string) => {
     const ctx = { ...context, SenderName: senderName };
     return {
@@ -678,12 +683,11 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
         agentId,
       }),
       conversation: resolveInboundConversationToolPolicy({ ctx, config }),
-      elevated: resolveElevatedPermissions({ cfg: config, agentId, ctx, provider }).allowed,
     };
   };
   const current = policies(refreshed.senderName);
   if (!refreshed.unavailableProfile) {
-    return !isDeepStrictEqual(current, policies(context.SenderName));
+    return elevatedChanged || !isDeepStrictEqual(current, policies(context.SenderName));
   }
   const agent = resolveAgentConfig(config, agentId);
   const keys = [
@@ -701,12 +705,13 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
       names.add(parsed.value);
     }
   }
-  for (const name of names) {
-    if (!isDeepStrictEqual(current, policies(name))) {
-      throw new Error(
-        "OpenClaw couldn't confirm the sender's tool policy. Try the interaction again.",
-      );
-    }
+  if (
+    elevatedChanged ||
+    Array.from(names).some((name) => !isDeepStrictEqual(current, policies(name)))
+  ) {
+    throw new Error(
+      "OpenClaw couldn't confirm the sender's tool policy. Try the interaction again.",
+    );
   }
   return false;
 }

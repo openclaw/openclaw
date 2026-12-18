@@ -135,6 +135,10 @@ export function resolveSlackGroupRequireMention(params: ChannelGroupContext): bo
   return resolveScopeRequireMention(resolveSlackGroupPolicyScope(params));
 }
 
+export function resolveSlackGroupToolSenderKeys(params: ChannelGroupContext): string[] {
+  return Object.keys(resolveSlackGroupPolicyScope(params).entry?.toolsBySender ?? {});
+}
+
 export function resolveSlackGroupToolPolicy(
   params: ChannelGroupContext,
 ): GroupToolPolicyConfig | undefined {

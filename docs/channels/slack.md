@@ -31,15 +31,16 @@ Slack support covers DMs and channels via Slack app integrations. Default transp
 
 ## Interaction permissions
 
-When a button, shortcut, or modal starts an agent turn, OpenClaw applies the
-[sender's tool policy](/gateway/config-tools/tool-policy#tools.toolsbysender)
-to the person who used the control. This also applies when the interaction
-runs in a shared session or selects a message written by someone else. OpenClaw
-checks access again before queued work starts.
+OpenClaw applies the [sender's tool policy](/gateway/config-tools/tool-policy#tools.toolsbysender)
+to the person who uses a button, shortcut, or modal. This applies even in
+a shared session or when you select someone else's message.
 
-If Slack can't load your profile, OpenClaw can still apply tool rules that
-match your Slack user ID. OpenClaw stops the request if it can't confirm
-your tool permissions, including [elevated access](/tools/elevated).
+Reply buttons created by the agent follow the same checks as a Slack
+message from you. For other buttons, shortcuts, and modals that queue an
+agent turn, OpenClaw rechecks access and refreshes your Slack profile
+before the turn starts. If Slack can't load your profile, rules that match
+your user ID can still apply. If OpenClaw can't confirm your tool permissions,
+including [elevated access](/tools/elevated), it stops the request.
 Try again when Slack can load your profile.
 
 A checkmark on a button means OpenClaw accepted the request. If the agent

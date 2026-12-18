@@ -239,7 +239,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                   "*": { deny: ["write"] },
                 },
               },
-              "team:T1:channel:C99": { tools: { deny: ["exec"] } },
+              "team:T1:channel:C99": {
+                tools: { deny: ["exec"] },
+                toolsBySender: { "name:Cedar": { deny: ["read"] } },
+              },
             },
           },
         },
@@ -624,6 +627,24 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const missing = await capture(main, "U4");
       profiles.delete("U4");
       await expect(missing().settled).resolves.toMatchObject(stopped);
+
+      config = {
+        ...config,
+        tools: {
+          ...config.tools,
+          toolsBySender: { ...config.tools?.toolsBySender, "name:Cedar": { deny: ["read"] } },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const idOnly = await capture(main, "U1");
+      profiles.delete("U1");
+      await expectCompleted(idOnly(), "ID rules mask a hypothetical name during a profile outage");
+      expect(starts.at(-1)).toMatchObject({
+        sender: "U1",
+        name: undefined,
+        elevated: false,
+        tools: ["write", "web_search"],
+      });
 
       profiles.set("U1", "Cedar");
       const elevated = await capture(main, "U1");
