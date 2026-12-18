@@ -41,6 +41,11 @@ How it maps:
 - `browser screenshot` captures pixels (full page, element, or labeled refs).
   Attached-browser workspace artifacts keep the normalized image's extension;
   a PNG request can produce a `.jpg` artifact when normalization converts it to JPEG.
+  Saved screenshots are bounded so they can be attached and sent: a capture
+  over 2000 px on a side or over 5 MB, including a full-page capture above
+  25 MP, is saved as a downscaled JPEG instead of the original file. A capture
+  above 64 MP is refused with its size; take a viewport or element screenshot
+  of the part you need instead.
   When a viewport screenshot reaches the model at a different size than the
   viewport, the result says how to scale image positions to `clickCoords`
   viewport coordinates. Full-page, element and pinch-zoomed captures carry no
