@@ -1260,7 +1260,7 @@ describe("package release conversion", () => {
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
     { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
-    { releaseAware: true, runtime: "node", gitChannel: "beta" as const },
+    { releaseAware: true, runtime: "node", gitChannel: "beta" as const, restart: false },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
   ])(
     "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel)",
@@ -1272,6 +1272,7 @@ describe("package release conversion", () => {
       build,
       nodeOnly,
       gitChannel,
+      restart,
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
@@ -1445,6 +1446,7 @@ if (process.argv[2] !== 'install') {
           runningVersion,
           channel: "stable",
           requestedChannel: gitChannel,
+          restart,
           node: runner,
           ...(adopt ? { tag: `file:${frontend}` } : {}),
         });
@@ -1521,7 +1523,9 @@ if (process.argv[2] !== 'install') {
           }
         }
         if (gitChannel) {
-          expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
+          expect(serviceConversion.stageReleaseService).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ preferPatchedNode: restart ?? true }),
+          );
           expect(
             await fs.readFile(path.join(runningRoot, ".git", "openclaw-launcher"), "utf8"),
           ).toBe(`${path.join(prefix, "openclaw-launcher.mjs")}\n`);

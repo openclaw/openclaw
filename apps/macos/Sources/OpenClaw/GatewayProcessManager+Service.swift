@@ -178,6 +178,7 @@ extension GatewayProcessManager {
         if GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty == true {
             return try self.serviceCLIForResume()
         }
+        if GatewayLaunchAgentManager.installedServiceCLI()?.selectsRelease == true { return nil }
         return try self.retainedServiceIntent()
     }
 
@@ -265,7 +266,18 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: "Gateway service or runtime selection changed while updating; retry.")
         }
         guard let cli = update.cli else { return }
-        self.retainedServiceCLI = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
-            cli, runtime: runtime, stateDirectory: AppProfile.current.stateDirectoryURL())
+        let state = AppProfile.current.stateDirectoryURL()
+        let resume = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
+            cli, runtime: runtime, stateDirectory: state)
+        if resume.selectsRelease {
+            guard !resume.matchesBundledRuntime(runtime) else { return }
+            let previous = try GatewayLaunchAgentManager.resumedServiceCLI(resume)
+            guard previous.usesBundledPackage(stateDirectory: state),
+                  let replacement = StaleGatewayServiceReplacement.replacing(previous, with: runtime)
+            else { throw GatewayHostingError(message: Installation.ownershipFailure) }
+            _ = try await replacement.publish()
+            return
+        }
+        self.retainedServiceCLI = resume
     }
 }

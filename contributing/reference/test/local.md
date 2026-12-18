@@ -212,7 +212,7 @@ contracts and direct-entrypoint lanes retain their declared runtime. A standalon
 wrapper with `CI` set to a nonempty value other than `false` defaults tests to Node
 unless runtime policy selects Bun. CI Bun tests use the workflow-provisioned
 `bun` on `PATH` and verify its revision, unless `OPENCLAW_BUN_PATH` supplies it.
-See [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection).
+See [CI runtime selection](../../ci/pipeline.md#test-runtime-selection).
 
 CI formatting always gates on oxfmt and checks that pinned Bun identifies the same
 files needing formatting, even when a format override is set. CI lint continues
@@ -315,7 +315,7 @@ Same-config serial runs without scheduler assignment, explicit isolated cache pa
 watch runs, and Windows retain their existing cache ownership. Concurrent invocations
 still need separate cache roots.
 
-Run `pnpm ui:check-performance` after a build to check startup assets and report [Control UI transfer sizes](https://docs.openclaw.ai/ci/pipeline#control-ui-assets).
+Run `pnpm ui:check-performance` after a build to check startup assets and report [Control UI transfer sizes](../../ci/pipeline.md#control-ui-assets).
 
 ### Source tests and subprocess builds
 

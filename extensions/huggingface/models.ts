@@ -6,10 +6,15 @@ import {
   readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
+  resolveOpenAICompatibleModelDefaults,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
+import {
+  buildManifestModelProviderConfig,
+  normalizeOpenRouterModelReasoning,
+} from "openclaw/plugin-sdk/provider-catalog-shared";
 import { resolveDefaultModelMaxTokens } from "openclaw/plugin-sdk/provider-model-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-types";
+import { resolveEffortThinkingProfile } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
@@ -45,6 +50,7 @@ type HFModelEntry = {
     context_length?: number;
     max_completion_tokens?: number;
     supports_tools?: boolean;
+    supported_parameters?: string[];
   }>;
 };
 
@@ -64,6 +70,32 @@ function routeLimit(routes: readonly unknown[], key: "context_length" | "max_com
     }
   }
   return limit;
+}
+
+function listedThinking(
+  entry: HFModelEntry,
+  defaults: NonNullable<ReturnType<typeof resolveOpenAICompatibleModelDefaults>>,
+) {
+  const profile = normalizeOpenRouterModelReasoning(entry.reasoning);
+  const efforts = profile?.compat?.supportedReasoningEfforts;
+  if (!profile || !efforts) {
+    return { compat: defaults.compat, thinkingLevelMap: defaults.thinkingLevelMap };
+  }
+  const accepted = resolveEffortThinkingProfile(efforts);
+  const levels = accepted?.levels
+    .map(({ id }) => id)
+    .filter((id) => id !== "off" || profile.thinkingLevelMap?.off !== null);
+  const preferred = readLiveModelCatalogStringField(entry.reasoning, "default_effort");
+  return {
+    thinkingLevelMap: profile.thinkingLevelMap,
+    compat: {
+      ...defaults.compat,
+      ...profile.compat,
+      thinkingLevels: levels,
+      defaultThinkingLevel:
+        levels?.find((level) => level === preferred) ?? accepted?.defaultLevel ?? undefined,
+    },
+  };
 }
 
 function displayNameFromApiEntry(entry: HFModelEntry): string {
@@ -154,12 +186,25 @@ export async function discoverHuggingfaceModels(
           : [];
         const servedContextWindow = routeLimit(providers, "context_length");
         const maxCompletionTokens = routeLimit(providers, "max_completion_tokens");
+        const defaults =
+          evidence.inference?.chat === false ? undefined : resolveOpenAICompatibleModelDefaults(id);
+        const reasoning = defaults
+          ? evidence.reasoning &&
+            entry.reasoning !== null &&
+            !providers.some(
+              (provider) =>
+                Array.isArray(provider?.supported_parameters) &&
+                !provider.supported_parameters.includes("reasoning_effort"),
+            )
+          : entry.reasoning !== undefined && entry.reasoning !== null;
         const model: ModelDefinitionConfig = catalogById.get(id) ?? {
           id,
           name: displayNameFromApiEntry(entry),
-          reasoning: entry.reasoning !== undefined && entry.reasoning !== null,
-          input:
-            Array.isArray(modalities) && modalities.includes("image")
+          reasoning,
+          ...(reasoning && defaults ? listedThinking(entry, defaults) : {}),
+          input: defaults
+            ? evidence.input
+            : Array.isArray(modalities) && modalities.includes("image")
               ? ["text", "image"]
               : ["text"],
           cost: HUGGINGFACE_DEFAULT_COST,

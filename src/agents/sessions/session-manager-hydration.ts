@@ -217,7 +217,7 @@ export class SessionManagerHydration extends SessionManagerCore {
       );
     };
     if (cohort && hydration.readCohort) {
-      await hydration.readCohort(cohort.selection, publish);
+      await hydration.readCohort(cohort.selection, publish, cohort.readBeforeWriteSettlement);
     } else {
       publish(
         await hydration.read().catch((error: unknown) => {
@@ -233,9 +233,14 @@ export class SessionManagerHydration extends SessionManagerCore {
     selection: NonNullable<SessionEntryCohortRequest["transcript"]>,
     consume: (prepared: PreparedSessionTranscriptReload, assertView: () => void) => void,
     signal?: AbortSignal,
+    readBeforeWriteSettlement?: boolean,
   ): Promise<boolean> {
     return this.persistenceTarget && this.boundedContextLimits
-      ? this.hydrateSessionTarget(this.persistenceTarget, { selection, consume }, signal)
+      ? this.hydrateSessionTarget(
+          this.persistenceTarget,
+          { selection, consume, readBeforeWriteSettlement },
+          signal,
+        )
       : Promise.resolve(false);
   }
 

@@ -284,7 +284,7 @@ Notes on the example:
 
 ### Trigger contract
 
-The script must return `{ fire, message?, state? }`. The previous state is frozen `trigger.state`; stream gates also get `trigger.streamBatch`. Return a new `state` (max 16 KB) to save it. A firing `message` is appended to the system-event text or agent-turn message and should be self-contained. `once: true` disables the watcher after its first successful fired run. If required delivery fails, the watcher stays armed with its previous state.
+Return `{ fire, message?, state?, checks? }`. Use [checks](/automation/cron-jobs/delivery#owner-conversation-repair) to request repair or verify recovery even with `fire: false`. The previous state is frozen `trigger.state`; stream gates also get `trigger.streamBatch`. Return a new `state` (max 16 KB) to save it. A firing `message` is appended to the system-event text or agent-turn message and should be self-contained. `once: true` disables the watcher after its first successful fired run. If required delivery fails, the watcher stays armed with its previous state.
 
 - `fire: false` saves state and reschedules without run history. If a fired payload fails, its returned `state` is **not** saved, so the next check can fire again; keep scripts read-only and put actions in the payload.
 - Trigger schedules have a 30-second minimum interval. Each evaluation has a 30-second budget and up to 5 tool calls. Up to three conditions evaluate at once; others queue by due time. Scheduled checks do not use run slots; only a fired payload does. A check started by a manual or stream run, or for a job with a script payload, takes a run slot first.
