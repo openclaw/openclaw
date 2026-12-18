@@ -495,6 +495,8 @@ it.each(["notification", "verification"])(
     const admission = captureChatOutboxAdmission(host, host.sessionKey, "main");
     expect(admitStoredChatComposerQueueItemResult(host, admission, item)).toBe("admitted");
     const owner = chatOutboxOwner(host);
+    const stored = expectDefined(owner.locate(host, item.id)?.item, "admitted input");
+    const source = owner.keep(host, admission.scope, { ...stored, attachments: item.attachments });
     let changed = false;
     const stop = subscribeStoredChatOutboxChanges(() => {
       const current = owner.locate(host, item.id)?.item;
@@ -528,7 +530,7 @@ it.each(["notification", "verification"])(
     }
     const remove = vi.spyOn(payloadStore, "removeOutboxPayloads");
     try {
-      expect(await prepareQueuedChatPayload(host, item, host.sessionKey)).toBe("pending");
+      expect(await prepareQueuedChatPayload(host, source, host.sessionKey)).toBe("pending");
       const retained = expectDefined(owner.locate(host, item.id)?.item, "replacement input");
       const reference = expectDefined(retained.attachmentPayload, "replacement payload");
       expect(retained.text).toBe(
