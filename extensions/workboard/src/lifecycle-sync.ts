@@ -76,6 +76,7 @@ type WorkboardLifecycleSweep = {
 type WorkboardLifecycleSessionReadOptions = {
   sessionKey: string;
   sweep?: WorkboardLifecycleSweep;
+  isCurrent?: () => boolean;
 };
 
 type WorkboardLifecycleSessionReader = (
@@ -135,15 +136,18 @@ async function syncWorkboardLifecycleEvent(params: {
   onMatched?: WorkboardLifecycleMatchHandler;
   isCurrent?: () => boolean;
 }): Promise<{ cards: readonly WorkboardCard[]; count: number }> {
+  if (params.isCurrent?.() === false) {
+    return { cards: [], count: 0 };
+  }
   const cards = (await params.store.list()).filter(
     (card) => !card.metadata?.archivedAt && workboardCardMatchesLifecycleLink(card, params.source),
   );
-  if (params.isCurrent && !params.isCurrent()) {
+  if (params.isCurrent?.() === false) {
     return { cards: [], count: 0 };
   }
   const updates = Promise.all(
-    cards.map(async (card) => {
-      return await params.store.syncLifecycle(card.id, {
+    cards.map((card) => {
+      const projection = {
         ...LIFECYCLE_TARGETS[params.observation.state],
         sourceUpdatedAt: params.observation.sourceUpdatedAt,
         stale: params.observation.stale,
@@ -159,7 +163,8 @@ async function syncWorkboardLifecycleEvent(params: {
               },
             }
           : {}),
-      });
+      };
+      return params.store.syncLifecycle(card.id, projection, params.isCurrent);
     }),
   );
   await Promise.all([
@@ -318,8 +323,10 @@ export async function readWorkboardLifecycleSessions(
   },
   options: WorkboardLifecycleSessionReadOptions,
 ): Promise<WorkboardLifecycleSessionSnapshot> {
-  if (!(await gateway.isAvailable())) {
-    return { sessions: [], complete: false };
+  const { isCurrent = () => true } = options;
+  const incomplete = { sessions: [], complete: false };
+  if (!isCurrent() || !(await gateway.isAvailable()) || !isCurrent()) {
+    return incomplete;
   }
   if (parseAgentSessionKey(options.sessionKey)) {
     const payload = await gateway.request(
@@ -327,6 +334,9 @@ export async function readWorkboardLifecycleSessions(
       { key: options.sessionKey, includeDerivedTitles: false, includeLastMessage: false },
       { scopes: ["operator.read"] },
     );
+    if (!isCurrent()) {
+      return incomplete;
+    }
     if (!isRecord(payload) || (payload.session !== null && !isRecord(payload.session))) {
       throw new Error("sessions.describe returned an invalid lifecycle snapshot");
     }
@@ -349,12 +359,17 @@ export async function readWorkboardLifecycleSessions(
         });
       });
     const sessions: WorkboardLifecycleSession[] = [];
-    for (const agentId of await sweep.agentIds) {
+    const agentIds = await sweep.agentIds;
+    if (!isCurrent()) {
+      return incomplete;
+    }
+    for (const agentId of agentIds) {
       const exact = await readWorkboardLifecycleSessions(gateway, {
         sessionKey: `agent:${agentId}:${options.sessionKey}`,
+        isCurrent,
       });
-      if (!exact.complete) {
-        return { sessions: [], complete: false };
+      if (!exact.complete || !isCurrent()) {
+        return incomplete;
       }
       sessions.push(...exact.sessions);
     }
@@ -363,6 +378,9 @@ export async function readWorkboardLifecycleSessions(
   let includeUnknown = false;
   if (options.sessionKey === "unknown") {
     const agentsPayload = await gateway.request("agents.list", {}, { scopes: ["operator.read"] });
+    if (!isCurrent()) {
+      return incomplete;
+    }
     if (!isRecord(agentsPayload) || typeof agentsPayload.selectionRequired !== "boolean") {
       throw new Error("agents.list returned an invalid ownership snapshot");
     }
@@ -382,6 +400,9 @@ export async function readWorkboardLifecycleSessions(
     },
     { scopes: ["operator.read"] },
   );
+  if (!isCurrent()) {
+    return incomplete;
+  }
   if (!isRecord(payload) || !Array.isArray(payload.sessions)) {
     throw new Error("sessions.list returned an invalid lifecycle snapshot");
   }
@@ -412,6 +433,7 @@ export function createWorkboardLifecycleService(params: {
   const cleanupWorktrees = async (
     cards: readonly WorkboardCard[],
     warn: (message: string) => void,
+    isCurrent: () => boolean,
   ) => {
     if (!params.worktrees) {
       return;
@@ -422,6 +444,9 @@ export function createWorkboardLifecycleService(params: {
     const batch = rotated.slice(0, WORKBOARD_WORKTREE_CLEANUP_SWEEP_LIMIT);
     cleanupCursor = candidates.length === 0 ? 0 : (start + batch.length) % candidates.length;
     for (const card of batch) {
+      if (!isCurrent()) {
+        break;
+      }
       try {
         await cleanupWorkboardCardWorktree({
           store: params.store,
@@ -473,18 +498,23 @@ export function createWorkboardLifecycleService(params: {
     },
     start(ctx) {
       const owner = ++generation;
+      const isCurrent = () =>
+        generation === owner && workboardLifecycleGatewayState.onRunSettled === handleRunSettled;
       const readSessions = AsyncResource.bind(params.readSessions);
       let begun = false;
       const onMatched: WorkboardLifecycleMatchHandler = async (input) => {
-        if (generation === owner) {
+        if (isCurrent()) {
           await params.onMatched?.(input);
         }
       };
       const reconcile = async () => {
         try {
           await params.store.runOperation(async () => {
+            if (!isCurrent()) {
+              return;
+            }
             let cards = await params.store.list();
-            if (generation !== owner) {
+            if (!isCurrent()) {
               return;
             }
             const cardsByKey = new Map<string, WorkboardCard[]>();
@@ -499,14 +529,20 @@ export function createWorkboardLifecycleService(params: {
               cardsByKey.set(key, group);
             }
             for (const [sessionKey, linkedCards] of cardsByKey) {
+              if (!isCurrent()) {
+                return;
+              }
               try {
-                const snapshot = await readSessions({ sessionKey, sweep });
+                const snapshot = await readSessions({ sessionKey, sweep, isCurrent });
                 if (!snapshot.complete) {
                   continue;
                 }
                 const store = params.store;
                 const sessions = snapshot.sessions;
                 for (const card of linkedCards) {
+                  if (!isCurrent()) {
+                    return;
+                  }
                   const lookupKey = workboardCardSessionLookupKey(card);
                   const candidates = lookupKey.startsWith("subagent:workboard-")
                     ? sessions.filter((entry) => entry.key.endsWith(`:${lookupKey}`))
@@ -533,67 +569,65 @@ export function createWorkboardLifecycleService(params: {
                     if (isWorkboardCardStarting(store, card.id)) {
                       continue;
                     }
-                    await store.failPreparedLaunch(card.id, {
+                    const failure = {
                       expectedLaunch: launch,
                       reason:
                         "Gateway did not accept the prepared Workboard session before restart.",
                       failedAt: now,
-                    });
+                    };
+                    await store.failPreparedLaunch(card.id, failure, isCurrent);
                     continue;
                   }
                   if (!session) {
                     continue;
                   }
                   const observation = lifecycleFromSession(session, now);
+                  const projection = {
+                    ...LIFECYCLE_TARGETS[observation.state],
+                    sourceUpdatedAt: observation.sourceUpdatedAt,
+                    stale: observation.stale,
+                    now,
+                    association: {
+                      ...(cardSessionKey(card) ? { expectedSessionKey: cardSessionKey(card) } : {}),
+                      ...(cardRunId(card) ? { expectedRunId: cardRunId(card) } : {}),
+                      sessionKey: session.key,
+                      ...(preparedAcceptanceAt === undefined
+                        ? {}
+                        : { acceptedAt: preparedAcceptanceAt }),
+                    },
+                  };
+                  const updated = await store.syncLifecycle(card.id, projection, isCurrent);
                   if (
-                    await store.syncLifecycle(card.id, {
-                      ...LIFECYCLE_TARGETS[observation.state],
-                      sourceUpdatedAt: observation.sourceUpdatedAt,
-                      stale: observation.stale,
-                      now,
-                      association: {
-                        ...(cardSessionKey(card)
-                          ? { expectedSessionKey: cardSessionKey(card) }
-                          : {}),
-                        ...(cardRunId(card) ? { expectedRunId: cardRunId(card) } : {}),
-                        sessionKey: session.key,
-                        ...(preparedAcceptanceAt === undefined
-                          ? {}
-                          : { acceptedAt: preparedAcceptanceAt }),
-                      },
-                    })
+                    updated &&
+                    (observation.state === "succeeded" || observation.state === "failed")
                   ) {
-                    if (observation.state === "succeeded" || observation.state === "failed") {
-                      await onMatched({ cards: [card], sessionKey: session.key });
-                    }
+                    await onMatched({ cards: [card], sessionKey: session.key });
                   }
                 }
               } catch (error) {
-                if (generation === owner) {
+                if (isCurrent()) {
                   ctx.logger.warn(`workboard lifecycle sync failed: ${String(error)}`);
                 }
               }
             }
-            if (cardsByKey.size > 0) {
+            if (cardsByKey.size > 0 && isCurrent()) {
               cards = await params.store.list();
             }
-            if (generation === owner) {
-              await cleanupWorktrees(cards, (message) => ctx.logger.warn(message));
+            if (isCurrent()) {
+              await cleanupWorktrees(cards, (message) => ctx.logger.warn(message), isCurrent);
             }
           });
         } catch (error) {
-          if (generation === owner) {
+          if (isCurrent()) {
             ctx.logger.warn(`workboard lifecycle recovery failed: ${String(error)}`);
           }
         } finally {
-          if (generation === owner) {
+          if (isCurrent()) {
             timer = setTimeout(() => void reconcile(), WORKBOARD_LIFECYCLE_SWEEP_MS);
             timer.unref?.();
           }
         }
       };
-      const isCurrent = () =>
-        generation === owner && workboardLifecycleGatewayState.onRunSettled === handleRunSettled;
       handleRunSettled = AsyncResource.bind(async (event) => {
         if (!isCurrent()) {
           return;
@@ -604,7 +638,7 @@ export function createWorkboardLifecycleService(params: {
       });
       workboardLifecycleGatewayState.onRunSettled = handleRunSettled;
       begin = () => {
-        if (generation !== owner || begun) {
+        if (!isCurrent() || begun) {
           return;
         }
         begun = true;

@@ -124,5 +124,13 @@ export function createWorkboardSqliteTestStore(options: WorkboardSqliteTestOptio
 
 export function sqliteTestAuxStores(stores: WorkboardSqliteTestStores) {
   const { boards, sessionsBoard, subscriptions, attachments, ready, readWriteToken } = stores;
-  return { boards, sessionsBoard, subscriptions, attachments, ready, readWriteToken };
+  return {
+    boards,
+    sessionsBoard,
+    subscriptions,
+    attachments,
+    ready,
+    readWriteToken,
+    runWithWriteAuthority: stores.runWithWriteAuthority,
+  };
 }
