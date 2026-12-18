@@ -109,7 +109,7 @@ export interface SealOptions {
   recipientEncryptionPublicKey: string;
   ts?: number;
   rng?: (length: number) => Uint8Array;
-  /** Version 2 binds the signed header into AES-GCM; receivers accept both versions. */
+  /** Defaults to 2, which binds the signed header into AES-GCM. Receivers still open version 1. */
   version?: UnsignedEnvelope["v"];
 }
 
@@ -152,7 +152,7 @@ export function seal(options: SealOptions): Envelope {
     throw new MalformedError("rng returned invalid nonce");
   }
   const header = {
-    v: options.version ?? 1,
+    v: options.version ?? 2,
     id: options.id,
     from: options.from,
     to: options.to,

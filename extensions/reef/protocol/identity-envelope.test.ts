@@ -111,7 +111,7 @@ describe("envelope", () => {
   it("verifies every signed field before acting on it", async () => {
     const open = opener();
     const mutations: Array<Parameters<typeof openClaimed>[0]["envelope"]> = [
-      { ...envelope, v: 2 },
+      { ...envelope, v: 1 },
       { ...envelope, id: `${envelope.id.slice(0, -1)}1` },
       { ...envelope, from: "mallory#1" },
       { ...envelope, to: "mallory#1" },
@@ -175,16 +175,16 @@ describe("envelope", () => {
     await expect(open({ envelope: { ...envelope, ...fields } })).rejects.toBeInstanceOf(error);
   });
 
-  it("opens envelope v2 and still opens v1", async () => {
-    const v2 = seal({ ...sealOptions, version: 2 });
-    expect([envelope.v, v2.v]).toEqual([1, 2]);
-    await expect(opener()({ envelope: v2 })).resolves.toEqual(claimed(defaultBody));
+  it("seals envelope v2 and still opens v1 from an older release", async () => {
+    const v1 = seal({ ...sealOptions, version: 1 });
+    expect([envelope.v, v1.v]).toEqual([2, 1]);
     await expect(opener()()).resolves.toEqual(claimed(defaultBody));
+    await expect(opener()({ envelope: v1 })).resolves.toEqual(claimed(defaultBody));
   });
 
   it("refuses a v2 ciphertext re-signed by another friend", async () => {
     const carol = generateIdentity();
-    const { sig: _sig, ...sealed } = seal({ ...sealOptions, version: 2 });
+    const { sig: _sig, ...sealed } = envelope;
     const unsigned = { ...sealed, id: replyTo, from: "carol#1", ts: now + 1 };
     const resigned = {
       ...unsigned,
