@@ -302,7 +302,7 @@ it.each(["plugin-bindings", "public-ids"])(
     const speech = resource(name, {
       extends: "openclaw/base",
       appliesTo: { providers: ["gradium"], runtimes: ["embedded"], tasks: ["speech-synthesis"] },
-      spec: speechSpec(synthesis),
+      spec: speechSpec({ ...synthesis, outputFormat: "wav" }),
     });
     files.set(
       new URL("extensions/gradium/model-profiles/speech.yml", root).href,

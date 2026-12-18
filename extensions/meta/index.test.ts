@@ -183,6 +183,8 @@ describe("meta provider", () => {
     [CATALOG_CAP_MODEL_ID, 0, 131072, undefined, undefined],
     ["muse-wonder-1.0", 4096, 4096, "off", "minimal"],
     ["muse-wonder-1.0", 4096, 4096, "max", "max"],
+    ["muse-spark-1.2", 4096, 4096, "high", "high"],
+    ["muse-spark-1.2", 4096, 4096, "off", "minimal"],
   ] as const)(
     "sends %s with cap %s (wire %s), reasoning %s (wire %s)",
     async (modelId, cap, expectedCap, level, effort) => {
