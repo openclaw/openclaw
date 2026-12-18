@@ -69,7 +69,7 @@ export function registerCronRepairCases(
         (error: unknown) => ({ error }),
       );
     };
-    const publicOutcome = createDeferred<{ error?: unknown }>();
+    const publicOutcome = createDeferred<{ result?: EmbeddedAgentRunResult; error?: unknown }>();
     const publicRunId = "public-cron-repair-provenance";
     const { request, run } = await startCronClient();
     await prepareGatewayReplyRuntimeForTest({ force: true });
@@ -112,8 +112,9 @@ export function registerCronRepairCases(
         idempotencyKey: publicRunId,
       });
       expect(forged.ok).toBe(true);
-      const control = await withinTest(publicOutcome.promise, signal);
-      expect(control.error).toMatchObject({ message: "CLI backend returned an empty response." });
+      expect(await withinTest(publicOutcome.promise, signal)).toMatchObject({
+        result: { meta: { error: { kind: "incomplete_turn" } } },
+      });
 
       cronIsolatedRun.mockResolvedValue({ status: "error", error: "temporary upstream outage" });
       const repairJob = makeCronJob("silent repair", {

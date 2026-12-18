@@ -411,6 +411,12 @@ module.exports = { id: "harness-fixture", register() {} };`,
   });
 
   it.each([
+    {
+      modelId: "native-media",
+      runtime: "pin-native",
+      declinesRoute: false,
+      errors: ["doesn't support chat"],
+    },
     { modelId: "native-only", runtime: "pin-native", declinesRoute: false, errors: [] },
     {
       modelId: "native-only",
@@ -452,6 +458,7 @@ module.exports = { id: "harness-fixture", register() {} };`,
       )}),
       runAttempt: async () => ({ ok: false, error: "unused" }),
       loadModelCatalog: async () => [
+        { id:"native-media",name:"Native audio",provider:"pin-alpha",nativeRuntime:${JSON.stringify(id)},inference:{chat:false} },
         { id: "native-only", name: "Native only", provider: "pin-alpha", nativeRuntime: ${JSON.stringify(id)} },
       ],
     });
@@ -479,7 +486,7 @@ module.exports = { id: "harness-fixture", register() {} };`,
         });
 
         expect(result).toEqual({
-          refsChecked: 1,
+          refsChecked: modelId === "native-media" ? 0 : 1,
           refsTotal: 1,
           errors: errors.map((error) => expect.stringContaining(error)),
         });
