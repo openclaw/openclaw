@@ -78,16 +78,16 @@ is_probe() {
         while [ "$#" -gt 0 ]; do
           arg=$1; shift
           if [ "$skip_value" = 1 ]; then skip_value=; continue; fi
-          if [ -n "$fetch_remote" ]; then
-            case $arg in
-              -*) ;;
-              tag|*:?*) fetch_ref_update=1 ;;
-            esac
-          fi
-          if [ -n "$fetch_separator" ]; then
-            [ -n "$fetch_remote" ] || fetch_remote=$arg
-            continue
-          fi
+          case $fetch_separator:$arg in
+            :-?*) ;;
+            *)
+              if [ -z "$fetch_remote" ]; then
+                fetch_remote=$arg
+              else
+                case $arg in tag|*:?*) fetch_ref_update=1 ;; esac
+              fi
+              continue ;;
+          esac
           case $arg in
             --|--end-of-options)
               if [ "$command" = fetch ]; then fetch_separator=$((argument_count - $#)); fi
@@ -122,7 +122,6 @@ is_probe() {
               case $command:\${arg#"$flags"} in
                 fetch:[jo]|pull:[osX]) skip_value=1 ;;
               esac ;;
-            *) [ -n "$fetch_remote" ] || fetch_remote=$arg ;;
           esac
         done
         [ "$all_fetch" = 1 ] && multiple_fetch=1

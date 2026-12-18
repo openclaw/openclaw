@@ -366,6 +366,7 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
     ];
     const update = "refs/heads/main:refs/remotes/probe/snapshot";
     git(origin, ["tag", "probe-tag", "HEAD"]);
+    git(origin, ["update-ref", "refs/heads/-topic", "HEAD"]);
     const supportsRefStdin =
       spawnSync("git", ["-C", linked, "for-each-ref", "--stdin"], { env, input: "" }).status === 0;
     const supportsRefExclude =
@@ -412,6 +413,7 @@ it.skipIf(skipHistoryLock)("paces filtered fetches and date sorts without holdin
       { args: ["for-each-ref", "--sort=refname"], paced: false },
       { args: ["fetch", "--no-tags", "origin", update], paced: true },
       { args: ["fetch", "origin", "tag", "probe-tag"], paced: true },
+      { args: ["fetch", "--", "origin", "-topic:refs/remotes/probe/dash"], paced: true },
       { args: ["fetch", "origin", ":refs/remotes/probe/head"], paced: true },
       { args: ["fetch", "origin", "main:refs/remotes/probe/short"], paced: true },
       { args: [...fetch, "--negotiation-tip=" + tip, "origin", "refs/heads/main"], paced: true },
