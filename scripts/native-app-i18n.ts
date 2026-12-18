@@ -1322,7 +1322,7 @@ export async function syncNativeLocale(
   entries: NativeI18nEntry[],
   options: NativeLocaleSyncOptions = {},
 ) {
-  const version = options.outputVersion ?? 2;
+  const version = options.outputVersion ?? 3;
   const refreshIds = new Set(normalizeNativeRefreshIds(options.refreshIds ?? [], options.force));
   const inventoryIds = new Set(entries.map((entry) => entry.id));
   for (const id of refreshIds) {

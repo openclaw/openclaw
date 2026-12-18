@@ -950,7 +950,7 @@ describe("native app i18n inventory", () => {
     expect(migrated).toEqual({ carried: 2, changed: true, fallback: 1, translated: 0 });
 
     const artifact = JSON.parse(await readFile(artifactPath, "utf8")) as NativeTranslationArtifact;
-    expect(artifact).toMatchObject({ locale: "sv", version: 2 });
+    expect(artifact).toMatchObject({ locale: "sv", version: 3 });
     expect(artifact.translations).toEqual({
       [androidOpen.id]: "Öppna",
       [appleOpen.id]: "Alfa",
