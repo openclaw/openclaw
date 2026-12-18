@@ -459,6 +459,22 @@ export function createMcpAppView(
         ),
         addCleanup,
         () => void setup(currentBinding()),
+        (message) => {
+          if (activeResources !== createdResources || createdResources.disposed) {
+            return;
+          }
+          // The relay is closed and cannot answer teardownResource. Clear the
+          // handshake target before teardown synchronously fires the abort listener.
+          createdResources.bridge = null;
+          void teardown().then(() => {
+            if (disposed || activeResources) {
+              return;
+            }
+            errorState = new Error(message);
+            updateReservedHeight();
+            publishState();
+          });
+        },
         payload.sandboxShellHtml,
       );
       signal.throwIfAborted();
