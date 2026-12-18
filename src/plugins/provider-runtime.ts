@@ -194,30 +194,22 @@ export function resolveProviderSystemPromptContribution(
       ...context,
       baseOverlay,
     }) ?? undefined;
-  return mergeProviderSystemPromptContributions(
-    mergeProviderSystemPromptContributions(baseOverlay, providerOverlay),
-    plugin?.resolveSystemPromptContribution?.(context) ?? undefined,
+  const contribution = plugin?.resolveSystemPromptContribution?.(context) ?? undefined;
+  const sections = [baseOverlay, providerOverlay, contribution].filter(
+    (part) => part !== undefined,
   );
-}
-
-function mergeProviderSystemPromptContributions(
-  base?: ProviderSystemPromptContribution,
-  override?: ProviderSystemPromptContribution,
-): ProviderSystemPromptContribution | undefined {
-  if (!base) {
-    return override;
+  if (sections.length < 2) {
+    return sections[0];
   }
-  if (!override) {
-    return base;
-  }
-  const stablePrefix = mergeUniquePromptSections(base.stablePrefix, override.stablePrefix);
-  const dynamicSuffix = mergeUniquePromptSections(base.dynamicSuffix, override.dynamicSuffix);
+  const stablePrefix = mergeUniquePromptSections(...sections.map((part) => part.stablePrefix));
+  const dynamicSuffix = mergeUniquePromptSections(...sections.map((part) => part.dynamicSuffix));
   return {
     ...(stablePrefix ? { stablePrefix } : {}),
     ...(dynamicSuffix ? { dynamicSuffix } : {}),
     sectionOverrides: {
-      ...base.sectionOverrides,
-      ...override.sectionOverrides,
+      ...baseOverlay?.sectionOverrides,
+      ...providerOverlay?.sectionOverrides,
+      ...contribution?.sectionOverrides,
     },
   };
 }

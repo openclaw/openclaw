@@ -26,16 +26,15 @@ An explicit `agents.defaults.workspace` value takes precedence over `OPENCLAW_WO
 Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent override:
 `agents.entries.<agentId>.workspaceFileMode`.
 
-Controls newly created memory-core `DREAMS.md`, `MEMORY.md`, and
-`memory/dreaming/` reports. Existing file modes are preserved. Unset means exact
-mode `0600`; an explicit value is restricted by the writing host's umask
-(`"0660"` with umask `022` becomes `0640`), including remote execution hosts.
-Daily memory, the `memory/.dreams/` session corpus, credentials, configuration,
-logs, and other state remain private.
+The bundled Dreaming writer is removed after stable `2026.12.15` and beta
+`2026.12.18-beta.1`. Those versions and earlier releases still include it. After
+the removal, this setting is retained for compatibility. See
+[Dreaming release applicability and guides](/concepts/memory#existing-dreaming-data).
 
-Operators must provision directory traversal and default ACLs separately; this
-option does not repair directory access. See [Sharing generated memory
-files](/concepts/agent-workspace#sharing-generated-memory-files).
+In builds with the removal, this setting does not control `MEMORY.md` or make
+session imports shared. New files under `memory/session-backfill/` are private (`0600`), even if
+this setting is `"0660"`. Doctor reports the change without removing the setting
+or changing permissions on existing files.
 
 ## `agents.defaults.cwd`
 

@@ -1,11 +1,18 @@
+import { createHash } from "node:crypto";
 import type { FeatureInvocationContext } from "openclaw/plugin-sdk/feature-plugin";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import type { Scope } from "./model.js";
+import type { PersonGrant } from "./person-grants-contract.js";
 import type { GrantAccess } from "./stores-contract.js";
 
 export function attachmentWorkspace(
   tool: Extract<FeatureInvocationContext, { source: "tool" }>["tool"],
 ) {
+  if (tool.memoryAudience?.requesterProfileId !== undefined) {
+    throw new Error(
+      "Person-scoped Knowledge requires byte uploads; host workspace file imports are unavailable.",
+    );
+  }
   return tool.sandboxed || tool.sandbox ? undefined : (tool.fsPolicy?.root ?? tool.workspaceDir);
 }
 
@@ -31,6 +38,7 @@ type MemoryAudience = NonNullable<
   Extract<MemoryCallerContext["authority"], { kind: "session" }>["audience"]
 >;
 export type GrantLookup = (sessionKey: string) => GrantAccess | undefined;
+export type PersonGrantLookup = (profileId: string, agent: string) => PersonGrant | undefined;
 export type MemoryPrincipal = Principal & { healthOnly: boolean; sessionPrivate: boolean };
 const OPERATOR_READ = new Set(["operator.read", "operator.write", "operator.admin"]),
   OPERATOR_WRITE = new Set(["operator.write", "operator.admin"]);
@@ -42,6 +50,7 @@ export function featurePrincipal(
   operatorAgent: string | undefined,
   grants: GrantLookup,
   requiredVisibility?: "private",
+  personGrants: PersonGrantLookup = () => undefined,
 ): (admitted?: Principal) => Principal {
   const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
   return (admitted) => {
@@ -86,7 +95,7 @@ export function featurePrincipal(
     if (tool.memoryAudience !== audience) {
       throw denied();
     }
-    const principal = audiencePrincipal(audience, grants, write, admitted);
+    const principal = audiencePrincipal(audience, grants, write, admitted, personGrants);
     if (requiredVisibility && principal.scope.visibility !== requiredVisibility) {
       throw new Error(
         "This conversation needs permission to save to the agent's private Knowledge.",
@@ -99,9 +108,14 @@ export function featurePrincipal(
 export function toolGrant(
   context: FeatureInvocationContext,
   grants: GrantLookup,
+  personGrants: PersonGrantLookup = () => undefined,
 ): GrantAccess | undefined {
   const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
-  return audience?.kind === "conversation" ? grants(audience.sessionKey) : undefined;
+  return audience?.requesterProfileId
+    ? personGrants(audience.requesterProfileId, audience.agentId)?.access
+    : audience?.kind === "conversation"
+      ? grants(audience.sessionKey)
+      : undefined;
 }
 
 function audiencePrincipal(
@@ -109,9 +123,28 @@ function audiencePrincipal(
   grants: GrantLookup,
   write: boolean,
   admitted?: Principal,
+  personGrants: PersonGrantLookup = () => undefined,
 ): Principal {
   if (!audience) {
     throw noAudience();
+  }
+  if (audience.requesterProfileId !== undefined) {
+    const grant = personGrants(audience.requesterProfileId, audience.agentId);
+    if (!grant) {
+      throw new Error(
+        "Knowledge access unavailable: an explicit person/agent grant is required. Ask a Gateway administrator to grant this person access to the agent’s Knowledge space using the operator-only person_grants and person_grant actions. See https://docs.openclaw.ai/plugins/knowledge/stores-and-access.",
+      );
+    }
+    if (write && grant.access !== "read-write") {
+      throw new Error("Knowledge is read-only: this person/agent grant does not allow saves.");
+    }
+    // Person and project names are not filesystem paths. The store-local
+    // partition identity includes the canonical person, so equal project names
+    // belonging to different people never share data.
+    const spaceId = createHash("sha256")
+      .update(JSON.stringify([audience.requesterProfileId, grant.space]))
+      .digest("hex");
+    return { agentId: audience.agentId, scope: { visibility: "space", spaceId } };
   }
   if (audience.kind === "owner-private") {
     return { agentId: audience.agentId, scope: { visibility: "private" } };
@@ -138,6 +171,7 @@ export function memoryPrincipal(
   operatorRead: boolean,
   purpose: "default" | "status" | "cli" | undefined,
   grants: GrantLookup,
+  personGrants: PersonGrantLookup = () => undefined,
 ): () => MemoryPrincipal {
   if (!context.authority) {
     throw denied();
@@ -174,14 +208,14 @@ export function memoryPrincipal(
     if (caller.kind !== "session" || caller.sandboxed) {
       throw denied();
     }
-    const principal = audiencePrincipal(caller.audience, grants, false);
+    const principal = audiencePrincipal(caller.audience, grants, false, undefined, personGrants);
     if (principal.agentId !== requestedAgent) {
       throw denied();
     }
     return {
       ...principal,
       healthOnly: false,
-      sessionPrivate: principal.scope.visibility === "private",
+      sessionPrivate: principal.scope.visibility !== "conversation",
     };
   };
 }

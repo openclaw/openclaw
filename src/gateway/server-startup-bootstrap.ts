@@ -183,6 +183,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
           signal,
           env: process.env,
           reuseStartupSchemaPreparation: true,
+          skipCorruptAgentStores: true,
           takeStateSchemaReader: stateSchemaReader?.take,
           agentAdmissionConfig: captureConfigOverrideApplier()(
             startupConfigSnapshotRead.snapshot.config,
@@ -326,6 +327,7 @@ async function prepareGatewayServerBootstrapSelected(input: {
   const startupActivationSourceConfig = configSnapshot.sourceConfig;
   const startupRuntimeConfig = captureConfigOverrideApplier()(startupConfigSnapshot.config);
   startupTrace.setConfig(startupRuntimeConfig);
+  applyLoggingConfig(startupRuntimeConfig.logging);
   const { prepareGatewayStartupConfig } = await import("./server-startup-config-helpers.js");
   const authBootstrap = await startupTrace.measure(
     "config.auth",
@@ -480,7 +482,6 @@ async function prepareGatewayServerBootstrapSelected(input: {
     };
   };
   await setAppliedRuntimeConfigSnapshot(cfgAtStart, configSnapshot.sourceConfig);
-  applyLoggingConfig(cfgAtStart.logging);
   initializePublishedConfigRuntimeEnv(configSnapshot.sourceConfig, {
     ownedEnv: collectConfigRuntimeEnvOwnership(
       configSnapshot.sourceConfig,

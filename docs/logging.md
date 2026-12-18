@@ -673,9 +673,10 @@ Older summaries charged bundle waiting to `code-mode` or `tool-search` and used
 `bundle-tools` for a later bookkeeping checkpoint. Those names do not provide
 the same timing boundaries as the corrected spans.
 
-The summary keeps its existing identity fields and warning thresholds: ten
-seconds total or five seconds in any recorded stage; faster summaries use trace
-logging. A missing summary does not prove preparation completed without delay.
+`waits=` reports completed prompt and dispatch spans in milliseconds. These spans
+overlap stage totals. Summaries warn at ten seconds total or five seconds in any
+stage. Faster summaries use trace logging. Missing timings can indicate unfinished
+work.
 
 ### Session catalog provider waits
 
@@ -1385,11 +1386,10 @@ On Node 24, `sampleMode=interrupt` reports up to three point-in-time stacks.
 `cpuProfile=unavailable` can accompany Linux kernel evidence.
 See [CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay) for runtime limits.
 
-For a Linux stall with a `state=D` observation, `postReturnStack` can show up to
-12 redacted JavaScript frames from a separate inspector interrupt. The marker
-`postReturnStackMode=interrupt-may-be-next-tick` means JavaScript may have resumed
-in a later callback by the time the interrupt ran. CPU sample counts and durations
-still describe the CPU profile.
+For Linux `state=D` stalls, `postReturnStack` shows up to 32 redacted frames,
+including async callers V8 can recover. The report prioritizes the first OpenClaw
+frame. `postReturnStackMode=interrupt-may-be-next-tick` means the inspector may
+capture a later callback. CPU counts and durations describe the CPU profile.
 
 The report also includes `self`, up to ten sampled leaf frames as
 `[frame, samples, sampledMs, nearestAppFrame]`. The `nearestAppFrame` is the

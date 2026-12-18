@@ -13,6 +13,7 @@ import type {
   MemoryOriginReadInput,
 } from "../memory-entry-origins-task.js";
 import type { ForgetIndexReadInput } from "../memory-forget-index-task.js";
+import type { QuotationCandidate } from "../session-quotation-match.js";
 import type { IndexedMemoryChunk } from "./manager-chunk-writer.js";
 import { memoryCpuProcessEntrypoints } from "./manager-cpu-entrypoints.js";
 import type {
@@ -88,6 +89,18 @@ async function runRetrieval<Kind extends MemorySearchWorkerInput["kind"]>(
   return result;
 }
 
+export async function runIndexedQuotationRead(
+  target: MemoryReadTarget,
+  candidates: readonly QuotationCandidate[],
+) {
+  const result = await runRetrieval(
+    { kind: "indexed-quotations", ...target, candidates },
+    { inputBytes: JSON.stringify(candidates).length * 2 },
+    "indexed quotations",
+  );
+  return result.hashes;
+}
+
 export async function runMemoryForgetIndexPlan(request: ForgetIndexReadInput) {
   let inputBytes =
     2 * (request.agentId.length + request.databasePath.length + request.stateDir.length);
@@ -103,6 +116,7 @@ export async function runMemoryForgetIndexPlan(request: ForgetIndexReadInput) {
       inputBytes += value.length * 2;
     }
   }
+  inputBytes += JSON.stringify(request.quotations).length * 2;
   const result = await runRetrieval(request, { inputBytes }, "Forget index plan");
   return result.plan;
 }

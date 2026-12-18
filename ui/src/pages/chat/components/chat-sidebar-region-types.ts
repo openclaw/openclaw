@@ -50,7 +50,7 @@ export type SidebarRegionCallbacks = {
   closeSlot: (slot: SidebarSlotId) => void;
   openSlot: (slot: SidebarSlotId) => void;
   reorderPanel: (panelId: string, targetPanelId: string, placement: "before" | "after") => void;
-  resizePanel: (columnId: string, size: number) => void;
+  resizePanel: (columnId: string, size: number, options?: { persist?: boolean }) => void;
   setOpen: (open: boolean) => void;
 };
 
