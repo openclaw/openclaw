@@ -1053,3 +1053,71 @@ it("snapshots navigation SVGs separately from panel artwork", async () => {
   expect(rejected.plugins).toHaveLength(1);
   expect(rejected.plugins[0]).not.toHaveProperty("navigationIcon");
 });
+
+it("keeps native plugin assets and grants on the requesting dashboard mount", async () => {
+  await withConfig(
+    async () => {
+      const fixture = activateFixture();
+      fixture.write("index.js", 'import "./child.js";');
+      fixture.write("child.js", firstSource);
+      const [local] = (await listControlUiPluginCatalog()).plugins;
+      const prefix = "/__openclaw__/plugins/control-ui/native-ui/";
+      expect(local?.entryUrl).toBe(`/console${prefix}${local?.revision}/index.js`);
+      const principal = {
+        kind: "owner",
+        peerKey: "test-peer",
+        authority: { v: 2, clawId: "studio", generation: "current", grantId: "test" },
+      } as const;
+      const server = createTestGatewayServer({
+        resolvedAuth: AUTH_TOKEN,
+        overrides: {
+          controlUiEnabled: true,
+          controlUiBasePath: "/console",
+          ingressTransport: {
+            kind: "openclaw-id-tunnel",
+            clientIp: "192.0.2.1",
+            peerKey: principal.peerKey,
+            resolveChannel: () => principal,
+          },
+        },
+      });
+      const bootstrap = await fetchAsset(server, "/control-ui-config.json");
+      expect(bootstrap.res.statusCode).toBe(200);
+      const entry = {
+        ...local,
+        entryUrl: `${prefix}${local?.revision}/index.js`,
+        styles: [`${prefix}${local?.revision}/theme.css`],
+        imports: [`${prefix}${local?.revision}/child.js`],
+      };
+      expect(JSON.parse(bootstrap.getBody())).toMatchObject({
+        basePath: "",
+        pluginControlUiModules: [entry],
+        pluginFrameGrants: [{ pluginId: "native-ui", path: prefix, match: "prefix" }],
+      });
+      expect(cookies(bootstrap)).toEqual([]);
+      expectBody(await fetchAsset(server, entry.entryUrl), 'import "./child.js";');
+      const client = {
+        ...makeGatewayClient({
+          connId: "tunnel",
+          clientId: GATEWAY_CLIENT_IDS.CONTROL_UI,
+          mode: "webchat",
+        }),
+        internal: { openclawIdPrincipal: principal },
+      };
+      for (const method of ["plugins.controlUi.list", "plugins.controlUi.reload"]) {
+        const respond = vi.fn<RespondFn>();
+        await pluginsControlUiHandlers[method]!({
+          req: { type: "req", id: "native", method, params: {} },
+          params: {},
+          client,
+          context: createGatewayRequestContext(makeContextParams()),
+          respond,
+          isWebchatConnect: () => true,
+        });
+        expect(respond.mock.calls[0]?.[1]).toMatchObject({ plugins: [entry] });
+      }
+      expect((await listControlUiPluginCatalog()).plugins).toEqual([local]);
+    },
+    { gateway: { controlUi: { basePath: "/console" } } },
+  );
+});

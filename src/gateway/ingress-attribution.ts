@@ -138,6 +138,11 @@ export function isManagedTailscaleServeRequest(
   );
 }
 
+export function isOpenClawIdBrowserChannelRequest(req: IncomingMessage): boolean {
+  const transport = readGatewayIngressTransport(req);
+  return transport?.kind === "openclaw-id-tunnel" && transport.resolveChannel !== undefined;
+}
+
 export function getRemoteControlUiIngressContext(
   req: IncomingMessage,
 ): RemoteControlUiIngressContext | undefined {

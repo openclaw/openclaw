@@ -57,6 +57,7 @@ import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
   isManagedTailscaleServeRequest,
+  isOpenClawIdBrowserChannelRequest,
   markGatewayIngressTransport,
   prepareGatewayIngressAttribution,
   readGatewayIngressTransport,
@@ -163,11 +164,8 @@ export function createGatewayHttpRequestHandler(
     res: ServerResponse,
     expectation?: "continue" | "reject",
   ): Promise<"failed" | undefined> {
-    const transport = readGatewayIngressTransport(req);
     const { options, controlUiRouteBasePath, pluginAssetRoot, publicSessionRoute } =
-      tunnelUi && transport?.kind === "openclaw-id-tunnel" && transport.resolveChannel
-        ? tunnelUi
-        : configuredUi;
+      tunnelUi && isOpenClawIdBrowserChannelRequest(req) ? tunnelUi : configuredUi;
     const { controlUiBasePath } = options;
     const remoteIngress = getRemoteControlUiIngressContext(req);
     assertRemoteControlUiIngressCurrent(remoteIngress);
