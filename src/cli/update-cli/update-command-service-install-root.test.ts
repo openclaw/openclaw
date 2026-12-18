@@ -64,7 +64,7 @@ async function pnpmStoreLayout() {
     await fs.unlink(entry);
     await fs.symlink(next, entry);
   };
-  return { previous, next, entry, state, verdict, before, swap };
+  return { previous, entry, verdict, before, swap };
 }
 
 itOnPosix.each([

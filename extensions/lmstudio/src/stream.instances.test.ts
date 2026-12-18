@@ -156,3 +156,72 @@ it.each(["loaded", "cold", "embedding-only"])(
     );
   },
 );
+
+it.each(["preferred", "short", "missing", "cold", "canonical", "other-task"] as const)(
+  "routes a requested instance: %s",
+  async (scenario) => {
+    const requested = "Bench";
+    const baseUrl = `http://explicit-${scenario}.localhost:1234/v1`;
+    const instances = [
+      ...(scenario === "cold" ? [] : [{ id: "sibling", config: { context_length: 32768 } }]),
+      {
+        id: requested,
+        config:
+          scenario === "missing"
+            ? {}
+            : { context_length: scenario === "short" || scenario === "cold" ? 4096 : 16384 },
+      },
+    ];
+    const models = [
+      {
+        key: "owner",
+        type: scenario === "other-task" ? "embedding" : "llm",
+        loaded_instances: instances,
+        max_context_length: 32768,
+      },
+      ...(scenario === "canonical"
+        ? [
+            {
+              key: requested,
+              type: "llm",
+              loaded_instances: [{ id: "canonical-long", config: { context_length: 16384 } }],
+            },
+          ]
+        : []),
+    ];
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/load")
+        ? Response.json({ status: "loaded", instance_id: "new" })
+        : Response.json({ models }),
+    );
+    const sent: unknown[] = [];
+    const wrapped = wrapLmstudioInferencePreload({
+      provider: "lmstudio",
+      modelId: requested,
+      streamFn: async (model, _context, options) => {
+        const payload = { model: model.id };
+        sent.push((await options?.onPayload?.(payload, model)) ?? payload);
+        const stream = createAssistantMessageEventStream();
+        stream.end();
+        return stream;
+      },
+    });
+    await wrapped(
+      streamModel(baseUrl, { id: requested }),
+      { messages: [] },
+      { apiKey: "fixture-key", onPayload: async () => ({ model: requested }) },
+    );
+    expect(loads.map((x) => x.body)).toEqual(
+      scenario === "cold" ? [{ model: "owner", context_length: 16384 }] : [],
+    );
+    const expected = {
+      preferred: requested,
+      short: "sibling",
+      missing: "sibling",
+      cold: "new",
+      canonical: "canonical-long",
+      "other-task": requested,
+    };
+    expect(sent).toEqual([{ model: expected[scenario] }]);
+  },
+);
