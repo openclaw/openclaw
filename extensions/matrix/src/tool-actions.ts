@@ -87,6 +87,19 @@ function readRoomId(params: Record<string, unknown>): string {
   );
 }
 
+function readConversationRoomId(params: Record<string, unknown>, action: string): string {
+  const roomId =
+    readStringParam(params, "roomId") ??
+    readStringParam(params, "channelId") ??
+    readStringParam(params, "chatId");
+  if (!roomId) {
+    throw new Error(
+      `Matrix ${action} requires a room id: pass channelId (for example "!room:example.org").`,
+    );
+  }
+  return roomId;
+}
+
 function readPollOptionIndexes(params: Record<string, unknown>): number[] {
   const key = Object.hasOwn(params, "pollOptionIndexes")
     ? "pollOptionIndexes"
@@ -367,7 +380,7 @@ export async function handleMatrixAction(
 
   if (action === "member-info") {
     const userId = readStringParam(params, "userId", { required: true });
-    const roomId = readRoomId(params);
+    const roomId = readConversationRoomId(params, "member-info");
     const { withReadTarget } = prepareAction("memberInfo");
     const result = await withReadTarget(roomId, (resolvedRoom, actionOpts) =>
       getMatrixMemberInfo(userId, { roomId: resolvedRoom, ...actionOpts }),
@@ -376,7 +389,7 @@ export async function handleMatrixAction(
   }
 
   if (action === "channel-info") {
-    const roomId = readRoomId(params);
+    const roomId = readConversationRoomId(params, "channel-info");
     const { withReadTarget } = prepareAction("channelInfo");
     const result = await withReadTarget(roomId, getMatrixRoomInfo);
     return jsonResult({ ok: true, room: result });

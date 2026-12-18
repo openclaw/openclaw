@@ -150,6 +150,18 @@ function describeMatrixMessageTool(
       },
     });
   }
+  if (actions.has("member-info") || actions.has("channel-info")) {
+    const roomDescription =
+      'Matrix room id to inspect, for example "!room:example.org". Required for member-info and channel-info; roomId and chatId are accepted aliases.';
+    schema.push({
+      actions: ["member-info", "channel-info"],
+      properties: {
+        channelId: Type.Optional(Type.String({ description: roomDescription })),
+        roomId: Type.Optional(Type.String({ description: roomDescription })),
+        chatId: Type.Optional(Type.String({ description: roomDescription })),
+      },
+    });
+  }
   return {
     actions: listedActions,
     capabilities: ["presentation"],
