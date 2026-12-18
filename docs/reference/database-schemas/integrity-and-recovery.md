@@ -284,6 +284,13 @@ successful checkpoint with `PRAGMA analysis_limit=1000; PRAGMA optimize=0x10002;
 (bounded `ANALYZE main` before SQLite 3.46). Contention skips to the next pass.
 Records and schema versions do not change.
 
+When a scheduled passive checkpoint takes at least 250 ms after worker admission,
+the next delay is 20 times the elapsed time, bounded to 10–60 seconds, for every
+connection sharing that database admission. The first write after idle schedules
+the next checkpoint for the later of 10 seconds or the remaining delay, without
+waiting for it. A fast tick restores the normal cadence. The periodic pass and
+explicit checkpoints keep their own schedules.
+
 A `slow SQLite worker delivery` warning can include `walCheckpointOverlapMs`: the
 milliseconds the worker spent on WAL checkpoints while the request waited. A
 worker can serve several databases, so the value does not name the checkpointed

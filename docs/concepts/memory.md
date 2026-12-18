@@ -355,7 +355,16 @@ Use **Import memory → From past sessions** or [`openclaw memory session-backfi
 
 ## Existing Dreaming data
 
-OpenClaw no longer runs Dreaming. OpenClaw ignores old bundled settings and retires recognized scheduled sweeps. It removes the settings when it can safely update the file. Read-only files and shared includes can keep them. It does not install a replacement plugin. Your `MEMORY.md`, including earlier promotions, daily notes, editable `DREAMS.md`, and original session transcripts stay in place.
+Dreaming is removed after stable `2026.12.15` and beta `2026.12.18-beta.1`. Those versions and earlier releases still support Dreaming when enabled.
+
+Use these direct links for release-specific setup and reference details.
+
+- Dreaming: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/dreaming.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/dreaming.md).
+- Configuration: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/reference/memory-config.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/reference/memory-config.md).
+- Memory commands: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/cli/memory.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/cli/memory.md).
+- File permissions: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/gateway/config-agents/workspace-and-bootstrap.md#agentsdefaultsworkspacefilemode).
+
+The retirement and cleanup below apply only to builds with the removal. OpenClaw ignores old bundled settings and retires recognized scheduled sweeps. It removes the settings when it can safely update the file. Read-only files and shared includes can keep them. It does not install a replacement plugin. Your `MEMORY.md`, including earlier promotions, daily notes, editable `DREAMS.md`, and original session transcripts stay in place.
 
 Upgrade also removes recognized machine files under `memory/.dreams/`, including obsolete JSON stores, generated session excerpts and Dreaming-only event logs. It removes retired ingestion, recall, phase, event and rewrite-backup records from SQLite. It does not create a separate Dreaming archive. Normal upgrade recovery backups are unaffected.
 

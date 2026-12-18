@@ -117,7 +117,7 @@ Standard. Your saved speed does not change.
 
 When `agents.defaults.utilityModel` is unset, a ClawRouter primary model uses a
 small model from the same vendor for titles, progress narration, Activity
-recaps, Side chat, and composer predictions:
+recaps, and composer predictions:
 
 | Primary model vendor       | Automatic utility model                 |
 | -------------------------- | --------------------------------------- |

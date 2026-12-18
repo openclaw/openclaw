@@ -383,11 +383,10 @@ function resolveAgentExecCgroupPolicy(): ExecCgroupPolicy | null {
     const directory = path.join(root, "agent-exec");
     fs.accessSync(directory, fs.constants.W_OK | fs.constants.X_OK);
     fs.accessSync(path.join(directory, "cgroup.procs"), fs.constants.W_OK);
-    const ioPolicy = fs.readFileSync(path.join(directory, "io.max"), "utf8").trim();
+    // Startup publishes cpu.weight=10 last; io.max stays empty without a state block device.
     const cpuWeight = fs.readFileSync(path.join(directory, "cpu.weight"), "utf8").trim();
     if (
       EXEC_CGROUP_CONTROLLERS.every((controller) => enabled.has(controller)) &&
-      ioPolicy &&
       cpuWeight === "10"
     ) {
       const delegated = new Set(

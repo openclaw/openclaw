@@ -187,7 +187,11 @@ export function createSessionActivity(notify: () => void) {
       return true;
     }
     const key = summaryRowKey(row);
-    return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);
+    if (!stale && !summaryRetries.has(key)) {
+      return false;
+    }
+    const attempted = summaryAttempts.get(key);
+    return attempted === undefined || attempted !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {

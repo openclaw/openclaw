@@ -167,13 +167,9 @@
                 "zh-TW/channels/discord/setup",
                 "zh-TW/channels/discord/access-control",
                 "zh-TW/channels/discord/messaging",
-                "zh-TW/channels/discord/threads-and-sessions",
-                "zh-TW/channels/discord/rich-messages",
-                "zh-TW/channels/discord/events",
                 "zh-TW/channels/discord/voice-channels",
                 "zh-TW/channels/discord/voice-transcripts",
                 "zh-TW/channels/discord/voice-follow",
-                "zh-TW/channels/discord/troubleshooting",
                 "zh-TW/channels/discord-activities"
               ]
             },
@@ -189,7 +185,6 @@
                 "zh-TW/channels/imessage/media",
                 "zh-TW/channels/imessage/rich-messages",
                 "zh-TW/channels/imessage/messaging",
-                "zh-TW/channels/imessage/troubleshooting",
                 "zh-TW/channels/imessage-from-bluebubbles",
                 "zh-TW/announcements/bluebubbles-imessage"
               ]
@@ -220,8 +215,7 @@
                 "zh-TW/channels/msteams/manifest-and-permissions",
                 "zh-TW/channels/msteams/configuration",
                 "zh-TW/channels/msteams/messaging",
-                "zh-TW/channels/msteams/cards-and-actions",
-                "zh-TW/channels/msteams/troubleshooting"
+                "zh-TW/channels/msteams/cards-and-actions"
               ]
             },
             "zh-TW/channels/signal",
@@ -238,8 +232,7 @@
                 "zh-TW/channels/slack/messaging",
                 "zh-TW/channels/slack/media",
                 "zh-TW/channels/slack/rich-messages",
-                "zh-TW/channels/slack/events",
-                "zh-TW/channels/slack/troubleshooting"
+                "zh-TW/channels/slack/events"
               ]
             },
             "zh-TW/channels/sms",
@@ -250,13 +243,8 @@
                 "zh-TW/channels/telegram/setup",
                 "zh-TW/channels/telegram/access-control",
                 "zh-TW/channels/telegram/messaging",
-                "zh-TW/channels/telegram/threads-and-sessions",
-                "zh-TW/channels/telegram/rich-messages",
-                "zh-TW/channels/telegram/media",
-                "zh-TW/channels/telegram/events",
                 "zh-TW/channels/telegram/transports",
-                "zh-TW/channels/telegram/mini-app",
-                "zh-TW/channels/telegram/troubleshooting"
+                "zh-TW/channels/telegram/mini-app"
               ]
             },
             "zh-TW/channels/whatsapp",
@@ -292,8 +280,7 @@
                 "zh-TW/channels/feishu/advanced-configuration",
                 "zh-TW/channels/feishu/dynamic-agents",
                 "zh-TW/channels/feishu/messaging",
-                "zh-TW/channels/feishu/configuration-reference",
-                "zh-TW/channels/feishu/troubleshooting"
+                "zh-TW/channels/feishu/configuration-reference"
               ]
             },
             "zh-TW/channels/line",
