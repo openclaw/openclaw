@@ -31,6 +31,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
+import { createTestGate } from "./test-helpers/async-gate.js";
 import { textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
 
 const text = (value: string) => [{ type: "text" as const, text: value }];
@@ -206,13 +207,11 @@ describe("guardSessionManager integration", () => {
 
   it("keeps accepted writes bound to their run while the manager is rebound", async () => {
     const manager = SessionManager.inMemory();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createTestGate();
     const append = manager.appendMessageWithTranscriptAnchorAsync.bind(manager);
     vi.spyOn(manager, "appendMessageWithTranscriptAnchorAsync").mockImplementationOnce(
       async (...args) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return append(...args);
       },
     );
@@ -230,7 +229,7 @@ describe("guardSessionManager integration", () => {
       ...previous,
     });
     const pending = sm.appendMessageAsync(makeAgentAssistantMessage({ content: text("previous") }));
-    await entered.promise;
+    await gate.entered;
     const queued = sm.appendMessageAsync(makeUserMessage("queued previous turn", 2));
     const queuedAssistant = sm.appendMessageAsync(
       makeAgentAssistantMessage({ content: text("queued previous reply") }),
@@ -241,7 +240,7 @@ describe("guardSessionManager integration", () => {
       preparedUserTurnMessage: makeUserMessage("prepared current turn", 3),
       ...current,
     });
-    release.resolve();
+    gate.release();
     await Promise.all([pending, queued, queuedAssistant]);
 
     expect(getMessages(sm)).toMatchObject([

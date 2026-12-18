@@ -2,11 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -31,6 +27,7 @@ import {
   makeAgentUserMessage,
 } from "./test-helpers/agent-message-fixtures.js";
 import { createQueuedAssistantStream } from "./test-helpers/assistant-event-stream.test-support.js";
+import { waitForGate } from "./test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 import { jsonResult } from "./tools/common.js";
@@ -254,10 +251,7 @@ it.for([
       settled = true;
     });
     const beforeSettlement = async (event: Promise<unknown>) =>
-      await withinTest(
-        awaitGateBeforeSettlement(event, running, "Agent settled before the held operation"),
-        signal,
-      );
+      await waitForGate(event, running, "Agent settled before the held operation", signal);
     try {
       if (held) {
         await beforeSettlement(

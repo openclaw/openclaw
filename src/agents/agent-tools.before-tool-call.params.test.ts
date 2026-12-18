@@ -14,6 +14,7 @@ import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
 } from "./subagents/swarm/swarm-code-mode.js";
+import { createTestGate } from "./test-helpers/async-gate.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -139,8 +140,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
     },
   });
   initializeGlobalHookRunner(audit.registry);
-  const first = Promise.withResolvers<void>();
-  const started = Promise.withResolvers<void>();
+  const startedGate = createTestGate();
   const details = Object.defineProperty({}, "errorCode", { get: () => expect.fail("unreadable") });
   const tool = wrapToolWithBeforeToolCallHook(
     {
@@ -150,8 +150,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
       parameters: Type.Object({}),
       async execute(_id, params) {
         if (typeof params === "object" && params !== null && Reflect.get(params, "wait")) {
-          started.resolve();
-          await first.promise;
+          await startedGate.hold();
           throw new Error("private-failure");
         }
         return { content: [], details };
@@ -160,9 +159,9 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
     { runId: "r", sessionId: "s" },
   );
   const pending = tool.execute("same", { wait: true, secret: "not-for-telemetry" });
-  await started.promise;
+  await startedGate.entered;
   await tool.execute("same", {});
-  first.resolve();
+  startedGate.release();
   await expect(pending).rejects.toThrow("private-failure");
   await tool.execute("blocked", { block: true });
   expect(new Set(hookIds).size).toBe(3);

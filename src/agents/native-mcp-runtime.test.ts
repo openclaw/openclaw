@@ -5,11 +5,7 @@ import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
 } from "../../test/helpers/fixture-receipts.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import {
@@ -26,6 +22,7 @@ import {
   processId,
   writeNativeMcpFixture,
 } from "./native-mcp-runtime.test-support.js";
+import { createTestGate, waitForGate } from "./test-helpers/async-gate.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let receipts: FixtureReceiptChannel;
@@ -253,8 +250,7 @@ describe("private MCP projection operations at the session owner", () => {
     signal,
   }) => {
     const { runtime, file, acquire } = await fixture();
-    const samplingRequested = createDeferred();
-    const samplingReady = createDeferred();
+    const samplingRequestedGate = createTestGate();
     let revoked = false;
     let waiting = false;
     const base = context();
@@ -282,8 +278,7 @@ describe("private MCP projection operations at the session owner", () => {
     };
     caller.createMessage = async () => {
       if (waiting) {
-        samplingRequested.resolve();
-        await samplingReady.promise;
+        await samplingRequestedGate.hold();
       }
       return sample("first");
     };
@@ -331,12 +326,10 @@ describe("private MCP projection operations at the session owner", () => {
       expect(customRequests).toEqual([customRequest, customRequest]);
       expect(await toolPayload(first, "url", signal)).toEqual({ action: "accept" });
       const completion = callTool(second, "completeUrl", signal);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          urlCompleted.promise,
-          completion,
-          "URL completion did not reach its original view",
-        ),
+      await waitForGate(
+        urlCompleted.promise,
+        completion,
+        "URL completion did not reach its original view",
         signal,
       );
       await completion;
@@ -360,9 +353,9 @@ describe("private MCP projection operations at the session owner", () => {
       waiting = true;
       const call = callTool(first, "sample", signal);
       const rejected = expect(call).rejects.toThrow("caller revoked");
-      await withinTest(samplingRequested.promise, signal);
+      await withinTest(samplingRequestedGate.entered, signal);
       revoked = true;
-      samplingReady.resolve();
+      samplingRequestedGate.release();
       await rejected;
       await withinTest(receipts.waitFor(file, "callback refused"), signal);
       expect(runtime.activeLeases).toBe(0);
@@ -378,7 +371,7 @@ describe("private MCP projection operations at the session owner", () => {
       expect(processId(await toolPayload(reconnected, "probe", signal))).not.toBe(previousPid);
       await withinTest(receipts.waitFor(file, "listed sample second-sample", 2), signal);
     } finally {
-      samplingReady.resolve();
+      samplingRequestedGate.release();
       await Promise.all([first.release(), second.release()]);
     }
   });

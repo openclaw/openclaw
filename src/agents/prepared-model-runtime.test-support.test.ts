@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { resetPreparedModelCatalogStateForTest } from "./prepared-model-runtime.test-support.js";
+import { createTestGate } from "./test-helpers/async-gate.js";
 
 // mock-isolation: Resetting unloaded owners must never initialize the catalog runtime.
 vi.mock("./model-catalog.js", () => {
@@ -38,13 +38,11 @@ it("leaves unloaded model owners unloaded during fixture reset", async () => {
 });
 
 it("joins the loaded runtime before clearing the catalog builder", async () => {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createTestGate();
   const cleared: string[] = [];
   globals[runtimeKey] = {
     resetPreparedModelRuntimeSnapshotsForTest: async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       cleared.push("runtime");
     },
   };
@@ -53,14 +51,10 @@ it("joins the loaded runtime before clearing the catalog builder", async () => {
   };
   const resetting = resetPreparedModelCatalogStateForTest();
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      resetting,
-      "fixture reset settled before joining the loaded runtime",
-    );
+    await gate.waitForEntry(resetting, "fixture reset settled before joining the loaded runtime");
     expect(cleared).toEqual([]);
   } finally {
-    release.resolve();
+    gate.release();
     await resetting;
   }
   expect(cleared).toEqual(["runtime", "catalog"]);

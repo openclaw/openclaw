@@ -1,6 +1,5 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -15,6 +14,7 @@ import {
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
 } from "../run-termination.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   deliverFinal,
   matrixPlugin,
@@ -54,15 +54,13 @@ it.each([false, true])("yielded settle final after requester reset=%s", async (r
     const marker = await persistMarker(target, entry, payloads);
     expect(marker.pendingFinalDeliveryMarkerPersisted).toBe(true);
 
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createTestGate();
     const writes: string[] = [];
     let hold = true;
     const plugin = matrixPlugin(
       async ({ text, onPlatformSendDispatch, assertDirectAdapterHandoff }) => {
         if (hold) {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         }
         await onPlatformSendDispatch?.();
         assertDirectAdapterHandoff?.();
@@ -107,7 +105,7 @@ it.each([false, true])("yielded settle final after requester reset=%s", async (r
         () => false,
       )
       .finally(() => admission.release());
-    await entered.promise;
+    await gate.entered;
 
     const drained = reset
       ? interruptSessionControllerEffects({
@@ -115,7 +113,7 @@ it.each([false, true])("yielded settle final after requester reset=%s", async (r
           identities: [key, entry.sessionId],
         })
       : undefined;
-    release.resolve();
+    gate.release();
     expect(await delivery).toBe(!reset);
     if (reset) {
       expect(await drained).toBe(true);

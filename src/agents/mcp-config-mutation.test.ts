@@ -4,7 +4,6 @@ import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, it, vi } from "vitest";
 import { withContendedConfigMutation } from "../../test/helpers/config-mutation-lock.js";
-import { createDeferred } from "../../test/helpers/promise.js";
 import * as config from "../config/config.js";
 import { listConfiguredMcpServers, mcpConfigInternal } from "../config/mcp-config.js";
 import { readGatewayLockProcessNamespace } from "../infra/gateway-lock-payload.js";
@@ -22,6 +21,7 @@ import { withMcpLifecycleLease } from "./mcp-lifecycle-lease.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { seedMcpOAuthStoreForTest } from "./mcp-oauth.test-support.js";
+import { createTestGate } from "./test-helpers/async-gate.js";
 
 const SERVER_URL = "https://mcp.example.com/rpc";
 const PER_REQUESTER_SERVER = {
@@ -247,8 +247,7 @@ it.each([
   },
 );
 it("waits for active Template ownership reconciliation before an ordinary mutation", async () => {
-  const leaseEntered = createDeferred();
-  const releaseLease = createDeferred();
+  const leaseGate = createTestGate();
   const order: string[] = [];
   using set = vi.spyOn(mcpConfigInternal, "set").mockImplementation(async () => ({
     ok: true,
@@ -258,10 +257,9 @@ it("waits for active Template ownership reconciliation before an ordinary mutati
   }));
   const lifecycle = withMcpLifecycleLease("fixture", {}, async () => {
     order.push("lifecycle");
-    leaseEntered.resolve();
-    await releaseLease.promise;
+    await leaseGate.hold();
   });
-  await leaseEntered.promise;
+  await leaseGate.entered;
 
   const mutation = setServer({ name: " fixture ", server: STDIO_SERVER }).then((result) => {
     order.push("operator");
@@ -271,7 +269,7 @@ it("waits for active Template ownership reconciliation before an ordinary mutati
   expect(set).not.toHaveBeenCalled();
   expect(order).toEqual(["lifecycle"]);
 
-  releaseLease.resolve();
+  leaseGate.release();
   await lifecycle;
   expect((await mutation).ok).toBe(true);
   expect(set).toHaveBeenCalledOnce();

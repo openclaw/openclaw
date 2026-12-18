@@ -1,11 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
+import { waitForGate } from "../test-helpers/async-gate.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainerRaw,
@@ -64,10 +64,7 @@ it.skipIf(process.platform === "win32")(
     });
     const command = run(owner);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(gate.entered, command, "physical path preparation"),
-        signal,
-      );
+      await waitForGate(gate.entered, command, "physical path preparation", signal);
       lease.release();
     } finally {
       lookup.mockRestore();

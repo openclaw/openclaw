@@ -17,6 +17,7 @@ import { createSubscribedSessionHarness as subscribe } from "./embedded-agent-su
 import { SessionManager } from "./sessions/session-manager.js";
 import { recordSessionModelUsage } from "./sessions/session-model-usage.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
+import { createTestGate } from "./test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { makeZeroUsageSnapshot } from "./usage.js";
 
@@ -281,16 +282,14 @@ it.each(["error", "stop"] as const)(
 );
 
 it("accounts queued message_end delivery across a retry", async () => {
-  const deliveryStarted = createDeferred();
-  const releaseDelivery = createDeferred();
+  const deliveryGate = createTestGate();
   const secondCompleted = createDeferred();
   const admittedUsage: HistoryUsage[] = [];
   const onAgentEvent = vi.fn();
   const onModelUsage = vi.fn();
   const onBlockReplyFlush = vi.fn();
   const onBlockReply = vi.fn().mockImplementationOnce(() => {
-    deliveryStarted.resolve();
-    return releaseDelivery.promise;
+    return deliveryGate.hold();
   });
   const harness = createSubscribedSessionHarness({
     runId: "queued-usage-message_end",
@@ -333,7 +332,7 @@ it("accounts queued message_end delivery across a retry", async () => {
     },
   );
   try {
-    await Promise.race([deliveryStarted.promise, running]);
+    await Promise.race([deliveryGate.entered, running]);
     await Promise.race([secondCompleted.promise, running]);
     expect(onBlockReply).toHaveBeenCalledOnce();
     expect(onBlockReplyFlush).not.toHaveBeenCalled();
@@ -355,7 +354,7 @@ it("accounts queued message_end delivery across a retry", async () => {
       { stream: "usage", data: { outputTokens: 20 } },
     ]);
   } finally {
-    releaseDelivery.resolve();
+    deliveryGate.release();
     await running.finally(() => subscription.unsubscribe());
   }
   expect(onBlockReply).toHaveBeenCalledTimes(2);

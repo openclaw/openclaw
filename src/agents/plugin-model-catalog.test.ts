@@ -41,6 +41,7 @@ import {
   repairPersistedPluginModelCatalogs,
   replacePersistedPluginModelCatalogs,
 } from "./plugin-model-catalog.js";
+import { createTestGate } from "./test-helpers/async-gate.js";
 
 const tempDirs: string[] = [];
 
@@ -282,15 +283,13 @@ describe("SQLite-backed plugin model catalogs", () => {
     const removedKey = "synthetic-uncommitted-credential";
     await replaceCatalogs({ zai: catalogContents("zai") });
     const databasePath = resolveAuthProfileDatabasePath(agentDir);
-    const started = createDeferredCore();
-    const finish = createDeferredCore();
+    const gate = createTestGate();
     const waiting = createDeferredCore();
     const publishing = pluginModelCatalogExecution.withPluginModelCatalogWorker(
       { agentId: resolveAuthProfileDatabaseOwnerId(agentDir), path: databasePath },
       false,
       async (scope) => {
-        started.resolve();
-        await finish.promise;
+        await gate.hold();
         await scope.execute({
           type: "catalog.replace",
           input: {
@@ -300,7 +299,7 @@ describe("SQLite-backed plugin model catalogs", () => {
         });
       },
     );
-    await started.promise;
+    await gate.entered;
     const admission = writeAdmissions.runOpenClawAgentWriteAdmissions;
     const locking = vi
       .spyOn(writeAdmissions, "runOpenClawAgentWriteAdmissions")
@@ -319,12 +318,12 @@ describe("SQLite-backed plugin model catalogs", () => {
           removing.then(() => "completed"),
         ]),
       ).toBe("waiting");
-      finish.resolve();
+      gate.release();
       await publishing;
       await removing;
       expectCatalogs({ zai: catalogContents("zai") });
     } finally {
-      finish.resolve();
+      gate.release();
       await Promise.allSettled([publishing, removing]);
       locking.mockRestore();
     }
