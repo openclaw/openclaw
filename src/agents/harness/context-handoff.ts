@@ -5,6 +5,8 @@ import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { parseNonNegativeByteSize } from "../../config/byte-size.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveMaxActiveTranscriptBytes } from "../../context-engine/transcript-byte-limit.js";
+import { emitAgentEvent, emitAgentEventForRunContext } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import {
   isImageMediaFact,
   readPersistedMediaFacts,
@@ -42,6 +44,32 @@ function openclawMeta(message: object): Record<string, unknown> | undefined {
 /** A reply of a request that was served a switch view; the transcript keeps it with the reply. */
 export function withContextHandoff<M extends object>(message: M, record: ContextHandoffRecord): M {
   return { ...message, __openclaw: { ...openclawMeta(message), contextHandoff: record } };
+}
+
+/**
+ * Tells the running turn that its request was sent a switch view, before the reply that records
+ * it is saved: the run's `model` lifecycle event names the route and carries the record.
+ */
+export function emitContextHandoff(params: {
+  runId: string;
+  sessionKey?: string;
+  provider: string;
+  model: string;
+  record: ContextHandoffRecord;
+}): void {
+  const { runId, sessionKey, provider, model, record } = params;
+  const event = {
+    runId,
+    ...(sessionKey && { sessionKey }),
+    stream: "lifecycle",
+    data: { phase: "model", provider, model, contextHandoff: record },
+  } as const;
+  const runContext = getAgentRunContext(runId);
+  if (runContext) {
+    emitAgentEventForRunContext(event, runContext);
+  } else {
+    emitAgentEvent(event);
+  }
 }
 
 function recordsContextHandoff(message: AgentMessage): boolean {
