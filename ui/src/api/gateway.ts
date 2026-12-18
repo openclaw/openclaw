@@ -426,7 +426,6 @@ export class GatewayBrowserClient {
     return this.connected && this.scopeUpgradeBinding !== null;
   }
 
-
   private handleConnectHello(hello: GatewayHelloOk, plan: ConnectPlan) {
     const catalog = this.helloFeatureCatalog;
     const features = hello.features;
