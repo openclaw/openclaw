@@ -165,11 +165,19 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (sendResponse === send && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
-    const diagnostics = createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
-      clientKind: client.connect.client.id,
-      source: sendResponse === send ? "wire" : "internal",
-      params: req.params,
-    });
+    const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
+    const requestTrace = upstreamTrace
+      ? createChildDiagnosticTraceContext(upstreamTrace)
+      : undefined;
+    const createDiagnostics = () =>
+      createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
+        clientKind: client.connect.client.id,
+        source: sendResponse === send ? "wire" : "internal",
+        params: req.params,
+      });
+    const inRequestTrace = <T>(run: () => T): T =>
+      requestTrace ? runWithDiagnosticTraceContext(requestTrace, run) : run();
+    const diagnostics = inRequestTrace(createDiagnostics);
     logWs("in", "req", { connId, id: req.id, method: req.method });
     const generationState = SharedGatewaySessionGenerationState.fromReader(
       getRequiredSharedGatewaySessionGeneration,
@@ -362,10 +370,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       return failure;
     };
     try {
+      const expectedProfileId = req.expectedProfileId;
       const expectedProfileBinding =
-        req.expectedProfileId === undefined
+        expectedProfileId === undefined
           ? undefined
-          : await createExpectedProfileBinding(req.expectedProfileId, client);
+          : await inRequestTrace(() => createExpectedProfileBinding(expectedProfileId, client));
       const publishResponse = (
         initialOk: boolean,
         initialPayload?: unknown,
@@ -637,14 +646,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           }
         }
       };
-      const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
-      const dispatchRequest = () =>
-        upstreamTrace
-          ? runWithDiagnosticTraceContext(
-              createChildDiagnosticTraceContext(upstreamTrace),
-              executeRequest,
-            )
-          : executeRequest();
+      const dispatchRequest = () => inRequestTrace(executeRequest);
       const requestDispatch =
         client.connect.role === "node"
           ? params.handler.nodeLifecycleDispatch.dispatch(req.method, dispatchRequest)

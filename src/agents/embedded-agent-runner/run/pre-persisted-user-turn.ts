@@ -184,6 +184,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
   message: PersistedUserTurnMessage | undefined;
   recorder: UserTurnTranscriptRecorder | undefined;
   runId: string;
+  includeMessagePresence: boolean;
 }) {
   const { message, recorder } = params;
   const hint = recorder?.getAdmissionReceipt()?.entryId;
@@ -202,7 +203,7 @@ export function prepareInitialPersistedUserTurnCohort(params: {
   const selection: SessionManagerTranscriptCohort["selection"] = {
     sessionKey: scope.sessionKey,
     entryIds: [hint],
-    includeMessagePresence: true,
+    includeMessagePresence: params.includeMessagePresence,
     replayValidation: {
       expectedLifecycleRevision: scope.expectedLifecycleRevision,
       expectedWriterRunId: scope.expectedWriterRunId,
@@ -408,6 +409,7 @@ export async function preparePersistedCurrentUserTurn(params: {
               }
             },
             signal,
+            initial !== undefined && !refresh,
           );
           if (consumed) {
             return witness;

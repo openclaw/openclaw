@@ -15,6 +15,7 @@ import { prewarmLocalWorkspaceTemplates } from "../../gateway/worker-environment
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as processExec from "../../process/exec.js";
+import { runWithGatewayRootWorkAdmissionForTest } from "../../process/gateway-work-admission.test-helpers.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { DOCKER_SANDBOX_ENGINE } from "../sandbox/container-engine.js";
 import * as dependencies from "../sandbox/dependency-template.js";
@@ -25,6 +26,7 @@ import * as materialize from "./checkout-materialize.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
+import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
 import { ManagedWorktreeService, managedWorktrees } from "./service.js";
 import { git, useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
@@ -51,7 +53,8 @@ async function fixture() {
   vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
   const service = new ManagedWorktreeService({ getConfig: () => config });
   // Stands in for Gateway maintenance, the background refresh owner.
-  let stopRefresh: (() => void) | undefined = service.onTemplateUsed(() => undefined);
+  const refresh = vi.fn();
+  let stopRefresh: (() => void) | undefined = service.onTemplateUsed(refresh);
   onTestFinished(() => stopRefresh?.());
   let now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -74,6 +77,7 @@ async function fixture() {
     repo,
     backend,
     service,
+    refresh,
     config,
     advance,
     pass,
@@ -206,10 +210,24 @@ it("retires a template whose in-place advance is aborted instead of leaving it p
   expect(await git(next.path, "status", "--porcelain")).toBe("");
 });
 
-it("creates from a ready template without fetching, advancing, checking out or refreshing its index", async () => {
+it("checks out the first chat directly and reuses the independent background template", async () => {
   const f = await fixture();
-  await f.create("first");
+  await runWithGatewayRootWorkAdmissionForTest(async () => {
+    const first = await f.service.create({
+      repoRoot: f.repo,
+      ownerKind: "session",
+      ownerId: "agent:main:project-first",
+      onPromptReady: async () => {},
+    });
+    await f.pass();
+    expect(await sourceTemplates()).toHaveLength(0);
+    await fs.writeFile(path.join(first.path, "README.md"), "private edit");
+    expect(f.refresh).not.toHaveBeenCalled();
+  });
+  expect(f.refresh).toHaveBeenCalledWith(f.repo);
+  await f.pass();
   const [template] = await sourceTemplates();
+  expect(await fs.readFile(path.join(template!.path, "README.md"), "utf8")).toBe("base\n");
   await f.advance("ahead\n");
   const commands = vi.spyOn(gitExec, "executeGitCommand");
   const clones = vi.mocked(f.backend.cloneTemplate).mock.calls.length;
@@ -227,6 +245,41 @@ it("creates from a ready template without fetching, advancing, checking out or r
   expect(commands.mock.calls.filter(([, args]) => args.some((arg) => slowPath.has(arg)))).toEqual(
     [],
   );
+});
+
+it("does not schedule background builds when the first chat uses a filter", async () => {
+  const f = await fixture();
+  await git(f.repo, "config", "filter.lfs.required", "false");
+  await fs.writeFile(path.join(f.repo, ".gitattributes"), "*.md filter=lfs\n");
+  await git(f.repo, "add", ".gitattributes");
+  await f.advance("filtered\n");
+  const prewarm = vi.spyOn(managedWorktrees, "prewarm");
+  await f.service.create({
+    repoRoot: f.repo,
+    ownerKind: "session",
+    ownerId: "agent:main:filtered",
+    onPromptReady: async () => {},
+  });
+  await f.pass();
+  await f.pass();
+  expect(prewarm).not.toHaveBeenCalled();
+  expect(recentWorktreeTemplates(process.env).size).toBe(0);
+});
+
+it("stops using a ready ancestor when the new default tip needs a checkout filter", async () => {
+  const f = await fixture();
+  await git(f.repo, "config", "filter.lfs.required", "false");
+  await f.create("seed");
+  expect(await sourceTemplates()).toHaveLength(1);
+  await fs.writeFile(path.join(f.repo, ".gitattributes"), "*.md filter=lfs\n");
+  await git(f.repo, "add", ".gitattributes");
+  const tip = await f.advance("filtered\n");
+  const prewarm = vi.spyOn(managedWorktrees, "prewarm");
+  await f.pass();
+  await f.pass();
+  expect(prewarm).not.toHaveBeenCalled();
+  const next = await f.create("filtered");
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
 });
 
 it("resolves the current default tip when no background refresh owns the template", async () => {
@@ -556,6 +609,15 @@ it("skips idle discovery for a sandbox-writable source until the config makes it
   expect(await git(second.workspaceDir, "rev-parse", "HEAD")).toBe(target);
   expect(clone).toHaveBeenCalledTimes(1);
   expect(built).not.toHaveBeenCalled();
+
+  const service = new ManagedWorktreeService({ getConfig: () => writable });
+  await service.create({
+    repoRoot: f.repo,
+    ownerKind: "session",
+    ownerId: "agent:main:ordinary",
+    onPromptReady: async () => {},
+  });
+  expect(built).toHaveBeenCalledOnce();
 });
 
 it("does not hand a skipped background refill to dependency preparation", async () => {

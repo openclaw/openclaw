@@ -259,6 +259,7 @@ const storedBindingSchema = z.discriminatedUnion("state", [
     lease: bindingLeaseSchema.optional().catch(undefined),
     nativeSubagentSubmissions: z.unknown().optional(),
     nativeSubagentAssignments: z.unknown().optional(),
+    nativeSubagentAcknowledgements: z.unknown().optional(),
     nativeSubagentTaskImport: z.unknown().optional(),
   }),
   z.object({

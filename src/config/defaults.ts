@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   collectManifestModelIdNormalizationPolicies,
   normalizeConfiguredProviderCatalogModelId,
+  stripSelfProviderModelPrefix,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   asFiniteNumber,
@@ -307,27 +308,28 @@ export function applyModelDefaults(
           raw.cost.cacheRead !== cost.cacheRead ||
           raw.cost.cacheWrite !== cost.cacheWrite ||
           raw.cost.tieredPricing !== cost.tieredPricing;
+        // A gateway may require the provider prefix on the wire. Borrow only token limits.
+        const bareId = stripSelfProviderModelPrefix(providerId, id);
+        const limits =
+          catalogModel ?? (bareId !== id ? resolveCatalogModel(providerId, bareId) : undefined);
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow) ??
+          asPositiveFiniteNumber(limits?.contextWindow) ??
           (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
             ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
             : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
-          asPositiveFiniteNumber(catalogModel?.contextTokens);
+          asPositiveFiniteNumber(limits?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
-        const defaultMaxTokens =
-          providerMaxTokens !== undefined
-            ? Math.min(providerMaxTokens, maxTokenContextWindow)
-            : resolveDefaultModelMaxTokens(
-                Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
-              );
         const rawMaxTokens =
           asPositiveFiniteNumber(raw.maxTokens) ??
-          asPositiveFiniteNumber(catalogModel?.maxTokens) ??
-          defaultMaxTokens;
+          providerMaxTokens ??
+          asPositiveFiniteNumber(limits?.maxTokens) ??
+          resolveDefaultModelMaxTokens(
+            Math.min(contextTokens ?? maxTokenContextWindow, maxTokenContextWindow),
+          );
         const maxTokens = resolveNormalizedProviderModelMaxTokens({
           providerId,
           modelId: id,
