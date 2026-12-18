@@ -17,8 +17,7 @@ import {
   resolveTelegramEffectiveDmPolicy,
   type NormalizedAllowFrom,
 } from "../bot-access.js";
-import { getTelegramAdoptedDmThreadId } from "../dm-topic-adopt.js";
-import { isTelegramForumServiceMessage } from "../forum-service-message.js";
+import { getTelegramAdoptedDmThreadId, isTelegramDmTopicMessage } from "../dm-topic-adopt.js";
 import type { TelegramGroupConfigResolver } from "../group-config-helpers.js";
 import { TELEGRAM_GENERAL_TOPIC_ID, type TelegramThreadSpec } from "../thread-spec.js";
 import { buildTelegramConversationId } from "../topic-conversation.js";
@@ -113,11 +112,7 @@ export function resolveTelegramBotHasTopicsEnabled(me: unknown): boolean {
 // A reply chain can carry the same numeric ID as a topic. Native topic evidence
 // also works when the cached bot capability hasn't caught up with Telegram yet.
 export function resolveTelegramDmTopicMode(me: unknown, message?: Message) {
-  const isTopicMessage =
-    message?.chat.type === "private" &&
-    (message.is_topic_message === true ||
-      isTelegramForumServiceMessage(message) ||
-      getTelegramAdoptedDmThreadId(message) !== undefined);
+  const isTopicMessage = isTelegramDmTopicMessage(message);
   return {
     isTopicMessage,
     botHasTopicsEnabled: isTopicMessage || resolveTelegramBotHasTopicsEnabled(me),

@@ -11,6 +11,10 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  createTelegramSpooledReplayParticipant,
+  runWithTelegramSpooledReplayUpdate,
+} from "./bot-processing-outcome.js";
 import { setTelegramRuntime } from "./runtime.js";
 
 let openClawState: OpenClawTestState | undefined;
@@ -119,6 +123,38 @@ function pending(senderId = OWNER_ID, options: MessageOptions = {}) {
 const group = { chatId: -1001, chatType: "supergroup" };
 const topic = { ...group, messageThreadId: 10, isTopicMessage: true, isForum: true };
 
+it("separates replies from native and adopted topics in a shared delivery backlog", async () => {
+  const reply = messageUpdate({ text: "reply", messageThreadId: 77 });
+  const topic = messageUpdate({ text: "topic", messageThreadId: 77, isTopicMessage: true });
+  const saved = messageUpdate({ text: "adopted before spooling" });
+  const adopted = record("3", saved);
+  const rows = [
+    record("1", reply),
+    record("2", topic),
+    { ...adopted, payload: { ...adopted.payload, adoptedDmThreadId: 77 } },
+  ];
+  const { value: participant } = await runWithTelegramSpooledReplayUpdate(
+    reply,
+    () => Promise.resolve(createTelegramSpooledReplayParticipant("shared-lane")),
+    {
+      abortSignal: new AbortController().signal,
+      onAdopted: () => undefined,
+      onDeferred: () => undefined,
+      onAbandoned: () => undefined,
+      readLaneBacklog: () => Promise.resolve(rows),
+    },
+  );
+  try {
+    expect(await participant.readLaneBacklogMessages(reply.message)).toEqual([reply.message]);
+    expect(await participant.readLaneBacklogMessages(topic.message)).toEqual([
+      topic.message,
+      saved.message,
+    ]);
+  } finally {
+    participant.settle({ kind: "completed" });
+  }
+});
+
 describe("telegram ingress supersede policy", () => {
   const auth = authFor({ allowFrom: [OWNER_ID], dmPolicy: "allowlist" });
   const shouldSupersede = supersedeFor(auth);
@@ -192,6 +228,25 @@ describe("telegram ingress supersede policy", () => {
       ),
     ).toBe(true);
   });
+
+  it.each(["/new", "/reset", "/stop"])(
+    "keeps %s in its own private scope when topic and reply IDs match",
+    async (text) => {
+      const reply = { messageThreadId: 77 };
+      const addressed = { ...reply, isTopicMessage: true };
+      const parent = candidate(text, OWNER_ID, reply);
+      const command = candidate(text, OWNER_ID, addressed);
+      const ordinary = pending(OWNER_ID, reply);
+      const native = pending(OWNER_ID, addressed);
+      const saved = { ...ordinary, payload: { ...ordinary.payload, adoptedDmThreadId: 77 } };
+      expect.soft(await shouldSupersede(command, ordinary)).toBe(false);
+      expect.soft(await shouldSupersede(parent, native)).toBe(false);
+      expect.soft(await shouldSupersede(parent, saved)).toBe(false);
+      expect(await shouldSupersede(command, saved)).toBe(true);
+      expect(await shouldSupersede(command, native)).toBe(true);
+      expect(await shouldSupersede(parent, ordinary)).toBe(true);
+    },
+  );
 
   it("gates command supersede on authorized sender", async () => {
     expect(await shouldSupersede(candidate("/new"), pending())).toBe(true);

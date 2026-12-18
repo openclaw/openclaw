@@ -8,7 +8,6 @@ import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-de
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { buildTelegramInboundDebounceKey } from "./bot-handlers.debounce-key.js";
 import {
   buildSyntheticContext,
   buildSyntheticTextMessage,
@@ -21,10 +20,7 @@ import type {
   TelegramMediaRuntime,
   TelegramMessagePipeline,
 } from "./bot-handlers.message-pipeline.js";
-import type {
-  RegisterTelegramHandlerParams,
-  TelegramPendingInboundTarget,
-} from "./bot-handlers.types.js";
+import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramMediaRef } from "./bot-message-context.js";
 import type {
   TelegramAmbientTranscriptWatermark,
@@ -33,7 +29,6 @@ import type {
 import type { TelegramSpooledReplayDeferredParticipant } from "./bot-processing-outcome.js";
 import {
   buildTelegramThreadParams,
-  buildTelegramGroupPeerId,
   getTelegramTextParts,
   joinTelegramTextParts,
   resolveTelegramPrimaryMedia,
@@ -74,10 +69,10 @@ const spooledReplayParticipants = (entries: readonly TelegramDebounceEntry[]) =>
   );
 
 export function createTelegramInboundBuffers({
-  params: { cfg, accountId, bot, runtime, opts },
+  params: { cfg, bot, runtime, opts },
   message,
 }: {
-  params: Pick<RegisterTelegramHandlerParams, "cfg" | "accountId" | "bot" | "runtime" | "opts">;
+  params: Pick<RegisterTelegramHandlerParams, "cfg" | "bot" | "runtime" | "opts">;
   message: TelegramMessagePipeline;
 }) {
   const {
@@ -164,11 +159,9 @@ export function createTelegramInboundBuffers({
       const participant = entries.findLast(
         (entry) => entry.spooledReplayParticipant,
       )?.spooledReplayParticipant;
-      const updates = (await participant?.readLaneBacklogUpdates()) ?? [];
-      return updates.some((update) => {
-        const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
+      const messages = (await participant?.readLaneBacklogMessages(first.msg)) ?? [];
+      return messages.some((msg) => {
         return (
-          isRecord(msg) &&
           msg.forward_origin != null &&
           isRecord(msg.chat) &&
           msg.chat.id === first.msg.chat.id &&
@@ -317,15 +310,9 @@ export function createTelegramInboundBuffers({
     },
   });
 
-  const cancelPending = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
-    if (!senderId) {
-      return 0;
-    }
-    const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
+  const cancelPending = (debounceKey: string) => {
     cancelledCount = 0;
-    inboundDebouncer.cancelKey(
-      buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId }),
-    );
+    inboundDebouncer.cancelKey(debounceKey);
     return cancelledCount;
   };
 
