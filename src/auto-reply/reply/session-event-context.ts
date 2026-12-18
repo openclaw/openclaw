@@ -326,7 +326,11 @@ export function buildSessionEventContext(params: {
     ctx.SenderName = captured.senderName;
     ctx.ChatType = interaction.ChatType;
     ctx.ChatId = interaction.ChatId;
-    ctx.NativeChannelId = interaction.NativeChannelId;
+    if (interaction.To) {
+      ctx.NativeChannelId = interaction.NativeChannelId;
+    } else {
+      ctx.OriginatingTo = "";
+    }
     ctx.From = interaction.From;
     ctx.GroupSpace = interaction.GroupSpace;
     ctx.GroupChannel = interaction.GroupSubject;

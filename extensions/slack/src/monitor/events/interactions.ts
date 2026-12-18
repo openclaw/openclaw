@@ -104,6 +104,16 @@ export function registerSlackInteractionEvents(params: {
       channelName: auth.channelName,
       senderName: auth.senderName,
       threadTs,
+      onNotStarted:
+        messageBody?.response_url && respond
+          ? async () => {
+              await respond({
+                text: "This shortcut didn't reach the agent. Send your request as a message.",
+                response_type: "ephemeral",
+                replace_original: false,
+              });
+            }
+          : undefined,
     });
     if (!route || !runtimeContext.isRuntimePolicyCurrent()) {
       return;
@@ -128,17 +138,7 @@ export function registerSlackInteractionEvents(params: {
       route,
       contextKey,
       runtimeContext.runtime.log,
-      messageBody?.response_url && respond
-        ? async () => {
-            if (await route.canRespond()) {
-              await respond({
-                text: "This shortcut didn't reach the agent. Send your request as a message.",
-                response_type: "ephemeral",
-                replace_original: false,
-              });
-            }
-          }
-        : undefined,
+      route.onNotStarted,
     );
   });
 

@@ -398,6 +398,62 @@ describe("registerSlackInteractionEvents", () => {
     }
   });
 
+  it.each([
+    "ACP",
+    "older host",
+    "retired",
+    "revoked",
+    "inactive",
+    "reassigned",
+    "unavailable",
+    "missing URL",
+  ])(
+    "limits private shortcut feedback on capture refusal to the current sender and room (%s)",
+    async (reason) => {
+      let allowed = true;
+      const { getShortcutHandler, resolveSessionKey, ctx } = setupRegisteredInteractions(
+        {
+          isChannelAllowed: () => allowed,
+          resolveUserName: async (_user, _scope, mode) =>
+            reason === "inactive" && mode === "fresh" ? { inactive: true } : { name: "Ada" },
+        },
+        () => {
+          if (reason === "older host") {
+            Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
+          }
+        },
+      );
+      const acp = { agentId: "work", sessionKey: "agent:work:acp:binding:slack:default:room" };
+      resolveSessionKey.mockImplementation(async ({ interaction }) => {
+        if (interaction === "capture") {
+          allowed = reason !== "revoked";
+          ctx.isInstallationCurrent = () => reason !== "retired";
+        } else if (reason === "reassigned") {
+          return { agentId: "ops", sessionKey: "agent:ops:main" };
+        } else if (reason === "unavailable") {
+          throw new Error("Binding unavailable");
+        }
+        return reason === "older host"
+          ? { agentId: "main", sessionKey: "agent:main:slack:channel:c1" }
+          : acp;
+      });
+      const body = messageShortcutBody();
+      await getShortcutHandler()({
+        ack,
+        body: reason === "missing URL" ? { ...body, response_url: "" } : body,
+        respond,
+      });
+      expect(ack).toHaveBeenCalledOnce();
+      expectNotCalled(captureInteraction, enqueueEvent);
+      if (reason === "ACP" || reason === "older host") {
+        expect(respond).toHaveBeenCalledOnce();
+        expectPrivateReply("This shortcut didn't reach the agent. Send your request as a message.");
+      } else {
+        expect(respond).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(["unstarted", "started", "committed", "delivered", "retired", "revoked", "reassigned"])(
     "limits private shortcut feedback to unstarted failures with current access (%s)",
     async (phase) => {

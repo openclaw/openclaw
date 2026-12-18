@@ -2,6 +2,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import { resolveEffectiveCurrentChannelContextForRequest } from "../../agents/tools/message-tool-discovery.js";
 import {
   createHostIngressFixture,
   ingressInput,
@@ -16,6 +17,9 @@ import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
 import { projectChatDisplayMessages } from "../../gateway/chat-display-projection.js";
 import { buildGatewayRestartResumeText } from "../../gateway/session-restart-resume-prompt.js";
+import { shouldUseInternalSourceReplySink } from "../../infra/outbound/internal-source-reply.js";
+import { resolveImplicitMessageActionTarget } from "../../infra/outbound/message-action-normalization.js";
+import { runMessageAction } from "../../infra/outbound/message-action-runner.js";
 import {
   addChannelAllowFromStoreEntry,
   removeChannelAllowFromStoreEntry,
@@ -46,10 +50,13 @@ import {
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import * as dispatch from "../dispatch.js";
 import { runAgentTurnWithOutcome } from "./agent-runner-execution-outcome.js";
+import { buildThreadingToolContext } from "./agent-runner-utils.js";
 import { createTestFollowupRun } from "./agent-runner.test-fixtures.js";
+import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { resolveElevatedPermissions } from "./reply-elevated.js";
 import {
   captureInboundRequesterOrigin,
@@ -58,6 +65,7 @@ import {
 import { createQuietTypingSignaler } from "./reply.test-helpers.js";
 import * as routedReplies from "./route-reply.js";
 import { buildSessionEventContext } from "./session-event-context.js";
+import { resolveSourceReplyDeliveryMode } from "./source-reply-delivery-mode.js";
 
 it.each([false, true])(
   "keeps restart input small and hidden from chat (unresolved shell: %s)",
@@ -589,6 +597,67 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             summary: "Received",
           });
           expect(starts.at(-1)).toMatchObject({ sender: "U900", roomPolicy: ["exec"] });
+          const turn = boundary.mock.calls.at(-1)?.[0].ctx;
+          if (turn?.SessionKey !== threadedModal) {
+            throw new Error("Missing dispatched Slack modal");
+          }
+          const cfg: OpenClawConfig = {
+            ...config,
+            messages: { groupChat: { visibleReplies: "message_tool" } },
+            channels: {
+              slack: {
+                ...config.channels?.slack,
+                accounts: { team: { botToken: "xoxb-fixture", appToken: "xapp-fixture" } },
+              },
+            },
+          };
+          const mode = resolveSourceReplyDeliveryMode({ cfg, ctx: turn });
+          expect(mode).toBe("message_tool_only");
+          const stored = normalizeSessionDeliveryState({
+            context: { channel, accountId, to: "channel:C88" },
+          });
+          for (const delivery of [undefined, stored]) {
+            const route = resolveEffectiveReplyRoute({ ctx: turn, entry: { delivery } });
+            const threading = buildThreadingToolContext({
+              config: cfg,
+              sessionCtx: { ...turn, OriginatingTo: route.to },
+              hasRepliedRef: undefined,
+            });
+            const toolContext = {
+              ...threading,
+              ...(await resolveEffectiveCurrentChannelContextForRequest(
+                { ...threading, agentSessionKey: threadedModal },
+                { config: cfg, action: "send", params: {}, accountId },
+              )),
+            };
+            expect(toolContext.currentChannelProvider).toBe(channel);
+            expect(toolContext.currentThreadTs).toBe(modalThread);
+            expect
+              .soft(resolveImplicitMessageActionTarget(toolContext, "send"))
+              .toBe(destination.to);
+            const input = {
+              cfg,
+              action: "send" as const,
+              sessionKey: threadedModal,
+              sourceReplyDeliveryMode: mode,
+              toolContext,
+            };
+            const internal = await shouldUseInternalSourceReplySink(input, {});
+            expect.soft(internal).toBe(!channelId);
+            if (!channelId && internal) {
+              await expect(
+                runMessageAction({
+                  ...input,
+                  params: { message: "Received" },
+                  dryRun: true,
+                }),
+              ).resolves.toMatchObject({
+                handledBy: "internal-source",
+                to: "current-run",
+                dryRun: true,
+              });
+            }
+          }
           if (channelId) {
             expect(finalReply).toHaveBeenCalledExactlyOnceWith(
               expect.objectContaining({ ...destination, sessionKey: threadedModal }),
