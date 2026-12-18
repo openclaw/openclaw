@@ -84,7 +84,6 @@ export function captureAgentHarnessCompletionCustody(
   if (!context) {
     return Promise.resolve(undefined);
   }
-  // Capture both before requester lookup so a reset cannot grant the old root a new lifetime.
   const drain = getGatewayRestartDrainSignal();
   const root = retainGatewayRootWorkAdmissionContinuationScope();
   if (isIncognitoSessionKey(scope.requesterSessionKey)) {

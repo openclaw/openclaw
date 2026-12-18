@@ -650,10 +650,14 @@ Bind the sink's `isSourceCurrent` to that assignment. Release each hold when
 its registration or assignment ends. Holds preserve requester and operator
 limits without granting general tool access.
 
-Between retries, call `completionCustody.pauseExecution?.()` so idle work
-can drain. `undefined` means nothing paused. Otherwise, progress stops
-and delivery continues. New copies stay delivery-only. Save the returned
-function as `resume`. Call `resume()` before resuming work.
+Keep the execution hold if a retry needs this process. Pausing the last
+hold can let a one-shot CLI close its databases and exit. Pause only if
+you can recover the work after exit or safely abandon it.
+
+Call `completionCustody.pauseExecution?.()` between retries. `undefined`
+means nothing paused. Otherwise, progress stops and delivery stays available.
+New copies stay delivery-only. Save the returned function as `resume` and
+call `resume()` before resuming work.
 
 - `true` resumes execution once.
 - `false` means stop.
