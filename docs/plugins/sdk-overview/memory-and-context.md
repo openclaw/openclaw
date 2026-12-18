@@ -513,8 +513,16 @@ real reference/revision and streamed rendered
 pages with source lines, message timestamps and origin provenance. Return `false`
 to stop receiving pages; the reader still finishes source verification before
 returning. The requesting conversation is excluded. Selection,
-Forget and visibility remain enforced by Memory Core. Retained readers reject
+Forget and visibility remain enforced by Memory Core. The completed read also applies
+Memory Core’s rendered-source eligibility check; excluded sources must not be
+passed for learning. Missing live-session metadata does not disqualify an archive.
+Retained readers reject
 expired authority, removed selection or changed source revisions. Consumers
 must preserve role/provenance when splitting a rendered line and settle their
-own publication receipts before advancing a learning checkpoint. This reader
-does not enable person-space workspace imports or change Settings grants.
+own publication receipts before advancing a learning checkpoint.
+
+Pass the current operation's cancellation signal in `MemoryCallerContext.signal`.
+It cancels pending reads and callback waits. With that signal, application-owned
+callbacks may await model work and publication without consuming the transcript
+worker's read budget. Callbacks must pass the same signal to their own work and
+settle any accepted effects through their existing owners.

@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import { resolveExcerptUpload } from "./attachments.js";
 import type { BatchInput } from "./ingestion-contract.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
+import { PublicationFiles } from "./publication-files.js";
 import {
   conversationRequestId,
   publicationRequestId,
@@ -18,7 +24,15 @@ import {
 import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
 import { StorageIngestion } from "./storage-ingestion.js";
-import { canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
+import type { StorageTables } from "./storage-tables.js";
+import {
+  blocked,
+  canonical,
+  scopeKey,
+  type Plan,
+  type Prepared,
+  type Row,
+} from "./storage-types.js";
 import { digest } from "./vault.js";
 
 const conversationCheckpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
@@ -144,7 +158,159 @@ function publishedWindow(
   );
 }
 
+function historySourceOwned(sourcePath: string, agentId: string) {
+  const parts = /^sessions\/(?:([^/]+)\/)?([^/]+)$/u.exec(sourcePath);
+  return Boolean(
+    parts &&
+    parts[2] !== "." &&
+    parts[2] !== ".." &&
+    !/[\\\t\r\n\0]/u.test(sourcePath) &&
+    (!parts[1] || parts[1] === agentId),
+  );
+}
+
+type HistoryProgress = {
+  published?: { requestId: string; through: number; sourceWindow: ConversationSourceWindow };
+  pendingRequestId?: string;
+  pendingSourcePath?: string;
+};
+
+function historyProgress(
+  db: DatabaseSync,
+  access: VaultAccess,
+  sourcePath?: string,
+): HistoryProgress {
+  const sql = getNodeSqliteKysely<StorageTables>(db);
+  const latest = sql
+    .selectFrom("mutations")
+    .select("rowid")
+    .where("scope", "=", scopeKey(access.scope))
+    .where("state", "=", "published")
+    .where((eb) => eb.fn<string>("json_extract", [eb.ref("plan"), eb.val("$.actor")]), "=", "agent")
+    .where(
+      (eb) => eb.fn<string>("json_extract", [eb.ref("plan"), eb.val("$.agentId")]),
+      "=",
+      access.agentId,
+    )
+    .where(
+      (eb) =>
+        eb.fn<string>("json_extract", [eb.ref("plan"), eb.val("$.conversationWindow.sessionKey")]),
+      "=",
+      sourcePath ?? "",
+    )
+    .where(
+      (eb) =>
+        eb.fn<string | null>("json_extract", [
+          eb.ref("plan"),
+          eb.val("$.conversationWindow.sourceWindow"),
+        ]),
+      "is not",
+      null,
+    )
+    .orderBy("rowid", "desc")
+    .limit(1);
+  const rows = executeSqliteQuerySync(
+    db,
+    sql
+      .selectFrom("mutations")
+      .select(["request", "scope", "state"])
+      .select((eb) => [
+        eb.fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.actor")]).as("actor"),
+        eb.fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.agentId")]).as("agentId"),
+        eb
+          .fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.conversationWindow")])
+          .as("conversation"),
+      ])
+      .where((eb) => eb.or([eb("state", "!=", "published"), eb("rowid", "in", latest)])),
+  ).rows;
+  const progress: HistoryProgress = {};
+  let pendingWindow: ConversationSourceWindow | undefined;
+  for (const row of rows) {
+    const window: Plan["conversationWindow"] = row.conversation
+      ? JSON.parse(row.conversation)
+      : undefined;
+    if (
+      row.scope !== scopeKey(access.scope) ||
+      row.agentId !== access.agentId ||
+      row.actor !== "agent" ||
+      !window?.sourceWindow ||
+      !historySourceOwned(window.sessionKey, access.agentId) ||
+      (sourcePath !== undefined && window.sessionKey !== sourcePath)
+    ) {
+      throw blocked();
+    }
+    if (row.state === "published") {
+      progress.published = {
+        requestId: row.request,
+        through: window.through,
+        sourceWindow: window.sourceWindow,
+      };
+    } else if (row.state === "accepted" && !progress.pendingRequestId) {
+      progress.pendingRequestId = row.request;
+      progress.pendingSourcePath = window.sessionKey;
+      pendingWindow = window.sourceWindow;
+    } else {
+      throw blocked();
+    }
+  }
+  if (pendingWindow && sourcePath !== undefined) {
+    assertHistoryContinuation({ published: progress.published }, pendingWindow);
+  }
+  return progress;
+}
+
+function assertHistoryContinuation(progress: HistoryProgress, window: ConversationSourceWindow) {
+  if (progress.pendingRequestId) {
+    throw blocked();
+  }
+  if (
+    progress.published?.requestId !== window.previousRequestId ||
+    (progress.published?.sourceWindow.end ?? 0) !== window.start
+  ) {
+    throw new Error("History continuation changed; refresh saved progress.");
+  }
+}
+
 export class StorageConversations extends StorageIngestion {
+  protected override accept(
+    requestId: string,
+    intent: string,
+    prepared: Prepared,
+    access: VaultAccess,
+    actor: string,
+  ): Receipt {
+    const conversation = prepared.batch?.conversationWindow;
+    if (conversation?.sourceWindow) {
+      this.store.withDatabase((db) => {
+        if (!this.row(db, scopeKey(access.scope), requestId)) {
+          assertHistoryContinuation(
+            historyProgress(db, access, conversation.sessionKey),
+            conversation.sourceWindow!,
+          );
+        }
+      });
+    }
+    return super.accept(requestId, intent, prepared, access, actor);
+  }
+
+  async historyImportProgress(input: { sourcePath?: string }, access: VaultAccess) {
+    access.assertCurrent();
+    if (
+      access.scope.visibility !== "private" ||
+      (input.sourcePath !== undefined && !historySourceOwned(input.sourcePath, access.agentId))
+    ) {
+      throw new Error("History progress requires this agent's private source.");
+    }
+    await this.initialize(access);
+    return this.store.withDatabase((db) => {
+      const progress = historyProgress(db, access, input.sourcePath);
+      if (!progress.pendingRequestId) {
+        this.identity(db, new PublicationFiles(this.config.root));
+      }
+      return progress;
+    });
+  }
+
   async planConversations(input: ConversationPlanInput, access: VaultAccess) {
     if (!Check(ConversationPlanInput, input) || access.scope.visibility !== "private") {
       throw new Error("Expected scoped conversation candidates and a private checkpoint.");
@@ -217,7 +383,9 @@ export class StorageConversations extends StorageIngestion {
       (input.sessionKey.startsWith("agent:") &&
         !input.sessionKey.startsWith(`agent:${access.agentId}:`)) ||
       (sourceWindow &&
-        (!sourceWindow.revision ||
+        (!historySourceOwned(input.sessionKey, access.agentId) ||
+          !/^[a-f0-9]{64}$/u.test(sourceWindow.prefixHash) ||
+          !sourceWindow.revision ||
           sourceWindow.revision.length > 512 ||
           !Number.isSafeInteger(sourceWindow.start) ||
           !Number.isSafeInteger(sourceWindow.end) ||
@@ -291,6 +459,9 @@ export class StorageConversations extends StorageIngestion {
     const { checkpoint, excerpts, fingerprint } = await this.run(access, async (vault) => {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
+        if (sourceWindow) {
+          assertHistoryContinuation(historyProgress(db, access, input.sessionKey), sourceWindow);
+        }
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
         const plan = published
           ? []
@@ -335,19 +506,6 @@ export class StorageConversations extends StorageIngestion {
         cursor.listedAt === listedAt)
     ) {
       return published;
-    }
-    if (
-      sourceWindow?.previousRequestId &&
-      !this.store.withDatabase((db) =>
-        publishedWindow(
-          this.row(db, scope, sourceWindow.previousRequestId!),
-          access.agentId,
-          input.sessionKey,
-          undefined,
-        ),
-      )
-    ) {
-      throw new Error("The preceding history window has no published receipt.");
     }
     if (!sourceWindow && !published && cursor?.through === input.through) {
       throw new Error("No published receipt is available for this covered window.");
@@ -440,7 +598,14 @@ export class StorageConversations extends StorageIngestion {
       },
       access,
       "agent",
-      { intent, conversationWindow: { sessionKey: input.sessionKey, through: input.through } },
+      {
+        intent,
+        conversationWindow: {
+          sessionKey: input.sessionKey,
+          through: input.through,
+          ...(sourceWindow ? { sourceWindow } : {}),
+        },
+      },
     );
   }
 }

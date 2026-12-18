@@ -32,10 +32,11 @@ export async function listMemorySessionCorpusEntries(params: {
 }
 
 export async function readMemorySessionSource(
-  entry: SessionTranscriptCorpusEntry,
+  params: { entry: SessionTranscriptCorpusEntry; signal?: AbortSignal },
   onPage: (page: SessionEntryPage) => Promise<void>,
 ) {
-  return streamSessionEntry(
+  const { entry, signal } = params;
+  const summary = await streamSessionEntry(
     entry.sessionFile,
     {
       generatedByDreamingNarrative: entry.generatedByDreamingNarrative === true,
@@ -53,5 +54,7 @@ export async function readMemorySessionSource(
         throw new Error("The selected transcript changed; retry the source.");
       },
     },
+    signal,
   );
+  return summary ? { summary, indexable: isMemorySessionIndexable(summary) } : null;
 }

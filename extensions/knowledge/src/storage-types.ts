@@ -2,6 +2,7 @@ import type { SourceIdentity } from "./ingestion-contract.js";
 import type { LoadedRecord, Scope } from "./model.js";
 import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
+import type { ConversationSourceWindow } from "./publication-request-id.js";
 import type { PlannedItem } from "./remember.js";
 import type { ActivityOrigin } from "./session-activity.js";
 import { Manifest } from "./store-manifest.js";
@@ -42,7 +43,11 @@ export type Plan = {
   records?: LoadedRecord[];
   rememberPlan?: PlannedItem[];
   source?: SourceIdentity;
-  conversationWindow?: { sessionKey: string; through: number };
+  conversationWindow?: {
+    sessionKey: string;
+    through: number;
+    sourceWindow?: ConversationSourceWindow;
+  };
   restored?: string[];
 };
 export type Prepared = {

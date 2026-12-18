@@ -81,6 +81,7 @@ export type ConversationSourceWindow = {
   start: number;
   end: number;
   complete: boolean;
+  prefixHash: string;
   previousRequestId?: string;
 };
 

@@ -84,6 +84,8 @@ export const operations = {
   ) => s.createRelationship(input.value, a, input.actor),
   planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
     s.planConversations(input, a),
+  historyImportProgress: (s: Storage, a: Access, input: In<Storage["historyImportProgress"]>) =>
+    s.historyImportProgress(input, a),
   finishConversation: (
     s: Storage,
     a: Access,

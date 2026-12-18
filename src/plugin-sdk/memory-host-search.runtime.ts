@@ -8,6 +8,7 @@ export {
 } from "../plugins/memory-runtime.js";
 
 import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertMemoryCallerCurrent } from "../plugins/memory-audience.js";
 import { waitForMemoryCallerRead } from "../plugins/memory-provider-open.js";
 import {
@@ -109,7 +110,7 @@ export async function openMemoryHistoryReader(
       }
       const select = async () => {
         const [source] = await selected(sourcePath);
-        if (!source?.contentRevision || source.updatedAtMs === undefined) {
+        if (!source?.contentRevision) {
           throw new Error(
             "The selected Memory Core history source is unavailable or not visible to this requester.",
           );
@@ -130,26 +131,33 @@ export async function openMemoryHistoryReader(
           id: sourcePath,
           revision: source.contentRevision,
         }),
-        updatedAt: source.updatedAtMs!,
+        ...(source.updatedAtMs !== undefined ? { updatedAt: source.updatedAtMs } : {}),
         assertCurrent,
         assertUnchanged,
         async read(onPage) {
           await assertUnchanged();
           let stopped = false;
-          const summary = await readMemorySessionSource(source, async (page) => {
-            assertCurrent();
-            if (!stopped) {
-              stopped = (await onPage(page)) === false;
-            }
-            assertCurrent();
-          });
+          const result = await readMemorySessionSource(
+            { entry: source, signal: context.signal },
+            async (page) => {
+              assertCurrent();
+              if (!stopped) {
+                stopped =
+                  (await racePromiseWithAbortSignal(() => onPage(page), context.signal)) === false;
+              }
+              assertCurrent();
+            },
+          );
           await assertUnchanged();
-          if (!summary) {
+          if (!result) {
             throw new Error("The selected history source could not be completely read.");
+          }
+          if (!result.indexable) {
+            return null;
           }
           return stopped
             ? { complete: false as const }
-            : { complete: true as const, lineCount: summary.lineCount };
+            : { complete: true as const, lineCount: result.summary.lineCount };
         },
       };
     },

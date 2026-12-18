@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
+import { copyFile, readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import * as memoryHistory from "openclaw/plugin-sdk/memory-host-search";
@@ -8,15 +8,20 @@ import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { importMemoryHistorySource } from "./memory-history-import.js";
-import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
+import {
+  deriveMemoryFlushRequestId,
+  type ConversationSourceWindow,
+} from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageIngestion } from "./storage-ingestion.js";
 import { canonical } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
 import { StoreRuntime } from "./store-runtime.js";
 import {
   accessFor,
+  afterTest,
   defaultOrder,
   storeFixture,
   toolContext,
@@ -136,6 +141,8 @@ it("covers a verified empty history source without publishing, but rejects an in
         )
       ).outcome,
     ).toBe("missing");
+    source.read.mockResolvedValue(null);
+    await expect(run()).resolves.toMatchObject({ complete: true, covered: true });
     source.read.mockResolvedValue({ complete: false });
     await expect(run()).rejects.toThrow("not completely read");
     source.read.mockRejectedValue(new Error("The selected history source changed"));
@@ -143,6 +150,429 @@ it("covers a verified empty history source without publishing, but rejects an in
   } finally {
     await runtime.retire();
   }
+});
+
+async function historyFixture(lines: string[], sourcePath = "sessions/main/harbor.jsonl") {
+  const f = await fixture();
+  f.owner.tool.sessionKey = "agent:main:history-import";
+  const state: {
+    lines: string[];
+    revision: string;
+    pageSize: number;
+    timestamp: number;
+    sourceLineOffset: number;
+    wording: string;
+    excluded: boolean;
+    provenance: "owner" | "untrusted";
+    stop?: (window: ConversationSourceWindow) => boolean;
+    afterModel?: () => void;
+  } = {
+    lines,
+    revision: "sqlite:first",
+    pageSize: 7,
+    timestamp: 1_800_000_000_000,
+    sourceLineOffset: 2,
+    wording: "First",
+    excluded: false,
+    provenance: "owner",
+  };
+  const events: string[] = [];
+  const controller = new AbortController();
+  const access = { ...accessFor(f.owner, true), signal: controller.signal };
+  let config = f.config;
+  const runtimeFor = () => {
+    const runtime = new StoreRuntime(config);
+    const original = runtime.client.call.bind(runtime.client);
+    const calls = vi.spyOn(runtime.client, "call");
+    calls.mockImplementation(async (op, caller, ...args) => {
+      const input = args[0];
+      events.push(
+        op === "resume" && input && "requestId" in input ? `resume:${input.requestId}` : op,
+      );
+      if (
+        op === "finishConversation" &&
+        input &&
+        "recoverOnly" in input &&
+        input.sourceWindow &&
+        state.stop?.(input.sourceWindow)
+      ) {
+        state.stop = undefined;
+        return f
+          .stopAt("after-accept")
+          .finishConversation(
+            input.input,
+            caller,
+            input.listedAt,
+            input.recoverOnly,
+            input.sourceWindow,
+          );
+      }
+      return original(op, caller, ...args);
+    });
+    afterTest(() => calls.mockRestore());
+    return runtime;
+  };
+  let runtime = runtimeFor();
+  afterTest(() => runtime.retire());
+  const read = vi.fn<memoryHistory.MemoryHistorySource["read"]>(async (onPage) => {
+    events.push("read");
+    for (let start = 0; start < state.lines.length; start += state.pageSize) {
+      const lines = state.lines.slice(start, start + state.pageSize);
+      const result = await onPage({
+        startLine: start + 1,
+        lines,
+        lineMap: lines.map((_, i) => start + i + state.sourceLineOffset),
+        messageTimestampsMs: lines.map(() => state.timestamp),
+        lineProvenance: lines.map(() => ({
+          originClass: state.provenance,
+          sessionKind: "interactive",
+          observedAt: 1_800_000_000_000,
+        })),
+      });
+      if (result === false) {
+        return { complete: false };
+      }
+    }
+    return state.excluded ? null : { complete: true, lineCount: state.lines.length };
+  });
+  const reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader");
+  const sourceReader: memoryHistory.MemoryHistoryReader = {
+    listSources: async () => [
+      { providerId: "memory-core", id: sourcePath, revision: state.revision },
+    ],
+    open: async (sourceId) => {
+      const revision = state.revision;
+      const assertUnchanged = async () => {
+        if (revision !== state.revision) {
+          throw new Error("The selected history source changed.");
+        }
+      };
+      return {
+        reference: { providerId: "memory-core", id: sourceId, revision },
+        assertCurrent: () => access.signal.throwIfAborted(),
+        assertUnchanged,
+        read: async (onPage) => {
+          await assertUnchanged();
+          const result = await read(onPage);
+          await assertUnchanged();
+          return result;
+        },
+      };
+    },
+  };
+  reader.mockResolvedValue(sourceReader);
+  afterTest(() => reader.mockRestore());
+  const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
+    events.push("model");
+    const prompt: { fragments: { text: string }[] } = JSON.parse(input.messages[0]!.content);
+    state.afterModel?.();
+    return {
+      text: JSON.stringify({
+        lessons: prompt.fragments.map((fragment, i) => ({
+          fragment: i,
+          kind: "fact",
+          text: `${state.wording}: ${fragment.text.slice(0, 90)}`,
+          excerpt: fragment.text.slice(0, 90),
+        })),
+      }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  f.api.runtime.llm = {
+    complete,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  return {
+    ...f,
+    state,
+    read,
+    complete,
+    events,
+    sourcePath,
+    access,
+    controller,
+    sourceReader,
+    get runtime() {
+      return runtime;
+    },
+    run: () =>
+      importMemoryHistorySource({ api: f.api, tool: f.owner.tool, runtime, access, sourcePath }),
+    runAll: () => importMemoryHistorySource({ api: f.api, tool: f.owner.tool, runtime, access }),
+    progress: () => runtime.client.call("historyImportProgress", access, { sourcePath }),
+    claims: () => runtime.client.call("records", access, { kind: "claim" }),
+    async reopen(copy = false) {
+      await runtime.retire();
+      if (copy) {
+        const statePath = path.join(tempDirs.make("knowledge-history-copy-"), "state.sqlite");
+        await copyFile(config.statePath, statePath);
+        config = { ...config, statePath };
+      }
+      runtime = runtimeFor();
+      return config;
+    },
+  };
+}
+
+it.each(["short tail", "long-message split"])(
+  "recovers the original accepted %s before append learning (fake model control flow)",
+  async (shape) => {
+    const f = await historyFixture(
+      [
+        shape === "short tail"
+          ? "User: The harbor is blue."
+          : "User: ocean " + "x".repeat(63_987) + '🌊 quoted "text"\\tail\0',
+      ],
+      shape === "short tail" ? "sessions/main/harbor.jsonl.deleted.2026-01-01" : undefined,
+    );
+    f.state.stop = (window) => !window.complete;
+    await expect(f.run()).rejects.toThrow("interrupted");
+    const accepted = await f.progress();
+    expect(accepted.pendingRequestId).toBeTruthy();
+    const copied = await f.reopen(true);
+    const legacy = new StorageIngestion(copied);
+    expect(legacy.mutation(f.access, accepted.pendingRequestId!).receipt?.state).toBe("accepted");
+    if (shape === "long-message split") {
+      f.state.lines[0] += " Only the unread tail changed.";
+    }
+    f.state.lines.push("User: The new sail is white.");
+    f.state.revision = "sqlite:appended";
+    f.state.pageSize = 1;
+    f.state.wording = "Different wording";
+    f.events.length = 0;
+    f.complete.mockClear();
+    f.read.mockClear();
+    await expect(f.run()).resolves.toMatchObject({ complete: true });
+    expect(f.events.indexOf(`resume:${accepted.pendingRequestId}`)).toBeLessThan(
+      f.events.indexOf("read"),
+    );
+    expect(f.events.indexOf("read")).toBeLessThan(f.events.indexOf("model"));
+    expect(f.read).toHaveBeenCalledTimes(2);
+    const prompts = f.complete.mock.calls.map(([input]) => input.messages[0]!.content);
+    expect(prompts.join("\n")).not.toContain(
+      shape === "short tail" ? "The harbor is blue." : "User: ocean",
+    );
+    expect(legacy.mutation(f.access, accepted.pendingRequestId!).receipt?.state).toBe("published");
+    const claims = await f.claims();
+    expect(claims.records.filter((r) => r.title.startsWith("First:"))).toHaveLength(1);
+    expect(claims.records.filter((r) => r.title.includes("The new sail is white."))).toHaveLength(
+      1,
+    );
+    const saved = (await f.progress()).published!;
+    expect(saved.sourceWindow).toMatchObject({
+      complete: true,
+      revision: "sqlite:appended",
+      end: f.state.lines.join("\n").length + 1,
+    });
+    await f.reopen();
+    expect((await f.progress()).published).toEqual(saved);
+    f.read.mockClear();
+    f.complete.mockClear();
+    await expect(f.run()).resolves.toMatchObject({ complete: true, covered: true });
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.complete).not.toHaveBeenCalled();
+  },
+);
+
+it("recovers a pending source before visiting an earlier completed source (fake model control flow)", async () => {
+  const f = await historyFixture(["User: The harbor is blue."]);
+  const earlier = "sessions/main/earlier.jsonl";
+  await f.runtime.client.call("finishConversation", f.access, {
+    input: { sessionKey: earlier, through: 1_800_000_000_000, lessons: [] },
+    recoverOnly: false,
+    sourceWindow: {
+      revision: "sqlite:first",
+      start: 0,
+      end: 0,
+      complete: true,
+      prefixHash: digest("empty"),
+    },
+  });
+  f.sourceReader.listSources = async () =>
+    [earlier, f.sourcePath].map((id) => ({
+      providerId: "memory-core",
+      id,
+      revision: f.state.revision,
+    }));
+  f.state.stop = (window) => !window.complete;
+  await expect(f.run()).rejects.toThrow("interrupted");
+  const pending = (await f.progress()).pendingRequestId!;
+  f.events.length = 0;
+  await expect(f.runAll()).resolves.toMatchObject({ complete: false });
+  expect(f.events).toContain(`resume:${pending}`);
+  expect((await f.progress()).published?.sourceWindow.complete).toBe(true);
+  f.read.mockClear();
+  await expect(f.runAll()).resolves.toMatchObject({ complete: true });
+  expect(f.read).not.toHaveBeenCalled();
+});
+
+it("uses two traversals for many windows and continues after a completed short tail without relearning it (fake model control flow)", async () => {
+  const f = await historyFixture(Array.from({ length: 77 }, (_, i) => `User: Harbor fact ${i}.`));
+  await expect(f.run()).resolves.toMatchObject({ complete: true });
+  expect(f.read).toHaveBeenCalledTimes(2);
+  expect((await f.claims()).total).toBe(77);
+  f.state.lines.push("User: A newly opened berth.");
+  f.state.revision = "sqlite:appended";
+  f.state.pageSize = 13;
+  f.state.wording = "Rephrased";
+  f.read.mockClear();
+  f.complete.mockClear();
+  await expect(f.run()).resolves.toMatchObject({ complete: true });
+  expect(f.read).toHaveBeenCalledTimes(2);
+  expect(
+    f.complete.mock.calls.map(([input]) => input.messages[0]!.content).join("\n"),
+  ).not.toContain("Harbor fact");
+  expect((await f.claims()).total).toBe(78);
+});
+
+it.each(["text", "provenance", "timestamp", "source line"])(
+  "rejects changed published %s instead of relearning the source (fake model control flow)",
+  async (change) => {
+    const f = await historyFixture(["User: The harbor is blue."]);
+    await f.run();
+    const saved = (await f.progress()).published;
+    if (change === "text") {
+      f.state.lines[0] = "User: The harbor is green.";
+    } else if (change === "provenance") {
+      f.state.provenance = "untrusted";
+    } else if (change === "timestamp") {
+      f.state.timestamp += 1;
+    } else {
+      f.state.sourceLineOffset += 1;
+    }
+    f.state.revision = "sqlite:changed";
+    f.complete.mockClear();
+    await expect(f.run()).rejects.toThrow("published history prefix changed");
+    expect(f.complete).not.toHaveBeenCalled();
+    expect((await f.progress()).published).toEqual(saved);
+  },
+);
+
+it.each(["excluded", "source changed", "cancelled"])(
+  "does not complete %s history (fake model control flow)",
+  async (failure) => {
+    const f = await historyFixture(["User: " + "ocean ".repeat(12_000)]);
+    let modelWindows = 0;
+    if (failure === "excluded") {
+      f.state.excluded = true;
+      await expect(f.run()).resolves.toMatchObject({ complete: true, covered: true });
+      expect(f.complete).not.toHaveBeenCalled();
+    } else {
+      f.state.afterModel = () => {
+        if (++modelWindows === 1) {
+          return;
+        }
+        if (failure === "source changed") {
+          f.state.revision = "sqlite:changed";
+        } else {
+          f.controller.abort(new Error("cancelled"));
+        }
+      };
+      await expect(f.run()).rejects.toThrow(failure);
+    }
+    const storage = new KnowledgeStorage(f.config);
+    const progress = await storage.historyImportProgress(
+      { sourcePath: f.sourcePath },
+      accessFor(f.owner, true),
+    );
+    if (failure === "excluded") {
+      expect(progress).toEqual({});
+      expect(storage.history(accessFor(f.owner, true), {}).mutations).toHaveLength(0);
+    } else {
+      expect(progress.pendingRequestId).toBeUndefined();
+      expect(progress.published?.sourceWindow.complete).toBe(false);
+    }
+  },
+);
+
+it.each(["normal conversation", "another history source"])(
+  "leaves an accepted %s untouched (fake model control flow)",
+  async (kind) => {
+    const f = await historyFixture(["User: The harbor is blue."]);
+    const input = {
+      sessionKey:
+        kind === "normal conversation" ? "agent:main:normal" : "sessions/main/other.jsonl",
+      through: 1_800_000_000_000,
+      lessons: [],
+    };
+    await expect(
+      f.stopAt("after-accept").finishConversation(
+        input,
+        f.access,
+        undefined,
+        false,
+        kind === "normal conversation"
+          ? undefined
+          : {
+              revision: "sqlite:other",
+              start: 0,
+              end: 10,
+              complete: false,
+              prefixHash: digest("other"),
+            },
+      ),
+    ).rejects.toThrow("interrupted");
+    await expect(f.run()).rejects.toThrow("publication pending or conflicted");
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(f.events.some((event) => event.startsWith("resume:"))).toBe(false);
+    const storage = new KnowledgeStorage(f.config);
+    expect(storage.history(f.access, {}).mutations[0]?.state).toBe("accepted");
+    await expect(
+      storage.historyImportProgress({ sourcePath: "sessions/other/harbor.jsonl" }, f.access),
+    ).rejects.toThrow("private source");
+  },
+);
+
+it("settles copied accepted history through the unchanged journal reader and keeps normal conversation IDs and checkpoint columns", async () => {
+  const f = await historyFixture(["User: The harbor is blue."]);
+  const normal = { sessionKey: "agent:main:normal", through: 1_800_000_000_000, lessons: [] };
+  const normalReceipt = await f.runtime.client.call("finishConversation", f.access, {
+    input: normal,
+    recoverOnly: false,
+  });
+  f.state.stop = (window) => !window.complete;
+  await expect(f.run()).rejects.toThrow("interrupted");
+  const pending = (await f.progress()).pendingRequestId!;
+  const copied = await f.reopen(true);
+  const oldReader = new StorageIngestion(copied);
+  expect(oldReader.resume(f.access, pending).state).toBe("published");
+  const progress = (await f.progress()).published!;
+  expect(progress.requestId).toBe(pending);
+  expect(progress.sourceWindow).toMatchObject({
+    revision: "sqlite:first",
+    start: 0,
+    end: f.state.lines[0]!.length + 1,
+    complete: false,
+    prefixHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+  });
+  expect(
+    await f.runtime.client.call("finishConversation", f.access, {
+      input: normal,
+      recoverOnly: true,
+    }),
+  ).toMatchObject({ requestId: normalReceipt.requestId, alreadyPublished: true });
+  f.complete.mockClear();
+  await f.run();
+  expect(f.complete).not.toHaveBeenCalled();
+  const records = await f.runtime.client.call("records", f.access, { kind: "page" });
+  const checkpoint = records.records.find(
+    (r) => r.title === "Knowledge scribe checkpoint · Learn from conversations",
+  )!;
+  const detail = await f.runtime.client.call("record", f.access, { id: checkpoint.id });
+  expect(
+    detail
+      .record!.body.trim()
+      .split("\n")
+      .map((line) => line.split("\t").length),
+  ).toEqual([4, 4]);
 });
 
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
@@ -257,7 +687,7 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(checkpoint).toContain("agent:main:quiet");
 });
 
-it("publishes bounded source windows with tied timestamps using only existing checkpoint receipts", async () => {
+it("publishes contiguous source windows with tied timestamps and rejects stale continuations", async () => {
   const f = await fixture();
   const storage = new KnowledgeStorage(f.config);
   const access = accessFor(f.owner, true);
@@ -266,7 +696,13 @@ it("publishes bounded source windows with tied timestamps using only existing ch
     through: 1_800_000_000_000,
     lessons: [{ kind: "fact" as const, text: "The boat is blue.", excerpt: "The boat is blue." }],
   };
-  const window = { revision: "sqlite:first", start: 0, end: 40, complete: false };
+  const window = {
+    revision: "sqlite:first",
+    start: 0,
+    end: 40,
+    complete: false,
+    prefixHash: digest("first"),
+  };
   const first = await storage.finishConversation(input, access, input.through, false, window);
   expect(first.state).toBe("published");
   expect(
@@ -329,14 +765,25 @@ it("publishes bounded source windows with tied timestamps using only existing ch
   );
   const record = await f.record(checkpoint.hits[0]!.record.id);
   expect(record.record!.body.trim().split("\t")).toHaveLength(4);
+  await expect(
+    storage.finishConversation(input, access, input.through, false, {
+      ...window,
+      revision: "sqlite:second",
+    }),
+  ).rejects.toThrow("History continuation changed");
+  await expect(
+    storage.finishConversation(next, access, input.through, false, {
+      ...window,
+      revision: "sqlite:second",
+      start: 40,
+      end: 120,
+      previousRequestId: final.requestId,
+    }),
+  ).rejects.toThrow("History continuation changed");
   expect(
-    (
-      await storage.finishConversation(input, access, input.through, false, {
-        ...window,
-        revision: "sqlite:second",
-      })
-    ).state,
-  ).toBe("published");
+    (await storage.historyImportProgress({ sourcePath: input.sessionKey }, access)).published
+      ?.requestId,
+  ).toBe(final.requestId);
   expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
 });
 

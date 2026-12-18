@@ -1,6 +1,7 @@
 import path from "node:path";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { ensureSqliteLibrarySelected } from "../../infra/bun-sqlite-library.js";
 import { getDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
@@ -103,6 +104,7 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
               return input;
             }, options),
           databases.families,
+          options.signal,
         );
       } finally {
         for (const resource of resources) {
@@ -125,6 +127,10 @@ const modelContextReads = createSessionTranscriptReadPool<
 const sessionEntries = createSessionTranscriptReadPool<
   SessionEntriesWorkerInput | SessionResetRecallWorkerInput
 >(resolveWorkerPoolSize("singleton"), true);
+
+const ownerManagedSessionEntries = createSessionTranscriptReadPool<SessionEntriesWorkerInput>(
+  resolveWorkerPoolSize("singleton"),
+);
 
 export async function readSessionTranscriptModelContextInWorker(
   target: SessionTranscriptRuntimeTarget,
@@ -221,11 +227,14 @@ type SessionEntriesStreamResult = Extract<SessionEntriesWorkerUpdate, { value: u
 export async function streamSessionEntriesInWorker(
   entries: SessionEntriesWorkerInput["entries"],
   deliver: (index: number, update: SessionEntriesWorkerUpdate) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<SessionEntriesStreamResult[]> {
+  signal?.throwIfAborted();
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
+  const pool = signal ? ownerManagedSessionEntries : sessionEntries;
   const result = unwrapSessionTranscriptWorkerReply<"session-entries" | "session-reset-recall">(
-    await sessionEntries.run(
+    await pool.run(
       {
         kind: "session-entries",
         entries: entries.map((entry) => {
@@ -235,7 +244,8 @@ export async function streamSessionEntriesInWorker(
       },
       {
         inputBytes: JSON.stringify(entries).length * 2,
-        onRequest: async (progress) => {
+        ...(signal ? { signal, hostTimeout: "owner" as const } : {}),
+        onRequest: async (progress, context) => {
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.
           const update = progress as {
             kind: "session-entries";
@@ -250,13 +260,14 @@ export async function streamSessionEntriesInWorker(
           ) {
             throw new Error("Invalid session export delivery");
           }
+          const deliverCurrent = (value: SessionEntriesWorkerUpdate) =>
+            racePromiseWithAbortSignal(() => deliver(update.index, value), context.signal);
           if ("value" in update) {
             results[update.index] = update.value;
             received++;
-            await deliver(update.index, { value: update.value });
+            await deliverCurrent({ value: update.value });
           } else {
-            await deliver(
-              update.index,
+            await deliverCurrent(
               "page" in update
                 ? { page: update.page }
                 : { reset: true, ...(update.resetMessages ? { resetMessages: true } : {}) },

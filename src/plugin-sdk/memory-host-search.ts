@@ -67,12 +67,12 @@ export type MemoryHistoryPage = Pick<
 
 export type MemoryHistorySource = {
   reference: MemoryReference;
-  updatedAt: number;
+  updatedAt?: number;
   assertCurrent(): void;
   assertUnchanged(): Promise<void>;
   read(
     onPage: (page: MemoryHistoryPage) => Promise<void | false>,
-  ): Promise<{ complete: false } | { complete: true; lineCount: number }>;
+  ): Promise<{ complete: false } | { complete: true; lineCount: number } | null>;
 };
 
 export type MemoryHistoryOpenParams = {
