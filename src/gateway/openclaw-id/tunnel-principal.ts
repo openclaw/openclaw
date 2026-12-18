@@ -13,7 +13,7 @@ type ClientAuthority = Listing | (GenerationLineage & { grantId: string });
 
 export type OpenClawIdTunnelPrincipal =
   | { kind: "owner"; peerKey: string; authority?: ClientAuthority }
-  | { kind: "node"; peerKey: string; authority?: Listing }
+  | { kind: "node"; peerKey: string; authority?: ClientAuthority }
   | {
       kind: "member";
       peerKey: string;
@@ -22,7 +22,7 @@ export type OpenClawIdTunnelPrincipal =
       authority?: ClientAuthority;
     };
 
-function sameAuthority(a: ClientAuthority, b: ClientAuthority) {
+export function sameAuthority(a: ClientAuthority, b: ClientAuthority) {
   if (!sameScheduleLineage(a, b)) {
     return false;
   }
@@ -43,6 +43,7 @@ export type OpenClawIdTunnelPrincipalLookup = (
 let resolver: OpenClawIdTunnelPrincipalResolver | undefined;
 export type ScheduledOwnerLookup = (
   peerKey: string,
+  recorded: OpenClawIdTunnelPrincipal,
 ) => (GenerationLineage & { grantId: string }) | undefined | null;
 let scheduledOwner: ScheduledOwnerLookup | undefined;
 let lookup: OpenClawIdTunnelPrincipalLookup | undefined;
@@ -164,12 +165,12 @@ export function isOpenClawIdScheduledPrincipalCurrent(
 ): boolean | null {
   if (
     scheduledOwner &&
-    principal.kind === "owner" &&
+    principal.kind !== "node" &&
     principal.authority &&
     "v" in principal.authority &&
     !browserChannelGuard(principal)
   ) {
-    const current = scheduledOwner(principal.peerKey);
+    const current = scheduledOwner(principal.peerKey, principal);
     return current === null
       ? null
       : current !== undefined && sameAuthority(principal.authority, current);

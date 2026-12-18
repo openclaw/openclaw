@@ -1,0 +1,85 @@
+import { expect, it } from "vitest";
+import {
+  bytesToBase64url,
+  canonicalize,
+  createBrowserDevice,
+  formatIrohEndpointKey,
+  nativeMlDsa87,
+  randomBytes,
+  utf8,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { ClientTrust } from "./client-recovery-operations.js";
+import { createMembershipApprovals } from "./membership-approval.js";
+
+it("requires both enrolled signatures for the exact current action, consumes once and rechecks at write admission", async () => {
+  const { signer } = await createBrowserDevice(nativeMlDsa87);
+  const peerKey = formatIrohEndpointKey(randomBytes(32));
+  const digest = () => bytesToBase64url(randomBytes(32));
+  const binding = {
+    clawId: "example",
+    generation: "g1",
+    bindingDigest: digest(),
+    rootPin: digest(),
+  };
+  const actor = { kind: "owner" as const, peerKey };
+  let trust: ClientTrust = {
+    binding,
+    revision: 1,
+    digest: digest(),
+    publicBinding: null,
+    subjects: [
+      {
+        registration: {
+          ...binding,
+          role: "owner",
+          grantId: "first",
+          accountId: "alice",
+          recoveryKey: digest(),
+        },
+        devices: [
+          {
+            keys: signer.keys,
+            peerKey,
+            scopeDigest: digest(),
+            operationId: "first",
+            enrolledAtMs: Date.now(),
+          },
+        ],
+        pending: null,
+      },
+    ],
+    notices: [],
+  };
+  const approvals = createMembershipApprovals(() => trust);
+  const method = "openclawId.membership";
+  const params = { revision: 1, digest: trust.digest, action: "removeMember", accountId: "bob" };
+  const sign = async () => {
+    const statement = approvals.prepare(actor, { action: "prepare", method, params });
+    const device = await signer.sign({
+      clawId: binding.clawId,
+      generation: "g1",
+      role: "owner",
+      purpose: "statement",
+      payload: utf8("openclaw/membership-mutation/v2\0" + canonicalize(statement)),
+    });
+    return { operationId: statement.operationId, device };
+  };
+  const consume = (auth: unknown) => approvals.consume(actor, method, params, auth);
+  const signed = await sign();
+  const guard = await consume(signed);
+  guard();
+  await expect(consume(signed)).rejects.toThrow();
+  await expect(
+    approvals.consume(actor, method, { ...params, accountId: "carol" }, await sign()),
+  ).rejects.toThrow();
+  const partial = await sign();
+  await expect(
+    consume({ ...partial, device: { ed25519: partial.device.ed25519 } }),
+  ).rejects.toThrow();
+  const other = await sign();
+  await expect(consume({ ...other, device: signed.device })).rejects.toThrow();
+  const pending = await sign();
+  trust = { ...trust, revision: 2 };
+  expect(guard).toThrow();
+  await expect(consume(pending)).rejects.toThrow();
+});

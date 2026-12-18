@@ -62,12 +62,15 @@ export async function selectInviteProfile(
 }
 
 function heldPlaceholders(record: StoredClaw | undefined): Set<string> {
-  return new Set(
-    Object.entries(record?.authority?.invites ?? {}).flatMap(([id, invite]) => {
+  return new Set([
+    ...(record?.client_trust?.invites ?? []).flatMap((i) =>
+      i.kind === "member" && i.placeholder && i.profileId ? [i.profileId] : [],
+    ),
+    ...Object.entries(record?.authority?.invites ?? {}).flatMap(([id, invite]) => {
       const report = record?.invite_reports?.[id]?.existingProfile;
       return invite.status !== "consumed" && report?.placeholder ? [report.id] : [];
     }),
-  );
+  ]);
 }
 
 export async function deleteEndedInvitePlaceholders(

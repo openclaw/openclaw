@@ -29,39 +29,64 @@ export type OwnerAttention =
 
 export function listOwnerAttention(record: StoredClaw | undefined, now: number): OwnerAttention[] {
   const state = record?.authority;
-  if (!record || !state) {
+  if (!record) {
     return [];
   }
   const items: OwnerAttention[] = [];
-  for (const [accountId, entry] of Object.entries(record.member_browser_requests ?? {})) {
-    const notice = entry.notice;
-    if (notice && notice.expiresAt > now && Object.hasOwn(state.members, accountId)) {
-      items.push({
-        kind: "browser-request",
-        id: `browser:${accountId}:${notice.requestId}`,
-        accountId,
-        browser: notice.label,
-      });
+  if (record.client_trust) {
+    for (const i of record.client_trust.invites ?? []) {
+      if (!i.pending || i.expiresAtMs <= now * 1000) {
+        continue;
+      }
+      const id = `${i.kind}:${i.inviteId}:${Math.floor(i.pending.requestedAtMs / 1000)}`;
+      items.push(
+        i.kind === "member"
+          ? { kind: "member-join", id, name: i.label, email: i.pending.email }
+          : { kind: "node-join", id, name: i.label },
+      );
+    }
+    for (const s of record.client_trust.subjects) {
+      if (s.member && s.pending?.method === "approval" && s.pending.expiresAtMs > now * 1000) {
+        items.push({
+          kind: "browser-request",
+          id: `browser:${s.registration.accountId}:${s.pending.operationId}`,
+          accountId: s.registration.accountId,
+          browser: "Device",
+        });
+      }
     }
   }
-  for (const [inviteId, invite] of Object.entries(state.invites)) {
-    if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
-      const report = record.invite_reports?.[inviteId];
-      items.push({
-        kind: "member-join",
-        id: `member:${inviteId}:${invite.pending.requested_at}`,
-        name: report?.display_name || report?.email || invite.cap.label,
-        email: report?.email ?? null,
-      });
+  if (state) {
+    for (const [accountId, entry] of Object.entries(record.member_browser_requests ?? {})) {
+      const notice = entry.notice;
+      if (notice && notice.expiresAt > now && Object.hasOwn(state.members, accountId)) {
+        items.push({
+          kind: "browser-request",
+          id: `browser:${accountId}:${notice.requestId}`,
+          accountId,
+          browser: notice.label,
+        });
+      }
     }
-  }
-  for (const [inviteId, invite] of Object.entries(state.node_invites ?? {})) {
-    if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
-      items.push({
-        kind: "node-join",
-        id: `node:${inviteId}:${invite.pending.requested_at}`,
-        name: invite.cap.label,
-      });
+    for (const [inviteId, invite] of Object.entries(state.invites)) {
+      if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
+        const report = record.invite_reports?.[inviteId];
+        items.push({
+          kind: "member-join",
+          id: `member:${inviteId}:${invite.pending.requested_at}`,
+          name: report?.display_name || report?.email || invite.cap.label,
+          email: report?.email ?? null,
+        });
+      }
+    }
+    for (const [inviteId, invite] of Object.entries(state.node_invites ?? {})) {
+      if (invite.status === "pending" && invite.pending && !isPendingExpired(invite, now)) {
+        items.push({
+          kind: "node-join",
+          id: `node:${inviteId}:${invite.pending.requested_at}`,
+          name: invite.cap.label,
+        });
+      }
     }
   }
   for (const use of record.member_recovery_uses ?? []) {

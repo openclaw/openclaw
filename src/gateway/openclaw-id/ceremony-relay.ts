@@ -3,9 +3,17 @@ import {
   type ClientRecoveryRequest,
   type BrowserDeviceKeys,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { JoinMail, JoinResult } from "./live-membership.js";
 import type { CeremonyRelay } from "./reset-relay.js";
-
 export type EnrollRelay = {
+  listJoins?(clawId: string, holder: string, signal: AbortSignal): Promise<JoinMail[]>;
+  postJoinResult?(
+    clawId: string,
+    holder: string,
+    requestId: string,
+    result: JoinResult,
+    signal: AbortSignal,
+  ): Promise<void>;
   listEnrollments(
     clawId: string,
     holder: string,
@@ -209,6 +217,38 @@ export function createCeremonyRelay(
         resetDigest: json.resetDigest,
         checkpoints: { projection: checkpoints.projection, route: checkpoints.route },
       };
+    },
+    async listJoins(clawId, holder, signal) {
+      const rows = expect(
+        await call("GET", `${claw(clawId)}/join-requests`, signal, holder),
+        [200],
+        "join list",
+      );
+      if (!Array.isArray(rows)) {
+        throw new Error("Invalid join list");
+      }
+      return rows.filter(
+        (row): row is JoinMail =>
+          typeof row?.requestId === "string" &&
+          row.requestId.length > 0 &&
+          row.requestId.length <= 256 &&
+          typeof row?.join?.request?.inviteId === "string" &&
+          typeof row.join.request.target?.role === "string" &&
+          (typeof row.email === "string" || row.email === null),
+      );
+    },
+    async postJoinResult(clawId, holder, requestId, result, signal) {
+      expect(
+        await call(
+          "POST",
+          `${claw(clawId)}/join-requests/${encodeURIComponent(requestId)}/result`,
+          signal,
+          holder,
+          result,
+        ),
+        [204],
+        "join result",
+      );
     },
     async listEnrollments(clawId, holder, signal) {
       const json = expect(

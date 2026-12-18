@@ -4,6 +4,9 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { expect, vi } from "vitest";
 import {
   beginBrowserChannel,
+  proveJoin,
+  joinCode,
+  type JoinTarget,
   randomBytes,
   bytesToBase64url,
   base64urlToBytes,
@@ -2992,5 +2995,159 @@ it("does not bootstrap a v2 signer from a v1 installation", async ({ state }) =>
     ).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
     await service.stop();
+  }
+});
+
+it("keeps member and node grants distinct through join, publication, restart and removal", async ({
+  state,
+}) => {
+  state.applyEnv();
+  setRuntimeConfigSnapshot({
+    gateway: {
+      openclawId: { enabled: true },
+      roles: {
+        definitions: {
+          reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "view" } },
+        },
+      },
+    },
+  });
+  const f = liveFixture(state.stateDir);
+  let service = f.open();
+  try {
+    const { api, plan } = await enrollFirstOwner(f, service);
+    const owner = { kind: "owner" as const };
+    const guard = () => {};
+    const list = () => api.membership.list(owner, guard);
+    const change = async (op: Record<string, unknown>) => {
+      const { revision, digest: stateDigest } = await list();
+      return api.membership.mutate(owner, { ...op, revision, digest: stateDigest }, guard);
+    };
+    const join = async (target: JoinTarget, n: number) => {
+      const expiresAtMs = Date.now() + 60000;
+      const created = await change(
+        target.role === "node"
+          ? { action: "inviteNode", label: "Mac", expiresAtMs }
+          : {
+              action: "inviteMember",
+              role: "reader",
+              audience: { kind: "account_id", value: target.accountId },
+              expiresAtMs,
+            },
+      );
+      if (!("url" in created) || !created.url) {
+        throw new Error("No invitation");
+      }
+      const secret = new URLSearchParams(new URL(created.url).hash.slice(1)).get("secret")!;
+      const { signer } = await createBrowserDevice(nativeMlDsa87);
+      const request = {
+        clawId: f.identity.clawId,
+        generation: f.identity.generation,
+        bindingDigest: plan.bindingDigest,
+        inviteId: created.inviteId!,
+        peerKey: peer(n),
+        keys: signer.keys,
+        target,
+      };
+      const mail = {
+        requestId: crypto.randomUUID(),
+        email: null,
+        join: await proveJoin(request, secret, signer.sign),
+      };
+      expect(await api.membership.receive(mail, guard)).toBeNull();
+      expect(api.browserMembership()?.admitted).not.toContain(peer(n));
+      const approval = {
+        action: "approve",
+        inviteId: created.inviteId,
+        code: await joinCode(request),
+      };
+      await expect(change({ ...approval, code: "wrong" })).rejects.toThrow();
+      await change(approval);
+      await expect(change(approval)).rejects.toThrow();
+      await service.publish();
+      expect(await service.publish()).toMatchObject({ state: "published" });
+      const result = await api.membership.receive(mail, guard);
+      if (!result?.ok) {
+        throw new Error("Missing published grant");
+      }
+      return { signer, result, request };
+    };
+    const member = await join({ role: "member", accountId: "alice", label: "Laptop" }, 20);
+    const node = await join(
+      {
+        role: "node",
+        description: {
+          display_name: "Mac",
+          platform: "macos",
+          caps: ["system"],
+          commands: ["system.run"],
+        },
+      },
+      21,
+    );
+    expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20), peer(21)]);
+    const alice = { kind: "member" as const, accountId: "alice", peerKey: peer(20) };
+    const self = await api.membership.list(alice, guard);
+    expect(self).toMatchObject({
+      members: [{ accountId: "alice", hasKit: false }],
+      nodes: [],
+      invites: [],
+    });
+    await expect(
+      api.membership.mutate(
+        alice,
+        { action: "removeNode", peerKey: peer(21), revision: self.revision, digest: self.digest },
+        guard,
+      ),
+    ).rejects.toThrow();
+    await service.stop();
+    service = f.open();
+    const live = (await service.liveAuthority())!;
+    const published = (await readStoredClaw())!.client_trust!;
+    const accepted = published.delivery!.accepted!;
+    async function admit({ request, signer, result }: typeof member) {
+      const transport = {
+        serverKey: accepted.serverKey,
+        clientKey: request.peerKey,
+        channelBinding: randomBytes(32),
+      };
+      const client = await beginBrowserChannel(
+        {
+          ...transport,
+          binding: plan.binding,
+          bindingDigest: plan.bindingDigest,
+          route: { serverKey: accepted.serverKey, checkpoint: accepted.route },
+          keys: signer.keys,
+          role: request.target.role,
+          grantId: result.grantId,
+          scopeDigest: result.scopeDigest,
+        },
+        nativeMlDsa87,
+        signer.sign,
+      );
+      const gateway = await live.answerBrowserChannel({ ...transport, hello: client.hello });
+      if (!gateway) {
+        throw new Error("No challenge");
+      }
+      const grant = await gateway.finish(await client.respond(gateway.challenge));
+      expect(await client.accept(grant.receipt)).toBe(true);
+      return grant;
+    }
+    const a = await admit(member);
+    const b = await admit(node);
+    expect(a.grant.role).toBe("member");
+    expect(b.grant.role).toBe("node");
+    const remove = async (op: Record<string, unknown>) => {
+      const { revision, digest: stateDigest } = await live.membership.list(owner, guard);
+      await live.membership.mutate(owner, { ...op, revision, digest: stateDigest }, guard);
+    };
+    await remove({ action: "removeMember", accountId: "alice" });
+    expect(a.isCurrent()).toBe(false);
+    expect(b.isCurrent()).toBe(true);
+    await remove({ action: "removeNode", peerKey: peer(21) });
+    expect(b.isCurrent()).toBe(false);
+  } finally {
+    await service.stop();
+    clearRuntimeConfigSnapshot();
   }
 });

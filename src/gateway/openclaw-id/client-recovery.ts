@@ -115,7 +115,12 @@ export async function completeClientRecovery(
   consumeAndEnroll: (
     decide: (current: RecoveryAttempt) => ClientRecoveryRequest | null,
   ) => Promise<boolean>,
-  approval?: { request: ClientRecoveryRequest; assertCurrent: () => void },
+  approval?: {
+    request: ClientRecoveryRequest;
+    assertCurrent: () => void;
+    approvedBy?: string;
+    memberAccountId?: string;
+  },
 ): Promise<boolean> {
   const pending = currentRequest(attempt);
   if (!pending) {
@@ -125,7 +130,7 @@ export async function completeClientRecovery(
   if (request.method === "approval") {
     if (
       !approval ||
-      request.role !== "owner" ||
+      (request.role === "member" && approval.memberAccountId !== request.accountId) ||
       !isDeepStrictEqual(approval.request, request) ||
       !(await verifyDeviceEnrollment(request, proof, nativeMlDsa87))
     ) {
