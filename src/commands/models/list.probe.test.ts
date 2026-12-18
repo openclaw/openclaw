@@ -129,9 +129,10 @@ it.each(["provider", "named", "mixed", "section routes"])(
       media.audio = { baseUrl: "https://speech.example.test/v1" };
       media.image = { baseUrl: "https://speech.example.test/v1" };
     }
-    const input = probeInput(cfg, {
-      ...(scope === "named" ? { profileIds: ["openai:profile"] } : { includeDirectKeys: true }),
-    });
+    const input = probeInput(
+      cfg,
+      scope === "named" ? { profileIds: ["openai:profile"] } : { includeDirectKeys: true },
+    );
     input.modelCandidates = [];
     const result = await probe.runAuthProbes(input);
     expect(sentKeys).not.toContain("Bearer test-profile-key");

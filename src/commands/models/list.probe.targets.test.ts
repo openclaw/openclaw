@@ -262,7 +262,7 @@ describe("buildProbeTargets", () => {
       catalogModel("anthropic", "chat"),
     ]);
     const result = await plan({ providers: ["openai", "anthropic"], modelCandidates: [] });
-    expect(result.targets.map((target) => target.profileId)).toEqual([
+    expect(result.targets.map((probeTarget) => probeTarget.profileId)).toEqual([
       "openai:chat",
       "anthropic:chat",
     ]);

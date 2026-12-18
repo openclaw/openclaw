@@ -38,8 +38,6 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   };
   mount({ ...viewProps, probeResults: { openai: skipped } }, container);
   expect(status()).toBe("Not checked");
-  container.querySelector<HTMLButtonElement>(".provider-row__summary")!.click();
-  flush();
   expect(text(container.querySelector(".model-providers__probe"))).toContain(
     "Used only for media on another server.",
   );

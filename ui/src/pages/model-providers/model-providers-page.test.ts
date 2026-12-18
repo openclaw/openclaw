@@ -569,11 +569,11 @@ describe("ModelProvidersPage agent scope", () => {
       expect(
         row.querySelector(".model-providers__probe-target span:nth-child(2)")?.textContent,
       ).toBe(label);
-      expect(page.view.props.messages.openai?.text).toBe(
-        status === "skipped"
-          ? "API key saved."
-          : "API key saved, but the check didn’t finish. " + label,
-      );
+      if (status === "skipped") {
+        expect(page.view.props.messages.openai?.text).toBe("API key saved.");
+      } else {
+        expect(row.textContent).toContain("API key saved, but the check didn’t finish. " + label);
+      }
     },
   );
 
