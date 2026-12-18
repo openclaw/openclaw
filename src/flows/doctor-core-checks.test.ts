@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { skill } from "../cli/skills-cli.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretProviderConfig } from "../config/types.secrets.js";
 import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
@@ -91,6 +92,22 @@ describe("CORE_HEALTH_CHECKS", () => {
     mocks.collectSecurityWarnings.mockReset();
     mocks.collectWorkspaceSuggestionNotes.mockReset();
     tmp = undefined;
+  });
+
+  it.each([
+    { bins: ["convert"], anyBins: [], env: [], hint: "locally" },
+    { bins: [], anyBins: ["ffmpeg", "avconv"], env: [], hint: "locally" },
+    { bins: ["convert"], anyBins: [], env: ["IMAGE_HOST"], hint: "locally" },
+    { bins: [], anyBins: [], env: ["IMAGE_HOST"], hint: "doctor --fix" },
+  ])("matches the skill repair hint to %j", async ({ hint, ...requirements }) => {
+    const missing = { ...requirements, os: [], config: [] };
+    mocks.detectUnavailableSkills.mockResolvedValue([skill("media", { eligible: false, missing })]);
+    const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
+    const [finding] = await check.detect({ ...context({}), cwd: process.cwd() });
+    expect(finding?.fixHint).toContain(hint);
+    if (hint === "locally") {
+      expect(finding?.fixHint).not.toContain("doctor --fix");
+    }
   });
 
   it("does not discover unavailable skills without an unambiguous workspace", async () => {
