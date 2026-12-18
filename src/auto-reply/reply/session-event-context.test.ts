@@ -201,10 +201,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
     profileFailure?: "once" | "ongoing" | "nameless";
     global?: boolean;
   };
-  const { createSlackShortcut, resolveSlackGroupToolPolicy } = await loadBundledPluginFacade<{
-    resolveSlackGroupToolPolicy: NonNullable<
-      NonNullable<ChannelPlugin["groups"]>["resolveToolPolicy"]
-    >;
+  const { createSlackShortcut } = await loadBundledPluginFacade<{
     createSlackShortcut: (
       params: {
         runtime: ReturnType<typeof createPluginRuntime>;
@@ -219,10 +216,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       close: () => Promise<void>;
     };
   }>({ pluginId: channel, artifactBasename: "interaction.test-api.js" });
-  const plugin: ChannelPlugin = {
-    ...createChannelTestPluginBase({ id: channel }),
-    groups: { resolveToolPolicy: resolveSlackGroupToolPolicy },
-  };
+  const { slackPlugin: plugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+    pluginId: channel,
+    artifactBasename: "channel-plugin-api.ts",
+  });
   await withTestChannelRegistry(plugin, () =>
     withOpenClawTestState({ label: "channel-interaction" }, async ({ env, stateDir }) => {
       let config: OpenClawConfig = {
@@ -235,6 +232,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               "team:T1:channel:C1": {
                 toolsBySender: {
                   "id:U1": { deny: ["edit"] },
+                  "id:U12345678": { deny: ["edit"] },
+                  "channel:slack:U12345678": { deny: ["edit", "write"] },
+                  "id:U87654321": { deny: ["edit", "write"] },
+                  "channel:slack:U87654321": { deny: ["edit"] },
                   "name:ada": { deny: ["web_search"] },
                   "*": { deny: ["write"] },
                 },
@@ -533,6 +534,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         changed: true,
       });
       const scenarios: (ShortcutProfile & { retire?: "stop" | "replace"; refuse?: boolean })[] = [
+        { senderId: "U12345678", initialName: "Ada" },
+        { senderId: "U87654321", initialName: "Ada" },
         { senderId: "U5" },
         { senderId: "U5", initialName: "Grace" },
         { senderId: "U5", initialName: "Grace", retire: "stop" },
@@ -602,6 +605,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       await expectCompleted(byId(), "ID policy after rename");
       expect.soft(attempts.length - beforeRename).toBe(1);
       expect.soft(starts.slice(beforeRecovery)).toMatchObject([
+        { sender: "U12345678", roomPolicy: ["edit", "write"], tools: ["read", "web_search"] },
+        { sender: "U87654321", roomPolicy: ["edit"], tools: ["read", "write", "web_search"] },
         { sender: "U5", roomPolicy: ["web_search"] },
         { sender: "U5", roomPolicy: ["web_search"] },
         {

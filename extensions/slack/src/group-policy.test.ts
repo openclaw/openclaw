@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setSlackChannelPolicyBindings } from "./channel-policy-state.js";
+import { slackPlugin } from "./channel.js";
 import { resolveSlackGroupRequireMention, resolveSlackGroupToolPolicy } from "./group-policy.js";
 import { registerSlackInstallationState } from "./installation-identity-state.js";
 
@@ -50,6 +51,46 @@ describe("slack group policy", () => {
 
   afterEach(() => {
     setSlackChannelPolicyBindings("default", new Map());
+  });
+
+  it.each([
+    [["edit"], ["edit", "write"]],
+    [["edit", "write"], ["edit"]],
+  ])("prefers the registered Slack rule over an ID denial of %j", (id, qualified) => {
+    const groupId = "team:T1:channel:C1";
+    const senderId = "U12345678";
+    const channels = {
+      [groupId]: {
+        tools: denied,
+        toolsBySender: {
+          "id:u12345678": { deny: id },
+          "channel:slack:U12345678": { deny: qualified },
+        },
+      },
+    };
+    const params = { cfg: channelConfig(channels), groupId, senderId };
+    expect(resolveSlackGroupToolPolicy(params)).toEqual({ deny: id });
+    expect(slackPlugin.groups?.resolveToolPolicy?.(params)).toEqual({ deny: qualified });
+    expect(
+      slackPlugin.groups?.resolveToolPolicy?.({ ...params, senderPolicyMode: "never" }),
+    ).toEqual(denied);
+  });
+
+  it("keeps the room fallback when the ID rule belongs to another sender", () => {
+    const params = {
+      cfg: channelConfig({
+        C01234567: {
+          toolsBySender: {
+            "id:U87654321": senderAllowed,
+            "channel:slack:U12345678": allowed,
+            "*": denied,
+          },
+        },
+      }),
+      groupId: "C01234567",
+      senderId: "U12345678",
+    };
+    expect(slackPlugin.groups?.resolveToolPolicy?.(params)).toEqual(denied);
   });
 
   it("keeps a resolved name policy bound to its channel ID after a rename", () => {
