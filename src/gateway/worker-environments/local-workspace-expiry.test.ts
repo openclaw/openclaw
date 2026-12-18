@@ -32,7 +32,7 @@ it.each([
   { receipt: false, accepted: "old", differentSize: "longer edit", sameSize: "new" },
   { receipt: true, accepted: "accepted", differentSize: "old", sameSize: "modified" },
 ])(
-  "rejects retired file additions and size changes before hashing and verifies equal sizes (receipt=$receipt)",
+  "rejects missing, added and resized retired files before hashing and verifies equal sizes (receipt=$receipt)",
   async ({ receipt, accepted, differentSize, sameSize }) => {
     const root = await fs.realpath(dirs.make("workspace-expiry-"));
     const repoRoot = receipt ? await fs.realpath(dirs.make("workspace-repo-")) : root;
@@ -80,6 +80,12 @@ it.each([
       );
     const metrics = { contentHashCount: 0, memoHitCount: 0 };
     const check = () => withWorkspaceHashMemo(new Map(), expire, metrics);
+    if (pending) {
+      await fs.unlink(changed);
+    }
+    await expect(check()).rejects.toThrow("unaccepted edits");
+    expect(metrics.contentHashCount).toBe(0);
+    expect(await fs.readFile(path.join(root, "first.txt"), "utf8")).toBe("old");
     await fs.writeFile(changed, accepted);
     const added = path.join(root, "unsaved.txt");
     await fs.writeFile(added, "keep");
