@@ -92,7 +92,7 @@ function collectImageCandidates(params: ImageRouteParams, independentRetries: bo
       log.warn(
         `Unresolved image model "${sanitizeForLog(raw)}"; skipped ${routeOrigin} candidate.`,
       );
-      return;
+      return undefined;
     }
     return resolved.ref;
   };
