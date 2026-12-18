@@ -15,7 +15,6 @@ export function createCommandFixture(
   const commandSignal = AbortSignal.any([signal, finished.signal]);
   const commands: Promise<unknown>[] = [];
   let diagnostics: FixtureDiagnostics | undefined;
-  // Register before managed commands so timeout evidence precedes their cancellation.
   commandSignal.addEventListener(
     "abort",
     () => {
@@ -26,7 +25,6 @@ export function createCommandFixture(
     { once: true },
   );
   onTestFinished(async ({ task }) => {
-    // Normal teardown also aborts finished; only the test result/original signal means failure.
     if (task.result?.state === "fail" || signal.aborted) {
       diagnostics?.report(signal.aborted ? "abort" : "failure");
     }
@@ -49,8 +47,6 @@ export function createCommandFixture(
     commandSignal.throwIfAborted();
     const observation = diagnostics?.command("command", options.input !== undefined);
     const completion = (async () => {
-      // Match spawnSync's bounded UTF-8 capture while the managed owner joins
-      // the process group before this case can remove its filesystem inputs.
       const maxBuffer = options.maxBuffer ?? 1024 * 1024;
       const stdout = createBoundedChildOutput(maxBuffer);
       const stderr = createBoundedChildOutput(maxBuffer);
@@ -67,8 +63,6 @@ export function createCommandFixture(
           env: options.env,
           timeoutMs: options.timeout,
           signal: AbortSignal.any([commandSignal, failed.signal]),
-          // Ordinary CLI completion includes inherited output drainage. Cancellation
-          // still joins the group; Mac scripts retain their strict exit contract.
           requireProcessTreeExit: completionMode === "tree" && process.platform !== "win32",
           shell: false,
           stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
@@ -114,7 +108,6 @@ export function createCommandFixture(
         await inputComplete;
         observation?.inputComplete();
       }
-      // Signal-boundary cases assert the native null status and exact signal.
       return {
         status: child?.exitCode ?? null,
         signal: child?.signalCode ?? null,
@@ -145,7 +138,6 @@ export function createCommandTest() {
       await use(createCommandFixture({ signal, onTestFinished }));
     },
   });
-  // Abort commands through onTestFinished before joining whole bodies and removing inputs.
   test.aroundEach(async (runTest, { command }) => {
     try {
       await runTest();

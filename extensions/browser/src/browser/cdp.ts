@@ -1,7 +1,7 @@
 import type { lookup as dnsLookupCb } from "node:dns";
 import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
-import { axValue, type AriaSnapshotNode, type RawAXNode } from "./cdp-ax.js";
+import { axValue, type AriaSnapshotNode, type CdpProtocolSend, type RawAXNode } from "./cdp-ax.js";
 import {
   prepareCdpPageSession,
   prepareCdpTargetSession,
@@ -23,6 +23,11 @@ import {
   withCdpSocket,
 } from "./cdp.helpers.js";
 import { assertBrowserNavigationAllowed, withBrowserNavigationPolicy } from "./navigation-guard.js";
+import {
+  readScreenshotViewport,
+  SCREENSHOT_VIEWPORT_EXPRESSION,
+  type ScreenshotCapture,
+} from "./screenshot.js";
 import { redactSensitiveAXNodeValues } from "./sensitive-field-values.js";
 
 export { appendCdpPath, normalizeCdpWsUrl } from "./cdp.helpers.js";
@@ -30,7 +35,6 @@ export type { AriaSnapshotNode, RawAXNode } from "./cdp-ax.js";
 export { snapshotRoleViaCdp } from "./cdp-role-snapshot.js";
 export { type CdpActionTimeouts, waitForCdpCommittedNavigationUrl } from "./cdp-page-session.js";
 
-/** Read committed document identities from a page-level CDP target. */
 export async function getDocumentIdentitiesViaCdp(opts: {
   wsUrl: string;
   lookup?: typeof dnsLookupCb;
@@ -59,7 +63,6 @@ export async function getCurrentHistoryUrlViaCdp(opts: {
   });
 }
 
-/** Chrome emits Inspector.targetCrashed before acknowledging Inspector.enable on a dead page. */
 export async function readCdpTargetCrashState(opts: {
   wsUrl: string;
   lookup?: typeof dnsLookupCb;
@@ -83,7 +86,6 @@ export async function readCdpTargetCrashState(opts: {
     return crashed;
   } catch {
     opts.signal?.throwIfAborted();
-    // A failed connection says nothing about the renderer. Let the requested action proceed.
     return undefined;
   }
 }
@@ -94,20 +96,17 @@ export async function captureScreenshot(
     lookup?: typeof dnsLookupCb;
     fullPage?: boolean;
     format?: "png" | "jpeg";
-    quality?: number; // jpeg only (0..100)
+    quality?: number;
     timeoutMs?: number;
-    /** Effective launch mode recorded on the owned Chrome process, when known. */
     headless?: boolean;
   },
-): Promise<Buffer> {
+): Promise<ScreenshotCapture> {
   return await withCdpSocket(
     opts.wsUrl,
     async (send) =>
       await withCdpDocumentRead(send, opts, async () => {
         await send("Page.enable");
 
-        // Headless background tabs need activation to produce a frame. Preserve
-        // focus only when the browser process is authoritatively known headed.
         if (opts.headless !== false) {
           await send("Page.bringToFront").catch(() => {});
         }
@@ -118,8 +117,17 @@ export async function captureScreenshot(
             ? Math.max(0, Math.min(100, Math.round(opts.quality ?? 85)))
             : undefined;
 
-        // This path has no Playwright viewport owner. Chromium captures the whole
-        // document without changing its layout; emulated pages use their owner session.
+        const viewport = opts.fullPage
+          ? undefined
+          : readScreenshotViewport(
+              (
+                (await send("Runtime.evaluate", {
+                  expression: SCREENSHOT_VIEWPORT_EXPRESSION,
+                  returnByValue: true,
+                  // SAFETY: Runtime.evaluate returns a RemoteObject; its by-value payload stays unknown until validated.
+                })) as { result?: { value?: unknown } }
+              ).result?.value,
+            );
         const result = (await send("Page.captureScreenshot", {
           format,
           ...(quality !== undefined ? { quality } : {}),
@@ -130,7 +138,7 @@ export async function captureScreenshot(
         if (!base64) {
           throw new Error("Screenshot failed: missing data");
         }
-        return Buffer.from(base64, "base64");
+        return { buffer: Buffer.from(base64, "base64"), ...(viewport && { viewport }) };
       }),
     {
       commandTimeoutMs: opts.timeoutMs,
@@ -141,17 +149,13 @@ export async function captureScreenshot(
   );
 }
 
-/** Create a new browser target after applying navigation and CDP SSRF policy. */
 export async function createTargetViaCdp(opts: {
   cdpUrl: string;
   url: string;
-  /** The profile's CDP policy for the endpoint and its discovery. */
   cdpPolicy: SsrFPolicy;
-  /** The page navigation policy for `url`. */
   ssrfPolicy?: SsrFPolicy;
   timeouts?: CdpActionTimeouts;
   signal?: AbortSignal;
-  /** Wait for the created document to finish navigation and return its authoritative URL. */
   waitForNavigationResult?: boolean;
   allowOperatorPages?: true;
 }): Promise<{ targetId: string; finalUrl?: string }> {
@@ -203,7 +207,7 @@ export async function createTargetViaCdp(opts: {
         candidateWsUrl,
         async (send) => {
           opts.signal?.throwIfAborted();
-          const params = { url: opts.url, background: true }; // Target-id selection must not activate browser UI.
+          const params = { url: opts.url, background: true };
           const created = (await send("Target.createTarget", params)) as { targetId?: string };
           const targetId = created?.targetId?.trim() ?? "";
           if (!targetId) {
@@ -220,8 +224,6 @@ export async function createTargetViaCdp(opts: {
             opts.signal?.throwIfAborted();
             return finalUrl ? { targetId, finalUrl } : { targetId };
           } catch (error) {
-            // The caller cannot compensate until it receives this id. Keep cleanup
-            // on the creating socket, independent of cancellation, before releasing it.
             await send("Target.closeTarget", { targetId }).catch(() => {});
             throw error;
           }
@@ -254,7 +256,6 @@ export function formatAriaSnapshot(nodes: RawAXNode[], limit: number): AriaSnaps
     }
   }
 
-  // Heuristic: pick a root-ish node (one that is not referenced as a child), else first.
   const referenced = new Set<string>();
   for (const n of nodes) {
     for (const c of n.childIds ?? []) {
@@ -300,12 +301,17 @@ export function formatAriaSnapshot(nodes: RawAXNode[], limit: number): AriaSnaps
   return out;
 }
 
-export async function snapshotAria(opts: {
+type AriaSnapshotOptions = {
   wsUrl: string;
   lookup?: typeof dnsLookupCb;
   limit?: number;
   timeoutMs?: number;
-}): Promise<{ nodes: AriaSnapshotNode[] }> {
+};
+
+async function withAriaTree<T>(
+  opts: AriaSnapshotOptions,
+  read: (send: CdpProtocolSend, nodes: RawAXNode[], limit: number) => Promise<T>,
+): Promise<T> {
   const limit = resolveIntegerOption(opts.limit, 500, { min: 1, max: 2000 });
   return await withCdpSocket(
     opts.wsUrl,
@@ -315,9 +321,24 @@ export async function snapshotAria(opts: {
         nodes?: RawAXNode[];
       };
       const nodes = Array.isArray(res?.nodes) ? res.nodes : [];
-      await redactSensitiveAXNodeValues(send, nodes);
-      return { nodes: formatAriaSnapshot(nodes, limit) };
+      return await read(send, nodes, limit);
     },
     { commandTimeoutMs: opts.timeoutMs ?? 5000, lookup: opts.lookup },
   );
+}
+
+export async function countAriaSnapshotNodes(opts: AriaSnapshotOptions): Promise<number> {
+  return await withAriaTree(
+    opts,
+    async (_send, nodes, limit) => formatAriaSnapshot(nodes, limit).length,
+  );
+}
+
+export async function snapshotAria(
+  opts: AriaSnapshotOptions,
+): Promise<{ nodes: AriaSnapshotNode[] }> {
+  return await withAriaTree(opts, async (send, nodes, limit) => {
+    await redactSensitiveAXNodeValues(send, nodes);
+    return { nodes: formatAriaSnapshot(nodes, limit) };
+  });
 }

@@ -39,7 +39,7 @@ const remoteCategory = {
 
 async function catalog(
   options: Parameters<typeof fetchClawHubPluginCatalog>[0],
-  response: unknown = { items: [remotePlugin] },
+  response: unknown,
 ) {
   const fetchImpl = mockResponse(response);
   const result = await fetchClawHubPluginCatalog({ ...registry, ...options });
@@ -146,7 +146,7 @@ it.each([
         null,
         "Bearer ambient-test-token",
         "Bearer explicit-test-token",
-        "Bearer ambient-test-token",
+        null,
         null,
         "Bearer ambient-test-token",
         "Bearer ambient-test-token",

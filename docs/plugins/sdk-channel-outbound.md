@@ -494,18 +494,24 @@ at the boundary they require rather than leaving them only in a legacy dispatche
 
 ## Durable sends
 
-Runtime send helpers also live on `channel-outbound`:
+Use `sendDurableMessageBatch` or `withDurableMessageSendContext` from
+`channel-outbound`. Omit `mirror`. Both helpers ignore it and share one
+warning per plugin per process. Confirmed sends automatically record
+delivered content in the [destination conversation](/plugins/sdk-migration#durable-send-destination-history).
 
-- `sendDurableMessageBatch(...)`
-- `withDurableMessageSendContext(...)`
-- `deliverInboundReplyWithMessageSendContext(...)`
-- draft streaming/progress helpers such as `resolveChannelDraftStreamingChunking(...)`
+Other exports include `deliverInboundReplyWithMessageSendContext` and draft
+streaming helpers like `resolveChannelDraftStreamingChunking`.
 
-`sendDurableMessageBatch(...)` and `withDurableMessageSendContext(...)` default
-to `durability: "required"`: failure to persist the send intent stops delivery
-before the platform call. With `durability: "best_effort"`, a queue-write
-failure can fall through to a logged, live-only send without crash recovery.
+Both durable helpers default to `durability: "required"`. A failed intent
+write stops delivery before the platform call. With
+`durability: "best_effort"`, a failed queue write can allow a logged live
+send without crash recovery. Queued deliveries with completion retention
+must record the send start before calling the platform. If that write fails,
+delivery stays pending for recovery.
 These durable helpers do not accept `durability: "disabled"`.
+
+Pass `signal` to cancel a durable send. Both helpers still accept the deprecated
+`abortSignal` option. If you pass both, only `signal` controls cancellation.
 
 `sendDurableMessageBatch(...)` returns one explicit outcome:
 

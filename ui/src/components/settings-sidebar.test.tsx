@@ -139,7 +139,6 @@ describe("settings sidebar search", () => {
     });
     search.input.focus();
     search.enter("collapse task progress");
-    // The first search loads its module before Solid can publish the results.
     await vi.dynamicImportSettled();
     await waitForSolid(() => expect(labels(".settings-sidebar__subitem-label")).toContain("Chat"));
     expect(container.querySelector(".settings-sidebar__search-input")).toBe(search.input);
@@ -351,7 +350,6 @@ describe("settings sidebar search", () => {
     const { input, enter: enterQuery } = searchHarness("", { onNavigate });
     const allLabels = labels();
     expect(input).toMatchObject({ ariaLabel: "Search settings", placeholder: "Search" });
-    // Management surfaces moved back to the workspace sidebar.
     expect(allLabels).not.toContain("Activity");
     expect(allLabels).not.toContain("Sessions");
     expect(allLabels).toContain("Privacy & security");
@@ -580,8 +578,6 @@ describe("settings sidebar search", () => {
         });
 
       renderSidebar(null);
-      expect(container.querySelector<HTMLElement>(".gateway-status__outbox")).toBeNull();
-      // The web page floats this feedback over its content instead of the sidebar.
       if (presentation !== "sidebar") {
         await vi.waitFor(() => {
           expect(

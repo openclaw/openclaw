@@ -2,8 +2,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import type * as ts from "typescript/ast";
+import { loadCheckSources, reportCheckFailures } from "./lib/check-sources.mts";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
-import { loadRatchetSources, reportRatchetFailures } from "./lib/shrink-ratchet.mts";
 import { collectTypeScriptCommentRanges } from "./lib/ts-guard-utils.mts";
 
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
@@ -12,8 +12,6 @@ const SOURCE_EXTENSIONS = new Set([".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
 const compareStrings = (left: string, right: string) => left.localeCompare(right);
 
 function listWorktreeAdditionalCandidates(root: string) {
-  // Git grep trusts index kinds/flags and skips symlinks. Read those paths and
-  // non-ignored untracked sources ourselves to preserve the whole-worktree check.
   const entries = execFileSync(
     "git",
     [
@@ -89,8 +87,6 @@ export function collectLintDisableDirectives(source: string, sourceFile: ts.Sour
 }
 
 function listSuppressionCandidates(root: string, staged: boolean) {
-  // Search tracked sources in the selected snapshot before reading and parsing them.
-  // Bound parallel reads so this small guard does not oversubscribe other local checks.
   const result = spawnSync(
     "git",
     [
@@ -127,9 +123,8 @@ export function collectBlanketLintDisables(root = process.cwd(), staged = false)
     .filter(Boolean)
     .filter(isGovernedSourcePath)
     .filter((filePath) => staged || fs.existsSync(path.join(root, filePath)));
-  const stagedSources = staged ? loadRatchetSources(root, governedPaths) : undefined;
+  const stagedSources = staged ? loadCheckSources(root, governedPaths) : undefined;
   const allRules: string[] = [];
-  // Small batches amortize native snapshot reloads while keeping peak RSS near a one-file scan.
   const batchSize = 2;
   for (let offset = 0; offset < governedPaths.length; offset += batchSize) {
     const sources = governedPaths
@@ -158,7 +153,7 @@ if (import.meta.main) {
     throw new Error("Usage: check:lint-disables [--staged]");
   }
   process.exitCode = Number(
-    reportRatchetFailures([
+    reportCheckFailures([
       {
         entries: collectBlanketLintDisables(process.cwd(), argv.includes("--staged")),
         title: "All-rule lint disables are forbidden; name only the required rules:",

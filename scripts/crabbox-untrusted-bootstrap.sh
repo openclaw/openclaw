@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-node_version="24.22.1"
+node_version="24.24.0"
 pnpm_spec="pnpm@12.15.0+sha512.b3951d6d6ff4a9f13dc7cf56cd28d2b8eb37dbcc9c68e52e1e1191873ea9f82a017287ab50baadc5ccc494f036c67c0e47eb13608c2fa36f47711b61ea128e61"
-# Keep exact fixed pins so older contributor heads remain verifiable.
-# pnpm >=12.0.0 <12.10.0 is affected by CVE-2026-145650.
+
+
 historical_pnpm_specs=(
   "pnpm@12.12.1+sha512.b7f98934c0b1f29a65f5da52f2d7f994e7faad573ffdddea1497fb4dcb5aec051590ee7c7d95a38172b4bfae103a5b83edf2ee866e11731c2cafa96063610ac5"
   "pnpm@12.11.1+sha512.5b0e3288239a7ea4155d2094f547066e122a1376b3cd785a680c9112e116913e64aaaecf20dd83cc34030fa67013f5c5511f9cf430dd8384188b4c60b8a2ad1e"
@@ -44,11 +44,11 @@ fi
 case "$(/usr/bin/uname -m)" in
   x86_64)
     node_arch="x64"
-    node_sha256="6c172a9ab6718f7b801fb5a7bd486af2ee5e32758086a04b84fcce2aa77095e6"
+    node_sha256="e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17"
     ;;
   aarch64 | arm64)
     node_arch="arm64"
-    node_sha256="dbabf7a1cbf947e6059ffad2c27b80041db97dea1e553b62afdee7f13fca336e"
+    node_sha256="1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31"
     ;;
   *)
     echo "unsupported architecture: $(/usr/bin/uname -m)" >&2
@@ -63,7 +63,7 @@ corepack_home="/opt/openclaw-untrusted-corepack"
 archive_root="/opt/crabbox/toolchain-archives"
 tmp_dir="$(/usr/bin/mktemp -d)"
 run_home=""
-# Invoked by the EXIT trap.
+
 # shellcheck disable=SC2329
 cleanup() {
   /bin/rm -rf -- "$tmp_dir"
@@ -80,7 +80,7 @@ verify_archive() {
 
 copy_verified_archive() {
   local name="$1" checksum="$2" algorithm="$3"
-  # Never verify a shared path and then extract it: authenticate the private copy.
+
   [[ -f "$archive_root/$name" ]] &&
     /bin/cp -- "$archive_root/$name" "$tmp_dir/$name" &&
     verify_archive "$name" "$checksum" "$algorithm"
@@ -170,7 +170,7 @@ if [[ -n "$pnpm_native_sha512" ]] &&
   pnpm_seed="$tmp_dir"
 fi
 
-# Only public toolchain artifacts need shared access; keep caller state private.
+
 sudo /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin /bin/bash -s -- \
   "$install_root" "$corepack_home" "$pnpm_spec" "$pnpm_seed" "$node_arch" <<'INSTALL'
 set -euo pipefail

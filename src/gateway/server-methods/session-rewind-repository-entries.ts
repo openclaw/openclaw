@@ -10,7 +10,6 @@ import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import type { GatewaySessionEntryRead } from "../session-utils-store.js";
 
-/** Source edits revoke the fork; a changed destination conservatively retains its repository. */
 export async function prepareRewindRepositoryEntries(
   source: GatewaySessionEntryRead,
   targetKey: string,

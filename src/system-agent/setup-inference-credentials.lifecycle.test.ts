@@ -20,7 +20,7 @@ import {
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import type * as OnboardingPluginInstall from "../commands/onboarding-plugin-install.js";
-import { clearConfigCache, readConfigFileSnapshot } from "../config/config.js";
+import { readConfigFileSnapshot } from "../config/config.js";
 import {
   registerConfigWriteListener,
   resetConfigRuntimeState,
@@ -72,7 +72,6 @@ afterEach(async () => {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   tempDirs.cleanup();
-  clearConfigCache();
   clearPluginMetadataLifecycleCaches();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
@@ -135,6 +134,81 @@ describe("setup inference credential provider lifetime", () => {
         clearPluginMetadataLifecycleCaches();
         vi.unstubAllEnvs();
       }
+    });
+  });
+
+  it("lets a declined provider setup reach the wizard as a cancel", async () => {
+    await withOpenClawTestState({ label: "setup-provider-declined" }, async (state) => {
+      const id = "declined-setup";
+      const pluginDir = state.path(id);
+      const pluginPath = path.relative(state.stateDir, pluginDir);
+      await state.writeJson(`${pluginPath}/package.json`, {
+        name: `@example/${id}`,
+        version: "1.0.0",
+        type: "commonjs",
+        openclaw: { extensions: ["./index.cjs"], setupEntry: "./index.cjs" },
+      });
+      await state.writeJson(`${pluginPath}/openclaw.plugin.json`, {
+        id,
+        providers: [id],
+        configSchema: { type: "object", properties: {} },
+        setup: { requiresRuntime: true, providers: [{ id }] },
+        providerAuthChoices: [
+          {
+            provider: id,
+            method: "local",
+            choiceId: id,
+            choiceLabel: "Declined setup",
+            appGuidedDiscovery: true,
+          },
+        ],
+      });
+      await state.writeText(
+        `${pluginPath}/index.cjs`,
+        `module.exports = { id: ${JSON.stringify(id)}, register(api) {
+          api.registerProvider({ id: ${JSON.stringify(id)}, label: "Declined setup", auth: [{
+            id: "local", label: "Local", kind: "custom", wizard: { choiceId: ${JSON.stringify(id)} },
+            async run(ctx) {
+              await ctx.prompter.confirm({ message: "Install?" });
+              return { profiles: [] };
+            },
+          }] });
+        } };`,
+      );
+      const cfg: OpenClawConfig = {
+        plugins: {
+          allow: [id],
+          load: { paths: [pluginDir] },
+          entries: { [id]: { enabled: true } },
+          slots: { memory: "none" },
+        },
+      };
+      await state.writeConfig(cfg);
+      const work = stageProviderAuthCandidate(
+        {
+          cfg,
+          snapshot: await readConfigFileSnapshot(),
+          routeAgentId: "main",
+          workspace: state.workspaceDir,
+          agentDir: state.agentDir(),
+          effects: { credentialsSaved: false, configPersisted: false },
+          beforePersistentEffect: async () => {},
+          params: {
+            kind: "provider-auth",
+            authChoice: id,
+            surface: "gateway",
+            runtime: createNonExitingRuntime(),
+            isRemoteProviderAuth: true,
+            prompter: createWizardPrompter({
+              confirm: async () => {
+                throw new WizardCancelledError();
+              },
+            }),
+          },
+        },
+        true,
+      );
+      await expect(work).rejects.toBeInstanceOf(WizardCancelledError);
     });
   });
 
@@ -276,7 +350,6 @@ describe("setup inference credential provider lifetime", () => {
         try {
           await Promise.race([started.promise, work]);
           expect(entered).toBe(true);
-          // Acquire from the test context so this cannot reuse the provider's inherited lease.
           await withPluginLifecycleLease({ env: state.env, waitMs: 0 }, async (lease) =>
             lease.assertOwned(),
           );
@@ -431,7 +504,6 @@ it.each([
     const previousAgentModel = JSON.stringify(config.agents?.entries?.main?.model);
     const previousDefaultModel = JSON.stringify(config.agents?.defaults?.model);
     await fs.writeFile(setup.configPath, `${JSON.stringify(config, null, 2)}\n`);
-    clearConfigCache();
     const phases: string[] = [];
     const verifySetup = vi.fn(async () => {
       phases.push("verify");

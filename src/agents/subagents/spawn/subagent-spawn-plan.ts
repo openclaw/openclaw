@@ -6,10 +6,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { FastMode } from "../../../shared/fast-mode.js";
 import type { ResolvedAgentConfig } from "../../agent-scope-config.js";
 import { splitTrailingAuthProfile } from "../../model-ref-profile.js";
-import {
-  modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
-} from "../../model-selection-config.js";
+import { resolveAutomaticSpawnFallbacks } from "../../model-selection-config.js";
 import {
   type ModelRef,
   resolveSubagentConfiguredModelSelection,
@@ -73,7 +70,6 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
   const thinkingPlan = resolveSubagentThinkingOverride(params);
   if (thinkingPlan.status === "error") {
     const { provider, model } = splitModelRef(requestedModel);
-    // The hint is provider/model-specific because valid thinking levels vary by backend.
     const hint = formatThinkingLevels(
       provider,
       model,
@@ -99,15 +95,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       ...(inheritedModel ? { resolvedRef: inheritedModel } : {}),
       ...(modelOverrideSource === "auto"
         ? {
-            fallbacks: modelFallbackOverrideFromAvailability(
-              resolveModelFallbackAvailability({
-                cfg: params.cfg,
-                agentId: params.targetAgentId,
-                hasSessionModelOverride: true,
-                modelOverrideSource: "auto",
-                subagentSpawnLineage: true,
-              }),
-            ),
+            fallbacks: resolveAutomaticSpawnFallbacks(params.cfg, params.targetAgentId),
           }
         : {}),
     });
@@ -159,8 +147,6 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       modelOverrideSource,
       ...(modelOrigin
         ? {
-            // Selected child models are session overrides, not legacy fallback residue.
-            // Self-origin metadata keeps cleanup from discarding them before first use.
             modelOverrideFallbackOriginProvider: modelOrigin.provider,
             modelOverrideFallbackOriginModel: modelOrigin.model,
           }

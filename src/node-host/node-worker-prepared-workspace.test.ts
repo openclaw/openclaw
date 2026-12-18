@@ -83,7 +83,6 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
   );
   const workspaceDir = path.join(ownerRoot, "workspace");
   const homeDir = path.join(ownerRoot, "home");
-  // Match the private owner root created by project preparation, independent of host umask.
   await fsp.mkdir(ownerRoot, { recursive: true, mode: 0o700 });
   await Promise.all([
     fsp.mkdir(workspaceDir, { recursive: true, mode: 0o700 }),
@@ -122,7 +121,6 @@ async function fixture(setupWrites = false, setupPath = "source.txt") {
     path.join(manifests, `${sourceManifestRef.slice(7)}.json`),
     serializeWorkerWorkspaceManifest(manifest),
   );
-  // Setup output appears after the pristine source manifest, as in project preparation.
   await fsp.mkdir(path.join(workspaceDir, ".venv"));
   await fsp.writeFile(
     path.join(workspaceDir, ".venv", "absolute-path"),
@@ -334,7 +332,6 @@ describe("prepared node workspace ownership", () => {
     const first = await prepare();
     expect(first.result.code, first.result.stderr).toBe(0);
     expect(first.count).toBe(5);
-    // The preparation producer saves identity hashes before the snapshot is captured.
     await workspaceCommands.captureManifest({
       mode: "eligible",
       workspaceDir: f.workspaceDir,
@@ -420,7 +417,6 @@ describe("prepared node workspace ownership", () => {
                     if (uploads.size === 2) {
                       bothReceiving.resolve();
                     }
-                    // Registration must send both real uploads before either can finish.
                     await withinTest(bothReceiving.promise, signal);
                   }
                   return receiveUpload(request);
@@ -687,7 +683,6 @@ describe("prepared node workspace ownership", () => {
     try {
       await f.runtime.prepare(f.registration);
       await f.runtime.prepare(binding, undefined, { url });
-      // A missing bind hook fails synchronously, without waiting for a network timeout.
       expect(dial).toHaveBeenCalledTimes(1);
       const [remote] = await connected;
       await opened.promise;
@@ -726,7 +721,6 @@ describe("prepared node workspace ownership", () => {
       const hello = once(remote, "message");
       await supervisor.launch(input, { kind: "websocket", url: url + "/__openclaw__/worker" });
       expect(String((await hello)[0])).toBe("fixture worker hello");
-      // Breaking the launch handoff would open a second public connection.
       expect(dial).toHaveBeenCalledTimes(1);
     } finally {
       await supervisor?.close();
@@ -804,7 +798,6 @@ describe("prepared node workspace ownership", () => {
     const raw = await fsp.readFile(manifestPath(f.homeDir, f.registration.sourceManifestRef));
     const outside = path.join(f.root, "outside");
     await fsp.mkdir(outside);
-    // Keep input.txt absent so exclusive creation can expose a redirected write.
     await fsp.writeFile(path.join(outside, "sentinel.txt"), "keep outside\n");
     const sourceRead = createDeferred();
     const releaseSource = createDeferred();
@@ -1001,6 +994,30 @@ describe("prepared node workspace ownership", () => {
       "registration is missing or changed",
     );
   });
+
+  it.runIf(process.platform === "linux")(
+    "keeps prepared Node for local sessions and uses host Node for container commands",
+    async () => {
+      const f = await fixture();
+      await f.runtime.prepare(f.registration);
+      await f.runtime.prepare(binding);
+      const bin = path.join(f.homeDir, ".local", "bin");
+      await fsp.mkdir(bin, { recursive: true });
+      await fsp.writeFile(path.join(bin, "node"), "#!/bin/sh\nprintf prepared\n", { mode: 0o700 });
+      const container = new NodeWorkerWorkspaceRuntime({ ...f.options, containerIsolation: true });
+      for (const nativeProcessOwner of [undefined, true] as const) {
+        const command = { ...f.command, nativeProcessOwner };
+        await expect(f.runtime.exec(command)).resolves.toMatchObject({
+          code: 0,
+          stdout: "prepared",
+        });
+        await expect(container.exec(command)).resolves.toMatchObject({
+          code: 0,
+          stdout: `${f.workspaceDir}\n${f.homeDir}`,
+        });
+      }
+    },
+  );
 
   it("keeps fixed paths and HOME through exact bind replay and restart, rejecting other owners", async () => {
     const f = await fixture();

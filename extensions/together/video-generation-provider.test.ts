@@ -81,7 +81,6 @@ it("expires after 20 minutes by default", async () => {
   await vi.advanceTimersByTimeAsync(1_199_999);
   expect(failed).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledOnce();
-  // Let the shared transport settle its bounded retry after the deadline.
   await vi.advanceTimersByTimeAsync(1_001);
   expect(failed).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({

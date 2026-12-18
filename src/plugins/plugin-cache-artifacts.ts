@@ -6,7 +6,6 @@ export type InspectionNativeEsmPolicy = {
   devSourceRoot?: string | null;
 };
 
-/** Admission owns the lifetime; the module loader owns concrete code and capture resources. */
 export type InspectionNativeEsmRetention = InspectionNativeEsmPolicy & {
   dispose?: () => Promise<void>;
 };
@@ -31,7 +30,6 @@ export type PluginSourceCacheRecord = {
 
 export type PluginRootArtifactCache = {
   publicSurfaceBoundary?: { boundaryLabel: string; rejectHardlinks: boolean };
-  /** Immutable artifact facts acquired by one plugin cache generation. */
   artifacts: Map<string, { modulePath: string; boundaryRoot: string } | null>;
   runtimeArtifacts: Map<string, { source: string; rootDir: string }>;
   entryBoundaries: Map<

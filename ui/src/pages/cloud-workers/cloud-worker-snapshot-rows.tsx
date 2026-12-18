@@ -13,6 +13,7 @@ import {
   snapshotState,
   type CloudEnvironment,
   type SnapshotImage,
+  type SnapshotPinPreview,
   type SnapshotProfile,
 } from "./cloud-worker-environment-model.ts";
 import { CloudWorkerRepositoryMachine } from "./cloud-worker-repository-machine.tsx";
@@ -20,6 +21,7 @@ import { CloudWorkerRepositoryMachine } from "./cloud-worker-repository-machine.
 type SnapshotActions = {
   busy: boolean;
   canCall: (method: string) => boolean;
+  pinPreview?: SnapshotPinPreview;
   deleteReason: (image: SnapshotImage) => string | null;
   onMutate: (
     image: SnapshotImage,
@@ -33,11 +35,20 @@ function SnapshotMenu(props: SnapshotActions & { image: SnapshotImage }) {
   const menu = (): MenuItem[] => {
     const current = props.image;
     const blocked = props.busy || Boolean(current.capture || current.retirement);
+    const preview = props.pinPreview;
+    const pinned = (previous: boolean) => {
+      const checkpoint = previous ? current.previous : current;
+      return preview?.profileKey === current.profileKey &&
+        preview.previous === previous &&
+        preview.checkpointId === checkpoint?.checkpointId
+        ? preview.pinned
+        : Boolean(checkpoint?.pinned);
+    };
     const items: MenuItem[] = [];
     if (current.checkpointId && props.canCall("crabbox.images.pin")) {
       items.push({
         id: "pin",
-        label: t(`cloudWorkersPage.snapshots.${current.pinned ? "unpin" : "pin"}`),
+        label: t(`cloudWorkersPage.snapshots.${pinned(false) ? "unpin" : "pin"}`),
         disabled: blocked,
       });
     }
@@ -45,7 +56,7 @@ function SnapshotMenu(props: SnapshotActions & { image: SnapshotImage }) {
       items.push({
         id: "pinPrevious",
         label: t(
-          current.previous.pinned
+          pinned(true)
             ? "cloudWorkersPage.environments.unpinPrevious"
             : "cloudWorkersPage.environments.pinPrevious",
         ),

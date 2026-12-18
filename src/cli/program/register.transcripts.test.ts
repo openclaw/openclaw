@@ -22,7 +22,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { TranscriptsStore } from "../../transcripts/store.js";
-import { summarizeTranscripts } from "../../transcripts/summary.js";
+import { summarizeTranscripts } from "../../transcripts/summary.test-helpers.js";
 import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../json-output-mode.js";
 import { testApi as configGuardTestApi } from "./config-guard.js";
@@ -108,7 +108,6 @@ describe("transcripts CLI", () => {
     recordUpdateRunStep(run.runId, warningStep);
     finishUpdateRun(run.runId, { status: "succeeded" });
     const snapshot = createDoctorConfigSnapshot();
-    // Keep real note emission and guard suppression; state migration is outside this output test.
     vi.spyOn(startupConfigPreflight, "runStartupConfigPreflight").mockImplementation(async () => {
       await noteStaleUpdateRuns();
       return { snapshot, baseConfig: snapshot.sourceConfig };

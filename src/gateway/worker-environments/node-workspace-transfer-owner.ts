@@ -28,8 +28,6 @@ export function isNodeWorkspaceTransferOwnerCurrent(
       environment.provisionOperationId === binding.provisionOperationId,
     );
   }
-  // Credential deletion fences teardown before asynchronous tunnel stop; its RPC
-  // admission expiry does not end workspace custody. Transfers have their own TTL.
   return Boolean(
     environment &&
     credential &&

@@ -82,7 +82,6 @@ suite.define(() => {
       await expect.poll(() => label.textContent()).toBe("6.2 Sol");
       expect(await trigger.getAttribute("aria-label")).toContain("GPT-6.2 Sol");
 
-      // The router's mark does not name the maker, but the model id does.
       await trigger.click();
       await search.fill("claude opus 5.5");
       await routed.waitFor({ state: "visible" });
@@ -102,7 +101,6 @@ suite.define(() => {
       expect(openaiNames).toEqual(["GPT-6.2 Astra", "GPT-6.2 Astra Healthcare", "GPT-6.2 Sol"]);
       expect(astraName).toBe("GPT-6.2 Astra");
       expect([versionOnly, tierOnly]).toEqual(["GPT-5.5", "GPT-5.4 Pro"]);
-      // The group heading already names the provider, so rows drop the "· provider" detail.
       expect(anthropicNames).toEqual(["Claude Opus 5.5", "Claude Fable 5.2"]);
       expect(routedName).toBe("Claude Opus 5.5");
       expect(patch.params).toMatchObject({ model: "openai/gpt-6.2-sol" });

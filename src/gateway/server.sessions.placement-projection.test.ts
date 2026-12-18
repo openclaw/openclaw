@@ -137,7 +137,7 @@ async function describePlacement(
 }
 
 function failedPlacement(
-  overrides: Partial<Extract<WorkerSessionPlacementRecord, { state: "failed" }>> = {},
+  overrides: Partial<Extract<WorkerSessionPlacementRecord, { state: "failed" }>>,
 ) {
   return {
     ...activePlacementRecord(),
@@ -288,7 +288,6 @@ test.each([
 );
 
 function seedFailedPlacementWithRetainedResult(database: OpenClawStateDatabase, sessionId: string) {
-  // Older terminal rows can retain unaccepted results beyond the active generation.
   runOpenClawStateWriteTransaction(
     ({ db }) => {
       db.prepare(`UPDATE worker_session_placements SET turn_claim_owner = NULL,

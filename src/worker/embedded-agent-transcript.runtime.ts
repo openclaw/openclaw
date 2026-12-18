@@ -1,3 +1,4 @@
+import { SYSTEM_PROMPT_UPDATE_HEADER } from "../../packages/agent-core/src/operator-messages.js";
 import type { WorkerTranscriptMessage } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_TRANSCRIPT_MAX_BATCH_MESSAGES } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { WorkerInferenceContext } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
@@ -72,11 +73,34 @@ type WorkerInferenceContextProjection =
       details: WorkerProviderReplayUnavailable | WorkerReplayMessageWindowUnavailable;
     };
 
-export function toWorkerInferenceContext(context: Context): WorkerInferenceContextProjection {
-  const windowed = windowWorkerReplayMessages(
-    context.messages,
-    WORKER_INFERENCE_MAX_CONTEXT_MESSAGES,
+function carriesPromptUpdate(message: Message): boolean {
+  return (
+    isRuntimeContextMessage(message) &&
+    (typeof message.content === "string"
+      ? message.content
+      : message.content.map((part) => (part.type === "text" ? part.text : "")).join("")
+    ).includes(SYSTEM_PROMPT_UPDATE_HEADER)
   );
+}
+
+function windowInferenceMessages(messages: Message[]) {
+  for (let limit = WORKER_INFERENCE_MAX_CONTEXT_MESSAGES; ;) {
+    const windowed = windowWorkerReplayMessages(messages, limit);
+    if (windowed.kind === "provider-replay-unavailable") {
+      return windowed;
+    }
+    const carried = messages
+      .slice(0, messages.length - windowed.messages.length)
+      .filter(carriesPromptUpdate);
+    if (carried.length + windowed.messages.length <= WORKER_INFERENCE_MAX_CONTEXT_MESSAGES) {
+      return { kind: "complete" as const, messages: [...carried, ...windowed.messages] };
+    }
+    limit = WORKER_INFERENCE_MAX_CONTEXT_MESSAGES - carried.length;
+  }
+}
+
+export function toWorkerInferenceContext(context: Context): WorkerInferenceContextProjection {
+  const windowed = windowInferenceMessages(context.messages);
   if (windowed.kind === "provider-replay-unavailable") {
     return windowed;
   }
@@ -139,7 +163,6 @@ export function createWorkerTranscriptRuntime(
   const flushTranscript = async (onSubmitted?: () => void) => {
     while (pendingTranscriptMessages.length > 0) {
       if (signal?.aborted) {
-        // Unsubmitted output can stop; a submitted commit still needs a known outcome.
         if (failedCommit) {
           throw failedCommit.error;
         }
@@ -177,8 +200,6 @@ export function createWorkerTranscriptRuntime(
     );
     return result;
   };
-  // Only the initial input may overlap its ACK with inference. Later writes
-  // retain settlement before tools, continuations, and terminal publication.
   const withPipelinedInput = async (operation: () => Promise<void>) => {
     pipeliningInput = true;
     try {
@@ -203,13 +224,10 @@ export function createWorkerTranscriptRuntime(
     const submit = () => {
       if (!stream) {
         stream = Promise.resolve().then(() => start(combinedSignal));
-        // Observe preparation failure while the submitted commit is settling.
         void stream.catch(() => {});
       }
     };
     try {
-      // The socket FIFO settles the submitted commit before dispatching inference.
-      // Hold model events locally until the commit ACK confirms success.
       await flushTranscript(submit);
       submit();
       return await stream!;

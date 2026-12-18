@@ -1,17 +1,16 @@
-// Bridge builder for users upgrading from bundled plugins to external plugin packages.
 import path from "node:path";
 import { buildBundledPluginLoadPathAliases } from "./bundled-load-path-aliases.js";
 import type { ExternalizedBundledPluginBridge } from "./externalized-bundled-plugins.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
 import type { InstalledPluginIndexRecord } from "./installed-plugin-index.js";
 import { loadPluginManifestRegistryForInstalledIndex } from "./manifest-registry-installed.js";
-import type { PluginManifestRecord } from "./manifest-registry.js";
 import {
   getOfficialExternalPluginCatalogEntry,
   getOfficialExternalPluginCatalogManifest,
   resolveOfficialExternalPluginId,
   resolveOfficialExternalPluginInstall,
 } from "./official-external-plugin-catalog.js";
+import { normalizePluginPolicyId } from "./plugin-policy-id.js";
 
 type PersistedBundledPluginRecoveryLocation = {
   pluginId: string;
@@ -20,11 +19,7 @@ type PersistedBundledPluginRecoveryLocation = {
 
 function buildBridgeFromPersistedBundledRecord(
   record: InstalledPluginIndexRecord,
-  manifest?: PluginManifestRecord,
 ): ExternalizedBundledPluginBridge | null {
-  // Relocation is derived from the previous persisted registry, not a hardcoded
-  // table. The old registry row proves that this user had the plugin bundled;
-  // official catalog metadata owns the external package id when it was renamed.
   if (record.origin !== "bundled" || !record.enabled) {
     return null;
   }
@@ -34,8 +29,6 @@ function buildBridgeFromPersistedBundledRecord(
     : null;
   const officialNpmSpec = officialInstall?.npmSpec?.trim();
   const npmSpec = officialNpmSpec ?? record.packageInstall?.npm?.spec;
-  // The catalog integrity pin only covers the catalog's own npm spec, never a
-  // persisted record fallback spec.
   const expectedIntegrity = officialNpmSpec
     ? officialInstall?.expectedIntegrity?.trim()
     : undefined;
@@ -49,11 +42,6 @@ function buildBridgeFromPersistedBundledRecord(
   const externalPluginId = officialEntry
     ? resolveOfficialExternalPluginId(officialEntry)?.trim()
     : undefined;
-  const channelIds = manifest?.channels.length
-    ? manifest.channels
-    : officialChannelId
-      ? [officialChannelId]
-      : [];
   return {
     bundledPluginId: record.pluginId,
     pluginId: externalPluginId || record.pluginId,
@@ -61,37 +49,53 @@ function buildBridgeFromPersistedBundledRecord(
     ...(expectedIntegrity ? { expectedIntegrity } : {}),
     ...(clawhubSpec ? { clawhubSpec } : {}),
     ...(record.enabledByDefault ? { enabledByDefault: true } : {}),
-    ...(channelIds.length ? { channelIds } : {}),
+    ...(officialChannelId ? { channelIds: [officialChannelId] } : {}),
   };
 }
 
-/** List install bridges inferred from the persisted plugin index before current discovery runs. */
 export async function listPersistedBundledPluginLocationBridges(options: {
   workspaceDir?: string;
 }): Promise<readonly ExternalizedBundledPluginBridge[]> {
-  // This intentionally reads the pre-update registry. The current build may no
-  // longer contain the bundled plugin, so normal discovery cannot recover its
-  // package install hint.
   const index = await readPersistedInstalledPluginIndex();
   if (!index) {
     return [];
   }
-  const manifestRegistry = loadPluginManifestRegistryForInstalledIndex({
+  const bridges = index.plugins.flatMap((record) => {
+    const bridge = buildBridgeFromPersistedBundledRecord(record);
+    return bridge ? [bridge] : [];
+  });
+  if (bridges.length === 0) {
+    return bridges;
+  }
+  const bridgeIds = new Set(
+    bridges.map((bridge) => normalizePluginPolicyId(bridge.bundledPluginId)),
+  );
+  // Keep case-folded competitors for the registry's collision check. Portable bundles
+  // declare their current ID in their payload, which can differ from the persisted ID.
+  const pluginIds = new Set(
+    index.plugins
+      .filter(
+        (record) =>
+          record.format === "bundle" || bridgeIds.has(normalizePluginPolicyId(record.pluginId)),
+      )
+      .map((record) => record.pluginId),
+  );
+  const registry = loadPluginManifestRegistryForInstalledIndex({
     index,
+    pluginIds: [...pluginIds],
     workspaceDir: options.workspaceDir,
     includeDisabled: true,
   });
-  const manifestByPluginId = new Map(manifestRegistry.plugins.map((plugin) => [plugin.id, plugin]));
-  return index.plugins.flatMap((record) => {
-    const bridge = buildBridgeFromPersistedBundledRecord(
-      record,
-      manifestByPluginId.get(record.pluginId),
-    );
-    return bridge ? [bridge] : [];
-  });
+  const channels = new Map(registry.plugins.map((plugin) => [plugin.id, plugin.channels]));
+  for (const bridge of bridges) {
+    const channelIds = channels.get(bridge.bundledPluginId);
+    if (channelIds?.length) {
+      bridge.channelIds = channelIds;
+    }
+  }
+  return bridges;
 }
 
-/** List exact previous bundled paths that an explicit plugin reinstall may recover. */
 export async function listPersistedBundledPluginRecoveryLocations(options: {
   env?: NodeJS.ProcessEnv;
 }): Promise<readonly PersistedBundledPluginRecoveryLocation[]> {

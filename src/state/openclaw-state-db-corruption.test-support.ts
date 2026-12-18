@@ -64,7 +64,6 @@ export function createCorruptionRefusalStateDatabaseFixture(prepareTemplate: () 
       const preparedPath = prepareTemplate();
       createUnsafeIndexDrift(preparedPath);
       createDanglingSkillWorkshopReviewIndex(preparedPath);
-      // Clone closed bytes before each refusal scenario adds its own WAL or quarantine state.
       for (const suffix of ["-wal", "-shm", "-journal"]) {
         if (fs.existsSync(`${preparedPath}${suffix}`)) {
           throw new Error(`corruption refusal template retained ${suffix} sidecar`);

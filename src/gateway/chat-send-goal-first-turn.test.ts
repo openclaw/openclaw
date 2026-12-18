@@ -1,5 +1,3 @@
-// A goal start can be the first message of a session. Its turn creates the session and its
-// first transcript rows in one actor transaction; the run that follows must append after them.
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { expect, it } from "vitest";
@@ -84,7 +82,6 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
       token,
       scopes: ["operator.admin"],
     });
-    // An active Goal keeps queueing hidden continuation turns after each turn it runs.
     const goals: Array<{ sessionKey: string; goalId: string }> = [];
     const settleChat = async (sessionKey: string) => {
       const session = await loadSessionEntryAsync(sessionKey);
@@ -103,7 +100,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
         intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() },
       });
       expect(accepted.status).toBe("started");
-      await client.request(
+      const completion = await client.request<{ status: string }>(
         "agent.wait",
         { runId: accepted.runId, timeoutMs: 20_000 },
         { timeoutMs: 25_000 },
@@ -116,7 +113,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
       if (typeof goal?.id === "string") {
         goals.push({ sessionKey, goalId: goal.id });
       }
-      return { status: session.status, goal: goal?.status, note: goal?.lastStatusNote };
+      return { turnStatus: completion.status, goal: goal?.status, note: goal?.lastStatusNote };
     };
     try {
       await server.startupSettled;
@@ -138,7 +135,7 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
       const stopped = await settleChat(interruptedKey);
       expect(stopped.entry?.abortedLastRun).toBe(true);
       await expect(startGoal(interruptedKey)).resolves.toMatchObject({
-        status: "done",
+        turnStatus: "ok",
         goal: "active",
       });
       expect((await loadSessionEntryAsync(interruptedKey)).entry?.sessionId).toBe(
@@ -151,14 +148,12 @@ it("starts goals in new, completed-turn, and interrupted sessions without losing
       await sendChatAndWait(client, afterTurn, "Say ok.");
       await settleChat(afterTurn);
       const expected = await startGoal(afterTurn);
-      expect(expected).toMatchObject({ status: "done", goal: "active" });
+      expect(expected).toMatchObject({ turnStatus: "ok", goal: "active" });
 
       await expect(startGoal(`agent:main:goal-first-turn-${randomUUID()}`)).resolves.toEqual(
         expected,
       );
     } finally {
-      // Clear each Goal first so no turn queues another continuation, then stop the turn
-      // in flight and its queued continuations before the Gateway closes.
       for (const { sessionKey, goalId } of goals) {
         await client.request("sessions.goal.clear", {
           sessionKey,

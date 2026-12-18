@@ -6,6 +6,7 @@ import { StrokeIcon } from "../../components/solid/stroke-icon.tsx";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
 import { moveArrayEntry } from "../../lib/array-order.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
+import { profileIdentity } from "../../lib/model-account-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createPointerDrag } from "../../lib/reactive/pointer-drag.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -25,6 +26,8 @@ import { needsOAuthSignIn, profileStatus, providerStatusCoversAccount } from "./
 
 registerEnglishCatalog(registerSettingsEnglish);
 
+export { profileIdentity };
+
 export function showProfileActionError(error: unknown): void {
   showToast({
     message: modelProviderErrorMessage(error),
@@ -42,7 +45,6 @@ export function showProfileActionWarning(warning: string): void {
 }
 
 export function showProfileLogoutSuccess(warning?: string): void {
-  // The account disappearing already confirms success; warnings still need attention.
   if (!warning) {
     return;
   }
@@ -59,27 +61,20 @@ export function configOrderBusyKey(provider: string): string {
 type ProviderProfile = ModelProviderCard["profiles"][number];
 
 export type ProviderProfilesViewProps = {
-  /** Present when this operator may read per-account Codex limits. */
   accountUsage?: AccountUsageScope | null;
   busy: Record<string, boolean>;
   logoutSaving?: Record<string, boolean>;
   canMutate: boolean;
   mutationBlockedReason: string | null;
   profileOrders: Record<string, string[]>;
+  profileNamePreviews?: Readonly<Record<string, string>>;
   onProfileOrderChange: (cardId: string, provider: string, profileIds: string[] | null) => void;
-  /** Removes the provider's `auth.order` entry from configuration, for every agent. */
   onClearConfigOrder: (cardId: string, provider: string) => void;
   onRenameProfile: (profileId: string, displayName: string) => Promise<boolean>;
   onRequestLogout: (pending: ModelProviderPendingLogout) => void;
-  /** A provider sign-in is open or settling; only one runs at a time. */
   loginBusy?: boolean;
-  /** Whether this provider offers a sign-in the Models page can start. */
-  canSignInAgain?: () => boolean;
-  /**
-   * Starts the provider's existing sign-in. The same account signs in under its
-   * existing profile id, replacing the failed grant; another account adds a row.
-   */
-  onSignInAgain?: () => void;
+  canSignInAgain?: (provider: string, account: string) => boolean;
+  onSignInAgain?: (provider: string, account: string) => void;
 };
 
 export function apiKeySource(card: ModelProviderCard): string | undefined {
@@ -150,35 +145,12 @@ function profileGroups(card: ModelProviderCard, drafts: Record<string, string[]>
   });
 }
 
-const PROFILE_KIND_KEYS = {
-  api_key: "modelProviders.profiles.kindApiKey",
-  token: "modelProviders.profiles.kindToken",
-  oauth: "modelProviders.profiles.kindOauth",
-} as const;
-
-// Identities stay hidden from non-admin viewers; name the credential kind instead
-// of an opaque "Account N". Numbers follow saved inventory order within a kind.
-export function profileIdentity(
-  profile: ProviderProfile,
-  profiles: readonly ProviderProfile[],
-): string {
-  const named = profile.displayName || profile.email;
-  if (named) {
-    return named;
-  }
-  const kind = t(PROFILE_KIND_KEYS[profile.type]);
-  const sameKind = profiles.filter(
-    (candidate) => candidate.type === profile.type && !candidate.email && !candidate.displayName,
-  );
-  return sameKind.length > 1
-    ? t("modelProviders.profiles.kindNumbered", {
-        kind,
-        number: String(sameKind.indexOf(profile) + 1),
-      })
-    : kind;
-}
-
-function ProfileIdentity(props: { profile: ProviderProfile; identity: string; avatar?: boolean }) {
+function ProfileIdentity(props: {
+  profile: ProviderProfile;
+  identity: string;
+  avatar?: boolean;
+  title?: string;
+}) {
   const meta = () => profileMeta(props.profile);
   return (
     <>
@@ -189,7 +161,7 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
       </Show>
       <div class="model-providers__profile-copy">
         <div class="filters">
-          <strong title={props.profile.profileId}>{props.identity}</strong>
+          <strong title={props.title}>{props.identity}</strong>
           <Show when={props.profile.planLabel}>
             {(label) => <span class="chip">{label()}</span>}
           </Show>
@@ -200,7 +172,6 @@ function ProfileIdentity(props: { profile: ProviderProfile; identity: string; av
   );
 }
 
-/** Whether a provider has a saved account or key worth listing before the ways to add one. */
 export function hasProviderAccounts(cards: ModelProviderCard[]) {
   return cards.some((card) => card.profiles.length > 0 || Boolean(apiKeySource(card)));
 }
@@ -223,7 +194,6 @@ export function ProviderAccountSummary(props: {
         ]),
         profile,
         authRejected: card.catalogStatus === "auth-rejected",
-        // A display card can combine providers whose credentials are not interchangeable.
         canUse:
           card.profileProviderIds[profile.profileId] === props.recovery?.authProvider &&
           (profile.source === "saved" || profile.source === "inherited"),
@@ -278,13 +248,11 @@ export function ProviderAccountSummary(props: {
 export function ProviderProfiles(
   props: ProviderProfilesViewProps & {
     card: ModelProviderCard;
-    /** Replaces the key on the provider's only key, when that key is a saved API-key row. */
     keyAction?: () => JSX.Element;
   },
 ) {
   const card = () => props.card;
   const groups = createMemo(() => profileGroups(card(), props.profileOrders));
-  // Account numbers follow the saved inventory, not the editable priority order.
   const identity = (profile: ProviderProfile) => profileIdentity(profile, card().profiles);
   const rows = createMemo(() =>
     groups().flatMap((group) => group.profiles.map((profile) => ({ group, profile }))),
@@ -300,7 +268,14 @@ export function ProviderProfiles(
         : [];
     },
     (entry) => {
-      const name = createMemo(() => identity(entry().profile));
+      const name = createMemo(() => {
+        const profile = entry().profile;
+        return profileIdentity(
+          profile,
+          card().profiles,
+          props.profileNamePreviews?.[profile.profileId],
+        );
+      });
       return {
         ...createAccountUsage(
           () => entry().scope,
@@ -402,7 +377,6 @@ export function ProviderProfiles(
               if (!canReorderBars() || !group) {
                 return;
               }
-              // Other kinds of credentials retain their exact priority slots.
               let next = 0;
               props.onProfileOrderChange(
                 card().id,
@@ -461,8 +435,6 @@ function ProviderProfileRow(
     props.canMutate && !group().lock && group().complete && order().length > 1 && index() >= 0;
   const showGrip = () =>
     !props.grouped && !group().lock && (group().complete || group().stored) && order().length > 1;
-  // Subscription columns can swap with each other, but not with a key. A key can
-  // choose any slot in the full order without needing a visible row to drop on.
   const showKeyPriority = () =>
     props.grouped && profile().type === "api_key" && group().complete && !group().lock;
   const reorderLabel = () =>
@@ -477,13 +449,13 @@ function ProviderProfileRow(
   const logoutTarget = () =>
     props.card.logoutTargets.find((target) => target.profileIds.includes(profile().profileId));
   const logoutProvider = () => logoutTarget()?.provider;
-  // Providers that declare account actions get the device/provider split as text actions.
   const accountActions = () =>
     profile().type === "oauth" && profile().logoutSupported === true
       ? logoutTarget()?.oauthAccountActions
       : undefined;
   const logoutLabel = () => t("modelProviders.logout.actionFor", { account: props.identity });
-  const canSignInAgain = () => needsOAuthSignIn(profile()) && props.canSignInAgain?.() === true;
+  const canSignInAgain = () =>
+    needsOAuthSignIn(profile()) && props.canSignInAgain?.(provider(), props.identity) === true;
   const logoutBlocked = () =>
     !props.canMutate ? (props.mutationBlockedReason ?? "") : logoutLabel();
   const logoutDisabled = () =>
@@ -567,7 +539,13 @@ function ProviderProfileRow(
       </Show>
       <Show
         when={renaming()}
-        fallback={<ProfileIdentity profile={profile()} identity={props.identity} />}
+        fallback={
+          <ProfileIdentity
+            profile={profile()}
+            identity={props.identity}
+            title={profile().profileId}
+          />
+        }
       >
         <ProfileNameEditor
           name={draft() ?? ""}
@@ -632,7 +610,7 @@ function ProviderProfileRow(
             aria-label={t("modelProviders.profiles.signInAgainFor", { account: props.identity })}
             title={!props.canMutate ? (props.mutationBlockedReason ?? "") : ""}
             disabled={!props.canMutate || props.loginBusy}
-            onClick={() => props.onSignInAgain?.()}
+            onClick={() => props.onSignInAgain?.(provider(), props.identity)}
           >
             {t("modelProviders.profiles.signInAgain")}
           </button>

@@ -41,7 +41,6 @@ it("admits invited HTTP history readers and refuses the next request after remov
       });
     await append("private history seed");
     await membership("add");
-    // The isolated loopback fixture uses a static self-signed test certificate.
     const dispatcher = new Agent({ connect: { rejectUnauthorized: false } });
     try {
       const requestHistory = (identity: "bob" | "carol", stream = false) => {

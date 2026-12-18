@@ -50,9 +50,7 @@ export async function createRelayFixture(
   });
   const cancellations: Array<(error: Error) => void> = [];
   const acknowledgements: ServiceChildControlMessage[] = [];
-  // The simulated peer must stay outside spies on the host's incoming decoder.
   const parseControlMessage = JSON.parse;
-  // Keep channel closure independently controlled from cancellation write completion.
   const stub = createWritableRelayChild((chunk: Buffer, _encoding, callback) => {
     // SAFETY: this exact adapter is the sole writer on its private control channel.
     const message = parseControlMessage(chunk.toString()) as ServiceChildControlMessage;

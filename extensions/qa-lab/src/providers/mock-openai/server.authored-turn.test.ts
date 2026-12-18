@@ -57,7 +57,6 @@ ${prompt}`,
 const stalledTurn =
   "[System] Your previous turn was interrupted. Continue the user's request from the transcript and any newer message. Reconcile pending actions before retrying; do not repeat completed work. Finish and verify the remaining work, or explain the blocker.";
 
-// stalled-turn-recovery.ts -> transcript-followup-run.ts -> formatSystemTurnPrompt.
 it("does not reissue a completed call after a producer-shaped stalled recovery", async () => {
   const server = await startMockServer();
   const payload = await respondOpenAi(
@@ -213,7 +212,8 @@ const readTask =
 const missingReadError = `ENOENT: no such file or directory, open ${missingPath}`;
 const readDiagnostic = `File not found: /workspace/${missingPath}.`;
 const workerFrame = "\n    at run (openclaw-code-mode:user.js:1:8)";
-const failedExec = (error: string) => JSON.stringify({ status: "failed", error });
+const failedExec = (error: string) =>
+  `exec failed (internal_error, guest phase, tools may have run): ${error}\nOutput before the failure:\nchecking`;
 const readHistory = `[user]\n${readTask}`;
 
 it.each([missingPath, "setup.txt"])("recovers a linked read of %s", async (path) => {
@@ -235,7 +235,6 @@ it.each([missingPath, "setup.txt"])("recovers a linked read of %s", async (path)
 it.each([
   ["read", "file contents", "BUG-TOOL-DID-NOT-FAIL"],
   ["read", "EACCES: permission denied", "The requested file could not be read: EACCES. READ-END"],
-  // dispatch_action returns the target's own output.
   ["dispatch_action", readDiagnostic, "The requested file could not be read: ENOENT. READ-END"],
 ])("uses the latest %s receipt during recovery: %s", async (wireTool, output, expected) => {
   const server = await startMockServer();

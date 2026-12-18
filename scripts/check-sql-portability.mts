@@ -1,16 +1,28 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import * as ts from "typescript/ast";
-import { productionFile, SQL_STATEMENT } from "./database-dialect-inventory.mts";
+import { loadCheckSources } from "./lib/check-sources.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
-import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
+
+const excluded =
+  /(?:^|\/)(?:__tests__|__fixtures__|test|tests|test-utils|test-helpers|test-support|test-fixtures|test-harness|fixtures|e2e)(?:\/|$)|(?:^|[/.-])(?:test|spec|e2e|test-support|test-helpers|test-fixtures|test-harness|test-runtime)(?:[.-])/;
+const SQL_STATEMENT =
+  /^[\s(]*(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|WITH|CREATE|DROP|ALTER|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|VACUUM|ATTACH|DETACH|ANALYZE|REINDEX|EXPLAIN)\b/u;
+
+function productionFile(file: string) {
+  return (
+    /^(?:src|extensions|packages)\/.*\.(?:ts|mts|sql)$/u.test(file) &&
+    !excluded.test(file) &&
+    !/^src\/state\/postgres-schema\.generated\/[^/]+\.postgres\.sql$/u.test(file) &&
+    !/^src\/state\/postgres-schema\.generated\/sqlite-(?:state|agent)-catalogs\.ts$/u.test(file)
+  );
+}
 
 type Violation = { line: number; construct: string };
 
-// Preserve parentheses/commas outside quoted SQL and comments. Substitutions use
-// a parameter token so separated literal pieces cannot manufacture identifiers.
 function maskSql(text: string) {
   return text.replace(
     /(\$(?:[A-Za-z_][A-Za-z_0-9]*)?\$)[\s\S]*?\1|'(?:''|[^'])*'|"(?:""|[^"])*"|`[^`]*`|\[[^\]]*\]|--[^\r\n]*|\/\*[\s\S]*?\*\//gu,
@@ -44,8 +56,6 @@ function rawViolations(text: string): Violation[] {
     const tail = masked.slice(match.index + match[0].length);
     const negative = /^\s*(?:\(\s*)*-\s*(?:[1-9]\d*|0*\.\d*[1-9]\d*)\b/u;
     let count = tail;
-    // SQLite also accepts LIMIT offset, count. Skip commas inside expressions
-    // and stop at the end of this clause rather than another query's select list.
     let depth = 0;
     for (const token of tail.matchAll(
       /[(),;]|\b(?:offset|union|intersect|except|returning)\b/giu,
@@ -157,13 +167,10 @@ function templateText(template: ts.TemplateLiteral): string {
     : template.text;
 }
 
-/** Syntax guard, not reachability analysis: mark only the exact SQLite-only expression. */
 export function findSqlPortabilityViolations(source: ts.SourceFile): Violation[] {
   const violations: Violation[] = [];
   const add = (node: ts.Node, construct: string) => {
     const trivia = source.text.slice(node.getFullStart(), node.getStart(source));
-    // No file allowlist or blanket dialect-owner exclusion. A marker documents an
-    // engine guard or a physically SQLite-only owner; it cannot excuse a PG bug.
     if (/\/\* pg-sqlite-only: [^\r\n]+ \*\/\s*$/u.test(trivia)) {
       return;
     }
@@ -178,7 +185,6 @@ export function findSqlPortabilityViolations(source: ts.SourceFile): Violation[]
     }
   };
   const visit = (node: ts.Node, boundValue = false) => {
-    // Executable callbacks do not inherit their caller's data context.
     const inValue = boundValue && !ts.isFunctionLikeDeclaration(node);
     let boundChildren = inValue;
     if (ts.isCallExpression(node)) {
@@ -225,7 +231,6 @@ export function findSqlPortabilityViolations(source: ts.SourceFile): Violation[]
     if (ts.isTaggedTemplateExpression(node) && /sql$/iu.test(callName(node.tag) ?? "")) {
       const template = node.template;
       raw(node, templateText(template));
-      // Substitutions bind ordinary data; nested SQL/builders still own executable expressions.
       if (ts.isTemplateExpression(template)) {
         for (const span of template.templateSpans) {
           visit(span.expression, true);
@@ -284,7 +289,7 @@ export function main(root = process.cwd(), staged = false): number {
     .filter((file) => productionFile(file) && (staged || fs.existsSync(path.join(root, file))));
   const paths = [...new Set(files)].toSorted();
   const texts = staged
-    ? loadRatchetSources(root, paths)
+    ? loadCheckSources(root, paths)
     : new Map(paths.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
   let count = 0;
   const report = (file: string, issues: Violation[]) => {
@@ -302,12 +307,14 @@ export function main(root = process.cwd(), staged = false): number {
       return true;
     })
     .map(([fileName, text]) => ({ fileName, text }))
-    // Comments and cooked literal escapes are interpreted by the parser below.
     .filter(({ text }) => /sql|\b(?:fn|agg|max|min|limit|raw|prepare|exec)\b/iu.test(text));
   using parser = createNativeTypeScriptParser({ cwd: root });
-  const sources = parser.parseSourceFiles(candidates);
-  for (const source of sources) {
-    report(path.relative(root, source.fileName), findSqlPortabilityViolations(source));
+  const batchSize = 32;
+  for (let index = 0; index < candidates.length; index += batchSize) {
+    const sources = parser.parseSourceFiles(candidates.slice(index, index + batchSize));
+    for (const source of sources) {
+      report(path.relative(root, source.fileName), findSqlPortabilityViolations(source));
+    }
   }
   console.log(
     `SQL portability: ${count} violations in ${files.length} production files (${candidates.length} parsed).`,
@@ -316,5 +323,6 @@ export function main(root = process.cwd(), staged = false): number {
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  process.exitCode = main(process.cwd(), process.argv.includes("--staged"));
+  const { values } = parseArgs({ options: { staged: { type: "boolean" } } });
+  process.exitCode = main(process.cwd(), values.staged);
 }

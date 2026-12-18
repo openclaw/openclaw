@@ -1,13 +1,13 @@
 # Agent instruction files
 
-Reference for `AGENTS.md` files, skills, and review prompts. The reader is a model that runs the document again on every task, so the aim is that it takes the same process each time.
+Reference for `AGENTS.md` files, skills, and review prompts. Give the model the goal, the context it needs to make decisions and the boundaries it must respect. Prescribe a sequence only when the order matters.
 
 ## Instruction rules
 
-These are the repository's rules for adding a rule.
+When an agent misses the goal, look at what it knew when it made the decision. Can you remove conflicting guidance or supply missing context instead of adding a rule?
 
 - Cite the PR, issue or commit that motivated a new rule in the PR body, not in the instructions. Keep the rule and any failure rationale that helps the reader act. No incident, no rule.
-- A new rule passes the deletion test: without it, a senior engineer does the wrong thing.
+- Before adding prose, check whether simplifying the code or using types, existing tooling or tests can prevent the mistake. Keep instructions for judgment calls and non-obvious constraints a senior engineer would otherwise miss.
 - A rule has no "unless security, data or money" exception. Name the exact failure.
 - A proof or test demand names the real input and the wrong result. For a speculative race, ask only for the failure mode and its likelihood.
 - A rule added in one layer deletes its looser and stricter copies in the other layers in the same PR.

@@ -173,7 +173,6 @@ it("commits pending movement when disconnected and retires input", async () => {
   const { divider, resized, resizeEnded } = await dragFixture();
   dispatchPointer(document, "pointermove", 120);
   divider.remove();
-  // The bridge preserves roots during same-turn reparenting.
   await Promise.resolve();
 
   expectLastResizeRatio(resized, 0.65);
@@ -184,4 +183,19 @@ it("commits pending movement when disconnected and retires input", async () => {
   dispatchPointer(divider, "pointerdown", 100);
   expect(calls(resized, resizeEnded)).toEqual([1, 1]);
   expect(divider.classList.contains("dragging")).toBe(false);
+});
+
+it("keeps drag resizes away from window resize listeners", async () => {
+  const windowResized = vi.fn();
+  window.addEventListener("resize", windowResized);
+  try {
+    const { resized } = await dragFixture();
+    dispatchPointer(document, "pointermove", 140, 7);
+    vi.advanceTimersToNextFrame();
+    expect(resized).toHaveBeenCalledOnce();
+    // Window listeners treat `resize` as a viewport change and measure the page.
+    expect(windowResized).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("resize", windowResized);
+  }
 });

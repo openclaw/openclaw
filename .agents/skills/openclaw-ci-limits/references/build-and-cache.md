@@ -19,13 +19,7 @@
   include short-publisher turnover in burst estimates. Preflight and downstream Node jobs are
   restore-only consumers on eligible self-hosted runners. Exact misses and
   hosted paths, including Mac Node jobs, use the ordinary pnpm-store cache.
-- Current-target `build-artifacts` uses the existing 16-class after a complete
-  four-CPU/15.42-GiB compute proof, including the unchanged parallel verifier wave.
-  SDK declaration generation uses one compiler program with its existing heap
-  budget and native headroom.
-  Eligible frozen or unclassified targets also request 16-class; hosted fallbacks, job counts,
-  concurrency and deadlines stay unchanged. Measured compute fit does not prove
-  queue savings; observe the next exact-head CI cycle.
+- `build-artifacts` requests 16-class for current and eligible frozen/unclassified targets. Current proof: four CPUs, 15.42 GiB, unchanged parallel verifier wave. Keep one SDK compiler program, heap and native headroom, hosted fallbacks, counts, concurrency and deadlines. Check queue savings on the next exact head.
 - Vitest transform and Node compile caches are restore-only in CI and use
   immutable Actions caches; the main-push/daily/dispatch warmer is their sole
   writer. Build, QA and test orchestration consume its shared Node compile seed.

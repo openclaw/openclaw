@@ -57,7 +57,6 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
     writeFileSync(join(directory, "index.mjs"), source);
     return directory;
   }
-  // Exercise the preload contract without installing a compiler in the fixture.
   writePackage("tsx", 'process.env.TOOLING_FIXTURE_PRELOADED = "1";');
   const packageRoot = writePackage(
     "fixture-pkg",
@@ -91,6 +90,7 @@ console.log("qualified bootstrap OK");
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    FORCE_COLOR: undefined,
     NODE_OPTIONS: "",
     NODE_PATH: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,

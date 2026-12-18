@@ -4,6 +4,8 @@ import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontm
 import type { OpenClawConfig } from "../config/config.js";
 import {
   buildBootstrapContextFiles,
+  buildBootstrapContextForFiles,
+  USER_BOOTSTRAP_MAX_CHARS,
   resolveBootstrapMaxChars,
   resolveBootstrapTotalMaxChars,
 } from "./embedded-agent-helpers/bootstrap.js";
@@ -69,7 +71,6 @@ describe("buildBootstrapContextFiles", () => {
     const build = (overrides: Partial<WorkspaceBootstrapFile> = {}, maxChars = 200) =>
       buildBootstrapContextFiles([{ ...file, ...overrides }], { maxChars, warn });
 
-    // A diagnostics build without a logger must not consume the warning.
     buildBootstrapContextFiles([file], { maxChars: 200 });
     const first = build();
     expect(build()).toEqual(first);
@@ -175,6 +176,31 @@ describe("buildBootstrapContextFiles", () => {
     );
     expect(result.reduce((sum, entry) => sum + entry.content.length, 0)).toBeLessThanOrEqual(150);
     expect(result).toHaveLength(1);
+  });
+
+  it("shares the agent's file and total limits between missing markers and real files", () => {
+    const config = {
+      agents: {
+        defaults: { bootstrapMaxChars: 400 },
+        entries: { worker: { bootstrapMaxChars: 25, bootstrapTotalMaxChars: 90 } },
+      },
+    };
+    const files = [
+      makeFile({ path: "🦊".repeat(100), missing: true, content: undefined }),
+      makeFile({ name: "SOUL.md", path: "SOUL.md", content: "still here" }),
+    ];
+    const result = buildBootstrapContextForFiles(files, { config, agentId: "worker" });
+    expect(result.map((file) => file.content)).toEqual(["[MISSING] Expected at: …", "still here"]);
+    expect(buildBootstrapContextForFiles(files, { config })[0]?.content).toContain("🦊");
+  });
+
+  it("keeps missing USER.md within its own limit even with a larger file budget", () => {
+    const content = renderFile(
+      { name: "USER.md", path: "a".repeat(USER_BOOTSTRAP_MAX_CHARS), missing: true },
+      { maxChars: USER_BOOTSTRAP_MAX_CHARS * 2 },
+    );
+    expect(content).toHaveLength(USER_BOOTSTRAP_MAX_CHARS);
+    expect(content).toMatch(/…$/);
   });
 
   it("keeps missing markers under small total budgets", () => {

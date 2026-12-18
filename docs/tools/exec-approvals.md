@@ -69,6 +69,19 @@ Exec approvals are enforced locally on the execution host:
 - For shell scripts and direct interpreter/runtime file invocations, OpenClaw also tries to bind one concrete local file operand. If that file changes after approval but before execution, the run is denied instead of executing drifted content.
 - File binding is best-effort, not a complete model of every interpreter/runtime loader path. If exactly one concrete local file cannot be identified, OpenClaw refuses to mint an approval-backed run rather than pretend full coverage.
 
+### Working directories in shell chains
+
+An **Allow Always** approval tied to a directory still works for commands started
+there. After a step such as `cd`, OpenClaw no longer assumes later commands run
+in the starting directory, even if the directory change fails or returns to the
+same location. An independent manual rule can still match, for example when
+both the shell and the approved script use absolute paths.
+
+If a later step needs the starting directory to match its approval, the chain
+may prompt again or be denied when prompts are disabled. Approving the chain
+is one-time only. For unattended jobs, set the working directory on the exec
+request and run the command directly. Existing approvals need no migration.
+
 ### macOS split
 
 OpenClaw keeps its native macOS human-approval panels out of Peekaboo screen
@@ -78,8 +91,11 @@ not cover browser automation, the separate CUA driver, or third-party automation
 on the same machine. Do not combine ask-mode exec with unrestricted computer use
 for a model you do not trust. This is hardening, not an isolation boundary.
 
-- The **node host service** forwards `system.run` to the **macOS app** over local IPC.
-- The **macOS app** enforces approvals and executes the command in UI context.
+The macOS app handles approvals and execution for its built-in node. A separate
+headless node checks approvals and runs commands locally by default. See
+[macOS IPC](/platforms/mac/xpc) to route that node through the app and
+[macOS permissions](/platforms/mac/permissions#apple-events-automation) to
+check which app needs Automation access.
 
 ## Inspecting the effective policy
 
@@ -293,6 +309,39 @@ Running it again does not update a stale deployment source.
 Default is `full` for gateway/node hosts. A `sandbox` host defaults to
 `deny` instead.
 </ParamField>
+
+### Permanent exec grants (`allowAlways`)
+
+Set `allowAlways: false` in the host approvals document to offer only **Allow
+once** and **Deny** for new exec approvals. This is a host policy setting, not a
+`tools.exec` or per-command argument. It defaults to `true` when omitted.
+Resolution is per agent: `agents.<id>.allowAlways`, then
+`agents["*"].allowAlways`, then `defaults.allowAlways`. An explicit agent value
+can override the wildcard or default in either direction.
+
+Combine it with `security: "allowlist"` and `ask: "on-miss"` to keep approved
+commands running automatically while requiring a one-time decision for misses.
+For example, merge this field into your existing defaults without replacing
+other settings or allowlists:
+
+```json
+{ "defaults": { "allowAlways": false } }
+```
+
+The restriction applies to new command grants and automation standing grants,
+including typed and RPC decisions. Existing grants and manual allowlist rules
+remain usable until revoked; one-time approval does not add a reusable rule.
+Operators can still edit policy and allowlists deliberately. MCP tool grants
+and other approval kinds are unchanged. Setting `true` does not override
+`ask: "always"`, one-shot transports, or commands that cannot be persisted safely.
+
+Configure each execution host separately using [Approvals CLI](/cli/approvals).
+Gateway/headless hosts and the macOS companion use this setting; Windows
+companion host-native rules are a separate policy surface. Update both the
+Gateway and the execution host before enabling this setting. Changing the
+effective value invalidates pending execution approvals, including one-time
+approvals. A pending automation approval cannot mint a new standing grant
+after the host disables permanent grants.
 
 ### `exec.ask`
 
@@ -515,12 +564,14 @@ bare command such as `git push` never matches a node allowlist entry. Have the a
 invoke the binary by its path, for example `/opt/homebrew/bin/git push`, or
 choose **Always allow here** on the approval card.
 
-Saved policies that still use the legacy `agents.default` key or `commandText`
-fields are not converted on load. OpenClaw refuses them until
-`openclaw doctor --fix` moves `agents.default` to `agents.main` and drops
-`commandText`; `openclaw update` runs the same Doctor pass. Plugin and operator
-APIs still accept the legacy shape as input and normalize it before saving. See
-[Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+Use `agents.main` when submitting an exec approval policy. The Gateway, node host,
+and local CLI reject writes that include `agents.default`.
+
+OpenClaw refuses to load saved policies that still use `agents.default` or
+`commandText`. Run `openclaw doctor --fix` to move `agents.default` to `agents.main`
+and drop `commandText` from saved policy. `openclaw update` runs the same migration.
+See [Exec approval policy](/gateway/doctor/config-migrations#exec-approval-policy).
+
 Shell chains such as `echo ok && pwd` still need every top-level segment
 to satisfy allowlist rules.
 
@@ -563,10 +614,10 @@ anchor the pattern when you need an exact match.
 }
 ```
 
-That entry allows `python3 safe.py`. `python3 other.py` is an allowlist
-miss. If a path-only entry for the same binary is also present, unmatched
-arguments can still fall back to that path-only entry. Omit the path-only
-entry when the goal is to restrict the binary to the declared arguments.
+This permits `python3 safe.py`, not `python3 other.py`. Replace any matching
+path-only rule rather than adding a narrower rule alongside it. Unmatched
+arguments can fall back to the broad rule. For BusyBox and Toybox, that
+can include shell applets.
 
 Entries saved by approval flows use an internal separator format for exact
 argv matching. Prefer the UI or approval flow to regenerate those entries
@@ -604,6 +655,8 @@ MCP tool on a server configured in `mcp.servers`. The Gateway writes the grant
 to `agents.<agentId>.mcpTools` in this same approvals document. It covers the
 exact agent, configured server name, and tool name, **with any arguments**.
 It does not grant access to other agents, servers, or tools.
+For an agent literally named `default`, OpenClaw offers only `allow-once` or
+`deny` on approval prompts and saves no durable allowlist or MCP grants.
 
 Each entry has `server`, `tool`, `source: "allow-always"`, and `addedAt`
 (Unix milliseconds). `lastUsedAt` is optional. Codex apps, native plugin
@@ -662,6 +715,10 @@ so up front: automation approvals carry a scope line describing exactly what
 Always allow will mint.
 
 Card and ledger previews truncate sanitized text without splitting UTF-16 surrogate pairs.
+Discord and Slack pending exec cards keep the beginning and end of long commands
+at whole-grapheme boundaries, with a marker showing how many characters were hidden.
+When `gateway.publicOrigin` is configured and the Control UI is enabled, shortened
+cards also include a **Review in OpenClaw** link to the full command.
 Those display limits do not shorten the command, working directory, or
 environment used to bind and match a grant.
 
@@ -679,6 +736,16 @@ checked immediately before the process spawns.
 Mutable file operands and commands that require explicit review (heredocs,
 strict inline eval, audit suppression) keep prompting per occurrence.
 Non-automation approvals are unchanged.
+
+When a login or interactive shell runs one plain command that names a local
+script, such as `bash -lc ./report.sh`, new prompts pin that script's bytes.
+Payloads with shell syntax (pipes, `&&`, redirects, substitutions) are not
+pinned and behave as before. Pinned prompts offer
+allow-once and deny only, so they cannot mint a new grant, and a script changed
+while the prompt is open is refused. Standing grants and exact-command Always
+allow rules saved for that form before it was pinned keep running without a
+prompt and without the file check. To require a fresh review, revoke the grant
+(see below) or remove the rule from the allowlist.
 
 ### Grant lifetime
 
@@ -775,10 +842,13 @@ CLI: `openclaw approvals` supports gateway or node editing - see
 
 ## Approval flow
 
-When a prompt is required, the gateway broadcasts
-`exec.approval.requested` to operator clients. The Control UI and macOS
-app resolve it via `exec.approval.resolve`, then the gateway forwards the
-approved request to the node host.
+The Gateway broadcasts `exec.approval.requested` to operators. In Control UI chat,
+choose **Add a note** to guide the agent. **Deny** returns your note without
+running the command. **Allow once** runs the displayed command unchanged.
+The agent receives your note with the result and continues the same turn.
+
+**Request details** (expand on mobile) shows environment variable names only.
+Approval binds their exact values.
 
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch

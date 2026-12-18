@@ -122,7 +122,6 @@ it("publishes the resident's greeting at a visitor's midpoint", async () => {
   );
   const element = createPet(21);
   await element.updateComplete;
-  // This load's stranger arrives at 8,403ms and crosses for 11 seconds.
   await tick(element, 13_902);
   const resident = element.querySelector<HTMLElement>(residentSelector);
   expect(resident?.classList.contains("lobster-pet--act-wave")).toBe(false);

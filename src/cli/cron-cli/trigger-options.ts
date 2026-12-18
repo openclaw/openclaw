@@ -1,4 +1,3 @@
-// Client-side trigger script loading for cron create/edit commands.
 import { realpath } from "node:fs/promises";
 import { readByteStreamWithLimit } from "@openclaw/media-core/read-byte-stream-with-limit";
 import { CRON_JOB_SCRATCH_MAX_BYTES } from "../../cron/scratch-contract.js";
@@ -33,8 +32,6 @@ async function readCronInput(
     if (error instanceof FsSafeError && error.code === "too-large") {
       throw onOverflow();
     }
-    // File admission failures are operator errors; stdin contract violations
-    // and unexpected stream exceptions keep their original identity.
     if (
       error instanceof Error &&
       (source !== "-" ||
@@ -59,7 +56,6 @@ async function readScriptStream(
   return script;
 }
 
-/** Reads a trigger script locally before sending the cron RPC. */
 export async function readCronTriggerScript(
   source: string,
   deps?: {
@@ -69,7 +65,6 @@ export async function readCronTriggerScript(
   return await readScriptStream(source, deps?.stdin, "Trigger script");
 }
 
-/** Reads a script payload locally before sending the cron RPC. */
 export async function readCronPayloadScript(
   source: string,
   deps?: { stdin?: AsyncIterable<unknown> },
@@ -77,7 +72,6 @@ export async function readCronPayloadScript(
   return await readScriptStream(source, deps?.stdin, "Script payload");
 }
 
-/** Reads exact scratch content locally; empty content is a meaningful value. */
 export async function readCronScratchContent(
   source: string,
   deps?: { stdin?: AsyncIterable<unknown> },

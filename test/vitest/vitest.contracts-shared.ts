@@ -1,4 +1,3 @@
-// Vitest contract shared helpers build contract test project configuration.
 import { defineConfig } from "vitest/config";
 import {
   channelConfigContractPatterns,

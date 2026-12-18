@@ -267,8 +267,6 @@ describe("ClawRouter registered file transcription", () => {
   });
 });
 
-// A distinct registered-runtime boundary: automatic preparation may continue,
-// but uploading a recording commits that automatic attempt to one provider.
 describe("ClawRouter automatic transcription", () => {
   it.each([
     { name: "missing key", fileName: undefined, reason: undefined },

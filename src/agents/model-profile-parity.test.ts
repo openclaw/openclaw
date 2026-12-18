@@ -7,9 +7,7 @@ import { buildAgentSystemPrompt } from "./system-prompt.js";
 import { resolveAgentToolSurfacePlan } from "./tool-surface-model-plan.js";
 import { prepareUtilityCompletionForAgent } from "./utility-completion.js";
 
-// SHA-256 of the complete UTF-8 provider blocks at the frozen baseline. The
-// expectations are independent of the constants used to render today's prompt.
-const behaviorBytes = "7aa45cf5d1085928271c571a6f9c412e1f9c40650e0a7eed28bb4081d89c4b78";
+const behaviorBytes = "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800";
 const friendlyBytes = "422408d5a57f46c94354f8cdc86e2ea2ca562179e8ba430985709bac29738ba3";
 const digest = (text: string | undefined) =>
   text === undefined ? undefined : createHash("sha256").update(text, "utf8").digest("hex");
@@ -90,6 +88,20 @@ const routes = [
     extra: [undefined, undefined],
   },
   {
+    name: "Venice GPT-5.6 Sol",
+    provider: "venice",
+    modelId: "openai-gpt-56-sol",
+    api: "openai-completions",
+    baseUrl: "https://api.venice.ai/api/v1",
+    runtime: "openclaw",
+    authMode: "api-key",
+    authRequirement: "api-key",
+    personality: "off",
+    behavior: behaviorBytes,
+    style: friendlyBytes,
+    extra: [undefined, undefined],
+  },
+  {
     name: "OpenAI GPT-6",
     provider: "openai",
     modelId: "gpt-6-luna",
@@ -132,8 +144,6 @@ describe("model profile parity at attempt preparation", () => {
       authProfileMode: authMode,
       sessionAuthProfileId,
       sessionAuthProfileSource: "user",
-      // The attempt has already selected its route. Disable plugin discovery so
-      // this captures the host preparation shared by embedded and native routes.
       providerRuntimeHandle: { provider, modelId, prepared: true },
     });
 
@@ -180,6 +190,7 @@ describe("model profile parity at attempt preparation", () => {
     expect(dynamic).toContain("fixture-node-1");
     expect(nextDynamic).toContain("fixture-node-2");
     expect(nextStable).toBe(stable);
+    expect(stable).toContain("Before finishing, check each deliverable against the request");
     expect(readRenderedProviderBlocks(stable, style, behavior)).toStrictEqual({
       style: row.style !== undefined,
       behavior: row.behavior !== undefined,

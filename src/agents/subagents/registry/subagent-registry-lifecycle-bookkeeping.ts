@@ -28,7 +28,6 @@ export async function completeCleanupBookkeeping(
     throw new Error(authority.error);
   }
   const stateContext = cleanupParams.stateContext ?? captureOpenClawStateWorkerContext();
-  // Bookkeeping can retire the row; detached child effects refresh currency below.
   const assertCurrent = (current: SubagentRunRecord) => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
     if (
@@ -42,8 +41,6 @@ export async function completeCleanupBookkeeping(
   const scheduleCleanupTails = (
     decision: ReturnType<typeof subagentTerminalTransition.cleanup>,
   ) => {
-    // Retired cleanup may continue only while no replacement owns this execution
-    // and no newer child generation owns its session.
     const postBookkeepingEffectsAllowed = () => {
       assertSubagentRegistryWriteSourceCurrent(stateContext);
       const current = getCurrentSubagentRunOwner(params.runs, entry);
@@ -57,8 +54,6 @@ export async function completeCleanupBookkeeping(
       );
     };
     const runCleanupTail = (label: string, run: () => Promise<unknown>) => {
-      // Admission can outlive the caller's async scope. Own the tail's lifetime
-      // and recheck row ownership after waiting; surviving tails still block snapshots.
       const cleanup = async () => {
         if (
           !(await context.shouldSuppressSessionEffects(entry)) &&
@@ -76,7 +71,6 @@ export async function completeCleanupBookkeeping(
         );
       });
     };
-    // The admitted tails report their own failures after bookkeeping has committed.
     if (decision.removeTranscript) {
       runCleanupTail("session cleanup", () =>
         removeInternalSessionEffectsSession(entry.execution.transcriptTarget),
@@ -120,8 +114,6 @@ export async function completeCleanupBookkeeping(
     }
   };
   if (cleanupParams.provisionalKill) {
-    // The provider result or the kill's confirmation owns terminal settle.
-    // Its kill marker was committed by the caller before reaching this tail.
     scheduleCleanupTails(subagentTerminalTransition.cleanup(entry, cleanupParams, false));
     return;
   }
@@ -138,8 +130,6 @@ export async function completeCleanupBookkeeping(
       throw new Error("Subagent cleanup owner changed after publication.");
     }
   };
-  // Collector tombstones and announcing runs share the same durable cleanup
-  // boundary; only announcing runs keep a requester-settle obligation.
   entry = await commitSubagentLifecycleMutation(context, {
     entry,
     stateContext,
@@ -161,8 +151,6 @@ export async function completeCleanupBookkeeping(
   if (decision.clearPendingError) {
     params.clearPendingLifecycleError(entry.runId);
   }
-  // A settle wake may retire its durably marked row before detached tails start.
-  // A replacement row or newer child generation still fences these effects.
   scheduleCleanupTails(decision);
   assertPublishedOwner();
   if (decision.wakeRequester) {

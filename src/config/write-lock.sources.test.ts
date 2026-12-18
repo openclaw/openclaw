@@ -99,7 +99,6 @@ it("releases partial source locks before waiting on an inverted include writer",
     createSourceFile("a.json"),
     createSourceFile("b.json"),
   ]);
-  // This peer participates through the sidecar, as another config process would.
   const peer = await fileLocks.acquireFileLock(second, lockOptions);
   const firstAcquired = createDeferred();
   const acquire = fileLocks.acquireFileLock;

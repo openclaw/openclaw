@@ -7,11 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BroadcastChannel, getEnvironmentData, setEnvironmentData } from "node:worker_threads";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as runtimeProcess from "../infra/runtime-process-url.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
@@ -26,6 +22,7 @@ import type {
   CodeModeWorkerResult,
 } from "./code-mode-executor-types.js";
 import { nodeCodeModeExecutor } from "./code-mode-node.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const config = {
   timeoutMs: 5_000,
@@ -318,8 +315,6 @@ it.skipIf(process.platform !== "linux")(
 );
 
 it("reports heap exhaustion, recovers, and bounds captured output below the heap limit", async () => {
-  // Vitest runs inside a Worker whose inherited heap flags can override resourceLimits.
-  // A standalone process exercises native OOM without changing the test runner's V8 flags.
   const observed = await runNodeProbe(`
       let boundaries = 0;
       let failure;
@@ -359,11 +354,9 @@ it("reports heap exhaustion, recovers, and bounds captured output below the heap
     result: { error: expect.stringContaining("Inspect any completed actions before retrying") },
   });
 });
-// Bun lacks V8's GCProfiler and --expose_gc; native OOM is covered above.
 it.skipIf(Boolean(process.versions.bun))(
   "stops sustained near-limit major collections even with zero reported duration and recovers",
   async () => {
-    // Keep retained allocations live and measure occupancy after native collections.
     const pressureSource = `
       const data = globalThis.retained = [];
       collectGarbage();
@@ -435,7 +428,6 @@ it.each([
             return;
           }
           const result = waiting(outcome);
-          // Pressure must spare live continuations even while their task is idle.
           channel("openclaw.memory.critical").publish({});
           expect(await resume(result)).toMatchObject({
             status: "completed",
@@ -472,7 +464,6 @@ it("interrupts guest execution after an async yield and recovers the worker", as
       { executionTimeoutMs: 30 },
     ),
   ).toMatchObject(guestTimeout);
-  // Includes cold Worker startup, but must not spend the 5 s wall budget.
   expect(performance.now() - started).toBeLessThan(2_000);
   expectComplete(await execute("return 42"), "42");
 });
@@ -516,12 +507,10 @@ it("preserves published output when interrupting inherited JSON hooks", async ({
         },
       },
     );
-    await withinTest(
-      awaitGateBeforeSettlement(
-        Promise.all([published.promise, consumed.promise]),
-        operation,
-        "Execution ended before output publication",
-      ),
+    await waitForGate(
+      Promise.all([published.promise, consumed.promise]),
+      operation,
+      "Execution ended before output publication",
       signal,
     );
     await vi.advanceTimersByTimeAsync(30);

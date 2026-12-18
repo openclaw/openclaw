@@ -1,5 +1,23 @@
 # Team-shaped synthetic state
 
+## Revisit a retired measurement
+
+For an old investigation, use the revision that ran the experiment. Some
+drivers extract source text or load internal modules that have since changed.
+With the full repository history, set `driver` to the repo-relative path from
+the original write-up. These commands show the last archived copy and find
+the commit that added it.
+
+```sh
+snapshot=2a02ff261d67d23225137c6e732fd62fa61c63cb
+git show "$snapshot:$driver"
+git log -1 --diff-filter=A --format=%H "$snapshot" -- "$driver"
+```
+
+For a replay, use an isolated checkout of the recorded experiment revision
+with its matching dependencies, inputs and flags. The introduction commit is
+a starting point when the write-up omits the revision.
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit
@@ -3224,7 +3242,8 @@ not establish btrfs I/O behavior.
 
 For either account mode, add `--entry src/entry.ts --github-options-observe` to
 record handler, admission, shared identity, native token lookup, credential
-verification, target discovery, receipt-read, and response-serialization durations in
+verification, target discovery, receipt-read, receipt child-session listing
+(`receipt-children`), and response-serialization durations in
 `dashboardRpc.githubObservation.stages`. A benchmark-only loader wraps the source
 owners and refuses missing source shapes; production imports remain unchanged.
 The nested `session-preparation` stage covers options admission's session reader,
@@ -4372,7 +4391,7 @@ rerun without this flag for timing and allocation measurements.
 
 The driver preserves explicit synthetic agent and plugin entries in the fixture's
 `openclaw.json`, including plugin config payloads, while selecting the loopback
-model and disabling memory dreaming. Use the same generated fleet on both sides
+model. Use the same generated fleet on both sides
 and retain its plugin paths under the owned fixture. `configShape` records the
 effective agent count, plugin-entry count, and serialized config bytes. Never
 populate this fixture from operator config or credentials.
@@ -6254,3 +6273,24 @@ native events, notified roots, bytes and chunks over the churn plus a fixed drai
 window. Native operating-system notifications can coalesce transient files, so
 this rate is platform-specific, not a prediction of production traffic. No agent
 database is read by this transport; database size does not affect this workload.
+
+## SDK declaration runtime
+
+From a task-owned checkout with frozen dependencies, use the CI Node version:
+
+```sh
+node scripts/perf/sdk-declaration-runtime-measure.mjs 5 2 3GiB 4 6GiB
+```
+
+This runs five alternating baseline/candidate pairs through the production SDK
+declaration writer. It replaces that checkout's SDK declaration outputs. Both
+the declaration cache and Node compile cache are disabled; this measures cache
+misses, not OS-cold disk access or cache-hit latency. Optional arguments select
+the pair count, baseline worker/memory settings, and candidate worker/memory settings.
+
+Each sample must perform an uncached build and produce the same declaration hash.
+Output includes Node/platform, available CPUs, effective memory, the admitted
+tsdown heap, host load, elapsed time, total child CPU and maximum process RSS.
+RSS is not aggregate VM memory. Summaries report median, p95 and min/max; with
+five samples, p95 is the observed maximum. Keep source and host limits fixed,
+run serially, and investigate any 20% regression before continuing.

@@ -24,7 +24,6 @@ describe("closed schema identity", () => {
     const schema = closedObject({ sessionKey: Type.String() });
     const clone = Type.Optional(schema);
     expect(clone).not.toBe(schema);
-    // TypeBox 1.4.1's Memory.Update preserves descriptors and shares nested values.
     expect(clone.properties).toBe(schema.properties);
     expect(identity(clone)).toBe(identity(schema));
     expect(identity(clone)).toBeTypeOf("symbol");

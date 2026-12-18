@@ -13,23 +13,14 @@ func waitForNativeDashboardDocument(_ controller: DashboardWindowController) asy
 
 @MainActor
 func waitForNativeDashboardDocument(webView: WKWebView, dashboardURL: URL) async throws {
-    let events = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let changes = AsyncTestSignal()
     let observation = webView.observe(\.isLoading, options: [.initial, .new]) { _, _ in
-        events.continuation.yield(())
+        changes.notify()
     }
-    defer {
-        observation.invalidate()
-        events.continuation.finish()
-    }
-    try await AsyncTimeout.withTimeout(seconds: 5, onTimeout: { URLError(.timedOut) }) {
-        for await _ in events.stream {
-            let ready = await MainActor.run {
-                !webView.isLoading &&
-                    ControlUIDocumentHost.isTrustedLinkSource(webView.url, dashboardURL: dashboardURL)
-            }
-            if ready { return }
-        }
-        throw CancellationError()
+    defer { observation.invalidate() }
+    try await changes.wait("native dashboard document") {
+        !webView.isLoading &&
+            ControlUIDocumentHost.isTrustedLinkSource(webView.url, dashboardURL: dashboardURL)
     }
 }
 

@@ -67,6 +67,7 @@ import { createRuntimeSessionEntry } from "./runtime-agent-session-create.js";
 import { ensurePluginAgentWorkspace } from "./runtime-agent-workspace.js";
 import { defineCachedValue } from "./runtime-cache.js";
 import { createRuntimeConfig } from "./runtime-config.js";
+import { readToolPolicyCeilingOrigin } from "./tool-policy-ceiling.js";
 import type { PluginRuntime } from "./types.js";
 
 type RuntimeSession = PluginRuntime["agent"]["session"];
@@ -202,6 +203,7 @@ async function runWithSessionWorkAdmission<T>(
         const interruption = new AbortController();
         const signal = AbortSignal.any([turnSignal, interruption.signal]);
         const effect = await beginSessionEffect({
+          producer: "plugin-agent",
           target,
           operation,
           agentId,
@@ -230,7 +232,6 @@ async function runWithSessionWorkAdmission<T>(
           },
         });
         try {
-          // Nested mutations exclude this callback's own retained effect from drain.
           return await effect.run(async () => await run(signal));
         } finally {
           effect.release();
@@ -255,7 +256,6 @@ function bindDiscordVoiceRead(
     runId,
     sessionKey,
     sessionId,
-    expiresWithRun: true,
     channelReadSource: {
       requesterAccountId: accountId,
       requesterSenderId: senderId,
@@ -268,15 +268,10 @@ function bindDiscordVoiceRead(
   };
 }
 
-/**
- * `config` is the host-owned facade: the path-loaded runtime has its own module graph,
- * so config reads for new members go through the host instead of this graph's snapshot.
- */
 export function createRuntimeAgent(
   config: PluginRuntime["config"] = createRuntimeConfig(),
 ): PluginRuntime["agent"] {
   const agentRuntime = {
-    // Deprecated compatibility values; core never selects them.
     defaults: { model: "gpt-6-astra", provider: DEFAULT_PROVIDER },
     resolveAgentDir,
     resolveAgentWorkspaceDir,
@@ -355,7 +350,6 @@ export function createRuntimeAgent(
               compatibility: "The host ignores the claim and decides owner from the sender.",
             });
           }
-          // Like runEmbeddedAgent, a bridge consult may outlive the request that opened it.
           return await runWithGatewayDetachedWorkContinuation(
             async () => {
               const cfg = channelTurn ? config.current({ clone: true }) : undefined;
@@ -363,17 +357,24 @@ export function createRuntimeAgent(
                 voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
+              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
+              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
+                ? await readToolPolicyCeilingOrigin(
+                    config.current({ clone: true }),
+                    toolPolicyCeilingSessionKey,
+                  )
+                : undefined;
               const result = await command.agentCommandFromGatewayIngress(
                 {
-                  ...identity.sanitizePublicAgentCommandIngressOpts(opts),
+                  ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
                   ...read?.command,
+                  toolPolicyCeilingOrigin,
                   senderIsOwner: cfg
                     ? readIngressSenderAdmission(cfg, {
                         ...opts,
                         senderId: opts.runContext?.senderId,
                       }).grant.owner
                     : opts.senderIsOwner === true,
-                  // The plugin-scoped wrapper admitted these bindings for the caller's own tools.
                   toolBindings: opts.toolBindings,
                 },
                 runtime,

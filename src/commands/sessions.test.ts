@@ -369,7 +369,6 @@ describe("sessionsCommand", () => {
     }
 
     const logs = await readSessionsText(store);
-    // Flags may wrap between words or within a long participant identifier.
     expect(singleSessionTableCells(logs).at(-1)?.replace(/\s/gu, "")).toBe(
       "visibility:suggestowner:profile-ownerparticipants:profile:profile-ada,profile:profile-ben,profile:profile-cam,profile:profile-dee,+1id:shared-session",
     );
@@ -393,6 +392,54 @@ describe("sessionsCommand", () => {
       ...(delegated ? {} : { label: "Creator" }),
     });
     expect(shared).not.toHaveProperty("sharingRole");
+  });
+
+  it("borrows list entries but isolates nested JSON output", async () => {
+    const sessionKey = "agent:main:shared";
+    const store = await writeStore({
+      [sessionKey]: makeSession("shown", {
+        createdActor: { type: "agent", id: "author" },
+        usageReport: { state: "available" },
+      }),
+      "agent:main:older": makeSession("hidden", { updatedAt: Date.now() - 120_000 }),
+    });
+    const identity = { type: "profile", id: "profile-ada" } as const;
+    const scope = { agentId: "main", sessionKey, storePath: store };
+    assignSessionOwner(scope, {
+      owner: { type: "human", id: "owner" },
+      assignedBy: { type: "human", id: "admin" },
+      assignedAt: Date.now(),
+    });
+    recordSessionParticipant(scope, { identity });
+    const list = vi.spyOn(
+      await import("../config/sessions/session-accessor.js"),
+      "listSessionEntriesReadOnly",
+    );
+    const writeJson = vi.fn<(payload: SessionsJsonPayload) => void>();
+    const output = { ...makeRuntime().runtime, writeJson, writeStdout: vi.fn() };
+
+    await sessionsCommand({ store, json: true, limit: 1 }, output);
+
+    expect(list).toHaveBeenCalledWith(
+      expect.objectContaining({ projection: "list", clone: false }),
+    );
+    const payload = writeJson.mock.calls[0]?.[0];
+    expect(payload).toMatchObject({ count: 1, totalCount: 2, hasMore: true });
+    const row = payload?.sessions?.[0];
+    if (!row?.owner || !row.createdActor || !row.usageReport || !row.participants) {
+      throw new Error("expected session metadata");
+    }
+    row.owner.actor.id = "changed";
+    row.createdActor.id = "changed";
+    row.usageReport.state = "unavailable";
+    row.participants.pop();
+    const reread = await readSessionsJson(store, { limit: 1 });
+    expect(reread.sessions?.[0]).toMatchObject({
+      owner: { actor: { id: "owner" } },
+      createdActor: { id: "author" },
+      usageReport: { state: "available" },
+      participants: [{ identity }],
+    });
   });
 
   it("reports an existing empty SQLite store as an empty successful list", async () => {
@@ -494,6 +541,98 @@ describe("sessionsCommand", () => {
     });
   });
 
+  it("indexes unrelated runtime choices once while preserving each model's capacity", async () => {
+    const small = { provider: "llama-cpp", id: "small", name: "Small" };
+    const large = { provider: "llama-cpp", id: "large", name: "Large" };
+    let unrelatedReads = 0;
+    catalogState.catalog = {
+      entries: [small, large],
+      routeVariants: [
+        {
+          get provider() {
+            unrelatedReads++;
+            return "llama-cpp";
+          },
+          id: "unused",
+          name: "Unused",
+        },
+        { ...large, contextTokens: 65_536 },
+        { ...small, contextTokens: 32_768 },
+      ],
+    };
+    const store = await writeStore(
+      Object.fromEntries(
+        ["small", "large", "small", "large"].map((model, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model,
+          }),
+        ]),
+      ),
+    );
+
+    const payload = await readSessionsJson(store, { limit: "all" });
+    expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+      32_768, 65_536, 32_768, 65_536,
+    ]);
+    expect(unrelatedReads).toBeLessThanOrEqual(1);
+  });
+
+  it("shares saved catalogs and prepares one workspace at a time in a full listing", async () => {
+    const dirs = ["alpha", "beta", "alpha", "gamma"];
+    const store = await writeStore(
+      Object.fromEntries(
+        dirs.map((dir, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model: "local-llama",
+            spawnedWorkspaceDir: `/workspace/${dir}`,
+          }),
+        ]),
+      ),
+      "sessions-workspace-catalogs",
+    );
+    let active = 0;
+    let peak = 0;
+    const requests: Array<string | undefined> = [];
+    await vi.mocked(loadPreparedModelCatalogSnapshot).withImplementation(
+      async (options) => {
+        requests.push(options?.workspaceDir);
+        peak = Math.max(peak, ++active);
+        await Promise.resolve();
+        active--;
+        if (options?.workspaceDir === "/workspace/beta") {
+          throw new Error("Saved catalog unavailable");
+        }
+        const model = {
+          provider: "llama-cpp",
+          id: "local-llama",
+          name: "Local",
+          contextTokens: options?.workspaceDir === "/workspace/alpha" ? 32_768 : 65_536,
+        };
+        return { entries: [model], routeVariants: [model] };
+      },
+      async () => {
+        const payload = await readSessionsJson(store, { limit: "all" });
+        expect(payload.sessions?.map((row) => row.key)).toEqual(
+          dirs.map((_, index) => `agent:main:task-${index}`),
+        );
+        expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+          32_768,
+          null,
+          32_768,
+          65_536,
+        ]);
+      },
+    );
+    expect(peak).toBe(1);
+    expect(requests).toEqual(["/workspace/alpha", "/workspace/beta", "/workspace/gamma"]);
+  });
+
   it("allows full JSON output with --limit all", async () => {
     const store = await writeStore(
       {
@@ -571,7 +710,6 @@ async function legacySessionJson(
   sessionKey = "agent:main:main",
 ): Promise<SessionsJsonPayload> {
   const databasePath = await writeSession(sessionId, fields, sessionKey);
-  // The fixture seeds through this legacy path; exercise command-side resolution too.
   return readSessionsJson(path.join(path.dirname(databasePath), "sessions.json"));
 }
 

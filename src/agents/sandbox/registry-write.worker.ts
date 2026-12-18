@@ -73,7 +73,6 @@ export const sandboxRegistryOperations = {
       context,
       "sandboxRegistry.beginRemoval",
       (db) => {
-        // Reservation and pruning share the same transaction and durable removal fence.
         if (
           input.preservePersistentExecs &&
           readSandboxPersistentExecsInDatabase(db, { containerName: input.entry.containerName })

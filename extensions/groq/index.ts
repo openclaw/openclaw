@@ -1,6 +1,6 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/media-understanding";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
+import { transcribeOpenAiCompatibleAudio } from "openclaw/plugin-sdk/provider-http";
 import { createPayloadPatchStreamWrapper } from "openclaw/plugin-sdk/provider-stream-shared";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
@@ -24,6 +24,7 @@ export default defineSingleProviderPluginEntry({
     label: "Groq",
     docsPath: "/providers/groq",
     catalog: { liveModelDiscovery: true, discoveryMode: "strict" },
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: (ctx) => wrapGroqParsedReasoning(ctx.streamFn),
     wrapSimpleCompletionStreamFn: (ctx) => wrapGroqParsedReasoning(ctx.streamFn),
   },

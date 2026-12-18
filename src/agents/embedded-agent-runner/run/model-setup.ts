@@ -22,15 +22,13 @@ import {
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { resolveSessionAgentIdsStrict } from "../../agent-scope.js";
-import {
-  createNativeModelOwnedRuntimeModel,
-  resolveNativeOwnedRuntimeModel,
-} from "../../defaults.js";
+import { createNativeModelOwnedRuntimeModel } from "../../defaults.js";
 import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
   assertAgentHarnessExecutionEnvironment,
-  prepareAgentHarnessNativeToolPolicyRestricted,
+  describeAgentHarnessToolPolicyBlock,
+  prepareAgentHarnessNativeToolPolicies,
 } from "../../harness/execution-environment.js";
 import { getRegisteredAgentHarness } from "../../harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
@@ -44,6 +42,7 @@ import {
 } from "../../model-catalog-view.js";
 import { resolveModelCandidateChain } from "../../model-fallback-candidates.js";
 import type { ModelRef } from "../../model-selection.js";
+import { resolveNativeOwnedRuntimeModel } from "../../native-owned-model.js";
 import {
   getPreparedModelRuntimeBorrowedSnapshot,
   getPreparedModelRuntimePluginGeneration,
@@ -118,7 +117,6 @@ async function prepareNativeSessionRuntime(
         }
       };
       assertCurrent();
-      // Native auth must retain live authority for the entire ownership hook.
       const stop = sessionChanges.subscribeFacts((change) => {
         changed ||= sessionChangeAffectsStoredRow(change, {
           ...publication,
@@ -194,7 +192,6 @@ async function prepareNativeSessionRuntime(
       (...source) => publication.prepareSource(...source),
     );
   };
-  // Admission precedes the lane's writer claim; a snapshot without that claim must be reread.
   const expectedWriter = runParams.sessionTarget?.expectedWriterRunId;
   const ownership = await readOwnership(
     expectedWriter === undefined || admission.entry.activeWriterRunId === expectedWriter
@@ -224,7 +221,6 @@ async function prepareNativeSessionRuntime(
             return currentOwnership.modelRef;
           },
         }),
-    // Compare host-prepared auth against its exact tuple; native auth may follow its owner's model.
     assertCurrent: async () => {
       const current = await readOwnership();
       assertOperatorModelAllowed(operatorAuthority, current?.modelRef);
@@ -350,17 +346,16 @@ export async function resolveEmbeddedRunModelSetup(params: {
           agentHarnessId: runParams.agentHarnessId,
           agentHarnessRuntimeOverride: runParams.agentHarnessRuntimeOverride,
         });
-  const nativePermissionsConsented = await assertAgentHarnessExecutionEnvironment(
-    agentHarness,
-    runParams,
-  );
-  if (agentHarness.executionEnvironment === "host-only" && !nativePermissionsConsented) {
+  const nativePermissions = await assertAgentHarnessExecutionEnvironment(agentHarness, runParams);
+  if (agentHarness.executionEnvironment === "host-only" && !nativePermissions.consented) {
+    const toolPolicies = await prepareAgentHarnessNativeToolPolicies(
+      { ...runParams, provider, modelId },
+      agentHarness,
+    );
     assertPluginHarnessConversationToolPolicySupport(
       agentHarness,
-      await prepareAgentHarnessNativeToolPolicyRestricted(
-        { ...runParams, provider, modelId },
-        agentHarness,
-      ),
+      toolPolicies.toolPolicyRestricted,
+      () => describeAgentHarnessToolPolicyBlock(toolPolicies, agentHarness),
     );
   }
   const pluginHarnessOwnsTransport = agentHarness.id !== "openclaw";
@@ -412,7 +407,6 @@ export async function resolveEmbeddedRunModelSetup(params: {
       model: nativeModel,
       ...createEmptyAgentDiscoveryStores(),
     };
-    // Native capability rows omit transport; keep the picker routes captured for this turn.
     const generation = getPreparedModelRuntimePluginGeneration();
     const borrowedSnapshot = generation
       ? getPreparedModelRuntimeBorrowedSnapshot(generation)

@@ -6,13 +6,10 @@ import {
   resolveClaudeOpus5ModelIdentity,
 } from "./anthropic-model-contract.js";
 
-/** Anthropic beta that re-serves safety refusals on an allowed fallback model. */
 export const ANTHROPIC_SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
-/** Let Anthropic select the recommended model for each refusal category. */
 export const ANTHROPIC_SERVER_SIDE_FALLBACKS = "default" as const;
 
-// Opus 5 and 4.8 share rates; Opus 5.5 discounts cache reads further.
 export const CLAUDE_OPUS_FALLBACK_MODEL_COST = {
   input: 5,
   output: 25,
@@ -62,7 +59,6 @@ function resolveClaudeOpusFallbackCost(modelId: string | null): Model["cost"] | 
     : undefined;
 }
 
-/** Resolve billed rates from the serving model reported by Anthropic's fallback stream. */
 export function resolveAnthropicFallbackServingModelCost(params: {
   requestedModelId: string;
   servingModelId: string | null;
@@ -81,7 +77,6 @@ export function resolveAnthropicFallbackServingModelCost(params: {
   if (!requestedCost) {
     return servingCost;
   }
-  // Preserve fast/custom multipliers when Opus 5.5 changes the base rates.
   return {
     input: (params.requestedCost.input / requestedCost.input) * servingCost.input,
     output: (params.requestedCost.output / requestedCost.output) * servingCost.output,
@@ -99,7 +94,6 @@ function readBoundaryModel(value: unknown): string | null {
   return typeof model === "string" && model.trim() ? model : null;
 }
 
-/** Reads a `fallback` content block marking where one model's output gives way to the next. */
 export function readAnthropicFallbackBoundary(block: unknown): AnthropicFallbackBoundary | null {
   if (!block || typeof block !== "object") {
     return null;
@@ -114,10 +108,6 @@ export function readAnthropicFallbackBoundary(block: unknown): AnthropicFallback
   };
 }
 
-/**
- * Drops pre-fallback thinking/tool calls while preserving the text prefix that
- * the serving model continued. Dropped tool calls must never execute or replay.
- */
 export function applyAnthropicFallbackBoundary(params: {
   output: {
     content: Array<{ type: string }>;

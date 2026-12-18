@@ -29,8 +29,6 @@ export function createDoctorPrompter(params: {
     if (!repairMode.canPrompt) {
       return p.initialValue ?? false;
     }
-    // Exit 130 (SIGINT convention) so the installer can distinguish
-    // user cancellation from normal doctor failures.
     const answer = await withDoctorPrompt(() =>
       confirm({
         ...p,
@@ -42,7 +40,6 @@ export function createDoctorPrompter(params: {
         message: stylePromptMessage(p.message),
       }),
     );
-    // Maintenance interruption declines new consent without abandoning restoration.
     return params.signal?.aborted ? false : guardCancel(answer, params.runtime, 130);
   };
   const confirmDefault = async (p: DoctorConfirmParams) => {
@@ -88,7 +85,6 @@ export function createDoctorPrompter(params: {
       ) as T;
     },
     selectRuntimeRepair: async <T>(p: SelectOptions<T>, fallback: T | undefined) => {
-      // An ambiguous persisted identity requires an operator choice, including under --fix.
       if (!repairMode.canPrompt || repairMode.updateInProgress || params.signal?.aborted) {
         return fallback;
       }

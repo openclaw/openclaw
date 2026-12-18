@@ -20,13 +20,11 @@ afterEach(async () => {
   );
 });
 
-async function makeRepo(remote?: string): Promise<string> {
+async function makeRepo(remote: string): Promise<string> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-project-scope-"));
   cleanup.push(root);
   await git(root, "init");
-  if (remote) {
-    await git(root, "remote", "add", "origin", remote);
-  }
+  await git(root, "remote", "add", "origin", remote);
   return root;
 }
 

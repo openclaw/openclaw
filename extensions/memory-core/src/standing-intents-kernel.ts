@@ -74,7 +74,6 @@ export function maintainStandingIntentLifecycle(db: EngineConnection, nowMs: num
     db,
     kysely
       .selectFrom("standing_intents")
-      // Retain every integer column so native range errors still precede rearming.
       .select([
         "intent_key",
         "id",
@@ -110,7 +109,6 @@ export function maintainStandingIntentLifecycle(db: EngineConnection, nowMs: num
     db,
     kysely
       .selectFrom("standing_intents")
-      // Binary64 preserves millisecond deadlines without decoding unsafe stored integers.
       .select((eb) =>
         eb.fn.min(eb.cast<number>("expires_at", "double precision")).as("next_expiry"),
       )
@@ -203,7 +201,6 @@ export function matchStandingIntentsInDatabase(
   const storedSenderScope = params.senderScope;
   const nowMs = params.nowMs ?? Date.now();
   maintainStandingIntentLifecycle(db, nowMs);
-  // The lifecycle owner invalidates this absence fact on every write and rollback.
   if (hasNoActiveStandingIntents(db)) {
     return [];
   }
@@ -212,8 +209,6 @@ export function matchStandingIntentsInDatabase(
   if (!search.fullText) {
     throw new Error(search.diagnostics.join("; "));
   }
-  // `unicode61` folds an unspaced CJK run into one token, so a prompt containing one also needs the
-  // scoped rows the index cannot address. Every other prompt keeps index-only selection.
   const candidatePassCount = needsLiteralIntentCandidates(params.promptText) ? 2 : 1;
   let scopedCandidatesQuery = kysely
     .selectFrom("standing_intents as intent")
@@ -247,8 +242,6 @@ export function matchStandingIntentsInDatabase(
   ).where(search.fullText.match(search.text.intents!, ftsQuery));
   const fired: StandingIntent[] = [];
   let scannedCandidates = 0;
-  // The literal lane reads the same scoped rows without the index, so it runs last and shares the
-  // candidate budget: firing writes `fired`/`done`, which keeps the second lane off a fired row.
   for (let pass = 0; pass < candidatePassCount; pass++) {
     const candidatesQuery = pass === 0 ? indexedCandidatesQuery : scopedCandidatesQuery;
     let cursor: { createdAt: number; id: string } | undefined;
@@ -293,7 +286,6 @@ export function matchStandingIntentsInDatabase(
         if (fired.length >= INTENT_INJECTION_MAX_COUNT) {
           break;
         }
-        // This write transaction's page stays current: firing only changes the selected row.
         if (
           !readKnownCreatorSender(current.creator_sender) ||
           (current.last_fired_at !== null &&

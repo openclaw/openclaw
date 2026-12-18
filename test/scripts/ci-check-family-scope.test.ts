@@ -4,8 +4,6 @@ import { resolveCiCheckFamilyScope } from "../../scripts/lib/ci-check-family-sco
 type Scope = Partial<ReturnType<typeof resolveCiCheckFamilyScope>>;
 const kit = "apps/shared/OpenClawKit/Sources";
 const noTs = { madgeImportCycles: false, kyselyGuardrails: false };
-// Source/test/extension/style manifest wiring is exercised by
-// ci-workflow-planning.test.ts: "emits and wires narrow families for $path".
 it.each(
   Object.entries({
     "packages/gateway-protocol/README.md": { fastTasks: [] },
@@ -19,7 +17,7 @@ it.each(
       checkTasks: expect.arrayContaining(["bundled-channel-config-metadata"]),
     },
     [`${kit}/OpenClawKit/Resources/tool-display.json`]: { checkTasks: ["guards"] },
-    "docs/providers/new-provider.md": { fastTasks: [], baselineRatchets: true },
+    "docs/providers/new-provider.md": { fastTasks: [], repositoryChecks: true },
     "docs/.generated/sqlite-session-transcript-schema-baseline.sha256": {
       additionalGroups: ["source-contracts"],
     },
@@ -62,7 +60,7 @@ it.each([
       "extension-package-boundary",
       "runtime-topology-architecture",
     ],
-    baselineRatchets: true,
+    repositoryChecks: true,
     madgeImportCycles: true,
     kyselyGuardrails: true,
     lint: true,
