@@ -13,11 +13,7 @@ import {
 } from "../infra/database-engine/context.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../infra/runtime-process-url.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerEnv } from "../infra/runtime-worker-url.js";
-import {
-  getOrLoadSqliteDatabaseAdmissionForPath,
-  prepareSqliteDatabaseAdmission,
-  readSqliteDatabaseCleanClose,
-} from "../infra/sqlite-database-admission.js";
+import { getOrLoadSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { readSqliteIntegrityFileIdentity } from "../infra/sqlite-file-generation.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import {
@@ -29,7 +25,6 @@ import {
 import { quoteSqliteIdentifier } from "../infra/sqlite-schema-sql.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { agentSchemaMetadataKey } from "./openclaw-agent-db-metadata.js";
-import { agentDatabaseValidationKey } from "./openclaw-agent-db-validation-facts.js";
 import {
   restoreAgentSchemaInspectionError,
   type AgentSchemaInspectionResponse,
@@ -256,44 +251,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
             agentId = target.agentId;
           }
           postgresAgentId = agentId;
-        }
-        if (
-          kind !== "state" &&
-          !postgresAgent &&
-          !snapshotPath &&
-          input.requireStartupMigrationReadiness &&
-          readSqliteDatabaseCleanClose(input.pathname)
-        ) {
-          const validation = getOrLoadSqliteDatabaseAdmissionForPath(
-            input.pathname,
-            agentDatabaseValidationKey,
-            () => undefined,
-          );
-          const metadata = getOrLoadSqliteDatabaseAdmissionForPath(
-            input.pathname,
-            agentSchemaMetadataKey,
-            () => undefined,
-          );
-          if (
-            validation?.schema?.facts?.userVersion === input.supportedVersion &&
-            Atomics.load(new Int32Array(validation.valid), 0) === 1 &&
-            Atomics.load(new Int32Array(validation.schema.valid), 0) === 1 &&
-            prepareSqliteDatabaseAdmission(input.pathname) ===
-              `${validation.identity}:${validation.birthtime}` &&
-            metadata?.agentId === validation.agentId &&
-            (input.agentId === undefined || input.agentId === validation.agentId) &&
-            metadata.role === "agent" &&
-            metadata.schemaVersion === input.supportedVersion &&
-            (metadata.minReader ?? metadata.schemaVersion) <= input.supportedVersion
-          ) {
-            return {
-              version: input.supportedVersion,
-              ...(metadata.minReader !== undefined && metadata.minReader !== metadata.schemaVersion
-                ? { minReader: metadata.minReader }
-                : {}),
-              agentSchemaMeta: metadata,
-            };
-          }
         }
         const snapshot = snapshotPath
           ? { pathname: snapshotPath, identity: readSqliteIntegrityFileIdentity(snapshotPath) }

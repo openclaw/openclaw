@@ -30,7 +30,11 @@ export const ACTIVITY_SUMMARY_ENSURE_METHOD = "sessions.activitySummary.ensure";
 const SUMMARY_BATCH_SIZE = 20;
 
 function summaryRowKey(row: Pick<GatewaySessionRow, "key" | "agentId">): string {
-  return JSON.stringify([row.agentId ?? parseAgentSessionKey(row.key)?.agentId, row.key]);
+  const { agentId, key } = row;
+  const parsed = parseAgentSessionKey(key);
+  return parsed && (agentId == null || agentId === parsed.agentId)
+    ? key
+    : JSON.stringify([agentId, key]);
 }
 
 function eventNamesProfile(session: unknown, profileId: string | undefined): boolean {
