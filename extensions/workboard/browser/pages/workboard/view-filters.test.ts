@@ -1,6 +1,7 @@
 import "../../test/dom.setup.ts";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
+import * as derived from "../../lib/workboard/derived.ts";
 import { loadWorkboard } from "../../lib/workboard/loading.ts";
 import { resetWorkboardConnectionState } from "../../lib/workboard/runtime.ts";
 import {
@@ -8,6 +9,7 @@ import {
   createWorkboardTestClient,
 } from "../../lib/workboard/test/index-helpers.ts";
 import { waitForFast } from "../../test/wait-for.ts";
+import * as viewHelpers from "./view-helpers.tsx";
 import {
   type AgentPicker,
   openTestPopover,
@@ -222,6 +224,246 @@ describe("WorkboardView", () => {
     expect(container.querySelector(".workboard-board")?.textContent).not.toContain("Low priority");
     expect(state.priorityFilter).toEqual(new Set(["high"]));
     expect(state.statusFilter).toEqual(new Set(["ready"]));
+  });
+
+  it("explains cards hidden by the agent scope and offers to clear it", () => {
+    const onClearAgentScope = vi.fn();
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope,
+    });
+    state.cards = [
+      createWorkboardCard({ id: "main-card", title: "Main card", agentId: "main" }),
+      createWorkboardCard({ id: "unassigned-card", title: "Unassigned card" }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("No cards match this view");
+    expect(empty.textContent).toContain("2 cards hidden by the current agent scope.");
+    requireButton(empty, "Show all agents").click();
+    expect(onClearAgentScope).toHaveBeenCalledOnce();
+    renderView({ scopeAgentId: null });
+    expect(container.querySelector(".workboard-empty-state")).toBeNull();
+    expect(container.querySelector(".workboard-board")?.textContent).toContain("Main card");
+    expect(container.querySelector(".workboard-board")?.textContent).toContain("Unassigned card");
+  });
+
+  it("does not attribute cards hidden by other filters to the agent scope", () => {
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.cards = [
+      createWorkboardCard({ id: "main-card", title: "Main card", agentId: "main" }),
+      createWorkboardCard({ id: "writer-card", title: "Writer card", agentId: "writer" }),
+    ];
+    state.query = "main";
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(empty.textContent).not.toContain("2 cards hidden");
+  });
+
+  it("does not count out-of-scope cards excluded by other filters", () => {
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.statusFilter = new Set(["ready"]);
+    state.cards = [
+      createWorkboardCard({
+        id: "todo-main-card",
+        title: "Todo main",
+        agentId: "main",
+        status: "todo",
+      }),
+      createWorkboardCard({
+        id: "ready-main-card",
+        title: "Ready main",
+        agentId: "main",
+        status: "ready",
+      }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(empty.textContent).not.toContain("2 cards hidden");
+  });
+
+  it.each([
+    ["status", { statusFilter: new Set(["running"]) }],
+    ["priority", { priorityFilter: new Set(["high"]) }],
+    ["done period", { donePeriod: "week" }],
+  ] as const)(
+    "does not offer to clear the agent scope when the %s filter still hides the cards",
+    (_name, filters) => {
+      const { state, container, renderView } = createWorkboardView({
+        scopeAgentId: "writer",
+        agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+        onClearAgentScope: vi.fn(),
+      });
+      state.cards = [
+        createWorkboardCard({ id: "main-1", title: "Main one", agentId: "main", status: "done" }),
+        createWorkboardCard({ id: "main-2", title: "Main two", agentId: "main", status: "done" }),
+      ];
+      Object.assign(state, filters);
+      renderView();
+      const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+      expect(empty.textContent).not.toContain("hidden by the current agent scope");
+      expect(empty.textContent).not.toContain("Show all agents");
+      state.cards = [
+        ...state.cards,
+        createWorkboardCard({
+          id: "main-3",
+          title: "Main three",
+          agentId: "main",
+          status: "running",
+          priority: "high",
+        }),
+      ];
+      renderView();
+      expect(container.querySelector(".workboard-empty-state")?.textContent).toContain(
+        "1 cards hidden by the current agent scope.",
+      );
+    },
+  );
+
+  it("keeps keyboard focus on a surviving control when Show all agents removes its button", async () => {
+    const onClearAgentScope = vi.fn();
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope,
+    });
+    state.cards = [
+      createWorkboardCard({ id: "main-1", title: "Main one", agentId: "main" }),
+      createWorkboardCard({ id: "main-2", title: "Main two", agentId: "main" }),
+    ];
+    renderView();
+    const showAll = requireButton(container, "Show all agents");
+    showAll.focus();
+    showAll.click();
+    renderView();
+    await Promise.resolve();
+    expect(onClearAgentScope).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(buttonByLabel(container, "Filters"));
+  });
+
+  it("counts only same-board cards as scope-hidden through the shared scope predicate", () => {
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.boardFilter = "ops";
+    state.cards = [
+      createWorkboardCard({
+        id: "main-ops",
+        title: "Ops main card",
+        agentId: "main",
+        metadata: { automation: { boardId: "ops" } },
+      }),
+      createWorkboardCard({
+        id: "main-other",
+        title: "Other board main card",
+        agentId: "main",
+        metadata: { automation: { boardId: "other" } },
+      }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(empty.textContent).not.toContain("2 cards hidden");
+  });
+
+  it("does not compute the scope-hidden count while the board renders cards", () => {
+    const health = vi.spyOn(derived, "workboardCardMatchesHealthKey");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.attentionFilter = new Set(["stale"]);
+    state.cards = [
+      createWorkboardCard({
+        id: "writer-stale",
+        title: "Writer stale card",
+        agentId: "writer",
+        metadata: { stale: true },
+      }),
+      createWorkboardCard({
+        id: "main-stale",
+        title: "Main stale card",
+        agentId: "main",
+        metadata: { stale: true },
+      }),
+    ];
+    renderView();
+    expectDefined(container.querySelector('[data-card-id="writer-stale"]'), "writer card tile");
+    expect(health.mock.calls.map(([card]) => card.id)).not.toContain("main-stale");
+    health.mockRestore();
+  });
+
+  it("computes the scope-hidden count only for the filtered empty state", () => {
+    const health = vi.spyOn(derived, "workboardCardMatchesHealthKey");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.attentionFilter = new Set(["stale"]);
+    state.cards = [
+      createWorkboardCard({
+        id: "main-stale",
+        title: "Main stale card",
+        agentId: "main",
+        metadata: { stale: true },
+      }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(health.mock.calls.map(([card]) => card.id)).toContain("main-stale");
+    health.mockRestore();
+  });
+
+  it("does not run text search on out-of-scope cards while the board renders", () => {
+    const search = vi.spyOn(viewHelpers, "matchesCardQuery");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.query = "alpha";
+    state.cards = [
+      createWorkboardCard({ id: "writer-alpha", title: "Alpha writer card", agentId: "writer" }),
+      createWorkboardCard({ id: "main-alpha", title: "Alpha main card", agentId: "main" }),
+    ];
+    renderView();
+    expectDefined(container.querySelector('[data-card-id="writer-alpha"]'), "writer card tile");
+    expect(search.mock.calls.map(([card]) => card.id)).not.toContain("main-alpha");
+    search.mockRestore();
+  });
+
+  it("runs the inverted-scope search for the count in the filtered empty state", () => {
+    const search = vi.spyOn(viewHelpers, "matchesCardQuery");
+    const { state, container, renderView } = createWorkboardView({
+      scopeAgentId: "writer",
+      agentsList: { defaultId: "main", agents: [{ id: "main" }, { id: "writer" }] },
+      onClearAgentScope: vi.fn(),
+    });
+    state.query = "alpha";
+    state.cards = [
+      createWorkboardCard({ id: "main-alpha", title: "Alpha main card", agentId: "main" }),
+    ];
+    renderView();
+    const empty = expectDefined(container.querySelector(".workboard-empty-state"), "empty state");
+    expect(empty.textContent).toContain("1 cards hidden by the current agent scope.");
+    expect(search.mock.calls.map(([card]) => card.id)).toContain("main-alpha");
+    search.mockRestore();
   });
 
   it("keeps list group actions independent of its disclosure while collapsed", () => {

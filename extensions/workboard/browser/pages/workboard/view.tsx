@@ -21,7 +21,7 @@ import {
   type WorkboardCard,
   type WorkboardStatus,
 } from "../../lib/workboard/types.ts";
-import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
+import { agentDisplayName, buildAgentFilterOptions, matchesAgentScope } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
 import { CardDetailsPanel, getVisibleDetailCard } from "./view-card-details.tsx";
 import { WorkboardCardMenus } from "./view-card-menu.tsx";
@@ -155,15 +155,23 @@ export function WorkboardView(
     );
     const activeBoardFilter = current.boardFilter;
     const unfilteredCards = cardsWithPendingDrops(current);
-    const scopedCards = unfilteredCards
+    const defaultAgentId = props.agentsList?.defaultId ?? props.defaultAgentId;
+    const matchesScope = (card: WorkboardCard) =>
+      matchesAgentScope(card, defaultAgentId, props.scopeAgentId);
+    const scopeProjection = unfilteredCards
       .filter((card) => matchesWorkboardArchiveFilter(current, card))
-      .filter((card) => matchesWorkboardCardScope(props, card))
-      .filter((card) => matchesCardQuery(card, current.query));
+      .filter((card) => matchesWorkboardCardScope(props, card, { skipAgentScope: true }));
+    const scopedCards = (
+      props.scopeAgentId ? scopeProjection.filter(matchesScope) : scopeProjection
+    ).filter((card) => matchesCardQuery(card, current.query));
     const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
+    const cardsForFilters = (
+      ignore?: "status" | "priority" | "attention",
+      base: WorkboardCard[] = scopedCards,
+    ) => {
       const sessions = props.sessions;
       const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
-      return scopedCards.filter((card) => {
+      return base.filter((card) => {
         if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
           return false;
         }
@@ -281,6 +289,17 @@ export function WorkboardView(
       Boolean(props.scopeAgentId) ||
       (props.showAgentFilter !== false && current.agentFilter !== "all") ||
       activeBoardFilter !== WORKBOARD_ALL_BOARDS_FILTER;
+    const filteredEmpty =
+      (filtered.length === 0 && activeFiltering) || visibleStatuses.length === 0;
+    const hiddenByAgentScope =
+      props.scopeAgentId && filteredEmpty
+        ? cardsForFilters(
+            undefined,
+            scopeProjection
+              .filter((card) => !matchesScope(card))
+              .filter((card) => matchesCardQuery(card, current.query)),
+          ).length
+        : 0;
     const hasAgentControl =
       Boolean(props.scopeControl) ||
       (props.showAgentFilter !== false &&
@@ -320,6 +339,8 @@ export function WorkboardView(
       unfilteredCards,
       activeBoardFilter,
       filtered,
+      filteredEmpty,
+      hiddenByAgentScope,
       cardsKnown,
       statusCards: () => (cardsKnown ? cardsForFilters("status") : null),
       selectedCards,
@@ -342,10 +363,13 @@ export function WorkboardView(
         Boolean(getVisibleDetailCard(current)),
     };
   });
-  const clearFilters = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
+  const focusSurvivor = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
     if (button.ownerDocument.activeElement === button) {
       focusTarget?.focus();
     }
+  };
+  const clearFilters = (button: HTMLButtonElement, focusTarget?: HTMLButtonElement) => {
+    focusSurvivor(button, focusTarget);
     const current = state();
     current.query = "";
     current.searchOpen = false;
@@ -650,11 +674,29 @@ export function WorkboardView(
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyBoardsTitle")}</strong>
                 </div>
-              ) : (view().filtered.length === 0 && view().activeFiltering) ||
-                view().visibleStatuses.length === 0 ? (
+              ) : view().filteredEmpty ? (
                 <div class="workboard-empty-state" role="status">
                   <strong>{t("workboard.emptyFilteredTitle")}</strong>
                   <span>{t("workboard.emptyFilteredHint")}</span>
+                  {view().hiddenByAgentScope > 0 ? (
+                    <span>
+                      {t("workboard.emptyScopeHiddenHint", {
+                        count: String(view().hiddenByAgentScope),
+                      })}
+                    </span>
+                  ) : null}
+                  {view().hiddenByAgentScope > 0 && props.onClearAgentScope ? (
+                    <button
+                      class="btn"
+                      type="button"
+                      onClick={(event) => {
+                        focusSurvivor(event.currentTarget, filterTrigger);
+                        props.onClearAgentScope?.();
+                      }}
+                    >
+                      {t("workboard.emptyScopeShowAllAgents")}
+                    </button>
+                  ) : null}
                   {view().hasActiveFilters ? (
                     <button
                       class="btn"

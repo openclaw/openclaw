@@ -54,15 +54,20 @@ type SelectionAction =
       kind: "archive" | "delete";
     };
 const selectionScopes = new WeakMap<object, string>();
-export function matchesWorkboardCardScope(props: WorkboardProps, card: WorkboardCard): boolean {
+export function matchesWorkboardCardScope(
+  props: WorkboardProps,
+  card: WorkboardCard,
+  options?: { skipAgentScope?: boolean },
+): boolean {
   const state = getWorkboardState(props.host);
   return (
     matchesBoardFilter(card, state.boardFilter) &&
-    matchesAgentScope(
-      card,
-      props.agentsList?.defaultId ?? props.defaultAgentId,
-      props.scopeAgentId,
-    ) &&
+    (options?.skipAgentScope ||
+      matchesAgentScope(
+        card,
+        props.agentsList?.defaultId ?? props.defaultAgentId,
+        props.scopeAgentId,
+      )) &&
     (props.showAgentFilter === false || matchesAgentFilter(card, state.agentFilter))
   );
 }
