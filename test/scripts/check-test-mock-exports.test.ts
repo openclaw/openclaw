@@ -27,6 +27,7 @@ describe("first-party mock export ratchet", () => {
     const cases: [string, number][] = [
       ...[
         'vi.mock("./value.js", async original => { if (enabled) return await original(); });',
+        'vi.mock("./value.js", async original => { try { return await original(); } catch { done(); } });',
         'vi.mock("./value.js", async original => ({...original()}));',
         'vi.mock("./value.js", async original => {let result = {...await original()}; result = {}; return result;});',
         'let factory = async original => ({...await original()}); factory = () => ({}); vi.doMock("./value.js", factory);',
@@ -39,8 +40,12 @@ describe("first-party mock export ratchet", () => {
         'vi.mock("./value.js", async original => { if (flag) return; return {...await original()}; });',
         'vi.mock("./value.js", async original => {const actual=await original(); if (flag) return {...actual}; return {read: vi.fn()};});',
         'import { vi as mocker } from "vitest"; mocker.mock("./value.js", () => ({}));',
+        'const { vi } = await import("vitest"); vi.doMock("./value.js", () => ({}));',
+        'const { vi: mocker } = await import("vitest"); mocker.mock("./value.js", () => ({}));',
       ].map((source): [string, number] => [source, 1]),
       ...[
+        'vi.doMock("./value.js", async () => { try { return await vi.importActual("./value.js"); } finally { done(); } });',
+        'const { vi } = await import("vitest"); vi.mock("./value.js", async () => await vi.importActual("./value.js"));',
         'function local(vi) { vi.mock("./value.js", () => ({})); }',
         'vi.mock("./value.js", async original => { if (enabled) return await original(); else return await original(); });',
         'vi.mock("./value.js", async original => ({...await original(), read: vi.fn()}));',

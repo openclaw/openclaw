@@ -351,9 +351,9 @@ applies to the per-file limits for assertions, session identity, provider
 branches, UI calls, docs and timeouts, as well as mock factories, SQLite
 inventory growth, config entry counts, environment names and updater size.
 Local checks, including staged checks and pruning, keep their usual enforcement.
-The local config check warns about an existing count mismatch when both the
-config hash and the budget file match `HEAD`. Changing either file makes the
-count check strict again.
+The pre-commit check warns about an existing config count mismatch when both
+the config hash and the budget file match `HEAD`. Local `pnpm config:docs:check`
+and release verification still reject that mismatch.
 Missing inputs, invalid budgets, config hash drift, SQL portability errors
 and scanner failures still fail the job.
 

@@ -51,6 +51,7 @@ if (checkOnly) {
       process.exit(0);
     }
     if (
+      args.has("--staged") &&
       process.env.GITHUB_ACTIONS !== "true" &&
       matchesHead(result.hashPath) &&
       matchesHead(result.countsPath)

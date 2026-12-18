@@ -310,6 +310,39 @@ function factoryIdentityNodes(
   return nodes;
 }
 
+function isVitestReceiver(receiver: ts.Identifier, names: ReadonlySet<string>) {
+  const declaration = binding(receiver.text, receiver);
+  if (!declaration) {
+    return names.has(receiver.text);
+  }
+  if (
+    !ts.isVariableDeclaration(declaration) ||
+    !ts.isObjectBindingPattern(declaration.name) ||
+    !declaration.initializer
+  ) {
+    return false;
+  }
+  const initializer = unwrap(declaration.initializer);
+  if (!ts.isAwaitExpression(initializer)) {
+    return false;
+  }
+  const imported = unwrap(initializer.expression);
+  return (
+    ts.isCallExpression(imported) &&
+    imported.expression.kind === ts.SyntaxKind.ImportKeyword &&
+    moduleSpecifier(imported) === "vitest" &&
+    declaration.name.elements.some((element) => {
+      const key = element.propertyName ?? element.name;
+      return (
+        ts.isIdentifier(element.name) &&
+        element.name.text === receiver.text &&
+        ts.isIdentifier(key) &&
+        (key.text === "vi" || key.text === "vitest")
+      );
+    })
+  );
+}
+
 function preservesRealModule(
   factory: ts.Expression,
   targets: string[],
@@ -376,8 +409,7 @@ function preservesRealModule(
     return (
       ts.isPropertyAccessExpression(callee) &&
       ts.isIdentifier(callee.expression) &&
-      viNames.has(callee.expression.text) &&
-      !binding(callee.expression.text, callee.expression) &&
+      isVitestReceiver(callee.expression, viNames) &&
       callee.name.text === "importActual" &&
       sameModule(node.arguments[0])
     );
@@ -426,9 +458,16 @@ function preservesRealModule(
     }
     if (ts.isIfStatement(statement)) {
       return (
-        !!statement.elseStatement &&
+        statement.elseStatement !== undefined &&
         exits(statement.thenStatement) &&
         exits(statement.elseStatement)
+      );
+    }
+    if (ts.isTryStatement(statement)) {
+      return (
+        (statement.finallyBlock && exits(statement.finallyBlock)) ||
+        (exits(statement.tryBlock) &&
+          (!statement.catchClause || exits(statement.catchClause.block)))
       );
     }
     return ts.isReturnStatement(statement) || ts.isThrowStatement(statement);
@@ -483,9 +522,8 @@ export function scanClosedMockFactories(
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) &&
-      viNames.has(node.expression.expression.text) &&
-      !binding(node.expression.expression.text, node.expression.expression) &&
-      ["mock", "doMock"].includes(node.expression.name.text)
+      ["mock", "doMock"].includes(node.expression.name.text) &&
+      isVitestReceiver(node.expression.expression, viNames)
     ) {
       const specifier = moduleSpecifier(node.arguments[0]);
       const factory = node.arguments[1];

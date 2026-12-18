@@ -63,7 +63,7 @@ export function selectStagedFreshnessChecks(paths: string[]): FreshnessCheck[] {
       name: "config docs baseline",
       script: "config:docs:check",
       toolingEntrypoint: "scripts/generate-config-doc-baseline.ts",
-      args: ["--check"],
+      args: ["--check", "--staged"],
       fix: "pnpm config:docs:gen",
       selects: hasConfigDocInput,
       unstagedInputs: "tree",
