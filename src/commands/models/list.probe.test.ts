@@ -285,6 +285,97 @@ it("does not treat another agent's same-named profile as shared chat auth", asyn
   ).toMatchObject([{ profileId: "openai:profile", status: "ok" }]);
 });
 
+it.each([false, true])(
+  "uses environment-selected endpoints for connection checks (shared: %s)",
+  async (shared) => {
+    vi.stubEnv("OPENAI_BASE_URL", "https://speech.example.test/v1");
+    const cfg = privateMediaConfig();
+    if (!shared) {
+      cfg.tools!.media!.models![0]!.baseUrl = "https://api.openai.com/v1";
+    }
+    const input = probeInput(cfg, { profileIds: ["openai:profile"] });
+    expect((await probe.runAuthProbes(input)).results).toMatchObject([
+      { profileId: "openai:profile", status: shared ? "ok" : "skipped" },
+    ]);
+    expect(mocks.runner).toHaveBeenCalledTimes(shared ? 1 : 0);
+  },
+);
+
+it("keeps a private chat pin from authorizing another endpoint", async () => {
+  const cfg = privateMediaConfig();
+  cfg.agents = {
+    defaults: {
+      model: "openai/gpt-5.5",
+      subagents: { model: "openai/private-chat@openai:profile" },
+    },
+  };
+  cfg.models = {
+    providers: {
+      openai: providerConfig({
+        models: [
+          {
+            id: "private-chat",
+            name: "Private chat",
+            baseUrl: "https://speech.example.test/v1",
+            reasoning: false,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 4096,
+            maxTokens: 512,
+          },
+        ],
+      }),
+    },
+  };
+  const input = probeInput(cfg, { profileIds: ["openai:profile"] });
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: "openai:profile", status: "skipped" },
+  ]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+  input.modelCandidates = ["openai/private-chat"];
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: "openai:profile", status: "ok" },
+  ]);
+});
+
+it("does not classify an unused video preference as a media-only profile", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      "google:profile": { type: "api_key", provider: "google", key: "chat-key" },
+    },
+  });
+  const cfg = privateMediaConfig("google");
+  const entry = cfg.tools!.media!.models![0]!;
+  delete entry.profile;
+  entry.preferredProfile = "google:profile";
+  entry.capabilities = ["video"];
+  cfg.models = {
+    providers: {
+      google: providerConfig({
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        apiKey: "configured-video-key",
+      }),
+    },
+  };
+  const { resolveProviderExecutionAuth } =
+    await import("../../media-understanding/provider-execution.js");
+  const auth = await resolveProviderExecutionAuth({
+    cfg,
+    entry,
+    providerId: "google",
+    capability: "video",
+    agentDir: state.agentDir(),
+  });
+  expect(auth).toMatchObject({ kind: "api-key", apiKeys: ["configured-video-key"] });
+  const input = probeInput(cfg, { provider: "google", profileIds: ["google:profile"] });
+  input.providers = ["google"];
+  input.modelCandidates = ["google/gemini-4-argon"];
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: "google:profile", status: "ok" },
+  ]);
+});
+
 it("reports failover reasons through probe results", async () => {
   for (const [reason, expected] of [
     ["auth_permanent", "auth"],
