@@ -656,6 +656,7 @@ export class ChatComposerPersistence {
         return {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
+          goalMode: baseline.goalMode,
           signature: this.#currentContentSignature(state),
           onCurrentWins: (storedRevision) => {
             this.#forceDurableOwnerRestore = false;
@@ -710,7 +711,7 @@ export class ChatComposerPersistence {
           const mode = state.chatGoalDraftMode;
           if (
             mode?.action === "edit" &&
-            (!draft.goalMode ||
+            (draft.goalMode?.action !== "edit" ||
               (draft.goalMode.action === "edit" &&
                 mode.goalId === draft.goalMode.goalId &&
                 mode.sessionId === draft.goalMode.sessionId))

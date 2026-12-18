@@ -15,6 +15,7 @@ it("keeps the released goal text and queued input readable even with a stale sel
       previousDraft: {
         chatMessage,
         chatMentions,
+        attachmentSignature: "saved-originals",
         chatAttachments: [
           { id: "paste", mimeType: "text/plain", dataUrl: "data:text/plain;base64,YQ==" },
         ],
@@ -48,7 +49,11 @@ it("keeps the released goal text and queued input readable even with a stale sel
     for (const record of [tab, durable]) {
       expect(restoreGoalDraft(record ?? undefined)).toEqual({
         ...edit,
-        previousDraft: { chatMessage, chatMentions: end === 9 ? chatMentions : undefined },
+        previousDraft: {
+          chatMessage,
+          chatMentions: end === 9 ? chatMentions : undefined,
+          attachmentSignature: "saved-originals",
+        },
       });
     }
   }

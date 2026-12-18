@@ -121,7 +121,10 @@ export type ChatInputDraft = {
   chatMentions?: readonly HumanMention[];
 };
 
-type ChatGoalPreviousDraft = ChatInputDraft & { chatAttachments?: ChatAttachment[] };
+type ChatGoalPreviousDraft = ChatInputDraft & {
+  chatAttachments?: ChatAttachment[];
+  attachmentSignature?: string;
+};
 
 export type ChatGoalDraftMode<Draft = ChatGoalPreviousDraft> = { sessionId?: string } & (
   | { action: "start"; fromCommand?: true }

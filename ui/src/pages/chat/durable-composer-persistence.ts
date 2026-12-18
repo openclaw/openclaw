@@ -32,6 +32,7 @@ type RestoreBaseline = {
   scope: DurableComposerDraftScope;
   latestRevision: number;
   attachmentVersion?: string;
+  goalMode?: ChatGoalDraftMode;
   signature: string;
 };
 
@@ -290,12 +291,25 @@ export class DurableChatComposerPersistence {
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
-      if (revision === undefined || (revision < baseline.latestRevision && !sameAttachments)) {
+      const sameRollback =
+        draft?.goalMode?.action === "edit" &&
+        baseline.goalMode?.action === "edit" &&
+        draft.goalPreviousAttachments !== undefined &&
+        draft.goalMode.goalId === baseline.goalMode.goalId &&
+        draft.goalMode.sessionId === baseline.goalMode.sessionId &&
+        baseline.goalMode.previousDraft.attachmentSignature !== undefined &&
+        baseline.goalMode.previousDraft.attachmentSignature ===
+          draft.goalMode.previousDraft.attachmentSignature;
+      if (
+        revision === undefined ||
+        (revision < baseline.latestRevision && !sameAttachments && !sameRollback)
+      ) {
         if (isCurrent()) {
           onCurrentWins(revision ?? 0);
         }
         return;
       }
+      const restoreActive = revision >= baseline.latestRevision || sameAttachments;
       let attachments: ChatAttachment[] = [];
       let goalMode = draft?.goalMode;
       if (draft) {
@@ -319,7 +333,9 @@ export class DurableChatComposerPersistence {
               },
             };
           }
-          attachments = restored.filter((attachment) => attachment !== undefined);
+          attachments = restoreActive
+            ? restored.filter((attachment) => attachment !== undefined)
+            : [];
         } catch {
           if (isCurrent()) {
             this.onStorageError("restore");
@@ -333,7 +349,7 @@ export class DurableChatComposerPersistence {
       apply({
         revision,
         writeId: result.status === "found" ? result.draft.writeId : result.writeId,
-        attachmentVersion,
+        attachmentVersion: restoreActive ? attachmentVersion : baseline.attachmentVersion,
         text: draft ? draft.text : "",
         ...(draft?.mentions ? { mentions: draft.mentions } : {}),
         ...(goalMode ? { goalMode } : {}),

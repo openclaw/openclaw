@@ -178,7 +178,7 @@ it.each(["oversized", "missing payload"])(
   },
 );
 
-it.each(["existing", "entry"])(
+it.each(["existing", "entry", "start-entry"])(
   "recovers attachments across interrupted goal %s writes, but not removal",
   async (scenario) => {
     type State = NonNullable<
@@ -205,7 +205,10 @@ it.each(["existing", "entry"])(
               goalMode: {
                 action: "edit" as const,
                 goalId: "goal",
-                previousDraft: { chatMessage: "Ordinary draft" },
+                previousDraft: {
+                  chatMessage: "Ordinary draft",
+                  attachmentSignature: "original-files",
+                },
               },
               goalPreviousAttachments: [
                 1,
@@ -216,7 +219,9 @@ it.each(["existing", "entry"])(
                 },
               ],
             }
-          : {}),
+          : scenario === "start-entry"
+            ? { goalMode: { action: "start" as const } }
+            : {}),
         attachments: [
           invalidContext,
           { blob: new Blob(["saved bytes"]), mimeType: "text/plain", fileName: "saved.txt" },
@@ -266,12 +271,13 @@ it.each(["existing", "entry"])(
     onTestFinished(() => {
       IDBObjectStore.prototype.put = put;
     });
-    if (scenario === "entry") {
+    if (scenario !== "existing") {
       first.state.chatGoalDraftMode = {
         action: "edit",
         goalId: "goal",
         previousDraft: {
           chatMessage: first.state.chatMessage,
+          attachmentSignature: "original-files",
           chatAttachments: first.state.chatAttachments?.map((attachment) => ({ ...attachment })),
         },
       };
@@ -326,6 +332,39 @@ it.each(["existing", "entry"])(
       .toMatchObject({ status: "found", draft: { text: "Review this!", attachments: [] } });
     expect(removed.state.chatAttachments).toEqual([]);
     expect(removed.state.chatMessage).toBe("Review this!");
+    const restoredMode = removed.state.chatGoalDraftMode;
+    expect(restoredMode?.action).toBe("edit");
+    if (restoredMode?.action === "edit") {
+      expect(restoredMode.previousDraft.chatAttachments?.map((file) => file.dataUrl)).toEqual(
+        mode.previousDraft.chatAttachments?.map((file) => file.dataUrl),
+      );
+    }
+    if (scenario === "existing") {
+      removed.state.chatGoalDraftMode = {
+        action: "edit",
+        goalId: "goal",
+        previousDraft: {
+          chatMessage: "Another draft",
+          attachmentSignature: "replacement",
+          chatAttachments: [],
+        },
+      };
+      interrupt = true;
+      removed.persistence.schedule();
+      removed.persistence.persistNow();
+      await expect.poll(() => interrupted).toBe(3);
+      removed.close();
+      interrupt = false;
+      const replacement = open();
+      await replacement.persistence.restoring;
+      expect(replacement.state.chatGoalDraftMode).toMatchObject({
+        action: "edit",
+        previousDraft: { chatMessage: "Another draft", attachmentSignature: "replacement" },
+      });
+      if (replacement.state.chatGoalDraftMode?.action === "edit") {
+        expect(replacement.state.chatGoalDraftMode.previousDraft.chatAttachments ?? []).toEqual([]);
+      }
+    }
   },
 );
 
@@ -409,6 +448,26 @@ it("bounds rollback-only bytes without double-counting shared originals and reti
   if (replacement.status === "found") {
     expect(await replacement.draft.attachments[0]?.blob.text()).toBe(text);
     expect(replacement.draft.goalPreviousAttachments).toBeUndefined();
+  }
+  await expect(
+    draftApi.writeDurableComposerDraft(
+      oversized,
+      {
+        ...draft,
+        revision: 3,
+        attachments: [attachment, { ...attachment, fileName: "addition.txt" }],
+      },
+      { expectedRevision: 2, writeId: "oversized-active" },
+    ),
+  ).resolves.toMatchObject({ status: "payload-too-large" });
+  const original = await draftApi.readDurableComposerDraft(oversized);
+  expect(original).toMatchObject({
+    status: "found",
+    draft: { attachments: [], goalPreviousAttachments: [attachment] },
+  });
+  if (original.status === "found") {
+    const saved = original.draft.goalPreviousAttachments?.[0];
+    expect(typeof saved === "object" ? await saved.blob.text() : null).toBe(text);
   }
 });
 

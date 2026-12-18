@@ -26,6 +26,7 @@ import {
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
 import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
+import { chatAttachmentPayloadSignature } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -131,6 +132,7 @@ export function createChatState<TState extends ChatPageHost>(
           previousDraft: {
             ...(recall?.draft ?? mode.previousDraft),
             chatAttachments: snapshotChatAttachments(state.chatAttachments),
+            attachmentSignature: chatAttachmentPayloadSignature(state.chatAttachments),
           },
         };
         if (recall) {

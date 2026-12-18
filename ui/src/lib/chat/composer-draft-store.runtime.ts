@@ -627,12 +627,23 @@ export async function writeDurableComposerDraft(
       0,
     ) ?? 0);
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
+    const activeFits = activeBytes <= MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
+    const originals = activeFits
+      ? undefined
+      : draft.goalPreviousAttachments?.flatMap((entry) => {
+          const original = typeof entry === "number" ? draft.attachments[entry] : entry;
+          return original ? [original] : [];
+        });
+    const originalsFit =
+      originals &&
+      originals.reduce((total, attachment) => total + attachmentSize(attachment), 0) <=
+        MAX_DURABLE_DRAFT_ATTACHMENT_BYTES;
     const fallbackResult = await writeDurableComposerDraft(
       scope,
       {
         ...draft,
-        attachments: activeBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES ? [] : draft.attachments,
-        goalPreviousAttachments: undefined,
+        attachments: activeFits ? draft.attachments : [],
+        goalPreviousAttachments: originalsFit ? originals : undefined,
       },
       options,
     );
