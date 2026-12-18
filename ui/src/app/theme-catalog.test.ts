@@ -641,7 +641,7 @@ it("preserves startup palette validation errors until Settings can localize them
   }
 });
 
-it("reconciles a saved palette while self-profile is pending or failed", async () => {
+it("keeps the latest palette while self-profile fails and later resolves", async () => {
   const { gateway, current } = createGatewayStoreTestStore();
   const pending = createDeferred<ThemesListResult>();
   const profile = createDeferred<UsersSelfResult>();
@@ -662,8 +662,9 @@ it("reconciles a saved palette while self-profile is pending or failed", async (
   expect(document.documentElement.dataset.theme).toBe("custom");
   gateway.start();
   let response = pending.promise;
+  let selfResponse = profile.promise;
   current().request.mockImplementation((method) =>
-    method === "users.self" ? profile.promise : method === "themes.get" ? live.promise : response,
+    method === "users.self" ? selfResponse : method === "themes.get" ? live.promise : response,
   );
   current().testOptions.onHello?.({
     ...GATEWAY_STORE_TEST_HELLO,
@@ -699,6 +700,27 @@ it("reconciles a saved palette while self-profile is pending or failed", async (
     await vi.waitFor(() =>
       expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
         "--bg: #223344;",
+      ),
+    );
+    const revalidation = createDeferred<ThemesListResult>();
+    response = revalidation.promise;
+    selfResponse = Promise.resolve(selfProfile("viewer"));
+    await gateway.loadSelfProfile();
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #223344;",
+    );
+    revalidation.reject(new Error("catalog revalidation unavailable"));
+    await vi.waitFor(() => expect(applicationTheme.catalog?.error).toBeTruthy());
+    expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+      "--bg: #223344;",
+    );
+    response = Promise.resolve(
+      catalog({ ...definition, dark: createThemePaletteFixture({ background: "#334455" }) }),
+    );
+    applicationTheme.retryCatalog();
+    await vi.waitFor(() =>
+      expect(document.getElementById("openclaw-custom-theme")?.textContent).toContain(
+        "--bg: #334455;",
       ),
     );
     response = Promise.resolve(builtinCatalog([]));

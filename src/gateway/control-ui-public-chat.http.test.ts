@@ -113,102 +113,106 @@ afterEach(() => {
 });
 
 describe("canonical anonymous HTTP entry", () => {
-  it("restores the validated saved palette in the access-check document before its probe settles", async () => {
-    const index = await inlineControlUiDocumentTheme(
-      fs.readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8"),
-    );
-    resolveSession.mockResolvedValue(null);
-    const response = await request(server("token", index));
-    expect(response.res.statusCode).toBe(404);
-    const html = response.getBody();
-    const header = (name: string) =>
-      response.setHeader.mock.calls.findLast(([headerName]) => headerName === name)?.[1];
-    const csp = String(header("Content-Security-Policy"));
-    expect(computeInlineScriptHashes(html)).toHaveLength(2);
-    for (const hash of computeInlineScriptHashes(html)) {
-      expect(csp).toContain(`'${hash}'`);
-    }
-    expect(csp.split("script-src ")[1]?.split(";")[0]).not.toContain("unsafe-inline");
-    expect(header("Cache-Control")).toBe("no-store");
-    const palette = normalizeThemePalette(
-      "light",
-      createThemePaletteFixture({ background: "#ffeecc" }),
-    );
-    const scope = "wss://example.test/control";
-    for (const condition of [
-      "valid",
-      "builtin",
-      "missing",
-      "wrong-credential",
-      "native-ios",
-    ] as const) {
-      const probe = vi.fn().mockReturnValue(new Promise(() => {}));
-      const page = new JSDOM(html, {
-        url: "https://example.test" + route,
-        runScripts: "dangerously",
-        beforeParse(window) {
-          Reflect.set(window, "TextEncoder", TextEncoder);
-          Reflect.set(window, "AbortSignal", AbortSignal);
-          Reflect.set(window, "fetch", probe);
-          if (condition === "native-ios") {
-            Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", {
-              platform: "ios",
-              formFactor: "phone",
-            });
-          }
-          if (condition === "missing") {
-            return;
-          }
-          window.sessionStorage.setItem(
-            `openclaw.control.token.v1:${scope}`,
-            condition === "wrong-credential" ? "other-token" : "test-token",
-          );
-          window.localStorage.setItem(
-            `openclaw.control.settings.v1:${scope}`,
-            JSON.stringify({
-              theme: condition === "builtin" ? "rose" : "user/saved",
-              themeMode: "light",
-            }),
-          );
-          window.localStorage.setItem(
-            `openclaw.control.bootRecord.v1:${scope}`,
-            JSON.stringify(
-              makeBootRecord(scope, {
-                authMethod: "token",
-                theme: { id: "user/saved", palette: { light: palette, dark: palette } },
-              }),
-            ),
-          );
-        },
-      });
-      try {
-        expect(probe).toHaveBeenCalledTimes(1);
-        expect(page.window.document.querySelector("main")?.hasAttribute("data-entry-pending")).toBe(
-          true,
-        );
-        expect(page.window.document.documentElement.dataset.theme).toBe(
-          condition === "valid"
-            ? "custom-light"
-            : condition === "builtin"
-              ? "rose-light"
-              : undefined,
-        );
-        if (condition === "builtin") {
-          const link = page.window.document.getElementById("openclaw-theme-palette-rose");
-          expect(link?.getAttribute("href")).toBe("/control/themes/rose.css");
-          expect(link?.getAttribute("blocking")).toBe("render");
-        }
-        const style = page.window.document.getElementById("openclaw-custom-theme");
-        if (condition === "valid") {
-          expect(style?.textContent).toContain("--bg: #ffeecc;");
-        } else {
-          expect(style).toBeNull();
-        }
-      } finally {
-        page.window.close();
+  it.each([200, 404])(
+    "restores the saved palette in the %s canonical document before its probe settles",
+    async (status) => {
+      const index = await inlineControlUiDocumentTheme(
+        fs.readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8"),
+      );
+      if (status === 404) {
+        resolveSession.mockResolvedValue(null);
       }
-    }
-  });
+      const response = await request(server("token", index));
+      expect(response.res.statusCode).toBe(status);
+      const html = response.getBody();
+      const header = (name: string) =>
+        response.setHeader.mock.calls.findLast(([headerName]) => headerName === name)?.[1];
+      const csp = String(header("Content-Security-Policy"));
+      for (const hash of computeInlineScriptHashes(html)) {
+        expect(csp).toContain(`'${hash}'`);
+      }
+      expect(csp.split("script-src ")[1]?.split(";")[0]).not.toContain("unsafe-inline");
+      expect(header("Cache-Control")).toBe("no-store");
+      const palette = normalizeThemePalette(
+        "light",
+        createThemePaletteFixture({ background: "#ffeecc" }),
+      );
+      const scope = "wss://example.test/control";
+      for (const condition of [
+        "valid",
+        "builtin",
+        "missing",
+        "wrong-credential",
+        "native-ios",
+      ] as const) {
+        const probe = vi.fn().mockReturnValue(new Promise(() => {}));
+        const page = new JSDOM(html, {
+          url: "https://example.test" + route,
+          runScripts: "dangerously",
+          beforeParse(window) {
+            Reflect.set(window, "TextEncoder", TextEncoder);
+            Reflect.set(window, "AbortSignal", AbortSignal);
+            Reflect.set(window, "fetch", probe);
+            if (condition === "native-ios") {
+              Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", {
+                platform: "ios",
+                formFactor: "phone",
+              });
+            }
+            if (condition === "missing") {
+              return;
+            }
+            window.sessionStorage.setItem(
+              `openclaw.control.token.v1:${scope}`,
+              condition === "wrong-credential" ? "other-token" : "test-token",
+            );
+            window.localStorage.setItem(
+              `openclaw.control.settings.v1:${scope}`,
+              JSON.stringify({
+                theme: condition === "builtin" ? "rose" : "user/saved",
+                themeMode: "light",
+              }),
+            );
+            window.localStorage.setItem(
+              `openclaw.control.bootRecord.v1:${scope}`,
+              JSON.stringify(
+                makeBootRecord(scope, {
+                  authMethod: "token",
+                  theme: { id: "user/saved", palette: { light: palette, dark: palette } },
+                }),
+              ),
+            );
+          },
+        });
+        try {
+          expect(probe).toHaveBeenCalledTimes(1);
+          expect(
+            page.window.document.querySelector("main")?.hasAttribute("data-entry-pending"),
+          ).toBe(status === 404);
+          expect(page.window.document.documentElement.dataset.theme).toBe(
+            condition === "valid"
+              ? "custom-light"
+              : condition === "builtin"
+                ? "rose-light"
+                : undefined,
+          );
+          if (condition === "builtin") {
+            const link = page.window.document.getElementById("openclaw-theme-palette-rose");
+            expect(link?.getAttribute("href")).toBe("/control/themes/rose.css");
+            expect(link?.getAttribute("blocking")).toBe("render");
+          }
+          const style = page.window.document.getElementById("openclaw-custom-theme");
+          if (condition === "valid") {
+            expect(style?.textContent).toContain("--bg: #ffeecc;");
+          } else {
+            expect(style).toBeNull();
+          }
+        } finally {
+          page.window.close();
+        }
+      }
+    },
+  );
 
   it("renders widgets with document-scoped links on the canonical chat route", async () => {
     reader.mockResolvedValue({

@@ -1,14 +1,45 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { isBuiltinThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
+import {
+  isBuiltinThemeId,
+  normalizeThemeMode,
+} from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { readCredentialBootRecord } from "./boot-record.ts";
 import { resolveControlUiPaths } from "./browser.ts";
-import { parseImportedCustomTheme, syncCustomThemeStyleTag } from "./custom-theme.ts";
+import {
+  parseImportedCustomTheme,
+  syncCustomThemeStyleTag,
+  type ImportedCustomTheme,
+} from "./custom-theme.ts";
 import { nativeEmbedHost } from "./native-web-chrome.ts";
 import { projectApplicationStartup } from "./startup-location.ts";
-import { parseThemeSelection, resolveTheme, syncThemePaletteStylesheet } from "./theme.ts";
+import {
+  parseThemeSelection,
+  resolveTheme,
+  syncThemePaletteStylesheet,
+  type ThemeName,
+  type ThemeMode,
+} from "./theme.ts";
+
+const legacySelections = new Map<string, [ThemeName, ThemeMode]>([
+  ["dark", ["claw", "dark"]],
+  ["light", ["claw", "light"]],
+  ["openknot", ["knot", "dark"]],
+  ["fieldmanual", ["dash", "dark"]],
+  ["clawdash", ["dash", "light"]],
+  ["system", ["claw", "system"]],
+]);
+
+function applyDocumentTheme(theme: ThemeName, mode: ThemeMode) {
+  syncThemePaletteStylesheet(theme, () => {});
+  const root = document.documentElement;
+  root.dataset.theme = resolveTheme(theme, mode);
+  root.dataset.themeMode = root.dataset.theme.endsWith("light") ? "light" : "dark";
+  root.dataset.themeResolved = root.dataset.themeMode;
+  root.style.colorScheme = root.dataset.themeMode;
+}
 
 export function readSettings(pageUrl: string) {
   const target = configuredUiDevGateway()?.gatewayUrl;
@@ -39,53 +70,73 @@ export function readSettings(pageUrl: string) {
   };
 }
 
-export function restore(gatewayUrl: string, settings: Record<string, unknown> | undefined) {
-  const [basePath] = resolveControlUiPaths(location.pathname);
-  const startup = projectApplicationStartup(location, basePath);
-  if (
-    !startup.ownsWarmBoot ||
-    nativeEmbedHost()?.platform === "ios" ||
-    window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] ||
-    startup.hashParams.has("nativeControlAuth") ||
-    (startup.nextGatewayUrl && startup.nextGatewayUrl !== gatewayUrl)
-  ) {
-    return;
-  }
-  const { theme, mode } = parseThemeSelection(settings?.theme, settings?.themeMode);
-  const builtin = isBuiltinThemeId(settings?.theme);
-  if (!builtin && theme !== "custom" && !theme.includes("/")) {
-    return;
-  }
-  const token =
-    startup.token ??
-    sessionStorage.getItem(CONTROL_UI_TOKEN_SESSION_KEY_PREFIX + gatewayOriginScope(gatewayUrl)) ??
-    "";
-  const saved =
-    builtin || theme === "custom"
-      ? undefined
-      : readCredentialBootRecord({
-          gatewayUrl,
-          token,
-          bootstrapToken: startup.bootstrapToken ?? "",
-          password: "",
-        })?.theme;
-  const palette =
-    theme === "custom"
-      ? parseImportedCustomTheme(settings?.customTheme)
-      : saved?.id === theme
-        ? saved.palette
-        : undefined;
-  if (builtin) {
-    syncThemePaletteStylesheet(theme, () => {});
-  } else if (palette) {
-    syncCustomThemeStyleTag(palette);
-  } else {
-    return;
-  }
+export function restore(
+  gatewayUrl: string,
+  settings: Record<string, unknown> | undefined,
+  fallbackToDefault = false,
+) {
   const root = document.documentElement;
-  root.dataset.themeId = theme;
-  root.dataset.theme = resolveTheme(theme, saved?.mode ?? mode);
-  root.dataset.themeMode = root.dataset.theme.endsWith("light") ? "light" : "dark";
-  root.dataset.themeResolved = root.dataset.themeMode;
-  root.style.colorScheme = root.dataset.themeMode;
+  if (root.classList.contains("openclaw-native-ios")) {
+    applyDocumentTheme("claw", "system");
+    return;
+  }
+  if (!settings || nativeEmbedHost()?.platform === "ios") {
+    return;
+  }
+  const legacy =
+    typeof settings.theme === "string" ? legacySelections.get(settings.theme) : undefined;
+  let { theme, mode } = parseThemeSelection(
+    legacy?.[0] ?? settings.theme,
+    normalizeThemeMode(settings.themeMode) ?? legacy?.[1],
+  );
+  let restored = isBuiltinThemeId(legacy?.[0] ?? settings.theme);
+  if (!isBuiltinThemeId(theme)) {
+    const [basePath] = resolveControlUiPaths(location.pathname);
+    const startup = projectApplicationStartup(location, basePath);
+    let palette: Pick<ImportedCustomTheme, "light" | "dark"> | null | undefined;
+    if (
+      startup.ownsWarmBoot &&
+      !window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] &&
+      !startup.hashParams.has("nativeControlAuth") &&
+      (!startup.nextGatewayUrl || startup.nextGatewayUrl === gatewayUrl)
+    ) {
+      const token =
+        startup.token ??
+        sessionStorage.getItem(
+          CONTROL_UI_TOKEN_SESSION_KEY_PREFIX + gatewayOriginScope(gatewayUrl),
+        ) ??
+        "";
+      const saved =
+        theme === "custom"
+          ? undefined
+          : readCredentialBootRecord({
+              gatewayUrl,
+              token,
+              bootstrapToken: startup.bootstrapToken ?? "",
+              password: "",
+            })?.theme;
+      palette =
+        theme === "custom"
+          ? parseImportedCustomTheme(settings.customTheme)
+          : saved?.id === theme
+            ? saved.palette
+            : undefined;
+      if (palette) {
+        mode = saved?.mode ?? mode;
+      }
+    }
+    if (palette) {
+      syncCustomThemeStyleTag(palette);
+      restored = true;
+    } else {
+      theme = "claw";
+    }
+  }
+  if (!restored && !fallbackToDefault) {
+    return;
+  }
+  applyDocumentTheme(theme, mode);
+  if (restored) {
+    root.dataset.themeId = theme;
+  }
 }

@@ -2,7 +2,7 @@ import {
   builtinThemeBrandingOverrides,
   resolveThemeBranding,
 } from "../../../packages/gateway-protocol/src/theme-builtin-branding.ts";
-import { isThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
+import { isThemeId, type ThemeId } from "../../../packages/gateway-protocol/src/theme-ids.ts";
 import { createChangeListeners } from "../../../src/shared/listeners.js";
 import { formatUiError } from "../lib/format-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
@@ -112,7 +112,7 @@ export function createApplicationTheme(
         }
       : settings;
   const saved = nativeIOS ? undefined : bootRecord?.theme;
-  let bootTheme =
+  let bootTheme: { id: ThemeId; value: CatalogTheme } | undefined =
     saved?.id === settings.theme
       ? {
           id: saved.id,
@@ -123,8 +123,13 @@ export function createApplicationTheme(
           },
         }
       : undefined;
-  const selectedTheme = (id: UiPreferences["theme"]) =>
-    catalog?.theme(id) ?? (bootTheme?.id === id ? bootTheme.value : undefined);
+  const selectedTheme = (id: UiPreferences["theme"]) => {
+    const live = catalog?.theme(id);
+    if (live && bootTheme?.id === id) {
+      bootTheme.value = live;
+    }
+    return live ?? (bootTheme?.id === id ? bootTheme.value : undefined);
+  };
   let appliedPalette: ApplicationThemePalette | null = null;
   let systemThemeCleanup: (() => void) | undefined;
   const listeners = createChangeListeners();

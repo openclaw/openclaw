@@ -60,8 +60,14 @@ it.each([
   ["manuscript", "manuscript", "manuscript-light"],
   ["rose", "rose", "rose-light"],
   ["miami", "miami", "miami-light"],
+  ["openknot", "openknot", "openknot-light"],
+  ["clawdash", "dash", "dash-light"],
+  ["native-ios", "dark", "light"],
 ])("keeps %s first-paint names and palette URLs in both modes", async (theme, dark, light) => {
-  const html = themeHtml;
+  const html = themeHtml.replace(
+    '<html lang="en">',
+    '<html lang="en" data-openclaw-control-ui-build-id="test-build">',
+  );
   for (const [mode, resolved] of [
     ["dark", dark],
     ["light", light],
@@ -70,9 +76,19 @@ it.each([
       url: "https://gateway.example/",
       runScripts: "dangerously",
       beforeParse(window) {
+        if (theme === "native-ios") {
+          Reflect.set(window, "__OPENCLAW_NATIVE_EMBED__", {
+            platform: "ios",
+            formFactor: "phone",
+          });
+          Reflect.set(window, "matchMedia", () => ({ matches: mode === "light" }));
+        }
         window.localStorage.setItem(
           "openclaw.control.settings.v1",
-          JSON.stringify({ theme, themeMode: mode }),
+          JSON.stringify({
+            theme: theme === "native-ios" ? "rose" : theme,
+            themeMode: theme === "native-ios" ? (mode === "light" ? "dark" : "light") : mode,
+          }),
         );
       },
     });
@@ -84,9 +100,21 @@ it.each([
       const palettes = [
         ...root.querySelectorAll<HTMLLinkElement>('link[id^="openclaw-theme-palette-"]'),
       ];
+      const palette =
+        theme === "native-ios"
+          ? theme
+          : dark === "openknot"
+            ? "knot"
+            : dark === "dark"
+              ? null
+              : dark;
       expect(palettes.map((link) => new URL(link.href).pathname)).toEqual(
-        theme === "claw" ? [] : [`/themes/${theme}.css`],
+        palette ? [`/themes/${palette}.css`] : [],
       );
+      for (const link of palettes) {
+        expect(link.getAttribute("blocking")).toBe("render");
+        expect(new URL(link.href).searchParams.get("v")).toBe("test-build");
+      }
     } finally {
       page.window.close();
     }

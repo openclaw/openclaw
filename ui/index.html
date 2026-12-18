@@ -81,28 +81,6 @@
           nativeHost.platform === "ios" &&
           (nativeHost.formFactor === "phone" || nativeHost.formFactor === "pad");
         if (nativeIOS) document.documentElement.classList.add("openclaw-native-ios");
-        var THEMES = {
-          claw: 1,
-          knot: 1,
-          dash: 1,
-          absolutely: 1,
-          tide: 1,
-          beacon: 1,
-          phosphor: 1,
-          crt: 1,
-          manuscript: 1,
-          rose: 1,
-          miami: 1,
-        };
-        var MODES = { system: 1, light: 1, dark: 1 };
-        var LEGACY = {
-          dark: "claw:dark",
-          light: "claw:light",
-          openknot: "knot:dark",
-          fieldmanual: "dash:dark",
-          clawdash: "dash:light",
-          system: "claw:system",
-        };
         var s;
         try {
           var bootScope =
@@ -137,38 +115,7 @@
           if (!nativeIOS) return;
         }
         try {
-          var t = nativeIOS ? "claw" : s && s.theme;
-          var m = nativeIOS ? "system" : s && s.themeMode;
-          if (typeof t !== "string") t = "";
-          if (typeof m !== "string") m = "";
-          var legacy = LEGACY[t];
-          var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
-          if (mode === "system") {
-            mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-          }
-          var family = theme === "knot" ? "openknot" : theme;
-          var resolved = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
-          if (theme !== "claw" || nativeIOS) {
-            var buildId = document.documentElement.getAttribute(
-              "data-openclaw-control-ui-build-id",
-            );
-            var version = buildId ? "?v=" + encodeURIComponent(buildId.slice(-64)) : "";
-            var paletteName = nativeIOS ? "native-ios" : theme;
-            var palette = document.createElement("link");
-            palette.rel = "stylesheet";
-            palette.setAttribute("blocking", "render");
-            palette.id = "openclaw-theme-palette-" + paletteName;
-            palette.onerror = function () {
-              palette.remove();
-            };
-            palette.href = bootBase + "/themes/" + paletteName + ".css" + version;
-            document.head.appendChild(palette);
-          }
-          document.documentElement.setAttribute("data-theme", resolved);
-          document.documentElement.setAttribute("data-theme-mode", mode);
-          document.documentElement.setAttribute("data-theme-resolved", mode);
-          if (!nativeIOS && selected) bootTheme.restore(selected.gatewayUrl, s);
+          bootTheme.restore(selected ? selected.gatewayUrl : bootScope, s || {}, true);
         } catch (e) {}
       })();
     </script>
