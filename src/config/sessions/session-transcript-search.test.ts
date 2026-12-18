@@ -580,9 +580,13 @@ describe("searchSessionTranscripts", () => {
         }
       }
       const batches: number[] = [];
-      const filtered = (allow: boolean, order?: SessionTranscriptSearchParams["order"]) =>
+      const filtered = (
+        allow: boolean,
+        order?: SessionTranscriptSearchParams["order"],
+        sessionId?: string,
+      ) =>
         searchSessionTranscriptsFiltered(
-          { agentId: "main", env: env(), query: "needle", sessionKeys, limit: 3, order },
+          { agentId: "main", env: env(), query: "needle", sessionKeys, limit: 3, order, sessionId },
           { agentId: "main", env: env() },
           {
             consumeInput() {},
@@ -597,6 +601,16 @@ describe("searchSessionTranscripts", () => {
           },
           () => {},
         );
+
+      spy.mockClear();
+      expect(await filtered(false, undefined, "missing")).toMatchObject({
+        hits: [],
+        truncated: false,
+      });
+      expect(batches).toEqual([]);
+      expect(spy.mock.calls.some(([query]) => query.includes("session_transcript_fts_rows"))).toBe(
+        false,
+      );
 
       statements.length = 0;
       expect(await filtered(false)).toMatchObject({ hits: [], truncated: false });

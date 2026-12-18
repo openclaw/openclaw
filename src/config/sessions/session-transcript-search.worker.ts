@@ -542,7 +542,9 @@ function* readSessionTranscriptSearch(
         ? iterateSqliteQuerySync(database.db, selectedWindows.limit(1))
         : undefined;
       try {
-        snapshot?.next();
+        if (snapshot?.next().done) {
+          break;
+        }
         for (const row of iterateRows(stream)) {
           if (pastEnd(row)) {
             break;
