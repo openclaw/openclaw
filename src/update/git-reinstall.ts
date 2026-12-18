@@ -1,11 +1,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
-import {
-  GIT_RELEASE_LAUNCHER,
-  isManagedReleaseRoot,
-  servingGitReleaseSlot,
-} from "../infra/git-release-paths.js";
+import { GIT_RELEASE_LAUNCHER, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { readBuiltGatewayBuildId, readBuiltRuntimeCommit } from "../infra/update-git-runtime.js";
 import { readTrial } from "./store.js";
@@ -33,7 +29,7 @@ async function nextCommit(prefix: string) {
       }
     }
   }
-  if (!root || !isManagedReleaseRoot(root, prefix)) {
+  if (!root?.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep)) {
     return null;
   }
   if (buildId && (await readBuiltGatewayBuildId(root)) !== buildId) {

@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { isManagedReleaseRoot } from "../infra/git-release-paths.js";
+import { realpathOrResolve } from "../infra/path-existence.js";
 import { resolvePrefix } from "./store.js";
 
 export async function canWriteUpdatePackage(
@@ -10,7 +10,8 @@ export async function canWriteUpdatePackage(
   installKind: string,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
-  if (installKind !== "package" || isManagedReleaseRoot(root, resolvePrefix(env))) {
+  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
+  if (installKind !== "package" || root.startsWith(releases + path.sep)) {
     return true;
   }
   try {

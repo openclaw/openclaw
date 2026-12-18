@@ -39,6 +39,11 @@ it("leaves Git and state-owned releases outside the global package check", async
   expect(
     await canWriteUpdatePackage(path.join(root, "git-install", "releases", "next"), "package", env),
   ).toBe(true);
+  expect(access).not.toHaveBeenCalled();
+});
+
+it("recognizes a managed release through a symlinked state directory", async () => {
+  const access = vi.spyOn(fs, "access");
   const link = path.join(root, "link");
   const release = path.join(root, "real", "git-install", "releases", "r1", "openclaw");
   await fs.mkdir(release, { recursive: true });

@@ -15,7 +15,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js";
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
-import { isManagedReleaseRoot, servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
@@ -92,9 +92,7 @@ export async function resolveUpdateInstallationIdentity(
     return { gitCommonDir: await fs.realpath(dir) };
   }
   const canonicalRoot = await fs.realpath(root);
-  const prefix =
-    (await fs.realpath(resolvePrefix(env)).catch(ignoreMissingPath)) ??
-    path.resolve(resolvePrefix(env));
+  const prefix = await realpathOrResolve(resolvePrefix(env));
   const launcher = await readPackageForwardingLauncher(root);
   const release = path.relative(path.join(prefix, "releases"), canonicalRoot).split(path.sep);
   const managed =
@@ -112,7 +110,8 @@ export async function updateInstallationMismatch(
   if (isDeepStrictEqual(checkout, installed)) {
     return undefined;
   }
-  const entry = isManagedReleaseRoot(installedRoot, resolvePrefix(env))
+  const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
+  const entry = installedRoot.startsWith(releases + path.sep)
     ? path.join(resolvePrefix(env), "openclaw-launcher.mjs")
     : path.join(installedRoot, "openclaw.mjs");
   const command = [process.execPath, entry, "update"]

@@ -15,7 +15,6 @@ import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
-import { isManagedReleaseRoot } from "../infra/git-release-paths.js";
 import { npmBesideNode, resolveNpmCommand } from "../infra/npm-command.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -318,7 +317,8 @@ export async function prepareUpdate(params: {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
       }
-      const globalPackage = targetKind === "package" && !isManagedReleaseRoot(runningRoot, prefix);
+      const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
+      const globalPackage = targetKind === "package" && !runningRoot.startsWith(releases);
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {
         const servingPackage =

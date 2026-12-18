@@ -8,8 +8,6 @@ import {
   packageReleasePrefixOfRoot,
   readPackageReleaseSlotSync,
 } from "./package-release-slot-path.js";
-import { resolveIdentityPathViaExistingAncestorSync } from "./path-existence.js";
-import { isPathStrictlyInside } from "./path-guards.js";
 
 const GIT_RELEASE_DIR = "git-install";
 
@@ -69,11 +67,6 @@ export function prepareGitReleaseLayout(): string | undefined {
 
 export function resolveGitReleasePrefix(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveStateDir(env), GIT_RELEASE_DIR);
-}
-
-export function isManagedReleaseRoot(root: string, prefix: string): boolean {
-  const canonical = resolveIdentityPathViaExistingAncestorSync;
-  return isPathStrictlyInside(path.join(canonical(prefix), "releases"), canonical(root));
 }
 
 export function gitReleaseSlot(prefix: string): string {
@@ -174,7 +167,8 @@ export function resolveGitReleaseEntrypointForForwardingTree(
     if (!launcher || !fs.existsSync(launcher)) {
       continue;
     }
-    if (isManagedReleaseRoot(root, path.dirname(launcher))) {
+    const releases = path.join(fs.realpathSync(path.dirname(launcher)), "releases");
+    if (root.startsWith(releases + path.sep)) {
       return null;
     }
     checkDeadline?.();
