@@ -47,7 +47,7 @@
   retries, ordinary manual and frozen targets, RunsOn planners, and noncanonical
   contexts retain hosted planning. Admitted qualification dispatches keep their
   existing routes. Fork repository checks stay hosted. See
-  `docs/ci/runners.md` for the current routing and `docs/ci/routing-costs.md`
+  `contributing/ci/runners.md` for the current routing and `contributing/ci/routing-costs.md`
   for measured latency and cost; older 4-class planner estimates no longer apply.
 - Optional compiler/check offloads reject observed hosted assignment waits at
   sixty seconds; the former three-minute cutoff exceeded the latency objective.
@@ -105,7 +105,7 @@
   measured requested 8/16/32 labels delivering 2/4/8 CPUs respectively. Treat
   larger requests as a measured capacity workaround, never as worker counts.
   Keep existing routing, fanout, and resource-based worker limits; reassess
-  sizing after provider allocation changes. See `docs/ci.md` for the full table.
+  sizing after provider allocation changes. See `contributing/ci.md` for the full table.
 - CodeQL Critical Quality on `ubuntu-24.04` with no `blacksmith-` labels.
 - Where repository variables are available, `OPENCLAW_CI_RUNNER_BACKEND=github`
   routes configurable `ci.yml` jobs to their existing GitHub-hosted fallback

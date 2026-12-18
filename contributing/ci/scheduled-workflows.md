@@ -18,7 +18,7 @@ expensive jobs in `ci.yml`:
   Runtime import-cycle checks remain in the existing PR guard; TypeScript changes
   also select Madge there. TypeScript changes under `src/`, `extensions/`, or
   `packages/` also select Kysely guardrails in that same job; generated Kysely
-  types remain deferred. See [scope selection](/ci/scope-and-routing/selection).
+  types remain deferred. See [scope selection](scope-and-routing/selection.md).
 - Android screenshot capture.
 
 The first four groups retain their existing hourly main-tier and full release
@@ -33,7 +33,7 @@ This moves frequent PR critical paths to their existing later tiers without
 changing what the jobs execute. Failures unique to those jobs can therefore
 appear after merge. `openclaw/ci-gate` requires only the jobs the manifest
 selected; its required-check identity and repository protection are unchanged.
-See [scope selection](/ci/scope-and-routing/selection#pr-vs-hourly-vs-release)
+See [scope selection](scope-and-routing/selection.md#pr-vs-hourly-vs-release)
 for the tier table and owner boundaries.
 
 ## Hourly main CI
@@ -78,7 +78,7 @@ xcresult bundles. This removes duplicate architecture work and diagnostic
 stalls observed in 76–94-minute hourly jobs; it does not establish a new
 completion bound.
 
-Scheduled CI uses automatic-main [runner placement](/ci/runners), including
+Scheduled CI uses automatic-main [runner placement](runners.md), including
 hybrid placement on the first attempt when configured. Native runner labels,
 worker limits, and retry fallbacks remain unchanged. Control UI and native
 translation source checks stay mandatory; generated locale drift is advisory
@@ -686,7 +686,7 @@ review when a head legitimately waits on newer in-progress CI.
 It never checks out PR code and uses one hosted
 `ubuntu-24.04` resolver job per pass, run-list reads plus paginated
 status-history reads per newly completed head, and no Blacksmith registrations.
-See [Security review checks](/ci/pipeline#security-review-checks).
+See [Security review checks](pipeline.md#security-review-checks).
 
 ## QA Lab
 
@@ -904,10 +904,10 @@ gh workflow run duplicate-after-merge.yml \
 Sunday at 03:17 UTC and on manual dispatch. It keeps both `plugin-deps-cleanup`
 and `legacy-operator-state`, with no provider secrets. Its separate
 non-canceling schedule group coalesces pending runs and cannot cancel manual
-validation. See [Package Acceptance suite profiles](/ci/release-validation#suite-profiles)
+validation. See [Package Acceptance suite profiles](release-validation.md#suite-profiles)
 for runtime baseline resolution, per-baseline grouping, the 78–90
 runner-minute weekly planning allowance, and the successful-upgrade requirements.
-[Runner registration budgets](/ci/capacity#runner-registration-budget) account
+[Runner registration budgets](capacity.md#runner-registration-budget) account
 for the weekly burst separately from PR and main admission.
 
 ## ClawSweeper activity forwarding
@@ -996,5 +996,5 @@ that a production canary has closed. Never adopt a manual warning or shorten gra
 
 ## Related
 
-- [Install overview](/install)
-- [Release channels](/install/development-channels)
+- [Install overview](https://docs.openclaw.ai/install)
+- [Release channels](https://docs.openclaw.ai/install/development-channels)

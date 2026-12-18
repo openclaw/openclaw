@@ -185,6 +185,7 @@ export type ParentState = {
   agentId?: string;
   submissionStore?: CodexNativeSubagentSubmissionStore;
   assignmentStore?: CodexNativeSubagentAssignmentStore;
+  restoredRunIds?: string[];
 };
 
 export type NativeSubagentsReadRequest = {
@@ -273,6 +274,13 @@ export type RecoveredCompletion = CodexNativeSubagentCompletion & {
 
 export type ThreadRecovery = {
   parentThreadId?: string;
+  awaitingTurn?: "history" | "submission" | "fork";
+  precedingTurnIds?: ReadonlySet<string>;
+  initialTurnId?: string;
+  confirmedInitialTurnId?: string;
+  forkedFromId?: string;
+  interruptedTurnIds?: ReadonlySet<string>;
+  priorInterruptions?: readonly string[];
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;
@@ -298,7 +306,11 @@ export type MonitorOptions = {
   interruptModelExecution?: (threadId: string, turnId: string) => void;
   retainClient?: () => (() => void) | undefined;
   retainParentThread?: (threadId: string) => (() => void) | undefined;
-  hasObservationBacking?: (parentThreadId: string, childThreadId: string) => boolean;
+  hasObservationBacking?: (
+    parentThreadId: string,
+    childThreadId: string,
+    excludeOwnClaim?: boolean,
+  ) => boolean;
   claimChildThread?: (threadId: string) => Promise<unknown>;
   retainChildThread?: (threadId: string) => Promise<unknown>;
   releaseChildThread?: (threadId: string) => Promise<unknown>;

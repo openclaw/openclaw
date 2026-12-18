@@ -23,9 +23,11 @@ import { fetchRemoteDefault } from "./base-fetch.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { estimateWorktreeGitBytes } from "./capacity.js";
 import { withWorktreeGitConfig, worktreeHasGitlinks } from "./checkout-git-config.js";
+import { canPrepareOrdinaryTemplate } from "./checkout-policy-key.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
+import type { WorktreeTemplateRecord } from "./template-registry.js";
 import type { CreateManagedWorktreeParams, WorktreeWaitBudget } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
@@ -121,9 +123,9 @@ export async function resolveTemplateBase(
   repoRoot: string,
   params: Pick<
     CreateManagedWorktreeParams,
-    "baseRef" | "checkoutCommit" | "signal" | "commitGuard"
+    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "provisionIgnoredFiles"
   >,
-  commit: string,
+  { commonDir, sourceCommit: commit }: Pick<WorktreeTemplateRecord, "commonDir" | "sourceCommit">,
   { allowStale }: { allowStale: boolean },
 ): Promise<(ResolvedWorktreeBase & { upstream?: string }) | undefined> {
   if (params.checkoutCommit !== undefined) {
@@ -173,9 +175,16 @@ export async function resolveTemplateBase(
   if (!remoteRef) {
     return { commit, gitOperand: commit, recordRef: "HEAD", noOrigin: true };
   }
-  return tip === commit
-    ? { commit, gitOperand: remoteRef, recordRef: defaultRef }
-    : { commit, gitOperand: commit, recordRef: defaultRef, upstream: defaultRef };
+  if (tip === commit) {
+    return { commit, gitOperand: remoteRef, recordRef: defaultRef };
+  }
+  if (
+    params.provisionIgnoredFiles !== false &&
+    !(await canPrepareOrdinaryTemplate(repoRoot, commonDir, tip, options))
+  ) {
+    return undefined;
+  }
+  return { commit, gitOperand: commit, recordRef: defaultRef, upstream: defaultRef };
 }
 
 export async function resolveWorktreeBase(
