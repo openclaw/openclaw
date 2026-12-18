@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { assertGatewayServiceMutationAllowed } from "./gateway-supervision.js";
 import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
@@ -272,6 +273,44 @@ describe("update conversation notices", () => {
     expect(renderUpdateRunNotice(run, "finished", { settingsAvailable: true })).toBe(
       "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
     );
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("keeps a service refusal and recovery without exposing its stack or changing diagnostics", () => {
+    let failure: Error | undefined;
+    try {
+      assertGatewayServiceMutationAllowed("update", {
+        HOME: "/home/example",
+        OPENCLAW_STATE_DIR: "/srv/example/state",
+        OPENCLAW_CONFIG_PATH: "/srv/example/openclaw.json",
+      });
+    } catch (error) {
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      failure = error;
+    }
+    expect(failure?.stack).toMatch(/\n\s+at /u);
+    const diagnostic = failure!.stack!;
+    const run = {
+      status: "failed" as const,
+      reason: "update-failed",
+      steps: [
+        {
+          step: "outcome",
+          status: "failed" as const,
+          detail: diagnostic,
+          stderrTail: diagnostic,
+          failureFacts: [{ check: "service", code: "update-failed", message: diagnostic }],
+        },
+      ],
+    };
+    const before = JSON.stringify(run);
+    const text = renderUpdateRunSummary(run);
+    expect(text).toContain(failure!.message);
+    expect(text).not.toContain("at assertGatewayServiceMutationAllowed");
+    expect(text).not.toMatch(/\bat .*:\d+:\d+/u);
+    expect(JSON.stringify(run)).toBe(before);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 

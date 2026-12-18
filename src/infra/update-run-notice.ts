@@ -1,4 +1,5 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   formatSharedInstallGatewayFailure,
   formatUpdateFailureFact,
@@ -94,6 +95,19 @@ export function createPluginMaintenanceRetry(
   return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
+function formatUpdateRunDiagnostic(value: string): string {
+  const lines = stripAnsi(value).trim().split(/\r?\n/u);
+  const frame = lines.findIndex((line) => /^\s+at /u.test(line));
+  if (frame !== -1) {
+    lines.splice(frame);
+    const error = lines.findIndex((line) => /^\w*Error(?: \[[^\]]+\])?:/u.test(line));
+    if (error !== -1) {
+      lines.splice(0, error);
+    }
+  }
+  return lines.join(" ").replace(/\s+/gu, " ").trim();
+}
+
 export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
@@ -146,7 +160,7 @@ export function renderUpdateRunSummary(
       ...observed.tails,
       ...(step.failureFacts?.map(formatUpdateFailureFact) ?? []),
     ]) {
-      const text = value?.replace(/\s+/gu, " ").trim();
+      const text = value ? formatUpdateRunDiagnostic(value) : undefined;
       if (text) {
         diagnostics.add(text);
       }

@@ -38,7 +38,7 @@ describe("gateway supervision", () => {
     expect(
       mutate({ HOME: "/home/operator", OPENCLAW_CONFIG_PATH: "/tmp/copied-openclaw.json" }),
     ).toThrow(
-      `${NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON}. Rerun with HOME set to the OS account home, OPENCLAW_HOME either unset or pointing at that same home, and OPENCLAW_STATE_DIR and OPENCLAW_CONFIG_PATH either unset or pointing at the canonical paths for that account home and profile to restart the gateway.`,
+      `${NON_DEFAULT_INSTALL_SERVICE_SKIP_REASON}. To restart the gateway, use the service account and profile whose default paths match the installed service. Keep intentional custom paths and manage that service with its existing supervisor instead.`,
     );
   });
 

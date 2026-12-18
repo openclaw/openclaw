@@ -19,6 +19,7 @@ import {
   resolveManagedUpdateLeaseDatabasePath,
   type ManagedHandoffLease,
 } from "../infra/update-managed-service-handoff-lease.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, listUpdateRunsAsync } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import * as updateWrites from "../infra/update-run-write.async.js";
@@ -115,9 +116,14 @@ it("removes a published package when staging its service fails", async () => {
     expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
-      message: "The update failed before anything changed. The current version is still running.",
+      message: expect.stringContaining("https://docs.openclaw.ai/cli/update/repair-and-recovery"),
       record,
     });
+    expect(record?.origin.nextAction).not.toMatch(/still running|anything changed/u);
+    const summary = renderUpdateRunSummary(record!);
+    expect(summary).toContain("fixture service staging failed");
+    expect(summary).not.toMatch(/\bat .*:\d+:\d+/u);
+    expect(record?.steps.find((step) => step.step === "outcome")?.detail).toMatch(/\n\s+at /u);
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
     expect(await readTrial()).toBeNull();
     expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
@@ -126,6 +132,68 @@ it("removes a published package when staging its service fails", async () => {
     closeOpenClawStateDatabaseForTest();
   }
 });
+
+it.each(["build", "check"] as const)(
+  "retains the cause of an ordinary %s child error without claiming service health",
+  async (phase) => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", true);
+    const filename =
+      phase === "build" ? "missing-compiler-input.json" : "missing-runtime-input.mjs";
+    await fs.writeFile(
+      path.join(checkout, phase === "build" ? "build.cjs" : "openclaw.mjs"),
+      phase === "build"
+        ? `require('node:fs').readFileSync(${JSON.stringify(filename)});`
+        : `await import(${JSON.stringify("./" + filename)});`,
+    );
+    await exec("git", ["-C", checkout, "add", "."]);
+    await exec("git", [
+      "-C",
+      checkout,
+      "-c",
+      "user.name=Prepare Fixture",
+      "-c",
+      "user.email=prepare@example.invalid",
+      "commit",
+      "-m",
+      "missing candidate input",
+    ]);
+    await exec("git", ["-C", checkout, "push", "origin", "HEAD:main"]);
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: VERSION,
+        channel: "dev",
+        node,
+      });
+      const record = await getUpdateRunAsync(run.runId);
+      expect(outcome).toMatchObject({
+        status: "failed",
+        reason: phase === "build" ? "build-failed" : "release-check-failed",
+      });
+      const summary = renderUpdateRunSummary(record!);
+      expect
+        .soft(summary)
+        .toContain(phase === "build" ? "ENOENT: no such file or directory" : "Cannot find module");
+      expect.soft(summary).toContain(filename);
+      expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
+      expect.soft(summary).not.toMatch(/still running|keeps running/u);
+      expect.soft(summary).toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
+      const diagnostic = record?.steps.find((step) => step.step === "outcome");
+      expect.soft(diagnostic?.detail).toContain(filename);
+      expect.soft(diagnostic?.detail).toMatch(/\n\s+at /u);
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+  30_000,
+);
 
 it("keeps a published release when the pending trial write reports a post-publication error", async () => {
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -326,7 +394,7 @@ it("does not publish a trial when preparation outcome bookkeeping throws", async
       }),
     ).toMatchObject({
       status: "failed",
-      message: "The update failed before anything changed. The current version is still running.",
+      message: expect.stringContaining("https://docs.openclaw.ai/cli/update/repair-and-recovery"),
     });
     expect(await getUpdateRunAsync(run.runId)).toMatchObject({
       status: "failed",
