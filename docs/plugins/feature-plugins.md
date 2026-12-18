@@ -235,6 +235,9 @@ recovery for unusable views in the view itself.
 | `registerWidget`                        | Native dashboard widget views.                                                                                                          |
 | `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                        |
 
+The `memory` action placement lets Memory settings start the Knowledge import
+for all agents after a switch. It adds no chat menu item.
+
 The `run-failure-feedback` replacement occupies only the feedback action beside
 an existing terminal run failure. Its props are `{ sessionKey, agentId, runId,
 repeatCount }`; `runId` identifies the displayed failed run, not the currently
@@ -817,14 +820,7 @@ Declare the placement alongside the built entry:
     "entry": "dist/control-ui/<content-hash>/index.js",
     "activation": "settings-only",
     "settingsViews": [
-      {
-        "section": "memory",
-        "panel": "overview",
-        "settings": {
-          "plugin.memory-core.dreamingSchedule": { "label": "Dreaming schedule" },
-          "plugin.memory-core.dreamingPhase.*": { "label": "Dreaming phase" }
-        }
-      },
+      { "section": "memory", "panel": "overview", "settings": {} },
       { "section": "memory", "panel": "memories", "settings": {} }
     ]
   }
@@ -845,7 +841,7 @@ A setting ID continues a namespace the plugin owns:
 
 - `channels.<channel-id>.` for a channel listed in the manifest's `channels`
 - `plugins.entries.<plugin-id>.` for the plugin's own config
-- `plugin.<plugin-id>.` for a UI-only name, such as a status the plugin shows as a setting
+- `plugin.<plugin-id>.` for a UI-only name, such as a profile field
 
 Use a config path when the row edits that config value and no other Settings row draws it.
 A key ending in `.*` names one row per item: `plugin.nostr.profile.*` covers
@@ -853,7 +849,7 @@ A key ending in `.*` names one row per item: `plugin.nostr.profile.*` covers
 belong to only one view. Manifest loading rejects any other ID with an error that names it.
 
 Rows drawn with the host components take the ID as a prop:
-`context.components.mountRow(container, { setting: "plugin.memory-core.dreamingSchedule", title })`.
+`context.components.mountRow(container, { setting: "plugin.nostr.profile.about", title })`.
 Rows that show a fact, a status, or an action instead pass `info: true`. `mountNavigation`
 takes the same two props. The host throws when a row names a setting ID the manifest does
 not declare for that view, so a plugin cannot draw another owner's setting. Rows drawn
@@ -869,6 +865,9 @@ and `dispose()`. Memory views support the overview and Memories panel. A channel
 `{ "section": "channels", "panel": "detail", "channelId": "<owned-channel>" }` and export a
 `ControlUiChannelSettingsView`. The channel must appear in the declaring manifest's `channels`.
 These placements do not register arbitrary Settings routes.
+
+Use `context.navigate("overview")` for the Memory overview. The deprecated
+`context.navigate("dreams")` argument redirects there for existing plugins.
 
 The host supplies the selected Settings agent, engine ID, availability, optional installed-engine display label, connection
 state, advertised Gateway methods, locale, shared Settings components, and bounded navigation. Authenticated

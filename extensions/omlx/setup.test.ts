@@ -304,6 +304,32 @@ describe("oMLX setup through the inference catalog", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("reports all advertised IDs even when eligibility and field spellings differ", async () => {
+    fixture([
+      null,
+      { model_name: " alternate ", model_type: "llm" },
+      { modelName: "voice", model_type: "tts" },
+      { model: "disabled", enabled: false },
+      { id: "chosen", model: "other" },
+    ]);
+    await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+      provider: { models: expect.arrayContaining([expect.objectContaining({ id: "alternate" })]) },
+      outcomes: [
+        {
+          status: "ready",
+          modelIdCatalog: { modelIds: ["alternate", "voice", "disabled", "chosen"] },
+        },
+      ],
+    });
+  });
+
+  it("reports unavailable for a nonempty list without model IDs", async () => {
+    fixture([null, {}, { id: " " }]);
+    await expect(discoverOmlxProvider(catalogContext())).resolves.toMatchObject({
+      outcomes: [{ status: "unavailable" }],
+    });
+  });
+
   it.each([{ models: [] }, { models: [rows[0], rows[3]] }])(
     "reports a successful listing with no chat models",
     async ({ models }) => {
@@ -631,6 +657,29 @@ describe("oMLX setup through the inference catalog", () => {
       expect(repeated?.models?.providers?.omlx?.models).toEqual(
         config.models?.providers?.omlx?.models,
       );
+    },
+  );
+
+  it.each([false, true])(
+    "keeps only agreed sizes across equivalent catalog IDs (reversed: %s)",
+    async (reverse) => {
+      const common = { model_type: "llm", parameterCount: 500_000_000 };
+      const listed = [
+        { ...common, id: "served-chat", max_model_len: 8192 },
+        { ...common, model_name: "served-chat", max_model_len: 32768 },
+        { ...common, model: "conflict", max_model_len: 8192 },
+        { ...common, id: "conflict", parameterCount: 70_000_000_000 },
+        { ...common, modelName: "partial" },
+        { id: "partial", model_type: "llm" },
+      ];
+      fixture(reverse ? listed.toReversed() : listed);
+      const live = await discoverOmlxProvider(catalogContext());
+      assert(live && "provider" in live);
+      expect(live.provider.models).toHaveLength(3);
+      const byId = new Map(live.provider.models.map((row) => [row.id, row]));
+      expect(byId.get("served-chat")).toMatchObject({ parameterCount: 500_000_000 });
+      expect(byId.get("conflict")).not.toHaveProperty("parameterCount");
+      expect(byId.get("partial")).not.toHaveProperty("parameterCount");
     },
   );
 

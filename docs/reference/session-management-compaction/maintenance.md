@@ -69,7 +69,7 @@ archive deletion.
 
 Gateway model-run check sessions (keys matching `agent:*:explicit:model-run-<uuid>`) get a separate, fixed `24h` retention. This pruning is pressure-gated: it only runs when session-entry maintenance/cap pressure is reached, and only before the global stale-entry cleanup/cap step. Other explicit sessions do not use this retention.
 
-When combined physical usage exceeds `maxDiskBytes`, `mode: "enforce"` first reclaims checkpointable database space, then removes the oldest retained reset/delete archives. If usage is still above `highWaterBytes`, it walks historical SQLite sessions by `sessions.updated_at`, oldest first. Historical means the session id is not referenced by a live session entry, a route target, or an admitted/in-flight run. For each victim, cleanup stores the compressed archive in the same write transaction that removes the session row and its transcript, trajectory, active, index, and FTS projections. It publishes, syncs, and reads back the derived file after commit. This includes sessions that contain trajectory events but no transcript events. If those tiers are insufficient, cleanup permanently deletes the oldest sessions whose recorded archive reason is `active-session-cap`. Manual, legacy, age-retention, stale-dashboard, and recovery archives protect every history generation. Cleanup rechecks entry identity and admission references at deletion time, remeasures physical usage after each victim, and stops at `highWaterBytes`.
+When combined physical usage exceeds `maxDiskBytes`, `mode: "enforce"` first reclaims checkpointable database space, then removes the oldest retained reset/delete archives. If usage is still above `highWaterBytes`, it walks historical SQLite sessions by `sessions.updated_at`, oldest first. Current, previous, checkpoint, route, and admitted-run references protect history. A cron job’s accounting links alone do not protect its own older generations; references from other sessions still do. Cleanup transactionally archives each victim and removes its transcript, trajectory, and search rows, then publishes and verifies the archive file. Trajectory-only history also qualifies. If those tiers are insufficient, cleanup permanently deletes the oldest sessions whose recorded archive reason is `active-session-cap`. Manual, legacy, age-retention, stale-dashboard, and recovery archives protect every history generation. Cleanup rechecks entry identity and admission references at deletion time, remeasures physical usage after each victim, and stops at `highWaterBytes`.
 
 Committed writes and deletion first land in the WAL. Cleanup tries to truncate it without waiting for readers. If truncation is blocked, cleanup can proceed after a PASSIVE checkpoint copies every observed WAL frame to the main database; a partial checkpoint still defers cleanup. Incremental vacuum returns eligible free tail pages from the main file. Retained WAL bytes and pages that are not yet reclaimable remain counted on the next physical measurement. `mode: "warn"` reports the current physical overage without checkpointing, writing an archive, or deleting rows.
 
@@ -267,18 +267,20 @@ metadata. A failed or interrupted preparation leaves the SQLite transcript
 intact. A file published before an uncommitted transaction may remain as an
 unreferenced archive.
 
-Cold archives live under the agent's session artifact directory in `cold/`.
-They are authoritative history, not disposable caches. Reset/deletion archive
-retention and ordinary disk-budget pruning do not delete them. Files remain
-after a transcript is restored so an in-progress backup can still capture its
-original snapshot. Consequently, cold storage reduces the working database;
-it does not guarantee that total disk usage shrinks on every pass. Background
-maintenance checkpoints SQLite and reclaims free pages in bounded worker
-passes, including later passes with no new archive candidates. Physical
-database size therefore shrinks gradually; readers can delay reclamation.
-Archive-pruning free-page passes wait for queued foreground writes before
-reserving the writer. A pass that has already started finishes before the next
-write; slow storage commits and checkpoints can still delay that write.
+Cold archives in the agent's `cold/` session artifact directory are authoritative
+history. Reset and deletion retention rules and ordinary disk-budget pruning
+leave them intact. Files remain after restore so a backup can finish capturing
+its original snapshot. Total disk use may grow even as the working database shrinks.
+
+Cold maintenance reclaims free SQLite pages even when no transcripts need archiving.
+When the host reports I/O pressure, a scheduled sweep leaves otherwise idle stores'
+free pages for a later sweep. On Linux, this includes high Btrfs metadata
+reservations on the volume that holds the state directory. A new manual run
+still attempts reclamation.
+After one second per store it stops starting new reclamation units. Later sweeps
+resume the work. Queued foreground writes take priority between units. A commit
+or checkpoint already in progress can still delay a write, and readers can delay
+reclamation.
 Use Doctor's offline `compact` operation when a full rewrite is needed.
 
 If any archive chunk is missing or its recorded size or hash does not match, reading

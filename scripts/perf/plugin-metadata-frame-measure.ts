@@ -13,7 +13,7 @@ import { resolveInstalledPluginIndexPolicyHash } from "../../src/plugins/install
 import { finalizePluginMetadataSnapshot } from "../../src/plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import { createProviderExternalAuthResolver } from "../../src/plugins/provider-external-auth-core.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000"] = process.argv.slice(2);
 const iterations = Number(rawIterations);
@@ -73,8 +73,7 @@ try {
   observer.disconnect();
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   }
   global.gc();
   const retainedHeapBytes = process.memoryUsage().heapUsed;

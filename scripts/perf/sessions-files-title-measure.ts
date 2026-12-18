@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
@@ -16,7 +15,7 @@ import {
   createGatewayBenchEnv,
   writePluginFixtures,
 } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -244,9 +243,7 @@ const elapsedMs = performance.now() - start,
   cpu = process.threadCpuUsage(cpuStart);
 const profile = await inspector?.post("HeapProfiler.stopSampling");
 inspector?.disconnect();
-const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-  node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-const sampledBytes = profile ? allocated(profile.profile.head) : undefined;
+const sampledBytes = profile ? sumSampledHeapBytes(profile.profile.head) : undefined;
 if (values.mode === "files") {
   fs.writeFileSync(
     path.join(workspace, "file-0.txt"),

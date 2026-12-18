@@ -371,7 +371,11 @@ export class SidebarSessionProjection {
     return rows;
   }
 
-  childSessionParents(rows: SidebarRecentSession[], host: SidebarPresentationHost): Set<string> {
+  childSessionParents(
+    rows: SidebarRecentSession[],
+    host: SidebarPresentationHost,
+    moved?: Set<string>,
+  ): Set<string> {
     const grouped = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
     const homeAgents = grouped
       ? grouped.agentIds.filter((id) => !grouped.collapsedAgentIds.has(id))
@@ -380,6 +384,9 @@ export class SidebarSessionProjection {
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);
+      if (session.hasSidebarMoves) {
+        moved?.add(session.key);
+      }
       // A pin's own membership loads while collapsed; nested lookups wait for expansion.
       for (const key of session.involvementParentKeys ?? []) {
         if (key === session.key || host.isSessionChildrenExpanded(session)) {
@@ -397,7 +404,10 @@ export class SidebarSessionProjection {
     }
     for (const agentId of homeAgents) {
       const mainRow = host.mainSessionRow(agentId);
-      if (mainRow?.childSessions?.length) {
+      if (mainRow?.sidebarMoves) {
+        moved?.add(mainRow.key);
+      }
+      if (mainRow?.childSessions?.length || mainRow?.sidebarMoves) {
         for (const key of host.projectHomeSession(mainRow, agentId).childLoadParentKeys ?? []) {
           revalidating.add(key);
         }

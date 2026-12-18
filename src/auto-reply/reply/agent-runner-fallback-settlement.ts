@@ -61,6 +61,7 @@ export async function settleAgentFallbackCycle(params: {
     error: attempt.error,
     errorIsProviderDiagnostic: attempt.errorIsProviderDiagnostic,
     reason: attempt.reason ?? "unknown",
+    authProfileReason: attempt.authProfileReason,
     status: attempt.status,
     code: attempt.code || undefined,
   }));

@@ -36,6 +36,7 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
 import {
@@ -636,7 +637,18 @@ export function createKnowledgeService(
           : agentChange("relink")(input, context),
       create_claim: authored("createClaim"),
       create_relationship: authored("createRelationship"),
-      correct: agentChange("correct"),
+      correct: (value, context) =>
+        context.source !== "tool"
+          ? Promise.reject(chatOnly())
+          : use(context, "write", (runtime, access) =>
+              runtime.client.call("correct", access, {
+                value: correctionRequest(value),
+                authoredExcerpt:
+                  value.replacement?.userExcerpt && !context.tool.memoryFlush
+                    ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
+                    : undefined,
+              }),
+            ),
       withdraw: agentChange("withdraw"),
       supersede: agentChange("supersede"),
       merge: agentChange("merge"),

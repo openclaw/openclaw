@@ -201,7 +201,7 @@ export function resolveConfiguredScopeHash(params: {
 
 type MemoryIndexIdentityParams = {
   meta: MemoryIndexMeta | null;
-  provider: { id: string; model?: string } | null;
+  provider: { id: string; model?: string; dimensions?: number } | null;
   providerKey?: string;
   providerAliases?: Array<Pick<MemoryIndexProviderIdentity, "model" | "providerKey">>;
   providerKeyKnown?: boolean;
@@ -261,10 +261,36 @@ function resolveConfigurationIndexIdentityState(
   if (contentIdentity.status !== "valid") {
     return contentIdentity;
   }
+  // A provider can start honoring a previously ignored setting without
+  // changing its cache key. The persisted width still describes the old vectors.
+  const dimensions = params.provider?.dimensions;
+  if (
+    params.hasIndexedChunks !== false &&
+    params.providerKeyKnown !== false &&
+    dimensions !== undefined &&
+    meta.vectorDims !== undefined &&
+    dimensions !== meta.vectorDims
+  ) {
+    return configuredIndexMismatch("vector_dims", "index vector dimensions changed");
+  }
   if (params.vectorReady && params.hasIndexedChunks !== false && !meta.vectorDims) {
     return configuredIndexMismatch("vector_dims", "index vector dimensions are missing");
   }
   return { status: "valid" };
+}
+
+export function canRepairIndexConfiguration(
+  identity: MemoryIndexIdentityState,
+  meta: MemoryIndexMeta | null,
+): boolean {
+  // A known width mismatch is repairable. Keep missing metadata on the
+  // explicit reindex path, and never auto-rebuild a different provider key.
+  return (
+    identity.status === "mismatched" &&
+    identity.owner === "configuration" &&
+    (identity.code === "scope" ||
+      (identity.code === "vector_dims" && meta?.vectorDims !== undefined))
+  );
 }
 
 function resolveContentScopeIdentityState(

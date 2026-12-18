@@ -20,13 +20,12 @@ import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcr
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
-import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
   type ContextHandoffRecord,
-  handoffMaxBytes,
   mayUseSwitchView,
+  resolveHandoffMaxBytes,
   selectSwitchView,
 } from "../../harness/context-handoff.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
@@ -209,6 +208,7 @@ export async function prepareEmbeddedAttemptHistory(
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: replayBound,
+      currentTurn: input.prepared.sessionRuntime.preparedUserTurnMessage,
       allowedToolNames: replayAllowedToolNames,
       sessionManager,
     });
@@ -445,10 +445,11 @@ export async function prepareEmbeddedAttemptHistory(
             retention: transport.effectivePromptCacheRetention,
             promptCacheTtl: transport.effectiveExtraParams.promptCacheTtl,
           }),
-        maxBytes: handoffMaxBytes(
-          attempt.contextTokenBudget ?? attempt.model.contextWindow ?? DEFAULT_CONTEXT_TOKENS,
-          transcriptMaxBytes,
-        ),
+        maxBytes: resolveHandoffMaxBytes({
+          contextTokens: attempt.contextTokenBudget ?? attempt.model.contextWindow,
+          config: attempt.config,
+          maxActiveTranscriptBytes: transcriptMaxBytes,
+        }),
         transcriptMaxBytes,
         recorded: replaySource,
         pointer: () => {
