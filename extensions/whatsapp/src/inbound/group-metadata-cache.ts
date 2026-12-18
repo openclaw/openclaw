@@ -1,7 +1,8 @@
 import type { AnyMessageContent, BaileysEventMap, GroupMetadata, WASocket } from "baileys";
-import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
+  readExpiringCacheEntry,
   readWhatsAppBaileysCacheEntry,
+  rememberExpiringCacheEntry,
   rememberWhatsAppBaileysCacheEntry,
   type WhatsAppBaileysGroupMetadataCache,
 } from "./baileys-cache.js";
@@ -15,7 +16,6 @@ import {
 import { isJidGroup } from "./runtime-api.js";
 
 const GROUP_META_TTL_MS = 5 * 60 * 1000;
-const WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES = 500;
 
 type WhatsAppGroupMetadataCacheEntry = {
   subject?: string;
@@ -39,34 +39,6 @@ type GroupMetadataCacheOwnerParams = {
   logVerbose: (message: string) => void;
   logHydrationWarning: (error: string) => void;
 };
-
-function rememberGroupMetadataCacheEntry<T extends WhatsAppGroupMetadataCacheEntry>(
-  cache: Map<string, T>,
-  jid: string,
-  entry: T,
-): void {
-  cache.delete(jid);
-  cache.set(jid, entry);
-
-  pruneMapToMaxSize(cache, WHATSAPP_GROUP_METADATA_CACHE_MAX_ENTRIES);
-}
-
-function readGroupMetadataCacheEntry<T extends WhatsAppGroupMetadataCacheEntry>(
-  cache: Map<string, T>,
-  jid: string,
-): T | null {
-  const entry = cache.get(jid);
-  if (!entry) {
-    return null;
-  }
-  if (entry.expires <= performance.now()) {
-    cache.delete(jid);
-    return null;
-  }
-  cache.delete(jid);
-  cache.set(jid, entry);
-  return entry;
-}
 
 export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCacheOwnerParams) {
   const reconnectCache = params.reconnectCache ?? new Map();
@@ -110,7 +82,7 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
     }
     cacheRevision++;
     rememberWhatsAppBaileysCacheEntry(params.baileysCache, jid, meta, GROUP_META_TTL_MS);
-    rememberGroupMetadataCacheEntry(reconnectCache, jid, summarizeForReconnect(meta));
+    rememberExpiringCacheEntry(reconnectCache, jid, summarizeForReconnect(meta));
     localCache.delete(jid);
   };
 
@@ -125,7 +97,7 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
     if (closed) {
       return { expires: performance.now() + GROUP_META_TTL_MS };
     }
-    const cached = readGroupMetadataCacheEntry(localCache, jid);
+    const cached = readExpiringCacheEntry(localCache, jid);
     if (cached) {
       return cached;
     }
@@ -152,16 +124,16 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
       } else {
         rememberWhatsAppBaileysCacheEntry(params.baileysCache, jid, meta, GROUP_META_TTL_MS);
       }
-      rememberGroupMetadataCacheEntry(reconnectCache, jid, {
+      rememberExpiringCacheEntry(reconnectCache, jid, {
         subject: entry.subject,
         expires: entry.expires,
       });
-      rememberGroupMetadataCacheEntry(localCache, jid, entry);
+      rememberExpiringCacheEntry(localCache, jid, entry);
       return entry;
     } catch (error) {
-      const hydrated = !closed && readGroupMetadataCacheEntry(reconnectCache, jid);
+      const hydrated = !closed && readExpiringCacheEntry(reconnectCache, jid);
       if (hydrated) {
-        rememberGroupMetadataCacheEntry(localCache, jid, hydrated);
+        rememberExpiringCacheEntry(localCache, jid, hydrated);
         params.logVerbose(
           `Using cached group metadata for ${jid} after fetch failure: ${String(error)}`,
         );
@@ -247,7 +219,7 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
         }
         for (const [jid, meta] of Object.entries(groups ?? {})) {
           if (meta) {
-            rememberGroupMetadataCacheEntry(reconnectCache, jid, summarizeForReconnect(meta));
+            rememberExpiringCacheEntry(reconnectCache, jid, summarizeForReconnect(meta));
             rememberWhatsAppBaileysCacheEntry(params.baileysCache, jid, meta, GROUP_META_TTL_MS);
           }
         }

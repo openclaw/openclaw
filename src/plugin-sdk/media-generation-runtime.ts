@@ -6,4 +6,5 @@ export {
 export {
   downloadGeneratedVideoAsset,
   readGeneratedVideoAsset,
+  runAsyncJsonVideoGeneration,
 } from "../media-generation/provider-assets.js";

@@ -1,24 +1,17 @@
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
+import {
+  createChannelConfigUiHints,
+  createChannelExecApprovalsUiHints,
+  createChannelObservedHistoryUiHints,
+} from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/channel-core";
 
-const observedGroupHistoryHint = {
-  help: "Automatic observed-message context uses a default of 50 and a maximum of 200 messages; 0 disables automatic injection. The JSON integer maximum selects the 50-message default. Chat history trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
-};
-const observedDmHistoryHint = {
-  help: "Automatic observed-DM context uses a default of 0 and a maximum of 200 messages; 0 disables that extra context. The JSON integer maximum selects the 0-message default. Chat history trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
-};
 const botThreadMentionHint = {
   label: "Require Mention in Bot Threads",
   help: "Override mention gating in threads whose root message was sent by this bot. False allows unmentioned replies; true requires a mention even when implicit reply or participation signals are enabled. Omit to preserve the existing mention policy. Channel settings override account settings; access restrictions still apply.",
 };
 
 export const slackChannelConfigUiHints = {
-  historyLimit: observedGroupHistoryHint,
-  "accounts.*.historyLimit": observedGroupHistoryHint,
-  dmHistoryLimit: observedDmHistoryHint,
-  "accounts.*.dmHistoryLimit": observedDmHistoryHint,
-  "dms.*.historyLimit": observedDmHistoryHint,
-  "accounts.*.dms.*.historyLimit": observedDmHistoryHint,
+  ...createChannelObservedHistoryUiHints({ dmDefault: 0 }),
   requireMentionInBotThreads: botThreadMentionHint,
   "accounts.*.requireMentionInBotThreads": botThreadMentionHint,
   "channels.*.requireMentionInBotThreads": botThreadMentionHint,
@@ -42,6 +35,7 @@ export const slackChannelConfigUiHints = {
     },
     nativeCommands: true,
     implicitMentions: true,
+    botLoopProtection: { dispatchBotDescriptor: "bot-authored" },
     streaming: {
       "": 'Unified Slack stream preview mode: "off" | "partial" | "block" | "progress" (default). Legacy boolean/streamMode keys are auto-mapped.',
       mode: 'Slack preview mode: "off" | "partial" | "block" | "progress" (default). Default progress outside reply threads uses only a temporary typing reaction. Any explicit streaming.progress setting opts top-level turns into a preview, except nativeTaskCards: true, which only affects threads.',
@@ -73,26 +67,6 @@ export const slackChannelConfigUiHints = {
   allowBots: {
     label: "Slack Allow Bot Messages",
     help: 'Allow bot-authored messages to trigger Slack replies (default: true). Set false to disable bot-triggered turns, or "mentions" to require a mention. Channel access, mention, owner-presence, and loop-protection rules still apply; accessible bot-authored context remains available independently.',
-  },
-  botLoopProtection: {
-    label: "Slack Bot Loop Protection",
-    help: "Sliding-window guard for Slack bot-to-bot loops. Default is enabled whenever allowBots lets bot-authored messages reach dispatch.",
-  },
-  "botLoopProtection.enabled": {
-    label: "Slack Bot Loop Protection Enabled",
-    help: 'Enable the bot-pair loop guard. Defaults to true when allowBots is true or "mentions", and false when bot messages are ignored.',
-  },
-  "botLoopProtection.maxEventsPerWindow": {
-    label: "Slack Bot Loop Events per Window",
-    help: "Maximum accepted bot-pair messages within the sliding window before suppression starts. Default: 20.",
-  },
-  "botLoopProtection.windowSeconds": {
-    label: "Slack Bot Loop Window Seconds",
-    help: "Sliding window length for counting bot-pair messages. Default: 60.",
-  },
-  "botLoopProtection.cooldownSeconds": {
-    label: "Slack Bot Loop Cooldown Seconds",
-    help: "How long to suppress the bot pair after it exceeds the budget. Default: 60.",
   },
   relay: {
     label: "Slack Relay Mode",
@@ -150,26 +124,15 @@ export const slackChannelConfigUiHints = {
     label: "Slack Channel Presence Event Prompt",
     help: "Override the account-level presence-event prompt for one Slack channel. Maximum: 20,000 characters.",
   },
-  "execApprovals.enabled": {
-    label: "Slack Exec Approvals Enabled",
-    help: 'Controls Slack native exec approvals for this account: "auto" or true enables DM-first native approvals when approvers can be resolved; unset or false disables them.',
-  },
-  "execApprovals.approvers": {
-    label: "Slack Exec Approval Approvers",
-    help: "Slack user IDs allowed to approve exec requests for this workspace account. Use Slack user IDs or user targets such as `U123`, `user:U123`, or `<@U123>`. If you leave this unset, OpenClaw falls back to commands.ownerAllowFrom when possible.",
-  },
-  "execApprovals.agentFilter": {
-    label: "Slack Exec Approval Agent Filter",
-    help: 'Optional allowlist of agent IDs eligible for Slack exec approvals, for example `["main", "ops-agent"]`. Use this to keep approval prompts scoped to the agents you actually operate from Slack.',
-  },
-  "execApprovals.sessionFilter": {
-    label: "Slack Exec Approval Session Filter",
-    help: "Optional session-key filters matched as substring or regex-style patterns before Slack approval routing is used. Use narrow patterns so Slack approvals only appear for intended sessions.",
-  },
-  "execApprovals.target": {
-    label: "Slack Exec Approval Target",
-    help: 'Controls where Slack approval prompts are sent: "dm" sends to approver DMs (default), "channel" sends to the originating Slack chat/thread, and "both" sends to both. Channel delivery exposes the command text to the chat, so only use it in trusted channels.',
-  },
+  ...createChannelExecApprovalsUiHints({
+    channelLabel: "Slack",
+    enabledHelp:
+      'Controls Slack native exec approvals for this account: "auto" or true enables DM-first native approvals when approvers can be resolved; unset or false disables them.',
+    approversHelp:
+      "Slack user IDs allowed to approve exec requests for this workspace account. Use Slack user IDs or user targets such as `U123`, `user:U123`, or `<@U123>`. If you leave this unset, OpenClaw falls back to commands.ownerAllowFrom when possible.",
+    targetChannelNoun: "chat/thread",
+    targetTrustedNoun: "trusted channels",
+  }),
   "thread.historyScope": {
     label: "Slack Thread History Scope",
     help: 'Scope for Slack thread history context ("thread" isolates per thread; "channel" reuses channel history).',

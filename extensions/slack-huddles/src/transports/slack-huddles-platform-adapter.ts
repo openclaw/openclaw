@@ -25,20 +25,7 @@ export const SLACK_HUDDLES_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   displayName: "Slack huddles",
   browserLabel: "Slack huddle",
   logScope: "[slack-huddles]",
-  agentConsult: {
-    surface: "a private Slack huddle",
-    userLabel: "Participant",
-    assistantLabel: "Agent",
-    questionSourceLabel: "participant",
-    workingResponseLabel: "participant",
-    extraSystemPrompt: [
-      "You are a behind-the-scenes consultant for a live meeting voice agent.",
-      "Prioritize a fast, speakable answer over exhaustive investigation.",
-      "Use only bounded, task-relevant tool calls.",
-      "Never print secrets or dump environment variables.",
-      "Be accurate, brief, and speakable.",
-    ].join(" "),
-  },
+  agentConsult: MeetingPlatformAdapter.createDefaultAgentConsult("a private Slack huddle"),
   session: {
     idPrefix: "slack_huddle",
     participantIdentity: (transport) =>
@@ -52,11 +39,7 @@ export const SLACK_HUDDLES_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
     validateAndNormalize: normalizeSlackHuddleUrl,
     normalizeForReuse: normalizeSlackHuddleUrlForReuse,
     isSameMeeting: isSameSlackHuddleUrl,
-    buildJoinUrl: (session) => session.url,
-    accountHint: () => undefined,
-    isPreferredJoinUrl: (url) => Boolean(normalizeSlackHuddleUrlForReuse(url)),
     isRecoverableTab: isRecoverableSlackHuddleTab,
-    localeAction: () => undefined,
   },
   ...MeetingPlatformAdapter.createBrowserAdapterOptions({
     displayName: "Slack huddle",

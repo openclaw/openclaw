@@ -61,9 +61,31 @@ import {
   sendStructuredCardFeishu,
 } from "./send.js";
 import { FeishuStreamingSession } from "./streaming-card.js";
-import { queueFeishuStreamingUpdate } from "./streaming-update.js";
 import { normalizeFeishuTarget, resolveReceiveIdType } from "./targets.js";
 import { addTypingIndicator, removeTypingIndicator, type TypingIndicatorState } from "./typing.js";
+
+function queueFeishuStreamingUpdate(params: {
+  queue: Promise<void>;
+  session: FeishuStreamingSession | null;
+  startPromise: Promise<void> | null;
+  text: string;
+  accountId: string;
+  runtime: RuntimeEnv;
+}): Promise<void> {
+  const { queue, session, startPromise, text, accountId, runtime } = params;
+  return queue.then(async () => {
+    if (startPromise) {
+      await startPromise;
+    }
+    if (session?.isActive()) {
+      void session
+        .update(text)
+        .catch((error: unknown) =>
+          runtime.error(`feishu[${accountId}] streaming update failed: ${String(error)}`),
+        );
+    }
+  });
+}
 
 function unpackDeliveryError(error: unknown) {
   const partial = isChannelPartialDeliveryError(error) ? error.deliveryResult : undefined;
@@ -178,6 +200,13 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
   };
   const account = resolveFeishuRuntimeAccount({ cfg, accountId });
   let typingState: TypingIndicatorState | null = null;
+  const onTypingError = (action: "start" | "stop") => (err: unknown) =>
+    logTypingFailure({
+      log: (message) => params.runtime.log(message),
+      channel: "feishu",
+      action,
+      error: err,
+    });
   const { typingCallbacks, responsePrefix, responsePrefixContextProvider, onModelSelected } =
     createChannelMessageReplyPipeline({
       cfg,
@@ -218,20 +247,8 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
           });
           typingState = null;
         },
-        onStartError: (err) =>
-          logTypingFailure({
-            log: (message) => params.runtime.log(message),
-            channel: "feishu",
-            action: "start",
-            error: err,
-          }),
-        onStopError: (err) =>
-          logTypingFailure({
-            log: (message) => params.runtime.log(message),
-            channel: "feishu",
-            action: "stop",
-            error: err,
-          }),
+        onStartError: onTypingError("start"),
+        onStopError: onTypingError("stop"),
       },
     });
 
@@ -495,6 +512,11 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     return inFlightStreamingClose;
   };
 
+  const runIdleSideEffectsLogged = (label: string) =>
+    queueIdleSideEffects().catch((error: unknown) =>
+      params.runtime.error(`feishu[${account.accountId}] ${label} failed: ${String(error)}`),
+    );
+
   const deferStreamingDelivery = (
     result: FeishuReplyDeliveryResult,
     infoKind: string,
@@ -502,11 +524,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     const { promise: finalization, resolve, reject } = createDeferred<FeishuReplyDeliveryResult>();
     pendingStreamingDeliveries.push({ result, infoKind, resolve, reject });
     if (idleRequestedForReply) {
-      void queueIdleSideEffects().catch((error: unknown) =>
-        params.runtime.error(
-          `feishu[${account.accountId}] late reply finalization failed: ${String(error)}`,
-        ),
-      );
+      void runIdleSideEffectsLogged("late reply finalization");
     }
     return { ...noVisibleFeishuReplyDelivery, finalization };
   };
@@ -822,11 +840,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
         activeIdleSideEffectsPromise = null;
       }
       if (pendingStreamingDeliveries.length > 0) {
-        void queueIdleSideEffects().catch((error: unknown) =>
-          params.runtime.error(
-            `feishu[${account.accountId}] queued reply finalization failed: ${String(error)}`,
-          ),
-        );
+        void runIdleSideEffectsLogged("queued reply finalization");
       }
     };
     void nextIdleSideEffects.then(finishIdleSideEffects, finishIdleSideEffects);
@@ -935,11 +949,7 @@ export function createFeishuReplyDispatcher(params: CreateFeishuReplyDispatcherP
     params.runtime.error(
       `feishu[${account.accountId}] ${info.kind} reply failed: ${String(error)}`,
     );
-    await queueIdleSideEffects().catch((cleanupError: unknown) =>
-      params.runtime.error(
-        `feishu[${account.accountId}] reply error cleanup failed: ${String(cleanupError)}`,
-      ),
-    );
+    await runIdleSideEffectsLogged("reply error cleanup");
   };
   const delivery: ChannelInboundTurnPlan["delivery"] = {
     observeMessageSent: true,

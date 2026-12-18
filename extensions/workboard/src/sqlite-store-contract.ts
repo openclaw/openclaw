@@ -27,3 +27,22 @@ export type WorkboardSqliteWorkerOperations = {
     output: WorkboardSqliteResult<WorkboardSqliteOperations[K]["output"]>;
   };
 };
+
+export const WORKBOARD_SQLITE_WRITE_OPERATIONS: ReadonlySet<keyof WorkboardSqliteOperations> =
+  new Set<keyof WorkboardSqliteOperations>([
+    "cards.register",
+    "cards.registerIfAbsent",
+    "cards.registerIfUpdatedAt",
+    "cards.claimIfOwnerAvailable",
+    "cards.deleteIfUpdatedAt",
+    "cards.delete",
+    "boards.register",
+    "boards.delete",
+    "sessionsBoard.update",
+    "sessionsBoard.repairPlacements",
+    "sessionsBoard.writePlacement",
+    "subscriptions.register",
+    "subscriptions.delete",
+    "attachments.register",
+    "attachments.delete",
+  ]);

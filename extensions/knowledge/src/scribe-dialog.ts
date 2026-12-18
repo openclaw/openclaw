@@ -2,6 +2,7 @@ import { t } from "./i18n/index.js";
 import { button, choice, el } from "./page-dom.js";
 import { mailFields } from "./scribe-mail-fields.js";
 import { notionFields } from "./scribe-notion-fields.js";
+import { renderScheduleFields, statePatcher } from "./scribe-schedule-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
@@ -138,40 +139,26 @@ export function conversationFields(
     scope: initial.scope,
     since: initial.since,
   };
-  const often = el("fieldset", undefined, "knowledge-choices");
-  often.append(el("legend", t("knowledge.scribeDialog.howOften")));
-  often.append(
-    choice(
-      "radio",
-      "scribe-often-ongoing",
-      t("knowledge.scribeDialog.keepLearning"),
-      t("knowledge.scribeDialog.conversations.ongoingHint"),
-      false,
-      () => {
-        state.mode = "ongoing";
-        changed();
-      },
-      true,
-      "scribe-often",
-    ),
-    choice(
-      "radio",
-      "scribe-often-once",
-      t("knowledge.scribeDialog.once"),
-      t("knowledge.scribeDialog.conversations.onceHint"),
-      false,
-      () => {
-        state.mode = "once";
-        changed();
-      },
-      false,
-      "scribe-often",
-    ),
-  );
+  const set = statePatcher(state, changed);
+  const { often, since } = renderScheduleFields({
+    localized: true,
+    group: "scribe-often",
+    ongoingId: "scribe-often-ongoing",
+    onceId: "scribe-often-once",
+    ongoingHint: t("knowledge.scribeDialog.conversations.ongoingHint"),
+    onceHint: t("knowledge.scribeDialog.conversations.onceHint"),
+    onMode: (mode) => set({ mode })(),
+    sinceValues: SINCE,
+    sinceLabel: (value) => t(`knowledge.scribeDialog.conversations.since.${value}`),
+    sinceSelected: state.since,
+    sinceFallback: "30d",
+    sinceNote: t("knowledge.scribeDialog.conversations.skipped"),
+    onSince: (sinceValue) => set({ since: sinceValue })(),
+  });
   const { activeConversations: active, archivedConversations: archived } = detection;
   const which = el("fieldset", undefined, "knowledge-choices");
-  which.append(el("legend", t("knowledge.scribeDialog.conversations.which")));
   which.append(
+    el("legend", t("knowledge.scribeDialog.conversations.which")),
     choice(
       "radio",
       "scribe-which-active",
@@ -185,10 +172,7 @@ export function conversationFields(
             { count: active.toLocaleString() },
           ),
       false,
-      () => {
-        state.scope = "active";
-        changed();
-      },
+      set({ scope: "active" }),
       state.scope === "active",
       "scribe-which",
     ),
@@ -205,30 +189,10 @@ export function conversationFields(
             { count: (active + archived).toLocaleString() },
           ),
       false,
-      () => {
-        state.scope = "all";
-        changed();
-      },
+      set({ scope: "all" }),
       state.scope === "all",
       "scribe-which",
     ),
-  );
-  const since = el("label", undefined, "knowledge-field");
-  const select = el("select", undefined, "scribe-select");
-  for (const value of SINCE) {
-    const text = t(`knowledge.scribeDialog.conversations.since.${value}`);
-    const option = el("option", text);
-    option.value = value;
-    select.append(option);
-  }
-  select.addEventListener("change", () => {
-    state.since = SINCE.find((value) => value === select.value) ?? "30d";
-    changed();
-  });
-  since.append(
-    el("span", t("knowledge.scribeDialog.startingFrom")),
-    select,
-    el("small", t("knowledge.scribeDialog.conversations.skipped")),
   );
   return {
     nodes: [often, which, since],
@@ -250,34 +214,22 @@ export function granolaFields(changed: () => void, initial = defaultOptions("gra
     meetings: initial.meetings,
     since: initial.since,
   };
-  const set = (patch: Partial<typeof state>) => () => {
-    Object.assign(state, patch);
-    changed();
-  };
-  const often = el("fieldset", undefined, "knowledge-choices");
-  often.append(
-    el("legend", t("knowledge.scribeDialog.howOften")),
-    choice(
-      "radio",
-      "scribe-granola-ongoing",
-      t("knowledge.scribeDialog.keepLearning"),
-      t("knowledge.scribeDialog.granola.ongoingHint"),
-      false,
-      set({ mode: "ongoing" }),
-      true,
-      "scribe-granola-often",
-    ),
-    choice(
-      "radio",
-      "scribe-granola-once",
-      t("knowledge.scribeDialog.once"),
-      t("knowledge.scribeDialog.granola.onceHint"),
-      false,
-      set({ mode: "once" }),
-      false,
-      "scribe-granola-often",
-    ),
-  );
+  const set = statePatcher(state, changed);
+  const { often, since } = renderScheduleFields({
+    localized: true,
+    group: "scribe-granola-often",
+    ongoingId: "scribe-granola-ongoing",
+    onceId: "scribe-granola-once",
+    ongoingHint: t("knowledge.scribeDialog.granola.ongoingHint"),
+    onceHint: t("knowledge.scribeDialog.granola.onceHint"),
+    onMode: (mode) => set({ mode })(),
+    sinceValues: GRANOLA_SINCE,
+    sinceLabel: (value) => t(`knowledge.scribeDialog.granola.since.${value}`),
+    sinceSelected: state.since,
+    sinceFallback: "7d",
+    sinceNote: t("knowledge.scribeDialog.granola.skipped"),
+    onSince: (sinceValue) => set({ since: sinceValue })(),
+  });
   const which = el("fieldset", undefined, "knowledge-choices");
   which.append(
     el("legend", t("knowledge.scribeDialog.granola.which")),
@@ -301,22 +253,6 @@ export function granolaFields(changed: () => void, initial = defaultOptions("gra
       state.meetings === "all",
       "scribe-granola-which",
     ),
-  );
-  const since = el("label", undefined, "knowledge-field");
-  const select = el("select", undefined, "scribe-select");
-  for (const value of GRANOLA_SINCE) {
-    const option = el("option", t(`knowledge.scribeDialog.granola.since.${value}`));
-    option.value = value;
-    select.append(option);
-  }
-  select.addEventListener("change", () => {
-    state.since = GRANOLA_SINCE.find((value) => value === select.value) ?? "7d";
-    changed();
-  });
-  since.append(
-    el("span", t("knowledge.scribeDialog.startingFrom")),
-    select,
-    el("small", t("knowledge.scribeDialog.granola.skipped")),
   );
   return {
     nodes: [often, which, since],

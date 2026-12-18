@@ -1,22 +1,11 @@
-import { getRootOptionAwareCommandPath } from "openclaw/plugin-sdk/cli-argv";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createSubcommandCliMetadata } from "openclaw/plugin-sdk/meeting-plugin-entry";
 
-const descriptor = {
-  name: "teamsmeetings",
-  description: "Join and manage Microsoft Teams meeting guests",
-  hasSubcommands: true,
-  machineOutput: ({ argv }: { argv: readonly string[] }) =>
-    getRootOptionAwareCommandPath(argv, 2).length === 2,
-} as const;
-
-export const TEAMS_MEETINGS_CLI_METADATA = {
+export const TEAMS_MEETINGS_CLI_METADATA = createSubcommandCliMetadata({
   id: "teams-meetings",
   name: "Microsoft Teams meetings",
   description: "Microsoft Teams meetings CLI metadata",
-  descriptor,
-  register(api: OpenClawPluginApi) {
-    api.registerCli(() => {}, { descriptors: [descriptor] });
-  },
-};
+  commandName: "teamsmeetings",
+  commandDescription: "Join and manage Microsoft Teams meeting guests",
+});
 
 export default TEAMS_MEETINGS_CLI_METADATA;

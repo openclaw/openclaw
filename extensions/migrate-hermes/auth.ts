@@ -7,7 +7,10 @@ import {
   markMigrationItemError,
   markMigrationItemSkipped,
 } from "openclaw/plugin-sdk/migration";
-import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  readMigrationJsonObject,
+  type PlannedMigrationTargets,
+} from "openclaw/plugin-sdk/migration-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseDateStringTimestampMs as readTimestamp } from "openclaw/plugin-sdk/number-runtime";
 import type { MigrationItem, MigrationProviderContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -34,7 +37,6 @@ import {
   hasCurrentAuthProfileConfigConflict,
   type HermesAuthProfileConfig,
 } from "./auth-config.js";
-import { readJsonObject } from "./helpers.js";
 import {
   HERMES_REASON_AUTH_PROFILE_EXISTS,
   HERMES_REASON_AUTH_PROFILE_WRITE_FAILED,
@@ -46,6 +48,9 @@ import {
 import type { HermesSource } from "./source.js";
 
 const HERMES_OPENAI_CODEX_SOURCE_PROVIDER_ID = "openai-codex";
+
+const readJsonObject = (filePath: string | undefined) =>
+  readMigrationJsonObject(filePath, { strictRead: true });
 
 type HermesCodexAuthCandidate = {
   access: string;

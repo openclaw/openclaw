@@ -11,7 +11,6 @@ const repoRoot = path.resolve(import.meta.dirname, "../..");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const declarationConfigs = [
   { file: "extensions/tsconfig.package-boundary.paths.json", prefix: "../" },
-  { file: "extensions/xai/tsconfig.json", prefix: "../../" },
 ] as const;
 const outputFiles = [
   "package.json",

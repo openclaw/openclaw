@@ -16,11 +16,10 @@ import type {
   BeamPublicationOperations,
   BeamReleaseInput,
 } from "../publication-operation-api.js";
-import type { BeamPublisher } from "../upload-operation-api.js";
 import type { BeamContinueService } from "./continuation-v2.js";
 import { readBeamDestination } from "./destination-v2.js";
 import { handleBeamSendRequest } from "./http-v2-conversation.js";
-import { createBeamIngressLimits } from "./http.js";
+import { createBeamIngressLimits, resolveBeamPublisher } from "./http.js";
 import { packetDigest, snapshotBytes } from "./packet-state.js";
 import { BEAM_V2_API, parsePublicationId, publicationHead } from "./publication.js";
 import {
@@ -64,24 +63,6 @@ function fail(res: ServerResponse, status: number, code: string, message: string
 
 const REQUEST_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
-function publisherFor(auth: ReadAuthority): BeamPublisher | undefined {
-  if (auth.scopes.includes("operator.admin") || auth.scopes.includes("operator.write")) {
-    return {
-      kind: "staff",
-      profileId: auth.personProfileId,
-      attributionProfileId: auth.attributionProfileId,
-    };
-  }
-  if (
-    auth.personProfileId &&
-    auth.requiredGrantPluginId === "visitor-access" &&
-    auth.scopes.includes("operator.sessions.write")
-  ) {
-    return { kind: "guest", profileId: auth.personProfileId };
-  }
-  return undefined;
-}
-
 export function createBeamV2Handler(options: {
   limits?: ReturnType<typeof createBeamIngressLimits>;
   continuation?: BeamContinueService;
@@ -106,7 +87,7 @@ export function createBeamV2Handler(options: {
       fail(res, 401, "authentication_required", "Sign in to the receiving Gateway.");
       return true;
     }
-    const publisher = publisherFor(admitted);
+    const publisher = resolveBeamPublisher(admitted);
     const write = req.method !== "GET";
     const sharedRead = admitted.scopes.includes("operator.read") || publisher?.kind === "staff";
     const grant =
@@ -138,6 +119,20 @@ export function createBeamV2Handler(options: {
     const path = pathname.slice(BEAM_V2_API.length).split("/").slice(1);
     const unavailable = () =>
       fail(res, 404, "unavailable", "This Beam publication is unavailable.");
+    const withRateAndInFlightLimit = async (msg: string, fn: () => Promise<void>) => {
+      const ip = authority.clientIp ?? req.socket.remoteAddress ?? "unknown";
+      if (rate.isRateLimited(ip) || !inFlight.tryAcquire(ip)) {
+        res.setHeader("Retry-After", "60");
+        fail(res, 429, "rate_limited", msg);
+        return true;
+      }
+      try {
+        await fn();
+      } finally {
+        inFlight.release(ip);
+      }
+      return true;
+    };
     try {
       if (write) {
         await authority.revalidate();
@@ -165,7 +160,8 @@ export function createBeamV2Handler(options: {
         return true;
       }
       if (req.method === "POST" && path.length === 3 && selected && path[2] === "release") {
-        if (!publisher?.profileId) {
+        const profileId = publisher?.profileId;
+        if (!profileId) {
           unavailable();
           return true;
         }
@@ -190,13 +186,7 @@ export function createBeamV2Handler(options: {
           fail(res, 415, "unsupported_media", "Submit a JSON release request.");
           return true;
         }
-        const ip = authority.clientIp ?? req.socket.remoteAddress ?? "unknown";
-        if (rate.isRateLimited(ip) || !inFlight.tryAcquire(ip)) {
-          res.setHeader("Retry-After", "60");
-          fail(res, 429, "rate_limited", "Retry after the current limit window.");
-          return true;
-        }
-        try {
+        return await withRateAndInFlightLimit("Retry after the current limit window.", async () => {
           let body: unknown;
           const raw = await readRequestBodyWithLimit(req, {
             maxBytes: 1024,
@@ -215,7 +205,7 @@ export function createBeamV2Handler(options: {
             !/^sha256:[a-f0-9]{64}$/.test(body.digest)
           ) {
             fail(res, 400, "invalid_request", "Release requires the selected packet digest.");
-            return true;
+            return;
           }
           await authority.revalidate();
           const result = await options.releasePublication(
@@ -224,7 +214,7 @@ export function createBeamV2Handler(options: {
               requestId: requestId.toLowerCase(),
               revision,
               digest: body.digest,
-              profileId: publisher.profileId,
+              profileId,
             },
             () => authority.assertCurrent(),
           );
@@ -241,7 +231,7 @@ export function createBeamV2Handler(options: {
                 "Inspect the selected publication before retrying release.",
               );
             }
-            return true;
+            return;
           }
           const head = publicationHead(
             result,
@@ -251,10 +241,7 @@ export function createBeamV2Handler(options: {
           );
           res.setHeader("ETag", head.revision);
           sendJsonNoStore(res, 200, head);
-        } finally {
-          inFlight.release(ip);
-        }
-        return true;
+        });
       }
 
       if (
@@ -295,122 +282,117 @@ export function createBeamV2Handler(options: {
           fail(res, 415, "unsupported_media", "Submit a supported snapshot representation.");
           return true;
         }
-        const ip = authority.clientIp ?? req.socket.remoteAddress ?? "unknown";
-        if (rate.isRateLimited(ip) || !inFlight.tryAcquire(ip)) {
-          res.setHeader("Retry-After", "60");
-          fail(res, 429, "rate_limited", "Retry this request after the current limit window.");
-          return true;
-        }
-        try {
-          const raw = Buffer.from(
-            await readRequestBodyWithLimit(req, {
-              maxBytes: rich
-                ? Math.ceil((withDocument ? MAX_ATTACHMENT_BYTES : MAX_SCREENSHOT_BYTES) / 3) * 4 +
-                  6 * BEAM_MAX_BODY_BYTES +
-                  4096
-                : BEAM_MAX_BODY_BYTES,
-              timeoutMs: 10_000,
-              encoding: "latin1",
-              destroyOnLimit: false,
-            }),
-            "latin1",
-          );
-          let packet;
-          let image: BeamScreenshot | undefined;
-          let packetBytes: Buffer = raw;
-          try {
-            if (rich) {
-              const envelope = readScreenshotEnvelope(raw, withDocument);
-              packetBytes = envelope.packet;
-              image = envelope.image;
-            }
-            packet = parseBeamPacket(packetBytes);
-            if (packet.beamId !== path[1]) {
-              throw new Error("Beam ID mismatch");
-            }
-          } catch (error) {
-            if (withDocument && error instanceof BeamAttachmentInputError) {
+        return await withRateAndInFlightLimit(
+          "Retry this request after the current limit window.",
+          async () => {
+            const raw = Buffer.from(
+              await readRequestBodyWithLimit(req, {
+                maxBytes: rich
+                  ? Math.ceil((withDocument ? MAX_ATTACHMENT_BYTES : MAX_SCREENSHOT_BYTES) / 3) *
+                      4 +
+                    6 * BEAM_MAX_BODY_BYTES +
+                    4096
+                  : BEAM_MAX_BODY_BYTES,
+                timeoutMs: 10_000,
+                encoding: "latin1",
+                destroyOnLimit: false,
+              }),
+              "latin1",
+            );
+            let packet;
+            let image: BeamScreenshot | undefined;
+            let packetBytes: Buffer = raw;
+            try {
+              if (rich) {
+                const envelope = readScreenshotEnvelope(raw, withDocument);
+                packetBytes = envelope.packet;
+                image = envelope.image;
+              }
+              packet = parseBeamPacket(packetBytes);
+              if (packet.beamId !== path[1]) {
+                throw new Error("Beam ID mismatch");
+              }
+            } catch (error) {
+              if (withDocument && error instanceof BeamAttachmentInputError) {
+                fail(
+                  res,
+                  error.tooLarge ? 413 : 400,
+                  error.tooLarge ? "too_large" : "invalid_packet",
+                  error.message,
+                );
+                return;
+              }
               fail(
                 res,
-                error.tooLarge ? 413 : 400,
-                error.tooLarge ? "too_large" : "invalid_packet",
-                error.message,
+                400,
+                "invalid_packet",
+                withDocument
+                  ? "Submit a valid v2 packet for this Beam ID with one named PNG and one named PDF."
+                  : rich
+                    ? "Submit one bounded PNG with its display filename and a valid v2 packet for this Beam ID."
+                    : "Preview a valid v2 packet with the same Beam ID as the URL.",
               );
-              return true;
+              return;
             }
-            fail(
-              res,
-              400,
-              "invalid_packet",
-              withDocument
-                ? "Submit a valid v2 packet for this Beam ID with one named PNG and one named PDF."
-                : rich
-                  ? "Submit one bounded PNG with its display filename and a valid v2 packet for this Beam ID."
-                  : "Preview a valid v2 packet with the same Beam ID as the URL.",
+            await authority.revalidate();
+            const packetText = packetBytes.toString("utf8");
+            const result = await options.putSnapshot(
+              {
+                upload: { ...packet, version: 1 },
+                publisher,
+                requestId: requestId.toLowerCase(),
+                receivedAt: Date.now(),
+                ifMatch: ifMatch ?? null,
+                digest: packetDigest(packetText),
+                packetText,
+                ...(image ? { image } : {}),
+              },
+              () => authority.assertCurrent(),
             );
-            return true;
-          }
-          await authority.revalidate();
-          const packetText = packetBytes.toString("utf8");
-          const result = await options.putSnapshot(
-            {
-              upload: { ...packet, version: 1 },
-              publisher,
-              requestId: requestId.toLowerCase(),
-              receivedAt: Date.now(),
-              ifMatch: ifMatch ?? null,
-              digest: packetDigest(packetText),
-              packetText,
-              ...(image ? { image } : {}),
-            },
-            () => authority.assertCurrent(),
-          );
-          await authority.revalidate();
-          authority.assertCurrent();
-          if (typeof result === "object" && "refusal" in result) {
-            res.setHeader("Retry-After", String(result.retryAfterSeconds));
-            fail(
-              res,
-              429,
-              "rate_limited",
-              "The seven-day receipt limit for this publisher is full. Retry the same request with its original Idempotency-Key after Retry-After.",
-            );
-            return true;
-          }
-          if (typeof result === "string") {
-            const status = {
-              unavailable: 404,
-              released: 409,
-              revision_changed: 412,
-              request_identity_conflict: 409,
-              rate_limited: 429,
-            }[result];
-            fail(
-              res,
-              status,
+            await authority.revalidate();
+            authority.assertCurrent();
+            if (typeof result === "object" && "refusal" in result) {
+              res.setHeader("Retry-After", String(result.retryAfterSeconds));
+              fail(
+                res,
+                429,
+                "rate_limited",
+                "The seven-day receipt limit for this publisher is full. Retry the same request with its original Idempotency-Key after Retry-After.",
+              );
+              return;
+            }
+            if (typeof result === "string") {
+              const status = {
+                unavailable: 404,
+                released: 409,
+                revision_changed: 412,
+                request_identity_conflict: 409,
+                rate_limited: 429,
+              }[result];
+              fail(
+                res,
+                status,
+                result,
+                result === "unavailable"
+                  ? "This Beam publication is unavailable."
+                  : result === "rate_limited"
+                    ? "The receiver has reached its snapshot or write receipt capacity. Keep the original Idempotency-Key and retry after an entry expires, or ask an operator to free snapshot space."
+                    : "The snapshot write was declined. Inspect the current publication before retrying.",
+              );
+              return;
+            }
+            const head = publicationHead(
               result,
-              result === "unavailable"
-                ? "This Beam publication is unavailable."
-                : result === "rate_limited"
-                  ? "The receiver has reached its snapshot or write receipt capacity. Keep the original Idempotency-Key and retry after an entry expires, or ask an operator to free snapshot space."
-                  : "The snapshot write was declined. Inspect the current publication before retrying.",
+              result.digest,
+              options.controlUiBasePath(),
+              pathname,
+              publisher.profileId,
             );
-            return true;
-          }
-          const head = publicationHead(
-            result,
-            result.digest,
-            options.controlUiBasePath(),
-            pathname,
-            publisher.profileId,
-          );
-          res.setHeader("ETag", head.revision);
-          res.setHeader("Beam-Digest", result.digest);
-          sendJsonNoStore(res, 200, { ...head, disposition: result.disposition });
-        } finally {
-          inFlight.release(ip);
-        }
-        return true;
+            res.setHeader("ETag", head.revision);
+            res.setHeader("Beam-Digest", result.digest);
+            sendJsonNoStore(res, 200, { ...head, disposition: result.disposition });
+          },
+        );
       }
       if (req.method !== "GET") {
         res.setHeader("Allow", "GET, PUT, POST");

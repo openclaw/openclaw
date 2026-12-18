@@ -63,6 +63,7 @@ export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus
   resolveTimeoutMs: () => number;
   waitForPoll: (delayMs: number) => Promise<void>;
   readError: (errorFileId: string) => Promise<string | undefined>;
+  waitDisabledMessage?: string;
   backoff?: {
     maxDelayMs: number;
     shouldRetry: (error: unknown) => boolean;
@@ -130,7 +131,7 @@ export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus
       readError: params.readError,
     });
     if (!params.wait) {
-      throw new Error(`${label} still ${state}; wait disabled`);
+      throw new Error(params.waitDisabledMessage ?? `${label} still ${state}; wait disabled`);
     }
     const waitMs = backoff
       ? nextDelayMs()

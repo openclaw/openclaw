@@ -377,6 +377,7 @@ export function resolveOpenAIRealtimeInputInterruption(
 }
 
 export function buildOpenAIRealtimeTurnDetectionConfig(params: {
+  applyDefaults?: boolean;
   autoRespondToAudio?: boolean;
   createResponse?: boolean;
   includeInterruptResponse?: boolean;
@@ -386,11 +387,17 @@ export function buildOpenAIRealtimeTurnDetectionConfig(params: {
   vadThreshold?: number;
 }) {
   const defaults = OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection;
+  const useDefaults = params.applyDefaults ?? true;
+  const threshold = params.vadThreshold ?? (useDefaults ? defaults.threshold : undefined);
+  const prefixPaddingMs =
+    params.prefixPaddingMs ?? (useDefaults ? defaults.prefixPaddingMs : undefined);
+  const silenceDurationMs =
+    params.silenceDurationMs ?? (useDefaults ? defaults.silenceDurationMs : undefined);
   return {
     type: "server_vad" as const,
-    threshold: params.vadThreshold ?? defaults.threshold,
-    prefix_padding_ms: params.prefixPaddingMs ?? defaults.prefixPaddingMs,
-    silence_duration_ms: params.silenceDurationMs ?? defaults.silenceDurationMs,
+    ...(threshold !== undefined ? { threshold } : {}),
+    ...(prefixPaddingMs !== undefined ? { prefix_padding_ms: prefixPaddingMs } : {}),
+    ...(silenceDurationMs !== undefined ? { silence_duration_ms: silenceDurationMs } : {}),
     create_response:
       params.createResponse ?? resolveOpenAIRealtimeAutoResponse(params.autoRespondToAudio),
     ...(params.includeInterruptResponse
@@ -417,18 +424,21 @@ export function buildOpenAIRealtimeGaSessionPolicy(params: {
   tools?: RealtimeVoiceTool[];
   vadThreshold?: number;
   voice: OpenAIRealtimeVoice;
+  webrtc?: boolean;
 }) {
-  const format = toOpenAICompatibleRealtimeAudioFormat(
-    params.audioFormat ?? REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
-  );
+  const format = params.webrtc
+    ? undefined
+    : toOpenAICompatibleRealtimeAudioFormat(
+        params.audioFormat ?? REALTIME_VOICE_AUDIO_FORMAT_G711_ULAW_8KHZ,
+      );
   return {
     type: "realtime" as const,
     model: params.model,
     ...(params.instructions !== undefined ? { instructions: params.instructions } : {}),
-    output_modalities: ["audio"],
+    ...(params.webrtc ? {} : { output_modalities: ["audio"] }),
     audio: {
       input: {
-        format,
+        ...(format ? { format } : {}),
         noise_reduction: params.noiseReduction,
         transcription: {
           model:
@@ -437,6 +447,7 @@ export function buildOpenAIRealtimeGaSessionPolicy(params: {
           ...(params.language ? { language: params.language } : {}),
         },
         turn_detection: buildOpenAIRealtimeTurnDetectionConfig({
+          applyDefaults: !params.webrtc,
           autoRespondToAudio: params.autoRespondToAudio,
           includeInterruptResponse: !params.azure,
           interruptResponseOnInputAudio: params.interruptResponseOnInputAudio,
@@ -446,7 +457,7 @@ export function buildOpenAIRealtimeGaSessionPolicy(params: {
         }),
       },
       output: {
-        format,
+        ...(format ? { format } : {}),
         voice: params.voice,
       },
     },

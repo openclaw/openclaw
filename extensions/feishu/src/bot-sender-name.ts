@@ -1,7 +1,7 @@
-import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createFeishuClient } from "./client.js";
 import { extractFeishuApiErrorMeta } from "./comment-shared.js";
+import { createBoundedTtlCache } from "./ttl-cache.js";
 import type { ResolvedFeishuAccount } from "./types.js";
 
 export type FeishuPermissionError = {
@@ -20,16 +20,14 @@ type FeishuApiError = {
   message: string;
 };
 
-type SenderNameCacheEntry =
-  | { kind: "resolved"; name: string; expireAt: number }
-  | { kind: "unavailable"; expireAt: number };
+type SenderNameCacheEntry = { kind: "resolved"; name: string } | { kind: "unavailable" };
 
 const STALE_CONTACT_SCOPE = "contact:contact.base:readonly";
 const FEISHU_USER_LOOKUP_UNAUTHORIZED_CODE = 41050;
 const SENDER_NAME_TTL_MS = 10 * 60 * 1000;
 const SENDER_NAME_NEGATIVE_TTL_MS = 30 * 60 * 1000;
 const SENDER_NAME_CACHE_MAX_SIZE = 500;
-const senderNameCache = new Map<string, SenderNameCacheEntry>();
+const senderNameCache = createBoundedTtlCache<SenderNameCacheEntry>(SENDER_NAME_CACHE_MAX_SIZE);
 
 function extractPermissionError(feishuErr: FeishuApiError | null): FeishuPermissionError | null {
   if (feishuErr?.code !== 99991672) {
@@ -44,12 +42,6 @@ function extractPermissionError(feishuErr: FeishuApiError | null): FeishuPermiss
       )
       .replaceAll(STALE_CONTACT_SCOPE, "contact:user.base:readonly"),
   };
-}
-
-function writeSenderNameCache(key: string, entry: SenderNameCacheEntry): void {
-  senderNameCache.delete(key);
-  senderNameCache.set(key, entry);
-  pruneMapToMaxSize(senderNameCache, SENDER_NAME_CACHE_MAX_SIZE);
 }
 
 export async function resolveFeishuSenderName(params: {
@@ -69,11 +61,8 @@ export async function resolveFeishuSenderName(params: {
 
   const cacheKey = `${account.accountId}:${normalizedSenderId}`;
   const cached = senderNameCache.get(cacheKey);
-  if (cached && cached.expireAt > performance.now()) {
-    return cached.kind === "resolved" ? { name: cached.name } : {};
-  }
   if (cached) {
-    senderNameCache.delete(cacheKey);
+    return cached.value.kind === "resolved" ? { name: cached.value.name } : {};
   }
 
   try {
@@ -91,11 +80,7 @@ export async function resolveFeishuSenderName(params: {
     const name = user?.name ?? user?.nickname ?? user?.en_name;
 
     if (name) {
-      writeSenderNameCache(cacheKey, {
-        kind: "resolved",
-        name,
-        expireAt: performance.now() + SENDER_NAME_TTL_MS,
-      });
+      senderNameCache.set(cacheKey, { kind: "resolved", name }, SENDER_NAME_TTL_MS);
       return { name };
     }
     return {};
@@ -112,10 +97,7 @@ export async function resolveFeishuSenderName(params: {
       return { permissionError: permErr };
     }
     if (feishuErr?.code === FEISHU_USER_LOOKUP_UNAUTHORIZED_CODE) {
-      writeSenderNameCache(cacheKey, {
-        kind: "unavailable",
-        expireAt: performance.now() + SENDER_NAME_NEGATIVE_TTL_MS,
-      });
+      senderNameCache.set(cacheKey, { kind: "unavailable" }, SENDER_NAME_NEGATIVE_TTL_MS);
       return {};
     }
     log(`feishu: failed to resolve sender name for ${normalizedSenderId}: ${String(err)}`);

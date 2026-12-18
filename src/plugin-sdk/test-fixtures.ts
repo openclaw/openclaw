@@ -87,3 +87,8 @@ export {
 export { defineMeetingChromeCleanupTests } from "./test-helpers/meeting-chrome-contract.js";
 export { defineMeetingSessionFlowTests } from "./test-helpers/meeting-session-contract.js";
 export { useMeetingTestState } from "./test-helpers/meeting-state.js";
+export {
+  makeMigrationConfigRuntime,
+  makeMigrationContext,
+  writeMigrationTestFile,
+} from "./migration.test-support.js";

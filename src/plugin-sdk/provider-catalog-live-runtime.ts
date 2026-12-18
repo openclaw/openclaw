@@ -1,7 +1,9 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
+import { resolveOAuthApiKeyMarker } from "../agents/model-auth-markers.js";
 import { resolveProviderRequestHeaders } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import type {
   ProviderCatalogContext,
   ProviderCatalogOutcome,
@@ -33,6 +35,7 @@ import {
 import {
   applyProviderManifestModelDefaults,
   buildSingleProviderApiKeyCatalog,
+  resolveFirstProviderCatalogAuth,
   type ManifestProviderCatalogEntry,
 } from "./provider-catalog-shared.js";
 import {
@@ -615,4 +618,113 @@ export async function resolveRecommendedStarterModel(params: {
   );
   const modelId = recommended?.find((id) => served.includes(id));
   return modelId ? `${providerId}/${modelId}` : undefined;
+}
+
+/** Hydrate a bundled manifest provider entry into a normalized catalog seed snapshot. */
+export function buildManifestSeedCatalogSnapshot(params: {
+  providerId: string;
+  provider: {
+    api?: string;
+    baseUrl?: string;
+    models: readonly Record<string, unknown>[];
+  };
+}): ProviderCatalogSnapshot {
+  return new Map(
+    params.provider.models.map((row) => {
+      const rawModel = {
+        ...row,
+        provider: params.providerId,
+        api: "api" in row ? row.api : params.provider.api,
+        baseUrl: "baseUrl" in row ? row.baseUrl : params.provider.baseUrl,
+      };
+      // SAFETY: Bundled rows and inherited transport supply the complete runtime model shape.
+      const normalized = normalizeModelCompat(rawModel as ProjectedUpstreamProviderCatalogModel);
+      // SAFETY: normalizeModelCompat preserves the projected upstream catalog model shape.
+      const model = normalized as ProjectedUpstreamProviderCatalogModel;
+      return [
+        model.id.toLowerCase(),
+        {
+          model,
+          ...("status" in row && (row.status === "deprecated" || row.status === "preview")
+            ? { status: row.status }
+            : {}),
+          ...("replacedBy" in row && typeof row.replacedBy === "string"
+            ? { replacedBy: row.replacedBy }
+            : {}),
+        },
+      ];
+    }),
+  );
+}
+
+/** Project live model rows against a known snapshot, appending unknown rows on an OpenAI-compatible fallback route. */
+export function projectUpstreamCatalogWithOpenAiFallback(params: {
+  providerId: string;
+  route: { api: "openai-completions"; baseUrl: string };
+  rows: readonly unknown[];
+  snapshot: ProviderCatalogSnapshot;
+  normalizeFallbackCompat?: boolean;
+}): ProjectedUpstreamProviderCatalogModel[] {
+  const unknown = buildOpenAICompatibleLiveModels(params.rows, { ...params.route, models: [] })
+    .filter((model) => !params.snapshot.has(model.id.toLowerCase()))
+    .map((model): ProjectedUpstreamProviderCatalogModel => {
+      const input: ProjectedUpstreamProviderCatalogModel["input"] = model.input.includes("image")
+        ? ["text", "image"]
+        : ["text"];
+      const projected = Object.assign(model, params.route, { provider: params.providerId, input });
+      if (!params.normalizeFallbackCompat) {
+        return projected;
+      }
+      // SAFETY: normalizeModelCompat preserves the projected upstream catalog model shape.
+      return normalizeModelCompat(projected) as ProjectedUpstreamProviderCatalogModel;
+    });
+  return [...projectProviderCatalogSnapshotRows(params.rows, params.snapshot), ...unknown];
+}
+
+/** Build a live provider catalog backed by provider OAuth or a fallback list of shared API-key providers. */
+export function createOAuthOrSharedApiKeyLiveCatalog(params: {
+  providerId: string;
+  apiKeyProviderIds: readonly string[];
+  buildStaticProvider: (apiKey?: string) => ModelProviderConfig;
+  buildLiveProvider: (args: {
+    apiKey?: string;
+    discoveryApiKey: string;
+  }) => Promise<ModelProviderConfig>;
+  includeStaticRun?: boolean;
+}) {
+  return {
+    order: "simple" as const,
+    run: async (ctx: ProviderCatalogContext): Promise<ProviderCatalogResult> => {
+      if (ctx.providerIds !== undefined && !ctx.providerIds.includes(params.providerId)) {
+        return null;
+      }
+      const oauth = ctx.resolveProviderAuth(params.providerId, {
+        oauthMarker: resolveOAuthApiKeyMarker(params.providerId),
+      });
+      const auth =
+        oauth.mode === "oauth" && oauth.discoveryApiKey
+          ? oauth
+          : resolveFirstProviderCatalogAuth(ctx.resolveProviderApiKey, params.apiKeyProviderIds);
+      if (!auth) {
+        return null;
+      }
+      const discoveryApiKey = auth.discoveryApiKey;
+      if (!discoveryApiKey) {
+        return { provider: params.buildStaticProvider(auth.apiKey) };
+      }
+      return await runLiveProviderCatalog({
+        providerId: params.providerId,
+        profileId: auth.profileId,
+        run: async () => ({
+          provider: await params.buildLiveProvider({
+            apiKey: auth.apiKey ?? discoveryApiKey,
+            discoveryApiKey,
+          }),
+        }),
+      });
+    },
+    ...(params.includeStaticRun
+      ? { staticRun: async () => ({ provider: params.buildStaticProvider() }) }
+      : {}),
+  };
 }

@@ -3,6 +3,7 @@ import {
   normalizeStringEntries,
   uniqueStrings,
 } from "../../packages/normalization-core/src/string-normalization.js";
+import type { DecisionProviderV2 } from "../decisions/provider-types.js";
 import {
   isPluginManifestOnboardingScope,
   normalizeProviderAssistantVisibility,
@@ -425,6 +426,101 @@ export function defineSingleProviderPluginEntry(options: SingleProviderPluginOpt
         });
       }
       options.register?.(api);
+    },
+  });
+}
+
+type LazyDecisionEvaluator = (
+  batch: Parameters<DecisionProviderV2["evaluate"]>[0],
+  context: Parameters<DecisionProviderV2["evaluate"]>[1],
+) => ReturnType<DecisionProviderV2["evaluate"]>;
+
+/** Build a contract-v2 decision provider whose runtime module loads lazily on first evaluation. */
+export function createLazyDecisionProvider<TModule>(params: {
+  id: string;
+  loadRuntime: () => Promise<TModule>;
+  pickEvaluate: (runtime: TModule) => LazyDecisionEvaluator;
+}): DecisionProviderV2 {
+  const load = createLazyRuntimeModule(params.loadRuntime);
+  return {
+    id: params.id,
+    contractVersion: 2,
+    async evaluate(batch, context) {
+      context.signal.throwIfAborted();
+      const runtime = await load();
+      context.signal.throwIfAborted();
+      return params.pickEvaluate(runtime)(batch, context);
+    },
+  };
+}
+
+const openAICompatibleDecisionRuntime = createLazyRuntimeModule(
+  () => import("./decisions-openai-runtime.js"),
+);
+
+/** Define a cold-registering plugin entry for an OpenAI-compatible native Decisions API provider. */
+export function defineOpenAICompatibleDecisionPluginEntry(options: {
+  id: string;
+  name: string;
+  description: string;
+  label: string;
+  docsPath: string;
+  envVar: string;
+  optionKey: string;
+  flagName: `--${string}`;
+  modelId: string;
+  defaultBaseUrl: string;
+  maxScoreCriteriaLength: number;
+}): OpenClawPluginDefinition & { register: (api: OpenClawPluginApi) => void } {
+  return definePluginEntry({
+    id: options.id,
+    name: options.name,
+    description: options.description,
+    register(api) {
+      api.registerProvider({
+        id: options.id,
+        label: options.label,
+        docsPath: options.docsPath,
+        envVars: [options.envVar],
+        // Connecting credentials never changes either model selection.
+        auth: [
+          createProviderApiKeyAuthMethod({
+            providerId: options.id,
+            methodId: "api-key",
+            label: `${options.label} API key`,
+            optionKey: options.optionKey,
+            flagName: options.flagName,
+            envVar: options.envVar,
+            promptMessage: `Enter your ${options.label} API key`,
+          }),
+        ],
+      });
+      api.registerDecisionProvider({
+        id: options.id,
+        contractVersion: 2,
+        async evaluate(batch, context) {
+          context.signal.throwIfAborted();
+          if (
+            context.model.provider !== options.id ||
+            context.model.id !== options.modelId ||
+            context.model.api !== undefined ||
+            (batch.state.type !== "text" && batch.state.type !== "json") ||
+            Object.values(batch.questions).some(
+              (question) =>
+                question.type === "score" &&
+                question.criteria.length > options.maxScoreCriteriaLength,
+            )
+          ) {
+            return { status: "unavailable", reason: "unsupported-input" };
+          }
+          const { evaluateOpenAICompatibleDecision } = await openAICompatibleDecisionRuntime();
+          context.signal.throwIfAborted();
+          return evaluateOpenAICompatibleDecision(batch, context, {
+            provider: options.id,
+            baseUrl: context.model.baseUrl ?? options.defaultBaseUrl,
+          });
+        },
+      });
     },
   });
 }

@@ -1,4 +1,4 @@
-import { resolveGeneratedMediaMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
+import { runAsyncJsonVideoGeneration } from "openclaw/plugin-sdk/media-generation-runtime";
 import {
   detectMime,
   extensionForMime,
@@ -7,14 +7,6 @@ import {
 } from "openclaw/plugin-sdk/media-mime";
 import { canonicalizeBase64, estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
-import {
-  createProviderOperationDeadline,
-  pollProviderOperationJson,
-  postJsonResponse,
-  resolveProviderApiKeyHttpRequestConfig,
-  resolveProviderOperationTimeoutMs,
-  sanitizeConfiguredModelProviderRequest,
-} from "openclaw/plugin-sdk/provider-http";
 import {
   asSafeIntegerInRange,
   normalizeOptionalString,
@@ -132,23 +124,6 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
           'DeepInfra video generation requires an OpenAI-compatible endpoint, but models.providers.deepinfra.baseUrl targets the retired native /v1/inference surface. Run "openclaw doctor --fix" (api.deepinfra.com migrates automatically; custom hosts must set baseUrl to an OpenAI-compatible videos endpoint).',
         );
       }
-      const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-        await resolveProviderApiKeyHttpRequestConfig({
-          req,
-          missingApiKeyMessage: "DeepInfra API key missing",
-          baseUrl: configuredBaseUrl,
-          defaultBaseUrl: DEEPINFRA_BASE_URL,
-          provider: "deepinfra",
-          capability: "video",
-          request: sanitizeConfiguredModelProviderRequest(
-            req.cfg?.models?.providers?.deepinfra?.request,
-          ),
-        });
-      const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs,
-        label: "DeepInfra video generation",
-      });
-
       const bodyOptions = req.providerOptions ?? {};
       const body: Record<string, unknown> = {
         model,
@@ -176,69 +151,65 @@ export function buildDeepInfraVideoGenerationProvider(options?: {
       if (style) {
         body.style = style;
       }
-      const submitted = await postJsonResponse<DeepInfraVideoJob>({
-        url: `${baseUrl}/videos`,
-        headers,
+      const {
+        videos,
+        taskId: jobId,
+        completed,
+      } = await runAsyncJsonVideoGeneration<DeepInfraVideoJob, DeepInfraVideoJob>({
+        provider: "deepinfra",
+        displayName: "DeepInfra",
+        req,
+        baseUrl: configuredBaseUrl,
+        defaultBaseUrl: DEEPINFRA_BASE_URL,
+        request: req.cfg?.models?.providers?.deepinfra?.request,
+        defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+        pollIntervalMs: POLL_INTERVAL_MS,
+        maxPollAttempts: MAX_POLL_ATTEMPTS,
+        submitPath: "/videos",
         body,
-        timeoutMs: resolveProviderOperationTimeoutMs({
-          deadline,
-          defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-        }),
-        fetchFn: fetch,
-        allowPrivateNetwork,
-        dispatcherPolicy,
-        errorLabel: "DeepInfra video generation failed",
+        extractTaskId: (submitted) => normalizeOptionalString(submitted.id),
+        missingTaskIdMessage: "DeepInfra video generation response missing job id",
+        isSubmittedComplete: isDeepInfraVideoJobComplete,
+        buildPollUrl: (baseUrl, id) => `${baseUrl}/videos/${encodeURIComponent(id)}`,
+        pollTimeoutMessage: (id) => `DeepInfra video generation job ${id} did not finish in time`,
+        pollAuditContext: "deepinfra-video-status",
+        isComplete: isDeepInfraVideoJobComplete,
+        extractVideoUrls: (result, { baseUrl }) => {
+          let videoUrl: string | undefined;
+          for (const entry of result.data ?? []) {
+            videoUrl = entry ? normalizeOptionalString(entry.url) : undefined;
+            if (videoUrl) {
+              break;
+            }
+          }
+          if (!videoUrl) {
+            throw new Error("DeepInfra video response missing video URL");
+          }
+          const normalizedUrl =
+            videoUrl.startsWith("http://") ||
+            videoUrl.startsWith("https://") ||
+            videoUrl.startsWith("data:")
+              ? videoUrl
+              : new URL(videoUrl, baseUrl).href;
+          return [normalizedUrl];
+        },
+        resolveAssets: async (urls, { maxBytes }) =>
+          await Promise.all(
+            urls.map(async (normalizedUrl) => {
+              // Some models return the MP4 inline as a data: URL, others a hosted https URL.
+              const dataAsset = await parseVideoDataUrl(normalizedUrl, maxBytes);
+              return (
+                dataAsset ?? {
+                  url: normalizedUrl,
+                  mimeType: "video/mp4",
+                  fileName: "video-1.mp4",
+                }
+              );
+            }),
+          ),
       });
-
-      const jobId = normalizeOptionalString(submitted.id);
-      if (!jobId) {
-        throw new Error("DeepInfra video generation response missing job id");
-      }
-      const completed = isDeepInfraVideoJobComplete(submitted)
-        ? submitted
-        : await pollProviderOperationJson<DeepInfraVideoJob>({
-            url: `${baseUrl}/videos/${encodeURIComponent(jobId)}`,
-            headers,
-            deadline,
-            defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-            fetchFn: fetch,
-            maxAttempts: MAX_POLL_ATTEMPTS,
-            pollIntervalMs: POLL_INTERVAL_MS,
-            requestFailedMessage: "DeepInfra video status request failed",
-            timeoutMessage: `DeepInfra video generation job ${jobId} did not finish in time`,
-            allowPrivateNetwork,
-            dispatcherPolicy,
-            auditContext: "deepinfra-video-status",
-            isComplete: isDeepInfraVideoJobComplete,
-          });
-
-      let videoUrl: string | undefined;
-      for (const entry of completed.data ?? []) {
-        videoUrl = entry ? normalizeOptionalString(entry.url) : undefined;
-        if (videoUrl) {
-          break;
-        }
-      }
-      if (!videoUrl) {
-        throw new Error("DeepInfra video response missing video URL");
-      }
-      const normalizedUrl =
-        videoUrl.startsWith("http://") ||
-        videoUrl.startsWith("https://") ||
-        videoUrl.startsWith("data:")
-          ? videoUrl
-          : new URL(videoUrl, baseUrl).href;
-      const dataAsset = await parseVideoDataUrl(
-        normalizedUrl,
-        resolveGeneratedMediaMaxBytes(req.cfg, "video"),
-      );
-      const video = dataAsset ?? {
-        url: normalizedUrl,
-        mimeType: "video/mp4",
-        fileName: "video-1.mp4",
-      };
       return {
-        videos: [video],
+        videos,
         model: normalizeOptionalString(completed.model) ?? model,
         metadata: {
           jobId,

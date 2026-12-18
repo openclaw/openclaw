@@ -141,7 +141,6 @@ function createLoginResultHarness() {
       waitForWhatsAppLoginResult({
         sock: initialSock as never,
         authDir: loginAuthDir,
-        isLegacyAuthDir: false,
         verbose: false,
         runtime,
         ...opts,

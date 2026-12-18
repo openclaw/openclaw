@@ -5,6 +5,7 @@ import {
   summarizeMigrationItems,
 } from "openclaw/plugin-sdk/migration";
 import {
+  appendMigrationMarkdownItem,
   archiveMigrationItem,
   copyMemoryMigrationFileItem,
   copyMigrationFileItem,
@@ -19,7 +20,6 @@ import type {
   MigrationProviderContext,
   MigrationProviderPlugin,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { appendItem } from "./helpers.js";
 import { buildClaudePlan } from "./plan.js";
 import { applyGeneratedSkillItem } from "./skills.js";
 import { discoverClaudeSource, hasClaudeSource } from "./source.js";
@@ -67,7 +67,17 @@ export function buildClaudeMigrationProvider(
         } else if (item.action === "archive") {
           items.push(await archiveMigrationItem(item, reportDir));
         } else if (item.action === "append") {
-          items.push(await appendItem(item));
+          items.push(
+            await appendMigrationMarkdownItem(item, {
+              sourceLabel: "Claude",
+              resolveHeading: (entry) =>
+                typeof entry.details?.sourceLabel === "string"
+                  ? entry.details.sourceLabel
+                  : path.basename(entry.source ?? entry.id),
+              utf8ErrorLabel: (sourcePath) =>
+                `Claude instruction file ${sourcePath} (re-save or re-encode it as UTF-8, then rerun the migration)`,
+            }),
+          );
         } else if (item.action === "create" && item.kind === "skill") {
           items.push(await applyGeneratedSkillItem(item, reportDir, { overwrite: ctx.overwrite }));
         } else if (item.kind === "memory") {

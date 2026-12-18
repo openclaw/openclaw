@@ -61,6 +61,90 @@ export function inspectEvidence(root: string, e: Evidence, previewChars = 0, sin
   return withEvidenceFile(root, e.path, evidencePassageReader(e, previewChars, sink));
 }
 
+export function isTextualEvidence(
+  e: Pick<Evidence, "start_line" | "end_line" | "mediaType" | "filename" | "path">,
+): boolean {
+  return (
+    e.start_line !== undefined ||
+    e.end_line !== undefined ||
+    (e.mediaType ?? "").startsWith("text/") ||
+    /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
+    /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path)
+  );
+}
+
+export function streamEvidenceFile(
+  fd: number,
+  size: number,
+  opts: {
+    decodeText: boolean;
+    endLine: number | null;
+    truncatedError: string;
+    rejectNul?: boolean;
+    swallowDecodeError?: boolean;
+    sink?: OriginalSink;
+    onText: (part: string, line: number) => void;
+  },
+): { sha256: string; line: number; validText: boolean } {
+  const hash = createHash("sha256");
+  const buffer = Buffer.alloc(65536);
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let used = 0,
+    line = 1,
+    pendingCR = "",
+    validText = true;
+  const consume = (decoded: string, final = false) => {
+    if (opts.rejectNul && decoded.includes("\u0000")) {
+      throw new Error("Source contains binary data; use knowledge_attachment.");
+    }
+    let value = pendingCR + decoded;
+    pendingCR = "";
+    if (!final && value.endsWith("\r")) {
+      pendingCR = "\r";
+      value = value.slice(0, -1);
+    }
+    const parts = value.replace(/\r\n/g, "\n").split("\n");
+    for (let i = 0; i < parts.length; i++) {
+      opts.onText(parts[i]!, line);
+      if (i < parts.length - 1) {
+        if (opts.endLine === null || line < opts.endLine) {
+          opts.onText("\n", line);
+        }
+        line++;
+      }
+    }
+  };
+  const decode = (chunk?: Uint8Array, final = false) => {
+    if (!opts.decodeText || !validText) {
+      return;
+    }
+    let decoded: string;
+    try {
+      decoded = chunk ? decoder.decode(chunk, { stream: true }) : decoder.decode();
+    } catch (error) {
+      if (opts.swallowDecodeError) {
+        validText = false;
+        return;
+      }
+      throw error;
+    }
+    consume(decoded, final);
+  };
+  while (used < size) {
+    const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - used), used);
+    if (!n) {
+      throw new Error(opts.truncatedError);
+    }
+    const chunk = buffer.subarray(0, n);
+    hash.update(chunk);
+    opts.sink?.write(chunk);
+    used += n;
+    decode(chunk);
+  }
+  decode(undefined, true);
+  return { sha256: hash.digest("hex"), line, validText };
+}
+
 export function evidencePassageReader(
   e: Omit<Evidence, "sha256"> & { sha256: string | null },
   previewChars: number,
@@ -73,87 +157,43 @@ export function evidencePassageReader(
   ) {
     throw new Error("Invalid evidence line range");
   }
-  const textual =
-    ranged ||
-    (e.mediaType ?? "").startsWith("text/") ||
-    /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
-    /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path);
+  const textual = isTextualEvidence(e);
   return (fd: number, size: number) => {
     if (e.size !== undefined && e.size !== size) {
       throw new Error("Evidence hash or size does not match");
     }
     sink?.start(size);
-    const hash = createHash("sha256"),
-      buffer = Buffer.alloc(65536);
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    let used = 0,
-      line = 1,
-      excerpt = "",
+    let excerpt = "",
       previewComplete = previewChars === 0,
       excerptChars = 0,
       tail = "",
-      found = !e.quote,
-      validText = true,
-      pendingCR = "";
-    const collect = (s: string) => {
-      if (e.start_line !== undefined && (line < e.start_line || line > e.end_line!)) {
-        return;
-      }
-      excerptChars += s.length;
-      if (!previewComplete) {
-        const piece = truncateUtf16Safe(s, previewChars - excerpt.length);
-        excerpt += piece;
-        previewComplete = piece.length < s.length || excerpt.length === previewChars;
-      }
-      if (e.quote && !found) {
-        const part = tail + s;
-        found = part.includes(e.quote);
-        tail = part.slice(-e.quote.length);
-      }
-    };
-    const text = (input: string, final = false) => {
-      let value = pendingCR + input;
-      pendingCR = "";
-      if (!final && value.endsWith("\r")) {
-        pendingCR = "\r";
-        value = value.slice(0, -1);
-      }
-      const parts = value.replace(/\r\n/g, "\n").split("\n");
-      for (let i = 0; i < parts.length; i++) {
-        collect(parts[i]!);
-        if (i < parts.length - 1) {
-          if (e.end_line === undefined || line < e.end_line) {
-            collect("\n");
-          }
-          line++;
+      found = !e.quote;
+    const { sha256, line, validText } = streamEvidenceFile(fd, size, {
+      decodeText: textual,
+      endLine: e.end_line ?? null,
+      truncatedError: "Evidence truncated",
+      swallowDecodeError: true,
+      sink,
+      onText: (s, currentLine) => {
+        if (
+          e.start_line !== undefined &&
+          (currentLine < e.start_line || currentLine > e.end_line!)
+        ) {
+          return;
         }
-      }
-    };
-    while (used < size) {
-      const n = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - used), used);
-      if (!n) {
-        throw new Error("Evidence truncated");
-      }
-      const chunk = buffer.subarray(0, n);
-      hash.update(chunk);
-      sink?.write(chunk);
-      used += n;
-      if (textual && validText) {
-        try {
-          text(decoder.decode(chunk, { stream: true }));
-        } catch {
-          validText = false;
+        excerptChars += s.length;
+        if (!previewComplete) {
+          const piece = truncateUtf16Safe(s, previewChars - excerpt.length);
+          excerpt += piece;
+          previewComplete = piece.length < s.length || excerpt.length === previewChars;
         }
-      }
-    }
-    if (textual && validText) {
-      try {
-        text(decoder.decode(), true);
-      } catch {
-        validText = false;
-      }
-    }
-    const sha256 = hash.digest("hex");
+        if (e.quote && !found) {
+          const part = tail + s;
+          found = part.includes(e.quote);
+          tail = part.slice(-e.quote.length);
+        }
+      },
+    });
     if (e.sha256 !== null && sha256 !== e.sha256) {
       throw new Error("Evidence hash or size does not match");
     }
@@ -188,13 +228,6 @@ function readBufferedFile(fd: number, size: number): LoadedEvidence {
   }
   return { size, sha256: createHash("sha256").update(bytes).digest("hex"), bytes };
 }
-const isTextual = (e: Evidence) =>
-  e.start_line !== undefined ||
-  e.end_line !== undefined ||
-  (e.mediaType ?? "").startsWith("text/") ||
-  /(?:json|xml|yaml|javascript)/.test(e.mediaType ?? "") ||
-  /\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(e.filename ?? e.path);
-
 const DETERMINISTIC =
   /does not match|Invalid evidence line range|must be within artifacts|Unsafe evidence file|Evidence truncated/;
 
@@ -321,7 +354,7 @@ export class EvidenceInspector {
     if (file.sha256 !== e.sha256 || (e.size !== undefined && e.size !== file.size)) {
       throw new Error("Evidence hash or size does not match");
     }
-    if (!isTextual(e)) {
+    if (!isTextualEvidence(e)) {
       if (e.quote) {
         throw new Error("Evidence locator does not match");
       }

@@ -169,13 +169,6 @@ function requestDriveApi<T>(params: {
   });
 }
 
-function assertDriveApiSuccess<T extends { code: number; msg?: string }>(response: T): T {
-  if (response.code !== 0) {
-    throw new Error(response.msg ?? "Feishu Drive API request failed");
-  }
-  return response;
-}
-
 function normalizeCommentReply(reply: FeishuDriveCommentReply) {
   return {
     reply_id: reply.reply_id,
@@ -300,16 +293,16 @@ async function getRootFileInfo(client: Lark.Client, fileToken: string) {
 }
 
 async function createFolder(client: Lark.Client, name: string, folderToken?: string) {
-  const parentToken =
-    folderToken && folderToken !== "0"
-      ? folderToken
-      : assertDriveApiSuccess(
-          await requestDriveApi<FeishuExplorerRootFolderMetaResponse>({
-            client,
-            method: "GET",
-            url: "/open-apis/drive/explorer/v2/root_folder/meta",
-          }),
-        ).data.token;
+  let parentToken = folderToken;
+  if (!parentToken || parentToken === "0") {
+    const rootRes = await requestDriveApi<FeishuExplorerRootFolderMetaResponse>({
+      client,
+      method: "GET",
+      url: "/open-apis/drive/explorer/v2/root_folder/meta",
+    });
+    assertFeishuApiSuccess(rootRes);
+    parentToken = rootRes.data.token;
+  }
 
   const res = await client.drive.file.createFolder({
     data: {
@@ -338,20 +331,19 @@ async function addComment(
   if (blockId && params.file_type !== "docx") {
     throw new Error("block_id is only supported for docx comments");
   }
-  const response = assertDriveApiSuccess(
-    await withFeishuMessageDispatch(() =>
-      requestDriveApi<FeishuDriveApiResponse<Record<string, unknown>>>({
-        client,
-        method: "POST",
-        url: `/open-apis/drive/v1/files/${encodeURIComponent(params.file_token)}/new_comments`,
-        data: {
-          file_type: params.file_type,
-          reply_elements: [{ type: "text", text: params.content }],
-          ...(blockId ? { anchor: { block_id: blockId } } : {}),
-        },
-      }),
-    ),
+  const response = await withFeishuMessageDispatch(() =>
+    requestDriveApi<FeishuDriveApiResponse<Record<string, unknown>>>({
+      client,
+      method: "POST",
+      url: `/open-apis/drive/v1/files/${encodeURIComponent(params.file_token)}/new_comments`,
+      data: {
+        file_type: params.file_type,
+        reply_elements: [{ type: "text", text: params.content }],
+        ...(blockId ? { anchor: { block_id: blockId } } : {}),
+      },
+    }),
   );
+  assertFeishuApiSuccess(response);
   return {
     success: true,
     ...response.data,
@@ -378,21 +370,20 @@ export async function deliverCommentThreadText(
   let isWholeComment = params.is_whole_comment;
   if (isWholeComment === undefined) {
     try {
-      const response = assertDriveApiSuccess(
-        await requestDriveApi<FeishuDriveListCommentsResponse>({
-          client,
-          method: "POST",
-          url:
-            `/open-apis/drive/v1/files/${encodeURIComponent(params.file_token)}/comments/batch_query` +
-            encodeQuery({
-              file_type: params.file_type,
-              user_id_type: "open_id",
-            }),
-          data: {
-            comment_ids: [params.comment_id],
-          },
-        }),
-      );
+      const response = await requestDriveApi<FeishuDriveListCommentsResponse>({
+        client,
+        method: "POST",
+        url:
+          `/open-apis/drive/v1/files/${encodeURIComponent(params.file_token)}/comments/batch_query` +
+          encodeQuery({
+            file_type: params.file_type,
+            user_id_type: "open_id",
+          }),
+        data: {
+          comment_ids: [params.comment_id],
+        },
+      });
+      assertFeishuApiSuccess(response);
       const comment = response.data?.items?.find(
         (item) => item.comment_id?.trim() === params.comment_id,
       );
@@ -591,22 +582,21 @@ export function registerFeishuDriveTools(api: OpenClawPluginApi) {
             const url = isReplies
               ? `${filePath}/${encodeURIComponent(resolved.comment_id)}/replies`
               : filePath;
-            const response = assertDriveApiSuccess(
-              await requestDriveApi<
-                FeishuDriveListCommentsResponse | FeishuDriveListRepliesResponse
-              >({
-                client,
-                method: "GET",
-                url:
-                  url +
-                  encodeQuery({
-                    file_type: resolved.file_type,
-                    page_size: normalizeCommentPageSize(resolved.page_size),
-                    page_token: resolved.page_token,
-                    user_id_type: "open_id",
-                  }),
-              }),
-            );
+            const response = await requestDriveApi<
+              FeishuDriveListCommentsResponse | FeishuDriveListRepliesResponse
+            >({
+              client,
+              method: "GET",
+              url:
+                url +
+                encodeQuery({
+                  file_type: resolved.file_type,
+                  page_size: normalizeCommentPageSize(resolved.page_size),
+                  page_token: resolved.page_token,
+                  user_id_type: "open_id",
+                }),
+            });
+            assertFeishuApiSuccess(response);
             return jsonResult({
               has_more: response.data?.has_more ?? false,
               page_token: response.data?.page_token,

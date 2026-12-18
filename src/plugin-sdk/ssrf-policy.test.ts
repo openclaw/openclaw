@@ -16,6 +16,10 @@ import {
   ssrfPolicyFromAllowPrivateNetwork,
   ssrfPolicyFromPrivateNetworkOptIn,
 } from "./ssrf-policy.js";
+import {
+  endpointTargetsPrivateNetwork,
+  validateSelfHostedOrStrictHttpBaseUrl,
+} from "./ssrf-runtime-internal.js";
 
 function createLookupFn(addresses: Array<{ address: string; family: number }>): LookupFn {
   return vi.fn(async (_hostname: string, options?: unknown) => {
@@ -102,6 +106,65 @@ describe("assertHttpUrlTargetsPrivateNetwork", () => {
 
     const serialized = JSON.stringify(error, Object.getOwnPropertyNames(error));
     expect(serialized).not.toMatch(/matrix-user|matrix-fixture/);
+  });
+});
+
+describe("endpointTargetsPrivateNetwork and validateSelfHostedOrStrictHttpBaseUrl", () => {
+  it("classifies private vs public HTTPS endpoints and maps DNS errors via onDnsError", async () => {
+    await expect(
+      endpointTargetsPrivateNetwork(new URL("https://internal.example"), {
+        lookupFn: createLookupFn([{ address: "10.0.0.8", family: 4 }]),
+      }),
+    ).resolves.toBe(true);
+    await expect(
+      endpointTargetsPrivateNetwork(new URL("https://public.example"), {
+        lookupFn: createLookupFn([{ address: "93.184.216.34", family: 4 }]),
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      endpointTargetsPrivateNetwork(new URL("https://missing.invalid"), {
+        lookupFn: (async () => {
+          throw new Error("ENOTFOUND");
+        }) as unknown as LookupFn,
+        onDnsError: () => {
+          throw new Error("custom dns failure");
+        },
+      }),
+    ).rejects.toThrow("custom dns failure");
+  });
+
+  it("validates self-hosted HTTP/HTTPS and strict public HTTPS base URLs", async () => {
+    await expect(
+      validateSelfHostedOrStrictHttpBaseUrl("not-a-url", { providerLabel: "Test Search" }),
+    ).rejects.toThrow("Test Search base URL must be a valid http:// or https:// URL.");
+    await expect(
+      validateSelfHostedOrStrictHttpBaseUrl("ftp://example.com", { providerLabel: "Test Search" }),
+    ).rejects.toThrow("Test Search base URL must use http:// or https://.");
+    await expect(
+      validateSelfHostedOrStrictHttpBaseUrl("http://public.example", {
+        providerLabel: "Test Search",
+        lookupFn: createLookupFn([{ address: "93.184.216.34", family: 4 }]),
+      }),
+    ).rejects.toThrow(
+      "Test Search HTTP base URL must target a trusted private or loopback host. Use https:// for public hosts.",
+    );
+    await expect(
+      validateSelfHostedOrStrictHttpBaseUrl("http://127.0.0.1:8080", {
+        providerLabel: "Test Search",
+      }),
+    ).resolves.toBe("selfHosted");
+    await expect(
+      validateSelfHostedOrStrictHttpBaseUrl("https://api.example.com", {
+        providerLabel: "Test Search",
+        lookupFn: createLookupFn([{ address: "93.184.216.34", family: 4 }]),
+      }),
+    ).resolves.toBe("strict");
+    await expect(
+      validateSelfHostedOrStrictHttpBaseUrl("https://internal.example", {
+        providerLabel: "Test Search",
+        lookupFn: createLookupFn([{ address: "10.0.0.8", family: 4 }]),
+      }),
+    ).resolves.toBe("selfHosted");
   });
 });
 

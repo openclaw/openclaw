@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelApprovalKind } from "openclaw/plugin-sdk/approval-handler-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
-import { sleep } from "openclaw/plugin-sdk/runtime-env";
+import { pollJsonFile } from "../polling.js";
 import {
   SLACK_QA_APPROVAL_CHECKPOINT_DEFAULT_TIMEOUT_MS,
   type SlackQaApprovalDecision,
@@ -29,30 +29,6 @@ function resolveSlackApprovalCheckpointConfig(env: NodeJS.ProcessEnv = process.e
     checkpointDir,
     timeoutMs,
   };
-}
-
-async function waitForSlackApprovalCheckpointAck(params: {
-  ackPath: string;
-  timeoutMs: number;
-}): Promise<void> {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < params.timeoutMs) {
-    try {
-      const parsed = JSON.parse(await fs.readFile(params.ackPath, "utf8")) as {
-        error?: unknown;
-      };
-      if (typeof parsed.error === "string" && parsed.error.trim().length > 0) {
-        throw new Error(`Slack approval checkpoint watcher failed: ${parsed.error}`);
-      }
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw error;
-      }
-    }
-    await sleep(500);
-  }
-  throw new Error(`timed out after ${params.timeoutMs}ms waiting for ${params.ackPath}`);
 }
 
 export async function writeSlackApprovalCheckpoint(params: {
@@ -96,8 +72,17 @@ export async function writeSlackApprovalCheckpoint(params: {
       2,
     )}\n`,
   );
-  await waitForSlackApprovalCheckpointAck({
+  await pollJsonFile(
     ackPath,
-    timeoutMs: config.timeoutMs,
-  });
+    config.timeoutMs,
+    500,
+    (raw) => {
+      const parsed = raw as { error?: unknown };
+      if (typeof parsed.error === "string" && parsed.error.trim().length > 0) {
+        throw new Error(`Slack approval checkpoint watcher failed: ${parsed.error}`);
+      }
+      return true;
+    },
+    `timed out after ${config.timeoutMs}ms waiting for ${ackPath}`,
+  );
 }

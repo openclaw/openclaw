@@ -507,7 +507,7 @@ export function compileDynamicConsumerEdges(source, filePath, scriptEntrypoints 
   const redirectedSpecifier = fs
     .readFileSync(transportPath, "utf8")
     .match(/\bspecifier\s*===\s*["']([^"'\r\n]+)["']/u)?.[1];
-  const benchmarkPath = "extensions/team-reports/src/report-run.benchmark.test-support.ts";
+  const benchmarkPath = "extensions/team-reports/src/report-run.benchmark-worker.test-support.ts";
   const fixtureSpecifier = fs
     .readFileSync(benchmarkPath, "utf8")
     .match(/\binstallReportFixtureTransport\(\s*["']([^"'\r\n]+)["']/u)?.[1];

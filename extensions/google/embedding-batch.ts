@@ -12,8 +12,10 @@ import {
   formatBatchErrorDetail,
   readEmbeddingBatchJsonl,
   resolveEmbeddingEndpointUrl,
+  waitForEmbeddingBatch,
   withRemoteHttpResponse,
   type EmbeddingBatchExecutionParams,
+  type EmbeddingBatchStatus,
 } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { sha256Hex as hashText } from "openclaw/plugin-sdk/node-crypto-runtime";
 import {
@@ -291,59 +293,42 @@ export async function runGeminiEmbeddingBatches(
         requests: group.length,
       });
 
-      const wait = params.wait;
-      const debug = params.debug;
-      const waitForBatch = async (): Promise<{ outputFileId: string }> => {
-        const deadline = createProviderOperationDeadline({
-          label: `gemini batch ${batchName}`,
-          timeoutMs,
-        });
-        let current: GeminiBatchOperation | undefined = batchInfo;
-        while (true) {
-          const operation = current
-            ? current
-            : await fetchGeminiBatchStatus({
-                gemini,
-                batchName,
-                signal: AbortSignal.timeout(
-                  resolveProviderOperationTimeoutMs({
-                    deadline,
-                    defaultTimeoutMs: timeoutMs,
-                  }),
-                ),
-              });
-          const state = getGeminiBatchState(operation);
-          if (state === "succeeded") {
-            const outputFileId = getGeminiBatchOutputFileId(operation);
-            if (!outputFileId) {
-              throw new Error(`gemini batch ${batchName} completed without output file`);
-            }
-            return { outputFileId };
-          }
-          if (state === "failed" || state === "cancelled" || state === "expired") {
-            const rawMessage =
-              operation.error?.message ??
-              (operation.error?.code === undefined
-                ? "unknown error"
-                : `code ${operation.error.code}`);
-            throw new Error(
-              `gemini batch ${batchName} ${state}: ${formatBatchErrorDetail(rawMessage) ?? "unknown error"}`,
-            );
-          }
-          if (!wait) {
-            throw new Error(
-              `gemini batch ${batchName} submitted; enable remote.batch.wait to await completion`,
-            );
-          }
-          debug?.(`gemini batch ${batchName} ${state}; waiting up to ${pollIntervalMs}ms`);
-          await waitProviderOperationPollInterval({
-            deadline,
-            pollIntervalMs,
-          });
-          current = undefined;
-        }
+      const toStatus = (op: GeminiBatchOperation): EmbeddingBatchStatus => {
+        const state = getGeminiBatchState(op);
+        const raw =
+          op.error?.message ??
+          (op.error?.code === undefined ? "unknown error" : `code ${op.error.code}`);
+        return {
+          id: batchName,
+          status: state === "succeeded" ? "completed" : state,
+          output_file_id: state === "succeeded" ? getGeminiBatchOutputFileId(op) : undefined,
+          error_file_id:
+            state === "failed" || state === "cancelled" || state === "expired"
+              ? (formatBatchErrorDetail(raw) ?? "unknown error")
+              : undefined,
+        };
       };
-      const completed = await waitForBatch();
+      const deadline = createProviderOperationDeadline({
+        label: `gemini batch ${batchName}`,
+        timeoutMs,
+      });
+      const completed = await waitForEmbeddingBatch({
+        provider: "gemini",
+        batchId: batchName,
+        wait: params.wait,
+        pollIntervalMs,
+        timeoutMs,
+        debug: params.debug,
+        initial: toStatus(batchInfo),
+        fetchStatus: async (signal) =>
+          toStatus(await fetchGeminiBatchStatus({ gemini, batchName, signal })),
+        resolveTimeoutMs: () =>
+          resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: timeoutMs }),
+        waitForPoll: (delayMs) =>
+          waitProviderOperationPollInterval({ deadline, pollIntervalMs: delayMs }),
+        readError: async (detail) => detail,
+        waitDisabledMessage: `gemini batch ${batchName} submitted; enable remote.batch.wait to await completion`,
+      });
 
       const errors: string[] = [];
       const remaining = new Set(group.map((request) => request.custom_id));

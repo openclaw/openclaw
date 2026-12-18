@@ -1,3 +1,4 @@
+import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import { z } from "zod";
 import type {
@@ -79,11 +80,9 @@ export function createDiscordSource(runtime: SourceRuntime): DiscordSource {
         }
         let retries = 0;
         while (true) {
-          let result: Awaited<ReturnType<typeof request>>;
-          try {
-            result = await request(url.toString());
-          } catch {
-            if (retries >= 2) {
+          const result = await request(url.toString()).catch(() => undefined);
+          if (!result || (result.status >= 500 && retries < 2)) {
+            if (!result && retries >= 2) {
               throw new Error(
                 "Discord request failed after retries; check connectivity and API access.",
               );
@@ -93,13 +92,10 @@ export function createDiscordSource(runtime: SourceRuntime): DiscordSource {
           }
           if (result.status === 429) {
             const retry = retrySchema.safeParse(result.data);
-            const headerDelay = Number(result.headers.get("Retry-After"));
-            const seconds = retry.success ? retry.data.retry_after : headerDelay;
-            await sleepWithAbort(Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : 1000);
-            continue;
-          }
-          if (result.status >= 500 && retries < 2) {
-            await sleepWithAbort(1000 * 2 ** retries++);
+            const seconds = retry.success
+              ? retry.data.retry_after
+              : parseRetryAfterHeaderSeconds(result.headers.get("Retry-After"));
+            await sleepWithAbort(seconds && seconds > 0 ? seconds * 1000 : 1000);
             continue;
           }
           if (result.status < 200 || result.status >= 300) {

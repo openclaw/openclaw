@@ -1,14 +1,12 @@
 import { toImageDataUrl } from "openclaw/plugin-sdk/image-generation";
 import {
-  readGeneratedVideoAsset,
-  resolveGeneratedMediaMaxBytes,
+  downloadGeneratedVideoAsset,
+  runAsyncJsonVideoGeneration,
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import {
   assertOkOrThrowHttpError,
-  createProviderOperationDeadline,
   pollProviderOperation,
-  postJsonResponse,
   readProviderJsonObjectResponse,
   resolveProviderOperationTimeoutMs,
   waitProviderOperationPollInterval,
@@ -16,7 +14,6 @@ import {
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   normalizeVideoGenerationDuration,
-  type GeneratedVideoAsset,
   type VideoGenerationProvider,
   type VideoGenerationRequest,
   type VideoGenerationSourceAsset,
@@ -159,18 +156,6 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
       }
 
       const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
-      const { baseUrl, allowPrivateNetwork, headers, dispatcherPolicy } =
-        await resolveOpenRouterGenerationRequestContext({
-          cfg: req.cfg,
-          agentDir: req.agentDir,
-          authStore: req.authStore,
-          capability: "video",
-          jsonContentType: true,
-        });
-      const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs,
-        label: "OpenRouter video generation",
-      });
       const frameImages: OpenRouterFrameImagePart[] = [];
       const inputReferences: OpenRouterImagePart[] = [];
       const frameTypes = new Set<OpenRouterFrameImagePart["frame_type"]>();
@@ -256,123 +241,143 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
         body.callback_url = callbackUrl;
       }
 
-      const submittedPayload = await postJsonResponse({
-        url: `${baseUrl}/videos`,
-        errorLabel: "OpenRouter video generation failed",
-        responseLabel: "OpenRouter video generation",
-        objectResponse: true,
-        readOptions: { malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE },
-        headers,
-        body,
-        timeoutMs: resolveProviderOperationTimeoutMs({
-          deadline,
-          defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-        }),
-        fetchFn: fetch,
-        allowPrivateNetwork,
-        dispatcherPolicy,
-        auditContext: "openrouter-video-submit",
-      });
-
-      const submitted = readOpenRouterVideoResponse(submittedPayload);
-      const jobId = submitted.id;
-      const pollingUrl = submitted.polling_url;
-      if (!jobId || !pollingUrl) {
-        throw new Error("OpenRouter video generation response missing job details");
-      }
-      let completed = submitted;
-      if (!submitted.status || !isOpenRouterVideoJobComplete(submitted)) {
-        const pollDeadline = createProviderOperationDeadline({
-          timeoutMs: resolveProviderOperationTimeoutMs({
-            deadline,
-            defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+      type OpenRouterVideoPayload = ReturnType<typeof readOpenRouterVideoResponse>;
+      const {
+        videos,
+        taskId: jobId,
+        completed,
+      } = await runAsyncJsonVideoGeneration<OpenRouterVideoPayload, OpenRouterVideoPayload>({
+        provider: "openrouter",
+        displayName: "OpenRouter",
+        req,
+        defaultBaseUrl: "https://openrouter.ai/api/v1",
+        resolveHttp: () =>
+          resolveOpenRouterGenerationRequestContext({
+            cfg: req.cfg,
+            agentDir: req.agentDir,
+            authStore: req.authStore,
+            capability: "video",
+            jsonContentType: true,
           }),
-          label: "OpenRouter video generation",
-        });
-        completed = await pollProviderOperation({
-          deadline: pollDeadline,
-          maxAttempts: MAX_POLL_ATTEMPTS,
-          timeoutMessage: "OpenRouter video generation did not finish in time",
-          wait: () =>
-            waitProviderOperationPollInterval({
-              deadline: pollDeadline,
-              pollIntervalMs: POLL_INTERVAL_MS,
-            }),
-          read: async () => {
-            const { response: pollResponse, release: releasePoll } = await fetchOpenRouterVideoGet({
-              url: pollingUrl,
-              baseUrl,
-              headers,
-              timeoutMs: resolveProviderOperationTimeoutMs({
-                deadline: pollDeadline,
-                defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
-              }),
-              allowPrivateNetwork,
-              dispatcherPolicy,
-              auditContext: "openrouter-video-status",
-            });
-            try {
-              await assertOkOrThrowHttpError(
-                pollResponse,
-                "OpenRouter video status request failed",
-              );
-              return readOpenRouterVideoResponse(
-                await readProviderJsonObjectResponse(pollResponse, "OpenRouter video generation", {
-                  malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE,
-                }),
-              );
-            } finally {
-              await releasePoll();
-            }
-          },
-          isComplete: isOpenRouterVideoJobComplete,
-        });
-      }
-      const completedJobId = completed.id ?? jobId;
-      const unsignedUrl = completed.unsigned_urls?.[0];
-      const videoUrl =
-        unsignedUrl ??
-        resolveOpenRouterVideoUrl(
-          `videos/${encodeURIComponent(completedJobId)}/content?index=0`,
-          baseUrl,
-        );
-      const deliveryProtocol = unsignedUrl ? URL.parse(unsignedUrl)?.protocol : undefined;
-      const deliveryUrl =
-        deliveryProtocol === "https:" || deliveryProtocol === "http:" ? unsignedUrl : undefined;
-      const downloadTimeoutMs = resolveProviderOperationTimeoutMs({
-        deadline,
         defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+        pollOperationTimeoutMs: DEFAULT_TIMEOUT_MS,
+        pollIntervalMs: POLL_INTERVAL_MS,
+        maxPollAttempts: MAX_POLL_ATTEMPTS,
+        submitPath: "/videos",
+        body,
+        submitResponseLabel: "OpenRouter video generation",
+        submitAuditContext: "openrouter-video-submit",
+        submitObjectResponse: true,
+        submitReadOptions: { malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE },
+        parseSubmitted: (raw) => readOpenRouterVideoResponse(raw as Record<string, unknown>), // SAFETY: readOpenRouterVideoResponse validates payload shape
+        extractTaskId: (submitted) =>
+          submitted.id && submitted.polling_url ? submitted.id : undefined,
+        missingTaskIdMessage: "OpenRouter video generation response missing job details",
+        isSubmittedComplete: (submitted) =>
+          Boolean(submitted.status && isOpenRouterVideoJobComplete(submitted)),
+        buildPollUrl: (_baseUrl, _taskId, submitted) => submitted.polling_url ?? "",
+        isComplete: isOpenRouterVideoJobComplete,
+        pollCustom: async ({ http, pollDeadline, submitted }) =>
+          await pollProviderOperation({
+            deadline: pollDeadline,
+            maxAttempts: MAX_POLL_ATTEMPTS,
+            timeoutMessage: "OpenRouter video generation did not finish in time",
+            wait: () =>
+              waitProviderOperationPollInterval({
+                deadline: pollDeadline,
+                pollIntervalMs: POLL_INTERVAL_MS,
+              }),
+            read: async () => {
+              const { response: pollResponse, release: releasePoll } =
+                await fetchOpenRouterVideoGet({
+                  url: submitted.polling_url ?? "",
+                  baseUrl: http.baseUrl,
+                  headers: http.headers,
+                  timeoutMs: resolveProviderOperationTimeoutMs({
+                    deadline: pollDeadline,
+                    defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+                  }),
+                  allowPrivateNetwork: http.allowPrivateNetwork,
+                  dispatcherPolicy: http.dispatcherPolicy,
+                  auditContext: "openrouter-video-status",
+                });
+              try {
+                await assertOkOrThrowHttpError(
+                  pollResponse,
+                  "OpenRouter video status request failed",
+                );
+                return readOpenRouterVideoResponse(
+                  await readProviderJsonObjectResponse(
+                    pollResponse,
+                    "OpenRouter video generation",
+                    {
+                      malformedResponseError: OPENROUTER_VIDEO_MALFORMED_RESPONSE,
+                    },
+                  ),
+                );
+              } finally {
+                await releasePoll();
+              }
+            },
+            isComplete: isOpenRouterVideoJobComplete,
+          }),
+        extractVideoUrls: (result, { baseUrl, taskId }) => {
+          const completedJobId = result.id ?? taskId;
+          const unsignedUrl = result.unsigned_urls?.[0];
+          return [
+            unsignedUrl ??
+              resolveOpenRouterVideoUrl(
+                `videos/${encodeURIComponent(completedJobId)}/content?index=0`,
+                baseUrl,
+              ),
+          ];
+        },
+        resolveAssets: async (videoUrls, { maxBytes, http, timeoutMs, completed: result }) => {
+          const videoUrl = videoUrls[0]!;
+          const unsignedUrl = result.unsigned_urls?.[0];
+          const deliveryProtocol = unsignedUrl ? URL.parse(unsignedUrl)?.protocol : undefined;
+          const deliveryUrl =
+            deliveryProtocol === "https:" || deliveryProtocol === "http:" ? unsignedUrl : undefined;
+          const video = await downloadGeneratedVideoAsset({
+            url: videoUrl,
+            timeoutMs,
+            defaultTimeoutMs: DEFAULT_HTTP_TIMEOUT_MS,
+            fetchFn: fetch,
+            provider: "openrouter",
+            label: "OpenRouter generated video download",
+            requestFailedMessage: "OpenRouter generated video download failed",
+            maxBytes,
+            validateBinaryResponse: true,
+            overflowUrl: deliveryUrl,
+            chunkTimeoutMs: 0,
+            fetchResponse: async ({ timeoutMs: resolveDownloadTimeout }) => {
+              const handle = await fetchOpenRouterVideoGet({
+                url: videoUrl,
+                baseUrl: http.baseUrl,
+                headers: http.headers,
+                timeoutMs: resolveDownloadTimeout(),
+                allowPrivateNetwork: http.allowPrivateNetwork,
+                dispatcherPolicy: http.dispatcherPolicy,
+                auditContext: "openrouter-video-download",
+              });
+              try {
+                await assertOkOrThrowHttpError(
+                  handle.response,
+                  "OpenRouter generated video download failed",
+                );
+                return handle;
+              } catch (error) {
+                await handle.release();
+                throw error;
+              }
+            },
+          });
+          return [video];
+        },
       });
-      const maxBytes = resolveGeneratedMediaMaxBytes(req.cfg, "video");
-      const { response: downloadResponse, release: releaseDownload } =
-        await fetchOpenRouterVideoGet({
-          url: videoUrl,
-          baseUrl,
-          headers,
-          timeoutMs: downloadTimeoutMs,
-          allowPrivateNetwork,
-          dispatcherPolicy,
-          auditContext: "openrouter-video-download",
-        });
-      let video: GeneratedVideoAsset;
-      try {
-        await assertOkOrThrowHttpError(
-          downloadResponse,
-          "OpenRouter generated video download failed",
-        );
-        video = await readGeneratedVideoAsset(downloadResponse, {
-          label: "OpenRouter generated video download",
-          maxBytes,
-          validateBinaryResponse: true,
-          overflowUrl: deliveryUrl,
-          readOptions: { chunkTimeoutMs: 0 },
-        });
-      } finally {
-        await releaseDownload();
-      }
 
       return {
-        videos: [video],
+        videos,
         model: completed.model ?? model,
         metadata: {
           jobId,

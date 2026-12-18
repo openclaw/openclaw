@@ -2,15 +2,24 @@ import { maxBytesForKind } from "@openclaw/media-core/constants";
 import { extensionForMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   fetchProviderDownload,
+  resolveProviderOperationTimeoutMs,
   type ProviderOperationDeadline,
   type ProviderOperationTimeoutMs,
 } from "../media-understanding/shared.js";
+import { resolveGeneratedMediaMaxBytes } from "../media/configured-max-bytes.js";
+import {
+  pollProviderOperationJson,
+  postJsonResponse,
+  resolveProviderApiKeyHttpRequestConfig,
+  sanitizeConfiguredModelProviderRequest,
+} from "../plugin-sdk/provider-http.js";
 import type { GeneratedVideoAsset } from "../video-generation/types.js";
 
 type GeneratedVideoResponseHandle = {
@@ -74,6 +83,7 @@ export async function downloadGeneratedVideoAsset(params: {
   index?: number;
   maxBytes?: number;
   validateBinaryResponse?: boolean;
+  overflowUrl?: string;
   chunkTimeoutMs?: number;
   metadata?: Record<string, unknown>;
   dispatcherPolicy?: PinnedDispatcherPolicy;
@@ -103,6 +113,7 @@ export async function downloadGeneratedVideoAsset(params: {
       maxBytes: params.maxBytes,
       index: params.index,
       validateBinaryResponse: params.validateBinaryResponse,
+      overflowUrl: params.overflowUrl,
       readOptions: {
         chunkTimeoutMs: params.chunkTimeoutMs,
         timeoutMs,
@@ -117,4 +128,232 @@ export async function downloadGeneratedVideoAsset(params: {
   } finally {
     await handle.release?.();
   }
+}
+
+type AsyncJsonVideoHttpConfig = Awaited<ReturnType<typeof resolveProviderApiKeyHttpRequestConfig>>;
+
+/** Orchestrate the common Bearer-authenticated async JSON submit, poll, and video download flow. */
+export async function runAsyncJsonVideoGeneration<
+  TSubmitted = Record<string, unknown>,
+  TCompleted = Record<string, unknown>,
+>(params: {
+  provider: string;
+  displayName: string;
+  req: {
+    cfg?: OpenClawConfig;
+    agentDir?: string;
+    authStore?: Parameters<typeof resolveProviderApiKeyHttpRequestConfig>[0]["req"]["authStore"];
+    timeoutMs?: number;
+  };
+  baseUrl?: string;
+  defaultBaseUrl: string;
+  request?: Parameters<typeof sanitizeConfiguredModelProviderRequest>[0];
+  allowPrivateNetwork?: boolean;
+  resolveHttp?: () => Promise<AsyncJsonVideoHttpConfig>;
+  defaultTimeoutMs: number;
+  defaultOperationTimeoutMs?: number;
+  pollOperationTimeoutMs?: number;
+  pollIntervalMs?: number;
+  maxPollAttempts?: number;
+  submitPath: string;
+  body:
+    | Record<string, unknown>
+    | ((ctx: {
+        http: AsyncJsonVideoHttpConfig;
+        request: ReturnType<typeof sanitizeConfiguredModelProviderRequest>;
+        timeoutMs: () => number;
+      }) => Promise<Record<string, unknown>> | Record<string, unknown>);
+  submitErrorLabel?: string;
+  submitResponseLabel?: string;
+  submitAuditContext?: string;
+  submitWithBodyTimeout?: boolean;
+  submitReadWithTimeout?: boolean;
+  submitObjectResponse?: boolean;
+  submitReadOptions?: Parameters<typeof postJsonResponse>[0]["readOptions"];
+  parseSubmitted?: (raw: unknown) => TSubmitted;
+  onSubmitted?: (submitted: TSubmitted) => void;
+  extractTaskId: (submitted: TSubmitted) => string | undefined;
+  missingTaskIdMessage: string;
+  isSubmittedComplete?: (submitted: TSubmitted) => boolean;
+  buildPollUrl: (baseUrl: string, taskId: string, submitted: TSubmitted) => string;
+  pollDeadlineLabel?: (taskId: string) => string;
+  pollTimeoutMessage?: (taskId: string) => string;
+  pollAuditContext?: string;
+  isComplete: (payload: TCompleted) => boolean;
+  getFailureMessage?: (payload: TCompleted) => string | undefined;
+  pollCustom?: (ctx: {
+    http: AsyncJsonVideoHttpConfig;
+    deadline: ProviderOperationDeadline;
+    pollDeadline: ProviderOperationDeadline;
+    submitted: TSubmitted;
+    taskId: string;
+  }) => Promise<TCompleted>;
+  extractVideoUrls: (completed: TCompleted, ctx: { baseUrl: string; taskId: string }) => string[];
+  resolveAssets?: (
+    urls: string[],
+    ctx: {
+      maxBytes: number;
+      http: AsyncJsonVideoHttpConfig;
+      deadline: ProviderOperationDeadline;
+      timeoutMs: () => number;
+      completed: TCompleted;
+      taskId: string;
+    },
+  ) => Promise<GeneratedVideoAsset[]>;
+  downloadWithDispatcherPolicy?: boolean;
+  downloadIncludeSourceUrlMetadata?: boolean;
+  downloadChunkTimeoutMs?: number;
+}): Promise<{
+  videos: GeneratedVideoAsset[];
+  taskId: string;
+  completed: TCompleted;
+  videoUrls: string[];
+}> {
+  const label = `${params.displayName} video generation`;
+  const sanitizedRequest = sanitizeConfiguredModelProviderRequest(params.request);
+  const http = params.resolveHttp
+    ? await params.resolveHttp()
+    : await resolveProviderApiKeyHttpRequestConfig({
+        req: params.req,
+        missingApiKeyMessage: `${params.displayName} API key missing`,
+        baseUrl: params.baseUrl,
+        defaultBaseUrl: params.defaultBaseUrl,
+        provider: params.provider,
+        capability: "video",
+        request: sanitizedRequest,
+        ...(params.allowPrivateNetwork !== undefined
+          ? { allowPrivateNetwork: params.allowPrivateNetwork }
+          : {}),
+      });
+  const deadline = createProviderOperationDeadline({
+    timeoutMs: params.req.timeoutMs ?? params.defaultOperationTimeoutMs,
+    label,
+  });
+  const timeoutMs = createProviderOperationTimeoutResolver({
+    deadline,
+    defaultTimeoutMs: params.defaultTimeoutMs,
+  });
+  const body =
+    typeof params.body === "function"
+      ? await params.body({ http, request: sanitizedRequest, timeoutMs })
+      : params.body;
+  const readOptions =
+    params.submitWithBodyTimeout || params.submitReadWithTimeout || params.submitReadOptions
+      ? {
+          ...params.submitReadOptions,
+          ...(params.submitWithBodyTimeout || params.submitReadWithTimeout ? { timeoutMs } : {}),
+        }
+      : undefined;
+  const postParams = {
+    url: `${http.baseUrl}${params.submitPath}`,
+    headers: http.headers,
+    body,
+    timeoutMs: timeoutMs(),
+    fetchFn: fetch,
+    allowPrivateNetwork: http.allowPrivateNetwork,
+    dispatcherPolicy: http.dispatcherPolicy,
+    errorLabel: params.submitErrorLabel ?? `${label} failed`,
+    ...(params.submitResponseLabel ? { responseLabel: params.submitResponseLabel } : {}),
+    ...(params.submitAuditContext ? { auditContext: params.submitAuditContext } : {}),
+    ...(params.submitWithBodyTimeout
+      ? { errorOptions: { bodyTimeoutMs: timeoutMs, requestHeaders: http.headers } }
+      : {}),
+    ...(readOptions ? { readOptions } : {}),
+  };
+  const rawSubmitted = params.submitObjectResponse
+    ? await postJsonResponse({ ...postParams, objectResponse: true })
+    : await postJsonResponse<TSubmitted>(postParams);
+  // SAFETY: Callers supply the provider response shape and validate extracted task fields below.
+  const submitted = params.parseSubmitted
+    ? params.parseSubmitted(rawSubmitted)
+    : (rawSubmitted as TSubmitted); // SAFETY: omitted parseSubmitted implies raw payload is TSubmitted
+  params.onSubmitted?.(submitted);
+  const taskId = params.extractTaskId(submitted);
+  if (!taskId) {
+    throw new Error(params.missingTaskIdMessage);
+  }
+  let completed: TCompleted;
+  if (params.isSubmittedComplete?.(submitted)) {
+    // SAFETY: isSubmittedComplete narrows synchronous completion responses to TCompleted.
+    completed = submitted as unknown as TCompleted;
+  } else {
+    const pollLabel = params.pollDeadlineLabel?.(taskId) ?? label;
+    const pollDeadline =
+      params.pollOperationTimeoutMs !== undefined
+        ? deadline.deadlineAtMs === undefined
+          ? createProviderOperationDeadline({
+              timeoutMs: params.pollOperationTimeoutMs,
+              label: pollLabel,
+            })
+          : { ...deadline, label: pollLabel }
+        : params.pollDeadlineLabel
+          ? createProviderOperationDeadline({
+              timeoutMs: resolveProviderOperationTimeoutMs({
+                deadline,
+                defaultTimeoutMs: params.defaultTimeoutMs,
+              }),
+              label: pollLabel,
+            })
+          : deadline;
+    completed = params.pollCustom
+      ? await params.pollCustom({ http, deadline, pollDeadline, submitted, taskId })
+      : await pollProviderOperationJson<TCompleted>({
+          url: params.buildPollUrl(http.baseUrl, taskId, submitted),
+          headers: http.headers,
+          deadline: pollDeadline,
+          defaultTimeoutMs: params.defaultTimeoutMs,
+          fetchFn: fetch,
+          maxAttempts: params.maxPollAttempts ?? 120,
+          pollIntervalMs: params.pollIntervalMs ?? 5_000,
+          ssrfPolicy: { allowPrivateNetwork: http.allowPrivateNetwork },
+          dispatcherPolicy: http.dispatcherPolicy,
+          ...(params.pollAuditContext ? { auditContext: params.pollAuditContext } : {}),
+          requestFailedMessage: `${params.displayName} video status request failed`,
+          timeoutMessage:
+            params.pollTimeoutMessage?.(taskId) ?? `${label} task ${taskId} did not finish in time`,
+          isComplete: params.isComplete,
+          ...(params.getFailureMessage ? { getFailureMessage: params.getFailureMessage } : {}),
+        });
+  }
+  const videoUrls = params.extractVideoUrls(completed, { baseUrl: http.baseUrl, taskId });
+  const maxBytes = resolveGeneratedMediaMaxBytes(params.req.cfg, "video");
+  if (params.resolveAssets) {
+    return {
+      videos: await params.resolveAssets(videoUrls, {
+        maxBytes,
+        http,
+        deadline,
+        timeoutMs,
+        completed,
+        taskId,
+      }),
+      taskId,
+      completed,
+      videoUrls,
+    };
+  }
+  const downloadLabel = `${params.displayName} generated video download`;
+  const videos: GeneratedVideoAsset[] = [];
+  for (const [index, url] of videoUrls.entries()) {
+    videos.push(
+      await downloadGeneratedVideoAsset({
+        url,
+        timeoutMs,
+        defaultTimeoutMs: params.defaultTimeoutMs,
+        fetchFn: fetch,
+        provider: params.provider,
+        label: downloadLabel,
+        requestFailedMessage: `${downloadLabel} failed`,
+        index,
+        maxBytes,
+        validateBinaryResponse: true,
+        ...(params.downloadChunkTimeoutMs !== undefined
+          ? { chunkTimeoutMs: params.downloadChunkTimeoutMs }
+          : {}),
+        ...(params.downloadWithDispatcherPolicy ? { dispatcherPolicy: http.dispatcherPolicy } : {}),
+        ...(params.downloadIncludeSourceUrlMetadata ? { metadata: { sourceUrl: url } } : {}),
+      }),
+    );
+  }
+  return { videos, taskId, completed, videoUrls };
 }

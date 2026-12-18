@@ -2,7 +2,7 @@ import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtim
 import { z } from "zod";
 import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
 
-export type OpenAIQuicksilverInboundEvent =
+export type OpenAIQuicksilverInboundEvent = (
   | { kind: "ignored"; eventType: string }
   | { kind: "session-started"; expiresAt?: number }
   | {
@@ -15,7 +15,8 @@ export type OpenAIQuicksilverInboundEvent =
   | { kind: "transcript-done"; role: "user" | "assistant"; text: string }
   | { kind: "delegation"; id: string; prompt?: string }
   | { kind: "error"; fatalAuth: boolean }
-  | { kind: "unknown"; eventType: string };
+  | { kind: "unknown"; eventType: string }
+) & { wireEventType?: string };
 
 const eventEnvelopeSchema = z.object({ type: z.string() });
 const sessionStartedSchema = z
@@ -166,10 +167,11 @@ export function parseOpenAIQuicksilverEvent(
   }
   const eventType = envelope.data.type;
   if (eventType === "error") {
-    return { kind: "error", fatalAuth: isFatalQuicksilverAuthError(decoded) };
+    const fatalAuth = isFatalQuicksilverAuthError(decoded);
+    return { kind: "error", fatalAuth, wireEventType: eventType };
   }
   if (eventType === "session.updated") {
-    return { kind: "ignored", eventType };
+    return { kind: "ignored", eventType, wireEventType: eventType };
   }
   const schema =
     eventType === "session.started"
@@ -179,5 +181,7 @@ export function parseOpenAIQuicksilverEvent(
     return { kind: "unknown", eventType };
   }
   const parsed = schema.safeParse(decoded);
-  return parsed.success ? parsed.data : { kind: "ignored", eventType };
+  return parsed.success
+    ? { ...parsed.data, wireEventType: eventType }
+    : { kind: "ignored", eventType };
 }

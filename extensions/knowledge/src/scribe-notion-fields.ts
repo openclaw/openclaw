@@ -1,5 +1,6 @@
 import { t } from "./i18n/index.js";
 import { choice, el } from "./page-dom.js";
+import { renderScheduleFields, statePatcher } from "./scribe-schedule-fields.js";
 import {
   defaultOptions,
   NOTION_SCHEDULE,
@@ -16,34 +17,22 @@ export function notionFields(changed: () => void, initial = defaultOptions("noti
     coverage: initial.coverage,
     since: initial.since,
   };
-  const set = (patch: Partial<typeof state>) => () => {
-    Object.assign(state, patch);
-    changed();
-  };
-  const often = el("fieldset", undefined, "knowledge-choices");
-  often.append(
-    el("legend", t("knowledge.scribeDialog.howOften")),
-    choice(
-      "radio",
-      "scribe-notion-ongoing",
-      t("knowledge.scribeDialog.keepLearning"),
-      t("knowledge.scribeDialog.notion.ongoingHint"),
-      false,
-      set({ mode: "ongoing" }),
-      true,
-      "scribe-notion-often",
-    ),
-    choice(
-      "radio",
-      "scribe-notion-once",
-      t("knowledge.scribeDialog.once"),
-      t("knowledge.scribeDialog.notion.onceHint"),
-      false,
-      set({ mode: "once" }),
-      false,
-      "scribe-notion-often",
-    ),
-  );
+  const set = statePatcher(state, changed);
+  const { often, since } = renderScheduleFields({
+    localized: true,
+    group: "scribe-notion-often",
+    ongoingId: "scribe-notion-ongoing",
+    onceId: "scribe-notion-once",
+    ongoingHint: t("knowledge.scribeDialog.notion.ongoingHint"),
+    onceHint: t("knowledge.scribeDialog.notion.onceHint"),
+    onMode: (mode) => set({ mode })(),
+    sinceValues: NOTION_SINCE,
+    sinceLabel: (value) => t(`knowledge.scribeDialog.notion.since.${value}`),
+    sinceSelected: state.since,
+    sinceFallback: "7d",
+    sinceNote: t("knowledge.scribeDialog.notion.sinceHint"),
+    onSince: (sinceValue) => set({ since: sinceValue })(),
+  });
   const which = el("fieldset", undefined, "knowledge-choices");
   which.append(
     el("legend", t("knowledge.scribeDialog.notion.which")),
@@ -68,23 +57,6 @@ export function notionFields(changed: () => void, initial = defaultOptions("noti
       state.coverage === "created",
       "scribe-notion-which",
     ),
-  );
-  const since = el("label", undefined, "knowledge-field");
-  const select = el("select", undefined, "scribe-select");
-  for (const value of NOTION_SINCE) {
-    const option = el("option", t(`knowledge.scribeDialog.notion.since.${value}`));
-    option.value = value;
-    option.selected = value === state.since;
-    select.append(option);
-  }
-  select.addEventListener("change", () => {
-    state.since = NOTION_SINCE.find((value) => value === select.value) ?? "7d";
-    changed();
-  });
-  since.append(
-    el("span", t("knowledge.scribeDialog.startingFrom")),
-    select,
-    el("small", t("knowledge.scribeDialog.notion.sinceHint")),
   );
   return {
     nodes: [often, which, since],

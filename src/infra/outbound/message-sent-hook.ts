@@ -54,9 +54,11 @@ export function createMessageSentEmitter(params: {
     });
     if (hasMessageSentHooks) {
       fireAndForgetHook(
-        params.hookRunner!.runMessageSent(
-          toPluginMessageSentEvent(canonical),
-          toPluginMessageContext(canonical),
+        Promise.resolve(
+          params.hookRunner!.runMessageSent(
+            toPluginMessageSentEvent(canonical),
+            toPluginMessageContext(canonical),
+          ),
         ),
         `${params.logPrefix}: message_sent plugin hook failed`,
         warn,
@@ -105,4 +107,40 @@ export function createOutboundMessageSentEmitter(
     }),
     sessionKeyForInternalHooks,
   };
+}
+
+export type EmitChannelMessageSentHookParams = {
+  channel: string;
+  to: string;
+  content: string;
+  success: boolean;
+  error?: string;
+  messageId?: string;
+  accountId?: string | null;
+  /** Optional canonical session key. When set, the internal `message:sent` hook fires too. */
+  sessionKeyForInternalHooks?: string;
+  runId?: string;
+  isGroup?: boolean;
+  groupId?: string;
+  logPrefix?: string;
+};
+
+/** Emits plugin `message_sent` and optional internal `message:sent` hooks for a single channel send. */
+export function emitChannelMessageSentHooks(params: EmitChannelMessageSentHookParams): void {
+  createMessageSentEmitter({
+    hookRunner: getGlobalHookRunner(),
+    channel: params.channel,
+    to: params.to,
+    accountId: params.accountId ?? undefined,
+    sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
+    runId: params.runId,
+    isGroup: params.isGroup,
+    groupId: params.groupId,
+    logPrefix: params.logPrefix ?? params.channel,
+  }).emitMessageSent({
+    content: params.content,
+    success: params.success,
+    error: params.error,
+    messageId: params.messageId,
+  });
 }

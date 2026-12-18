@@ -4,8 +4,9 @@ export {
   formatBatchErrorDetail,
   formatUnavailableBatchError,
   isEmbeddingBatchUnavailableError,
+  readEmbeddingBatchErrorFile,
 } from "./host/batch-error-utils.js";
-export { postJsonWithRetry } from "./host/batch-http.js";
+export { fetchEmbeddingBatchResource, postJsonWithRetry } from "./host/batch-http.js";
 export { readEmbeddingBatchJsonl } from "./host/batch-output.js";
 export {
   EMBEDDING_BATCH_ENDPOINT,

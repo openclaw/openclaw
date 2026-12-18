@@ -202,27 +202,10 @@ function applyClaudeCliFastModeArgs(
   return context.fastMode === true ? [...args, CLAUDE_FAST_MODE_ARG, "on"] : [...args];
 }
 
+const CLAUDE_EFFORT_VALUE_ARGS = new Set([CLAUDE_EFFORT_ARG]);
+
 function stripClaudeEffortArgs(args: readonly string[]): string[] {
-  const normalized: string[] = [];
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i] ?? "";
-    if (arg === CLAUDE_EFFORT_ARG) {
-      const maybeValue = args[i + 1];
-      if (
-        typeof maybeValue === "string" &&
-        maybeValue.trim().length > 0 &&
-        !maybeValue.startsWith("-")
-      ) {
-        i += 1;
-      }
-      continue;
-    }
-    if (arg.startsWith(`${CLAUDE_EFFORT_ARG}=`)) {
-      continue;
-    }
-    normalized.push(arg);
-  }
-  return normalized;
+  return stripClaudeArgs(args, { value: CLAUDE_EFFORT_VALUE_ARGS, requireNonEmptyValue: true });
 }
 
 const CLAUDE_SIDE_QUESTION_VARIADIC_VALUE_ARGS = new Set([
@@ -277,6 +260,7 @@ const CLAUDE_RESTRICTED_BARE_ARGS = new Set([
 ]);
 
 const CLAUDE_SIDE_QUESTION_VALUE_ARGS = new Set([
+  CLAUDE_EFFORT_ARG,
   CLAUDE_PERMISSION_MODE_ARG,
   "--session-id",
   "--resume",
@@ -301,6 +285,7 @@ function stripClaudeArgs(
     bare?: ReadonlySet<string>;
     variadicValue?: ReadonlySet<string>;
     value?: ReadonlySet<string>;
+    requireNonEmptyValue?: boolean;
   },
 ): string[] {
   const normalized: string[] = [];
@@ -322,7 +307,11 @@ function stripClaudeArgs(
     if (policy.value?.has(argName)) {
       if (equalsIndex < 0) {
         const maybeValue = args[i + 1];
-        if (typeof maybeValue === "string" && !maybeValue.startsWith("-")) {
+        if (
+          typeof maybeValue === "string" &&
+          !maybeValue.startsWith("-") &&
+          (!policy.requireNonEmptyValue || maybeValue.trim().length > 0)
+        ) {
           i += 1;
         }
       }
@@ -335,7 +324,7 @@ function stripClaudeArgs(
 
 function resolveClaudeCliSideQuestionExecutionArgs(baseArgs: readonly string[]): string[] {
   return [
-    ...stripClaudeArgs(stripClaudeEffortArgs(baseArgs), {
+    ...stripClaudeArgs(baseArgs, {
       bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
       variadicValue: CLAUDE_SIDE_QUESTION_VARIADIC_VALUE_ARGS,
       value: CLAUDE_SIDE_QUESTION_VALUE_ARGS,

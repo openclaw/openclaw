@@ -1,18 +1,9 @@
 import { toImageDataUrl } from "openclaw/plugin-sdk/image-generation";
 import {
-  downloadGeneratedVideoAsset,
   resolveClosestSize,
-  resolveGeneratedMediaMaxBytes,
+  runAsyncJsonVideoGeneration,
 } from "openclaw/plugin-sdk/media-generation-runtime";
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
-import {
-  createProviderOperationDeadline,
-  createProviderOperationTimeoutResolver,
-  pollProviderOperationJson,
-  postJsonResponse,
-  resolveProviderApiKeyHttpRequestConfig,
-  sanitizeConfiguredModelProviderRequest,
-} from "openclaw/plugin-sdk/provider-http";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type {
   VideoGenerationModeCapabilities,
@@ -147,77 +138,39 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       } else if (videoBaseUrl === ZAI_CODING_GLOBAL_BASE_URL) {
         videoBaseUrl = resolveZaiBaseUrl("global");
       }
-      const { baseUrl, headers, allowPrivateNetwork, dispatcherPolicy } =
-        await resolveProviderApiKeyHttpRequestConfig({
-          req,
-          missingApiKeyMessage: "Z.AI API key missing",
-          baseUrl: videoBaseUrl,
-          defaultBaseUrl: resolveZaiBaseUrl(),
-          provider: "zai",
-          capability: "video",
-          request: sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-        });
-      const deadline = createProviderOperationDeadline({
-        timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        label: "Z.AI video generation",
-      });
-      const timeoutMs = createProviderOperationTimeoutResolver({
-        deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-      });
-      const submitted = await postJsonResponse({
-        url: `${baseUrl}/videos/generations`,
-        headers,
-        body,
-        timeoutMs: timeoutMs(),
-        fetchFn: fetch,
-        allowPrivateNetwork,
-        dispatcherPolicy,
-        errorLabel: "Z.AI video generation failed",
-        responseLabel: "Z.AI video generation",
-        errorOptions: { bodyTimeoutMs: timeoutMs, requestHeaders: headers },
-        readOptions: { timeoutMs },
-        objectResponse: true,
-      });
-      const taskId = normalizeOptionalString(submitted.id);
-      if (!taskId) {
-        throw new Error("Z.AI video generation response missing task id");
-      }
-      const completed = await pollProviderOperationJson<Record<string, unknown>>({
-        url: `${baseUrl}/async-result/${encodeURIComponent(taskId)}`,
-        headers,
-        deadline,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        fetchFn: fetch,
-        ssrfPolicy: { allowPrivateNetwork },
-        dispatcherPolicy,
-        maxAttempts: 120,
-        pollIntervalMs: POLL_INTERVAL_MS,
-        requestFailedMessage: "Z.AI video status request failed",
-        timeoutMessage: `Z.AI video generation task ${taskId} did not finish in time`,
-        isComplete: isTaskComplete,
-      });
-      const output = Array.isArray(completed.video_result) ? completed.video_result[0] : undefined;
-      const videoUrl = isRecord(output) ? normalizeOptionalString(output.url) : undefined;
-      if (!videoUrl) {
-        throw new Error("Z.AI video generation completed without a video URL");
-      }
-      const video = await downloadGeneratedVideoAsset({
-        url: videoUrl,
-        timeoutMs,
-        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
-        fetchFn: fetch,
+      const { videos, taskId, completed, videoUrls } = await runAsyncJsonVideoGeneration({
         provider: "zai",
-        label: "Z.AI generated video download",
-        requestFailedMessage: "Z.AI generated video download failed",
-        maxBytes: resolveGeneratedMediaMaxBytes(req.cfg, "video"),
-        validateBinaryResponse: true,
-        metadata: { sourceUrl: videoUrl },
+        displayName: "Z.AI",
+        req,
+        baseUrl: videoBaseUrl,
+        defaultBaseUrl: resolveZaiBaseUrl(),
+        request: providerConfig?.request,
+        defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
+        defaultOperationTimeoutMs: DEFAULT_TIMEOUT_MS,
+        pollIntervalMs: POLL_INTERVAL_MS,
+        submitPath: "/videos/generations",
+        body,
+        submitResponseLabel: "Z.AI video generation",
+        submitWithBodyTimeout: true,
+        submitObjectResponse: true,
+        extractTaskId: (submitted) => normalizeOptionalString(submitted.id),
+        missingTaskIdMessage: "Z.AI video generation response missing task id",
+        buildPollUrl: (baseUrl, id) => `${baseUrl}/async-result/${encodeURIComponent(id)}`,
+        isComplete: isTaskComplete,
+        extractVideoUrls: (result) => {
+          const output = Array.isArray(result.video_result) ? result.video_result[0] : undefined;
+          const videoUrl = isRecord(output) ? normalizeOptionalString(output.url) : undefined;
+          if (!videoUrl) {
+            throw new Error("Z.AI video generation completed without a video URL");
+          }
+          return [videoUrl];
+        },
+        downloadIncludeSourceUrlMetadata: true,
       });
       return {
-        videos: [video],
+        videos,
         model,
-        metadata: { taskId, status: completed.task_status, videoUrl },
+        metadata: { taskId, status: completed.task_status, videoUrl: videoUrls[0] },
       };
     },
   };

@@ -1,4 +1,5 @@
 import type { WebClient } from "@slack/web-api";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import {
   asOptionalRecord,
   normalizeOptionalString,
@@ -17,6 +18,7 @@ export type SlackAssistantThreadContext = {
 const SLACK_ASSISTANT_THREAD_CONTEXT_METADATA_EVENT = "assistant_thread_context";
 const SLACK_ASSISTANT_CONTEXT_TTL_MS = 24 * 60 * 60 * 1000;
 const SLACK_ASSISTANT_CONTEXT_CLEANUP_INTERVAL_MS = 10 * 60 * 1000;
+const SLACK_ASSISTANT_CONTEXT_MAX_ENTRIES = 5_000;
 
 export function buildSlackAssistantThreadMetadata(
   context: Omit<SlackAssistantThreadContext, "updatedAt">,
@@ -115,10 +117,15 @@ export function createSlackAssistantThreadContextStore(params: { accountId: stri
         }
       }
     }
-    contexts.set(
-      buildContextKey(params.accountId, context.assistantChannelId, context.threadTs, eventScope),
-      { ...context, updatedAt: now },
+    const key = buildContextKey(
+      params.accountId,
+      context.assistantChannelId,
+      context.threadTs,
+      eventScope,
     );
+    contexts.delete(key);
+    contexts.set(key, { ...context, updatedAt: now });
+    pruneMapToMaxSize(contexts, SLACK_ASSISTANT_CONTEXT_MAX_ENTRIES);
   };
 
   return { get, save };

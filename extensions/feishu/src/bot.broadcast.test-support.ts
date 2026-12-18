@@ -8,7 +8,7 @@ import { isControlCommandMessage } from "openclaw/plugin-sdk/command-detection";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, vi } from "vitest";
 import type { ClawdbotConfig, PluginRuntime } from "../runtime-api.js";
-import { feishuGroupNameCache } from "./bot-group-name-state.js";
+import { feishuGroupNameCache } from "./bot-group-name.js";
 import { handleFeishuMessage as handleFeishuMessageImpl } from "./bot.js";
 import {
   createFeishuTestConfig,

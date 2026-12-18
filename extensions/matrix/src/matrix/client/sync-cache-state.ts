@@ -8,7 +8,12 @@ import { sha256Hex as digestText } from "openclaw/plugin-sdk/node-crypto-runtime
 import { asSafeIntegerInRange } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { chunkMatrixStateJson, readMatrixStateChunks } from "../chunked-state.js";
+import {
+  chunkMatrixStateJson,
+  pruneMatrixStateChunks,
+  readMatrixStateChunks,
+  writeMatrixStateChunks,
+} from "../chunked-state.js";
 import { resolveMatrixSqliteStateEnv } from "../sqlite-state.js";
 
 export const MATRIX_SYNC_CACHE_VERSION = 1;
@@ -253,19 +258,17 @@ export async function writeMatrixSyncCacheStateToStore(params: {
         SYNC_CACHE_MAX_CHUNKS,
         "Matrix sync cache exceeds SQLite chunk limit",
       );
-      for (const [index, data] of chunks.entries()) {
-        await store.register(chunkKey(generation, index), { kind: "sync-chunk", index, data });
-      }
-      await store.register(SYNC_CACHE_META_KEY, {
-        ...metadata,
-        generation,
-        chunkCount: chunks.length,
-      });
-    }
-    for (const { key } of entries) {
-      if (key.startsWith(SYNC_CACHE_CHUNK_PREFIX) && !retainedKeys?.has(key)) {
-        await store.delete(key);
-      }
+      const rows = chunks.map((data, index) => ({
+        key: chunkKey(generation, index),
+        value: { kind: "sync-chunk" as const, index, data },
+      }));
+      const meta = {
+        key: SYNC_CACHE_META_KEY,
+        value: { ...metadata, generation, chunkCount: chunks.length },
+      };
+      await writeMatrixStateChunks(store, { chunks: rows, meta }, SYNC_CACHE_CHUNK_PREFIX);
+    } else {
+      await pruneMatrixStateChunks(store, [...retainedKeys], SYNC_CACHE_CHUNK_PREFIX);
     }
   });
 }
@@ -285,11 +288,7 @@ export async function deleteMatrixSyncCacheStateFromStore(params: {
   const { storageRootDir, store } = params;
   return syncCacheOperations.enqueue(path.resolve(storageRootDir), async () => {
     await store.delete(SYNC_CACHE_META_KEY);
-    for (const row of await store.entries()) {
-      if (row.key.startsWith(SYNC_CACHE_CHUNK_PREFIX)) {
-        await store.delete(row.key);
-      }
-    }
+    await pruneMatrixStateChunks(store, [], SYNC_CACHE_CHUNK_PREFIX);
     await fs.rm(resolveLegacySyncCachePath(storageRootDir), { force: true }).catch(() => undefined);
   });
 }

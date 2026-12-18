@@ -47,6 +47,7 @@
   "compiled-subprocess-testing",
   "concurrency-runtime",
   "context-visibility-runtime",
+  "control-ui-translation",
   "conversation-binding-runtime",
   "cron-store-runtime",
   "dangerous-name-runtime",

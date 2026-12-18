@@ -179,11 +179,20 @@ async function notifyPendingPairingRequests(params: { api: OpenClawPluginApi }):
 
   if (subscribers.length > 0) {
     const deliveredOneShots = new Set<string>();
-    for (const request of pending) {
-      if (notifiedRequestIds.has(request.requestId)) {
-        continue;
-      }
-
+    const unnotified = pending.filter((request) => !notifiedRequestIds.has(request.requestId));
+    const send =
+      unnotified.length > 0
+        ? (await params.api.runtime.channel.outbound.loadAdapter("telegram"))?.sendText
+        : undefined;
+    if (unnotified.length > 0 && !send) {
+      params.api.logger.warn(
+        "device-pair: telegram outbound adapter unavailable for pairing notifications",
+      );
+    }
+    if (!send) {
+      return true;
+    }
+    for (const request of unnotified) {
       const label = normalizeOptionalString(request.displayName) || request.deviceId;
       const platform = normalizeOptionalString(request.platform);
       const ip = normalizeOptionalString(request.remoteIp);
@@ -205,14 +214,6 @@ async function notifyPendingPairingRequests(params: { api: OpenClawPluginApi }):
       let delivered = false;
       for (const entry of subscribers) {
         if (deliveredOneShots.has(entry.key)) {
-          continue;
-        }
-        const adapter = await params.api.runtime.channel.outbound.loadAdapter("telegram");
-        const send = adapter?.sendText;
-        if (!send) {
-          params.api.logger.warn(
-            "device-pair: telegram outbound adapter unavailable for pairing notifications",
-          );
           continue;
         }
         const observation = await subscriberStore.observe(entry.key);

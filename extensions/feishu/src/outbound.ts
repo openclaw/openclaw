@@ -280,6 +280,54 @@ async function sendOutboundText(params: {
   return aggregateFeishuSendResult(results.at(-1)!, results);
 }
 
+async function fanoutFeishuParts(
+  ctx: FeishuSendPayloadContext & { payload: FeishuOutboundPayload },
+  opts: {
+    mediaUrls: string[];
+    textChunks: string[];
+    mediaFirst?: boolean;
+    propagateMediaUploadFailure?: boolean;
+    sendVisiblePayload?: (
+      replyToId: string | undefined,
+    ) => ReturnType<NonNullable<ChannelOutboundAdapter["sendText"]>>;
+    unavailableMessage: string;
+  },
+) {
+  const sendMedia: FeishuOutboundSendMedia | undefined = feishuOutbound.sendMedia;
+  const sendText = feishuOutbound.sendText;
+  if (!sendMedia || !sendText) {
+    throw new Error(opts.unavailableMessage);
+  }
+  const nextReplyToId = createFeishuReplyFanout(ctx);
+  let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
+  const runMedia = async () => {
+    for (const mediaUrl of opts.mediaUrls) {
+      lastResult = await sendMedia({
+        ...ctx,
+        text: "",
+        mediaUrl,
+        replyToId: nextReplyToId(),
+        audioAsVoice: ctx.payload.audioAsVoice ?? ctx.audioAsVoice,
+        ...(opts.propagateMediaUploadFailure ? { propagateMediaUploadFailure: true } : {}),
+      });
+    }
+  };
+  const runText = async () => {
+    if (opts.sendVisiblePayload) {
+      lastResult = await opts.sendVisiblePayload(nextReplyToId());
+      await ctx.onDeliveryResult?.(lastResult);
+      return;
+    }
+    for (const chunk of opts.textChunks) {
+      lastResult = await sendText({ ...ctx, text: chunk, replyToId: nextReplyToId() });
+    }
+  };
+  for (const step of opts.mediaFirst ? [runMedia, runText] : [runText, runMedia]) {
+    await step();
+  }
+  return lastResult;
+}
+
 async function sendFeishuFallbackPayload(params: {
   ctx: FeishuSendPayloadContext;
   payload: FeishuOutboundPayload;
@@ -288,45 +336,22 @@ async function sendFeishuFallbackPayload(params: {
   const propagateMediaUploadFailure = readFeishuPropagateMediaUploadFailure(params.payload);
   const ctx = { ...params.ctx, payload: params.payload };
   const mediaUrls = normalizeStringEntries(resolvePayloadMediaUrls(params.payload));
-  const text = params.payload.text ?? "";
-  const textChunks = text ? chunkFeishuMarkdown(text, FEISHU_TEXT_CHUNK_LIMIT) : [];
-  const shouldSeparate =
-    mediaUrls.length > 0 &&
-    (propagateMediaUploadFailure || params.separateMediaAndText === true || textChunks.length > 1);
-  if (!shouldSeparate) {
-    return await sendTextMediaPayload({
-      channel: "feishu",
-      ctx,
-      adapter: feishuOutbound,
-    });
+  const textChunks = params.payload.text
+    ? chunkFeishuMarkdown(params.payload.text, FEISHU_TEXT_CHUNK_LIMIT)
+    : [];
+  if (
+    mediaUrls.length === 0 ||
+    (!propagateMediaUploadFailure && !params.separateMediaAndText && textChunks.length <= 1)
+  ) {
+    return await sendTextMediaPayload({ channel: "feishu", ctx, adapter: feishuOutbound });
   }
-
-  const nextReplyToId = createFeishuReplyFanout(ctx);
-  const sendMedia: FeishuOutboundSendMedia | undefined = feishuOutbound.sendMedia;
-  const sendText = feishuOutbound.sendText;
-  if (!sendMedia || !sendText) {
-    throw new Error("Feishu fallback delivery is not available.");
-  }
-
-  let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
-  for (const mediaUrl of mediaUrls) {
-    lastResult = await sendMedia({
-      ...ctx,
-      text: "",
-      mediaUrl,
-      replyToId: nextReplyToId(),
-      audioAsVoice: params.payload.audioAsVoice ?? ctx.audioAsVoice,
-      ...(propagateMediaUploadFailure ? { propagateMediaUploadFailure: true } : {}),
-    });
-  }
-  for (const chunk of textChunks) {
-    lastResult = await sendText({
-      ...ctx,
-      text: chunk,
-      replyToId: nextReplyToId(),
-    });
-  }
-  return lastResult!;
+  return (await fanoutFeishuParts(ctx, {
+    mediaUrls,
+    textChunks,
+    mediaFirst: true,
+    propagateMediaUploadFailure,
+    unavailableMessage: "Feishu fallback delivery is not available.",
+  }))!;
 }
 
 async function sendFeishuTtsSupplementPayload(params: {
@@ -338,43 +363,22 @@ async function sendFeishuTtsSupplementPayload(params: {
     replyToId: string | undefined,
   ) => ReturnType<NonNullable<ChannelOutboundAdapter["sendText"]>>;
 }) {
-  const sendMedia = feishuOutbound.sendMedia;
-  const sendText = feishuOutbound.sendText;
-  if (!sendMedia || !sendText) {
-    throw new Error("Feishu TTS supplement delivery is not available.");
-  }
-
-  const nextReplyToId = createFeishuReplyFanout(params.ctx);
-  const ctx = { ...params.ctx, payload: params.payload };
-  let lastResult: Awaited<ReturnType<typeof sendText>> | undefined;
-
-  if (params.sendVisiblePayload) {
-    lastResult = await params.sendVisiblePayload(nextReplyToId());
-    await ctx.onDeliveryResult?.(lastResult);
-  } else if (
-    params.hasVisiblePresentationFallback ||
-    params.supplement.visibleTextAlreadyDelivered !== true
-  ) {
-    const text = params.payload.text?.trim() ? params.payload.text : params.supplement.spokenText;
-    for (const chunk of chunkFeishuMarkdown(text, FEISHU_TEXT_CHUNK_LIMIT)) {
-      lastResult = await sendText({
-        ...ctx,
-        text: chunk,
-        replyToId: nextReplyToId(),
-      });
-    }
-  }
-
-  for (const mediaUrl of normalizeStringEntries(resolvePayloadMediaUrls(params.payload))) {
-    lastResult = await sendMedia({
-      ...ctx,
-      text: "",
-      mediaUrl,
-      replyToId: nextReplyToId(),
-      audioAsVoice: params.payload.audioAsVoice ?? ctx.audioAsVoice,
-    });
-  }
-  return lastResult ?? { channel: "feishu", messageId: "" };
+  const shouldSendText =
+    !params.sendVisiblePayload &&
+    (params.hasVisiblePresentationFallback ||
+      params.supplement.visibleTextAlreadyDelivered !== true);
+  const text = params.payload.text?.trim() ? params.payload.text : params.supplement.spokenText;
+  return (
+    (await fanoutFeishuParts(
+      { ...params.ctx, payload: params.payload },
+      {
+        mediaUrls: normalizeStringEntries(resolvePayloadMediaUrls(params.payload)),
+        textChunks: shouldSendText ? chunkFeishuMarkdown(text, FEISHU_TEXT_CHUNK_LIMIT) : [],
+        sendVisiblePayload: params.sendVisiblePayload,
+        unavailableMessage: "Feishu TTS supplement delivery is not available.",
+      },
+    )) ?? { channel: "feishu", messageId: "" }
+  );
 }
 
 function withFeishuOutboundSendContext(adapter: ChannelOutboundAdapter): ChannelOutboundAdapter {

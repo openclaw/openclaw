@@ -71,33 +71,40 @@ export async function maybeCreateDynamicAgent(params: {
 }) {
   const { cfg, runtime, senderOpenId, canCreateForConfig, log } = params;
   const accountId = normalizeAccountId(params.accountId);
+  const agentId = resolveDynamicAgentId(accountId, senderOpenId);
+
+  const checkEligible = async (targetCfg: OpenClawConfig, logWritesDisabled = false) => {
+    if (!hasDefaultDirectRoute(targetCfg, accountId, senderOpenId)) {
+      return null;
+    }
+    const dynamicCfg = resolveDynamicAgentConfig(targetCfg, accountId);
+    if (!dynamicCfg?.enabled) {
+      return null;
+    }
+    if (!resolveChannelConfigWrites({ cfg: targetCfg, channelId: "feishu", accountId })) {
+      if (logWritesDisabled) {
+        log(`feishu: config writes disabled, not creating agent for ${senderOpenId}`);
+      }
+      return null;
+    }
+    const agentExists = Object.hasOwn(targetCfg.agents?.entries ?? {}, agentId);
+    // Legacy unscoped agents are indistinguishable from valid default-account state.
+    // Keep maxAgents as a hard cap instead of auto-rebinding or deleting ambiguous user data.
+    if (!agentExists && isAtDynamicAgentLimit(targetCfg, dynamicCfg)) {
+      log(
+        `feishu: maxAgents limit (${dynamicCfg.maxAgents}) reached, not creating agent for ${senderOpenId}`,
+      );
+      return null;
+    }
+    return (await canCreateForConfig(targetCfg)) ? { dynamicCfg, agentExists } : null;
+  };
 
   if (!hasDefaultDirectRoute(cfg, accountId, senderOpenId)) {
     return { created: false, updatedCfg: cfg };
   }
 
   const currentCfg = runtime.config.current() as OpenClawConfig;
-  if (!hasDefaultDirectRoute(currentCfg, accountId, senderOpenId)) {
-    return { created: false, updatedCfg: currentCfg };
-  }
-
-  const currentDynamicCfg = resolveDynamicAgentConfig(currentCfg, accountId);
-  if (!currentDynamicCfg?.enabled) {
-    return { created: false, updatedCfg: currentCfg };
-  }
-  if (!resolveChannelConfigWrites({ cfg: currentCfg, channelId: "feishu", accountId })) {
-    log(`feishu: config writes disabled, not creating agent for ${senderOpenId}`);
-    return { created: false, updatedCfg: currentCfg };
-  }
-  const agentId = resolveDynamicAgentId(accountId, senderOpenId);
-  const currentAgentExists = Object.hasOwn(currentCfg.agents?.entries ?? {}, agentId);
-  if (!currentAgentExists && isAtDynamicAgentLimit(currentCfg, currentDynamicCfg)) {
-    log(
-      `feishu: maxAgents limit (${currentDynamicCfg.maxAgents}) reached, not creating agent for ${senderOpenId}`,
-    );
-    return { created: false, updatedCfg: currentCfg };
-  }
-  if (!(await canCreateForConfig(currentCfg))) {
+  if (!(await checkEligible(currentCfg, true))) {
     return { created: false, updatedCfg: currentCfg };
   }
 
@@ -107,27 +114,11 @@ export async function maybeCreateDynamicAgent(params: {
       base: "runtime",
       afterWrite: { mode: "auto" },
       mutate: async (draft) => {
-        if (!hasDefaultDirectRoute(draft, accountId, senderOpenId)) {
+        const eligible = await checkEligible(draft);
+        if (!eligible) {
           throw new DynamicAgentMutationSkipped(draft);
         }
-
-        const dynamicCfg = resolveDynamicAgentConfig(draft, accountId);
-        if (
-          !dynamicCfg?.enabled ||
-          !resolveChannelConfigWrites({ cfg: draft, channelId: "feishu", accountId })
-        ) {
-          throw new DynamicAgentMutationSkipped(draft);
-        }
-        const agentExists = Object.hasOwn(draft.agents?.entries ?? {}, agentId);
-        if (!agentExists && isAtDynamicAgentLimit(draft, dynamicCfg)) {
-          log(
-            `feishu: maxAgents limit (${dynamicCfg.maxAgents}) reached, not creating agent for ${senderOpenId}`,
-          );
-          throw new DynamicAgentMutationSkipped(draft);
-        }
-        if (!(await canCreateForConfig(draft))) {
-          throw new DynamicAgentMutationSkipped(draft);
-        }
+        const { dynamicCfg, agentExists } = eligible;
 
         if (!agentExists) {
           const workspaceTemplate =

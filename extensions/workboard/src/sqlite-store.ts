@@ -8,9 +8,10 @@ import {
 import { readSqliteDatabaseWriteTokenForPath } from "openclaw/plugin-sdk/sqlite-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import type { WorkboardPersistence, WorkboardWriteAuthority } from "./persistence-types.js";
-import type {
-  WorkboardSqliteOperations,
-  WorkboardSqliteWorkerOperations,
+import {
+  WORKBOARD_SQLITE_WRITE_OPERATIONS,
+  type WorkboardSqliteOperations,
+  type WorkboardSqliteWorkerOperations,
 } from "./sqlite-store-contract.js";
 import { unwrapWorkboardSqliteResult } from "./sqlite-store-errors.js";
 
@@ -49,8 +50,8 @@ export function createWorkboardSqliteStores(options: {
   async function execute<K extends keyof WorkboardSqliteOperations>(
     type: K,
     input: WorkboardSqliteOperations[K]["input"],
-    writes = false,
   ): Promise<WorkboardSqliteOperations[K]["output"]> {
+    const writes = WORKBOARD_SQLITE_WRITE_OPERATIONS.has(type);
     const authority = writes ? writeAuthority.getStore() : undefined;
     const store = await (worker ??= openWorker());
     const result = unwrapWorkboardSqliteResult(
@@ -87,9 +88,9 @@ export function createWorkboardSqliteStores(options: {
       operations.delete(pending);
     }
   }
-  function bindOperation<K extends keyof WorkboardSqliteOperations>(type: K, writes = false) {
+  function bindOperation<K extends keyof WorkboardSqliteOperations>(type: K) {
     return (...args: WorkboardSqliteOperations[K]["input"]["args"]) =>
-      run(() => execute(type, { args }, writes));
+      run(() => execute(type, { args }));
   }
   return {
     async runWithWriteAuthority(assertCurrent, operation) {
@@ -106,13 +107,13 @@ export function createWorkboardSqliteStores(options: {
     ready,
     readWriteToken: () => readSqliteDatabaseWriteTokenForPath(databasePath),
     cards: {
-      register: bindOperation("cards.register", true),
-      registerIfAbsent: bindOperation("cards.registerIfAbsent", true),
-      registerIfUpdatedAt: bindOperation("cards.registerIfUpdatedAt", true),
-      claimIfOwnerAvailable: bindOperation("cards.claimIfOwnerAvailable", true),
-      deleteIfUpdatedAt: bindOperation("cards.deleteIfUpdatedAt", true),
+      register: bindOperation("cards.register"),
+      registerIfAbsent: bindOperation("cards.registerIfAbsent"),
+      registerIfUpdatedAt: bindOperation("cards.registerIfUpdatedAt"),
+      claimIfOwnerAvailable: bindOperation("cards.claimIfOwnerAvailable"),
+      deleteIfUpdatedAt: bindOperation("cards.deleteIfUpdatedAt"),
       lookup: bindOperation("cards.lookup"),
-      delete: bindOperation("cards.delete", true),
+      delete: bindOperation("cards.delete"),
       entries: bindOperation("cards.entries"),
       findCardIdsByPrefix: bindOperation("cards.findCardIdsByPrefix"),
       listCardStatuses: bindOperation("cards.listCardStatuses"),
@@ -121,28 +122,28 @@ export function createWorkboardSqliteStores(options: {
       hasCards: bindOperation("cards.hasCards"),
     },
     boards: {
-      register: bindOperation("boards.register", true),
+      register: bindOperation("boards.register"),
       lookup: bindOperation("boards.lookup"),
-      delete: bindOperation("boards.delete", true),
+      delete: bindOperation("boards.delete"),
       entries: bindOperation("boards.entries"),
     },
     sessionsBoard: {
       get: bindOperation("sessionsBoard.get"),
-      update: bindOperation("sessionsBoard.update", true),
+      update: bindOperation("sessionsBoard.update"),
       listPlacements: bindOperation("sessionsBoard.listPlacements"),
-      repairPlacements: bindOperation("sessionsBoard.repairPlacements", true),
-      writePlacement: bindOperation("sessionsBoard.writePlacement", true),
+      repairPlacements: bindOperation("sessionsBoard.repairPlacements"),
+      writePlacement: bindOperation("sessionsBoard.writePlacement"),
     },
     subscriptions: {
-      register: bindOperation("subscriptions.register", true),
+      register: bindOperation("subscriptions.register"),
       lookup: bindOperation("subscriptions.lookup"),
-      delete: bindOperation("subscriptions.delete", true),
+      delete: bindOperation("subscriptions.delete"),
       entries: bindOperation("subscriptions.entries"),
     },
     attachments: {
-      register: bindOperation("attachments.register", true),
+      register: bindOperation("attachments.register"),
       lookup: bindOperation("attachments.lookup"),
-      delete: bindOperation("attachments.delete", true),
+      delete: bindOperation("attachments.delete"),
       entries: bindOperation("attachments.entries"),
     },
     close() {

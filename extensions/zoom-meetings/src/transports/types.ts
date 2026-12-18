@@ -1,10 +1,9 @@
-import type { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import type {
+  BrowserMeetingMode,
+  BrowserMeetingPluginTypes,
+} from "openclaw/plugin-sdk/meeting-plugin-entry";
 
-type ZoomMeetingsConfig = ReturnType<
-  ReturnType<typeof MeetingPlatformAdapter.createPluginConfigSchema>["resolveConfig"]
->;
-export type ZoomMeetingsMode = ZoomMeetingsConfig["defaultMode"];
-type ZoomMeetingsTransport = "chrome" | "chrome-node";
+export type ZoomMeetingsMode = BrowserMeetingMode;
 
 export type ZoomMeetingsManualActionReason =
   | "zoom-login-required"
@@ -18,22 +17,11 @@ export type ZoomMeetingsManualActionReason =
   | "zoom-session-conflict"
   | "browser-control-unavailable";
 
-export type ZoomMeetingsSpeechBlockedReason =
-  | ZoomMeetingsManualActionReason
-  | "not-in-call"
-  | "browser-unverified"
-  | "audio-bridge-unavailable"
-  | "zoom-microphone-muted";
-
-type ZoomMeetingsPluginTypes = ReturnType<
-  typeof MeetingPlatformAdapter.pluginTypes<
-    ZoomMeetingsConfig,
-    ZoomMeetingsTransport,
-    ZoomMeetingsMode,
-    ZoomMeetingsManualActionReason,
-    ZoomMeetingsSpeechBlockedReason,
-    { meetingEnded?: boolean }
-  >
+type ZoomMeetingsPluginTypes = BrowserMeetingPluginTypes<
+  ZoomMeetingsManualActionReason,
+  "zoom-microphone-muted",
+  { meetingEnded?: boolean }
 >;
+export type ZoomMeetingsSpeechBlockedReason = ZoomMeetingsPluginTypes["SpeechBlockedReason"];
 export type ZoomMeetingsTranscriptSnapshot = ZoomMeetingsPluginTypes["TranscriptSnapshot"];
 export type ZoomMeetingsChromeHealth = ZoomMeetingsPluginTypes["ChromeHealth"];

@@ -372,7 +372,6 @@ describe("adapter real transport", () => {
         { prompt_tokens: 7, total_tokens: 9 },
         { prompt_tokens: 11, total_tokens: 13 },
         { prompt_tokens: 5, total_tokens: 5 },
-        undefined,
       ];
       const server = await startCopilotServer({
         models: DISCOVERY_MODELS_BODY,
@@ -389,7 +388,12 @@ describe("adapter real transport", () => {
                       { index: 1, embedding: [0, 2] },
                       { index: 0, embedding: [3, 0] },
                     ]
-                  : [{ index: 0, embedding: [3, 4] }],
+                  : server.requests.length === 4
+                    ? [
+                        { index: 0, embedding: [3, 4] },
+                        { index: 1, embedding: [3, 4] },
+                      ]
+                    : [{ index: 0, embedding: [3, 4] }],
               usage: usageResponses[server.requests.length - 2],
             }),
           );
@@ -457,7 +461,6 @@ describe("adapter real transport", () => {
         { method: "POST", url: `${prefix}/embeddings` },
         { method: "POST", url: `${prefix}/embeddings` },
         { method: "POST", url: `${prefix}/embeddings` },
-        { method: "POST", url: `${prefix}/embeddings` },
       ]);
       const authorization = `Bearer ${auth === "custom" ? "explicit-test-token" : "copilot_test_token_abc"}`;
       expect(observed[0]?.headers["accept-encoding"]).toBe("identity");
@@ -470,27 +473,20 @@ describe("adapter real transport", () => {
         });
         expect(headers).not.toHaveProperty("x-private-header");
       }
-      expect(observed.slice(0, 3).map(({ body }) => body)).toEqual([
+      expect(observed.map(({ body }) => body)).toEqual([
         "",
         JSON.stringify({ model: "text-embedding-3-small", input: ["hello"] }),
         JSON.stringify({ model: "text-embedding-3-small", input: ["first", "second"] }),
+        JSON.stringify({ model: "text-embedding-3-small", input: ["first", "second"] }),
       ]);
-      expect(observed.slice(3).map(({ body }) => body)).toEqual(
-        expect.arrayContaining([
-          JSON.stringify({ model: "text-embedding-3-small", input: ["first"] }),
-          JSON.stringify({ model: "text-embedding-3-small", input: ["second"] }),
-        ]),
-      );
       expect(resolveToken).toHaveBeenCalledTimes(auth === "custom" ? 0 : 1);
       expect(authenticate).toHaveBeenCalledTimes(auth === "custom" ? 0 : 1);
-      expect(onUsage).toHaveBeenCalledTimes(4);
-      expect(onUsage.mock.calls.slice(0, 2)).toEqual([
+      expect(onUsage).toHaveBeenCalledTimes(3);
+      expect(onUsage.mock.calls).toEqual([
         [{ promptTokens: 7, totalTokens: 9 }],
         [{ promptTokens: 11, totalTokens: 13 }],
+        [{ promptTokens: 5, totalTokens: 5 }],
       ]);
-      expect(onUsage.mock.calls.slice(2)).toEqual(
-        expect.arrayContaining([[{ promptTokens: 5, totalTokens: 5 }], [undefined]]),
-      );
     },
   );
 });

@@ -8,13 +8,15 @@ import {
   MIGRATION_REASON_MISSING_SOURCE_OR_TARGET,
   MIGRATION_REASON_TARGET_EXISTS,
 } from "openclaw/plugin-sdk/migration";
-import { backupMigrationItemTarget } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  backupMigrationItemTarget,
+  sanitizeMigrationName as sanitizeName,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import { decodeUtf8Input } from "openclaw/plugin-sdk/runtime-doctor-migrations";
-import { readRegularFile } from "openclaw/plugin-sdk/security-runtime";
+import { pathExists as exists, readRegularFile } from "openclaw/plugin-sdk/security-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { exists, sanitizeName } from "./helpers.js";
 import type { ClaudeSource } from "./source.js";
 
 type PlannedSkill = {

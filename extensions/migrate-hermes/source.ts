@@ -1,6 +1,14 @@
 import path from "node:path";
 import { isPathInside } from "openclaw/plugin-sdk/file-access-runtime";
-import { exists, isDirectory, readText, resolveHomePath } from "./helpers.js";
+import {
+  isMigrationDirectory,
+  resolveMigrationHomePath as resolveHomePath,
+} from "openclaw/plugin-sdk/migration-runtime";
+import { pathExists as exists } from "openclaw/plugin-sdk/security-runtime";
+import { readText } from "./helpers.js";
+
+const isDirectory = (dirPath: string) =>
+  isMigrationDirectory(dirPath, { rethrowUnexpectedErrors: true });
 
 export type HermesSource = {
   root: string;

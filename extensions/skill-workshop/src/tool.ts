@@ -38,7 +38,6 @@ import { skillWriteAdvisories } from "./skill-lint.js";
 import { resolveWorkshopSkillsDir } from "./skills-root.js";
 import { SkillWorkshopToolSchema } from "./tool-schema.js";
 
-const readToolStringParam = readStringParam;
 const asToolParamsRecord = (value: unknown): Record<string, unknown> =>
   isRecord(value) ? value : {};
 
@@ -97,7 +96,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
   const skillsRoot = resolveWorkshopSkillsDir(options.config, options.agentId);
 
   const execute = async (params: Record<string, unknown>, signal?: AbortSignal) => {
-    const action = readToolStringParam(params, "action", { required: true });
+    const action = readStringParam(params, "action", { required: true });
     const ctx: WorkshopMutationContext = {
       ...baseCtx,
       assertLive: () => {
@@ -152,10 +151,10 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       );
     }
 
-    const draftId = readToolStringParam(params, "draft", { required: action === "discard" });
+    const draftId = readStringParam(params, "draft", { required: action === "discard" });
     if (draftId && (action === "view" || action === "discard")) {
       if (action === "view") {
-        const filePath = readToolStringParam(params, "file_path");
+        const filePath = readStringParam(params, "file_path");
         const view = await viewWorkshopDraft(options.config, options.agentId, draftId, filePath);
         const header = `Draft ${draftId} for skill "${view.draft.skillName}"${view.draft.reason ? ` (${view.draft.reason})` : ""}:`;
         const others = view.draft.files.filter((file) => file !== view.filePath);
@@ -177,10 +176,10 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       return textResult(`Discarded draft ${draftId}.`, { draft: draftId });
     }
 
-    const name = readToolStringParam(params, "name", { required: true });
-    const filePath = readToolStringParam(params, "file_path");
-    const reason = readToolStringParam(params, "reason");
-    const version = readToolStringParam(params, "version");
+    const name = readStringParam(params, "name", { required: true });
+    const filePath = readStringParam(params, "file_path");
+    const reason = readStringParam(params, "reason");
+    const version = readStringParam(params, "version");
 
     if (action === "view") {
       const view = await viewWorkshopSkill(
@@ -211,7 +210,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
       const savedId = await runMutation(() =>
         saveWorkshopDraft(options.config, options.agentId, {
           name,
-          content: readToolStringParam(params, "content", { required: true, trim: false }),
+          content: readStringParam(params, "content", { required: true, trim: false }),
           ...(reason ? { reason } : {}),
           assertLive: ctx.assertLive,
         }),
@@ -251,7 +250,7 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
     let verb: string;
     switch (action) {
       case "create": {
-        const content = readToolStringParam(params, "content", { required: true, trim: false });
+        const content = readStringParam(params, "content", { required: true, trim: false });
         written = content;
         change = await runMutation(() =>
           createWorkshopSkill(ctx, {
@@ -268,9 +267,8 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         change = await runMutation(() =>
           patchWorkshopSkill(ctx, {
             name,
-            oldText: readToolStringParam(params, "old_text", { required: true, trim: false }),
-            newText:
-              readToolStringParam(params, "new_text", { trim: false, allowEmpty: true }) ?? "",
+            oldText: readStringParam(params, "old_text", { required: true, trim: false }),
+            newText: readStringParam(params, "new_text", { trim: false, allowEmpty: true }) ?? "",
             ...(filePath ? { filePath } : {}),
             ...(reason ? { summary: reason } : {}),
           }),
@@ -278,12 +276,12 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         verb = "Patched";
         break;
       case "write_file": {
-        const content = readToolStringParam(params, "content", { required: true, trim: false });
+        const content = readStringParam(params, "content", { required: true, trim: false });
         written = content;
         change = await runMutation(() =>
           writeWorkshopSkillFile(ctx, {
             name,
-            filePath: readToolStringParam(params, "file_path", { required: true }),
+            filePath: readStringParam(params, "file_path", { required: true }),
             content,
             ...(reason ? { summary: reason } : {}),
           }),
@@ -295,14 +293,14 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         change = await runMutation(() =>
           removeWorkshopSkillFile(ctx, {
             name,
-            filePath: readToolStringParam(params, "file_path", { required: true }),
+            filePath: readStringParam(params, "file_path", { required: true }),
             ...(reason ? { summary: reason } : {}),
           }),
         );
         verb = "Updated";
         break;
       case "archive": {
-        const absorbedInto = readToolStringParam(params, "absorbed_into");
+        const absorbedInto = readStringParam(params, "absorbed_into");
         if (options.reviewOf && !absorbedInto && !reason) {
           throw new ToolInputError(
             "archive needs absorbed_into (the live skill that now covers this one) or a reason.",

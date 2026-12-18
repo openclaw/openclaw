@@ -306,6 +306,15 @@ function readConcreteOllamaApiKey(value: unknown): string | undefined {
   return apiKey && !isNonSecretApiKeyMarker(apiKey) ? apiKey : undefined;
 }
 
+function readResolvedOllamaApiKeyValue(
+  value: string | undefined,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  return value === "OLLAMA_API_KEY"
+    ? readConcreteOllamaApiKey(env.OLLAMA_API_KEY)
+    : readConcreteOllamaApiKey(value);
+}
+
 async function resolveAppGuidedOllamaApiKey(
   ctx: ProviderAppGuidedSetupContext,
   provider: ModelProviderConfig | undefined,
@@ -328,10 +337,7 @@ async function resolveAppGuidedOllamaApiKey(
   if (resolved.unresolvedRefReason) {
     return undefined;
   }
-  const value = readOllamaStringValue(resolved.value);
-  return value === "OLLAMA_API_KEY"
-    ? readConcreteOllamaApiKey(ctx.env.OLLAMA_API_KEY)
-    : readConcreteOllamaApiKey(value);
+  return readResolvedOllamaApiKeyValue(readOllamaStringValue(resolved.value), ctx.env);
 }
 
 function readEnvBackedOllamaApiKey(value: unknown, env: NodeJS.ProcessEnv): string | undefined {
@@ -517,30 +523,22 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   const configuredApiKey = configuredProvider?.apiKey;
   const resolved = params.resolveProviderApiKey?.(params.provider);
   const showApiKey = (() => {
-    const explicitEnvApiKey = readEnvBackedOllamaApiKey(configuredApiKey, env);
-    if (explicitEnvApiKey) {
-      return explicitEnvApiKey;
+    const explicitKey =
+      readEnvBackedOllamaApiKey(configuredApiKey, env) ??
+      readConcreteOllamaApiKey(configuredApiKey);
+    if (explicitKey) {
+      return explicitKey;
     }
-    const explicitApiKey = readConcreteOllamaApiKey(configuredApiKey);
-    if (explicitApiKey) {
-      return explicitApiKey;
-    }
-    const resolvedApiKey = readOllamaStringValue(resolved?.apiKey);
     const canUseResolvedDiscovery =
-      allowAmbientEnvFallback || !isOllamaApiKeyMarker(resolvedApiKey);
-    const discoveryApiKey = readConcreteOllamaApiKey(resolved?.discoveryApiKey);
-    if (discoveryApiKey && canUseResolvedDiscovery) {
-      return discoveryApiKey;
-    }
-    const resolvedEnvApiKey = readEnvBackedOllamaApiKey(resolved?.apiKey, env);
-    if (resolvedEnvApiKey && canUseResolvedDiscovery) {
-      return resolvedEnvApiKey;
-    }
-    const apiKey = readConcreteOllamaApiKey(resolved?.apiKey);
-    if (apiKey) {
-      return apiKey;
-    }
-    return allowAmbientEnvFallback ? readConcreteOllamaApiKey(env.OLLAMA_API_KEY) : undefined;
+      allowAmbientEnvFallback || !isOllamaApiKeyMarker(readOllamaStringValue(resolved?.apiKey));
+    return (
+      (canUseResolvedDiscovery
+        ? (readConcreteOllamaApiKey(resolved?.discoveryApiKey) ??
+          readEnvBackedOllamaApiKey(resolved?.apiKey, env))
+        : undefined) ??
+      readConcreteOllamaApiKey(resolved?.apiKey) ??
+      (allowAmbientEnvFallback ? readConcreteOllamaApiKey(env.OLLAMA_API_KEY) : undefined)
+    );
   })();
   if (!isLocalBaseUrl && !showApiKey) {
     return [];
@@ -966,9 +964,7 @@ export default definePluginEntry({
           const configuredSecretRef = coerceSecretRef(providerConfig.apiKey);
           discoveryApiKey = configuredSecretRef
             ? resolvedApiKey
-            : resolvedApiKey === "OLLAMA_API_KEY"
-              ? readConcreteOllamaApiKey(process.env.OLLAMA_API_KEY)
-              : readConcreteOllamaApiKey(resolvedApiKey);
+            : readResolvedOllamaApiKeyValue(resolvedApiKey, process.env);
           if (configuredSecretRef && !discoveryApiKey) {
             return undefined;
           }

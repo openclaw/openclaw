@@ -69,6 +69,7 @@ export {
   sliceUtf16Safe,
   truncateUtf16Safe,
 } from "../utils.js";
+export { expandHomePrefix } from "../infra/home-dir.js";
 export { fetchWithTimeout } from "../utils/fetch-timeout.js";
 export { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
 export { withTimeout };

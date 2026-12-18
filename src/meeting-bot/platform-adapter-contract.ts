@@ -184,9 +184,37 @@ export type MeetingPlatformAdapterOptions<
     DialInParams,
     DialInPlan
   >,
-  "agentConsult" | "browser" | "session"
+  "agentConsult" | "browser" | "session" | "urls"
 > & {
   agentConsult: MeetingPlatformRuntimeMetadata["agentConsult"];
+  urls: Omit<
+    MeetingPlatformAdapter<
+      Session,
+      Mode,
+      Health,
+      Transcript,
+      CreateParams,
+      CreateResult,
+      DialInParams,
+      DialInPlan
+    >["urls"],
+    "buildJoinUrl" | "accountHint" | "isPreferredJoinUrl" | "localeAction"
+  > &
+    Partial<
+      Pick<
+        MeetingPlatformAdapter<
+          Session,
+          Mode,
+          Health,
+          Transcript,
+          CreateParams,
+          CreateResult,
+          DialInParams,
+          DialInPlan
+        >["urls"],
+        "buildJoinUrl" | "accountHint" | "isPreferredJoinUrl" | "localeAction"
+      >
+    >;
   browser: Omit<
     MeetingBrowserAdapter<Mode, Health, Transcript>,
     "captions" | "classifyManualAction" | "parseLeaveResult" | "parseStatus" | "permissionNotes"

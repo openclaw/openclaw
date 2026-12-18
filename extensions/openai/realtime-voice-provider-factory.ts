@@ -36,7 +36,6 @@ import {
   OPENAI_REALTIME_CONFIGURED_API_KEY_REJECTED,
   OPENAI_REALTIME_DEFAULT_MODEL,
   OPENAI_REALTIME_DEFAULT_VOICE,
-  OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   OPENAI_REALTIME_MODELS,
   OPENAI_REALTIME_PLATFORM_AUTH_REQUIRED,
   OPENAI_REALTIME_VOICES,
@@ -50,8 +49,6 @@ import {
   normalizeOpenAIRealtimeVoice,
   normalizeProviderConfig,
   requireOpenAIRealtimePlatformAuth,
-  resolveOpenAIRealtimeAutoResponse,
-  resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimePlatformAuth,
   resolveOpenAIQuicksilverBridgeAuth,
   type OpenAIRealtimeVoiceProviderConfig,
@@ -378,38 +375,19 @@ export function buildOpenAIRealtimeVoiceProvider(
           { type: "api-key", token: auth },
         );
       }
-      const tools = normalizeOpenAIRealtimeTools(req.tools, context.warn);
-      const session: Record<string, unknown> & { model: string } = {
-        type: "realtime",
+      const session = buildOpenAIRealtimeGaSessionPolicy({
+        webrtc: true,
         model,
+        voice,
         instructions: req.instructions,
-        audio: {
-          input: {
-            noise_reduction: { type: "near_field" },
-            turn_detection: {
-              type: "server_vad",
-              create_response: resolveOpenAIRealtimeAutoResponse(),
-              interrupt_response: resolveOpenAIRealtimeInputInterruption(),
-              threshold: req.vadThreshold ?? config.vadThreshold,
-              prefix_padding_ms: req.prefixPaddingMs ?? config.prefixPaddingMs,
-              silence_duration_ms: req.silenceDurationMs ?? config.silenceDurationMs,
-            },
-            transcription: {
-              model: config.inputTranscriptionModel ?? OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
-            },
-          },
-          output: { voice },
-        },
-      };
-      if (tools) {
-        session.tools = tools;
-        session.tool_choice = "auto";
-      }
-      const reasoningEffort =
-        normalizeOptionalString(req.reasoningEffort) ?? config.reasoningEffort;
-      if (reasoningEffort) {
-        session.reasoning = { effort: reasoningEffort };
-      }
+        noiseReduction: { type: "near_field" },
+        inputTranscriptionModel: config.inputTranscriptionModel,
+        vadThreshold: req.vadThreshold ?? config.vadThreshold,
+        prefixPaddingMs: req.prefixPaddingMs ?? config.prefixPaddingMs,
+        silenceDurationMs: req.silenceDurationMs ?? config.silenceDurationMs,
+        tools: normalizeOpenAIRealtimeTools(req.tools, context.warn),
+        reasoningEffort: normalizeOptionalString(req.reasoningEffort) ?? config.reasoningEffort,
+      });
       const auth = await resolveOpenAIRealtimePlatformAuth(authParams, context);
       if (!auth) {
         if (await hasOpenAIRealtimePlatformAuthInputAsync(authParams, context)) {

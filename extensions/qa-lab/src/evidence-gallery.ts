@@ -152,29 +152,41 @@ async function resolveQaEvidenceFile(params: {
   return realEvidencePath;
 }
 
+async function loadValidatedQaEvidenceSummary(params: { evidencePath: string; repoRoot: string }) {
+  const requestedRepoRoot = path.resolve(params.repoRoot);
+  const repoRoot = await fs.realpath(requestedRepoRoot);
+  const evidencePath = await resolveQaEvidenceFile({ inputPath: params.evidencePath, repoRoot });
+  const summary = validateQaEvidenceSummaryJson(
+    JSON.parse(await fs.readFile(evidencePath, "utf8")) as unknown,
+  );
+  return {
+    requestedRepoRoot,
+    repoRoot,
+    evidencePath,
+    evidenceDir: path.dirname(evidencePath),
+    summary,
+  };
+}
+
 export async function resolveQaEvidenceArtifactFile(params: {
   artifactPath: string;
   evidencePath: string;
   repoRoot: string;
 }): Promise<string> {
-  const repoRoot = await fs.realpath(path.resolve(params.repoRoot));
-  const evidencePath = await resolveQaEvidenceFile({ inputPath: params.evidencePath, repoRoot });
+  const { repoRoot, evidencePath, evidenceDir, summary } =
+    await loadValidatedQaEvidenceSummary(params);
   if (!params.artifactPath.trim()) {
     throw new QaEvidenceGalleryError("Artifact path is required.", 400);
   }
-  const summary = validateQaEvidenceSummaryJson(
-    JSON.parse(await fs.readFile(evidencePath, "utf8")) as unknown,
-  );
   const artifactFile = await resolveArtifactFileWithinRoots({
     artifactPath: params.artifactPath,
-    evidenceDir: path.dirname(evidencePath),
+    evidenceDir,
     repoRoot,
   });
   if (!artifactFile) {
     throw new QaEvidenceGalleryError("Evidence artifact not found.", 404);
   }
   const artifacts = await projectQaEvidenceArtifacts({ evidencePath, repoRoot, summary });
-  const evidenceDir = path.dirname(evidencePath);
   const allowedArtifactFiles = new Set<string>();
   for (const entryArtifacts of artifacts) {
     for (const artifact of entryArtifacts) {
@@ -220,8 +232,8 @@ export async function resolveQaEvidenceArtifactFileByIndex(params: {
   evidencePath: string;
   repoRoot: string;
 }): Promise<string> {
-  const repoRoot = await fs.realpath(path.resolve(params.repoRoot));
-  const evidencePath = await resolveQaEvidenceFile({ inputPath: params.evidencePath, repoRoot });
+  const { repoRoot, evidencePath, evidenceDir, summary } =
+    await loadValidatedQaEvidenceSummary(params);
   if (
     !Number.isSafeInteger(params.entryIndex) ||
     params.entryIndex < 0 ||
@@ -230,9 +242,6 @@ export async function resolveQaEvidenceArtifactFileByIndex(params: {
   ) {
     throw new QaEvidenceGalleryError("Evidence artifact index is invalid.", 400);
   }
-  const summary = validateQaEvidenceSummaryJson(
-    JSON.parse(await fs.readFile(evidencePath, "utf8")) as unknown,
-  );
   const artifacts = await projectQaEvidenceArtifacts({ evidencePath, repoRoot, summary });
   const artifact = artifacts[params.entryIndex]?.[params.artifactIndex];
   if (!artifact) {
@@ -240,7 +249,7 @@ export async function resolveQaEvidenceArtifactFileByIndex(params: {
   }
   const artifactFile = await resolveArtifactFileWithinRoots({
     artifactPath: artifact.path,
-    evidenceDir: path.dirname(evidencePath),
+    evidenceDir,
     repoRoot,
   });
   if (!artifactFile) {
@@ -254,15 +263,12 @@ export async function resolveQaEvidenceProducerFile(params: {
   producerFile: string;
   repoRoot: string;
 }): Promise<string> {
-  const repoRoot = await fs.realpath(path.resolve(params.repoRoot));
-  const evidencePath = await resolveQaEvidenceFile({ inputPath: params.evidencePath, repoRoot });
+  const { repoRoot, evidencePath, evidenceDir, summary } =
+    await loadValidatedQaEvidenceSummary(params);
   const producerFile = UX_MATRIX_PRODUCER_FILES.find((file) => file.key === params.producerFile);
   if (!producerFile) {
     throw new QaEvidenceGalleryError("Evidence producer file is unknown.", 400);
   }
-  const summary = validateQaEvidenceSummaryJson(
-    JSON.parse(await fs.readFile(evidencePath, "utf8")) as unknown,
-  );
   const producerRoot = await findUxMatrixProducerRoot({
     evidencePath,
     repoRoot,
@@ -271,7 +277,6 @@ export async function resolveQaEvidenceProducerFile(params: {
   if (!producerRoot) {
     throw new QaEvidenceGalleryError("Evidence producer context not found.", 404);
   }
-  const evidenceDir = path.dirname(evidencePath);
   const producerPath = path.join(producerRoot, producerFile.path);
   const realProducerFile = await resolveContainedFileIfExists(producerPath, [
     repoRoot,
@@ -605,18 +610,11 @@ export async function buildQaEvidenceGalleryModel(params: {
   evidencePath: string;
   repoRoot: string;
 }): Promise<QaEvidenceGalleryModel> {
-  const requestedRepoRoot = path.resolve(params.repoRoot);
-  const repoRoot = await fs.realpath(requestedRepoRoot);
-  const evidencePath = await resolveQaEvidenceFile({
-    inputPath: params.evidencePath,
-    repoRoot,
-  });
+  const { requestedRepoRoot, repoRoot, evidencePath, evidenceDir, summary } =
+    await loadValidatedQaEvidenceSummary(params);
   const hrefEvidencePath = toRepoRelativePath(repoRoot, evidencePath);
   const viewContext = { extraRoots: [requestedRepoRoot], hrefEvidencePath, repoRoot };
   const sanitizeEntryText = (value: string) => sanitizeGalleryText(value, viewContext);
-  const summary = validateQaEvidenceSummaryJson(
-    JSON.parse(await fs.readFile(evidencePath, "utf8")) as unknown,
-  );
   const counts: Record<QaEvidenceStatus, number> = {
     pass: 0,
     fail: 0,
@@ -625,7 +623,6 @@ export async function buildQaEvidenceGalleryModel(params: {
   };
   const effectiveEntries = new Set(getEffectiveQaEvidenceEntries(summary));
   const projectedArtifacts = await projectQaEvidenceArtifacts({ evidencePath, repoRoot, summary });
-  const evidenceDir = path.dirname(evidencePath);
   const artifactTasks = projectedArtifacts.flatMap((entryArtifacts, entryIndex) =>
     entryArtifacts.map((artifact, artifactIndex) => async (): Promise<QaEvidenceArtifactView> => {
       const mediaKind = classifyArtifact(artifact.kind, artifact.path);

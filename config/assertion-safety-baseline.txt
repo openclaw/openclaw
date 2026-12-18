@@ -147,7 +147,6 @@ extensions/copilot/src/event-bridge.ts	1
 extensions/copilot/src/hooks-bridge.ts	1
 extensions/copilot/src/provider-bridge.ts	1
 extensions/copilot/src/sdk-loader.ts	2
-extensions/copilot/src/tool-bridge.ts	2
 extensions/copilot/src/workspace-bootstrap.ts	1
 extensions/cua-computer/src/commands.ts	2
 extensions/cua-computer/src/driver-artifact-verification.ts	1
@@ -157,7 +156,7 @@ extensions/cua-computer/src/mcp-driver-client.ts	2
 extensions/cua-computer/src/window-actions.ts	3
 extensions/deepinfra/provider-models.ts	1
 extensions/deepseek/provider-policy-api.ts	2
-extensions/device-pair/index.ts	5
+extensions/device-pair/index.ts	4
 extensions/diagnostics-otel/src/service-exporter.ts	1
 extensions/diagnostics-otel/src/service-logs.ts	8
 extensions/diagnostics-otel/src/service.ts	1
@@ -239,7 +238,6 @@ extensions/discord/src/voice/receive-recovery.ts	1
 extensions/discord/src/voice/sdk-runtime.ts	1
 extensions/discord/src/voice/segment.ts	1
 extensions/elevenlabs/config-compat.ts	2
-extensions/exa/src/exa-web-search-provider.runtime.ts	1
 extensions/fal/video-generation-provider.ts	3
 extensions/feishu/src/accounts.ts	2
 extensions/feishu/src/bitable.ts	1
@@ -303,7 +301,7 @@ extensions/google/provider-registration.ts	2
 extensions/google/realtime-voice-provider.ts	3
 extensions/google/transport-stream.ts	10
 extensions/google/vertex-adc.ts	3
-extensions/google/video-generation-provider.ts	13
+extensions/google/video-generation-provider.ts	12
 extensions/googlechat/src/approval-card-actions.ts	1
 extensions/googlechat/src/approval-handler.runtime.ts	1
 extensions/googlechat/src/google-auth.runtime.ts	1
@@ -522,10 +520,9 @@ extensions/ollama/src/setup.runtime.ts	1
 extensions/ollama/src/stream-compat.ts	1
 extensions/ollama/src/stream.runtime.ts	2
 extensions/onepassword/index.ts	2
-extensions/openai/embedding-batch.ts	2
+extensions/openai/embedding-batch.ts	1
 extensions/openai/index.ts	1
 extensions/openai/provider-policy-api.ts	2
-extensions/opencode/provider-catalog.ts	2
 extensions/opencode/session-catalog-plugin.ts	1
 extensions/openrouter/music-generation-provider.ts	2
 extensions/openrouter/provider-routing.ts	2
@@ -534,7 +531,6 @@ extensions/openrouter/video-generation-provider.ts	1
 extensions/openrouter/video-model-catalog.ts	1
 extensions/openshell/src/backend.ts	1
 extensions/parallel/src/parallel-free-web-search-provider.runtime.ts	1
-extensions/parallel/src/parallel-web-search-provider.runtime.ts	1
 extensions/pixverse/video-generation-provider.ts	1
 extensions/policy/src/cli.ts	1
 extensions/policy/src/doctor/automatic-repairs.ts	4
@@ -588,7 +584,7 @@ extensions/qa-lab/src/live-transports/shared/live-gateway.runtime.ts	1
 extensions/qa-lab/src/live-transports/shared/live-transport-rtt.ts	1
 extensions/qa-lab/src/live-transports/slack/adapter.runtime.ts	3
 extensions/qa-lab/src/live-transports/slack/scenario-environment.ts	4
-extensions/qa-lab/src/live-transports/slack/slack-live.approval-checkpoint.ts	2
+extensions/qa-lab/src/live-transports/slack/slack-live.approval-checkpoint.ts	1
 extensions/qa-lab/src/live-transports/slack/slack-live.capture.ts	1
 extensions/qa-lab/src/live-transports/slack/slack-live.codex-approval.ts	2
 extensions/qa-lab/src/live-transports/slack/slack-live.config.ts	2
@@ -800,7 +796,6 @@ extensions/voice-call/src/manager/outbound.ts	2
 extensions/voice-call/src/providers/shared/guarded-json-api.ts	2
 extensions/voice-call/src/runtime.ts	1
 extensions/voice-call/src/webhook.ts	5
-extensions/voyage/embedding-batch.ts	1
 extensions/whatsapp/src/account-config.ts	1
 extensions/whatsapp/src/agent-tools-call.ts	1
 extensions/whatsapp/src/agent-tools-login.ts	4
@@ -940,7 +935,6 @@ packages/markdown-core/src/format-capabilities.ts	1
 packages/markdown-core/src/ir.ts	5
 packages/markdown-core/src/reasoning-tag-parser.ts	1
 packages/media-core/src/read-byte-stream-with-limit.ts	1
-packages/memory-host-sdk/src/host/batch-error-utils.ts	1
 packages/memory-host-sdk/src/host/batch-http.ts	2
 packages/memory-host-sdk/src/host/batch-output.ts	1
 packages/memory-host-sdk/src/host/batch-upload.ts	1

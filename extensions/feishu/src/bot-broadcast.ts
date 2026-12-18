@@ -69,17 +69,32 @@ export function createFeishuBroadcastIngressSettlement(params: {
       params.onAdopted?.();
     } catch {}
   };
-  const abandon = async (error: unknown) => {
-    if (terminal) {
-      return;
+  const isLaneSettled = (lane: LaneState) =>
+    Boolean(lane.adopting) ||
+    lane.status === "completed" ||
+    lane.status === "dropped" ||
+    lane.status === "failed";
+  const commitReplayClaim = async (claim?: ChannelReplayClaimHandle) => {
+    try {
+      await claim?.commit();
+    } catch (error) {
+      reportReplayCommitError(error);
     }
-    terminal = { kind: "abandoned", error };
+  };
+  const releaseDroppedReplayClaims = (error: unknown) => {
     params.replayClaim?.release({ error });
     for (const lane of lanes) {
       if (lane.status === "dropped") {
         lane.replayClaim?.release({ error });
       }
     }
+  };
+  const abandon = async (error: unknown) => {
+    if (terminal) {
+      return;
+    }
+    terminal = { kind: "abandoned", error };
+    releaseDroppedReplayClaims(error);
     try {
       await params.lifecycle?.onAbandoned();
     } finally {
@@ -98,28 +113,14 @@ export function createFeishuBroadcastIngressSettlement(params: {
       if (params.lifecycle?.onDropped) {
         await params.lifecycle.onDropped(reason);
         for (const lane of lanes) {
-          if (lane.status !== "dropped") {
-            continue;
-          }
-          try {
-            await lane.replayClaim?.commit();
-          } catch (error) {
-            reportReplayCommitError(error);
+          if (lane.status === "dropped") {
+            await commitReplayClaim(lane.replayClaim);
           }
         }
-        try {
-          await params.replayClaim?.commit();
-        } catch (error) {
-          reportReplayCommitError(error);
-        }
+        await commitReplayClaim(params.replayClaim);
       } else {
         const error = new Error(`feishu-broadcast-${reason}`);
-        params.replayClaim?.release({ error });
-        for (const lane of lanes) {
-          if (lane.status === "dropped") {
-            lane.replayClaim?.release({ error });
-          }
-        }
+        releaseDroppedReplayClaims(error);
         await params.lifecycle?.onAbandoned();
       }
       if ([...lanes].some((lane) => lane.status === "completed")) {
@@ -144,11 +145,7 @@ export function createFeishuBroadcastIngressSettlement(params: {
       beginFinalizing();
       await params.lifecycle?.onAdopted();
       notifyAdopted();
-      try {
-        await params.replayClaim?.commit();
-      } catch (error) {
-        reportReplayCommitError(error);
-      }
+      await commitReplayClaim(params.replayClaim);
     } catch (error) {
       terminal = undefined;
       await abandon(error).catch(() => undefined);
@@ -188,23 +185,13 @@ export function createFeishuBroadcastIngressSettlement(params: {
         lifecycle: {
           abortSignal: params.lifecycle?.abortSignal ?? fallbackAbort.signal,
           onAdopted: async () => {
-            if (
-              terminal ||
-              lane.adopting ||
-              lane.status === "completed" ||
-              lane.status === "dropped" ||
-              lane.status === "failed"
-            ) {
+            if (terminal || isLaneSettled(lane)) {
               return;
             }
             lane.adopting = true;
             try {
               beginFinalizing();
-              try {
-                await lane.replayClaim?.commit();
-              } catch (error) {
-                reportReplayCommitError(error);
-              }
+              await commitReplayClaim(lane.replayClaim);
               lane.status = "completed";
               await maybeSettle();
             } finally {
@@ -225,12 +212,7 @@ export function createFeishuBroadcastIngressSettlement(params: {
           deferredHeartbeatIntervalMs: params.lifecycle?.deferredHeartbeatIntervalMs,
           onAdoptionFinalizing: beginFinalizing,
           onAbandoned: async () => {
-            if (
-              lane.adopting ||
-              lane.status === "completed" ||
-              lane.status === "dropped" ||
-              lane.status === "failed"
-            ) {
+            if (isLaneSettled(lane)) {
               return;
             }
             lane.status = "failed";
@@ -239,12 +221,7 @@ export function createFeishuBroadcastIngressSettlement(params: {
           },
           onDropped: params.lifecycle?.onDropped
             ? async (reason: QueueDropReason) => {
-                if (
-                  lane.adopting ||
-                  lane.status === "completed" ||
-                  lane.status === "dropped" ||
-                  lane.status === "failed"
-                ) {
+                if (isLaneSettled(lane)) {
                   return;
                 }
                 lane.status = "dropped";

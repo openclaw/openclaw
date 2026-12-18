@@ -63,28 +63,6 @@ export const teamsMeetingPageScripts = MeetingPlatformAdapter.createPageScripts(
     return undefined;
   };`,
   selectors: TEAMS_MEETING_SELECTORS,
-  toggleStateFunction: () => `(input) => {
-    const pressed = String(input?.ariaPressed || "").toLowerCase();
-    if (pressed === "true") return "on";
-    if (pressed === "false") return "off";
-    const checked = String(input?.ariaChecked ?? input?.checked ?? "").toLowerCase();
-    if (checked === "true") return "on";
-    if (checked === "false") return "off";
-    const value = String(input?.label || "").toLowerCase().replace(/\\s+/g, " ").trim();
-    if (!value) return undefined;
-    if (input?.kind === "camera") {
-      if (/\\bturn (?:your )?camera off\\b|\\bturn off (?:your )?camera\\b|\\bstop video\\b|\\bdisable (?:your )?(?:camera|video)\\b/.test(value)) return "on";
-      if (/\\bturn (?:your )?camera on\\b|\\bturn on (?:your )?camera\\b|\\bstart video\\b|\\benable (?:your )?(?:camera|video)\\b/.test(value)) return "off";
-      if (/\\b(?:camera|video) (?:is |currently )?(?:off|disabled)\\b/.test(value)) return "off";
-      if (/\\b(?:camera|video) (?:is |currently )?(?:on|enabled)\\b/.test(value)) return "on";
-      return undefined;
-    }
-    if (/^mute$|\\bturn (?:your )?(?:microphone|mic) off\\b|\\bturn off (?:your )?(?:microphone|mic)\\b|\\bmute (?:your )?(?:microphone|mic)\\b|\\bdisable (?:your )?(?:microphone|mic)\\b/.test(value)) return "on";
-    if (/^unmute$|\\bturn (?:your )?(?:microphone|mic) on\\b|\\bturn on (?:your )?(?:microphone|mic)\\b|\\bunmute (?:your )?(?:microphone|mic)\\b|\\benable (?:your )?(?:microphone|mic)\\b/.test(value)) return "off";
-    if (/\\b(?:microphone|mic) (?:is |currently )?(?:off|muted|disabled)\\b/.test(value)) return "off";
-    if (/\\b(?:microphone|mic) (?:is |currently )?(?:on|unmuted|enabled)\\b/.test(value)) return "on";
-    return undefined;
-  }`,
   statusPrelude: teamsMeetingStatusPrelude,
   statusCall: {
     captionEnableSource: `if (!captionsFinalized && canMutateSession && inCall && !captionsEnabledNow) {
@@ -115,18 +93,8 @@ export const teamsMeetingPageScripts = MeetingPlatformAdapter.createPageScripts(
     }`,
   },
   leave: {
-    controlSource: `const first = (list) => {
-    for (const selector of list) {
-      const node = document.querySelector(selector);
-      if (!node) continue;
-      return node.matches?.("button") ? node : node.querySelector?.("button") || node.closest?.("button") || node;
-    }
-    return undefined;
-  };
-  const leave = first(selectors.leave);
-  const confirmation = first(selectors.leaveConfirmation);
-  const postCall = first(selectors.postCall);
-  const currentUrlMatches = Boolean(expectedIdentity && currentIdentity === expectedIdentity);`,
+    controlSource: `const confirmation = first(selectors.leaveConfirmation);
+  const postCall = first(selectors.postCall);`,
     departedMarkerSource: "postCall",
     sessionMatchSource:
       "const sessionMatched = !enforceSessionOwnership || state?.sessionId === expectedSessionId;",

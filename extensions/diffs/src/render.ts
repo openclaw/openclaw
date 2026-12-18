@@ -108,7 +108,8 @@ function buildDiffOptions(options: DiffRenderOptions): DiffViewerOptions {
         border: 0;
         border-radius: 0;
         background: transparent;
-        color: inherit;
+        box-shadow: none;
+        color: var(--oc-diff-toolbar-button-color, rgba(226, 232, 240, 0.74));
         cursor: pointer;
         opacity: 0.6;
         line-height: 0;
@@ -399,11 +400,13 @@ export async function renderDiffDocument(
           monospace;
         background: #05070b;
         color: #f8fafc;
+        --oc-diff-toolbar-button-color: rgba(226, 232, 240, 0.74);
       }
 
       body[data-theme="light"] {
         background: #f3f5f8;
         color: #0f172a;
+        --oc-diff-toolbar-button-color: rgba(15, 23, 42, 0.52);
       }
 
       .oc-frame {

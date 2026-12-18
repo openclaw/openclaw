@@ -21,7 +21,6 @@
 ["extensions/agentsapi/agentsapi-session.test.ts","openclaw/plugin-sdk/ssrf-runtime","c4158bd78d2436e364e9cae0b8bf7b683375c110d09f099c5f1bb97ac4933ab7",1]
 ["extensions/anthropic-vertex/provider-discovery.import-guard.test.ts","./provider-catalog-runtime.js","edd9b6b58969b90e32623819d9aececca508e318f6f8602d1db2a91e8468a8c2",1]
 ["extensions/anthropic-vertex/provider-discovery.import-guard.test.ts","openclaw/plugin-sdk/provider-http","5e74dcae2c2309f6b884f1b5c9bfd58c7a1281c1b1550803ea80e93dc63f3920",1]
-["extensions/anthropic-vertex/region.adc.test.ts","openclaw/plugin-sdk/secret-file-runtime","8d224c410177f5030f3339bb245dce53eb213973ebbba822f4f82fdd198cae0c",1]
 ["extensions/anthropic/cli-version.test.ts","./session-catalog-executable.js","df0635486ef5f54135fef874a92e01c14f8bbeb619b3df5ef6bb49034ccb7932",1]
 ["extensions/anthropic/provider-discovery.test.ts","./cli-auth-seam.js","f5525a5ca82830d70b06b9607572905b0ab551e651c96f5f00b55791af6f6836",1]
 ["extensions/anthropic/session-catalog-desktop.test.ts","./session-catalog-tree-watch.js","fb6614cdb479d5ba570e3c3919b310956b7924ea05e3b8973f01fa5071128583",1]

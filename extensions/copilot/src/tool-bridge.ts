@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { Tool as SdkTool, ToolInvocation, ToolResultObject } from "@microsoft/copilot-sdk";
+import type { Tool as SdkTool, ToolResultObject } from "@microsoft/copilot-sdk";
 import type {
   AnyAgentTool,
   EmbeddedRunAttemptParamsV2,
@@ -374,21 +374,46 @@ function resolveCopilotSpillOwner(input: CopilotToolBridgeInput) {
   return { agentId: input.agentId, sessionId: input.sessionId };
 }
 
-function convertOpenClawToolToSdkTool(
-  sourceTool: AnyAgentTool,
-  input: CopilotToolBridgeInput,
-  scheduleToolExecution: ScheduleToolExecution,
-): SdkTool {
+async function executeBridgedTool<TResult>(params: {
+  input: CopilotToolBridgeInput;
+  sourceTool: AnyAgentTool;
+  toolName: string;
+  toolCallId: string;
+  rawArgs: unknown;
+  signal: AbortSignal | undefined;
+  onUpdate?: Parameters<AnyAgentTool["execute"]>[3];
+  parentToolCallId?: string;
+  mode: "sdk" | "catalog";
+  formatResult: (
+    rawResult: Awaited<ReturnType<AnyAgentTool["execute"]>>,
+    sdk?: Awaited<ReturnType<typeof loadCopilotSdk>>,
+  ) => Promise<{
+    output: TResult;
+    sanitizedResult: unknown;
+    isError: boolean;
+  }>;
+}): Promise<TResult> {
+  const { input, sourceTool, toolName, toolCallId, rawArgs, signal, onUpdate, parentToolCallId } =
+    params;
+  const isSdk = params.mode === "sdk";
   const ownerKey = getPluginToolSideEffectOwnerKey(sourceTool);
   const ownerMutation = ownerKey ? { ownerKey } : undefined;
-  const notifyToolResult = (result: unknown, isError: boolean) => {
+  const startedAt = Date.now();
+  const emitHooks = async (
+    resultPayload: unknown,
+    isError: boolean,
+    completion: CopilotToolCompletion,
+  ) => {
+    if (!isSdk) {
+      input.attemptParams?.onAgentToolResult?.({ toolName, result: resultPayload, isError });
+      await input.onToolCompleted?.(completion);
+      return;
+    }
     try {
-      input.attemptParams.onAgentToolResult?.({ toolName: sourceTool.name, result, isError });
+      input.attemptParams.onAgentToolResult?.({ toolName, result: resultPayload, isError });
     } catch (error) {
       console.warn("[copilot-tool-bridge] onAgentToolResult handler threw; continuing", error);
     }
-  };
-  const notifyToolCompleted = (completion: CopilotToolCompletion) => {
     try {
       void Promise.resolve(input.onToolCompleted?.(completion)).catch((error: unknown) => {
         console.warn("[copilot-tool-bridge] onToolCompleted handler threw; continuing", error);
@@ -397,46 +422,52 @@ function convertOpenClawToolToSdkTool(
       console.warn("[copilot-tool-bridge] onToolCompleted handler threw; continuing", error);
     }
   };
-  const failureResult = (
-    executedArgs: unknown,
-    invocation: ToolInvocation,
-    startedAt: number,
+  const observeTerminal = (
+    result: unknown,
+    args: unknown,
+    executionStarted: boolean,
+    isError: boolean,
+    failureError?: string,
+  ) =>
+    input.attemptParams?.observeToolTerminal?.({
+      toolCallId,
+      toolName,
+      result,
+      arguments: args,
+      executionStarted,
+      outcome: isError ? "failure" : "success",
+      ...(isError ? { failure: { error: failureError ?? "tool returned an error" } } : {}),
+      ...(ownerMutation ? { ownerMutation } : {}),
+    });
+  const recordFailure = async (
+    args: unknown,
     message: string,
     error: unknown,
     executionStarted: boolean,
-  ): ToolResultObject => {
+    alreadyObserved: boolean,
+  ) => {
     const errorMessage = toCopilotToolError(error).message;
-    const terminal = input.attemptParams.observeToolTerminal?.({
-      toolCallId: invocation.toolCallId,
-      toolName: sourceTool.name,
-      result: error,
-      arguments: executedArgs,
-      executionStarted,
-      outcome: "failure",
-      failure: { error: errorMessage },
-      ...(ownerMutation ? { ownerMutation } : {}),
-    });
-    notifyToolResult(
+    const terminal = alreadyObserved
+      ? undefined
+      : observeTerminal(error, args, executionStarted, true, errorMessage);
+    await emitHooks(
       sanitizeToolResult(textResult(message, { status: "failed", error: errorMessage })),
       true,
+      {
+        toolName,
+        toolCallId,
+        ...(isSdk
+          ? { resultContentSource: getInternalToolResultContentSource(error) }
+          : { parentToolCallId }),
+        args: toToolStartArgs(terminal?.executedArguments ?? args),
+        isError: true,
+        error: errorMessage,
+        startedAt,
+      },
     );
-    notifyToolCompleted({
-      toolName: sourceTool.name,
-      toolCallId: invocation.toolCallId,
-      args: toToolStartArgs(terminal?.executedArguments ?? executedArgs),
-      resultContentSource: getInternalToolResultContentSource(error),
-      isError: true,
-      error: errorMessage,
-      startedAt,
-    });
-    return createFailureResult(message, error);
   };
-  const executeOnce = async (
-    args: unknown,
-    invocation: ToolInvocation,
-  ): Promise<ToolResultObject> => {
-    const startedAt = Date.now();
-    let sdk;
+  let sdk: Awaited<ReturnType<typeof loadCopilotSdk>> | undefined;
+  if (isSdk) {
     try {
       sdk = await loadCopilotSdk();
       if (typeof sdk.convertMcpCallToolResult !== "function") {
@@ -445,98 +476,120 @@ function convertOpenClawToolToSdkTool(
         );
       }
     } catch (error) {
-      return failureResult(
-        args,
-        invocation,
-        startedAt,
-        toCopilotToolError(error).message,
-        error,
-        false,
-      );
+      const message = toCopilotToolError(error).message;
+      await recordFailure(rawArgs, message, error, false, false);
+      return createFailureResult(message, error) as TResult; // SAFETY: caller provides matching failure result factory
     }
-    if (input.attemptParams.abortSignal?.aborted) {
+    if (signal?.aborted) {
       const error = new Error("[copilot-tool-bridge] aborted before execution");
-      return failureResult(args, invocation, startedAt, error.message, error, false);
+      await recordFailure(rawArgs, error.message, error, false, false);
+      return createFailureResult(error.message, error) as TResult; // SAFETY: caller provides matching failure result factory
     }
+  }
 
-    let preparedArgs;
-    try {
-      preparedArgs = sourceTool.prepareArguments ? sourceTool.prepareArguments(args) : args;
-    } catch (error: unknown) {
-      return failureResult(
-        args,
-        invocation,
-        startedAt,
-        `[copilot-tool-bridge] prepareArguments failed for tool '${sourceTool.name}': ${toCopilotToolError(error).message}`,
-        error,
-        false,
-      );
-    }
-
-    let rawResult: Awaited<ReturnType<AnyAgentTool["execute"]>>;
-    try {
-      rawResult = await sourceTool.execute(
-        invocation.toolCallId,
-        preparedArgs,
-        input.attemptParams.abortSignal,
-        undefined,
-      );
-    } catch (error: unknown) {
-      return failureResult(
-        preparedArgs,
-        invocation,
-        startedAt,
-        `[copilot-tool-bridge] tool '${sourceTool.name}' failed: ${toCopilotToolError(error).message}`,
-        error,
-        true,
-      );
-    }
-
-    const result = await boundAgentHarnessToolResult(
+  let preparedArgs = rawArgs;
+  let executionStarted = false;
+  let executed = false;
+  let terminalObserved = false;
+  try {
+    preparedArgs = sourceTool.prepareArguments ? sourceTool.prepareArguments(rawArgs) : rawArgs;
+    executionStarted = true;
+    const rawResult = await sourceTool.execute(toolCallId, preparedArgs, signal, onUpdate);
+    executed = true;
+    const { output, sanitizedResult, isError } = await params.formatResult(rawResult, sdk);
+    const extractedError = isError ? extractToolErrorMessage(sanitizedResult) : undefined;
+    const completionError = isSdk
+      ? extractedError
+      : isError
+        ? (extractedError ?? "tool returned an error")
+        : undefined;
+    terminalObserved = true;
+    const terminal = observeTerminal(
       rawResult,
-      input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
-      resolveCopilotSpill(input),
+      preparedArgs,
+      true,
+      isError,
+      extractedError ?? "tool returned an error",
     );
-    const sanitizedResult = sanitizeToolResult(result);
-    const resultIsError = isToolResultError(sanitizedResult);
-    const sdkResult = sdk.convertMcpCallToolResult({
-      content: result.content,
-      isError: resultIsError,
-    });
-    const resultError = resultIsError ? extractToolErrorMessage(sanitizedResult) : undefined;
-    const terminal = input.attemptParams.observeToolTerminal?.({
-      toolCallId: invocation.toolCallId,
-      toolName: sourceTool.name,
-      result: rawResult,
-      arguments: preparedArgs,
-      executionStarted: true,
-      outcome: resultIsError ? "failure" : "success",
-      ...(resultIsError ? { failure: { error: resultError ?? "tool returned an error" } } : {}),
-      ...(ownerMutation ? { ownerMutation } : {}),
-    });
-    notifyToolResult(sanitizedResult, resultIsError);
-    notifyToolCompleted({
-      toolName: sourceTool.name,
-      toolCallId: invocation.toolCallId,
+    await emitHooks(sanitizedResult, isError, {
+      toolName,
+      toolCallId,
+      ...(isSdk
+        ? { resultContentSource: getInternalToolResultContentSource(rawResult) }
+        : { parentToolCallId }),
       args: toToolStartArgs(terminal?.executedArguments ?? preparedArgs),
       result: sanitizedResult,
-      resultContentSource: getInternalToolResultContentSource(rawResult),
-      isError: resultIsError,
-      ...(resultError ? { error: resultError } : {}),
+      isError,
+      ...(completionError ? { error: completionError } : {}),
       ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
       startedAt,
     });
-    return sdkResult;
-  };
+    return output;
+  } catch (error: unknown) {
+    if (isSdk) {
+      if (executed) {
+        throw error;
+      }
+      const errorMessage = toCopilotToolError(error).message;
+      const message = executionStarted
+        ? `[copilot-tool-bridge] tool '${toolName}' failed: ${errorMessage}`
+        : `[copilot-tool-bridge] prepareArguments failed for tool '${toolName}': ${errorMessage}`;
+      await recordFailure(preparedArgs, message, error, executionStarted, false);
+      return createFailureResult(message, error) as TResult; // SAFETY: caller provides matching failure result factory
+    }
+    // Completion hooks can throw after the tool terminal outcome. Do not
+    // rewrite that recorded outcome as a second, contradictory tool failure.
+    await recordFailure(
+      preparedArgs,
+      toCopilotToolError(error).message,
+      error,
+      executionStarted,
+      terminalObserved,
+    );
+    throw error;
+  }
+}
 
+function convertOpenClawToolToSdkTool(
+  sourceTool: AnyAgentTool,
+  input: CopilotToolBridgeInput,
+  scheduleToolExecution: ScheduleToolExecution,
+): SdkTool {
   return {
     description: sourceTool.description,
     defer: sourceTool.catalogMode === "direct-only" ? "never" : undefined,
     handler: (args, invocation) =>
-      scheduleToolExecution(sourceTool.executionMode, () => executeOnce(args, invocation)),
+      scheduleToolExecution(sourceTool.executionMode, () =>
+        executeBridgedTool({
+          input,
+          sourceTool,
+          toolName: sourceTool.name,
+          toolCallId: invocation.toolCallId,
+          rawArgs: args,
+          signal: input.attemptParams.abortSignal,
+          mode: "sdk",
+          formatResult: async (rawResult, loadedSdk) => {
+            const result = await boundAgentHarnessToolResult(
+              rawResult,
+              input.attemptParams.contextTokenBudget ?? input.attemptParams.model?.contextWindow,
+              resolveCopilotSpill(input),
+            );
+            const sanitizedResult = sanitizeToolResult(result);
+            const isError = isToolResultError(sanitizedResult);
+            return {
+              output: (loadedSdk ?? (await loadCopilotSdk())).convertMcpCallToolResult({
+                content: result.content,
+                isError,
+              }),
+              sanitizedResult,
+              isError,
+            };
+          },
+        }),
+      ),
     name: sourceTool.name,
     overridesBuiltInTool: true,
-    parameters: sourceTool.parameters as Record<string, unknown> | undefined,
+    parameters: sourceTool.parameters as Record<string, unknown> | undefined, // SAFETY: JSON schema object passed through to Copilot SDK
     skipPermission: true,
   };
 }
@@ -545,89 +598,25 @@ async function executeCatalogTool(
   input: CopilotToolBridgeInput,
   params: CatalogExecuteParams,
 ): Promise<Awaited<ReturnType<AnyAgentTool["execute"]>>> {
-  const sourceTool = params.tool as AnyAgentTool;
-  const ownerKey = getPluginToolSideEffectOwnerKey(sourceTool);
-  const ownerMutation = ownerKey ? { ownerKey } : undefined;
-  const startedAt = Date.now();
-  let preparedArgs: unknown = params.input;
-  let executionStarted = false;
-  let terminalObserved = false;
-  try {
-    preparedArgs = sourceTool.prepareArguments
-      ? sourceTool.prepareArguments(params.input)
-      : params.input;
-    executionStarted = true;
-    const result = await sourceTool.execute(
-      params.toolCallId,
-      preparedArgs,
-      params.signal ?? input.attemptParams.abortSignal,
-      params.onUpdate,
-    );
-    const sanitizedResult = sanitizeToolResult(result);
-    const isError = isToolResultError(sanitizedResult);
-    const error = isError
-      ? (extractToolErrorMessage(sanitizedResult) ?? "tool returned an error")
-      : undefined;
-    terminalObserved = true;
-    const terminal = input.attemptParams?.observeToolTerminal?.({
-      toolCallId: params.toolCallId,
-      toolName: params.toolName,
-      result,
-      arguments: preparedArgs,
-      executionStarted,
-      outcome: isError ? "failure" : "success",
-      ...(error ? { failure: { error } } : {}),
-      ...(ownerMutation ? { ownerMutation } : {}),
-    });
-    input.attemptParams?.onAgentToolResult?.({
-      toolName: params.toolName,
-      result: sanitizedResult,
-      isError,
-    });
-    await input.onToolCompleted?.({
-      toolName: params.toolName,
-      toolCallId: params.toolCallId,
-      parentToolCallId: params.parentToolCallId,
-      args: toToolStartArgs(terminal?.executedArguments ?? preparedArgs),
-      result: sanitizedResult,
-      isError,
-      ...(error ? { error } : {}),
-      ...(readToolExecutionRefusal(sourceTool.execute)?.pureGate ? { pureGate: true } : {}),
-      startedAt,
-    });
-    return result;
-  } catch (error: unknown) {
-    const message = toCopilotToolError(error).message;
-    if (!terminalObserved) {
-      const terminal = input.attemptParams?.observeToolTerminal?.({
-        toolCallId: params.toolCallId,
-        toolName: params.toolName,
-        result: error,
-        arguments: preparedArgs,
-        executionStarted,
-        outcome: "failure",
-        failure: { error: message },
-        ...(ownerMutation ? { ownerMutation } : {}),
-      });
-      preparedArgs = terminal?.executedArguments ?? preparedArgs;
-    }
-    const failure = sanitizeToolResult(textResult(message, { status: "failed", error: message }));
-    input.attemptParams?.onAgentToolResult?.({
-      toolName: params.toolName,
-      result: failure,
-      isError: true,
-    });
-    await input.onToolCompleted?.({
-      toolName: params.toolName,
-      toolCallId: params.toolCallId,
-      parentToolCallId: params.parentToolCallId,
-      args: toToolStartArgs(preparedArgs),
-      isError: true,
-      error: message,
-      startedAt,
-    });
-    throw error;
-  }
+  return executeBridgedTool({
+    input,
+    sourceTool: params.tool as AnyAgentTool, // SAFETY: bridged tool conforms to AnyAgentTool runtime contract
+    toolName: params.toolName,
+    toolCallId: params.toolCallId,
+    rawArgs: params.input,
+    signal: params.signal ?? input.attemptParams.abortSignal,
+    onUpdate: params.onUpdate,
+    parentToolCallId: params.parentToolCallId,
+    mode: "catalog",
+    formatResult: async (rawResult) => {
+      const sanitizedResult = sanitizeToolResult(rawResult);
+      return {
+        output: rawResult,
+        sanitizedResult,
+        isError: isToolResultError(sanitizedResult),
+      };
+    },
+  });
 }
 
 function toToolStartArgs(args: unknown): Record<string, unknown> {

@@ -9,10 +9,10 @@ import {
   type PluginDoctorStateMigrationContext,
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { z } from "zod";
 import { verifyChain, type AuditEntry } from "../protocol/audit.js";
 import { parseVerdict } from "../protocol/guard.js";
 import type { ReviewRequest } from "../protocol/pipeline.js";
-import type { SignedReceipt } from "../protocol/receipts.js";
 import {
   collectLegacyReefStateBackupResources,
   legacyReefFileExists,
@@ -123,94 +123,70 @@ async function readStoredReefAudit(
   return verifyReefAuditWindow(reversed, head, REEF_AUDIT_MAX_ENTRIES);
 }
 
-type LegacyReefReplayLogRecord =
-  | { op: "claim"; peer: string; id: string; envelopeHash: string }
-  | { op: "complete"; peer: string; id: string; receipt: SignedReceipt; body?: { enc: string } }
-  | { op: "consume" | "release"; peer: string; id: string };
+const nonEmptyString = z.string().min(1);
+const legacySignedReceiptSchema = z.object({
+  id: nonEmptyString,
+  bodyHash: nonEmptyString,
+  auditHead: nonEmptyString,
+  status: z.enum(["accepted", "rejected"]),
+  signature: nonEmptyString,
+  category: z.string().optional(),
+});
+const legacyReviewRequestSchema = z.object({
+  id: nonEmptyString,
+  from: nonEmptyString,
+  to: nonEmptyString,
+  direction: z.enum(["inbound", "outbound"]),
+  bodyHash: nonEmptyString,
+  approvalDigest: nonEmptyString,
+  verdict: z.unknown(),
+});
+const legacyReefReplayLineSchema = z.discriminatedUnion("op", [
+  z.object({
+    op: z.literal("claim"),
+    peer: nonEmptyString,
+    id: nonEmptyString,
+    envelopeHash: nonEmptyString,
+  }),
+  z.object({ op: z.literal("consume"), peer: nonEmptyString, id: nonEmptyString }),
+  z.object({ op: z.literal("release"), peer: nonEmptyString, id: nonEmptyString }),
+  z.object({
+    op: z.literal("complete"),
+    peer: nonEmptyString,
+    id: nonEmptyString,
+    receipt: legacySignedReceiptSchema,
+    body: z.object({ enc: z.string() }).optional(),
+  }),
+]);
 
-function requireLegacyReplayString(record: Record<string, unknown>, field: string): string {
-  const value = record[field];
-  if (typeof value !== "string" || value.length === 0) {
-    throw new Error(`invalid Reef replay ${field}`);
-  }
-  return value;
-}
-
-function parseLegacySignedReceipt(value: Record<string, unknown>): SignedReceipt {
-  const id = requireLegacyReplayString(value, "id");
-  const bodyHash = requireLegacyReplayString(value, "bodyHash");
-  const auditHead = requireLegacyReplayString(value, "auditHead");
-  const signature = requireLegacyReplayString(value, "signature");
-  if (value.status !== "accepted" && value.status !== "rejected") {
-    throw new Error("invalid Reef replay receipt status");
-  }
-  if (value.category !== undefined && typeof value.category !== "string") {
-    throw new Error("invalid Reef replay receipt category");
-  }
-  return {
-    id,
-    bodyHash,
-    auditHead,
-    status: value.status,
-    signature,
-    ...(value.category !== undefined ? { category: value.category } : {}),
-  };
-}
+type LegacyReefReplayLogRecord = z.infer<typeof legacyReefReplayLineSchema>;
 
 function parseLegacyReviewRequest(value: Record<string, unknown>): ReviewRequest {
-  const direction = value.direction;
-  if (direction !== "inbound" && direction !== "outbound") {
-    throw new Error("invalid Reef review direction");
+  const parsed = legacyReviewRequestSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error("invalid Reef review request");
   }
-  return {
-    id: requireLegacyReplayString(value, "id"),
-    from: requireLegacyReplayString(value, "from"),
-    to: requireLegacyReplayString(value, "to"),
-    direction,
-    bodyHash: requireLegacyReplayString(value, "bodyHash"),
-    approvalDigest: requireLegacyReplayString(value, "approvalDigest"),
-    verdict: parseVerdict(value.verdict),
-  };
+  return { ...parsed.data, verdict: parseVerdict(parsed.data.verdict) };
 }
 
 function parseLegacyReefReplayLine(value: unknown): LegacyReefReplayLogRecord {
-  if (!isRecord(value)) {
+  const parsed = legacyReefReplayLineSchema.safeParse(value);
+  if (!parsed.success) {
     throw new Error("invalid Reef replay record");
   }
-  const peer = requireLegacyReplayString(value, "peer");
-  const id = requireLegacyReplayString(value, "id");
-  if (value.op === "claim") {
-    return {
-      op: "claim",
-      peer,
-      id,
-      envelopeHash: requireLegacyReplayString(value, "envelopeHash"),
-    };
+  const record = parsed.data;
+  if (record.op === "complete") {
+    if (record.receipt.id !== record.id) {
+      throw new Error("invalid Reef replay receipt");
+    }
+    if (
+      (record.receipt.status === "accepted" && !record.body) ||
+      (record.receipt.status === "rejected" && record.body !== undefined)
+    ) {
+      throw new Error("invalid Reef replay completion");
+    }
   }
-  if (value.op === "consume" || value.op === "release") {
-    return { op: value.op, peer, id };
-  }
-  if (value.op !== "complete" || !isRecord(value.receipt)) {
-    throw new Error("invalid Reef replay operation");
-  }
-  const receipt = parseLegacySignedReceipt(value.receipt);
-  if (receipt.id !== id) {
-    throw new Error("invalid Reef replay receipt");
-  }
-  const body = value.body;
-  if (
-    (receipt.status === "accepted" && (!isRecord(body) || typeof body.enc !== "string")) ||
-    (receipt.status === "rejected" && body !== undefined)
-  ) {
-    throw new Error("invalid Reef replay completion");
-  }
-  return {
-    op: "complete",
-    peer,
-    id,
-    receipt,
-    ...(isRecord(body) && typeof body.enc === "string" ? { body: { enc: body.enc } } : {}),
-  };
+  return record;
 }
 
 async function readLegacyReefReplay(filePath: string): Promise<ReefReplayRecord[]> {
@@ -588,15 +564,15 @@ export const reefRuntimeStateMigration: PluginDoctorStateMigration = {
         maxEntries: REEF_REVIEWS_MAX_ENTRIES,
         overflowPolicy: "reject-new",
       });
-      for (const [digest, record] of retained) {
-        const existing = await store.lookup(digest);
-        if (existing && JSON.stringify(existing) !== JSON.stringify(record)) {
-          throw new Error(`saved review ${digest} differs`);
-        }
-        if (!existing && !(await store.registerIfAbsent(digest, record))) {
-          throw new Error(`persisted review ${digest} differs`);
-        }
-      }
+      await importReefRuntimeRecords({
+        store,
+        records: [...retained].map(([key, value]) => ({ key, value })),
+        maxEntries: REEF_REVIEWS_MAX_ENTRIES,
+        recordLabel: "review",
+        capacityLabel: "reviews",
+        matches: (existing, expected) => JSON.stringify(existing) === JSON.stringify(expected),
+        persistedMismatch: (digest) => `persisted review ${digest} differs`,
+      });
       changes.push(`Migrated ${retained.size} of ${legacy.size} Reef reviews -> plugin state`);
     });
 

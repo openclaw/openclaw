@@ -107,14 +107,13 @@ export const slackHuddlePageScripts = MeetingPlatformAdapter.createPageScripts({
     Boolean(window.__openclawSlackHuddleWorkspaces?.[expectedIdentity]);
   const member = headerInHuddle && workspaceBound;
   const switchPrompt = Boolean(firstMatch(selectors.confirmation) || firstMatch(selectors.multiDevice));
-  const leave = member && !switchPrompt ? firstMatch(selectors.leave) : undefined;
+  leave = member && !switchPrompt ? firstMatch(selectors.leave) : undefined;
   const confirmation = undefined;
   // Missing call controls can be a re-render, and a settling Join can still land; only Slack's header,
   // with no Join outstanding, proves the account left.
   const joinSettling = state?.identity === expectedIdentity && state.joinRequested === true &&
     Date.now() - (state.joinRequestedAt || 0) < ${SLACK_HUDDLE_JOIN_SETTLE_MS};
-  const provenDeparted = Boolean(firstMatch(selectors.channelHeader)) && !headerInHuddle && !joinSettling;
-  const currentUrlMatches = Boolean(expectedIdentity && currentIdentity === expectedIdentity);`,
+  const provenDeparted = Boolean(firstMatch(selectors.channelHeader)) && !headerInHuddle && !joinSettling;`,
     departedMarkerSource: "provenDeparted",
     meetingStateSource: "sessionId: expectedSessionId || state?.sessionId,",
     sessionMatchSource: `const sessionMatched = !enforceSessionOwnership ||

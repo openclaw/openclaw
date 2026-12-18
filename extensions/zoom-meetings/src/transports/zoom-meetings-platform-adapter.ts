@@ -25,20 +25,7 @@ export const ZOOM_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   displayName: "Zoom meetings",
   browserLabel: "Zoom meeting",
   logScope: "[zoom-meetings]",
-  agentConsult: {
-    surface: "a private Zoom meeting",
-    userLabel: "Participant",
-    assistantLabel: "Agent",
-    questionSourceLabel: "participant",
-    workingResponseLabel: "participant",
-    extraSystemPrompt: [
-      "You are a behind-the-scenes consultant for a live meeting voice agent.",
-      "Prioritize a fast, speakable answer over exhaustive investigation.",
-      "Use only bounded, task-relevant tool calls.",
-      "Never print secrets or dump environment variables.",
-      "Be accurate, brief, and speakable.",
-    ].join(" "),
-  },
+  agentConsult: MeetingPlatformAdapter.createDefaultAgentConsult("a private Zoom meeting"),
   session: {
     idPrefix: "zoom_meeting",
     participantIdentity: (transport) =>
@@ -52,11 +39,7 @@ export const ZOOM_MEETINGS_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
     validateAndNormalize: normalizeZoomMeetingUrl,
     normalizeForReuse: normalizeZoomMeetingUrlForReuse,
     isSameMeeting: isSameZoomMeetingUrl,
-    buildJoinUrl: (session) => session.url,
-    accountHint: () => undefined,
-    isPreferredJoinUrl: (url) => Boolean(normalizeZoomMeetingUrlForReuse(url)),
     isRecoverableTab: isRecoverableZoomMeetingTab,
-    localeAction: () => undefined,
   },
   ...MeetingPlatformAdapter.createBrowserAdapterOptions<
     ZoomMeetingsMode,

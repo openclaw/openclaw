@@ -1,10 +1,9 @@
-import type { MeetingPlatformAdapter } from "openclaw/plugin-sdk/meeting-runtime";
+import type {
+  BrowserMeetingMode,
+  BrowserMeetingPluginTypes,
+} from "openclaw/plugin-sdk/meeting-plugin-entry";
 
-type SlackHuddlesConfig = ReturnType<
-  ReturnType<typeof MeetingPlatformAdapter.createPluginConfigSchema>["resolveConfig"]
->;
-export type SlackHuddlesMode = SlackHuddlesConfig["defaultMode"];
-type SlackHuddlesTransport = "chrome" | "chrome-node";
+export type SlackHuddlesMode = BrowserMeetingMode;
 
 export type SlackHuddlesManualActionReason =
   | "slack-login-required"
@@ -18,21 +17,10 @@ export type SlackHuddlesManualActionReason =
   | "slack-session-conflict"
   | "browser-control-unavailable";
 
-export type SlackHuddlesSpeechBlockedReason =
-  | SlackHuddlesManualActionReason
-  | "not-in-call"
-  | "browser-unverified"
-  | "audio-bridge-unavailable"
-  | "slack-microphone-muted";
-
-type SlackHuddlesPluginTypes = ReturnType<
-  typeof MeetingPlatformAdapter.pluginTypes<
-    SlackHuddlesConfig,
-    SlackHuddlesTransport,
-    SlackHuddlesMode,
-    SlackHuddlesManualActionReason,
-    SlackHuddlesSpeechBlockedReason
-  >
+type SlackHuddlesPluginTypes = BrowserMeetingPluginTypes<
+  SlackHuddlesManualActionReason,
+  "slack-microphone-muted"
 >;
+export type SlackHuddlesSpeechBlockedReason = SlackHuddlesPluginTypes["SpeechBlockedReason"];
 export type SlackHuddlesTranscriptSnapshot = SlackHuddlesPluginTypes["TranscriptSnapshot"];
 export type SlackHuddlesChromeHealth = SlackHuddlesPluginTypes["ChromeHealth"];

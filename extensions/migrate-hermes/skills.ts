@@ -1,10 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createMigrationItem, MIGRATION_REASON_TARGET_EXISTS } from "openclaw/plugin-sdk/migration";
-import type { PlannedMigrationTargets } from "openclaw/plugin-sdk/migration-runtime";
+import {
+  sanitizeMigrationName as sanitizeName,
+  type PlannedMigrationTargets,
+} from "openclaw/plugin-sdk/migration-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
+import { pathExists as exists } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { exists, parseHermesConfig, readText, sanitizeName } from "./helpers.js";
+import { parseHermesConfig, readText } from "./helpers.js";
 import type { HermesSource } from "./source.js";
 
 type PlannedSkill = {
@@ -83,7 +87,7 @@ export async function buildSkillItems(params: {
       id: `skill:${path
         .relative(params.source.skillsDir, source)
         .split(path.sep)
-        .map(sanitizeName)
+        .map((part) => sanitizeName(part))
         .filter(Boolean)
         .join(":")}`,
       name,

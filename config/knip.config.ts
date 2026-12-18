@@ -1312,7 +1312,6 @@ const config = {
   ignore: [
     "dist/**",
     "packages/*/dist/**",
-    "**/.boundary-stubs/**",
     ...ignoredTestSupportFiles.map((pattern) => pattern.replace(/\.ts$/u, ".{ts,tsx}")),
   ],
   // Script exports are checked with every script as an entry and entry-export
@@ -1688,27 +1687,17 @@ const config = {
       "chrome-extension/options.js!",
       "chrome-extension/popup.js!",
       "scripts/copy-chrome-extension.mjs!",
-      // The opt-in browser benchmark is documented and invoked directly by path.
-      "scripts/bench-lightweight.ts!",
     ]),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/canvas`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/cloudflare-ai-gateway`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/chutes`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/clawrouter`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/code-mode-quickjs`]: bundledPluginWorkspace([
-      // The source header documents this opt-in engine attribution probe by path.
-      "bench/engine-attribution.ts!",
-    ]),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/code-mode-quickjs`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/cohere`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/comfy`]: bundledPluginWorkspace(),
-    [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot`]: bundledPluginWorkspace([
-      // The plugin README invokes this benchmark and its NODE_OPTIONS preload by path.
-      "test/bench-attempt-transcript-journal.ts!",
-      "test/journal-allocation-probe.mjs!",
-    ]),
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/copilot-proxy`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/crabbox`]: bundledPluginWorkspace([
-      "scripts/capture-runtime-transfer-setup.mjs!",
       // crabbox-apps/SKILL.md has agents run this bundled script by path.
       "skills/crabbox-apps/scripts/direct-portal.mjs!",
     ]),

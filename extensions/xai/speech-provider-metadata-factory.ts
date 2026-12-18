@@ -74,27 +74,42 @@ export function xaiSpeechResponseFormatToFileExtension(
     : ".mp3";
 }
 
-function resolveXaiTtsVoiceId(config: SpeechProviderConfig): string {
-  return normalizeOptionalString(config.voiceId ?? config.voice) ?? XAI_SPEECH_DEFAULTS.voice;
+function normalizeXaiSpeechFields(
+  source: Record<string, unknown>,
+  fallback?: {
+    voiceId: string;
+    language?: string;
+    speed?: number;
+    responseFormat?: XaiSpeechResponseFormat;
+  },
+  allowVoiceAlias = true,
+) {
+  return {
+    voiceId:
+      normalizeOptionalString(
+        allowVoiceAlias ? (source.voiceId ?? source.voice) : source.voiceId,
+      ) ??
+      fallback?.voiceId ??
+      XAI_SPEECH_DEFAULTS.voice,
+    language:
+      normalizeXaiLanguageCode(source.language ?? source.languageCode) ?? fallback?.language,
+    speed: normalizeXaiSpeechSpeed(source.speed) ?? fallback?.speed,
+    responseFormat:
+      normalizeXaiSpeechResponseFormat(source.responseFormat) ?? fallback?.responseFormat,
+  };
 }
 
 function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
-  const providers = asOptionalObjectRecord(rawConfig.providers);
-  const xai = asOptionalObjectRecord(providers?.xai) ?? {};
+  const xai = asOptionalObjectRecord(asOptionalObjectRecord(rawConfig.providers)?.xai) ?? {};
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: xai.apiKey,
       path: "tts.providers.xai.apiKey",
     }),
     baseUrl: normalizeXaiTtsBaseUrl(
-      normalizeOptionalString(xai.baseUrl) ??
-        normalizeOptionalString(process.env.XAI_BASE_URL) ??
-        XAI_BASE_URL,
+      normalizeOptionalString(xai.baseUrl) ?? process.env.XAI_BASE_URL,
     ),
-    voiceId: resolveXaiTtsVoiceId(xai),
-    language: normalizeXaiLanguageCode(xai.language ?? xai.languageCode),
-    speed: normalizeXaiSpeechSpeed(xai.speed),
-    responseFormat: normalizeXaiSpeechResponseFormat(xai.responseFormat),
+    ...normalizeXaiSpeechFields(xai),
   };
 }
 
@@ -103,10 +118,7 @@ export function readXaiSpeechProviderConfig(config: SpeechProviderConfig) {
     apiKey: normalizeOptionalString(config.apiKey),
     baseUrl:
       normalizeOptionalString(config.baseUrl) ?? normalizeXaiTtsBaseUrl(process.env.XAI_BASE_URL),
-    voiceId: resolveXaiTtsVoiceId(config),
-    language: normalizeXaiLanguageCode(config.language ?? config.languageCode),
-    speed: normalizeXaiSpeechSpeed(config.speed),
-    responseFormat: normalizeXaiSpeechResponseFormat(config.responseFormat),
+    ...normalizeXaiSpeechFields(config),
   };
 }
 
@@ -161,7 +173,6 @@ export function createXaiSpeechProviderMetadata(
     parseDirectiveToken: parseXaiSpeechDirectiveToken,
     resolveTalkConfig: ({ baseTtsConfig, talkProviderConfig }) => {
       const base = normalizeXaiSpeechProviderConfig(baseTtsConfig);
-      const responseFormat = normalizeXaiSpeechResponseFormat(talkProviderConfig.responseFormat);
       const baseUrl = normalizeOptionalString(talkProviderConfig.baseUrl);
       return {
         ...base,
@@ -173,13 +184,7 @@ export function createXaiSpeechProviderMetadata(
                 path: "talk.providers.xai.apiKey",
               }),
         baseUrl: baseUrl === undefined ? base.baseUrl : normalizeXaiTtsBaseUrl(baseUrl),
-        voiceId: normalizeOptionalString(talkProviderConfig.voiceId) ?? base.voiceId,
-        language:
-          normalizeXaiLanguageCode(
-            talkProviderConfig.language ?? talkProviderConfig.languageCode,
-          ) ?? base.language,
-        speed: normalizeXaiSpeechSpeed(talkProviderConfig.speed) ?? base.speed,
-        responseFormat: responseFormat ?? base.responseFormat,
+        ...normalizeXaiSpeechFields(talkProviderConfig, base, false),
       };
     },
     resolveTalkOverrides: ({ params }) => {

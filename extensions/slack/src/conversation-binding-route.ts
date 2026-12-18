@@ -97,64 +97,44 @@ type SlackConversationBindingRouteParams = {
   inspections?: Record<"base" | "thread", ConversationBindingInspection>;
 };
 
+const selectBoundThreadRoute = (route: RuntimeConversationBindingRouteResult | null) =>
+  route && (route.bindingRecord || route.bindingOwnerAvailable === false) ? route : null;
+
+const wrapThreadInspection = (
+  resolveRoute: SlackConversationBindingRouteParams["resolveRoute"],
+  inspection?: ConversationBindingInspection,
+): SlackConversationBindingRouteParams["resolveRoute"] =>
+  inspection
+    ? (s) => inspectRuntimeConversationBindingRoute({ route: resolveRoute(s), inspection }).route
+    : resolveRoute;
+
 export function resolveSlackConversationBindingRoute(
   params: SlackConversationBindingRouteParams & {
     inspections: NonNullable<SlackConversationBindingRouteParams["inspections"]>;
   },
 ) {
-  const { resolveRoute } = params;
-  const resolveRuntime = (
-    input: Parameters<typeof resolveRuntimeConversationBindingRoute>[0],
-    role: "base" | "thread",
-  ) => inspectRuntimeConversationBindingRoute({ ...input, inspection: params.inspections[role] });
+  if (!params.bindingsEnabled) {
+    return applySlackConfiguredBindingRoute(params, resolveUnboundSlackRoute(params));
+  }
   let baseRuntimeRoute: RuntimeConversationBindingRouteResult | undefined;
-  const resolveBaseRoute = (
-    threadInspection?: Parameters<typeof inspectRuntimeConversationBindingRoute>[0]["inspection"],
-  ) =>
-    (baseRuntimeRoute ??= resolveRuntime(
-      {
-        resolveRoute: threadInspection
-          ? (selection) =>
-              inspectRuntimeConversationBindingRoute({
-                route: resolveRoute(selection),
-                inspection: threadInspection,
-              }).route
-          : resolveRoute,
-        touchBinding: params.touchBinding,
-        conversation: {
-          channel: "slack",
-          accountId: params.accountId,
-          conversationId: params.baseConversationId,
-        },
-      },
-      "base",
-    ));
-  const boundThreadRoute =
-    params.bindingsEnabled && params.runtimeBindingThreadId
-      ? resolveRuntime(
-          {
-            resolveRoute: (selection) =>
-              selection.bindingRecord || !selection.bindingOwnerAvailable
-                ? resolveRoute(selection)
-                : resolveBaseRoute(selection.inspection).route,
-            touchBinding: params.touchBinding,
-            conversation: {
-              channel: "slack",
-              accountId: params.accountId,
-              conversationId: params.runtimeBindingThreadId,
-              parentConversationId: params.baseConversationId,
-            },
-          },
-          "thread",
-        )
-      : null;
-  const runtimeRoute: RuntimeConversationBindingRouteResult = !params.bindingsEnabled
-    ? resolveUnboundSlackRoute(params)
-    : boundThreadRoute &&
-        (boundThreadRoute.bindingRecord || boundThreadRoute.bindingOwnerAvailable === false)
-      ? boundThreadRoute
-      : resolveBaseRoute();
-  return applySlackConfiguredBindingRoute(params, runtimeRoute);
+  const resolveBase = (inspection?: ConversationBindingInspection) =>
+    (baseRuntimeRoute ??= inspectRuntimeConversationBindingRoute({
+      resolveRoute: wrapThreadInspection(params.resolveRoute, inspection),
+      inspection: params.inspections.base,
+    }));
+  const boundThread = params.runtimeBindingThreadId
+    ? inspectRuntimeConversationBindingRoute({
+        resolveRoute: (s) =>
+          s.bindingRecord || !s.bindingOwnerAvailable
+            ? params.resolveRoute(s)
+            : resolveBase(s.inspection).route,
+        inspection: params.inspections.thread,
+      })
+    : null;
+  return applySlackConfiguredBindingRoute(
+    params,
+    selectBoundThreadRoute(boundThread) ?? resolveBase(),
+  );
 }
 
 export async function resolveSlackConversationBindingRouteAsync(
@@ -163,44 +143,36 @@ export async function resolveSlackConversationBindingRouteAsync(
   if (!params.bindingsEnabled) {
     return applySlackConfiguredBindingRoute(params, resolveUnboundSlackRoute(params));
   }
+  const base = {
+    channel: "slack" as const,
+    accountId: params.accountId,
+    conversationId: params.baseConversationId,
+  };
   let baseRuntimeRoute: Promise<RuntimeConversationBindingRouteResult> | undefined;
-  const resolveBaseRoute = (threadInspection?: ConversationBindingInspection) =>
+  const resolveBase = (inspection?: ConversationBindingInspection) =>
     (baseRuntimeRoute ??= resolveRuntimeConversationBindingRouteAsync({
-      resolveRoute: threadInspection
-        ? (selection) =>
-            inspectRuntimeConversationBindingRoute({
-              route: params.resolveRoute(selection),
-              inspection: threadInspection,
-            }).route
-        : params.resolveRoute,
+      resolveRoute: wrapThreadInspection(params.resolveRoute, inspection),
       touchBinding: params.touchBinding,
-      conversation: {
-        channel: "slack",
-        accountId: params.accountId,
-        conversationId: params.baseConversationId,
-      },
+      conversation: base,
     }));
-  const boundThreadRoute = params.runtimeBindingThreadId
+  const boundThread = params.runtimeBindingThreadId
     ? await resolveRuntimeConversationBindingRouteAsync({
-        resolveRoute: async (selection) =>
-          selection.bindingRecord || !selection.bindingOwnerAvailable
-            ? params.resolveRoute(selection)
-            : (await resolveBaseRoute(selection.inspection)).route,
+        resolveRoute: async (s) =>
+          s.bindingRecord || !s.bindingOwnerAvailable
+            ? params.resolveRoute(s)
+            : (await resolveBase(s.inspection)).route,
         touchBinding: params.touchBinding,
         conversation: {
-          channel: "slack",
-          accountId: params.accountId,
+          ...base,
           conversationId: params.runtimeBindingThreadId,
           parentConversationId: params.baseConversationId,
         },
       })
     : null;
-  const runtimeRoute =
-    boundThreadRoute &&
-    (boundThreadRoute.bindingRecord || boundThreadRoute.bindingOwnerAvailable === false)
-      ? boundThreadRoute
-      : await resolveBaseRoute();
-  return applySlackConfiguredBindingRoute(params, runtimeRoute);
+  return applySlackConfiguredBindingRoute(
+    params,
+    selectBoundThreadRoute(boundThread) ?? (await resolveBase()),
+  );
 }
 
 function resolveUnboundSlackRoute(

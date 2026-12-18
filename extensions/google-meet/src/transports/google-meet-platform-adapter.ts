@@ -2,7 +2,6 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import {
   MeetingPlatformAdapter,
   type MeetingBrowserJoinSession,
-  type MeetingManualActionCategory,
 } from "openclaw/plugin-sdk/meeting-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import { asRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -43,16 +42,6 @@ type GoogleMeetDialInPlan = {
   dtmfSequence?: string;
 };
 
-const manualActionCategories = new Map<string, MeetingManualActionCategory>([
-  ["browser-control-unavailable", "browser-control-unavailable"],
-  ["google-login-required", "login-required"],
-  ["meet-admission-required", "admission-required"],
-  ["meet-audio-choice-required", "audio-choice-required"],
-  ["meet-locale-required", "locale-required"],
-  ["meet-permission-required", "permission-required"],
-  ["meet-session-conflict", "session-conflict"],
-]);
-
 export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   MeetingBrowserJoinSession<GoogleMeetMode>,
   GoogleMeetMode,
@@ -67,20 +56,7 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
   displayName: "Google Meet",
   browserLabel: "Meet",
   logScope: "[google-meet]",
-  agentConsult: {
-    surface: "a private Google Meet",
-    userLabel: "Participant",
-    assistantLabel: "Agent",
-    questionSourceLabel: "participant",
-    workingResponseLabel: "participant",
-    extraSystemPrompt: [
-      "You are a behind-the-scenes consultant for a live meeting voice agent.",
-      "Prioritize a fast, speakable answer over exhaustive investigation.",
-      "For tool-backed status checks, prefer one or two bounded read-only queries before answering.",
-      "Do not print secret values or dump environment variables; only check whether required configuration is present.",
-      "Be accurate, brief, and speakable.",
-    ].join(" "),
-  },
+  agentConsult: MeetingPlatformAdapter.createDefaultAgentConsult("a private Google Meet"),
   session: {
     idPrefix: "meet",
     participantIdentity: (transport) =>
@@ -112,42 +88,27 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
       };
     },
   },
-  browser: {
-    buildAudioCaptureScript: meetAudioCaptureScript,
-    allowsMicrophone: MeetingPlatformAdapter.isTalkBackMode,
-    buildStatusJoinScript: (params) =>
-      meetStatusScript({
-        allowMicrophone: MeetingPlatformAdapter.isTalkBackMode(params.mode),
-        autoJoin: params.autoJoin,
-        captionSessionId: params.meetingSessionId || undefined,
-        captureCaptions: params.captureCaptions,
-        guestName: params.guestName,
-        readOnly: params.readOnly,
-      }),
+  ...MeetingPlatformAdapter.createBrowserAdapterOptions<
+    GoogleMeetMode,
+    GoogleMeetChromeHealth,
+    GoogleMeetTranscriptSnapshot
+  >({
+    displayName: "Meet",
+    transcriptDisplayName: "Google Meet",
+    manualActionReasonPrefix: "meet",
+    manualActionReasons: {
+      "google-login-required": "login-required",
+      "meet-locale-required": "locale-required",
+    },
+    retryCaptions: false,
     shouldRetryJoinStatus: (health) =>
       health.inCall === true &&
       health.manualAction?.reason === "meet-audio-choice-required" &&
       (health.audioInputRouted !== true || health.audioOutputRouted !== true),
-    browserControlUnavailable: () => ({
-      category: "browser-control-unavailable",
-      reason: "browser-control-unavailable",
-      message:
-        "Open the OpenClaw browser profile, finish Google Meet login, admission, or permission prompts, then retry.",
-    }),
-    buildLeaveScript: meetLeaveScript,
-    captions: {
-      enabled: (_mode) => true,
-      buildTranscriptScript: ({ finalize, meetingSessionId, meetingUrl }) =>
-        meetTranscriptScript(meetingUrl, meetingSessionId, finalize),
-    },
-    permissions: ({ allowMicrophone }) =>
-      allowMicrophone
-        ? {
-            origin: "https://meet.google.com",
-            permissions: ["audioCapture", "videoCapture"],
-            optionalPermissions: ["speakerSelection"],
-          }
-        : undefined,
+    unavailableMessage:
+      "Open the OpenClaw browser profile, finish Google Meet login, admission, or permission prompts, then retry.",
+    origin: () => "https://meet.google.com",
+    permissions: ["audioCapture", "videoCapture"],
     permissionNotes: ({ allowMicrophone, error, result }) => {
       if (!allowMicrophone) {
         return ["Observe-only mode skips Meet microphone/camera permission grants."];
@@ -164,7 +125,24 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
       }
       return notes;
     },
-  },
+    scripts: {
+      audioCapture: meetAudioCaptureScript,
+      status: (params) =>
+        meetStatusScript({
+          allowMicrophone: params.allowMicrophone,
+          autoJoin: params.autoJoin,
+          captionSessionId: params.meetingSessionId,
+          captureCaptions: params.captureCaptions,
+          guestName: params.guestName,
+          readOnly: params.readOnly,
+        }),
+      leaveUrl: meetLeaveScript,
+      transcript: meetTranscriptScript,
+    },
+    statusFields: (parsed) => ({
+      leaveReason: typeof parsed.leaveReason === "string" ? parsed.leaveReason : undefined,
+    }),
+  }),
   create: {
     browser: createMeetWithBrowserProxyOnNode,
   },
@@ -182,15 +160,5 @@ export const GOOGLE_MEET_PLATFORM_ADAPTER = MeetingPlatformAdapter.create<
           : prefixDtmfWait(rawDtmfSequence, params.dtmfDelayMs);
       return { number, pin, dtmfSequence };
     },
-  },
-  parsing: {
-    classifyManualActionReason: (reason) => manualActionCategories.get(reason) ?? "custom",
-    displayName: "Meet",
-    invalidTranscriptMessage: "Google Meet transcript payload is invalid.",
-    malformedStatusMessage: "Google Meet browser status JSON is malformed.",
-    malformedTranscriptMessage: "Google Meet transcript JSON is malformed.",
-    statusFields: (parsed) => ({
-      leaveReason: typeof parsed.leaveReason === "string" ? parsed.leaveReason : undefined,
-    }),
   },
 });

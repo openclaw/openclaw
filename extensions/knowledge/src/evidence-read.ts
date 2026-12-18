@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
-import * as fs from "node:fs";
 import path from "node:path";
-import { withEvidenceFile } from "./evidence-files.js";
+import { isTextualEvidence, streamEvidenceFile, withEvidenceFile } from "./evidence-files.js";
 import type { EvidenceReadInput, EvidenceReadOutput } from "./evidence-read-contract.js";
 import type { Evidence, LoadedRecord } from "./model.js";
 
@@ -49,70 +48,29 @@ export function readEvidence(
   if (p.end !== null && p.end < p.start) {
     throw new Error("Invalid evidence line range.");
   }
-  if (
-    evidence.start_line === undefined &&
-    evidence.end_line === undefined &&
-    !(evidence.mediaType ?? "").startsWith("text/") &&
-    !/(?:json|xml|yaml|javascript)/.test(evidence.mediaType ?? "") &&
-    !/\.(txt|md|csv|json|jsonl|ya?ml|log|xml|html|ts|js)$/i.test(evidence.filename ?? evidence.path)
-  ) {
+  if (!isTextualEvidence(evidence)) {
     throw new Error("Source is not text; use knowledge_attachment for retained bytes.");
   }
   return withEvidenceFile(root, evidence.path, (fd, size) => {
-    const digest = createHash("sha256"),
-      decoder = new TextDecoder("utf-8", { fatal: true }),
-      bytes = Buffer.alloc(65536);
-    let line = 1,
-      total = 0,
-      text = "",
-      pendingCR = "",
-      used = 0;
-    const collect = (part: string) => {
-      if (line < p.start || (p.end !== null && line > p.end)) {
-        return;
-      }
-      const skip = Math.max(0, p.offset - total);
-      if (skip < part.length && text.length < limit + 1) {
-        text += part.slice(skip, skip + limit + 1 - text.length);
-      }
-      total += part.length;
-    };
-    const consume = (decoded: string, final = false) => {
-      if (decoded.includes("\u0000")) {
-        throw new Error("Source contains binary data; use knowledge_attachment.");
-      }
-      let value = pendingCR + decoded;
-      pendingCR = "";
-      if (!final && value.endsWith("\r")) {
-        pendingCR = "\r";
-        value = value.slice(0, -1);
-      }
-      const parts = value.replace(/\r\n/g, "\n").split("\n");
-      for (let i = 0; i < parts.length; i++) {
-        collect(parts[i]!);
-        if (i < parts.length - 1) {
-          if (p.end === null || line < p.end) {
-            collect("\n");
-          }
-          line++;
+    let total = 0,
+      text = "";
+    const { sha256, line } = streamEvidenceFile(fd, size, {
+      decodeText: true,
+      endLine: p.end,
+      truncatedError: "Evidence truncated during passage read.",
+      rejectNul: true,
+      onText: (part, currentLine) => {
+        if (currentLine < p.start || (p.end !== null && currentLine > p.end)) {
+          return;
         }
-      }
-    };
-    while (used < size) {
-      const n = fs.readSync(fd, bytes, 0, Math.min(bytes.length, size - used), used);
-      if (!n) {
-        throw new Error("Evidence truncated during passage read.");
-      }
-      const chunk = bytes.subarray(0, n);
-      digest.update(chunk);
-      used += n;
-      consume(decoder.decode(chunk, { stream: true }));
-    }
-    consume(decoder.decode(), true);
-    if (
-      digest.digest("hex") !== evidence.sha256 ||
-      (evidence.size !== undefined && evidence.size !== size)
-    ) {
+        const skip = Math.max(0, p.offset - total);
+        if (skip < part.length && text.length < limit + 1) {
+          text += part.slice(skip, skip + limit + 1 - text.length);
+        }
+        total += part.length;
+      },
+    });
+    if (sha256 !== evidence.sha256 || (evidence.size !== undefined && evidence.size !== size)) {
       throw new Error("Evidence hash or size does not match.");
     }
     if (p.start > line || (p.end !== null && p.end > line) || p.offset > total) {

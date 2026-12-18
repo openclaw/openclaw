@@ -242,17 +242,11 @@ const workspaces = Object.fromEntries(
                     "test-support/realtime-numeric-codecs.mjs!",
                   ]
                 : []),
-              // The plugin README documents this standalone fixture benchmark command.
               ...(workspace === "extensions/team-reports"
                 ? [
-                    "src/report-run.benchmark.test-support.ts!",
                     // Collection tests load this transport fixture through a module specifier.
                     "src/run-worker.collection-fixtures.test-support.ts!",
                   ]
-                : []),
-              // extensions/diagnostics-prometheus/benchmarks/README.md invokes this Node benchmark by path.
-              ...(workspace === "extensions/diagnostics-prometheus"
-                ? ["src/metric-store.benchmark.test-support.ts!"]
                 : []),
               // The PostgreSQL fixture resolves this backend through openEngineWorkerStore.
               ...(workspace === "extensions/workboard"
@@ -299,7 +293,7 @@ const config = {
   ],
   // Keep only build artifacts out of the full-tree export audit. In
   // particular, do not inherit production's test-support exclusions.
-  ignore: ["dist/**", "packages/*/dist/**", "**/.boundary-stubs/**"],
+  ignore: ["dist/**", "packages/*/dist/**"],
   // This fixture deliberately mixes used, aliased, and unused exports so the
   // topology analyzer can prove each classification.
   ignoreIssues: {

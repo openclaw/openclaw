@@ -1,5 +1,13 @@
-import { isDeepStrictEqual } from "node:util";
-import type { DecisionBatch, DecisionBatchResult } from "openclaw/plugin-sdk/decisions";
+import {
+  decisionBatchV1ToV2,
+  decisionResultV2ToV1,
+  decodeSystemOneResponse,
+  encodeSystemOneQuestions,
+  validateDecisionResultV2,
+  type DecisionBatch,
+  type DecisionBatchResult,
+} from "openclaw/plugin-sdk/decisions";
+import { matchesSystemOneScoreLegends } from "openclaw/plugin-sdk/provider-http";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "../openclaw.plugin.json" with { type: "json" };
 
@@ -32,112 +40,43 @@ export function supportsSubQDecisionBatch(batch: DecisionBatch, model: string): 
   );
 }
 
-function record(value: unknown): Record<string, unknown> {
-  if (!isRecord(value)) {
-    throw new Error("Invalid SubQ response.");
-  }
-  return value;
-}
-
-function probability(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
-    throw new Error("Invalid SubQ probability.");
-  }
-  return value;
-}
-
 export function decodeSubQDecisionResult(
   payload: unknown,
   batch: DecisionBatch,
 ): DecisionBatchResult {
-  const result = record(payload);
-  const wireAnswers = record(result.answers);
+  const batchV2 = decisionBatchV1ToV2(batch);
   if (
-    typeof result.model !== "string" ||
-    !result.model ||
-    Object.keys(wireAnswers).length !== Object.keys(batch.questions).length
+    !batchV2 ||
+    !isRecord(payload) ||
+    !isRecord(payload.answers) ||
+    !isRecord(payload.usage) ||
+    payload.usage.output_tokens !== 0 ||
+    !matchesSystemOneScoreLegends(batch.questions, payload.answers, { match: "deep-equal" })
   ) {
     throw new Error("Invalid SubQ result.");
   }
-  const answers: Record<string, DecisionBatchResult["answers"][string]> = Object.create(null);
-  for (const [id, question] of Object.entries(batch.questions)) {
-    const answer = record(wireAnswers[id]);
-    if (question.type === "boolean") {
-      if (answer.type !== "noul") {
-        throw new Error("Invalid SubQ answer type.");
-      }
-      answers[id] = { type: "boolean", probabilityTrue: probability(answer.noul) };
-      continue;
-    }
-    if (answer.type !== question.type) {
-      throw new Error("Invalid SubQ answer type.");
-    }
-    const labels =
-      question.type === "score"
-        ? question.criteria.map((_, i) => String(i))
-        : Object.keys(question.criteria);
-    const distribution = record(answer.probabilities);
-    if (
-      Object.keys(distribution).length !== labels.length ||
-      labels.some((key) => !Object.hasOwn(distribution, key))
-    ) {
-      throw new Error("Invalid SubQ distribution.");
-    }
-    const probabilities = labels.map((key) => probability(distribution[key]));
-    if (!probabilities.some((p) => p > 0)) {
-      throw new Error("Invalid SubQ distribution.");
-    }
-    const confidence = answer.confidence === undefined ? undefined : probability(answer.confidence);
-    if (question.type === "choice") {
-      if (typeof answer.choice !== "string" || !labels.includes(answer.choice)) {
-        throw new Error("Invalid SubQ choice.");
-      }
-      answers[id] = {
-        type: "choice",
-        choice: answer.choice,
-        probabilities: Object.fromEntries(labels.map((key, i) => [key, probabilities[i]!])),
-        ...(confidence === undefined ? {} : { confidence }),
-      };
-    } else {
-      const legend = record(answer.legend);
-      if (
-        typeof answer.score !== "number" ||
-        !Number.isFinite(answer.score) ||
-        answer.score < 0 ||
-        answer.score > labels.length - 1 ||
-        Object.keys(legend).length !== labels.length ||
-        labels.some((key, i) => !isDeepStrictEqual(legend[key], question.criteria[i]))
-      ) {
-        throw new Error("Invalid SubQ score.");
-      }
-      answers[id] = {
-        type: "score",
-        score: answer.score,
-        probabilities,
-        ...(confidence === undefined ? {} : { confidence }),
-      };
-    }
+  const decoded = decodeSystemOneResponse(
+    batchV2,
+    {
+      model: payload.model,
+      answers: payload.answers,
+      usage: { input_tokens: payload.usage.input_tokens, output_tokens: 0 },
+    },
+    { confidence: "optional" },
+  );
+  const result = validateDecisionResultV2(batchV2, decoded)
+    ? decisionResultV2ToV1(batchV2, decoded)
+    : undefined;
+  if (!result) {
+    throw new Error("Invalid SubQ result.");
   }
-  const usage = record(result.usage);
-  const inputTokens = usage.input_tokens;
-  if (typeof inputTokens !== "number" || !Number.isSafeInteger(inputTokens) || inputTokens < 0) {
-    throw new Error("Invalid SubQ usage.");
-  }
-  if (usage.output_tokens !== 0) {
-    throw new Error("Invalid SubQ output usage.");
-  }
-  return { model: result.model, answers, usage: { inputTokens, outputTokens: 0 } };
+  return result;
 }
 
 export function encodeSubQDecisionRequest(batch: DecisionBatch, modelId: string): string {
   return JSON.stringify({
     model: modelId,
     state: batch.state,
-    questions: Object.fromEntries(
-      Object.entries(batch.questions).map(([id, question]) => [
-        id,
-        question.type === "boolean" ? { ...question, type: "noul" } : question,
-      ]),
-    ),
+    questions: encodeSystemOneQuestions(batch),
   });
 }

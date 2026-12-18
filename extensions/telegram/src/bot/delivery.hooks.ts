@@ -1,13 +1,4 @@
-import {
-  buildCanonicalSentMessageHookContext,
-  createInternalHookEvent,
-  fireAndForgetHook,
-  toInternalMessageSentContext,
-  toPluginMessageContext,
-  toPluginMessageSentEvent,
-  triggerInternalHook,
-} from "openclaw/plugin-sdk/hook-runtime";
-import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
+import { emitChannelMessageSentHooks } from "openclaw/plugin-sdk/outbound-echo-runtime";
 
 type EmitMessageSentHookParams = {
   sessionKeyForInternalHooks?: string;
@@ -22,46 +13,16 @@ type EmitMessageSentHookParams = {
 };
 
 export function emitTelegramMessageSentHooks(params: EmitMessageSentHookParams): void {
-  const hookRunner = getGlobalHookRunner();
-  const enabled = hookRunner?.hasHooks("message_sent") ?? false;
-  if (!enabled && !params.sessionKeyForInternalHooks) {
-    return;
-  }
-  const canonical = buildCanonicalSentMessageHookContext({
+  emitChannelMessageSentHooks({
+    channel: "telegram",
     to: params.chatId,
+    accountId: params.accountId,
     content: params.content,
     success: params.success,
     error: params.error,
-    channelId: "telegram",
-    accountId: params.accountId,
-    conversationId: params.chatId,
-    sessionKey: params.sessionKeyForInternalHooks,
     messageId: typeof params.messageId === "number" ? String(params.messageId) : undefined,
+    sessionKeyForInternalHooks: params.sessionKeyForInternalHooks,
     isGroup: params.isGroup,
     groupId: params.groupId,
   });
-  if (enabled) {
-    fireAndForgetHook(
-      Promise.resolve(
-        hookRunner!.runMessageSent(
-          toPluginMessageSentEvent(canonical),
-          toPluginMessageContext(canonical),
-        ),
-      ),
-      "telegram: message_sent plugin hook failed",
-    );
-  }
-  if (params.sessionKeyForInternalHooks) {
-    fireAndForgetHook(
-      triggerInternalHook(
-        createInternalHookEvent(
-          "message",
-          "sent",
-          params.sessionKeyForInternalHooks,
-          toInternalMessageSentContext(canonical),
-        ),
-      ),
-      "telegram: message:sent internal hook failed",
-    );
-  }
 }

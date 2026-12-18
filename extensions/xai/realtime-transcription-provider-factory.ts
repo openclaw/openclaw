@@ -1,6 +1,9 @@
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
-import type { RealtimeTranscriptionProviderPlugin } from "openclaw/plugin-sdk/realtime-transcription-session";
-import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  readRealtimeTranscriptionErrorDetail,
+  type RealtimeTranscriptionProviderPlugin,
+} from "openclaw/plugin-sdk/realtime-transcription-provider";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   XAI_TRANSCRIPTION_ENCODINGS,
   createXaiRealtimeTranscriptionProviderMetadata,
@@ -10,16 +13,6 @@ import {
 import { XAI_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 import { normalizeXaiRealtimeBaseUrl } from "./realtime-voice-config.js";
 import { xaiUserAgentHeaderFor } from "./src/xai-user-agent.js";
-
-function readErrorDetail(value: unknown): string {
-  if (typeof value === "string") {
-    return value;
-  }
-  const record = isRecord(value) ? value : undefined;
-  const message = normalizeOptionalString(record?.message);
-  const code = normalizeOptionalString(record?.code);
-  return message ?? code ?? "xAI realtime transcription error";
-}
 
 export function buildXaiRealtimeTranscriptionProvider(
   runtime: Pick<
@@ -125,7 +118,9 @@ export function buildXaiRealtimeTranscriptionProvider(
             return;
           }
           if (!transport.isReady() && event.type === "error") {
-            transport.failConnect(new Error(readErrorDetail(event.error ?? event.message)));
+            transport.failConnect(
+              new Error(readRealtimeTranscriptionErrorDetail(event.error ?? event.message, "xAI")),
+            );
             return;
           }
           switch (event.type) {
@@ -160,7 +155,11 @@ export function buildXaiRealtimeTranscriptionProvider(
               return;
             }
             case "error":
-              callbacks.onError?.(new Error(readErrorDetail(event.error ?? event.message)));
+              callbacks.onError?.(
+                new Error(
+                  readRealtimeTranscriptionErrorDetail(event.error ?? event.message, "xAI"),
+                ),
+              );
 
             default:
           }

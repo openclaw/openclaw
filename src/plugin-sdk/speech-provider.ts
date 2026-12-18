@@ -1,3 +1,5 @@
+// Private provider construction helpers; keep registry and execution imports out of this leaf.
+import type { SpeechSynthesisResult, SpeechSynthesisTarget } from "../tts/tts-runtime-types.js";
 export type { SpeechProviderPlugin } from "../plugins/types.js";
 export {
   normalizeApplyTextNormalization,
@@ -30,3 +32,34 @@ export {
   buildGradiumSpeechRequestBody,
   DEFAULT_GRADIUM_VOICE_ID,
 } from "../tts/gradium-speech-payload.js";
+
+/** Finalizes buffered speech synthesis output, transcoding to Opus for voice-note targets. */
+export async function finalizeSpeechSynthesisOutput(params: {
+  audioBuffer: Buffer;
+  outputFormat: string;
+  target: SpeechSynthesisTarget;
+  tempPrefix: string;
+  timeoutMs: number;
+  fileExtension?: string;
+}): Promise<SpeechSynthesisResult> {
+  if (params.target === "voice-note") {
+    const { transcodeAudioBufferToOpus } = await import("./media-runtime.js");
+    return {
+      audioBuffer: await transcodeAudioBufferToOpus({
+        audioBuffer: params.audioBuffer,
+        inputExtension: params.outputFormat,
+        tempPrefix: params.tempPrefix,
+        timeoutMs: params.timeoutMs,
+      }),
+      outputFormat: "opus",
+      fileExtension: ".opus",
+      voiceCompatible: true,
+    };
+  }
+  return {
+    audioBuffer: params.audioBuffer,
+    outputFormat: params.outputFormat,
+    fileExtension: params.fileExtension ?? `.${params.outputFormat}`,
+    voiceCompatible: false,
+  };
+}

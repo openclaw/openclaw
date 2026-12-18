@@ -1,22 +1,11 @@
-import { getRootOptionAwareCommandPath } from "openclaw/plugin-sdk/cli-argv";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import { createSubcommandCliMetadata } from "openclaw/plugin-sdk/meeting-plugin-entry";
 
-const descriptor = {
-  name: "slackhuddles",
-  description: "Join and manage Slack huddle participants",
-  hasSubcommands: true,
-  machineOutput: ({ argv }: { argv: readonly string[] }) =>
-    getRootOptionAwareCommandPath(argv, 2).length === 2,
-} as const;
-
-export const SLACK_HUDDLES_CLI_METADATA = {
+export const SLACK_HUDDLES_CLI_METADATA = createSubcommandCliMetadata({
   id: "slack-huddles",
   name: "Slack huddles",
   description: "Slack huddles CLI metadata",
-  descriptor,
-  register(api: OpenClawPluginApi) {
-    api.registerCli(() => {}, { descriptors: [descriptor] });
-  },
-};
+  commandName: "slackhuddles",
+  commandDescription: "Join and manage Slack huddle participants",
+});
 
 export default SLACK_HUDDLES_CLI_METADATA;

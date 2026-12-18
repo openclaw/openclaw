@@ -165,26 +165,25 @@ export async function listMatrixDirectoryGroupsLive(
     .map((roomId) => normalizeOptionalString(roomId))
     .filter((roomId): roomId is string => Boolean(roomId));
   const results: ChannelDirectoryEntry[] = [];
-
-  for (const roomId of rooms) {
-    const name = await readOptionalMatrixDirectoryString(
-      client,
-      `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/m.room.name`,
-      "name",
+  for (let i = 0; i < rooms.length && results.length < limit; i += 8) {
+    const batch = await Promise.all(
+      rooms.slice(i, i + 8).map(async (roomId) => ({
+        roomId,
+        name: await readOptionalMatrixDirectoryString(
+          client,
+          `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/m.room.name`,
+          "name",
+        ),
+      })),
     );
-    if (!name || !normalizeLowercaseStringOrEmpty(name).normalize("NFC").includes(queryLower)) {
-      continue;
-    }
-    results.push({
-      kind: "group",
-      id: roomId,
-      name,
-      handle: `#${name}`,
-    });
-    if (results.length >= limit) {
-      break;
+    for (const { roomId, name } of batch) {
+      if (name && normalizeLowercaseStringOrEmpty(name).normalize("NFC").includes(queryLower)) {
+        results.push({ kind: "group", id: roomId, name, handle: `#${name}` });
+        if (results.length >= limit) {
+          break;
+        }
+      }
     }
   }
-
   return results;
 }

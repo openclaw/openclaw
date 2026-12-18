@@ -1,24 +1,18 @@
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
+import {
+  createChannelConfigUiHints,
+  createChannelExecApprovalsUiHints,
+  createChannelObservedHistoryUiHints,
+  createChannelThreadBindingsUiHints,
+} from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/channel-core";
 
-const observedGroupHistoryHint = {
-  help: "Automatic observed-message context uses a default of 50 and a maximum of 200 messages; 0 disables automatic injection. The JSON integer maximum selects the 50-message default. Chat history trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
-};
-const observedDmHistoryHint = {
-  help: "Automatic observed-DM context uses a default of 10 and a maximum of 200 messages; 0 disables that extra context. The JSON integer maximum selects the 10-message default. Chat history trimming separately counts user turns, where 0 means no trimming. The observed-message cap does not rewrite saved values.",
-};
 const botThreadMentionHint = {
   label: "Telegram Bot Topic Mention Requirement",
   help: "Override mention gating in forum topics created by this bot. False allows unmentioned messages; true requires a mention even for replies to the bot. Topic settings override group settings. Omit to preserve existing behavior. Unknown or evicted topic ownership keeps the normal policy. Telegram privacy mode must allow ordinary group messages; sender and visible-reply policies still apply.",
 };
 
 export const telegramChannelConfigUiHints = {
-  historyLimit: observedGroupHistoryHint,
-  "accounts.*.historyLimit": observedGroupHistoryHint,
-  dmHistoryLimit: observedDmHistoryHint,
-  "accounts.*.dmHistoryLimit": observedDmHistoryHint,
-  "dms.*.historyLimit": observedDmHistoryHint,
-  "accounts.*.dms.*.historyLimit": observedDmHistoryHint,
+  ...createChannelObservedHistoryUiHints({ dmDefault: 10 }),
   "groups.*.requireMentionInBotThreads": botThreadMentionHint,
   "groups.*.topics.*.requireMentionInBotThreads": botThreadMentionHint,
   "accounts.*.groups.*.requireMentionInBotThreads": botThreadMentionHint,
@@ -114,48 +108,25 @@ export const telegramChannelConfigUiHints = {
     label: "Telegram Inline Buttons",
     help: "Enable Telegram inline button components for supported command and interaction surfaces. Disable if your deployment needs plain-text-only compatibility behavior.",
   },
-  execApprovals: {
-    label: "Telegram Exec Approvals",
-    help: "Telegram-native exec approval routing and approver authorization. When unset, OpenClaw auto-enables DM-first native approvals if approvers can be resolved for the selected bot account.",
-  },
-  "execApprovals.enabled": {
-    label: "Telegram Exec Approvals Enabled",
-    help: 'Controls Telegram native exec approvals for this account: unset or "auto" enables DM-first native approvals when approvers can be resolved, true forces native approvals on, and false disables them.',
-  },
-  "execApprovals.approvers": {
-    label: "Telegram Exec Approval Approvers",
-    help: "Telegram user IDs allowed to approve exec requests for this bot account. Use numeric Telegram user IDs. If you leave this unset, OpenClaw falls back to numeric owner IDs inferred from commands.ownerAllowFrom when possible.",
-  },
-  "execApprovals.agentFilter": {
-    label: "Telegram Exec Approval Agent Filter",
-    help: 'Optional allowlist of agent IDs eligible for Telegram exec approvals, for example `["main", "ops-agent"]`. Use this to keep approval prompts scoped to the agents you actually operate from Telegram.',
-  },
-  "execApprovals.sessionFilter": {
-    label: "Telegram Exec Approval Session Filter",
-    help: "Optional session-key filters matched as substring or regex-style patterns before Telegram approval routing is used. Use narrow patterns so Telegram approvals only appear for intended sessions.",
-  },
-  "execApprovals.target": {
-    label: "Telegram Exec Approval Target",
-    help: 'Controls where Telegram approval prompts are sent: "dm" sends to approver DMs (default), "channel" sends to the originating Telegram chat/topic, and "both" sends to both. Channel delivery exposes the command text to the chat, so only use it in trusted groups/topics.',
-  },
-  "threadBindings.enabled": {
-    label: "Telegram Thread Binding Enabled",
-    help: "Enable Telegram conversation-bound session spawning, routing, and delivery. Manage bindings with /agents and /session unbind|idle|max-age. Overrides session.threadBindings.enabled when set.",
-  },
-  "threadBindings.idleHours": {
-    label: "Telegram Thread Binding Idle Timeout (hours)",
-    help: "Inactivity window in hours for Telegram bound sessions. Set 0 to disable idle expiry (default: 24). Overrides session.threadBindings.idleHours when set.",
-  },
-  "threadBindings.maxAgeHours": {
-    label: "Telegram Thread Binding Max Age (hours)",
-    help: "Optional hard max age in hours for Telegram bound sessions. Set 0 to disable hard cap (default: 0). Overrides session.threadBindings.maxAgeHours when set.",
-  },
-  "threadBindings.spawnSessions": {
-    label: "Telegram Thread-Bound Session Spawn",
-    help: "Allow /acp spawn --thread to bind Telegram topics when supported. Agent sessions_spawn(thread=true) never binds a Telegram conversation; it needs a channel that opens a separate thread.",
-  },
-  "threadBindings.defaultSpawnContext": {
-    label: "Telegram Thread Spawn Context",
-    help: 'Default native subagent context for thread-bound spawns. "fork" starts from the requester chat history; "isolated" starts clean. Default: "fork". Telegram cannot host agent-spawned thread sessions, so this has no effect for Telegram requests.',
-  },
+  ...createChannelExecApprovalsUiHints({
+    channelLabel: "Telegram",
+    rootHelp:
+      "Telegram-native exec approval routing and approver authorization. When unset, OpenClaw auto-enables DM-first native approvals if approvers can be resolved for the selected bot account.",
+    enabledHelp:
+      'Controls Telegram native exec approvals for this account: unset or "auto" enables DM-first native approvals when approvers can be resolved, true forces native approvals on, and false disables them.',
+    approversHelp:
+      "Telegram user IDs allowed to approve exec requests for this bot account. Use numeric Telegram user IDs. If you leave this unset, OpenClaw falls back to numeric owner IDs inferred from commands.ownerAllowFrom when possible.",
+    targetChannelNoun: "chat/topic",
+    targetTrustedNoun: "trusted groups/topics",
+  }),
+  ...createChannelThreadBindingsUiHints({
+    channelLabel: "Telegram",
+    enabledHelp:
+      "Enable Telegram conversation-bound session spawning, routing, and delivery. Manage bindings with /agents and /session unbind|idle|max-age. Overrides session.threadBindings.enabled when set.",
+    boundSessionNoun: "bound sessions",
+    spawnSessionsHelp:
+      "Allow /acp spawn --thread to bind Telegram topics when supported. Agent sessions_spawn(thread=true) never binds a Telegram conversation; it needs a channel that opens a separate thread.",
+    defaultSpawnContextNote:
+      "Telegram cannot host agent-spawned thread sessions, so this has no effect for Telegram requests.",
+  }),
 } satisfies Record<string, ChannelConfigUiHint>;

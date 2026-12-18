@@ -1,4 +1,7 @@
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
+import {
+  createChannelConfigUiHints,
+  createChannelThreadBindingsUiHints,
+} from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/channel-core";
 
 export const discordChannelConfigUiHints = {
@@ -69,26 +72,14 @@ export const discordChannelConfigUiHints = {
     label: "Discord Thread Parent Inheritance",
     help: "If true, Discord thread sessions inherit the parent channel chat history (default: false).",
   },
-  "threadBindings.enabled": {
-    label: "Discord Thread Binding Enabled",
-    help: "Enable Discord thread-bound session spawning, routing, and delivery. Overrides session.threadBindings.enabled when set.",
-  },
-  "threadBindings.idleHours": {
-    label: "Discord Thread Binding Idle Timeout (hours)",
-    help: "Inactivity window in hours for Discord thread-bound sessions. Set 0 to disable idle expiry (default: 24). Overrides session.threadBindings.idleHours when set.",
-  },
-  "threadBindings.maxAgeHours": {
-    label: "Discord Thread Binding Max Age (hours)",
-    help: "Optional hard max age in hours for Discord thread-bound sessions. Set 0 to disable hard cap (default: 0). Overrides session.threadBindings.maxAgeHours when set.",
-  },
-  "threadBindings.spawnSessions": {
-    label: "Discord Thread-Bound Session Spawn",
-    help: "Allow sessions_spawn(thread=true) and ACP thread spawns to auto-create and bind Discord threads (default: true). Set false to disable for this account/channel.",
-  },
-  "threadBindings.defaultSpawnContext": {
-    label: "Discord Thread Spawn Context",
-    help: 'Default native subagent context for thread-bound spawns. "fork" starts from the requester chat history; "isolated" starts clean. Default: "fork".',
-  },
+  ...createChannelThreadBindingsUiHints({
+    channelLabel: "Discord",
+    enabledHelp:
+      "Enable Discord thread-bound session spawning, routing, and delivery. Overrides session.threadBindings.enabled when set.",
+    boundSessionNoun: "thread-bound sessions",
+    spawnSessionsHelp:
+      "Allow sessions_spawn(thread=true) and ACP thread spawns to auto-create and bind Discord threads (default: true). Set false to disable for this account/channel.",
+  }),
   "agentComponents.ttlMs": {
     label: "Discord Component TTL (ms)",
     help: "How long sent Discord component callbacks remain registered. Default is 1800000 (30 minutes); maximum is 86400000 (24 hours).",

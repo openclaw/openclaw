@@ -250,15 +250,11 @@ export const githubCopilotMemoryEmbeddingProviderAdapter: MemoryEmbeddingProvide
         );
         return vector ?? [];
       },
-      embedBatch: async (inputs, callOptions) => {
-        const texts = inputs.map((input) => (typeof input === "string" ? input : input.text));
-        if (callOptions?.inputType === "query") {
-          return await Promise.all(
-            texts.map(async (text) => (await embedMany([text], callOptions))[0] ?? []),
-          );
-        }
-        return await embedMany(texts, callOptions);
-      },
+      embedBatch: async (inputs, callOptions) =>
+        await embedMany(
+          inputs.map((input) => (typeof input === "string" ? input : input.text)),
+          callOptions,
+        ),
     };
 
     return {

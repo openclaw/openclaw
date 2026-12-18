@@ -645,3 +645,34 @@ export function createSessionCatalogNodeHostBindings(
     ],
   };
 }
+
+/** Build paired-node invoke policies for CLI session catalogs with admin-gated terminal starts. */
+export function createCliSessionCatalogNodeInvokePolicies(params: {
+  commands: readonly string[];
+  terminalStartCommand: string;
+  terminalResumeCommand: string;
+  defaultPlatforms?: OpenClawPluginNodeInvokePolicy["defaultPlatforms"];
+}): OpenClawPluginNodeInvokePolicy[] {
+  return [
+    {
+      commands: [...params.commands],
+      defaultPlatforms: params.defaultPlatforms ?? ["macos", "linux", "windows"],
+      handle: (context) => {
+        if (context.command === params.terminalStartCommand) {
+          return context.client?.scopes?.includes("operator.admin") &&
+            context.config.gateway?.cliAgents?.enabled === true &&
+            context.config.gateway?.terminal?.enabled !== false
+            ? { ok: true }
+            : {
+                ok: false,
+                message:
+                  "Native terminal start requires operator.admin and enabled CLI agents and terminals",
+              };
+        }
+        return context.command === params.terminalResumeCommand
+          ? { ok: true }
+          : context.invokeNode();
+      },
+    },
+  ];
+}

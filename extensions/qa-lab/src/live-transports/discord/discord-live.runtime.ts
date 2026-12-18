@@ -9,13 +9,13 @@ import {
 } from "@openclaw/discord/api.js";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { writeExternalFileWithinRoot } from "openclaw/plugin-sdk/security-runtime";
 import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { chromium } from "playwright-core";
 import { z } from "zod";
 import type { QaGatewayChild } from "../../gateway-child.js";
 import { isTruthyOptIn } from "../../mantis-options.runtime.js";
+import { pollUntil } from "../polling.js";
 import { waitForLiveQaChannelAccount } from "../shared/live-channel-status.js";
 import { requireLiveQaEnv } from "../shared/live-credential-env.js";
 import { createDiscordQaEndpointFetcher } from "./discord-live.endpoint.js";
@@ -552,16 +552,15 @@ export async function waitForDiscordMessageText(params: {
   textIncludes: string[];
   timeoutMs: number;
 }) {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < params.timeoutMs) {
-    const message = await getChannelMessage(params);
-    const normalized = normalizeDiscordObservedMessage(message);
-    if (normalized && params.textIncludes.every((text) => normalized.text.includes(text))) {
-      return normalized;
-    }
-    await sleep(500);
-  }
-  throw new Error(
+  return pollUntil(
+    params.timeoutMs,
+    500,
+    async () => {
+      const normalized = normalizeDiscordObservedMessage(await getChannelMessage(params));
+      return normalized && params.textIncludes.every((text) => normalized.text.includes(text))
+        ? normalized
+        : undefined;
+    },
     `timed out after ${params.timeoutMs}ms waiting for Discord message ${params.messageId} text`,
   );
 }
@@ -572,19 +571,20 @@ export async function waitForDiscordMessageDeleted(params: {
   messageId: string;
   timeoutMs: number;
 }) {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < params.timeoutMs) {
-    try {
-      await getChannelMessage(params);
-    } catch (error) {
-      if (error instanceof DiscordApiError && error.status === 404) {
-        return;
+  await pollUntil(
+    params.timeoutMs,
+    500,
+    async () => {
+      try {
+        await getChannelMessage(params);
+        return undefined;
+      } catch (error) {
+        if (error instanceof DiscordApiError && error.status === 404) {
+          return true;
+        }
+        throw error;
       }
-      throw error;
-    }
-    await sleep(500);
-  }
-  throw new Error(
+    },
     `timed out after ${params.timeoutMs}ms waiting for Discord message ${params.messageId} deletion`,
   );
 }
@@ -675,25 +675,17 @@ export async function observeStatusReactionTimeline(params: {
   timeoutMs: number;
   token: string;
 }) {
-  const startedAtMs = Date.now();
   const snapshots: DiscordReactionSnapshot[] = [];
   let seenSequence: string[] = [];
-  while (Date.now() - startedAtMs < params.timeoutMs) {
+  await pollUntil(params.timeoutMs, 250, async (startedAtMs) => {
     const observedAt = new Date();
     const message = await getChannelMessage(params);
-    snapshots.push(
-      normalizeDiscordReactionSnapshot({
-        message,
-        observedAt,
-        startedAtMs,
-      }),
-    );
+    snapshots.push(normalizeDiscordReactionSnapshot({ message, observedAt, startedAtMs }));
     seenSequence = collectSeenReactionSequence(snapshots, params.expectedSequence);
-    if (params.expectedSequence.every((emoji) => seenSequence.includes(emoji))) {
-      break;
-    }
-    await sleep(250);
-  }
+    return params.expectedSequence.every((emoji) => seenSequence.includes(emoji))
+      ? true
+      : undefined;
+  });
   return {
     expectedSequence: params.expectedSequence,
     scenarioId: params.scenarioId,
@@ -716,56 +708,30 @@ export async function pollChannelMessages(params: {
   timeoutMs: number;
   predicate: (message: DiscordObservedMessage) => boolean;
 }) {
-  const startedAt = Date.now();
   let afterSnowflake = params.afterSnowflake;
-  while (Date.now() - startedAt < params.timeoutMs) {
-    const query = new URLSearchParams({ after: afterSnowflake, limit: "50" });
-    const messages = await requestDiscord<DiscordMessage[]>(
-      `/channels/${params.channelId}/messages?${query.toString()}`,
-      params.token,
-    );
-    const sorted = messages
-      .filter((message) => isDiscordSnowflake(message.id))
-      .toSorted((a, b) => compareDiscordSnowflakes(a.id, b.id));
-    for (const message of sorted) {
-      afterSnowflake = message.id;
-      const normalized = normalizeDiscordObservedMessage(message);
-      if (!normalized) {
-        continue;
+  return pollUntil(
+    params.timeoutMs,
+    1_000,
+    async () => {
+      const query = new URLSearchParams({ after: afterSnowflake, limit: "50" });
+      const messages = await requestDiscord<DiscordMessage[]>(
+        `/channels/${params.channelId}/messages?${query.toString()}`,
+        params.token,
+      );
+      const sorted = messages
+        .filter((message) => isDiscordSnowflake(message.id))
+        .toSorted((a, b) => compareDiscordSnowflakes(a.id, b.id));
+      for (const message of sorted) {
+        afterSnowflake = message.id;
+        const normalized = normalizeDiscordObservedMessage(message);
+        if (normalized && params.predicate(normalized)) {
+          return { message: normalized, afterSnowflake };
+        }
       }
-      if (params.predicate(normalized)) {
-        return { message: normalized, afterSnowflake };
-      }
-    }
-    await sleep(1_000);
-  }
-  throw new Error(`timed out after ${params.timeoutMs}ms waiting for Discord message`);
-}
-
-async function pollThreadReplyMessage(params: {
-  token: string;
-  threadId: string;
-  replyContent: string;
-  sutBotId: string;
-  timeoutMs: number;
-}) {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < params.timeoutMs) {
-    const messages = await requestDiscord<DiscordMessage[]>(
-      `/channels/${params.threadId}/messages?limit=50`,
-      params.token,
-    );
-    const match = messages.find(
-      (message) =>
-        message.author?.id === params.sutBotId &&
-        Boolean(message.content?.includes(params.replyContent)),
-    );
-    if (match) {
-      return match;
-    }
-    await sleep(1_000);
-  }
-  return undefined;
+      return undefined;
+    },
+    `timed out after ${params.timeoutMs}ms waiting for Discord message`,
+  );
 }
 
 export async function runDiscordThreadReplyFilePathAttachmentScenario(params: {
@@ -827,12 +793,16 @@ export async function runDiscordThreadReplyFilePathAttachmentScenario(params: {
       });
     });
 
-    const reply = await pollThreadReplyMessage({
-      token: params.runtimeEnv.driverBotToken,
-      threadId: thread.id,
-      replyContent: params.scenarioRun.replyContent,
-      sutBotId: params.sutBotId,
-      timeoutMs: params.scenario.timeoutMs,
+    const reply = await pollUntil(params.scenario.timeoutMs, 1_000, async () => {
+      const messages = await requestDiscord<DiscordMessage[]>(
+        `/channels/${thread.id}/messages?limit=50`,
+        params.runtimeEnv.driverBotToken,
+      );
+      return messages.find(
+        (message) =>
+          message.author?.id === params.sutBotId &&
+          Boolean(message.content?.includes(params.scenarioRun.replyContent)),
+      );
     });
     const attachmentFilenames = (reply?.attachments ?? [])
       .map((attachment) => attachment.filename?.trim() ?? "")
@@ -928,27 +898,27 @@ export async function assertDiscordApplicationCommandsRegistered(params: {
   timeoutMs: number;
   token: string;
 }) {
-  const startedAt = Date.now();
   let lastNames: string[] = [];
-  while (Date.now() - startedAt < params.timeoutMs) {
-    const commands = await requestDiscord<DiscordApplicationCommand[]>(
-      `/applications/${params.applicationId}/commands`,
-      params.token,
-    );
-    lastNames = commands
-      .map((command) => command.name ?? "")
-      .filter(Boolean)
-      .toSorted();
-    const nameSet = new Set(lastNames);
-    const missing = params.expectedCommandNames.filter((name) => !nameSet.has(name));
-    if (missing.length === 0) {
-      return { commandNames: lastNames };
-    }
-    await sleep(1_000);
-  }
-  throw new Error(
-    `missing Discord native command(s): ${params.expectedCommandNames
-      .filter((name) => !lastNames.includes(name))
-      .join(", ")} (registered: ${lastNames.join(", ") || "none"})`,
+  return pollUntil(
+    params.timeoutMs,
+    1_000,
+    async () => {
+      const commands = await requestDiscord<DiscordApplicationCommand[]>(
+        `/applications/${params.applicationId}/commands`,
+        params.token,
+      );
+      lastNames = commands
+        .map((command) => command.name ?? "")
+        .filter(Boolean)
+        .toSorted();
+      const nameSet = new Set(lastNames);
+      return params.expectedCommandNames.every((name) => nameSet.has(name))
+        ? { commandNames: lastNames }
+        : undefined;
+    },
+    () =>
+      `missing Discord native command(s): ${params.expectedCommandNames
+        .filter((name) => !lastNames.includes(name))
+        .join(", ")} (registered: ${lastNames.join(", ") || "none"})`,
   );
 }

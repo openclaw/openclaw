@@ -1,5 +1,9 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeResolvedSecretInputString } from "../../config/types.secrets.js";
 import { readProviderEnvValue } from "../../secrets/provider-credential-values.js";
@@ -7,6 +11,10 @@ import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { normalizeSecretInput } from "../../utils/normalize-secret-input.js";
 import { createProviderErrorTextRedactor, ProviderHttpError } from "../provider-http-errors.js";
 import { readPositiveIntegerParam, readToolStringParam } from "./common.js";
+import {
+  mergeScopedSearchConfig,
+  resolveProviderWebSearchPluginConfig,
+} from "./web-search-provider-config.js";
 import {
   DEFAULT_CACHE_TTL_MINUTES,
   DEFAULT_TIMEOUT_SECONDS,
@@ -448,4 +456,71 @@ export function buildUnsupportedSearchFilterResponse(
     message: `${label} is not supported by the ${provider} provider. Only Brave and Perplexity support ${supportedLabel}.`,
     docs,
   };
+}
+
+export function resolveScopedWebSearchEndpointConfig(params: {
+  config?: Record<string, unknown>;
+  searchConfig?: SearchConfigRecord;
+  providerId: string;
+  apiKeyNoun: string;
+  envVar: string;
+  docs: string;
+  missingApiKeyDocs?: string;
+  defaultEndpoint: string;
+  endpointPathname: string;
+}):
+  | { errorPayload: { error: string; message: string; docs: string } }
+  | { searchConfig: SearchConfigRecord | undefined; apiKey: string; endpoint: string } {
+  const { providerId, envVar, endpointPathname } = params;
+  const mergedSearchConfig = mergeScopedSearchConfig(
+    params.searchConfig,
+    providerId,
+    resolveProviderWebSearchPluginConfig(params.config, providerId),
+  );
+  // SAFETY: mergeScopedSearchConfig returns the same search config record shape when defined.
+  const searchConfig = mergedSearchConfig as SearchConfigRecord | undefined;
+  const providerConfig = asOptionalRecord(searchConfig?.[providerId]);
+  const apiKey = readWebSearchApiKey(
+    providerConfig?.apiKey,
+    `plugins.entries.${providerId}.config.webSearch.apiKey`,
+    [envVar],
+  );
+  if (!apiKey) {
+    return {
+      errorPayload: {
+        error: `missing_${providerId}_api_key`,
+        message: `web_search (${providerId}) needs ${params.apiKeyNoun}. Set ${envVar} in the Gateway environment, or configure plugins.entries.${providerId}.config.webSearch.apiKey.`,
+        docs: params.missingApiKeyDocs ?? params.docs,
+      },
+    };
+  }
+  const configured = normalizeOptionalString(providerConfig?.baseUrl);
+  if (!configured) {
+    return { searchConfig, apiKey, endpoint: params.defaultEndpoint };
+  }
+  const invalidBaseUrl = {
+    errorPayload: {
+      error: "invalid_base_url",
+      message: `plugins.entries.${providerId}.config.webSearch.baseUrl must be a valid http(s) URL.`,
+      docs: params.docs,
+    },
+  };
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(configured) && !/^https?:\/\//i.test(configured)) {
+    return invalidBaseUrl;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(/^https?:\/\//i.test(configured) ? configured : `https://${configured}`);
+  } catch {
+    return invalidBaseUrl;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return invalidBaseUrl;
+  }
+  const pathname = parsed.pathname.replace(/\/+$/, "");
+  parsed.pathname = pathname.endsWith(endpointPathname)
+    ? pathname
+    : `${pathname}${endpointPathname}`;
+  parsed.hash = "";
+  return { searchConfig, apiKey, endpoint: parsed.toString() };
 }

@@ -2,26 +2,25 @@ import {
   decodeSystemOneResponse,
   validateDecisionResultV2,
   type DecisionBatchV2,
-  type DecisionEntry,
   type ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
+import {
+  formatDecisionEntryText,
+  matchesSystemOneScoreLegends,
+} from "openclaw/plugin-sdk/provider-http";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-
-function text(value: DecisionEntry | undefined): string {
-  return typeof value === "string" ? value : value === undefined ? "" : JSON.stringify(value);
-}
 
 function questions(batch: DecisionBatchV2) {
   return Object.fromEntries(
     Object.entries(batch.questions).map(([id, q]) => {
-      const instructions = text(q.instructions);
+      const instructions = formatDecisionEntryText(q.instructions);
       if (q.type === "boolean") {
         return [
           id,
           {
             type: "noul",
             instructions: q.criteria
-              ? `${instructions}\nTrue criterion: ${text(q.criteria.true)}\nFalse criterion: ${text(q.criteria.false)}`
+              ? `${instructions}\nTrue criterion: ${formatDecisionEntryText(q.criteria.true)}\nFalse criterion: ${formatDecisionEntryText(q.criteria.false)}`
               : instructions,
           },
         ];
@@ -33,13 +32,19 @@ function questions(batch: DecisionBatchV2) {
             type: "choice",
             instructions,
             criteria: Object.fromEntries(
-              Object.entries(q.criteria).map(([key, value]) => [key, text(value)]),
+              Object.entries(q.criteria).map(([key, value]) => [
+                key,
+                formatDecisionEntryText(value),
+              ]),
             ),
           },
         ];
       }
       if (q.type === "score") {
-        return [id, { type: "score", instructions, criteria: q.criteria.map(text) }];
+        return [
+          id,
+          { type: "score", instructions, criteria: q.criteria.map(formatDecisionEntryText) },
+        ];
       }
       throw new Error("Unsupported Baseten decision question");
     }),
@@ -55,22 +60,11 @@ export function decodeBasetenDecisionResult(
     return invalid;
   }
   const usage = payload.usage;
-  if (usage.output_tokens !== Object.keys(batch.questions).length) {
+  if (
+    usage.output_tokens !== Object.keys(batch.questions).length ||
+    !matchesSystemOneScoreLegends(batch.questions, payload.answers)
+  ) {
     return invalid;
-  }
-  for (const [id, q] of Object.entries(batch.questions)) {
-    if (q.type !== "score") {
-      continue;
-    }
-    const answer = payload.answers[id];
-    const legend = isRecord(answer) ? answer.legend : undefined;
-    if (
-      !isRecord(legend) ||
-      Object.keys(legend).length !== q.criteria.length ||
-      q.criteria.some((value, index) => legend[String(index)] !== text(value))
-    ) {
-      return invalid;
-    }
   }
   const result = decodeSystemOneResponse(batch, {
     model: payload.model,

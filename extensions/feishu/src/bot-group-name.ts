@@ -1,7 +1,16 @@
-import { feishuGroupNameCache } from "./bot-group-name-state.js";
+import { createStaleWhileRevalidateCache } from "openclaw/plugin-sdk/collection-runtime";
 import { getChatInfo } from "./chat.js";
 import { createFeishuClient } from "./client.js";
 import type { ResolvedFeishuAccount } from "./types.js";
+
+export const feishuGroupNameCache = createStaleWhileRevalidateCache<{
+  name?: string;
+  chatMode?: string;
+}>({
+  maxEntries: 500,
+  maxPending: Infinity,
+  ttlMs: 30 * 60_000,
+});
 
 export async function resolveGroupMetadata(params: {
   account: ResolvedFeishuAccount;

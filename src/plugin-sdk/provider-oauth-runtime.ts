@@ -27,6 +27,13 @@ export {
   decodeOpenAICodexJwtPayload,
   resolveOpenAICodexAuthIdentity,
 } from "./provider-openai-chatgpt-auth.js";
+export {
+  loginOpencodeConsole,
+  refreshOpencodeConsoleCredential,
+  signInWithOpencodeConsole,
+  type OpencodeConsoleOAuthOptions,
+  type OpencodeConsoleSignInOptions,
+} from "./opencode-console-oauth.js";
 
 export type {
   OAuthCredentials,

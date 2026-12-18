@@ -41,16 +41,10 @@ const FAL_GPT_IMAGE_25_MODELS = [
   "openai/gpt-image-2.5/sunburst/text-to-image",
   "openai/gpt-image-2.5/sunburst/edit",
 ] as const;
-const GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES = 16;
 const GPT_IMAGE_25_QUALITIES = ["low", "medium", "high", "xhigh", "max", "auto"] as const;
 const GPT_IMAGE_25_OUTPUT_FORMATS = ["png", "jpeg", "webp"] as const;
 const GPT_IMAGE_25_BACKGROUNDS = ["transparent", "opaque", "auto"] as const;
 const DEFAULT_OUTPUT_FORMAT = "png";
-const GPT_IMAGE_EDIT_MAX_INPUT_IMAGES = 10;
-const NANO_BANANA_LEGACY_EDIT_MAX_INPUT_IMAGES = 3;
-const NANO_BANANA_EDIT_MAX_INPUT_IMAGES = 14;
-const GROK_IMAGINE_EDIT_MAX_INPUT_IMAGES = 3;
-const KREA_STYLE_REFERENCE_MAX_INPUT_IMAGES = 10;
 const FAL_OUTPUT_FORMATS = ["png", "jpeg"] as const;
 const FAL_SUPPORTED_SIZES = [
   "1024x1024",
@@ -191,88 +185,146 @@ function isFalGptImage25Model(model: string): boolean {
   return FAL_GPT_IMAGE_25_MODELS.some((candidate) => candidate === model);
 }
 
-function resolveFalImageModelSchema(model: string): FalImageModelSchema {
-  const editDefaults = {
-    referenceImages: "image_urls",
-    referenceLimitNoun: "reference image",
-    appendEditPath: "edit",
-    supportsCount: true,
-    supportsOutputFormat: true,
-  } as const;
-  if (isFalGptImage25Model(model)) {
-    return {
-      ...editDefaults,
+const falEditSchema = (
+  overrides: Partial<FalImageModelSchema> &
+    Pick<FalImageModelSchema, "geometry" | "maxInputImages" | "referenceLimitLabel">,
+): FalImageModelSchema => ({
+  referenceImages: "image_urls",
+  referenceLimitNoun: "reference image",
+  appendEditPath: "edit",
+  supportsCount: true,
+  supportsOutputFormat: true,
+  ...overrides,
+});
+
+const FAL_DEFAULT_IMAGE_SCHEMA: FalImageModelSchema = falEditSchema({
+  geometry: "image_size",
+  referenceImages: "image_url",
+  maxInputImages: 1,
+  referenceLimitLabel: "fal flux image generation currently",
+  appendEditPath: "image-to-image",
+});
+
+type FalImageModelFamily = {
+  match?: (model: string) => boolean;
+  prefix?: string;
+  models?: readonly string[];
+  sizes?: readonly string[];
+  schema: FalImageModelSchema;
+};
+
+// Order matters: GPT Image 2.5 must match before the broader openai/gpt-image- prefix.
+const FAL_IMAGE_MODEL_FAMILIES: readonly FalImageModelFamily[] = [
+  {
+    match: isFalGptImage25Model,
+    models: FAL_GPT_IMAGE_25_MODELS,
+    sizes: [],
+    schema: falEditSchema({
       geometry: "image_size",
-      maxInputImages: GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES,
+      resolutions: [],
+      maxInputImages: 16,
       referenceLimitLabel: "fal GPT Image 2.5 edit",
-    };
-  }
-  if (model.startsWith(FAL_KREA_2_MODEL_PREFIX)) {
-    return {
+    }),
+  },
+  {
+    prefix: FAL_KREA_2_MODEL_PREFIX,
+    models: [FAL_KREA_2_MEDIUM_MODEL, FAL_KREA_2_LARGE_MODEL],
+    sizes: [],
+    schema: {
       geometry: "native_aspect_ratio",
       aspectRatios: KREA_SUPPORTED_ASPECT_RATIOS,
+      resolutions: [],
       referenceImages: "image_style_references",
-      maxInputImages: KREA_STYLE_REFERENCE_MAX_INPUT_IMAGES,
+      maxInputImages: 10,
       referenceLimitLabel: "fal Krea 2",
       referenceLimitNoun: "style reference",
       appendEditPath: false,
       supportsCount: false,
       supportsOutputFormat: false,
-    };
-  }
-  if (model === FAL_NANO_BANANA_MODEL || model.startsWith(`${FAL_NANO_BANANA_MODEL}/`)) {
-    return {
-      ...editDefaults,
+    },
+  },
+  {
+    match: (model) =>
+      model === FAL_NANO_BANANA_MODEL || model.startsWith(`${FAL_NANO_BANANA_MODEL}/`),
+    models: [FAL_NANO_BANANA_MODEL, `${FAL_NANO_BANANA_MODEL}/edit`],
+    schema: falEditSchema({
       geometry: "native_aspect_ratio",
       aspectRatios: NANO_BANANA_LEGACY_SUPPORTED_ASPECT_RATIOS,
       resolutions: [],
-      maxInputImages: NANO_BANANA_LEGACY_EDIT_MAX_INPUT_IMAGES,
+      maxInputImages: 3,
       referenceLimitLabel: "fal Nano Banana",
-    };
-  }
-  if (model.startsWith("openai/gpt-image-") || model.startsWith(`${FAL_NANO_BANANA_MODEL}-`)) {
-    const isNanoBanana = model.startsWith(`${FAL_NANO_BANANA_MODEL}-`);
-    return {
-      ...editDefaults,
-      geometry: isNanoBanana ? "native_aspect_ratio" : "image_size",
-      ...(isNanoBanana ? { aspectRatios: NANO_BANANA_SUPPORTED_ASPECT_RATIOS } : {}),
-      maxInputImages: isNanoBanana
-        ? NANO_BANANA_EDIT_MAX_INPUT_IMAGES
-        : GPT_IMAGE_EDIT_MAX_INPUT_IMAGES,
-      referenceLimitLabel: isNanoBanana ? "fal Nano Banana 2" : "fal GPT Image edit",
-    };
-  }
-  if (model.startsWith(FAL_NANO_BANANA_2_LITE_MODEL)) {
-    return {
-      ...editDefaults,
+    }),
+  },
+  {
+    prefix: "openai/gpt-image-",
+    schema: falEditSchema({
+      geometry: "image_size",
+      maxInputImages: 10,
+      referenceLimitLabel: "fal GPT Image edit",
+    }),
+  },
+  {
+    prefix: `${FAL_NANO_BANANA_MODEL}-`,
+    models: [`${FAL_NANO_BANANA_MODEL}-2`, `${FAL_NANO_BANANA_MODEL}-2/edit`],
+    schema: falEditSchema({
+      geometry: "native_aspect_ratio",
+      aspectRatios: NANO_BANANA_SUPPORTED_ASPECT_RATIOS,
+      maxInputImages: 14,
+      referenceLimitLabel: "fal Nano Banana 2",
+    }),
+  },
+  {
+    // Nano Banana 2 Lite has no resolution field, so explicit resolution overrides fail locally.
+    prefix: FAL_NANO_BANANA_2_LITE_MODEL,
+    models: [FAL_NANO_BANANA_2_LITE_MODEL, `${FAL_NANO_BANANA_2_LITE_MODEL}/edit`],
+    schema: falEditSchema({
       geometry: "native_aspect_ratio",
       aspectRatios: NANO_BANANA_SUPPORTED_ASPECT_RATIOS,
       resolutions: [],
-      maxInputImages: NANO_BANANA_EDIT_MAX_INPUT_IMAGES,
+      maxInputImages: 14,
       referenceLimitLabel: "fal Nano Banana 2 Lite",
-    };
-  }
-  if (model.startsWith(FAL_GROK_IMAGINE_MODEL)) {
-    return {
-      ...editDefaults,
+    }),
+  },
+  {
+    prefix: FAL_GROK_IMAGINE_MODEL,
+    models: [
+      FAL_GROK_IMAGINE_MODEL,
+      `${FAL_GROK_IMAGINE_MODEL}/edit`,
+      `${FAL_GROK_IMAGINE_MODEL}/quality`,
+      `${FAL_GROK_IMAGINE_MODEL}/quality/edit`,
+    ],
+    schema: falEditSchema({
       geometry: "native_aspect_ratio",
       aspectRatios: GROK_IMAGINE_SUPPORTED_ASPECT_RATIOS,
       resolutions: GROK_IMAGINE_SUPPORTED_RESOLUTIONS,
       resolutionCase: "lower",
-      maxInputImages: GROK_IMAGINE_EDIT_MAX_INPUT_IMAGES,
+      maxInputImages: 3,
       referenceLimitLabel: "fal Grok Imagine",
-    };
-  }
-  return {
-    geometry: "image_size",
-    referenceImages: "image_url",
-    maxInputImages: 1,
-    referenceLimitLabel: "fal flux image generation currently",
-    referenceLimitNoun: "reference image",
-    appendEditPath: "image-to-image",
-    supportsCount: true,
-    supportsOutputFormat: true,
-  };
+    }),
+  },
+];
+
+function resolveFalImageModelSchema(model: string): FalImageModelSchema {
+  return (
+    FAL_IMAGE_MODEL_FAMILIES.find((family) =>
+      family.match
+        ? family.match(model)
+        : family.prefix !== undefined && model.startsWith(family.prefix),
+    )?.schema ?? FAL_DEFAULT_IMAGE_SCHEMA
+  );
+}
+
+function mapFalFamilyModels<T>(
+  pick: (family: FalImageModelFamily) => T | undefined,
+): Record<string, T> {
+  return Object.fromEntries(
+    FAL_IMAGE_MODEL_FAMILIES.flatMap((family) => {
+      const value = pick(family);
+      return value === undefined || !family.models
+        ? []
+        : family.models.map((model) => [model, Array.isArray(value) ? ([...value] as T) : value]); // SAFETY: shallow array copy preserves element type T
+    }),
+  );
 }
 
 function parseSize(raw: string | undefined): { width: number; height: number } | null {
@@ -423,18 +475,14 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
         enabled: true,
         maxCount: 4,
         maxInputImages: 1,
-        maxInputImagesByModel: {
-          ...mapGptImage25Models(() => GPT_IMAGE_25_EDIT_MAX_INPUT_IMAGES),
-          [FAL_NANO_BANANA_MODEL]: NANO_BANANA_LEGACY_EDIT_MAX_INPUT_IMAGES,
-          [`${FAL_NANO_BANANA_MODEL}/edit`]: NANO_BANANA_LEGACY_EDIT_MAX_INPUT_IMAGES,
-        },
-        maxInputImagesByModelPrefix: {
-          "openai/gpt-image-": GPT_IMAGE_EDIT_MAX_INPUT_IMAGES,
-          [FAL_KREA_2_MODEL_PREFIX]: KREA_STYLE_REFERENCE_MAX_INPUT_IMAGES,
-          [`${FAL_NANO_BANANA_MODEL}-`]: NANO_BANANA_EDIT_MAX_INPUT_IMAGES,
-          [FAL_NANO_BANANA_2_LITE_MODEL]: NANO_BANANA_EDIT_MAX_INPUT_IMAGES,
-          [FAL_GROK_IMAGINE_MODEL]: GROK_IMAGINE_EDIT_MAX_INPUT_IMAGES,
-        },
+        maxInputImagesByModel: mapFalFamilyModels((family) =>
+          family.prefix ? undefined : family.schema.maxInputImages,
+        ),
+        maxInputImagesByModelPrefix: Object.fromEntries(
+          FAL_IMAGE_MODEL_FAMILIES.flatMap((family) =>
+            family.prefix ? [[family.prefix, family.schema.maxInputImages]] : [],
+          ),
+        ),
         supportsSize: true,
         supportsAspectRatio: true,
         supportsResolution: true,
@@ -445,45 +493,15 @@ export function buildFalImageGenerationProvider(): ImageGenerationProvider {
       },
       geometry: {
         sizes: [...FAL_SUPPORTED_SIZES],
-        sizesByModel: {
-          ...mapGptImage25Models(() => []),
-          [FAL_KREA_2_MEDIUM_MODEL]: [],
-          [FAL_KREA_2_LARGE_MODEL]: [],
-        },
+        sizesByModel: mapFalFamilyModels((family) => family.sizes as string[] | undefined), // SAFETY: readonly tuple cloned by mapFalFamilyModels
         aspectRatios: [...FAL_SUPPORTED_ASPECT_RATIOS],
-        aspectRatiosByModel: Object.fromEntries(
-          [
-            FAL_NANO_BANANA_MODEL,
-            `${FAL_NANO_BANANA_MODEL}/edit`,
-            FAL_NANO_BANANA_2_LITE_MODEL,
-            `${FAL_NANO_BANANA_2_LITE_MODEL}/edit`,
-            FAL_GROK_IMAGINE_MODEL,
-            `${FAL_GROK_IMAGINE_MODEL}/edit`,
-            `${FAL_GROK_IMAGINE_MODEL}/quality`,
-            `${FAL_GROK_IMAGINE_MODEL}/quality/edit`,
-            FAL_KREA_2_MEDIUM_MODEL,
-            FAL_KREA_2_LARGE_MODEL,
-            `${FAL_NANO_BANANA_MODEL}-2`,
-            `${FAL_NANO_BANANA_MODEL}-2/edit`,
-          ].flatMap((model) => {
-            const aspectRatios = resolveFalImageModelSchema(model).aspectRatios;
-            return aspectRatios ? [[model, [...aspectRatios]] as const] : [];
-          }),
+        aspectRatiosByModel: mapFalFamilyModels(
+          (family) => family.schema.aspectRatios as string[] | undefined, // SAFETY: readonly tuple cloned by mapFalFamilyModels
         ),
         resolutions: ["1K", "2K", "4K"],
-        resolutionsByModel: {
-          ...mapGptImage25Models(() => []),
-          [FAL_KREA_2_MEDIUM_MODEL]: [],
-          [FAL_KREA_2_LARGE_MODEL]: [],
-          [FAL_NANO_BANANA_MODEL]: [],
-          [`${FAL_NANO_BANANA_MODEL}/edit`]: [],
-          [FAL_NANO_BANANA_2_LITE_MODEL]: [],
-          [`${FAL_NANO_BANANA_2_LITE_MODEL}/edit`]: [],
-          [FAL_GROK_IMAGINE_MODEL]: [...GROK_IMAGINE_SUPPORTED_RESOLUTIONS],
-          [`${FAL_GROK_IMAGINE_MODEL}/edit`]: [...GROK_IMAGINE_SUPPORTED_RESOLUTIONS],
-          [`${FAL_GROK_IMAGINE_MODEL}/quality`]: [...GROK_IMAGINE_SUPPORTED_RESOLUTIONS],
-          [`${FAL_GROK_IMAGINE_MODEL}/quality/edit`]: [...GROK_IMAGINE_SUPPORTED_RESOLUTIONS],
-        },
+        resolutionsByModel: mapFalFamilyModels(
+          (family) => family.schema.resolutions as ("1K" | "2K" | "4K")[] | undefined, // SAFETY: readonly tuple cloned by mapFalFamilyModels
+        ),
       },
       output: {
         formats: [...FAL_OUTPUT_FORMATS],

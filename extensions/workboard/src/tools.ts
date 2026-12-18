@@ -8,7 +8,7 @@ import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
 import { redactClaimToken } from "./card-redaction.js";
-import { normalizeCappedStringList } from "./store-string-lists.js";
+import { normalizeStringList } from "./store-normalizers.js";
 import type { WorkboardStore } from "./store.js";
 import {
   cardIdField,
@@ -267,7 +267,10 @@ export function createWorkboardTools(params: {
       parameters: toolSchemas.create,
       execute: async (_toolCallId, rawParams) => {
         const record = rawParams as Record<string, unknown>;
-        normalizeCappedStringList(record.parents, "parents");
+        normalizeStringList(record.parents, "parents", 120, {
+          overflow: "truncate",
+          nonString: "parents must contain only strings.",
+        });
         return jsonResult({
           card: redactClaimToken(
             await store.create(record, { ownerId, token: record.token as string | undefined }),

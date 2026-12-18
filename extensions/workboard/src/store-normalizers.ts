@@ -189,7 +189,12 @@ export function normalizePriority(value: unknown, fallback: WorkboardPriority): 
   return normalizeEnumValue(value, WORKBOARD_PRIORITIES, fallback, "priority");
 }
 
-export function normalizeStringList(value: unknown, fieldName: string, maxLength = 80): string[] {
+export function normalizeStringList(
+  value: unknown,
+  fieldName: string,
+  maxLength = 80,
+  options?: { maxEntries?: number; overflow?: "throw" | "truncate"; nonString?: "ignore" | string },
+): string[] {
   if (value == null) {
     return [];
   }
@@ -198,17 +203,28 @@ export function normalizeStringList(value: unknown, fieldName: string, maxLength
   if (!entries) {
     throw new Error(`${fieldName} must be an array or comma-separated string.`);
   }
+  const maxEntries = options?.maxEntries ?? 20;
+  const truncate = options?.overflow === "truncate";
   const values: string[] = [];
   for (const entry of entries) {
-    if (Array.isArray(value) && typeof entry !== "string") {
-      throw new Error(`${fieldName} entries must be strings.`);
+    if (Array.isArray(value) && typeof entry !== "string" && options?.nonString !== "ignore") {
+      throw new Error(options?.nonString ?? `${fieldName} entries must be strings.`);
     }
-    const normalized = normalizeBoundedString(entry, undefined, maxLength, fieldName);
-    if (normalized && !values.includes(normalized)) {
-      values.push(normalized);
+    const normalized = truncate
+      ? normalizeOptionalString(entry)
+      : normalizeBoundedString(entry, undefined, maxLength, fieldName);
+    if (!normalized || values.includes(normalized)) {
+      continue;
     }
-    if (values.length > 20) {
-      throw new Error(`${fieldName} supports at most 20 entries.`);
+    if (normalized.length > maxLength) {
+      throw new Error(`${fieldName} must be ${maxLength} characters or fewer.`);
+    }
+    values.push(normalized);
+    if (truncate && values.length >= maxEntries) {
+      break;
+    }
+    if (!truncate && values.length > maxEntries) {
+      throw new Error(`${fieldName} supports at most ${maxEntries} entries.`);
     }
   }
   return values;

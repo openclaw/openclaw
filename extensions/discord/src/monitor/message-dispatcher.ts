@@ -18,7 +18,10 @@ import type { Client } from "../internal/discord.js";
 import { withDiscordRequestAuthority } from "../internal/request-authority.js";
 import type { DiscordIngressDispatchResult, DiscordIngressLifecycle } from "./ingress.js";
 import type { DiscordMessageEvent } from "./listeners.js";
-import { createDiscordLivePolicyReader, type DiscordLivePolicyReader } from "./live-policy.js";
+import {
+  resolveDiscordMessageLivePolicyReader,
+  type DiscordLivePolicyReader,
+} from "./live-policy.js";
 import { createDiscordAvatarResolver } from "./message-avatar.js";
 import { resolveDiscordMessageChannelId } from "./message-channel-info.js";
 import {
@@ -64,24 +67,7 @@ type DiscordMessageDispatcherWithLifecycle = DiscordMessageDispatcher & {
 export function createDiscordMessageDispatcher(
   params: DiscordMessageHandlerParams,
 ): DiscordMessageDispatcherWithLifecycle {
-  const readPolicy =
-    params.readPolicy ??
-    createDiscordLivePolicyReader({
-      ...params,
-      discordConfig: {
-        ...params.discordConfig,
-        dmPolicy: params.dmPolicy,
-        allowFrom: params.allowFrom,
-        guilds: params.guildEntries,
-        dm: {
-          ...params.discordConfig?.dm,
-          enabled: params.dmEnabled,
-          groupEnabled: params.groupDmEnabled,
-          groupChannels: params.groupDmChannels,
-        },
-      },
-      resolvedAllowlist: { guildEntries: params.guildEntries, allowFrom: params.allowFrom },
-    });
+  const readPolicy = resolveDiscordMessageLivePolicyReader(params);
   const readConfig = createRuntimeConfigReader(params.cfg);
   const skippedCleanup = new Set<() => Promise<void>>();
   const runQueue = createChannelRunQueue({

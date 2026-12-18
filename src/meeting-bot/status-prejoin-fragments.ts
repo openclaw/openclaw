@@ -2,12 +2,70 @@ export function createMeetingStatusPreludeFragments({
   guestName,
   displayName,
   manualActionReasonPrefix,
+  globals,
 }: {
   guestName: string;
   displayName: string;
   manualActionReasonPrefix: string;
+  globals?: { meeting: string };
 }) {
+  const meetingGlobal = globals?.meeting ? `window.${globals.meeting}` : undefined;
   return {
+    continueInBrowser: (
+      pattern: string,
+    ) => `  const continueInBrowser = first(selectors.continueInBrowser) ||
+    findTextButton(${pattern});
+  if (canMutateSession && identityVerifiedBeforeCall && continueInBrowser) {
+    continueInBrowser.click();
+    notes.push("Continued to the ${displayName} web client.");
+    await waitForUi();
+  }`,
+    audioBridgeLifecycle: `  if (canMutateSession && identityVerified && meetingOwnerConflict) {
+    // The tab can survive a ${displayName} SPA meeting/session change. Old hidden bridges
+    // must stop, while their muted source streams remain eligible for the new owner.
+    adoptAudioBridgeSourcesForSession();
+  }
+  if (canMutateSession && !inCall && !identityAwaitingRerender) retireOwnedAudioBridges();`,
+    meetingState: ({
+      extraFieldsSource = "",
+      extraInCallFieldsSource = "",
+      clearExpiryCondition = "markerAgeMs >= identityRetentionMs",
+    }: {
+      extraFieldsSource?: string;
+      extraInCallFieldsSource?: string;
+      clearExpiryCondition?: string;
+    } = {}) => `  if (canMutateSession && (identityVerifiedBeforeCall || identityPreservedInCall)) {
+    ${meetingGlobal} = {
+      ...(priorMeeting?.identity === expectedIdentity && !meetingOwnerConflict ? priorMeeting : {}),
+      identity: expectedIdentity,
+      sessionId: sessionId || priorMeeting?.sessionId,
+      verifiedAt: Date.now(),${extraFieldsSource}
+      ...(inCall ? { inCallControl: leave,${extraInCallFieldsSource} inCallUrl: location.href } : {}),
+    };
+  } else if (
+    canMutateSession &&
+    !currentIdentity &&
+    priorMeeting &&
+    !identityAwaitingRerender &&
+    (priorMeeting.inCallControl || (${clearExpiryCondition}))
+  ) {
+    delete ${meetingGlobal};
+  }`,
+    mediaControls: (fallbackWhenUndefined?: string) => {
+      const stateExpr = (node: string, kind: string) =>
+        fallbackWhenUndefined
+          ? `(toggleState(${node}, "${kind}") || (${fallbackWhenUndefined}))`
+          : `toggleState(${node}, "${kind}")`;
+      return `  const microphone = first(selectors.microphone) || findTextButton(/mute|unmute|microphone/i);
+  let microphoneState = identityVerified ? ${stateExpr("microphone", "microphone")} : undefined;
+  const refreshMicrophoneState = async () => {
+    await waitForUi();
+    const currentMicrophone = first(selectors.microphone) || findTextButton(/mute|unmute|microphone/i);
+    microphoneState = toggleState(currentMicrophone, "microphone");
+  };
+  const camera = first(selectors.camera) || findTextButton(/camera|video/i);
+  let cameraState = identityVerified ? ${stateExpr("camera", "camera")} : undefined;`;
+    },
     guestName: (
       replaceExisting: boolean,
     ) => `  const guestInput = first(selectors.guestName) || [...document.querySelectorAll("input")].find((input) =>

@@ -1,11 +1,12 @@
 import { existsSync } from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { GoogleAuthOptions } from "google-auth-library";
-import { readSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
+import {
+  GCP_VERTEX_CREDENTIALS_MARKER,
+  readGcpVertexAdcCredentialsFile,
+  readSecretFileSync,
+  resolveGcpVertexAdcPath,
+} from "openclaw/plugin-sdk/secret-file-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-
-const GCP_VERTEX_CREDENTIALS_MARKER = "gcp-vertex-credentials";
 
 export function isGoogleVertexCredentialsMarker(
   apiKey: string | undefined,
@@ -27,47 +28,18 @@ function hasGoogleVertexLocationEnv(env: NodeJS.ProcessEnv): boolean {
 export function resolveGoogleApplicationCredentialsPath(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
-  const explicit = normalizeOptionalString(env.GOOGLE_APPLICATION_CREDENTIALS);
-  if (explicit) {
-    return existsSync(explicit) ? explicit : undefined;
-  }
-  const cloudSdkDir = normalizeOptionalString(env.CLOUDSDK_CONFIG);
-  if (cloudSdkDir) {
-    const cloudSdkFallback = path.join(cloudSdkDir, "application_default_credentials.json");
-    return existsSync(cloudSdkFallback) ? cloudSdkFallback : undefined;
-  }
-  const homeDir = normalizeOptionalString(env.HOME) ?? os.homedir();
-  const homeFallback = path.join(
-    homeDir,
-    ".config",
-    "gcloud",
-    "application_default_credentials.json",
-  );
-  if (existsSync(homeFallback)) {
-    return homeFallback;
-  }
-  const appDataDir = normalizeOptionalString(env.APPDATA);
-  if (!appDataDir) {
-    return undefined;
-  }
-  const appDataFallback = path.join(appDataDir, "gcloud", "application_default_credentials.json");
-  return existsSync(appDataFallback) ? appDataFallback : undefined;
+  return resolveGcpVertexAdcPath(env, { existsSync });
 }
 
 export type GoogleAdcConfig = NonNullable<GoogleAuthOptions["credentials"]>;
-const GOOGLE_VERTEX_ADC_FILE_MAX_BYTES = 1024 * 1024;
 
 export function readGoogleAdcCredentials(adcPath: string): GoogleAdcConfig {
-  const text = readSecretFileSync(adcPath, "Google Vertex ADC credentials", {
-    maxBytes: GOOGLE_VERTEX_ADC_FILE_MAX_BYTES,
-    rejectHardlinks: false,
+  const credentials = readGcpVertexAdcCredentialsFile(adcPath, {
+    label: "Google Vertex ADC credentials",
+    readSecretFile: readSecretFileSync,
   });
-  const parsed = JSON.parse(text) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Google Vertex ADC credentials must be a JSON object: ${adcPath}`);
-  }
   // SAFETY: Discovery needs an object; the token/auth owner interprets its ADC fields.
-  return parsed as GoogleAdcConfig;
+  return credentials as GoogleAdcConfig;
 }
 
 function readGoogleAdcCredentialsTypeSync(credentialsPath: string): string | undefined {

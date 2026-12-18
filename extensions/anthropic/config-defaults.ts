@@ -19,6 +19,22 @@ const ANTHROPIC_API_KEY_DEFAULT_ALLOWLIST_REFS = [
   "anthropic/claude-sonnet-4-6",
 ] as const;
 
+function collectAnthropicAuthProfiles(config: OpenClawConfig) {
+  const profiles = config.auth?.profiles ?? {};
+  const isAnthropicProfile = (
+    profile: (typeof profiles)[string] | undefined,
+  ): profile is NonNullable<(typeof profiles)[string]> =>
+    profile?.provider === "anthropic" || profile?.provider === CLAUDE_CLI_BACKEND_ID;
+  const orderedIds = [
+    ...(config.auth?.order?.anthropic ?? []),
+    ...(config.auth?.order?.[CLAUDE_CLI_BACKEND_ID] ?? []),
+  ];
+  return {
+    ordered: orderedIds.map((id) => profiles[id]).filter(isAnthropicProfile),
+    all: Object.values(profiles).filter(isAnthropicProfile),
+  };
+}
+
 function resolveAnthropicDefaultAuthMode(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -26,55 +42,31 @@ function resolveAnthropicDefaultAuthMode(
   if (usesRetiredClaudeCliProviderEntry(config)) {
     return "oauth";
   }
-  const profiles = config.auth?.profiles ?? {};
-  const anthropicProfiles = Object.entries(profiles).filter(
-    ([, profile]) =>
-      profile?.provider === "anthropic" || profile?.provider === CLAUDE_CLI_BACKEND_ID,
-  );
-
-  const order = [
-    ...(config.auth?.order?.anthropic ?? []),
-    ...(config.auth?.order?.[CLAUDE_CLI_BACKEND_ID] ?? []),
-  ];
-  for (const profileId of order) {
-    const entry = profiles[profileId];
-    if (!entry || (entry.provider !== "anthropic" && entry.provider !== CLAUDE_CLI_BACKEND_ID)) {
-      continue;
-    }
-    if (entry.provider === CLAUDE_CLI_BACKEND_ID) {
+  const { ordered, all } = collectAnthropicAuthProfiles(config);
+  for (const entry of ordered) {
+    if (
+      entry.provider === CLAUDE_CLI_BACKEND_ID ||
+      entry.mode === "oauth" ||
+      entry.mode === "token"
+    ) {
       return "oauth";
     }
     if (entry.mode === "api_key") {
       return "api_key";
     }
-    if (entry.mode === "oauth" || entry.mode === "token") {
-      return "oauth";
-    }
   }
-
-  const hasApiKey = anthropicProfiles.some(
-    ([, profile]) => profile?.provider === "anthropic" && profile?.mode === "api_key",
+  const hasApiKey = all.some((p) => p.provider === "anthropic" && p.mode === "api_key");
+  const hasOauth = all.some(
+    (p) => p.provider === CLAUDE_CLI_BACKEND_ID || p.mode === "oauth" || p.mode === "token",
   );
-  const hasOauth = anthropicProfiles.some(
-    ([, profile]) =>
-      profile?.provider === CLAUDE_CLI_BACKEND_ID ||
-      profile?.mode === "oauth" ||
-      profile?.mode === "token",
-  );
-  if (hasApiKey && !hasOauth) {
-    return "api_key";
+  if (hasApiKey !== hasOauth) {
+    return hasApiKey ? "api_key" : "oauth";
   }
-  if (hasOauth && !hasApiKey) {
-    return "oauth";
-  }
-
-  if (env.ANTHROPIC_OAUTH_TOKEN?.trim()) {
-    return "oauth";
-  }
-  if (env.ANTHROPIC_API_KEY?.trim()) {
-    return "api_key";
-  }
-  return null;
+  return env.ANTHROPIC_OAUTH_TOKEN?.trim()
+    ? "oauth"
+    : env.ANTHROPIC_API_KEY?.trim()
+      ? "api_key"
+      : null;
 }
 
 function usesRetiredClaudeCliProviderEntry(config: OpenClawConfig): boolean {
@@ -119,32 +111,14 @@ function usesSelectedClaudeCliAuthProfile(config: OpenClawConfig): boolean {
   if (usesRetiredClaudeCliProviderEntry(config)) {
     return true;
   }
-  const profiles = config.auth?.profiles ?? {};
-  const orderedProfileIds = [
-    ...(config.auth?.order?.anthropic ?? []),
-    ...(config.auth?.order?.[CLAUDE_CLI_BACKEND_ID] ?? []),
-  ];
-  for (const profileId of orderedProfileIds) {
-    const provider = profiles[profileId]?.provider;
-    if (provider === CLAUDE_CLI_BACKEND_ID) {
-      return true;
-    }
-    if (provider === "anthropic") {
-      return false;
-    }
+  const { ordered, all } = collectAnthropicAuthProfiles(config);
+  if (ordered[0]) {
+    return ordered[0].provider === CLAUDE_CLI_BACKEND_ID;
   }
-
-  let hasClaudeCliProfile = false;
-  let hasAnthropicProfile = false;
-  for (const profile of Object.values(profiles)) {
-    if (profile?.provider === CLAUDE_CLI_BACKEND_ID) {
-      hasClaudeCliProfile = true;
-    }
-    if (profile?.provider === "anthropic") {
-      hasAnthropicProfile = true;
-    }
-  }
-  return hasClaudeCliProfile && !hasAnthropicProfile;
+  return (
+    all.some((p) => p.provider === CLAUDE_CLI_BACKEND_ID) &&
+    !all.some((p) => p.provider === "anthropic")
+  );
 }
 
 function collectClaudeCliRuntimeRefsFromConfig(config: OpenClawConfig): string[] {

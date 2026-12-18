@@ -89,50 +89,67 @@ export function classifyToolResultFailure(params: { text: string; isError?: unkn
   };
 }
 
-function extractTranscriptToolResults(message: Record<string, unknown>): Record<string, unknown>[] {
-  const results: Record<string, unknown>[] = [];
-  const isToolEnvelope =
-    (message.role === "tool" || message.role === "toolResult") && message.content !== undefined;
-  const blocks = isToolEnvelope ? [message] : Array.isArray(message.content) ? message.content : [];
-  const idFields = isToolEnvelope
-    ? ["tool_call_id", "toolCallId", "toolUseId", "id"]
-    : ["tool_use_id", "toolUseId", "tool_call_id", "toolCallId", "id"];
-  for (const block of blocks) {
+const TOOL_RESULT_ID_FIELDS = ["tool_use_id", "toolUseId", "tool_call_id", "toolCallId"] as const;
+
+export function readToolResultName(record: Record<string, unknown>): string | undefined {
+  return (
+    normalizeOptionalString(record.toolName) ??
+    normalizeOptionalString(record.tool_name) ??
+    normalizeOptionalString(record.name) ??
+    normalizeOptionalString(record.tool)
+  );
+}
+
+export function readToolResultBlocks(content: unknown, includeCompactType = false) {
+  if (!Array.isArray(content)) {
+    return [];
+  }
+  return content.flatMap((block) => {
     if (!isRecord(block)) {
-      continue;
+      return [];
     }
     const type = normalizeOptionalString(block.type)?.toLowerCase();
     if (
-      !isToolEnvelope &&
       type !== "tool_result" &&
-      type !== "toolresult" &&
-      type !== "tool_result_error"
+      type !== "tool_result_error" &&
+      (!includeCompactType || type !== "toolresult")
     ) {
-      continue;
+      return [];
     }
-    const text = isToolEnvelope
-      ? extractTranscriptText(block.content)
-      : stringifyTranscriptToolResult(
-          block.content ?? block.text ?? block.result ?? block.error ?? block.message,
-        );
-    const blockTool =
-      normalizeOptionalString(block.toolName) ??
-      normalizeOptionalString(block.tool_name) ??
-      normalizeOptionalString(block.name) ??
-      normalizeOptionalString(block.tool);
-    results.push({
-      ...block,
-      role: "toolResult",
-      toolCallId: idFields.map((field) => normalizeOptionalString(block[field])).find(Boolean),
-      toolName: blockTool,
-      content: text,
-      isError:
-        (!isToolEnvelope && type === "tool_result_error") ||
-        block.isError === true ||
-        block.is_error === true,
-    });
+    const id = TOOL_RESULT_ID_FIELDS.map((field) => normalizeOptionalString(block[field])).find(
+      Boolean,
+    );
+    return [{ block, type, id }];
+  });
+}
+
+function extractTranscriptToolResults(message: Record<string, unknown>): Record<string, unknown>[] {
+  if ((message.role === "tool" || message.role === "toolResult") && message.content !== undefined) {
+    // The tool envelope owns its result; nested display blocks are its payload.
+    return [
+      {
+        ...message,
+        role: "toolResult",
+        toolCallId: ["tool_call_id", "toolCallId", "toolUseId", "id"]
+          .map((field) => normalizeOptionalString(message[field]))
+          .find(Boolean),
+        toolName: readToolResultName(message),
+        content: extractTranscriptText(message.content),
+        isError: message.isError === true || message.is_error === true,
+      },
+    ];
   }
-  return results;
+  return readToolResultBlocks(message.content, true).map(({ block, type, id }) =>
+    Object.assign({}, block, {
+      role: "toolResult",
+      toolCallId: id ?? normalizeOptionalString(block.id),
+      toolName: readToolResultName(block),
+      content: stringifyTranscriptToolResult(
+        block.content ?? block.text ?? block.result ?? block.error ?? block.message,
+      ),
+      isError: type === "tool_result_error" || block.isError === true || block.is_error === true,
+    }),
+  );
 }
 
 export function readTranscriptToolEvidence(transcriptBytes: string, toolName: string) {

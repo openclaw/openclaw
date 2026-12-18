@@ -1,4 +1,5 @@
 import { createMigrationManualItem } from "openclaw/plugin-sdk/migration";
+import { sanitizeMigrationName as sanitizeName } from "openclaw/plugin-sdk/migration-runtime";
 import type { MigrationItem } from "openclaw/plugin-sdk/plugin-entry";
 import {
   asNonArrayRecord,
@@ -20,7 +21,6 @@ import {
   resolveProviderApi,
   type HermesProviderConfig,
 } from "./config-provider-contract.js";
-import { sanitizeName } from "./helpers.js";
 import { normalizeHermesCustomProviderId, resolveHermesConfiguredProviderId } from "./model.js";
 
 function* providerSources(config: Record<string, unknown>) {

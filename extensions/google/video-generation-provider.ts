@@ -8,6 +8,7 @@ import { estimateBase64DecodedBytes } from "openclaw/plugin-sdk/media-runtime";
 import {
   createProviderOperationDeadline,
   executeProviderOperationWithRetry,
+  pollProviderOperation,
   readProviderBinaryResponse,
   readProviderJsonResponse,
   redactProviderResponseErrorText,
@@ -134,6 +135,39 @@ function redactGoogleVideoSdkError(error: unknown, headers: Record<string, strin
     ...(code ? { code: redactProviderResponseErrorText(code, headers) } : {}),
   });
   return safeError;
+}
+
+async function pollGoogleVideoOperation<TOperation extends { done?: boolean; error?: unknown }>(
+  initial: TOperation,
+  params: {
+    deadline: ReturnType<typeof createProviderOperationDeadline>;
+    authHeaders: Record<string, string>;
+    readNext: (current: TOperation) => Promise<TOperation>;
+  },
+): Promise<TOperation> {
+  let current = initial;
+  if (!(current.done ?? false)) {
+    current = await pollProviderOperation({
+      maxAttempts: MAX_POLL_ATTEMPTS,
+      timeoutMessage: "Google video generation did not finish in time",
+      wait: async () => {},
+      read: async () => {
+        await waitProviderOperationPollInterval({
+          deadline: params.deadline,
+          pollIntervalMs: POLL_INTERVAL_MS,
+        });
+        current = await params.readNext(current);
+        return current;
+      },
+      isComplete: (op) => op.done ?? false,
+    });
+  }
+  if (current.error) {
+    throw new Error(
+      redactProviderResponseErrorText(JSON.stringify(current.error), params.authHeaders),
+    );
+  }
+  return current;
 }
 
 async function requestGoogleVideoJson(params: {
@@ -277,7 +311,7 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
         normalizeOptionalString(model) || DEFAULT_GOOGLE_VIDEO_MODEL,
       );
       const modelPath = id.startsWith("models/") ? id : `models/${id}`;
-      let restOperation = await requestGoogleVideoJson({
+      const restOperation = (await requestGoogleVideoJson({
         url: `${restBaseUrl}/${modelPath}:predictLongRunning`,
         method: "POST",
         headers: authHeaders,
@@ -291,30 +325,25 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
             ...(resolution ? { resolution } : {}),
           },
         },
-      });
+      })) as { done?: boolean; name?: unknown; error?: unknown };
 
-      for (let attempt = 0; !((restOperation as { done?: boolean }).done ?? false); attempt += 1) {
-        if (attempt >= MAX_POLL_ATTEMPTS) {
-          throw new Error("Google video generation did not finish in time");
-        }
-        await waitProviderOperationPollInterval({ deadline, pollIntervalMs: POLL_INTERVAL_MS });
-        const operationName = (restOperation as { name?: unknown }).name;
-        if (typeof operationName !== "string" || !operationName) {
-          throw new Error("Google video operation response missing name for polling");
-        }
-        restOperation = await requestGoogleVideoJson({
-          url: `${restBaseUrl}/${operationName}`,
-          method: "GET",
-          headers: authHeaders,
-          deadline,
-          stage: "poll",
-        });
-      }
-      const error = (restOperation as { error?: unknown }).error;
-      if (error) {
-        throw new Error(redactProviderResponseErrorText(JSON.stringify(error), authHeaders));
-      }
-      return restOperation;
+      return await pollGoogleVideoOperation(restOperation, {
+        deadline,
+        authHeaders,
+        readNext: async (current) => {
+          const operationName = current.name;
+          if (typeof operationName !== "string" || !operationName) {
+            throw new Error("Google video operation response missing name for polling");
+          }
+          return (await requestGoogleVideoJson({
+            url: `${restBaseUrl}/${operationName}`,
+            method: "GET",
+            headers: authHeaders,
+            deadline,
+            stage: "poll",
+          })) as { done?: boolean; name?: unknown; error?: unknown };
+        },
+      });
     };
     let usedRestFallback = false;
     let operation;
@@ -351,29 +380,23 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
     }
 
     if (!usedRestFallback) {
-      let sdkOperation = operation as Awaited<
+      const sdkOperation = operation as Awaited<
         ReturnType<GoogleGenAIClient["models"]["generateVideos"]>
       >;
-      for (let attempt = 0; !(sdkOperation.done ?? false); attempt += 1) {
-        if (attempt >= MAX_POLL_ATTEMPTS) {
-          throw new Error("Google video generation did not finish in time");
-        }
-        await waitProviderOperationPollInterval({ deadline, pollIntervalMs: POLL_INTERVAL_MS });
-        resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: DEFAULT_TIMEOUT_MS });
-        sdkOperation = await executeProviderOperationWithRetry({
-          provider: "google",
-          stage: "poll",
-          operation: () => client.operations.getVideosOperation({ operation: sdkOperation }),
-        }).catch((error: unknown) => {
-          throw redactGoogleVideoSdkError(error, authHeaders);
-        });
-      }
-      if (sdkOperation.error) {
-        throw new Error(
-          redactProviderResponseErrorText(JSON.stringify(sdkOperation.error), authHeaders),
-        );
-      }
-      operation = sdkOperation;
+      operation = await pollGoogleVideoOperation(sdkOperation, {
+        deadline,
+        authHeaders,
+        readNext: async (current) => {
+          resolveProviderOperationTimeoutMs({ deadline, defaultTimeoutMs: DEFAULT_TIMEOUT_MS });
+          return await executeProviderOperationWithRetry({
+            provider: "google",
+            stage: "poll",
+            operation: () => client.operations.getVideosOperation({ operation: current }),
+          }).catch((error: unknown) => {
+            throw redactGoogleVideoSdkError(error, authHeaders);
+          });
+        },
+      });
     }
     const generatedVideos = extractGeneratedVideos(operation);
     if (generatedVideos.length === 0) {

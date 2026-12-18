@@ -8,7 +8,7 @@ import { listGitTrackedFiles } from "../../test-utils/repo-files.js";
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 const PATHS_CONFIG = "extensions/tsconfig.package-boundary.paths.json";
 const BASE_CONFIG = "extensions/tsconfig.package-boundary.base.json";
-const XAI_OMITTED_BOUNDARY_PATHS = {
+const SHARED_BOUNDARY_EXTRA_PATHS = {
   "openclaw/plugin-sdk/browser-maintenance": [
     "../packages/plugin-sdk/dist/extensions/browser/browser-maintenance.d.ts",
   ],
@@ -124,7 +124,7 @@ describe("opt-in extension package boundaries", () => {
     expect(paths["openclaw/plugin-sdk/*"]).toEqual([
       "../packages/plugin-sdk/dist/src/plugin-sdk/*.d.ts",
     ]);
-    for (const [specifier, targets] of Object.entries(XAI_OMITTED_BOUNDARY_PATHS)) {
+    for (const [specifier, targets] of Object.entries(SHARED_BOUNDARY_EXTRA_PATHS)) {
       expect(paths[specifier], specifier).toEqual(targets);
     }
     for (const entrypoint of privateLocalOnlyPluginSdkEntrypoints) {
@@ -208,42 +208,11 @@ describe("opt-in extension package boundaries", () => {
           : undefined,
       );
       expect(tsconfig.exclude).toBeUndefined();
-      if (extensionName !== "xai") {
-        expect(tsconfig.compilerOptions?.paths, extensionName).toBeUndefined();
-      }
+      expect(tsconfig.compilerOptions?.paths, extensionName).toBeUndefined();
 
       const packageJson = readJsonFile<PackageJson>(`extensions/${extensionName}/package.json`);
       expect(packageJson.devDependencies?.["@openclaw/plugin-sdk"]).toBe("workspace:*");
     }
-  });
-
-  it("keeps xai's boundary-specific path overrides derived from the shared package boundary map", () => {
-    const pathsConfig = readJsonFile<TsConfigJson>(PATHS_CONFIG);
-    const paths = pathsConfig.compilerOptions?.paths;
-    if (!paths) {
-      throw new Error("Missing shared extension package boundary aliases");
-    }
-    const omitted = new Set(Object.keys(XAI_OMITTED_BOUNDARY_PATHS));
-    const expectedPaths = Object.fromEntries(
-      Object.entries(paths)
-        .filter(([specifier]) => !omitted.has(specifier))
-        .map(([specifier, targets]) => [
-          specifier,
-          targets.map((target) => posix.join("../", target)),
-        ]),
-    );
-    Object.assign(expectedPaths, {
-      "@openclaw/qa-channel/api.js": [
-        "../../.artifacts/extension-package-boundary/plugins/qa-channel/api.d.ts",
-      ],
-      "@openclaw/*.js": ["../../packages/plugin-sdk/dist/extensions/*.d.ts", "../*"],
-      "@openclaw/*": ["../*"],
-      "@openclaw/plugin-sdk/*": ["../../packages/plugin-sdk/dist/src/plugin-sdk/*.d.ts"],
-      "@openclaw/anthropic-vertex/api.js": ["./.boundary-stubs/anthropic-vertex-api.d.ts"],
-      "@openclaw/ollama/api.js": ["./.boundary-stubs/ollama-api.d.ts"],
-      "@openclaw/ollama/runtime-api.js": ["./.boundary-stubs/ollama-runtime-api.d.ts"],
-    });
-    expect(readExtensionTsconfig("xai").compilerOptions?.paths).toEqual(expectedPaths);
   });
 
   it("keeps plugin-sdk package types generated from the package build, not a hand-maintained types bridge", () => {

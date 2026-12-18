@@ -11,6 +11,7 @@ import type {
   OpenClawPluginNodeInvokePolicy,
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { SessionCatalogProvider } from "openclaw/plugin-sdk/session-catalog";
+import { createCliSessionCatalogNodeInvokePolicies } from "openclaw/plugin-sdk/session-catalog-runtime";
 import { CLAUDE_CLI_BACKEND_ID, CLAUDE_CLI_ROUTE_PROBE_MODEL_IDS } from "./cli-constants.js";
 import { CLAUDE_LOCAL_SESSION_HOST_ID } from "./session-catalog-adoption.js";
 import { resolveClaudeTerminalExecutable } from "./session-catalog-executable.js";
@@ -140,34 +141,17 @@ function createClaudeSessionNodeHostCommands(): OpenClawPluginNodeHostCommand[] 
 }
 
 export function createClaudeSessionNodeInvokePolicies(): OpenClawPluginNodeInvokePolicy[] {
-  return [
-    {
-      commands: [
-        CLAUDE_SESSIONS_LIST_COMMAND,
-        CLAUDE_SESSION_READ_COMMAND,
-        CLAUDE_CLI_NODE_RUN_COMMAND,
-        CLAUDE_TERMINAL_RESUME_COMMAND,
-        CLAUDE_TERMINAL_START_COMMAND,
-      ],
-      defaultPlatforms: ["macos", "linux", "windows"],
-      handle: (context) => {
-        if (context.command === CLAUDE_TERMINAL_START_COMMAND) {
-          return context.client?.scopes?.includes("operator.admin") &&
-            context.config.gateway?.cliAgents?.enabled === true &&
-            context.config.gateway?.terminal?.enabled !== false
-            ? { ok: true }
-            : {
-                ok: false,
-                message:
-                  "Native terminal start requires operator.admin and enabled CLI agents and terminals",
-              };
-        }
-        return context.command === CLAUDE_TERMINAL_RESUME_COMMAND
-          ? { ok: true }
-          : context.invokeNode();
-      },
-    },
-  ];
+  return createCliSessionCatalogNodeInvokePolicies({
+    commands: [
+      CLAUDE_SESSIONS_LIST_COMMAND,
+      CLAUDE_SESSION_READ_COMMAND,
+      CLAUDE_CLI_NODE_RUN_COMMAND,
+      CLAUDE_TERMINAL_RESUME_COMMAND,
+      CLAUDE_TERMINAL_START_COMMAND,
+    ],
+    terminalStartCommand: CLAUDE_TERMINAL_START_COMMAND,
+    terminalResumeCommand: CLAUDE_TERMINAL_RESUME_COMMAND,
+  });
 }
 
 export function registerClaudeSessionDiscovery(api: OpenClawPluginApi): void {

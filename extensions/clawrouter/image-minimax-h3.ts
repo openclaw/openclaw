@@ -6,15 +6,16 @@ import {
   type ImageGenerationRequest,
 } from "openclaw/plugin-sdk/image-generation";
 import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media-generation-runtime";
-import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import { postJsonRequest, readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
-import { fetchWithRuntimeDispatcher } from "openclaw/plugin-sdk/runtime-fetch";
-import { mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  fetchClawRouterCapabilityOffers,
-  resolveClawRouterCapabilityHttpContext,
-} from "./capability-offers.js";
+  assertClawRouterInputImages,
+  assertClawRouterProviderDefaultAuth,
+  assertJsonByteLimit,
+  CLAWROUTER_IMAGE_MIMES,
+  postClawRouterImageJson,
+  readStrictJson,
+  resolveClawRouterImageOffers,
+} from "./image-capability-shared.js";
 import {
   isClawRouterMiniMaxH3ImageModel,
   qualifiedMiniMaxH3ImageOffers,
@@ -30,17 +31,8 @@ const MIN_SIZE_PIXELS = 655_360;
 const MAX_SIZE_PIXELS = 20_000_000;
 const MAX_ASPECT_RATIO_COMPONENT = 300;
 const MAX_ASPECT_RATIO_FACTOR = 3;
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
 const OUTPUT_FORMATS = new Set(["png", "jpeg", "webp"]);
 const RESOLUTIONS = new Set(["1K", "2K", "4K"]);
-const REJECTED_HEADERS = new Set([
-  "authorization",
-  "x-api-key",
-  "api-key",
-  "cookie",
-  "content-type",
-  "content-length",
-]);
 
 function validateGeometry(req: ImageGenerationRequest) {
   const size = req.size;
@@ -132,34 +124,12 @@ function validateRequest(req: ImageGenerationRequest): {
   if (encodedImageBytes > MAX_EDIT_REQUEST_BYTES) {
     throw new Error("ClawRouter MiniMax H3 image edit request exceeds the 8 MiB JSON size limit");
   }
-  for (const image of inputImages) {
-    if (
-      !IMAGE_MIMES.has(image.mimeType) ||
-      !image.buffer.byteLength ||
-      image.buffer.byteLength > MAX_INPUT_IMAGE_BYTES ||
-      sniffImageMimeType(image.buffer, "").mimeType !== image.mimeType
-    ) {
-      throw new Error(
-        "ClawRouter MiniMax H3 reference images must be non-empty PNG, JPEG, or WebP up to 4 MiB",
-      );
-    }
-  }
+  assertClawRouterInputImages(
+    inputImages,
+    MAX_INPUT_IMAGE_BYTES,
+    "ClawRouter MiniMax H3 reference images must be non-empty PNG, JPEG, or WebP up to 4 MiB",
+  );
   return { count, mode: inputImages.length > 0 ? "edit" : "generate", encodedImageBytes };
-}
-
-function validateProviderAuthConfig(req: ImageGenerationRequest) {
-  const configured = req.cfg.models?.providers?.clawrouter;
-  if (configured?.request?.auth && configured.request.auth.mode !== "provider-default") {
-    throw new Error("ClawRouter MiniMax H3 images require provider-default authentication");
-  }
-  for (const name of [
-    ...Object.keys(configured?.headers ?? {}),
-    ...Object.keys(configured?.request?.headers ?? {}),
-  ]) {
-    if (REJECTED_HEADERS.has(name.toLowerCase())) {
-      throw new Error("ClawRouter MiniMax H3 images reject credential or payload header overrides");
-    }
-  }
 }
 
 function buildWireBody(
@@ -201,14 +171,13 @@ function assertRequestBodyWithinLimit(
   mode: "generate" | "edit",
   encodedImageBytes = 0,
 ) {
-  const limit = mode === "edit" ? MAX_EDIT_REQUEST_BYTES : MAX_GENERATE_REQUEST_BYTES;
-  if (Buffer.byteLength(JSON.stringify(body), "utf8") + encodedImageBytes > limit) {
-    throw new Error(
-      mode === "edit"
-        ? "ClawRouter MiniMax H3 image edit request exceeds the 8 MiB JSON size limit"
-        : "ClawRouter MiniMax H3 image request exceeds the 1 MiB JSON size limit",
-    );
-  }
+  assertJsonByteLimit(
+    body,
+    (mode === "edit" ? MAX_EDIT_REQUEST_BYTES : MAX_GENERATE_REQUEST_BYTES) - encodedImageBytes,
+    mode === "edit"
+      ? "ClawRouter MiniMax H3 image edit request exceeds the 8 MiB JSON size limit"
+      : "ClawRouter MiniMax H3 image request exceeds the 1 MiB JSON size limit",
+  );
 }
 
 function readQualifiedImages(
@@ -256,7 +225,7 @@ function readQualifiedImages(
       throw new Error("ClawRouter MiniMax H3 generated image exceeds the download size limit");
     }
     const detected = sniffImageMimeType(image.buffer, "");
-    if (!IMAGE_MIMES.has(detected.mimeType) || image.mimeType !== detected.mimeType) {
+    if (!CLAWROUTER_IMAGE_MIMES.has(detected.mimeType) || image.mimeType !== detected.mimeType) {
       throw new Error(
         "ClawRouter MiniMax H3 image response returned invalid image content or MIME type",
       );
@@ -278,31 +247,16 @@ export async function generateClawRouterMiniMaxH3Image(
   remaining: () => number,
 ) {
   const { count, mode, encodedImageBytes } = validateRequest(req);
-  validateProviderAuthConfig(req);
+  assertClawRouterProviderDefaultAuth(req.cfg, "ClawRouter MiniMax H3 images");
   const preflightBody = buildWireBody(req, req.model, count, mode, false);
   assertRequestBodyWithinLimit(preflightBody, mode, encodedImageBytes);
   req.signal?.throwIfAborted();
 
-  const auth = await resolveApiKeyForProvider({
-    provider: "clawrouter",
-    cfg: req.cfg,
-    agentDir: req.agentDir,
-    store: req.authStore,
-    modelId: req.model,
-    capability: "image",
-    signal: req.signal,
-  });
-  if (!auth.apiKey || auth.mode !== "api-key") {
-    throw new Error("ClawRouter key missing; upstream MiniMax credentials are not used");
-  }
-  const context = resolveClawRouterCapabilityHttpContext(req.cfg, auth.apiKey, "image");
-  const offers = await fetchClawRouterCapabilityOffers({
-    context,
-    timeoutMs: remaining,
-    signal: req.signal,
-    ssrfPolicy: req.ssrfPolicy,
-    requireFreshProxyCatalog: true,
-  });
+  const { context, offers } = await resolveClawRouterImageOffers(
+    req,
+    remaining,
+    "ClawRouter key missing; upstream MiniMax credentials are not used",
+  );
   const offer = qualifiedMiniMaxH3ImageOffers(offers, mode).find(
     (candidate) => candidate.model?.id === req.model,
   );
@@ -315,33 +269,17 @@ export async function generateClawRouterMiniMaxH3Image(
   assertRequestBodyWithinLimit(body, mode);
   const envelope = offer.routeKind === "manifest" ? { body } : body;
   req.signal?.throwIfAborted();
-  const headers = new Headers(context.headers);
-  headers.set("content-type", "application/json");
-  const { response, release } = await postJsonRequest({
-    url: offer.url,
-    headers,
-    body: envelope,
-    timeoutMs: remaining(),
-    signal: req.signal,
-    fetchFn: (input, init) => fetchWithRuntimeDispatcher(input, { ...init, redirect: "error" }),
-    allowPrivateNetwork: context.allowPrivateNetwork,
-    ssrfPolicy: mergeSsrFPolicies(req.ssrfPolicy, context.ssrfPolicy),
-    dispatcherPolicy: context.dispatcherPolicy,
-  });
-  try {
-    if (response.status !== 200) {
-      throw new Error(`ClawRouter MiniMax H3 image generation failed (HTTP ${response.status})`);
-    }
+  return postClawRouterImageJson(req, context, offer.url, envelope, remaining, async (response) => {
     const maxBytes = resolveGeneratedImageDownloadMaxBytes(req.cfg);
-    const payload = await readProviderJsonResponse(response, "clawrouter.minimax-h3-image", {
-      maxBytes: resolveInlineImageJsonResponseMaxBytes(count, maxBytes),
-      timeoutMs: remaining,
-    });
+    const payload = await readStrictJson(
+      response,
+      "ClawRouter MiniMax H3 image generation failed",
+      "clawrouter.minimax-h3-image",
+      resolveInlineImageJsonResponseMaxBytes(count, maxBytes),
+      remaining,
+    );
     const images = readQualifiedImages(payload, count, maxBytes);
     req.signal?.throwIfAborted();
     return { images, model: req.model };
-  } finally {
-    void response.body?.cancel().catch(() => undefined);
-    await release();
-  }
+  });
 }
