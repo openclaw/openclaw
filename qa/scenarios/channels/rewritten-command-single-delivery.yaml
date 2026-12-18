@@ -13,7 +13,7 @@ scenario:
     - The rewritten /learn turn reaches the agent and returns the requested marker.
     - Exactly one marker-bearing qa-channel outbound remains after delivery settles.
   docsRefs:
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/concepts/streaming.md
   codeRefs:
     - src/auto-reply/reply/commands-learn.ts
