@@ -123,6 +123,122 @@ describe("memory manager sync control", () => {
     expectCleared();
   });
 
+  it.each(["waiting", "running"] as const)(
+    "keeps live callers separate from a canceled %s caller",
+    async (phase) => {
+      const canceled = new AbortController();
+      const live = new AbortController();
+      const canceledProgress = vi.fn();
+      const liveProgress = vi.fn();
+      const otherLiveProgress = vi.fn();
+      const started = createDeferred<void>();
+      const release = createDeferred<void>();
+      const indexed: MemorySyncParams[] = [];
+      const update = { completed: 1, total: 1, label: "queued" };
+      const reason = new Error("caller canceled");
+      sync.mockImplementation(async (params) => {
+        started.resolve();
+        await release.promise;
+        params?.progress?.(update);
+        params?.signal?.throwIfAborted();
+        indexed.push({
+          sessions: params?.sessions,
+          archiveFiles: params?.archiveFiles,
+          force: params?.force,
+          signal: params?.signal,
+        });
+      });
+
+      const first = queue.enqueue({
+        ...targets("canceled", "shared"),
+        signal: canceled.signal,
+        force: true,
+        progress: canceledProgress,
+      });
+      const firstRejection = expect(first).rejects.toBe(reason);
+      const second = queue.enqueue({
+        ...targets("shared"),
+        signal: live.signal,
+        progress: liveProgress,
+      });
+      const third = queue.enqueue({
+        ...targets("third"),
+        signal: live.signal,
+        progress: otherLiveProgress,
+      });
+
+      if (phase === "waiting") {
+        canceled.abort(reason);
+      }
+      active.resolve();
+      if (phase === "running") {
+        await started.promise;
+        canceled.abort(reason);
+      }
+      release.resolve();
+      await Promise.all([firstRejection, second, third]);
+
+      expect(indexed).toEqual([
+        { ...targets("shared", "third"), force: undefined, signal: live.signal },
+      ]);
+      expect(canceledProgress).not.toHaveBeenCalled();
+      expect(liveProgress).toHaveBeenCalledExactlyOnceWith(update);
+      expect(otherLiveProgress).toHaveBeenCalledExactlyOnceWith(update);
+      expect(queue.hasPending).toBe(false);
+      expectCleared();
+    },
+  );
+
+  it("keeps retained retries signal-aware without reviving failed callers' progress", async () => {
+    const canceled = new AbortController();
+    const live = new AbortController();
+    const failedProgress = vi.fn();
+    const liveProgress = vi.fn();
+    const started = createDeferred<void>();
+    const queuedSync = createDeferred<void>();
+    sync
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await queuedSync.promise;
+      })
+      .mockImplementation(async (params) => {
+        params?.signal?.throwIfAborted();
+        params?.progress?.({ completed: 1, total: 1, label: "retry" });
+      });
+
+    const first = queue.enqueue({
+      ...targets("canceled", "shared"),
+      signal: canceled.signal,
+      force: true,
+      progress: failedProgress,
+    });
+    const firstRejection = expect(first).rejects.toThrow("transient sqlite failure");
+    active.resolve();
+    await started.promise;
+    const second = queue.enqueue({
+      ...targets("shared", "live"),
+      signal: live.signal,
+      progress: liveProgress,
+    });
+    const secondRejection = expect(second).rejects.toThrow("transient sqlite failure");
+    queuedSync.reject(new Error("transient sqlite failure"));
+    await Promise.all([firstRejection, secondRejection]);
+
+    canceled.abort(new Error("caller canceled before retry"));
+    await queue.enqueue();
+
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(sync).toHaveBeenLastCalledWith({
+      reason: "queued-sessions",
+      ...targets("shared", "live"),
+      signal: live.signal,
+    });
+    expect(failedProgress).not.toHaveBeenCalled();
+    expect(liveProgress).not.toHaveBeenCalled();
+    expect(queue.hasPending).toBe(false);
+    expectCleared();
+  });
+
   it("clears queued state when the manager closes while the queue waits", async () => {
     queue.archiveFiles.add("/tmp/close-retained.jsonl");
     const queued = queue.enqueue({ sessions: [session("close")], force: true, progress: vi.fn() });
