@@ -160,7 +160,8 @@ function applyOllamaProviderConfig(
           ...(existing?.maxTokens !== undefined ? { maxTokens: providerMaxTokens } : {}),
           models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) =>
             applyOllamaSetupLimits(model, baseUrl, {
-              configuredMaxTokens: configuredModel(model.id)?.maxTokens,
+              configuredModel: configuredModel(model.id),
+              providerApi: current?.api,
               providerMaxTokens,
             }),
           ),
