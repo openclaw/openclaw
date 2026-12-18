@@ -1,5 +1,6 @@
 import path from "node:path";
 import { expect, it } from "vitest";
+import { createPlaybackMediaFixture } from "../../../test/fixtures/media-playback.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import {
@@ -15,6 +16,75 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("stops pending Read aloud, ignores late audio, and plays a fresh attempt", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
+      const config = { tts: { maxTextLength: 4096 } };
+      const speech = {
+        provider: "openai",
+        audioBase64: createPlaybackMediaFixture("mp3").toString("base64"),
+        mimeType: "audio/mpeg",
+      };
+      const gateway = await installMockGateway(page, {
+        awaitInitialRoster: false,
+        deferredMethods: ["tts.speak"],
+        historyMessages: [{ role: "assistant", content: "Synthetic speech cancellation." }],
+        featureMethods: [...defaultControlUiFeatureMethods, "config.get", "tts.speak"],
+        methodResponses: {
+          "config.get": { config, runtimeConfig: config, hash: "synthetic-speech" },
+        },
+      });
+      await page.addInitScript(() => {
+        // Observe unattached native audio; the browser still owns playback and completion.
+        const events = { clips: 0, ended: 0 };
+        Reflect.set(window, "speechPlaybackEvents", events);
+        window.Audio = new Proxy(Audio, {
+          construct(target, args, receiver) {
+            const audio: unknown = Reflect.construct(target, args, receiver);
+            if (!(audio instanceof HTMLAudioElement)) {
+              throw new Error("Native Audio did not create an audio element");
+            }
+            audio.addEventListener("play", () => {
+              if (audio.src.startsWith("blob:")) {
+                events.clips += 1;
+              }
+            });
+            audio.addEventListener("ended", () => {
+              if (audio.src.startsWith("blob:")) {
+                events.ended += 1;
+              }
+            });
+            return audio;
+          },
+        });
+      });
+      await page.goto(suite.server.baseUrl + "chat/main/dashboard/synthetic-speech");
+      await page.getByText("Synthetic speech cancellation.", { exact: true }).hover();
+      const readAloud = page.getByRole("button", { name: "Read aloud", exact: true });
+      const stop = page.getByRole("button", { name: "Stop reading", exact: true });
+      await readAloud.click();
+      await gateway.waitForRequest("tts.speak");
+      await stop.click();
+      await readAloud.waitFor();
+      await gateway.resolveDeferred("tts.speak", speech);
+      const after = await gateway.deferNext("tts.speak");
+      await readAloud.click();
+      await gateway.waitForRequest("tts.speak", { after });
+      await stop.waitFor();
+      expect(await page.evaluate(() => Reflect.get(window, "speechPlaybackEvents"))).toEqual({
+        clips: 0,
+        ended: 0,
+      });
+      await gateway.resolveDeferred("tts.speak", speech);
+      await page.waitForFunction(() => Reflect.get(window, "speechPlaybackEvents").ended === 1);
+      await readAloud.waitFor();
+      expect(await page.evaluate(() => Reflect.get(window, "speechPlaybackEvents"))).toEqual({
+        clips: 1,
+        ended: 1,
+      });
+      expect(await gateway.getRequests("tts.speak")).toHaveLength(2);
+    });
+  });
+
   it.each(["confirmed", "failed"] as const)(
     "keeps the document profile's theme while the Gateway confirms the viewer (%s)",
     async (outcome) => {

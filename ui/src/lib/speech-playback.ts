@@ -96,12 +96,11 @@ export class GatewaySpeechPlayback {
     const audio = this.prepare(client);
     const generation = this.generation;
     const controller = new AbortController();
-    const cancelled = new Promise<undefined>((resolve) => {
-      this.cancel = () => {
-        controller.abort();
-        resolve(undefined);
-      };
-    });
+    const { promise: cancelled, resolve } = Promise.withResolvers<undefined>();
+    this.cancel = () => {
+      controller.abort();
+      resolve(undefined);
+    };
     try {
       const { synthesizeAndPlay } = await retryControlUiImport(
         () => import("./speech-playback-queue.ts"),
