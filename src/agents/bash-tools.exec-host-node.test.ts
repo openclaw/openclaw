@@ -1669,7 +1669,7 @@ describe("executeNodeHostCommand", () => {
     try {
       const ac = new AbortController();
       const pending = runNode({
-        admitShellDispatch: async () => vi.fn(),
+        admitShellDispatch: async () => undefined,
         signal: ac.signal,
       });
       await vi.advanceTimersByTimeAsync(250);
@@ -1684,7 +1684,7 @@ describe("executeNodeHostCommand", () => {
       setHostPolicy("full", "always");
       const approved = await runNode({
         ask: "always",
-        admitShellDispatch: async () => vi.fn(),
+        admitShellDispatch: async () => undefined,
       });
       expect(approved.details?.status).toBe("completed");
       expect(getRunParams()).toMatchObject({ approved: true, approvalDecision: "allow-once" });
