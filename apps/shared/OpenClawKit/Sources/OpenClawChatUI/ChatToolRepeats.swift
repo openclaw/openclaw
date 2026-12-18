@@ -172,6 +172,13 @@ struct ChatTranscriptPresentation {
         private var prefix: SettledPrefix?
         private var last: (inputs: Inputs, prepared: PreparedHistory, presentation: ChatTranscriptPresentation)?
 
+        func previousMessages(for model: OpenClawChatViewModel) -> [OpenClawChatMessage]? {
+            guard let history = self.last?.inputs.history, history.owner == ObjectIdentifier(model),
+                  history.session == model.currentSessionTarget, history.sessionID == model.sessionId
+            else { return nil }
+            return history.messages
+        }
+
         func project(_ inputs: Inputs) -> ChatTranscriptPresentation {
             var appended = false
             let prepared: PreparedHistory

@@ -108,6 +108,10 @@ extension OpenClawChatViewModel {
             if next == nil, !self.provisionalOlderHistoryIDs.isEmpty {
                 self.olderHistoryWillFinishCachedPage?()
             }
+            if self.isReplacingPagedHistory, next == nil, payload.hasMore != true {
+                self.isReplacingPagedHistory = false
+                self.readerHistoryDeletionRevision &+= 1
+            }
             self.historyOlderCursor = next
             self.olderHistoryDepth += 1
             let prepended = if self.provisionalOlderHistoryIDs.isEmpty {
@@ -276,8 +280,12 @@ extension OpenClawChatViewModel {
         to nextMessages: inout [OpenClawChatMessage])
     {
         guard !isDelta else { return }
-        if replacingCanonicalHistory, payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
-        if replacingCanonicalHistory { self.resetOlderHistory() }
+        if self.isReplacingPagedHistory, !replacingCanonicalHistory, page.isEmpty { return }
+        if replacingCanonicalHistory || (self.isReplacingPagedHistory && payload.hasMore == false) {
+            self.resetOlderHistory()
+            self.isReplacingPagedHistory = payload.hasMore != false && payload.olderCursor != nil
+            if payload.hasMore == false { self.readerHistoryDeletionRevision &+= 1 }
+        }
         if !self.olderHistoryMessageIDs.isEmpty, self.retainOlderHistory(before: page, in: &nextMessages) {
             return
         }

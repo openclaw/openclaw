@@ -764,6 +764,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     var presentationHasLiveReview = false
     var presentationBlockIndex: Int?
     var presentationOwnsFooter = true
+    var isTransientNarration = false
     var presentationCompletedReply: Bool?
     var presentationRecordedToolResults: [OpenClawChatMessageContent] = []
     /// Saved text an older Gateway's stop repeated and this row leaves out.

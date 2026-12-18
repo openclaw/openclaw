@@ -9,6 +9,151 @@ import XCTest
 
 @MainActor
 final class ChatReaderHistoryRetentionTests: XCTestCase {
+    func testTrimKeepsTheLastConfirmedEditThroughAnUnrelatedWindow() {
+        let first = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1)
+        let kept = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next?")], timestamp: 2)
+        let other = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Other")], timestamp: 3)
+        let held = ChatReaderHistorySnapshot(messages: [first, kept], deletionRevision: 0)
+        var edit = first
+        edit.content[0].text = "Corrected"
+        var display = edit
+        display.privateCommandRedactedContent = edit.content
+        display.content[0].text = "Only on this connection"
+
+        let latest = [display, kept]
+        let trimmed = held.presentation(current: [kept], deletionRevision: 0, previous: latest)
+        XCTAssertEqual(trimmed, [edit, kept])
+        let gap = held.presentation(current: [other], deletionRevision: 0, previous: trimmed)
+        XCTAssertEqual(gap, [other])
+        XCTAssertEqual(held.presentation(current: gap, deletionRevision: 0, previous: gap), gap)
+        let restored = held.presentation(current: [kept, other], deletionRevision: 0, previous: gap)
+        XCTAssertEqual(restored, [edit, kept, other])
+        XCTAssertEqual(held.presentation(current: [other], deletionRevision: 0, previous: latest), [other])
+        XCTAssertEqual(held.presentation(current: [kept], deletionRevision: 0, previous: nil), [kept])
+        XCTAssertEqual(held.presentation(current: [kept], deletionRevision: 0, previous: gap), [kept])
+    }
+
+    func testReadingKeepsTheEditedReplyWhenTheWindowShortens() throws {
+        let first = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1)
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next?")], timestamp: 2)
+        var narration = ChatNarration()
+        narration.receive(.init(
+            runId: "run",
+            seq: 1,
+            stream: "item",
+            ts: 1,
+            data: ["itemId": .init("note"), "progressText": .init("Note")]), history: [])
+        let live = try XCTUnwrap(narration.projecting([]).first)
+        let note = try XCTUnwrap(narration.reconcile([live], settled: false).messages.first)
+        let held = ChatReaderHistorySnapshot(messages: [first, note, next], deletionRevision: 0)
+        var edited = first
+        edited.content[0].text = "Corrected"
+        let recent = [edited, next]
+        let projected = [edited, live, next]
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 0, previous: projected), recent)
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 0, previous: recent), recent)
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 1, previous: recent), [next])
+        XCTAssertEqual(held.presentation(current: [next], deletionRevision: 0, previous: [edited]), [next])
+        XCTAssertEqual(held.presentation(current: [next, edited], deletionRevision: 0), [note, next, edited])
+        let late = ChatReaderHistorySnapshot(messages: [first, next, live], deletionRevision: 0)
+        XCTAssertEqual(late.presentation(current: [next], deletionRevision: 0, previous: recent), recent)
+        XCTAssertEqual(late.presentation(current: [next, edited], deletionRevision: 0), [next, edited])
+        XCTAssertEqual(held.presentation(current: [note], deletionRevision: 0), [note])
+        let later = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Reply")], timestamp: 3)
+        let earlierPage = [later, edited, next, live]
+        XCTAssertEqual(late.presentation(current: earlierPage, deletionRevision: 0), earlierPage)
+        let handoff = late.presentation(current: [note], deletionRevision: 0, previous: earlierPage)
+        XCTAssertEqual(handoff, [edited, next, note])
+        let withNote = [next, note, later]
+        let inserted = ChatReaderHistorySnapshot(messages: [first, next, later], deletionRevision: 0)
+        XCTAssertEqual(inserted.presentation(current: withNote, deletionRevision: 0), [first] + withNote)
+        let moved = ChatReaderHistorySnapshot(messages: [note, next, later], deletionRevision: 0)
+        XCTAssertEqual(moved.presentation(current: withNote, deletionRevision: 0), withNote)
+        let shorter = ChatReaderHistorySnapshot(messages: [first, next], deletionRevision: 0)
+        let leading = shorter.presentation(current: [live, next], deletionRevision: 0, previous: recent)
+        XCTAssertEqual(leading, [edited, live, next])
+        XCTAssertEqual(shorter.presentation(current: [next], deletionRevision: 0, previous: leading), recent)
+        let saved = shorter.presentation(current: [note, next], deletionRevision: 0, previous: leading)
+        XCTAssertEqual(saved, [edited, note, next])
+        XCTAssertEqual(moved.presentation(current: [note, later], deletionRevision: 0), [note, later])
+        let captured = ChatReaderHistorySnapshot(messages: [first, live, next], deletionRevision: 0)
+        let retracted = captured.presentation(current: [next], deletionRevision: 0, previous: projected)
+        XCTAssertEqual(retracted, recent)
+        let restored = captured.presentation(current: [live, next], deletionRevision: 0, previous: retracted)
+        XCTAssertEqual(restored, projected)
+        XCTAssertEqual(captured.presentation(current: [note, next], deletionRevision: 0, previous: retracted), saved)
+        let prepended = [later, edited, note, next]
+        XCTAssertEqual(captured.presentation(current: prepended, deletionRevision: 0, previous: projected), prepended)
+        let trimmed = captured.presentation(current: [next], deletionRevision: 0, previous: prepended)
+        XCTAssertEqual(trimmed, [edited, note, next])
+        var decoded = note
+        decoded.id = UUID()
+        let savedPin = ChatReaderHistorySnapshot(messages: [first, note, next], deletionRevision: 0)
+        let gap = savedPin.presentation(current: [later], deletionRevision: 0, previous: [edited, note, next])
+        let reloaded = savedPin.presentation(current: [decoded, next], deletionRevision: 0, previous: gap)
+        XCTAssertEqual(reloaded, [edited, decoded, next])
+
+        let trailing = ChatReaderHistorySnapshot(messages: [first, live], deletionRevision: 0)
+        let page = [later, edited, note]
+        XCTAssertEqual(trailing.presentation(current: page, deletionRevision: 0), page)
+        let confirmed = trailing.presentation(current: [decoded], deletionRevision: 0, previous: page)
+        XCTAssertEqual(confirmed, [edited, decoded])
+        let foreign = [note, next]
+        XCTAssertEqual(shorter.presentation(current: foreign, deletionRevision: 0, previous: recent), foreign)
+        XCTAssertEqual(shorter.presentation(current: foreign, deletionRevision: 1, previous: leading), foreign)
+        let reply = OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 1.5)
+        let longer = ChatReaderHistorySnapshot(messages: [first, live, reply, next], deletionRevision: 0)
+        let before = [edited, reply, next]
+        let returned = longer.presentation(current: [live, next], deletionRevision: 0, previous: before)
+        XCTAssertEqual(returned, [edited, live, reply, next])
+        var other = OpenClawChatMessage(
+            role: "assistant",
+            content: [.init(type: "text", text: "Earlier")],
+            timestamp: 0.5,
+            transcriptRunID: "run",
+            streamFallback: .init(source: "segment", itemId: "other", runId: "run"))
+        let pair = [note, other, next]
+        other.isTransientNarration = true
+        let known = ChatReaderHistorySnapshot(messages: [first, live, other, next], deletionRevision: 0)
+        XCTAssertEqual(known.presentation(current: pair, deletionRevision: 0, previous: recent), [edited] + pair)
+        let tail = ChatReaderHistorySnapshot(messages: [first, live], deletionRevision: 0)
+        for previous in [[edited, live], [edited, note]] {
+            for page in [[note], [note, next]] {
+                let rows = tail.presentation(current: page, deletionRevision: 0, previous: previous)
+                XCTAssertEqual(rows, [edited] + page)
+            }
+        }
+        for page in [[live], [live, next]] {
+            let shorter = tail.presentation(current: page, deletionRevision: 0, previous: [edited, live])
+            XCTAssertEqual(shorter, [edited] + page)
+            XCTAssertEqual(tail.presentation(current: [note], deletionRevision: 0, previous: shorter), [edited, note])
+        }
+        XCTAssertEqual(tail.presentation(current: [live], deletionRevision: 0, previous: [edited]), [live])
+        XCTAssertEqual(tail.presentation(current: [note], deletionRevision: 0, previous: [edited]), [note])
+        var otherRun = note
+        otherRun.transcriptRunID = "other"
+        XCTAssertEqual(tail.presentation(current: [otherRun], deletionRevision: 0, previous: projected), [otherRun])
+        let two = ChatReaderHistorySnapshot(messages: [first, live, other], deletionRevision: 0)
+        let alone = two.presentation(current: [other], deletionRevision: 0, previous: [edited, other])
+        XCTAssertEqual(alone, [edited, other])
+        let both = two.presentation(current: [live, other], deletionRevision: 0, previous: alone)
+        XCTAssertEqual(both, [edited, live, other])
+        var cli = ChatNarration()
+        let tool = OpenClawChatPendingToolCall(
+            toolCallId: "next", name: "read", args: nil, startedAt: 1.5, isError: nil)
+        cli.appendCLICommentary("Step", before: tool, runID: "run")
+        let comment = try XCTUnwrap(cli.projecting([]).first)
+        let active = ChatReaderHistorySnapshot(messages: [first, comment], deletionRevision: 0)
+        let reading = active.presentation(current: [comment], deletionRevision: 0, previous: [edited, comment])
+        XCTAssertEqual(reading, [edited, comment])
+        let advanced = active.presentation(current: [comment, next], deletionRevision: 0, previous: reading)
+        XCTAssertEqual(advanced, [edited, comment, next])
+        var foreignCLI = comment
+        foreignCLI.transcriptRunID = "other"
+        XCTAssertEqual(active.presentation(current: [foreignCLI], deletionRevision: 0, previous: reading), [foreignCLI])
+        XCTAssertEqual(active.presentation(current: [comment], deletionRevision: 0, previous: [edited]), [comment])
+    }
+
     func testOnlyReadersUsingPinnedHistoryRefreshOnRelease() {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
