@@ -123,7 +123,7 @@ uses `mediaMaxMb` (default 100). Oversize warnings report the effective limit us
 so `mediaMaxMb: 0.5` appears as `512KB`.
 
 <Note>
-Multi-account precedence: with two or more account IDs configured, set `channels.telegram.defaultAccount` (or include `channels.telegram.accounts.default`) to make default routing explicit. Otherwise OpenClaw falls back to the first normalized account ID and `openclaw doctor` warns. Omitted account `dmPolicy`, `groupPolicy`, `allowFrom`, and `groupAllowFrom` inherit the channel root, not `accounts.default.*`. Explicit account policies win; if neither scope sets them, DMs use `pairing` and groups use `allowlist`.
+`channels.telegram.defaultAccount` and account inheritance follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels). Omitted account `allowFrom` and `groupAllowFrom` also inherit the channel root, not `accounts.default.*`.
 </Note>
 
 ## Multi-agent account ownership
