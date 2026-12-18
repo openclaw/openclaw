@@ -304,7 +304,7 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(5);
   });
 
-  it("looks up each returned recap once and preserves omitted rows", async () => {
+  it("reuses the requested recap key and preserves omitted rows", async () => {
     const first = row();
     const omitted = row("agent:main:omitted");
     const response = updating(first);
@@ -318,7 +318,7 @@ describe("Activity recap generation", () => {
     held.resolve(response);
     await waitForSummary(0, "updating");
 
-    expect(readAgent.mock.calls.length).toBe(2);
+    expect(readAgent.mock.calls.length).toBe(1);
     expect(controller.result!.sessions[1]).toBe(untouched);
     expect(request).toHaveBeenCalledTimes(2);
   });

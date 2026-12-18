@@ -2,6 +2,7 @@ import { resolveOpenAIReasoningEffortMapping } from "openclaw/plugin-sdk/llm";
 import type { ProviderThinkingProfile } from "openclaw/plugin-sdk/plugin-entry";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { buildProviderReplayFamilyHooks } from "openclaw/plugin-sdk/provider-model-shared";
+import { META_EMBEDDED_MAX_CAPABLE_DEFAULT_THINKING_LEVELS } from "./model-profiles/embedded-max-capable.generated.js";
 import { META_EMBEDDED_SPARK_STANDARD_DEFAULT_THINKING_LEVELS } from "./model-profiles/embedded-spark-standard.generated.js";
 import { runMuseLogin } from "./muse-login.js";
 import { applyMetaConnectionConfig } from "./onboard.js";
@@ -76,7 +77,8 @@ export default defineSingleProviderPluginEntry({
         (!context.api || context.api === "openai-responses") &&
         (context.params?.canonicalModelId === undefined ||
           context.params.canonicalModelId === context.modelId)
-          ? META_EMBEDDED_SPARK_STANDARD_DEFAULT_THINKING_LEVELS.get(context.modelId)
+          ? (META_EMBEDDED_SPARK_STANDARD_DEFAULT_THINKING_LEVELS.get(context.modelId) ??
+            META_EMBEDDED_MAX_CAPABLE_DEFAULT_THINKING_LEVELS.get(context.modelId))
           : undefined;
       const fallback =
         embeddedDefault === undefined ? profile : { ...profile, defaultLevel: embeddedDefault };
