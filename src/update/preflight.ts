@@ -187,7 +187,7 @@ export async function preflight(params: {
       }
     }
     if (params.target.schemaVersions) {
-      reason = "database-schema-preflight";
+      reason = "invalid-config";
       const context = await withArtifactPreservingStateReads(() =>
         captureTargetDatabaseSchemaContext(env, {
           validateConfigForAdmission: async (snapshot) => {
@@ -197,6 +197,7 @@ export async function preflight(params: {
           },
         }),
       );
+      reason = "database-schema-preflight";
       const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
         context,
       ]);

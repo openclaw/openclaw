@@ -111,12 +111,14 @@ function retainArtifactSnapshot(
 
 export function getArtifactPreservingSqliteRead(
   pathname: string,
+  expectedSourceIdentity?: DatabaseFileIdentity,
 ): DatabasePathIdentity | undefined {
   const scope = artifactPreservingReads.getStore();
   if (!scope) {
     return undefined;
   }
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
+  assertArtifactSourceIdentity(sourceIdentity, expectedSourceIdentity);
   const snapshot = findArtifactSnapshot(scope, sourceIdentity);
   if (!snapshot) {
     return isUpdateRehearsalPrivateDatabase(pathname, process.env) ? sourceIdentity : undefined;
@@ -124,9 +126,23 @@ export function getArtifactPreservingSqliteRead(
   return readDatabasePathIdentitySync(snapshot.location);
 }
 
+function assertArtifactSourceIdentity(
+  source: DatabasePathIdentity,
+  expected?: DatabaseFileIdentity,
+): void {
+  if (
+    expected &&
+    (source.key !== expected.key ||
+      (expected.birthtime !== undefined && source.birthtime !== expected.birthtime))
+  ) {
+    throw new Error("SQLite database file identity changed during inspection");
+  }
+}
+
 export async function prepareArtifactPreservingSqliteRead(
   pathname: string,
   signal?: AbortSignal,
+  expectedSourceIdentity?: DatabaseFileIdentity,
 ): Promise<void> {
   const scope = artifactPreservingReads.getStore();
   if (
@@ -138,18 +154,23 @@ export async function prepareArtifactPreservingSqliteRead(
   ) {
     return;
   }
+  const inspectionSignal = resolveSqliteInspectionSignal(signal);
+  inspectionSignal?.throwIfAborted();
   const sourceIdentity = readDatabasePathIdentitySync(pathname);
-  if (findArtifactSnapshot(scope, sourceIdentity)) {
+  assertArtifactSourceIdentity(sourceIdentity, expectedSourceIdentity);
+  if (findArtifactSnapshot(scope, sourceIdentity) || !sourceIdentity.key.startsWith("file:")) {
     return;
   }
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
     preserveSourceArtifacts: true,
-    signal,
+    signal: inspectionSignal,
     reuse: true,
     expectedSourceIdentity: sourceIdentity,
   });
   if (scope.snapshots.has(sourceIdentity.canonicalPath)) {
-    await prepared.cleanupAsync();
+    if (!(await prepared.cleanupAsync())) {
+      throw new SqliteSnapshotCleanupError("SQLite inspection snapshot cleanup failed.");
+    }
   } else {
     retainArtifactSnapshot(scope, prepared, sourceIdentity);
   }

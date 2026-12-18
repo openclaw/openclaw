@@ -6,8 +6,13 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { toErrorObject } from "../../infra/errors.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
+import { createSqliteReadOnlyWorkerScope } from "../../infra/sqlite-readonly-worker-context.js";
+import { SqliteReadOnlyInspectionContentionError } from "../../infra/sqlite-readonly-worker-protocol.js";
+import * as snapshotSource from "../../infra/sqlite-snapshot-source.js";
 import { inspectDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import * as resources from "../../state/openclaw-agent-db-resources.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-cache.js";
 import { openTrackedStateDatabase } from "../../state/openclaw-state-db-handle.js";
@@ -175,6 +180,109 @@ describe("prepared auth profile row reads", () => {
       expect(workerRead).toHaveBeenCalledOnce();
     },
   );
+
+  it.each(["reader", "inspection"] as const)(
+    "cancels inherited snapshot preparation through the %s lifetime",
+    async (owner) => {
+      const entered = createDeferredCore();
+      const controller = new AbortController();
+      const scope = createSqliteReadOnlyWorkerScope({
+        signal: controller.signal,
+        deadlineOwnedByCaller: true,
+      });
+      vi.spyOn(snapshotSource, "prepareArtifactPreservingSqliteRead").mockImplementation(
+        async (_pathname, signal) => {
+          const cancellation = expectDefined(signal, "snapshot cancellation");
+          entered.resolve();
+          await new Promise<void>((_resolve, reject) => {
+            cancellation.addEventListener("abort", () => reject(toErrorObject(cancellation.reason)), {
+              once: true,
+            });
+          });
+        },
+      );
+      try {
+        await scope.run(() =>
+          withArtifactPreservingStateReads(
+            async () => {
+              const reader = await prepare();
+              const reading = reader.read({ reuseInspection: true });
+              await Promise.race([
+                entered.promise,
+                reading.then(() => {
+                  throw new Error("Inherited read skipped snapshot preparation");
+                }),
+              ]);
+              if (owner === "reader") {
+                await Promise.all(resources.revokeAgentDatabaseResources({ path: databasePath }));
+              } else {
+                controller.abort(new Error("inspection cancelled"));
+              }
+              await expect(reading).rejects.toThrow(/revoked|cancelled/);
+              expect(child.read).not.toHaveBeenCalled();
+            },
+            { agentDatabases: true },
+          ),
+        );
+      } finally {
+        controller.abort(new Error("inspection cancelled"));
+        await scope.close();
+      }
+    },
+  );
+
+  it.each(["open", "contention", "cleanup", "aggregate"] as const)(
+    "keeps snapshot-open failure classification without hiding cleanup failure: %s",
+    async (kind) => {
+      const failure =
+        kind === "cleanup"
+          ? new SqliteSnapshotCleanupError("snapshot cleanup refused")
+          : kind === "aggregate"
+            ? new AggregateError([new Error("close failed")], "snapshot cleanup failed")
+            : kind === "contention"
+              ? new SqliteReadOnlyInspectionContentionError("source did not stabilize")
+              : Object.assign(new Error("snapshot source read denied"), { code: "EACCES" });
+      vi.spyOn(snapshotSource, "prepareArtifactPreservingSqliteRead").mockRejectedValue(failure);
+      await withArtifactPreservingStateReads(
+        async () => {
+          const reader = await prepare();
+          const reading = reader.read({ reuseInspection: true });
+          if (kind === "cleanup" || kind === "aggregate") {
+            await expect(reading).rejects.toBe(failure);
+          } else {
+            await expect(reading).resolves.toEqual({
+              store: { status: "unreadable" },
+              state: { status: "unreadable" },
+              cacheable: false,
+            });
+          }
+          expect(child.read).not.toHaveBeenCalled();
+        },
+        { agentDatabases: true },
+      );
+    },
+  );
+
+  it("rejects replacement of the original source while a borrowed image is read", async () => {
+    child.read.mockImplementation(async (source: string, options: { stagingRoot: string }) => {
+      const image = path.join(options.stagingRoot, "database.sqlite");
+      fs.copyFileSync(source, image);
+      return image;
+    });
+    await withArtifactPreservingStateReads(
+      async () => {
+        const reader = await prepare();
+        await snapshotSource.prepareArtifactPreservingSqliteRead(databasePath);
+        child.read.mockImplementation(async () => {
+          fs.renameSync(databasePath, `${databasePath}.original`);
+          fs.writeFileSync(databasePath, "replacement auth database");
+          return rows;
+        });
+        await expect(reader.read()).rejects.toThrow(/identity changed/);
+      },
+      { agentDatabases: true },
+    );
+  });
 
   it("retains revocable read authority even when persisted rows come from a cache", async () => {
     const reader = await prepare();

@@ -5,12 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as sqliteWorker from "../../infra/sqlite-readonly-worker.js";
+import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import { inspectDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createAgentDatabaseInspectionRefusal,
   recordAgentDatabaseAdmissions,
 } from "../../state/agent-database-admission.js";
+import { withArtifactPreservingStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { revokeAgentDatabaseResources } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { captureAuthProfileCredentialAuthority } from "../../state/user-model-account-authority.js";
@@ -104,6 +106,123 @@ function setupWorker(label: string, overlay?: Parameters<typeof createRuntime>[0
   useAgentWorkerRows();
   return fixture;
 }
+
+function writeInspectionStore(agentDir: string, store: AuthProfileStore) {
+  fs.mkdirSync(agentDir, { recursive: true });
+  const databasePath = path.join(agentDir, "openclaw-agent.sqlite");
+  using database = openNodeSqliteDatabase(databasePath);
+  database.exec(
+    "CREATE TABLE IF NOT EXISTS auth_profile_store (store_key TEXT PRIMARY KEY, store_json TEXT)",
+  );
+  database
+    .prepare("INSERT OR REPLACE INTO auth_profile_store VALUES ('primary', ?)")
+    .run(JSON.stringify(store));
+  return databasePath;
+}
+
+it("copies only the resolved inherited source once per inspection and reads fresh rows next time", async () => {
+  const { root, agentDir, env, load } = setup("inspection-reuse");
+  vi.stubEnv("XDG_CACHE_HOME", root);
+  vi.mocked(sqliteRead.prepareAgentAuthProfileRowsRead).mockRestore();
+  const inheritedDir = path.join(root, "agents/main/agent");
+  const otherDir = path.join(root, "agents/other/agent");
+  const inheritedPath = writeInspectionStore(inheritedDir, customStore("custom:shared", "first"));
+  const locals = [
+    writeInspectionStore(agentDir, customStore("custom:local")),
+    writeInspectionStore(otherDir, customStore("custom:local")),
+  ];
+  noteCommittedSharedAuthStoreOwnership({ location: "legacy-main" }, env);
+  const captureSources = () =>
+    [inheritedPath, ...locals].flatMap((file) =>
+      ["", "-wal", "-shm", "-journal"].map((suffix) =>
+        fs.existsSync(file + suffix) ? fs.readFileSync(file + suffix) : undefined,
+      ),
+    );
+  using worker = vi.spyOn(sqliteWorker, "runSqliteReadOnlyWorker");
+  const images: string[] = [];
+  try {
+    for (const value of ["first", "second"]) {
+      if (value === "second") {
+        writeInspectionStore(inheritedDir, customStore("custom:shared", value));
+      }
+      const originals = captureSources();
+      worker.mockClear();
+      await withArtifactPreservingStateReads(
+        async () => {
+          for (const directory of [agentDir, otherDir]) {
+            expect((await load({ inheritedAuthDir: undefined }, directory)).profiles).toEqual({
+              ...customStore("custom:shared", value).profiles,
+              ...customStore("custom:local").profiles,
+            });
+          }
+          expect(
+            worker.mock.calls.filter(
+              ([pathname, options]) =>
+                pathname === inheritedPath && ["sync", "auth-profile-rows"].includes(options.mode),
+            ),
+          ).toHaveLength(1);
+          const image = getArtifactPreservingSqliteRead(inheritedPath);
+          expect(image).toBeDefined();
+          images.push(image!.canonicalPath);
+          for (const file of locals) {
+            expect(getArtifactPreservingSqliteRead(file)).toBeUndefined();
+          }
+        },
+        { agentDatabases: true },
+      );
+      expect(captureSources()).toEqual(originals);
+      expect(images.every((image) => !fs.existsSync(image))).toBe(true);
+    }
+    expect(new Set(images).size).toBe(2);
+  } finally {
+    await Promise.all(revokeAgentDatabaseResources({ rootPath: root }));
+  }
+});
+
+it.each([false, true])(
+  "handles an unreadable inherited inspection (matching refusal: %s)",
+  async (matchingRefusal) => {
+    const { root, agentDir, env, load } = setup("inspection-refusal");
+    vi.stubEnv("XDG_CACHE_HOME", root);
+    vi.mocked(sqliteRead.prepareAgentAuthProfileRowsRead).mockRestore();
+    const local = customStore("custom:local");
+    writeInspectionStore(agentDir, local);
+    const inheritedDir = path.join(root, "agents/main/agent");
+    fs.mkdirSync(inheritedDir, { recursive: true });
+    const inheritedPath = path.join(inheritedDir, "openclaw-agent.sqlite");
+    const original = "unreadable synthetic SQLite source";
+    fs.writeFileSync(inheritedPath, original);
+    recordAgentDatabaseAdmissions(
+      matchingRefusal
+        ? [
+            createAgentDatabaseInspectionRefusal({
+              agentId: "main",
+              paths: [inheritedPath],
+              reason: "Synthetic unreadable inherited source.",
+            }),
+          ]
+        : [],
+      { env, source: "startup" },
+    );
+    try {
+      await withArtifactPreservingStateReads(
+        async () => {
+          const loading = load({ inheritedAuthDir: inheritedDir });
+          if (matchingRefusal) {
+            expect((await loading).profiles).toEqual(local.profiles);
+          } else {
+            await expect(loading).rejects.toBeInstanceOf(AuthProfileStoreUnreadableError);
+          }
+        },
+        { agentDatabases: true },
+      );
+      expect(fs.readFileSync(inheritedPath, "utf8")).toBe(original);
+    } finally {
+      recordAgentDatabaseAdmissions([], { env, source: "startup" });
+      await Promise.all(revokeAgentDatabaseResources({ rootPath: root }));
+    }
+  },
+);
 
 it.each(["agent", "shared"] as const)(
   "seeds selected %s credential authority from canonical rows instead of runtime overlays",

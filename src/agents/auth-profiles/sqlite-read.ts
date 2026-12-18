@@ -7,9 +7,15 @@ import {
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
+import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
+import { SqliteSnapshotCleanupError } from "../../infra/sqlite-lifecycle-errors.js";
 import { captureSqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { runSqliteReadOnlyWorker } from "../../infra/sqlite-readonly-worker.js";
-import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
+import {
+  getArtifactPreservingSqliteRead,
+  prepareArtifactPreservingSqliteRead,
+} from "../../infra/sqlite-snapshot-source.js";
 import {
   inspectDatabasePathIdentity,
   type DatabasePathIdentity,
@@ -71,6 +77,12 @@ const missing: AuthProfileRowRead = {
   cacheable: false,
 };
 
+const unreadable: AuthProfileRowRead = {
+  store: { status: "unreadable" },
+  state: { status: "unreadable" },
+  cacheable: false,
+};
+
 function isInspection(value: unknown): value is PersistedAuthProfileStoreInspection {
   return (
     isRecord(value) &&
@@ -95,7 +107,7 @@ export async function prepareAgentAuthProfileRowsRead(options: {
   captureCredentialAuthority: (
     profileId: string | undefined,
   ) => ReturnType<typeof captureAuthProfileCredentialAuthority> | undefined;
-  read: () => Promise<AuthProfileRowRead>;
+  read: (options?: { reuseInspection?: true }) => Promise<AuthProfileRowRead>;
   track: <T>(operation: Promise<T>) => Promise<T>;
   assertCurrent: () => void;
   dispose: () => Promise<void>;
@@ -206,19 +218,36 @@ export async function prepareAgentAuthProfileRowsRead(options: {
       registerOwners();
     }
   };
-  const readRows = async (): Promise<AuthProfileRowRead> => {
+  const readRows = async (reuseInspection = false): Promise<AuthProfileRowRead> => {
     assertCurrent();
     if (!identity) {
-      return {
-        store: { status: "unreadable" },
-        state: { status: "unreadable" },
-        cacheable: false,
-      } satisfies AuthProfileRowRead;
+      return unreadable;
     }
     if (!identity.key.startsWith("file:")) {
       return missing;
     }
-    const inspection = getArtifactPreservingSqliteRead(databasePath);
+    if (reuseInspection) {
+      const signal = resolveSqliteInspectionSignal(controller.signal) ?? controller.signal;
+      try {
+        await prepareArtifactPreservingSqliteRead(databasePath, signal, identity);
+      } catch (error) {
+        if (
+          collectNestedErrorCandidates(error).some(
+            (failure) =>
+              failure instanceof AggregateError || failure instanceof SqliteSnapshotCleanupError,
+          )
+        ) {
+          throw error;
+        }
+        signal.throwIfAborted();
+        assertCurrent();
+        getArtifactPreservingSqliteRead(databasePath, identity);
+        return unreadable;
+      }
+      signal.throwIfAborted();
+      assertCurrent();
+    }
+    const inspection = getArtifactPreservingSqliteRead(databasePath, identity);
     const rows = postgres
       ? await readAgentAuthProfileRows(
           { path: databasePath, agentId, env },
@@ -236,10 +265,13 @@ export async function prepareAgentAuthProfileRowsRead(options: {
         });
     controller.signal.throwIfAborted();
     assertCurrent();
+    if (inspection) {
+      getArtifactPreservingSqliteRead(databasePath, identity);
+    }
     if (!isInspection(rows.store) || !isInspection(rows.state)) {
       throw new Error("Auth profile reader returned invalid inspection rows");
     }
-    return { store: rows.store, state: rows.state, cacheable: rows.cacheable };
+    return { store: rows.store, state: rows.state, cacheable: inspection ? false : rows.cacheable };
   };
   if (options.agentId === undefined) {
     try {
@@ -327,10 +359,14 @@ export async function prepareAgentAuthProfileRowsRead(options: {
           )
         : undefined;
     },
-    read: () =>
+    read: (readOptions) =>
       closed
         ? Promise.reject(new Error("Auth profile read owner closed"))
-        : track(cachedReader.read()),
+        : track(
+            readOptions?.reuseInspection && !postgres && isArtifactPreservingStateRead("agent")
+              ? readRows(true)
+              : cachedReader.read(),
+          ),
     track,
     assertCurrent,
     dispose,

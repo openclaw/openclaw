@@ -250,6 +250,11 @@ it.each([
     "configuration is invalid",
     '{"tools":{"web":{"x_search":{"unknownSetting":true}}}}',
   ],
+  [
+    "invalid-config",
+    "plugins.entries.xai.config.webSearch",
+    '{"tools":{"web":{"x_search":{"apiKey":"fixture"}}},"plugins":{"entries":{"xai":{"config":{"webSearch":false}}}}}',
+  ],
   ["config-read-failed", "configuration could not be read", null],
 ])("preserves %s during schema preflight", async (reason, detail, raw) => {
   await withOpenClawTestState({ label: reason }, async ({ root, env, configPath }) => {

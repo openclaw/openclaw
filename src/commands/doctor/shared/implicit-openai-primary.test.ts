@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { resolveAgentDir } from "../../../agents/agent-scope.js";
 import { upsertAuthProfileAsync } from "../../../agents/auth-profiles/profiles.js";
+import * as authStoreRuntime from "../../../agents/auth-profiles/store-runtime.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { LEGACY_IMPLICIT_PRIMARY_MODEL_REF } from "../../../config/utility-model-separation-migration.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 
 type ProviderRow = NonNullable<NonNullable<OpenClawConfig["models"]>["providers"]>[string];
@@ -27,6 +29,7 @@ const OPENAI_KEY = { OPENAI_API_KEY: "sk-test" };
 
 describe("preserveImplicitOpenAIPrimary", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+  afterEach(() => vi.unstubAllEnvs());
 
   function run(cfg: OpenClawConfig, credentials: Record<string, string> = {}) {
     const env = { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-implicit-primary-"), ...credentials };
@@ -62,18 +65,62 @@ describe("preserveImplicitOpenAIPrimary", () => {
     expect(result.changes).toHaveLength(1);
   });
 
-  it("preserves the default when a later agent has its own OpenAI credentials", async () => {
-    const stateDir = tempDirs.make("openclaw-implicit-primary-agents-");
-    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
-    const cfg: OpenClawConfig = { meta: LEGACY_META, agents: { entries: { a: {}, b: {} } } };
-    const env = { OPENCLAW_STATE_DIR: stateDir };
-    await upsertAuthProfileAsync({
-      profileId: "openai:b",
-      credential: { type: "api_key", provider: "openai", key: "sk-test" },
-      agentDir: resolveAgentDir(cfg, "b", env),
+  it.each([false, true])(
+    "reads auth until the shared legacy default is established (later credentials: %s)",
+    async (qualified) => {
+      const stateDir = tempDirs.make("openclaw-implicit-primary-agents-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+      const cfg: OpenClawConfig = {
+        meta: LEGACY_META,
+        agents: { entries: { a: {}, b: {}, c: {} } },
+      };
+      const env = { OPENCLAW_STATE_DIR: stateDir };
+      if (qualified) {
+        await upsertAuthProfileAsync({
+          profileId: "openai:b",
+          credential: { type: "api_key", provider: "openai", key: "sk-test" },
+          agentDir: resolveAgentDir(cfg, "b", env),
+        });
+      }
+      using reads = vi.spyOn(authStoreRuntime, "loadAuthProfileStoreForSecretsRuntimeAsync");
+      const result = await preserveImplicitOpenAIPrimary(cfg, { env });
+      if (qualified) {
+        expect(result.config.agents?.defaults?.model).toMatchObject({
+          primary: LEGACY_IMPLICIT_PRIMARY_MODEL_REF,
+        });
+        expect(result.changes).toHaveLength(1);
+      } else {
+        expect(result.config).toBe(cfg);
+        expect(result.changes).toEqual([]);
+      }
+      expect(reads.mock.calls.map(([agentDir]) => agentDir)).toEqual(
+        (qualified ? ["a", "b"] : ["a", "b", "c"]).map((id) => resolveAgentDir(cfg, id, env)),
+      );
+    },
+  );
+
+  it("preserves every qualifying agent when legacy defaults differ", async () => {
+    const result = await run(
+      {
+        meta: { ...LEGACY_META, migrations: { utilityModelSeparation: true } },
+        models: { providers: { local: row("small") } },
+        agents: {
+          entries: {
+            a: { utilityModel: "local/small" },
+            b: {},
+            c: { utilityModel: "local/small" },
+          },
+        },
+      },
+      OPENAI_KEY,
+    );
+    expect(result.config.agents?.defaults?.model).toBeUndefined();
+    expect(result.config.agents?.entries).toEqual({
+      a: { utilityModel: "local/small", model: { primary: LEGACY_IMPLICIT_PRIMARY_MODEL_REF } },
+      b: {},
+      c: { utilityModel: "local/small", model: { primary: LEGACY_IMPLICIT_PRIMARY_MODEL_REF } },
     });
-    const result = await preserveImplicitOpenAIPrimary(cfg, { env });
-    expect(result.config.agents?.defaults?.model).toMatchObject({ primary: "openai/gpt-6-astra" });
+    expect(result.changes).toHaveLength(2);
   });
 
   it.each<[string, OpenClawConfig, Record<string, string>]>([

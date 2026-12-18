@@ -1311,8 +1311,9 @@ it("waits for activation of an old pending trial instead of expiring its prepara
   expect(readTrial).toHaveBeenCalledTimes(2);
 });
 
-it("logs deduplicated preparation progress before a tagged update finishes preparing", async () => {
+it.each(["complete", "reject"] as const)("reports slow preparation until %s", async (outcome) => {
   install.kind = "package";
+  vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   localRun.status = "running";
@@ -1333,12 +1334,16 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
         createUpdateRunRecordFixture(params.runId, { status: "running", phase, steps }),
       );
     emit("staging");
+    await vi.advanceTimersByTimeAsync(5_000);
     emit("staging", [{ step: "prepare:install", status: "in_progress" }]);
     emit("staging", [{ step: "prepare:install", status: "completed" }]);
     emit("staging", [{ step: "notice:ack", status: "completed" }]);
     emit("validating", [{ step: "prepare:install", status: "completed" }]);
     emit("activating", [{ step: "prepare:install", status: "completed" }]);
     loggedDuringPrepare.push(...log.mock.calls.map(([message]) => String(message)));
+    if (outcome === "reject") {
+      throw new Error("preparation stopped");
+    }
     return { status: "pending" };
   });
   runsGet.push(
@@ -1354,17 +1359,26 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
     }),
   );
 
-  await runReleaseUpdateCli({
+  const run = runReleaseUpdateCli({
     json: false,
     restart: true,
     runningRoot: "/tmp/openclaw-package",
     yes: true,
     tag: "./openclaw-next.tgz",
   });
+  if (outcome === "reject") {
+    await expect(run).rejects.toThrow("preparation stopped");
+  } else {
+    await run;
+  }
 
+  expect(loggedDuringPrepare).toContainEqual(
+    expect.stringContaining("Update is still running (5s"),
+  );
   expect(loggedDuringPrepare).toEqual([
     `Update run: ${observedRunId}`,
-    "staging: staging",
+    "Checking update compatibility",
+    expect.stringContaining("Update is still running (5s"),
     "staging: prepare:install",
     "staging",
     "validating: prepare:install",
@@ -1373,10 +1387,13 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
   const allLogged = log.mock.calls.map(([message]) => String(message));
   expect(allLogged.filter((line) => line === "activating: prepare:install")).toHaveLength(1);
   expect(json).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(log.mock.calls.map(([message]) => String(message))).toEqual(allLogged);
 });
 
 it("does not log preparation progress for --tag --json", async () => {
   install.kind = "package";
+  vi.useFakeTimers({ toFake: ["performance", "setInterval", "clearInterval"] });
   const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   prepareReply.mockImplementationOnce(async (params) => {
@@ -1387,6 +1404,7 @@ it("does not log preparation progress for --tag --json", async () => {
         steps: [{ step: "prepare:install", status: "in_progress" }],
       }),
     );
+    await vi.advanceTimersByTimeAsync(10_000);
     return { status: "current", version: VERSION, pluginsChanged: false };
   });
 

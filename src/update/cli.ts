@@ -392,12 +392,25 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   let followedActivation = request !== null;
   let expiredBeforeRestart = false;
   let lastLine = "";
+  let progressTimer: ReturnType<typeof setInterval> | undefined;
   const logProgress = (run: UpdateRunRecord) => {
     const step = run.steps.at(-1)?.step ?? run.phase;
-    const line = step.startsWith("notice:") ? run.phase : `${run.phase}: ${step}`;
+    const line =
+      run.phase === "staging" && step === "staging"
+        ? "Checking update compatibility"
+        : step.startsWith("notice:")
+          ? run.phase
+          : `${run.phase}: ${step}`;
     if (!opts.json && line !== lastLine) {
       defaultRuntime.log(line);
       lastLine = line;
+      clearInterval(progressTimer);
+      const progressStartedAt = performance.now();
+      progressTimer = setInterval(() => {
+        defaultRuntime.log(
+          `Update is still running (${Math.floor((performance.now() - progressStartedAt) / 1000)}s in this step).`,
+        );
+      }, 5_000).unref();
     }
   };
   try {
@@ -449,6 +462,8 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
   } catch (error) {
     recordCliGatewayRunFailure(error, request?.runId);
     throw error;
+  } finally {
+    clearInterval(progressTimer);
   }
   if (opts.json) {
     defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });

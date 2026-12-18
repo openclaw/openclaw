@@ -48,6 +48,7 @@ export async function preserveImplicitOpenAIPrimary(
     return fallback ? `${fallback.provider}/${fallback.model}` : LEGACY_IMPLICIT_PRIMARY_MODEL_REF;
   };
   const legacies = new Map(affected.map((agentId) => [agentId, legacyFor(agentId)]));
+  const refs = new Set(legacies.values());
   const preserved: string[] = [];
   for (const [agentId, legacy] of legacies) {
     const current = resolveDefaultModelForAgent({ cfg, agentId });
@@ -59,12 +60,14 @@ export async function preserveImplicitOpenAIPrimary(
       (await hasOpenAIAuth(cfg, agentId, options.env))
     ) {
       preserved.push(agentId);
+      if (refs.size === 1) {
+        break;
+      }
     }
   }
   if (preserved.length === 0) {
     return unchanged;
   }
-  const refs = new Set(legacies.values());
   if (refs.size === 1) {
     const [legacy] = refs;
     return {
