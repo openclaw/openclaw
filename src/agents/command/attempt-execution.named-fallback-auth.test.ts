@@ -437,7 +437,7 @@ it.each([
             ) => {
               assert(attempt.provider);
               assert(attempt.model);
-              let preparedProfileIds: Array<string | undefined> = [];
+              let preparedProfileIds: string[] = [];
               if (embeddedAuth) {
                 const stores = createEmptyAgentDiscoveryStores();
                 const resolved = await resolveModelAsync(
@@ -484,11 +484,13 @@ it.each([
                   },
                   selectHarnessForPreparedAttempts: () => harness,
                 });
-                preparedProfileIds = auth.preparedAuthAttempts.map((item) => item.profileId);
+                preparedProfileIds = auth.preparedAuthAttempts.flatMap((item) =>
+                  item.kind === "profile" ? [item.profileId] : [],
+                );
                 preparations.push({
                   model: attempt.model,
                   dispatchProfile: attempt.authProfileId,
-                  profiles: preparedProfileIds,
+                  profiles: auth.preparedAuthAttempts.map((item) => item.profileId),
                 });
               }
               let text = "backup reply";
