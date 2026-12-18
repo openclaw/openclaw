@@ -22,6 +22,13 @@ export type RequesterOrigin = Readonly<{
   senderE164?: string | null;
 }>;
 
+export const NO_REQUESTER_SENDER = {
+  senderId: undefined,
+  senderName: undefined,
+  senderUsername: undefined,
+  senderE164: undefined,
+} as const;
+
 type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
   requesterOrigin?: RequesterOrigin;
   agentAccountId?: string | null;

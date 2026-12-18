@@ -225,3 +225,27 @@ it.each([
     expect(restriction).toBeUndefined();
   });
 });
+it("keeps a placing group's exec deny on a native voice run without its member's grant", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    sessionKey: "agent:main:voice:15550001111",
+    messageProvider: "voice",
+    config: {
+      channels: {
+        signal: {
+          groups: { g1: { toolsBySender: { "*": { deny: ["exec"] }, "id:+15550002222": {} } } },
+        },
+      },
+    },
+    toolPolicyCeilingOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550002222",
+    },
+  });
+  expect(policies.groupPolicy).toEqual({ deny: ["exec"] });
+  expect(policies.toolPolicyRestricted).toBe(true);
+});
