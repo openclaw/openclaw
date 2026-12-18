@@ -859,8 +859,8 @@ describe("Browser panel streaming", () => {
         controller.beginNewTab();
       } else {
         await start(controller);
-        controller.urlDraftEditing = true;
       }
+      controller.urlDraftEditing = true;
       const request = { id: "request", tab };
       controller.setState("urlDraft", "https://example.test/new");
       await controller.showLogin(request, true);
@@ -870,8 +870,8 @@ describe("Browser panel streaming", () => {
       expect(controller.login?.waitingFor).toBe("address");
       expect(controller.urlDraft).toBe("https://example.test/new");
       controller.urlDraftEditing = false;
-      controller.setState("pendingNewTab", false);
       await controller.showLogin(request);
+      expect(controller.pendingNewTab).toBe(false);
       expect(controller.operations.route?.profile).toBe(tab.profile);
     },
   );

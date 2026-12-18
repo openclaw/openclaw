@@ -229,7 +229,6 @@ export function BrowserToolbar(
           if (!props.controller.loading) {
             props.controller.setState("urlDraft", activeUrl());
             if (props.controller.login?.waitingFor === "address") {
-              props.controller.setState("pendingNewTab", false);
               props.controller.checkLogin();
             }
           }

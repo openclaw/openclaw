@@ -198,7 +198,6 @@ export function cancelStoppedBrowserLogins(profile: string) {
 }
 
 export async function closeBrowserLogin(targetId: string) {
-  const requests = getOptionalBrowserStateRuntime()?.loginRequests;
   const login = browserLoginForTab(targetId);
   if (login) {
     login.closed = true;
@@ -209,8 +208,6 @@ export async function closeBrowserLogin(targetId: string) {
       await finishBrowserLogin(login.sessionKey, login.id, true);
     } catch {
       logger.warn("Could not notify the agent that the sign-in tab closed.");
-      return;
     }
   }
-  requests?.delete(targetId);
 }

@@ -291,7 +291,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
         if (active || host.sessionKey) {
-          control.probe(client, host.sessionKey && !host.dashboardTarget ? "refresh" : "cached");
+          control.probe(
+            client,
+            snapshot.loginPending ? "login" : panel.login ? "refresh" : "cached",
+          );
         }
         panel.setState(
           "tabs",
@@ -766,10 +769,6 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       }
     },
 
-    get editingAddress(): boolean {
-      return panel.pendingNewTab || panel.urlDraftEditing;
-    },
-
     async showLogin(request?: BrowserLogin, reveal = false): Promise<void> {
       const login =
         request && host.fixedTab && browserTabKey(host.fixedTab) !== browserTabKey(request.tab)
@@ -780,7 +779,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         !panel.login?.sending &&
         (reveal ||
           (waitingFor === "release" && !panel.controlling) ||
-          (waitingFor === "address" && !panel.editingAddress));
+          (waitingFor === "address" && !panel.urlDraftEditing));
       if ((!resume && panel.login?.id === login?.id) || !host.sessionKey || host.dashboardTarget) {
         return;
       }
@@ -817,10 +816,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.setState("login", { ...login, waitingFor: "release" });
           return;
         }
-        if (panel.editingAddress) {
+        if (panel.urlDraftEditing) {
           panel.setState("login", { ...login, waitingFor: "address" });
           return;
         }
+        panel.setState("pendingNewTab", false);
         void panel.selectTab(current?.id ?? login.tab.targetId, current ? undefined : login.tab, {
           focusBrowserTab: false,
         });
