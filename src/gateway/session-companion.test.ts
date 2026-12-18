@@ -65,6 +65,10 @@ function createHarness(clock = createGatewaySchedulerClock(100)) {
   return { service, ask, state, clock };
 }
 
+const untilAborted = (params: ForkParams) =>
+  new Promise<never>((_, reject) => {
+    params.opts?.abortSignal?.addEventListener("abort", () => reject(new Error("aborted")));
+  });
 const lastFork = () => runSessionSideFork.mock.lastCall?.[0] as ForkParams;
 
 it("forks the session on its own model as a concurrent read-only side question", async () => {
@@ -172,10 +176,7 @@ it("answers one question per thread, stops only the named ask, then permits retr
   const started = createDeferredCore();
   runSessionSideFork.mockImplementationOnce(async (params) => {
     started.resolve();
-    await new Promise((_, reject) =>
-      params.opts?.abortSignal?.addEventListener("abort", () => reject(new Error("aborted"))),
-    );
-    return { text: "never" };
+    return await untilAborted(params);
   });
   const first = ask("Long question?", { askId: "ask-1" });
   await started.promise;
@@ -191,12 +192,7 @@ it("answers one question per thread, stops only the named ask, then permits retr
 it("times out after the Side chat limit as a retryable error", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { ask } = createHarness();
-  runSessionSideFork.mockImplementationOnce(
-    (params) =>
-      new Promise((_, reject) =>
-        params.opts?.abortSignal?.addEventListener("abort", () => reject(new Error("aborted"))),
-      ),
-  );
+  runSessionSideFork.mockImplementationOnce(untilAborted);
   const pending = ask("Slow?");
   const settled = expect(pending).rejects.toBeInstanceOf(SessionCompanionAskError);
   await vi.advanceTimersByTimeAsync(SESSION_COMPANION_MAX_MS);
