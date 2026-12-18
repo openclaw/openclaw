@@ -109,6 +109,13 @@ struct WatchRealtimeCallView: View {
                     if !self.controller.latestAssistantTranscript.isEmpty {
                         self.transcript(title: "Claw", text: self.controller.latestAssistantTranscript)
                     }
+
+                    if self.scenePhase == .active, self.controller.state == .idle,
+                       self.directNode.voiceConnection != nil, let endpoint = self.directNode.endpointText
+                    {
+                        WatchGatewayAddress(endpoint: endpoint)
+                            .id(endpoint)
+                    }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 6)
@@ -153,13 +160,6 @@ struct WatchRealtimeCallView: View {
                 Text("Audio via Gateway")
                     .font(WatchClawType.captionSemiBold)
                     .foregroundStyle(WatchClawStyle.accent)
-            }
-            if let endpoint = self.directNode.endpointText {
-                Text(verbatim: endpoint)
-                    .font(WatchClawType.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
             }
         }
     }
@@ -257,5 +257,27 @@ struct WatchRealtimeCallView: View {
     private func startCall() {
         guard self.scenePhase == .active else { return }
         self.directNode.startVoiceCall()
+    }
+}
+
+private struct WatchGatewayAddress: View {
+    let endpoint: String
+    @State private var isRevealed = false
+
+    var body: some View {
+        Button {
+            self.isRevealed.toggle()
+        } label: {
+            if self.isRevealed {
+                Text(verbatim: self.endpoint)
+                    .font(WatchClawType.caption2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHint("Hide Gateway address")
+            } else {
+                Text("Show Gateway address")
+                    .font(WatchClawType.captionSemiBold)
+            }
+        }
+        .accessibilityIdentifier("watch-voice-gateway-address")
     }
 }

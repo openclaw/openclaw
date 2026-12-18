@@ -3,6 +3,8 @@ import WidgetKit
 
 @main
 struct WatchTalkWidget: Widget {
+    private static let displayName = Text(verbatim: "Lobster")
+
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WatchTalkComplication.kind, provider: Provider()) { _ in
             ZStack {
@@ -14,10 +16,11 @@ struct WatchTalkWidget: Widget {
             }
             .unredacted()
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("Talk on Watch"))
+            .accessibilityLabel(Self.displayName)
+            .accessibilityHint(Text("Start Talk on Watch"))
             .containerBackground(for: .widget) { Color.clear }
         }
-        .configurationDisplayName(Text(verbatim: "Lobster"))
+        .configurationDisplayName(Self.displayName)
         .supportedFamilies([.accessoryCircular])
     }
 
