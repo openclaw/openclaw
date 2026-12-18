@@ -416,8 +416,9 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
 }
 
 export function retainTurnCompletion(
-  target: { completion?: CodexServerNotification },
+  target: { completion?: CodexServerNotification; completionSource?: "history" },
   notification: CodexServerNotification,
+  source?: "history",
 ): void {
   const previous = target.completion?.params;
   if (
@@ -428,6 +429,7 @@ export function retainTurnCompletion(
     return;
   }
   target.completion = notification;
+  target.completionSource = source;
 }
 
 export function readTurnCompletion(

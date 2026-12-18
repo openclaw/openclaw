@@ -94,7 +94,12 @@ type SubmissionDependencies = NativeSubmissionCallDependencies & {
   ) => ChildState | undefined;
   admitFollowup: (known: KnownChild, verifiedTurnId?: string) => ChildState | undefined;
   resumeChild: (child: ChildState) => void;
-  completeChild: (notification: CodexServerNotification, child: ChildState) => Promise<void>;
+  completionChild: (threadId: string, turnId: string) => ChildState | undefined;
+  completeChild: (
+    notification: CodexServerNotification,
+    child: ChildState,
+    source: "history" | "notification",
+  ) => Promise<void>;
   replay: (notification: CodexServerNotification, mode?: "recovery") => Promise<void>;
   startWait: (child: ChildState, wait: CollaborationWait, project: boolean) => void;
   retain: (state: ParentState, childThreadId: string) => () => void;
@@ -822,7 +827,11 @@ export class CodexNativeSubagentSubmissionOwner {
       if (observation) {
         observation.state = pending.state;
       }
-      const observed = readTurnCompletion(params.turn, submission.childThreadId, "notification");
+      const observed = readTurnCompletion(
+        params.turn,
+        submission.childThreadId,
+        pending.completionSource ?? "notification",
+      );
       const completion = observed && resolveNativeModelCompletion(pending, observed);
       if (completion && !isNoFinalCompletion(completion)) {
         this.persistCompletion(known.parent, submission, completion, pending.completionCustody);
@@ -1109,7 +1118,7 @@ export class CodexNativeSubagentSubmissionOwner {
     turn: JsonObject,
   ): Promise<void> {
     const { childThreadId, submissionId } = custody.receipt;
-    const child = this.dependencies.currentChild(childThreadId);
+    const child = this.dependencies.completionChild(childThreadId, submissionId);
     if (
       !child ||
       child.terminal ||
@@ -1130,6 +1139,7 @@ export class CodexNativeSubagentSubmissionOwner {
       await this.dependencies.completeChild(
         { method: "turn/completed", params: { threadId: childThreadId, turn } },
         child,
+        "history",
       );
     }
   }
@@ -1382,10 +1392,14 @@ export class CodexNativeSubagentSubmissionOwner {
       pending.admittedSubmission = receipt;
       pending.completionCustody ??= completionCustody?.retain();
       if (hasTerminalPayload) {
-        retainTurnCompletion(pending, {
-          method: "turn/completed",
-          params: { threadId: receipt.childThreadId, turn },
-        });
+        retainTurnCompletion(
+          pending,
+          {
+            method: "turn/completed",
+            params: { threadId: receipt.childThreadId, turn },
+          },
+          history ? "history" : undefined,
+        );
       }
       if (pending.completion) {
         this.settleQueuedExecution(known, pending);
@@ -1419,6 +1433,7 @@ export class CodexNativeSubagentSubmissionOwner {
         .completeChild(
           { method: "turn/completed", params: { threadId: receipt.childThreadId, turn } },
           child,
+          history ? "history" : "notification",
         )
         .catch((error: unknown) => logRecoveryFailure(receipt.childThreadId, error));
     }

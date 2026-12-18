@@ -264,6 +264,7 @@ export type KnownChild = {
       admittedOwner?: ParentOwner;
       admittedSubmission?: CodexNativeSubagentSubmission;
       completion?: CodexServerNotification;
+      completionSource?: "history";
       reconcilingInterruption?: true;
       cancelledModelTurnId?: string;
       modelSource?: NativeModelExecution;

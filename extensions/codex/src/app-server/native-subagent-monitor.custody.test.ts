@@ -1702,6 +1702,26 @@ it("keeps the earlier deferred approval when the next completion has no start", 
   expect(custody.live()).toEqual([]);
 });
 
+it("routes the sole B final after C starts during recovery of empty B history", async () => {
+  const { client, read, custody, runtime, expectBothDelivered } = await startQueuedWorker();
+  const history = completedFollowupHistory();
+  history.thread.turns?.push(
+    ...(threadRead({ turnId: "turn-b", status: "completed" }).thread.turns ?? []),
+  );
+  read.mockReturnValue(history);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(read).toHaveBeenCalled();
+  client.setThreadRead("child-thread", new Error("Worker unloaded"));
+  await startTurn(client, "turn-c");
+  await completeTurn(client, "turn-c", "result C");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+  await completeTurn(client, "turn-b", "result B");
+  await vi.advanceTimersByTimeAsync(17_000);
+  await expectBothDelivered();
+  expect(custody.live()).toEqual([]);
+});
+
 it.each(["notification", "history"] as const)(
   "accepts the final answer during recovery of an empty queued %s",
   async (source) => {

@@ -3957,6 +3957,53 @@ describe("native pending assignment inventory through registered monitor admissi
     return { f, client, parent, stopped };
   }
 
+  it("retains the failure detail when only history supplies the queued reply", async () => {
+    const { f, client, parent, first } = await startQueuedTurns();
+    const release = createDeferred<void>();
+    onTestFinished(() => {
+      parent.closeCaller();
+      client.close();
+    });
+    f.deliver.mockImplementationOnce(async () => {
+      await release.promise;
+      return { delivered: true, path: "direct" };
+    });
+    const history = prependHistory(
+      threadRead({
+        turnId: "third-turn",
+        status: "failed",
+        error: " ",
+        result: "Missing worktree",
+      }),
+      prependHistory(finalHistory("followup-turn", "Earlier reply"), first),
+    );
+    client.setThreadRead("child-thread", history);
+    try {
+      await vi.advanceTimersByTimeAsync(4000);
+      const store = f.newBindingStore();
+      await vi.waitFor(async () =>
+        expect(
+          (await store.readNativeSubagentAssignments?.(f.identity, f.historyOwner()))?.find(
+            (row) => row.nativeTurnId === "third-turn",
+          )?.recordedCompletion,
+        ).toMatchObject({ status: "failed", result: "Missing worktree" }),
+      );
+      client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      expect(f.deliver).toHaveBeenCalledTimes(1);
+    } finally {
+      release.resolve();
+    }
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.status, event.result])).toEqual([
+        ["succeeded", "Earlier reply"],
+        ["failed", "Missing worktree"],
+      ]),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
   it("keeps revocation when only history supplies the queued reply", async () => {
     const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
     onTestFinished(() => {
