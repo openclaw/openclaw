@@ -90,6 +90,9 @@ const CHANNEL_CONNECT_RE =
 const CHANNEL_INFO_RE =
   /^(?:channel\s+info\s+(?<channel>[a-z0-9_-]+)|about\s+(?<aboutChannel>[a-z0-9_-]+)\s+channel)$/i;
 const OPEN_CHANNEL_SETUP_RE = /^open\s+channel\s+wizard(?:\s+for\s+(?<channel>[a-z0-9_-]+))?$/i;
+const ONBOARD_RECOMMENDATIONS_RE = /^(?:openclaw\s+)?onboard\s+recommendations(?=\s|$)/i;
+const ONBOARD_RECOMMENDATIONS_USAGE =
+  "Not run. Use `onboard recommendations [--json]` or `onboard recommendations acknowledge [--retry <id>...]`.";
 
 const NO_MATCH_MESSAGE =
   "I can run doctor/status/health, check or restart Gateway, configure gateway settings, list agents/models, configure skills or web search, import memory, set default model, connect channels (`connect telegram`), show `channel info <channel>`, open the setup wizard, show audit, or switch to your agent TUI.";
@@ -220,6 +223,58 @@ export function secretStoreNameForConfigPath(path: string): string {
   return (name || "OPENCLAW_SECRET").slice(0, 128);
 }
 
+/** Exact `onboard recommendations` commands; they run their CLI handlers without helper inference. */
+export function parseSystemAgentOnboardRecommendationsCommand(
+  input: string,
+): SystemAgentOperation | null {
+  const trimmed = input.trim();
+  const prefix = trimmed.match(ONBOARD_RECOMMENDATIONS_RE)?.[0];
+  if (!prefix) {
+    return null;
+  }
+  const tokens = [...trimmed.slice(prefix.length).matchAll(new RegExp(ARG_WORD, "g"))].map(
+    ([token]) => trimShellishToken(token) ?? "",
+  );
+  const acknowledge = tokens[0]?.toLowerCase() === "acknowledge";
+  let json = false;
+  let agentId: string | undefined;
+  let retry: string[] | undefined;
+  const isValue = (value: string | undefined): value is string =>
+    Boolean(value) && !value?.startsWith("-");
+  for (let index = acknowledge ? 1 : 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    const next = tokens[index + 1];
+    if (token === "--json" && !acknowledge) {
+      json = true;
+    } else if (token === "--agent" && isValue(next)) {
+      agentId = next;
+      index += 1;
+    } else if (token === "--retry" && acknowledge) {
+      retry ??= [];
+      for (let value = tokens[index + 1]; isValue(value); value = tokens[index + 1]) {
+        retry.push(value);
+        index += 1;
+      }
+    } else {
+      return { kind: "none", message: ONBOARD_RECOMMENDATIONS_USAGE };
+    }
+  }
+  if (retry?.length === 0) {
+    return { kind: "none", message: ONBOARD_RECOMMENDATIONS_USAGE };
+  }
+  return acknowledge
+    ? {
+        kind: "onboard-recommendations-acknowledge",
+        ...(retry ? { retry } : {}),
+        ...(agentId ? { agentId } : {}),
+      }
+    : {
+        kind: "onboard-recommendations",
+        ...(json ? { json } : {}),
+        ...(agentId ? { agentId } : {}),
+      };
+}
+
 export function parseSystemAgentConfigCommand(input: string): SystemAgentOperation | null {
   const operation = parseSystemAgentOperation(input);
   return operation.kind === "config-set" ||
@@ -246,6 +301,10 @@ export function parseSystemAgentOperation(input: string): SystemAgentOperation {
     if (commands instanceof RegExp ? commands.test(trimmed) : commands.includes(lower)) {
       return { ...operation };
     }
+  }
+  const recommendations = parseSystemAgentOnboardRecommendationsCommand(trimmed);
+  if (recommendations) {
+    return recommendations;
   }
   for (const [kind, prefix] of [
     ["config-set-ref", CONFIG_SET_REF_PREFIX_RE],

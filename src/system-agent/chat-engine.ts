@@ -55,6 +55,7 @@ import {
   executeSystemAgentOperation,
   isPersistentSystemAgentOperation,
   parseSystemAgentConfigCommand,
+  parseSystemAgentOnboardRecommendationsCommand,
   parseSystemAgentOperation,
   redactSensitiveCommandText,
   SYSTEM_AGENT_OPERATOR_NAVIGATION_HANDOFF,
@@ -238,6 +239,7 @@ export class SystemAgentChatEngine {
       const exactConfig =
         !this.wizard.active &&
         (parseSystemAgentConfigCommand(text) ||
+          parseSystemAgentOnboardRecommendationsCommand(text) ||
           (this.pendingExactConfig && classifySystemAgentApprovalText(text) !== "other"));
       const delegatedApprovalPending =
         !this.wizard.active &&
@@ -431,6 +433,10 @@ export class SystemAgentChatEngine {
       return isInvalidConfigSetOperation(configCommand)
         ? { text: configCommand.message, action: "none" }
         : await this.runOperation(configCommand, true);
+    }
+    const recommendationsCommand = parseSystemAgentOnboardRecommendationsCommand(text);
+    if (recommendationsCommand) {
+      return await this.runOperation(recommendationsCommand, true);
     }
     const typed = parseSystemAgentOperation(text);
     if (!options?.askWorker && isSystemAgentNavigationOperation(typed)) {
