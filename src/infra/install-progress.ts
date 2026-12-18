@@ -31,3 +31,45 @@ export async function withInstallActivity<T>(
     throw error;
   }
 }
+
+export async function withInstallRetryActivity<T, L extends InstallActivityObserver>(
+  observer: L | undefined,
+  run: (observer: L | undefined) => Promise<T>,
+): Promise<T> {
+  if (!observer?.activity) {
+    return await run(observer);
+  }
+  const retriedIds = new Map<string, string>();
+  let failedLookup: PluginInstallActivity | undefined;
+  const reportFailedLookup = () => {
+    const event = failedLookup;
+    failedLookup = undefined;
+    if (event) {
+      observer.activity?.(event);
+    }
+  };
+  const activity = (event: PluginInstallActivity) => {
+    if (failedLookup && event.stage === "resolve" && event.status === "started") {
+      retriedIds.set(event.activityId, failedLookup.activityId);
+      failedLookup = undefined;
+      return;
+    }
+    reportFailedLookup();
+    const current = {
+      ...event,
+      activityId: retriedIds.get(event.activityId) ?? event.activityId,
+    };
+    if (event.stage === "resolve" && event.status === "failed") {
+      failedLookup = current;
+      return;
+    }
+    observer.activity?.(current);
+  };
+  try {
+    return await run({ ...observer, activity });
+  } finally {
+    try {
+      reportFailedLookup();
+    } catch {}
+  }
+}
