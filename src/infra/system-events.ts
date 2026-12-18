@@ -9,6 +9,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { channelRouteDedupeKey } from "../plugin-sdk/channel-route.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap, resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   mergeDeliveryContext,
@@ -21,6 +22,7 @@ import {
   withExecRequestOwners,
   type ExecRequestIdentity,
 } from "./exec-request-context.js";
+import { scheduledNoticeBatches, scheduledNoticeStores } from "./scheduled-notice.js";
 import { generateSecureUuid } from "./secure-random.js";
 import {
   getSystemEventStorePath,
@@ -59,6 +61,7 @@ export class SystemEventQueueFullError extends Error {
 type SessionQueue = {
   queue: SystemEvent[];
   lastContextKey: string | null;
+  wakeRetry?: { waiters: Map<() => void, number>; flush: (slots?: number) => void };
 };
 
 const SYSTEM_EVENT_QUEUES_KEY = Symbol.for("openclaw.systemEvents.queues");
@@ -134,7 +137,10 @@ function retireSystemEvents(events: readonly SystemEvent[]): void {
 }
 
 function clearSystemEventQueues(value: Map<string, SessionQueue>) {
-  const removed = [...value.values()].flatMap((entry) => entry.queue.splice(0));
+  const removed = [...value.values()].flatMap((entry) => {
+    entry.wakeRetry?.flush();
+    return entry.queue.splice(0);
+  });
   value.clear();
   retireSystemEvents(removed);
 }
@@ -242,6 +248,70 @@ export function enqueueDeferredSystemEventEntry(
 ): SystemEvent | null {
   const event = enqueueOwnedSystemEventEntry(text, options, { deferWhenFull: true });
   return event ? cloneSystemEvent(event) : null;
+}
+
+function wakeSlots(entry: SessionQueue) {
+  return MAX_EVENTS - entry.queue.filter((event) => wakeEvents.has(event)).length;
+}
+
+export function hasSystemEventWakeCapacity(sessionKey: string) {
+  const entry = getSessionQueue(sessionKey);
+  return !entry || wakeSlots(entry) > 0;
+}
+
+export function waitForSystemEventWakeCapacity(sessionKey: string, timeoutMs: number) {
+  const entry = getSessionQueue(sessionKey);
+  if (!entry || wakeSlots(entry) > 0) {
+    return undefined;
+  }
+  if (!entry.wakeRetry) {
+    const waiters = new Map<() => void, number>();
+    const flush = (capacity = MAX_EVENTS) => {
+      let slots = capacity;
+      for (const resume of waiters.keys()) {
+        if (slots <= 0) {
+          return;
+        }
+        slots--;
+        resume();
+      }
+      clearTimeout(timer);
+      delete entry.wakeRetry;
+      waiters.clear();
+    };
+    const expire = () => {
+      const now = performance.now();
+      for (const [resume, deadline] of waiters) {
+        if (deadline > now) {
+          timer = setTimeout(expire, Math.ceil(deadline - now));
+          timer.unref?.();
+          return;
+        }
+        waiters.delete(resume);
+        resume();
+      }
+      delete entry.wakeRetry;
+    };
+    let timer = setTimeout(expire, timeoutMs);
+    timer.unref?.();
+    entry.wakeRetry = { waiters, flush };
+  }
+  const retry = entry.wakeRetry;
+  if (retry.waiters.size >= MAX_EVENTS) {
+    return undefined;
+  }
+  const ready = createDeferredCore();
+  const resume = () => ready.resolve();
+  retry.waiters.set(resume, performance.now() + timeoutMs);
+  return {
+    promise: ready.promise,
+    release() {
+      if (retry.waiters.delete(resume)) {
+        resume();
+        retry.flush(wakeSlots(entry));
+      }
+    },
+  };
 }
 
 export function enqueueRequiredSystemEventEntry(
@@ -637,6 +707,46 @@ export async function prepareAutomationSystemEvents(
     release();
     throw error;
   }
+  const pending = selected.flatMap((event) => {
+    const owner = turnOwners.get(event)?.automation;
+    const handoff = owner?.durableKey && scheduledNoticeStores.get(owner.assertCurrent);
+    return owner?.durableKey && handoff
+      ? [{ event, key: owner.durableKey, receiver: owner.receiverKey, handoff }]
+      : [];
+  });
+  const first = pending[0];
+  if (first && runAtMs !== undefined) {
+    let awaitingSubmission: string[] | undefined;
+    scheduledNoticeBatches.set(assertCurrent, {
+      async markExposure(assertOccurrenceCurrent, source) {
+        if (pending.some((notice) => notice.receiver !== first.receiver)) {
+          throw new Error("Scheduled notices belong to different inboxes");
+        }
+        const keys = pending.map((notice) => notice.key);
+        await first.handoff.prepare(
+          keys,
+          assertOccurrenceCurrent,
+          source === "transport" ? runAtMs : undefined,
+        );
+        if (source === "transport") {
+          awaitingSubmission = keys;
+          return;
+        }
+        const exposed = pending.map((notice) => notice.event);
+        consumeSelectedSystemEventEntries(sessionKey, exposed);
+        selected = selected.filter((event) => !exposed.includes(event));
+      },
+      async restoreUnsubmitted() {
+        if (
+          awaitingSubmission &&
+          (await first.handoff.restore(awaitingSubmission, assertCurrent)) === false
+        ) {
+          return runAtMs;
+        }
+        return undefined;
+      },
+    });
+  }
   const settleStarted = () => {
     for (const event of selected) {
       const owner = turnOwners.get(event);
@@ -703,6 +813,7 @@ function drainSystemEventsWith<T>(sessionKey: string, project: (event: SystemEve
     return [];
   }
   const removed = entry.queue.splice(0);
+  entry.wakeRetry?.flush();
   entry.lastContextKey = null;
   queues.delete(key);
   retireSystemEvents(removed);
@@ -732,6 +843,7 @@ function matchesConsumedSystemEvent(queued: SystemEvent, consumed: SystemEvent):
 }
 
 function resetQueueState(key: string, entry: SessionQueue) {
+  entry.wakeRetry?.flush(wakeSlots(entry));
   if (entry.queue.length === 0) {
     entry.lastContextKey = null;
     queues.delete(key);

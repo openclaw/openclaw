@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatCliCommand } from "../cli/command-format.js";
 import { isPrimarySessionTranscriptFileName } from "../config/sessions/artifacts.js";
 import {
   isLegacySessionRecordOwnedByTarget,
@@ -150,6 +151,7 @@ export function retireDeferredPluginSessionImport(
 export async function prepareRetainedSessionImport(
   params: Parameters<typeof archiveConflictingRetainedSessionSources>[0] & {
     mode: DoctorSessionSqliteMode;
+    integrityCheck?: "quick" | "full";
   },
   report: DoctorSessionSqliteTargetReport,
 ) {
@@ -185,12 +187,17 @@ export async function prepareRetainedSessionImport(
   let retainedImport: DeferredPluginSessionImport | undefined;
   const sourceConflicts = new Map<string, string>();
   const emptySources = new Map<string, string>();
+  let recoveryDeferred = false;
   const sourceVerification = {
     ...prepareSessionSourceVerification({
       ...params,
       sqlitePath,
     }),
     allowMissingIndex: true,
+    integrityCheck: params.integrityCheck,
+    onDeferredRecovery: () => {
+      recoveryDeferred = true;
+    },
     onEmptySource: (sourcePath: string, reason: string) => emptySources.set(sourcePath, reason),
     onMissingSource: (sourcePath: string, reason: string) =>
       issues.push({
@@ -225,6 +232,13 @@ export async function prepareRetainedSessionImport(
               message: `Rebuilt the verified source index and database binding from the deferred import receipt: ${params.target.storePath}. Existing SQLite sessions were not reimported.`,
             });
           }
+        }
+        if (recoveryDeferred) {
+          issues.push({
+            code: "legacy_import_deferred",
+            message: `Retained session recovery for agent ${params.target.agentId} is deferred: it needs an integrity check of ${sqlitePath}, which automatic runs that may share it with a live Gateway do not perform. The retained sources and import receipt are kept. Run ${formatCliCommand(`openclaw doctor --session-sqlite recover --session-sqlite-agent ${params.target.agentId}`, params.env)} to complete it.`,
+          });
+          return undefined;
         }
         retireDeferredPluginSessionImport(sourceVerification);
       }

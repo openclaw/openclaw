@@ -15,6 +15,7 @@ import { persistAccessProgramFallbackNotice } from "../access-program-notice.js"
 import { createPreparedEmbeddedAgentSettingsManager } from "../agent-project-settings.js";
 import { toToolDefinitions } from "../agent-tool-definition-adapter.js";
 import { pickFallbackThinkingLevel } from "../embedded-agent-helpers/thinking.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import { registerProviderStreamForModel } from "../provider-stream.js";
 import { resolveAgentRunSessionTarget } from "../run-session-target.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
@@ -129,7 +130,12 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       workspaceDir: effectiveWorkspace,
       apiRegistry: getModelRegistryRuntime(modelRegistry).apiRegistry,
     });
-    const initialSystemPromptText = await buildSystemPromptText();
+    // Rebuilding a replaced prompt would reintroduce excluded workspace files.
+    const initialSystemPromptText =
+      accountingRecorder?.readOverflowSystemPrompt?.(
+        effectiveModel,
+        runtime.apiKeyInfo.profileId,
+      ) ?? (await buildSystemPromptText());
     const sessionManager = guardSessionManager(
       memoryTranscript?.sessionManager ??
         (await SessionManager.openAsync(
@@ -176,22 +182,27 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
       extensionFactories,
     });
     await resourceLoader.reload();
-    const createCustomTools = () =>
-      toToolDefinitions(
-        readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch]()) ??
-          effectiveTools,
-        {
-          agentId: sessionAgentId,
-          config: params.config,
-          cwd: effectiveCwd,
-          sessionKey: sandboxSessionKey,
-          sessionId: params.sessionId,
-          runId: params.runId,
-          channelId: params.currentChannelId,
-        },
-        undefined,
-      );
-    const customTools = createCustomTools();
+    // A failed primary can persist a prefix before the fallback records a model change.
+    const sentTools = supportsModelTools(effectiveModel)
+      ? readSessionSentTools(sessionManager[sessionManagerReadTranscriptBranch](), {
+          provider,
+          modelId,
+          model: effectiveModel,
+        })
+      : [];
+    const customTools = toToolDefinitions(
+      sentTools ?? effectiveTools,
+      {
+        agentId: sessionAgentId,
+        config: params.config,
+        cwd: effectiveCwd,
+        sessionKey: sandboxSessionKey,
+        sessionId: params.sessionId,
+        runId: params.runId,
+        channelId: params.currentChannelId,
+      },
+      undefined,
+    );
 
     while (true) {
       attemptedThinking.add(thinkLevel);
@@ -232,6 +243,11 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
             }),
           assertActive,
         );
+        // Keep registered tools available to recovery hooks. A cold summary with
+        // no matching prefix must not spend its history budget on the deferred registry.
+        if (sentTools === undefined) {
+          session.setActiveToolsByName([]);
+        }
         session.setBaseSystemPrompt(systemPromptText.trim());
         const {
           session: streamSession,

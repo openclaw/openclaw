@@ -234,9 +234,13 @@ artifact buffers and decoded text are released after the operation, including
 when a citation fails validation.
 
 Exact reads re-read files and record external edits, renames, and deletions on
-the next query. Pending or conflicted accepted publications block ordinary reads
-rather than serving a partial catalog. A stop, reload, or caller revocation
-fences in-flight work.
+the next query. Pending or conflicted publications block ordinary reads to keep
+the catalog consistent. If Knowledge reports that the vault root identity
+changed, pause retries and ask the store owner to review recovery. An accepted
+write belongs to the original vault directory. Repeating the request cannot
+transfer it to a different directory.
+
+A stop, reload, or caller revocation fences in-flight work.
 
 ## Limits
 

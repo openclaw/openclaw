@@ -19,6 +19,8 @@ import type {
   FsSafeStoreCommand,
   FsSafeStoreOperation,
   FsSafeStoreReply,
+  FsSafeWorkspaceObservationCommand,
+  FsSafeWorkspaceObservationReply,
 } from "./fs-safe-copy-worker-contract.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -46,12 +48,17 @@ export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReply>;
-export function runFsSafeFilesystemTask<T extends FsSafeExecCommand | FsSafeBundledIdentityCommand>(
+export function runFsSafeFilesystemTask<
+  T extends FsSafeExecCommand | FsSafeBundledIdentityCommand | FsSafeWorkspaceObservationCommand,
+>(
   command: T,
   options?: Options,
 ): Promise<
   Extract<
-    FsSafeExecReply | FsSafeBundledIdentityReply | FsSafeStoreReply,
+    | FsSafeExecReply
+    | FsSafeBundledIdentityReply
+    | FsSafeStoreReply
+    | FsSafeWorkspaceObservationReply,
     { type: T["type"] | "failed" }
   >
 >;
@@ -118,6 +125,6 @@ export function assertFsSafeFilesystemSuccess<T extends FsSafeFilesystemReply>(
   const options =
     reply.cause === undefined ? undefined : { cause: decodeNativeWorkerFailure(reply.cause) };
   throw reply.fsSafeCode
-    ? new FsSafeError(reply.fsSafeCode, reply.message, options)
+    ? new FsSafeError(reply.fsSafeCode, reply.message, { ...options, details: reply.details })
     : Object.assign(new Error(reply.message, options), { code: reply.code });
 }

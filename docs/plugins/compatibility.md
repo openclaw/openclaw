@@ -46,7 +46,10 @@ The `pnpm check:doctor-deprecation-registry` guard fails when a record is still
 `deprecated` on or after `removeAfter`; maintainers must either remove it after
 supported-upgrade proof or move it to `removal-pending` with a documented
 blocker. `removal-pending` records do not fail the date guard, but remain in the
-explicit review queue until their upgrade conditions are met.
+explicit review queue until their upgrade conditions are met. When a pending
+review is due and its notes are empty, the guard prints an advisory. Record
+which supported release can still write the old format or which upgrade path
+still needs the migration. A review date alone never authorizes removal.
 
 A maintainer-approved doctor deadline renewal preserves the original date as
 `previousRemoveAfter`, records the approval date as `renewedAt`, and sets a new

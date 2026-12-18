@@ -174,10 +174,8 @@ async function listAgentIdsViaRpc(
 
 async function setAgentsConfig(agentsConfig: Record<string, unknown> | undefined) {
   testState.agentsConfig = agentsConfig;
-  const { clearConfigCache, clearRuntimeConfigSnapshot, getRuntimeConfig } =
-    await getGatewayConfigModule();
+  const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await getGatewayConfigModule();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   return getRuntimeConfig();
 }
 

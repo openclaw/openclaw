@@ -338,6 +338,8 @@ export function createGitHubPublishTool(
         const { handoffSessionTool } = await import("./session-tool-handoff.js");
         return handoffSessionTool({
           name,
+          cronInlineTimeoutMs:
+            method === "sessions.github.publish" ? GITHUB_PUBLISH_TOOL_TIMEOUT_MS : undefined,
           sessionId: options.sessionId,
           runId: options.runId,
           operation,
