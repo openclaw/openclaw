@@ -26,9 +26,12 @@ import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
 
-it.each(["We", "May"])(
-  "keeps quoted relative dates but rejects filename-only dates: %s",
-  (subject) => {
+it.each([
+  ["We", "memory/2026-11-09.md"],
+  ["May", "custom-memory/nested/2026-11-09-handover.md"],
+])(
+  "keeps quoted relative dates but rejects filename-only dates: %s in %s",
+  (subject, sourcePath) => {
     const quote = `${subject} shipped parcel #204812 and box #2048 today.`;
     const preference = "The team prefers concise handoffs.";
     const relative = {
@@ -37,7 +40,7 @@ it.each(["We", "May"])(
       occurred_at: "2026-11-09",
       sourceRelativeDates: { occurred_at: { quote, expression: "today" } },
     };
-    const result = dailyNoteClaims("memory/2026-11-09.md", {
+    const result = dailyNoteClaims(sourcePath, {
       excerpt: `${quote} ${preference}`,
       items: [relative, { kind: "preference", text: preference, occurred_at: "2026-11-09" }],
     });
@@ -626,7 +629,9 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
       expect(await facts()).toHaveLength(1);
       if (sourcePath === unicodeMemoryPath) {
         const [hit] = await facts();
-        await expect(f.service.record({ id: hit!.record.id }, f.tool)).resolves.toMatchObject({
+        await expect(
+          f.service.record_detail({ id: hit!.record.id }, f.tool),
+        ).resolves.toMatchObject({
           record: { attribution: sourcePath },
         });
       }

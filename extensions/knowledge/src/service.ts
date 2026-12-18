@@ -432,6 +432,15 @@ export function createKnowledgeService(
                 ? await observe({ completed: [], requireSource: finishing.file })
                 : undefined;
             if (finishing && typeof observe === "function" && checkedSource !== true) {
+              if (finishing.operation === "complete") {
+                return {
+                  completed: [],
+                  nextAction:
+                    typeof checkedSource === "string"
+                      ? checkedSource
+                      : "Check the selected memory file before completing it.",
+                };
+              }
               throw new Error(
                 typeof checkedSource === "string"
                   ? checkedSource

@@ -136,13 +136,13 @@ function statesNoteDay(text: string, day: string) {
 }
 
 export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearning) {
-  if (memoryImportSourceForPath(sourcePath) !== "daily-notes") {
+  const day = /^(\d{4}-\d{2}-\d{2})(?:-[a-z0-9]+)*\.md$/u.exec(path.basename(sourcePath))?.[1];
+  if (!day) {
     if (learning.items.some((item) => item.sourceRelativeDates)) {
       throw new Error("Source-relative dates require a dated daily note.");
     }
     return learning;
   }
-  const day = path.basename(sourcePath).slice(0, 10);
   const excerpt = learning.excerpt.replace(/\s+/gu, " ");
   const items = learning.items.filter((item) => {
     const text = item.text.trim().replace(/\s+/gu, " ");
