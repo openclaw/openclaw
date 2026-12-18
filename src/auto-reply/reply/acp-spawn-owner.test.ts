@@ -203,7 +203,7 @@ it.each(["spawned", "legacy", "configured", "removed", "reassigned", "reopened"]
                   agentId: storeAgentId,
                   skillContext: {
                     sessionKey,
-                    storePath: resolveSessionStorePathCore(cfg.session?.store, {
+                    storePath: resolveSessionStorePathCore(undefined, {
                       agentId: storeAgentId,
                     }),
                     route,
