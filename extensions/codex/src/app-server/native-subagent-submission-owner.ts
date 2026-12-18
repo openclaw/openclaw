@@ -1246,16 +1246,28 @@ export class CodexNativeSubagentSubmissionOwner {
         (candidate) => candidate.turnId === receipt.submissionId,
       );
       const index = pending ? known.pendingTurns.indexOf(pending) : known.pendingTurns.length;
-      if (history && !queuedOnly && index > 0) {
-        const later = new Set(
-          history.slice(history.indexOf(turn) + 1).map((entry) => readString(entry, "id")),
-        );
-        if (!known.pendingTurns.slice(0, index).every((other) => later.has(other.turnId))) {
-          return false;
+      let verifiedOrder = Boolean(history && !queuedOnly);
+      if (history && verifiedOrder && index > 0) {
+        const target = history.indexOf(turn);
+        const positions = new Map(history.map((entry, idx) => [readString(entry, "id"), idx]));
+        for (const other of known.pendingTurns.slice(0, index)) {
+          const position = positions.get(other.turnId);
+          if (position !== undefined && position > target) {
+            continue;
+          }
+          if (
+            position !== undefined ||
+            !hasTerminalPayload ||
+            !this.hasEarlierReceipt(known, other.turnId, receipt.submissionId)
+          ) {
+            return false;
+          }
+          verifiedOrder = false;
         }
       }
-      const position =
-        history && !queuedOnly ? 0 : this.pendingStartIndex(known, receipt.submissionId, index);
+      const position = verifiedOrder
+        ? 0
+        : this.pendingStartIndex(known, receipt.submissionId, index);
       if (!pending) {
         pending = { turnId: receipt.submissionId, state: nativeState };
         known.pendingTurns.splice(position, 0, pending);
@@ -1288,7 +1300,7 @@ export class CodexNativeSubagentSubmissionOwner {
       if (queuedOnly) {
         return false;
       }
-      this.dependencies.admitFollowup(known, history ? receipt.submissionId : undefined);
+      this.dependencies.admitFollowup(known, verifiedOrder ? receipt.submissionId : undefined);
     }
     const child = this.dependencies.currentChild(receipt.childThreadId);
     if (child?.runId !== runId) {

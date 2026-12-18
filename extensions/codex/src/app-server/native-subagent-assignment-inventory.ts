@@ -293,7 +293,10 @@ export class CodexNativeSubagentAssignmentInventory {
   // observed order through that handoff while the parent remains live.
   private readonly verifiedTurns = new WeakMap<ParentState, Restoration["turnOrder"]>();
   private readonly writes = new Map<ParentState, Promise<void>>();
-  private readonly snapshots = new WeakMap<ChildState, { key: string; assignment: Pending }>();
+  private readonly snapshots = new WeakMap<
+    ChildState | CodexNativeSubagentSubmission,
+    { key: string; assignment: Pending }
+  >();
   private readonly acknowledged = new WeakSet<ChildState>();
 
   constructor(
@@ -380,6 +383,18 @@ export class CodexNativeSubagentAssignmentInventory {
     });
   }
 
+  private rememberAssignment(
+    target: ChildState | CodexNativeSubagentSubmission,
+    assignment: Pending,
+  ): boolean {
+    const key = JSON.stringify(assignment);
+    if (this.snapshots.get(target)?.key === key) {
+      return false;
+    }
+    this.snapshots.set(target, { key, assignment });
+    return true;
+  }
+
   recordSubmission(
     state: ParentState,
     submission: CodexNativeSubagentSubmission,
@@ -406,6 +421,10 @@ export class CodexNativeSubagentAssignmentInventory {
       }),
     };
     const pending = answer?.custody?.retain();
+    if (answer && !this.rememberAssignment(submission, assignment)) {
+      pending?.release();
+      return undefined;
+    }
     return this.enqueue(state, async () => {
       try {
         const assertCurrent = () => {
@@ -420,6 +439,11 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!saved) {
           throw new Error("Native submission inventory binding changed before persistence.");
         }
+      } catch (error) {
+        if (this.snapshots.get(submission)?.assignment === assignment) {
+          this.snapshots.delete(submission);
+        }
+        throw error;
       } finally {
         pending?.release();
       }
@@ -437,11 +461,9 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return;
     }
-    const snapshot = JSON.stringify(assignment);
-    if (this.snapshots.get(child)?.key === snapshot) {
+    if (!this.rememberAssignment(child, assignment)) {
       return;
     }
-    this.snapshots.set(child, { key: snapshot, assignment });
     void this.enqueue(state, async () => {
       try {
         const applied = await state.assignmentStore?.record(assignment, () =>
@@ -451,7 +473,9 @@ export class CodexNativeSubagentAssignmentInventory {
           throw new Error("Native assignment binding changed before persistence.");
         }
       } catch (error) {
-        this.snapshots.delete(child);
+        if (this.snapshots.get(child)?.assignment === assignment) {
+          this.snapshots.delete(child);
+        }
         throw error;
       }
     });

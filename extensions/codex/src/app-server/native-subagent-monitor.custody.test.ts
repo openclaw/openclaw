@@ -388,7 +388,7 @@ async function createSubmissionFixture(
   completionCustody?: AgentHarnessCompletionCustody,
   withModelSource = false,
   beforeCompletion?: (client: Client) => Promise<void>,
-  storage?: "failed" | "refused" | "unavailable" | "assignment",
+  storage?: "failed" | "refused" | "unavailable" | "assignment" | "both",
 ) {
   const identity = { kind: "session" as const, agentId: "main", sessionId: "parent-session" };
   const binding = {
@@ -434,7 +434,9 @@ async function createSubmissionFixture(
   const storePath = "/sessions/index.sqlite";
   const consume = vi.spyOn(submissionStore, "consume");
   const assignmentStore =
-    storage === "assignment" ? createNativeSubagentAssignmentStore(stores) : undefined;
+    storage === "assignment" || storage === "both"
+      ? createNativeSubagentAssignmentStore(stores)
+      : undefined;
   const record =
     storage && storage !== "unavailable" ? vi.spyOn(submissionStore, "record") : undefined;
   if (storage === "failed") {
@@ -1082,7 +1084,12 @@ it.each([
 });
 
 async function queueFollowups(custody: AgentHarnessCompletionCustody, ...laterTurns: string[]) {
-  const fixture = await createSubmissionFixture(true, custody, true);
+  return submitFollowups(await createSubmissionFixture(true, custody, true), laterTurns);
+}
+async function submitFollowups(
+  fixture: Awaited<ReturnType<typeof createSubmissionFixture>>,
+  laterTurns: string[] = [],
+) {
   const { client, parent, submit } = fixture;
   await submit("turn-b", false);
   for (const suffix of ["c", ...laterTurns]) {
@@ -1962,6 +1969,79 @@ it.each([3, 2, 1, 0])(
     ]);
     expect(consume).toHaveBeenCalledTimes(3);
     expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+it("accepts B from an in-flight read that predates the queued C final", async () => {
+  vi.useFakeTimers();
+  const custody = createCustody(() => true);
+  const { client, runtime, expectBothDelivered } = await queueFollowups(custody.root);
+  const onlyB = completedFollowupHistory("B");
+  const hold = createDeferred<typeof onlyB>();
+  const read = vi
+    .fn(async (): Promise<typeof onlyB> => {
+      throw new Error("Worker unloaded");
+    })
+    .mockReturnValueOnce(hold.promise);
+  client.setThreadReadFactory("child-thread", read);
+  try {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(read).toHaveBeenCalled();
+    await completeTurn(client, "turn-c", "result C");
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+  } finally {
+    hold.resolve(onlyB);
+  }
+  await vi.advanceTimersByTimeAsync(7_000);
+  await expectBothDelivered();
+  expect(custody.live()).toEqual([]);
+});
+it.each(["saved", "refused", "failed"] as const)(
+  "coalesces queued answer writes after a %s attempt",
+  async (attempt) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const fixture = await createSubmissionFixture(true, custody.root, true, undefined, "both");
+    const { client, runtime, assignmentStore, expectBothDelivered } =
+      await submitFollowups(fixture);
+    if (!assignmentStore) {
+      throw new Error("Missing assignment store");
+    }
+    const record = vi.spyOn(assignmentStore, "record");
+    if (attempt === "refused") {
+      record.mockResolvedValueOnce(false);
+    }
+    if (attempt === "failed") {
+      record.mockRejectedValueOnce(new Error("Test write failure"));
+    }
+    const older = completedFollowupHistory();
+    const full = completedFollowupHistory("B", "C");
+    const read = vi.fn(() => older);
+    for (let cycle = 0; cycle < 3; cycle++) {
+      read.mockReturnValueOnce(older).mockReturnValueOnce(full);
+    }
+    client.setThreadReadFactory("child-thread", read);
+    for (const delay of [2000, 5000, 10000]) {
+      await vi.advanceTimersByTimeAsync(delay);
+    }
+    expect(read.mock.calls.length).toBe(6);
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    const saved = (await assignmentStore.read()).find((row) => row.nativeTurnId === "turn-c");
+    expect(saved?.recordedCompletion?.result).toBe("result C");
+    const attempts = record.mock.calls.filter(
+      ([row, , options]) =>
+        row.nativeTurnId === "turn-c" &&
+        options &&
+        "mode" in options &&
+        options.mode === "complete",
+    );
+    expect(attempts.map(([row]) => row.recordedCompletion?.result)).toEqual(
+      attempt === "saved" ? ["result C"] : ["result C", "result C"],
+    );
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(7000);
+    await expectBothDelivered();
     expect(custody.live()).toEqual([]);
   },
 );
