@@ -27,7 +27,7 @@ docs/ci/local-proof.md	72
 docs/ci/pipeline.md	148
 docs/ci/routing-costs.md	63
 docs/ci/runners.md	133
-docs/ci/scheduled-workflows.md	99
+docs/ci/scheduled-workflows.md	97
 docs/ci/scope-and-routing/node-test-lanes.md	81
 docs/ci/scope-and-routing/selection.md	82
 docs/cli/acp.md	31
