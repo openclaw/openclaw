@@ -378,15 +378,22 @@ See [Image Generation](/tools/image-generation) for shared tool parameters, prov
 
 ## Video generation
 
-The bundled `google` plugin also registers video generation through the shared
-`video_generate` tool.
+Select `google/gemini-omni-1.2-flash` for a single request or configure it as a primary model or fallback. A Gemini API key alone never selects Google for video.
 
-- Default video model: `google/veo-3.1-fast-generate-preview`
-- Modes: text-to-video, image-to-video, and single-video reference flows
-- Supports `aspectRatio` (`16:9`, `9:16`) and `resolution` (`720P`, `1080P`); audio output is not supported by Veo today
-- Supported durations: **4, 6, or 8 seconds** (other values snap to the nearest allowed value)
+| Setting    | Value                                                                                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Access     | Paid Gemini API project ([pricing](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash))                                                               |
+| Inputs     | Text and optionally one local image. Remote image URLs and video inputs are unsupported.                                                                          |
+| Image role | `first_frame` (default) asks Omni to start with the image, without guaranteeing a match. `reference_image` guides style and subject. `last_frame` is unsupported. |
+| Options    | `aspectRatio` (`16:9`, `9:16`), `resolution` (`360P`, `720P`, `1080P`, `4K`)                                                                                      |
+| Duration   | 3 to 15 seconds, rounded to the nearest supported value. Omni defaults to 10 seconds.                                                                             |
+| Audio      | Always generated. OpenClaw reports the `audio` option as ignored.                                                                                                 |
 
-To use Google as the default video provider:
+Google stores the prompt and any reference image because URI delivery requires a stored interaction. Review [Google's retention policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention) before sending private material.
+
+Replace retired `google/veo-*` selections with Omni. OpenClaw rejects them before sending a request. If you set `models.providers.google.baseUrl`, the endpoint must support both Interactions and Files for creation, status checks, and download. Veo-only proxies cannot serve Omni.
+
+To make Omni the primary video model, use this configuration.
 
 ```json5
 {
@@ -394,7 +401,7 @@ To use Google as the default video provider:
     defaults: {
       mediaModels: {
         video: {
-          primary: "google/veo-3.1-fast-generate-preview",
+          primary: "google/gemini-omni-1.2-flash",
         },
       },
     },
@@ -402,9 +409,7 @@ To use Google as the default video provider:
 }
 ```
 
-<Note>
-See [Video Generation](/tools/video-generation) for shared tool parameters, provider selection, and failover behavior.
-</Note>
+See [Video generation](/tools/video-generation).
 
 ## Music generation
 
@@ -720,7 +725,7 @@ roundtrip; pass `--openai-audio-cycles 3` for a short repeated lifecycle soak.
 ## Advanced configuration
 
 <AccordionGroup>
-  <Accordion title="Gemini Interactions API (stateless)">
+  <Accordion title="Gemini text interactions (stateless)">
     Gemini text models use the Interactions API by default on the API-key
     `google` provider when the effective base URL is the official Google AI Studio
     endpoint. This covers Flash, Flash-Lite, Pro, the default `google/gemini-4-argon`,

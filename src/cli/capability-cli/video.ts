@@ -21,7 +21,7 @@ import type { CapabilityEnvelope } from "./result-types.js";
 const GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
 
 const parseVideoOption = createEnumOptionParser();
-const VIDEO_RESOLUTIONS = ["360P", "480P", "540P", "720P", "768P", "1080P"] as const;
+const VIDEO_RESOLUTIONS = ["360P", "480P", "540P", "720P", "768P", "1080P", "4K"] as const;
 
 export function registerVideoCapabilityCommands(capability: Command): void {
   const videoCommand = capability
@@ -36,7 +36,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
     .option("--model <provider/model>", "Model override")
     .option("--size <size>", "Size hint like 1280x720")
     .option("--aspect-ratio <ratio>", "Aspect ratio hint like 16:9")
-    .option("--resolution <value>", "Resolution hint: 360P, 480P, 540P, 720P, 768P, or 1080P")
+    .option("--resolution <value>", "Resolution hint: 360P, 480P, 540P, 720P, 768P, 1080P, or 4K")
     .option("--duration <seconds>", "Target duration in seconds")
     .option("--audio", "Enable generated audio when supported")
     .option("--watermark", "Request provider watermark when supported")
