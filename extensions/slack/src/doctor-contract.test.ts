@@ -17,7 +17,7 @@ describe("slack doctor contract", () => {
     expect(result.config.channels?.slack).toEqual({ accounts: { work: {} } });
     expect(result.changes).toEqual([
       "Removed retired channels.slack.enterpriseOrgInstall; Slack detects org-wide installations automatically.",
-      "Removed retired channels.slack.accounts.*.enterpriseOrgInstall; Slack detects org-wide installations automatically.",
+      "Removed retired channels.slack.accounts.work.enterpriseOrgInstall; Slack detects org-wide installations automatically.",
     ]);
   });
 
@@ -36,7 +36,7 @@ describe("slack doctor contract", () => {
     });
     expect(result.changes).toEqual([
       "Removed retired channels.slack.capabilities.interactiveReplies; use typed presentation actions instead.",
-      "Removed retired channels.slack.accounts.*.capabilities.interactiveReplies; use typed presentation actions instead.",
+      "Removed retired channels.slack.accounts.work.capabilities.interactiveReplies; use typed presentation actions instead.",
     ]);
   });
 
@@ -51,7 +51,7 @@ describe("slack doctor contract", () => {
     expect(result.config.channels?.slack).toEqual({ accounts: { work: {} } });
     expect(result.changes).toEqual([
       "Removed retired empty channels.slack.capabilities object; use typed presentation actions instead.",
-      "Removed retired empty channels.slack.accounts.*.capabilities object; use typed presentation actions instead.",
+      "Removed retired empty channels.slack.accounts.work.capabilities object; use typed presentation actions instead.",
     ]);
   });
 

@@ -34,13 +34,11 @@ import {
   UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
   mutateRunInTransaction,
   updateRunLedgerSchema,
-  updateRunSchemaCompatibility,
 } from "./update-run-write.js";
 
 export function openUpdateRunWriter(options: UpdateRunLedgerOptions): ExistingOpenClawStateWriter {
   return openExistingOpenClawStateWriter(options, {
     schemaSql: updateRunLedgerSchema,
-    schemaCompatibility: updateRunSchemaCompatibility,
     operationLabel: "update.run",
   });
 }

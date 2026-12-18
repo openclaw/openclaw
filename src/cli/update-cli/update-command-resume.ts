@@ -294,8 +294,7 @@ async function resumePostCoreUpdateInternal(
     const endedAtMs = Date.now();
     for (const row of updateRunStepsFromResultStep(step)) {
       const diagnostic = { ...row, endedAtMs };
-      const { configChanges: _configChanges, ...progress } = diagnostic;
-      defaultRuntime.error(`[update resume] ${JSON.stringify(progress)}`);
+      defaultRuntime.error(`[update resume] ${JSON.stringify(diagnostic)}`);
       if (runId) {
         try {
           recordUpdateRunStep(runId, diagnostic, params.opts.run ?? { env: process.env });

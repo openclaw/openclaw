@@ -44,8 +44,6 @@ export function normalizeCompatibilityConfig({
         clickclack: stripped.value,
       } as OpenClawConfig["channels"],
     },
-    changes: [
-      "Removed ClickClack timeoutSeconds overrides. ClickClack now uses its request and model-run defaults.",
-    ],
+    changes: ["Removed retired ClickClack timeout tuning knobs."],
   };
 }

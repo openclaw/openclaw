@@ -42,7 +42,7 @@ describe("imessage streaming compatibility", () => {
     for (const change of [
       "Moved channels.imessage.chunkMode → channels.imessage.streaming.chunkMode.",
       "Moved channels.imessage.blockStreaming → channels.imessage.streaming.block.enabled.",
-      "Moved channels.imessage.accounts.*.blockStreamingCoalesce → channels.imessage.accounts.*.streaming.block.coalesce.",
+      "Moved channels.imessage.accounts.personal.blockStreamingCoalesce → channels.imessage.accounts.personal.streaming.block.coalesce.",
     ]) {
       expect(result.changes).toContain(change);
     }

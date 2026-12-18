@@ -177,7 +177,7 @@ describe("signal normalizeCompatibilityConfig streaming aliases", () => {
     });
     expect(personal.blockStreamingCoalesce).toBeUndefined();
     expect(result.changes).toContain(
-      "Copied channels.signal.streaming into channels.signal.accounts.*.streaming to keep inherited settings while migrating flat streaming keys.",
+      "Copied channels.signal.streaming into channels.signal.accounts.personal.streaming to keep inherited settings while migrating flat streaming keys.",
     );
   });
 

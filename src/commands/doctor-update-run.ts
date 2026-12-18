@@ -50,9 +50,9 @@ async function recordUpdateHistoryWarning(detail: string): Promise<void> {
   const [
     { runExistingOpenClawStateWriteTransaction },
     { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync, getNodeSqliteKysely },
-    { decodeRun, UPDATE_RUN_METADATA_COLUMNS },
+    { decodeRun },
     { encodeRun },
-    { updateRunLedgerSchema, updateRunSchemaCompatibility },
+    { updateRunLedgerSchema },
     { upsertStep },
   ] = await Promise.all([
     import("../state/openclaw-state-db-existing-write.js"),
@@ -68,7 +68,7 @@ async function recordUpdateHistoryWarning(detail: string): Promise<void> {
         db,
         getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
           .selectFrom("update_runs")
-          .select(UPDATE_RUN_METADATA_COLUMNS)
+          .selectAll()
           .orderBy("created_at_ms", "desc")
           .orderBy("run_id", "desc")
           .limit(1),
@@ -91,11 +91,7 @@ async function recordUpdateHistoryWarning(detail: string): Promise<void> {
       );
     },
     {},
-    {
-      schemaSql: updateRunLedgerSchema,
-      schemaCompatibility: updateRunSchemaCompatibility,
-      operationLabel: "update.history.warning",
-    },
+    { schemaSql: updateRunLedgerSchema, operationLabel: "update.history.warning" },
   );
 }
 

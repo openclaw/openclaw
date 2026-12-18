@@ -28,7 +28,6 @@ import {
   validateConfigObjectRaw,
   validateConfigObjectWithPlugins,
 } from "../../../config/validation.js";
-import { recordUpdateDoctorConfigMigration } from "../../../infra/update-doctor-config-capture.js";
 import {
   readPluginDoctorContracts,
   withDeferredPluginDoctorMigrations,
@@ -319,9 +318,6 @@ export async function commitAutomaticConfigRepair(
       persistCanonicalAgentRoster: true,
     },
   });
-  for (const change of plan.changes) {
-    recordUpdateDoctorConfigMigration(change);
-  }
 }
 
 export async function repairNodeStartupConfig(

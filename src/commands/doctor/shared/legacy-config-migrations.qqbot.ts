@@ -271,12 +271,12 @@ function migrateGroupTools(params: QQBotConfigMigrationParams): void {
   if (!groups) {
     return;
   }
-  for (const groupValue of Object.values(groups)) {
+  for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
     if (!group || (!Object.hasOwn(group, "tools") && !Object.hasOwn(group, "toolsBySender"))) {
       continue;
     }
-    const groupPath = `${params.path}.groups.*`;
+    const groupPath = `${params.path}.groups.${groupId}`;
     const migratedPolicy = Object.hasOwn(group, "toolsBySender")
       ? "none"
       : mapTencentToolPolicy(group.tools);
@@ -327,7 +327,7 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
     return;
   }
   let requiresLock = false;
-  for (const groupValue of Object.values(groups)) {
+  for (const [groupId, groupValue] of Object.entries(groups)) {
     const group = getRecord(groupValue);
     if (!group || !Object.hasOwn(group, "commandLevel")) {
       continue;
@@ -338,7 +338,7 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
     }
     delete group.commandLevel;
     params.changes.push(
-      `Removed ${params.path}.groups.*.commandLevel; Tencent QQBot 2.0 does not support per-group command levels.`,
+      `Removed unsupported ${params.path}.groups.${groupId}.commandLevel=${String(commandLevel)} for Tencent QQBot 2.0.`,
     );
   }
   if (!requiresLock) {

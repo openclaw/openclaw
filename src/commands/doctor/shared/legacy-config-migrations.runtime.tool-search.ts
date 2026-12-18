@@ -22,7 +22,7 @@ export const LEGACY_CONFIG_MIGRATION_RUNTIME_TOOL_SEARCH: LegacyConfigMigrationS
     if (toolSearch.mode === "code") {
       toolSearch.mode = "tools";
       changes.push(
-        "Changed tools.toolSearch.mode from code to tools. Tool Search now uses structured requests instead of executing code.",
+        "Tool Search code mode (tool_search_code) is retired; using structured Tool Search.",
       );
     }
     if (Object.hasOwn(toolSearch, "codeTimeoutMs")) {

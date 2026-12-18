@@ -19,7 +19,6 @@ import {
 } from "../infra/schema-migration-diagnostics.js";
 import { sqliteErrorCode } from "../infra/sqlite-error-diagnostics.js";
 import type { LegacyStateDetection } from "../infra/state-migrations.types.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit, VERSION } from "../version.js";
 import { readConfigMachineState } from "./config-machine-state.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
@@ -736,7 +735,6 @@ export async function upgradeStateDirectory(params: {
                           source.sourceConfig,
                           env,
                           (warnings) => log.warn(warnings.join("\n")),
-                          (change) => configRepair.changes.push(change),
                         );
                         if (!isDeepStrictEqual(retired, heartbeatMigration.config)) {
                           throw new Error(
@@ -748,11 +746,6 @@ export async function upgradeStateDirectory(params: {
                 );
                 log.info(`Migrated config: ${configRepair.changes.join("; ")}`);
                 upgraded ||= configWritePending;
-                if (restore) {
-                  const { recordTrialConfigMigrations } =
-                    await import("../update/gateway-trial.js");
-                  await recordTrialConfigMigrations(restore.runId, configRepair.changes, env);
-                }
               }
               if (includeRepair) {
                 migrationName = "included config migration";
@@ -764,11 +757,6 @@ export async function upgradeStateDirectory(params: {
                   jsonMode: true,
                 });
                 upgraded ||= repaired.repaired;
-                if (repaired.repaired && restore) {
-                  const { recordTrialConfigMigrations } =
-                    await import("../update/gateway-trial.js");
-                  await recordTrialConfigMigrations(restore.runId, includeRepair.changes, env);
-                }
                 for (const warning of repaired.warnings ?? []) {
                   log.warn(warning);
                 }
@@ -807,9 +795,6 @@ export async function upgradeStateDirectory(params: {
                 upgraded ||= migrated.changes.length > 0;
               }
             } catch (error) {
-              if (hasCommandProcessCleanupError(error)) {
-                throw error;
-              }
               warnMigration(migrationName, error);
               log.warn(
                 "Startup convergence stopped; earlier migration changes remain committed. The next start will retry.",
@@ -843,9 +828,6 @@ export async function upgradeStateDirectory(params: {
         );
         return migrationResult;
       } catch (error) {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
-        }
         if (bestEffortOnly) {
           warnMigration("startup migration", error);
           return { status: upgraded ? "upgraded" : "current" };

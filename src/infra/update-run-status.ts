@@ -24,12 +24,11 @@ export function formatUpdateStatusInspectionError(error: unknown): string {
 
 export async function readUpdateRunStatusWithOwedSteps(
   onStatus: (status: UpdateRunStatus) => void,
-  includeConfigMigrations = false,
 ): Promise<UpdateRunStatus & { owedSteps?: UpdateOwedStep[] }> {
   let healed = false;
   const status = await readUpdateRunStatus(() => {
     healed = true;
-  }, includeConfigMigrations);
+  });
   onStatus(status);
   if (!("lastRun" in status) || !status.lastRun) {
     return status;
@@ -44,7 +43,7 @@ export async function readUpdateRunStatusWithOwedSteps(
 
 type UpdateRunStatus = Awaited<ReturnType<typeof readUpdateRunStatus>>;
 
-export async function readUpdateRunStatus(onHealed?: () => void, includeConfigMigrations = false) {
+export async function readUpdateRunStatus(onHealed?: () => void) {
   let runReconciliationError: string | undefined;
   let healed = false;
   try {
@@ -60,17 +59,13 @@ export async function readUpdateRunStatus(onHealed?: () => void, includeConfigMi
       activeRun,
       lastRun,
       expiredRun: expired,
-    } = await getUpdateRunHistoryStatusAsync({}, { current: healed, includeConfigMigrations });
+    } = await getUpdateRunHistoryStatusAsync({}, { current: healed });
     const abandonment = activeRun ? inspectUpdateRunAbandonment(activeRun) : undefined;
     const staleGuidance = activeRun ? staleUpdateRunGuidance(activeRun) : undefined;
     return {
       ...(runReconciliationError ? { runReconciliationError } : {}),
-      ...(activeRun
-        ? { activeRun: includeConfigMigrations ? activeRun : toPublicUpdateRun(activeRun) }
-        : {}),
-      ...(lastRun
-        ? { lastRun: includeConfigMigrations ? lastRun : toPublicUpdateRun(lastRun) }
-        : {}),
+      ...(activeRun ? { activeRun: toPublicUpdateRun(activeRun) } : {}),
+      ...(lastRun ? { lastRun: toPublicUpdateRun(lastRun) } : {}),
       ...(staleGuidance && activeRun
         ? { staleRun: { runId: activeRun.runId, guidance: staleGuidance } }
         : {}),

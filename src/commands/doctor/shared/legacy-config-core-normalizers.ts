@@ -562,9 +562,7 @@ export function normalizeLegacyNanoBananaSkill(cfg: OpenClawConfig, changes: str
     );
     if (filtered.length !== skills.allowBundled.length) {
       skills.allowBundled = filtered;
-      changes.push(
-        `Removed ${key} from skills.allowBundled. Image generation uses agents.defaults.mediaModels.image instead of this retired skill.`,
-      );
+      changes.push(`Removed ${key} from skills.allowBundled.`);
     }
   }
   const entries = skills.entries;
@@ -617,9 +615,7 @@ export function normalizeLegacyNanoBananaSkill(cfg: OpenClawConfig, changes: str
   if (Object.keys(entries).length === 0) {
     delete skills.entries;
   }
-  changes.push(
-    `Removed legacy skills.entries.${key}. Image generation uses agents.defaults.mediaModels.image and Google credentials use models.providers.google.apiKey. Existing settings were kept.`,
-  );
+  changes.push(`Removed legacy skills.entries.${key}.`);
   if (Object.keys(skills).length === 0) {
     delete cfg.skills;
   }

@@ -1,7 +1,6 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { z } from "zod";
 import type { UpdateRunRecord as PublicUpdateRunRecord } from "../../packages/gateway-protocol/src/schema/update-runs.js";
-import type { UpdateDoctorConfigChange } from "./update-doctor-config.js";
 import { classifyUpdateRunCause } from "./update-run-cause.js";
 import type { UpdateRunDriverSchema } from "./update-run-driver-schema.js";
 import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "./update-run-legacy-expiry.js";
@@ -103,9 +102,7 @@ export function summarizeUpdateStepFailure(
   );
 }
 
-export type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema> & {
-  configMigrations?: Extract<UpdateDoctorConfigChange, { kind: "migration" }>[];
-};
+export type UpdateRunRecord = z.infer<typeof UpdateRunRecordSchema>;
 
 export const UPDATE_RUN_REPAIRED_STEP = "finalize:repaired-run";
 
@@ -115,7 +112,6 @@ export function isUpdateRepairRun(run: Pick<UpdateRunRecord, "steps">): boolean 
 }
 
 export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecord {
-  const { configMigrations: _configMigrations, ...publicRecord } = record;
   const origin = { ...record.origin };
   delete origin.updateRecoveryCapture;
   delete origin.windowsUserSid;
@@ -135,7 +131,7 @@ export function toPublicUpdateRun(record: UpdateRunRecord): PublicUpdateRunRecor
     verification.recovery = { ...verification.recovery };
     delete verification.recovery.dataAtRisk;
   }
-  return { ...publicRecord, origin, verification };
+  return { ...record, origin, verification };
 }
 export type UpdateRunPhase = UpdateRunRecord["phase"];
 export type UpdateRunStep = UpdateRunRecord["steps"][number];
@@ -148,10 +144,7 @@ export type CreateUpdateRunInput = Partial<
   supersedeStaleIdentityless?: boolean;
   preview?: boolean;
   settlement?: { reason: string; detail: string };
-  accepted?: {
-    startedAtMs: number;
-    steps?: (UpdateRunStep & Pick<UpdateStepResult, "configChanges">)[];
-  };
+  accepted?: { startedAtMs: number };
   reportResult?: boolean;
 };
 

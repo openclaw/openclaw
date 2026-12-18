@@ -35,7 +35,6 @@ import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
 import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
@@ -451,12 +450,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     throw error;
   }
   if (opts.json) {
-    if (record) {
-      const { configMigrations: _configMigrations, ...output } = record;
-      defaultRuntime.writeJson(output);
-    } else {
-      defaultRuntime.writeJson({ status: "unknown", runId: request?.runId });
-    }
+    defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
@@ -713,18 +707,7 @@ async function followRun(
       if (record) {
         logProgress(record);
         if (record.status !== "running") {
-          try {
-            const configMigrations = (await getUpdateRunAsync(runId, {}, true))?.configMigrations;
-            return configMigrations ? { ...record, configMigrations } : record;
-          } catch (error) {
-            if (hasCommandProcessCleanupError(error)) {
-              throw error;
-            }
-            defaultRuntime.error(
-              "The update finished, but its settings history could not be read.",
-            );
-            return record;
-          }
+          return record;
         }
       }
       await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
@@ -804,7 +787,7 @@ async function updateWithoutGateway(
       throw error;
     });
   }
-  return await getUpdateRunAsync(runId, {}, true);
+  return await getUpdateRunAsync(runId);
 }
 
 function isPendingActivation(record: UpdateRunRecord | undefined) {

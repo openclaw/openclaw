@@ -22,6 +22,7 @@ import {
   isFailedUpdateStep,
   projectUpdateRunResultSteps,
   updateRunWarningMessages,
+  updateRunStepsFromResultStep,
 } from "../../infra/update-run-step.js";
 import type { UpdateRunResult, UpdateStepProgress } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
@@ -310,7 +311,7 @@ export async function prepareResult(
       ? () => {
           assertCurrent?.();
           try {
-            return getUpdateRun(result.runId!, { env: opts.run?.env }, true);
+            return getUpdateRun(result.runId!, { env: opts.run?.env });
           } catch (error) {
             defaultRuntime.error(`Update report history unavailable: ${formatErrorMessage(error)}`);
             return undefined;
@@ -325,20 +326,15 @@ export async function prepareResult(
     const reportedRun = run ? projectUpdateRunResultSteps(run, additionalSteps) : undefined;
     const status: UpdateRunRecord["status"] =
       result.status === "ok" ? "succeeded" : result.status === "error" ? "failed" : "skipped";
-    const summary =
-      reportedRun ??
-      projectUpdateRunResultSteps(
-        {
-          status,
-          reason: result.reason ?? null,
-          before: result.before,
-          after: result.after,
-          verification: result.verification,
-          steps: [],
-          origin: {},
-        },
-        reportedResult.steps,
-      );
+    const summary = reportedRun ?? {
+      status,
+      reason: result.reason ?? null,
+      before: result.before,
+      after: result.after,
+      verification: result.verification,
+      steps: reportedResult.steps.flatMap(updateRunStepsFromResultStep),
+      origin: {},
+    };
     finalizeProgress?.finish(reportedRun);
     if (opts.json) {
       defaultRuntime.writeJson({

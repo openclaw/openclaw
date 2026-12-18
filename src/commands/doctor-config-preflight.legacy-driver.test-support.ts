@@ -24,8 +24,6 @@ import {
   listUpdateRuns,
   recordUpdateRunStep,
 } from "../infra/update-run-ledger.js";
-import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
-import { projectUpdateRunResultSteps } from "../infra/update-run-step.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
 import { persistAgentSchemaMetadata } from "../state/openclaw-agent-db-metadata-write.js";
 import {
@@ -366,10 +364,9 @@ export function registerLegacyHeartbeatDriverTests() {
     { version: "2026.9.7", explicitConfig: false, repair: false },
     { version: "2026.9.8", explicitConfig: false, repair: true },
     { version: "2026.9.8", explicitConfig: true, repair: true },
-    { version: "2026.9.7", explicitConfig: false, repair: false, unrelatedRepair: true },
   ])(
-    "reports committed migrations with $version updater markers (config=$explicitConfig, fix=$repair, unrelated=$unrelatedRepair)",
-    async ({ version, explicitConfig, repair, unrelatedRepair = false }) => {
+    "migrates heartbeat with $version updater markers (config=$explicitConfig, fix=$repair)",
+    async ({ version, explicitConfig, repair }) => {
       await withOpenClawTestState(
         {
           scenario: "minimal",
@@ -399,10 +396,10 @@ export function registerLegacyHeartbeatDriverTests() {
             meta: { lastTouchedVersion: version },
             plugins: { enabled: false },
             agents: {
-              ...(explicitConfig || unrelatedRepair
+              ...(explicitConfig
                 ? {
                     defaults: {
-                      ...(explicitConfig ? { heartbeat } : {}),
+                      heartbeat,
                       compaction: { memoryFlush: { enabled: true, model: "example/model" } },
                     },
                   }
@@ -415,7 +412,7 @@ export function registerLegacyHeartbeatDriverTests() {
           });
           const original = fs.readFileSync(state.configPath, "utf8");
           const databasePath = openOpenClawStateDatabase().path;
-          if (!unrelatedRepair && (!explicitConfig || repair)) {
+          if (!explicitConfig || repair) {
             const monitor = makeCronJob({
               id: "published-monitor",
               agentId: "main",
@@ -445,10 +442,9 @@ export function registerLegacyHeartbeatDriverTests() {
           }
           const jobsQuery = "SELECT * FROM cron_jobs ORDER BY store_key, sort_order, job_id";
           const [originalJobs] = queryAgent(databasePath, [jobsQuery]);
-          const resultPath = createUpdatePostInstallDoctorResultPath();
           const result = await runBuiltRuntime(
             runtimeRoot,
-            childEnv({ [UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]: resultPath }),
+            childEnv({}),
             [
               "doctor",
               ...(repair ? ["--fix"] : []),
@@ -460,39 +456,16 @@ export function registerLegacyHeartbeatDriverTests() {
           const output = `${result.stdout}\n${result.stderr}`;
           expect(result.signal, output).toBeNull();
           expect(result.code, output).toBe(0);
-          const receipt = await consumeUpdatePostInstallDoctorResult(resultPath);
-          const summary = renderUpdateRunSummary(
-            projectUpdateRunResultSteps(
-              {
-                status: "succeeded" as const,
-                reason: null,
-                steps: [],
-              },
-              [
-                {
-                  name: "openclaw doctor",
-                  command: "openclaw doctor",
-                  cwd: runtimeRoot,
-                  durationMs: 0,
-                  exitCode: result.code,
-                  configChanges: receipt?.configChanges,
-                },
-              ],
-            ),
-          );
-          if (unrelatedRepair) {
-            expect(summary).toContain("Removed agents.defaults.compaction.memoryFlush.model");
-            expect(summary).toContain("memory flushes now use the active session model");
-            expect(summary).not.toContain("Moved legacy heartbeat settings");
-            expect(output).not.toContain("Heartbeat delivery changed");
-          } else {
-            expect(summary).toContain("Moved legacy heartbeat settings to Automations.");
-            expect(output).toContain("Heartbeat delivery changed");
+          if (!repair) {
+            expect(output.replaceAll("│", " ").replace(/\s+/gu, " ")).toContain(
+              "Moved legacy heartbeat settings to Automations after verifying the converted automation data.",
+            );
           }
+          expect(output).toContain("Heartbeat delivery changed");
           expect(output).not.toContain("Gateway restarted");
           const saved = JSON.parse(fs.readFileSync(state.configPath, "utf8"));
           expect(saved.agents.defaults?.heartbeat).toBeUndefined();
-          if (explicitConfig || unrelatedRepair) {
+          if (explicitConfig) {
             expect(saved.agents.defaults.compaction.memoryFlush).toEqual({ enabled: true });
           }
           if (repair) {
@@ -510,10 +483,6 @@ export function registerLegacyHeartbeatDriverTests() {
           }
           const [rows] = queryAgent(databasePath, ["SELECT job_json FROM cron_jobs"]);
           const jobs = rows!.map((row) => JSON.parse(String(row.job_json)));
-          if (unrelatedRepair) {
-            expect(jobs).toEqual([]);
-            return;
-          }
           const expectedJob = {
             agentId: "main",
             schedule: expect.objectContaining({

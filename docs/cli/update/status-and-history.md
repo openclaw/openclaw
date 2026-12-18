@@ -17,6 +17,13 @@ While an update is active, the table shows its phase instead of advertising anot
 update, and the final line points to `openclaw update status`. JSON still includes
 registry/Git `availability` separately from `activeRun`.
 
+Successful updates and already-current maintenance show **Settings changed** when
+Doctor recorded applied migrations. The summary uses Doctor's explanations of the
+removed settings and their replacements. Retained diagnostics have size and count
+limits, so this is not a complete migration history. An already-running older CLI
+keeps its original output; use the updated CLI's status command to see retained
+explanations.
+
 When offline SQLite maintenance prevents status from reading update history, JSON
 reports `runStatusPending: "offline-maintenance"`. The diagnostic includes the holder
 PID when available. A missing `activeRun` then means progress is unknown, not that
@@ -236,12 +243,6 @@ the outcome. An external supervisor's native update keeps the run ID from its
 `update migrate` receipt. It is recorded as a succeeded CLI run, starting at
 migration, when the supervisor accepts the release and runs `update finish`.
 Retrying `update finish` keeps that one record.
-
-Successful summaries explain recorded settings migrations. Core success does not
-wait for plugin maintenance. Plugin settings changes appear in status after they
-finish, without a second completion notice. An already-running older CLI keeps
-its original output. Use the updated CLI's `openclaw update status` to read the
-retained explanations.
 Post-core finalization children report back to their parent without
 creating a separate update run, including when an older updater cannot forward
 a run ID.

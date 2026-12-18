@@ -462,9 +462,6 @@ describe("candidate update admission", () => {
           : {
               verdict: "admit",
               reasons: [],
-              warnings: expect.not.arrayContaining([
-                expect.objectContaining({ code: "retired-state-format" }),
-              ]),
               facts: {
                 checks: expect.arrayContaining([
                   { name: "state-format", status: "warn", detail: expect.any(String) },
@@ -837,7 +834,7 @@ module.exports = {
           ]),
         },
       });
-      expect(stdout).toContain("channels.whatsapp.accounts.*.exposeErrorText");
+      expect(stdout).toContain("channels.whatsapp.accounts.default.exposeErrorText");
       expect(stderr).toBe("");
       expect(snapshotFiles()).toEqual(before);
       expect(fs.existsSync(resolveOpenClawStateSqlitePath())).toBe(false);

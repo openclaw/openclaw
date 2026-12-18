@@ -3,7 +3,6 @@ import type {
   PluginUpdateSummary,
 } from "../plugins/update-source.js";
 import type { LocalPackageOverridesResult } from "./package-local-overrides.js";
-import type { UpdateDoctorConfigChange } from "./update-doctor-config.js";
 import type { UpdateFailureFact } from "./update-failure-facts.js";
 import type { GitRuntimeArtifactIdentity } from "./update-git-runtime.js";
 import type { UpdateRecovery } from "./update-recovery.js";
@@ -30,7 +29,6 @@ export type UpdateRunResult = {
   rollbackOutcome?: UpdateRollbackOutcome;
   postUpdate?: {
     plugins?: {
-      configChanges?: UpdateDoctorConfigChange[];
       failureFacts?: UpdateFailureFact[];
       doctorLint?: UpdateStepResult;
       status: "ok" | "warning" | "skipped" | "error";

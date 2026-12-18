@@ -140,7 +140,7 @@ it("retains the legacy provider for a scoped wildcard", () => {
   };
   expectUnchanged(migration("models.providers.codex-routes->models.providers.openai"), raw);
   const blocked = collectBlockedLegacyOpenAICodexProviderPlan(raw);
-  expect(blocked.warning).toContain("agents.list[].modelPolicy.allow.0");
+  expect(blocked.warning).toContain("agents.list[0].modelPolicy.allow.0");
   expect(blocked.warning).toContain("authorize unrelated OpenAI models");
 });
 

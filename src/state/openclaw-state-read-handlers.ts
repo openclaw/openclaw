@@ -243,9 +243,7 @@ export async function prepareOpenClawStateRead(
     const { readUpdateRunRecord } = await import("../infra/update-run-read.kernel.js");
     return (db: EngineConnection) => ({
       type: command.type,
-      run: tableExists(db, "update_runs")
-        ? readUpdateRunRecord(db, command.runId, command.includeConfigMigrations)
-        : undefined,
+      run: tableExists(db, "update_runs") ? readUpdateRunRecord(db, command.runId) : undefined,
     });
   }
   if (command.type === "updateRuns.list") {
@@ -265,9 +263,7 @@ export async function prepareOpenClawStateRead(
       await import("../infra/update-run-read.kernel.js");
     return (db: EngineConnection) => ({
       type: command.type,
-      status: runSqliteReadSnapshotSync(db, () =>
-        readUpdateRunHistoryStatusInDatabase(db, command.includeConfigMigrations),
-      ),
+      status: runSqliteReadSnapshotSync(db, () => readUpdateRunHistoryStatusInDatabase(db)),
     });
   }
   if (command.type === "updateRuns.interruptedCandidate") {

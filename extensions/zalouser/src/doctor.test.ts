@@ -49,10 +49,10 @@ describe("zalouser doctor", () => {
       groups: { "group:legacy": { enabled: false } },
     });
     expect(result.changes).toEqual([
-      "Moved channels.zalouser.groups.*.allow → channels.zalouser.groups.*.enabled (true).",
-      "Moved channels.zalouser.groups.*.allow → channels.zalouser.groups.*.enabled (false).",
-      "Moved channels.zalouser.groups.*.allow → channels.zalouser.groups.*.enabled (false).",
-      "Moved channels.zalouser.accounts.*.groups.*.allow → channels.zalouser.accounts.*.groups.*.enabled (false).",
+      "Moved channels.zalouser.groups.group:trusted.allow → channels.zalouser.groups.group:trusted.enabled (true).",
+      "Moved channels.zalouser.groups.group:disabled.allow → channels.zalouser.groups.group:disabled.enabled (false).",
+      "Moved channels.zalouser.groups.group:invalid-enabled.allow → channels.zalouser.groups.group:invalid-enabled.enabled (false).",
+      "Moved channels.zalouser.accounts.work.groups.group:legacy.allow → channels.zalouser.accounts.work.groups.group:legacy.enabled (false).",
     ]);
     expect(normalize({ cfg: result.config })).toEqual({ config: result.config, changes: [] });
   });

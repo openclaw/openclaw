@@ -533,7 +533,6 @@ function finishLegacySignalTransportMigration(
   const nestedDefaultIndex = resolveNestedDefaultEntryIndex(entries);
   const nextAccounts = isRecord(nextSignal.accounts) ? nextSignal.accounts : {};
   const nextEntries = [nextSignal, ...Object.values(nextAccounts).filter(isRecord)];
-  const removedSettings = new Set<string>();
   const rootIsAccount = hasRootSignalAccount(entries);
   const canonicalRootTransport = isSignalTransportConfig(entries[0]?.transport)
     ? entries[0].transport
@@ -554,15 +553,7 @@ function finishLegacySignalTransportMigration(
     } else {
       delete entry.transport;
     }
-    for (const key of LEGACY_SIGNAL_TRANSPORT_FIELDS) {
-      if (Object.hasOwn(entry, key)) {
-        removedSettings.add(key);
-      }
-    }
     clearLegacyTransportFields(entry);
-  }
-  if (Object.hasOwn(nextSignal, "apiMode")) {
-    removedSettings.add("apiMode");
   }
   delete nextSignal.apiMode;
   if (hasContainerTransportWithoutEffectiveAccount(next)) {
@@ -571,10 +562,7 @@ function finishLegacySignalTransportMigration(
   return {
     config: next,
     changes: [
-      "Signal connection settings now live in channels.signal.transport or channels.signal.accounts.*.transport, on the account that owns the connection.",
-      ...(removedSettings.size
-        ? [`Removed legacy Signal connection settings: ${[...removedSettings].join(", ")}.`]
-        : []),
+      "Migrated channels.signal transport settings to concrete account-owned transport objects.",
     ],
   };
 }

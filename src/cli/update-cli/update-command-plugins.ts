@@ -27,15 +27,7 @@ import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { readPackageVersion } from "../../infra/package-json.js";
 import { comparePackageUpdateVersions } from "../../infra/package-update-utils.js";
 import { resolveRegistryUpdateChannel, type UpdateChannel } from "../../infra/update-channels.js";
-import { UPDATE_RUN_ID_ENV } from "../../infra/update-control-plane-sentinel.js";
-import { getUpdateDoctorConfigCapture } from "../../infra/update-doctor-config-capture.js";
-import {
-  captureUpdateDoctorConfigWrites,
-  recordUpdateDoctorConfigMigration,
-  type DoctorConfigCapture,
-} from "../../infra/update-doctor-result.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery-types.js";
-import { recordUpdateRunStepAsync } from "../../infra/update-run-write.async.js";
 import { getLogger } from "../../logging/logger.js";
 import type { PluginCapabilityConsentHandler } from "../../plugins/capability-consent.js";
 import { commitPluginInstallRecordsWithConfig } from "../../plugins/install-record-commit.js";
@@ -69,7 +61,6 @@ import {
 } from "../../plugins/update-source.js";
 import { isClawHubTrustSkippedOutcome, type PluginUpdateOutcome } from "../../plugins/update.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { formatCliCommand } from "../command-format.js";
 import { resolvePluginCapabilityConsentCliOptions } from "../plugin-capability-consent.js";
 import { withUpdateConfigWriteAuthority } from "./update-command-config.js";
@@ -117,7 +108,6 @@ export async function updatePluginsAfterCoreUpdate(params: {
   runtime?: RuntimeEnv;
   cohort?: { runId: string; env: NodeJS.ProcessEnv; fence: UpdateRecoveryFence };
   beforeRecordPublication?: () => Promise<void>;
-  onConfigChanges?: (changes: NonNullable<PostCorePluginUpdateResult["configChanges"]>) => boolean;
 }): Promise<PostCorePluginUpdateResult> {
   if (!params.configSnapshot.valid) {
     params.assertCurrent?.();
@@ -159,113 +149,42 @@ export async function updatePluginsAfterCoreUpdate(params: {
           publication.observer,
         )
       : { ...params, assertCurrent };
-    const existingCapture = getUpdateDoctorConfigCapture();
+    let result: PostCorePluginUpdateResult;
     const stage = { publishing: false };
-    const update = async (capture: DoctorConfigCapture) => {
-      const previous = new Set(
-        capture.configChanges.flatMap((change) =>
-          change.kind === "migration" ? [change.message] : [],
-        ),
-      );
-      const run = async () => {
-        let result: PostCorePluginUpdateResult;
-        try {
-          result = await updatePluginsAfterCoreUpdateWithLease(owned, lease, publication, stage);
-        } catch (error) {
-          await settlePluginInstallTransactions(transactions, "rollback", { error }, assertCurrent);
-          const configConflict =
-            error instanceof ConfigMutationConflictError &&
-            (error.retryable || error instanceof PluginFinalizationConfigConflictError);
-          const retryable =
-            publication !== undefined &&
-            !stage.publishing &&
-            params.configChanged !== true &&
-            !pluginConvergenceFailureBlocksUpdate(error);
-          if (!configConflict && !retryable) {
-            throw error;
-          }
-          assertCurrent();
-          const warning = configConflict
-            ? {
-                reason: "plugin-config-conflict",
-                message:
-                  "Plugin finalization deferred because config changed. Run `openclaw plugins doctor` or `openclaw doctor --fix` to finish plugin repair.",
-                guidance: ["openclaw plugins doctor", "openclaw doctor --fix"],
-              }
-            : createOwedPluginStepWarning("plugin-convergence", error);
-          if (!params.json) {
-            const notice = configConflict
-              ? warning.message
-              : `Plugin convergence did not complete: ${warning.message}. Plugins stay on their previous versions; the next \`openclaw update\` or \`openclaw update repair\` retries it.`;
-            (params.runtime ?? defaultRuntime).log(theme.warn(notice));
-          }
-          result = createPostCorePluginUpdateResult({ status: "warning", warnings: [warning] });
-          return result;
-        }
-        await settlePluginInstallTransactions(transactions, "commit", undefined, assertCurrent);
-        return result;
-      };
-      let outcome: { result: PostCorePluginUpdateResult } | { error: unknown };
-      try {
-        outcome = { result: await run() };
-      } catch (error) {
-        outcome = { error };
+    try {
+      result = await updatePluginsAfterCoreUpdateWithLease(owned, lease, publication, stage);
+    } catch (error) {
+      await settlePluginInstallTransactions(transactions, "rollback", { error }, assertCurrent);
+      const configConflict =
+        error instanceof ConfigMutationConflictError &&
+        (error.retryable || error instanceof PluginFinalizationConfigConflictError);
+      const retryable =
+        publication !== undefined &&
+        !stage.publishing &&
+        params.configChanged !== true &&
+        !pluginConvergenceFailureBlocksUpdate(error);
+      if (!configConflict && !retryable) {
+        throw error;
       }
-      const failure = "error" in outcome ? outcome.error : undefined;
-      const configChanges = capture.configChanges.filter(
-        (change) => change.kind === "migration" && !previous.has(change.message),
-      );
-      if (configChanges.length) {
-        const env = params.cohort?.env ?? process.env;
-        const runId = existingCapture
-          ? undefined
-          : (params.cohort?.runId ?? env[UPDATE_RUN_ID_ENV]?.trim());
-        let recorded = false;
-        if ((params.onConfigChanges || runId) && !pluginConvergenceFailureBlocksUpdate(failure)) {
-          try {
-            assertCurrent();
-            if (params.onConfigChanges) {
-              recorded = params.onConfigChanges(configChanges);
-            } else if (runId) {
-              const saved = await recordUpdateRunStepAsync(
-                runId,
-                {
-                  step: "plugins:config",
-                  status: "completed",
-                  configChanges,
-                },
-                { env, context: captureOpenClawStateWorkerContext({ env }) },
-              );
-              recorded =
-                saved?.steps.some(
-                  (step) => step.step === "plugins:config" && step.status === "completed",
-                ) === true;
-            }
-          } catch (error) {
-            if (pluginConvergenceFailureBlocksUpdate(error)) {
-              throw !("error" in outcome)
-                ? error
-                : new AggregateError(
-                    [failure, error],
-                    "Plugin maintenance and history settlement failed",
-                    { cause: failure },
-                  );
-            }
-            getLogger().warn("Settings changes could not be saved to update history.");
+      assertCurrent();
+      const warning = configConflict
+        ? {
+            reason: "plugin-config-conflict",
+            message:
+              "Plugin finalization deferred because config changed. Run `openclaw plugins doctor` or `openclaw doctor --fix` to finish plugin repair.",
+            guidance: ["openclaw plugins doctor", "openclaw doctor --fix"],
           }
-        }
-        if ("result" in outcome && !recorded) {
-          outcome.result.configChanges = configChanges;
-        }
+        : createOwedPluginStepWarning("plugin-convergence", error);
+      if (!params.json) {
+        const notice = configConflict
+          ? warning.message
+          : `Plugin convergence did not complete: ${warning.message}. Plugins stay on their previous versions; the next \`openclaw update\` or \`openclaw update repair\` retries it.`;
+        (params.runtime ?? defaultRuntime).log(theme.warn(notice));
       }
-      if ("error" in outcome) {
-        throw outcome.error;
-      }
-      return outcome.result;
-    };
-    return existingCapture
-      ? await update(existingCapture)
-      : await captureUpdateDoctorConfigWrites(params.configSnapshot.path, update);
+      return createPostCorePluginUpdateResult({ status: "warning", warnings: [warning] });
+    }
+    await settlePluginInstallTransactions(transactions, "commit", undefined, assertCurrent);
+    return result;
   });
 }
 
@@ -691,12 +610,9 @@ async function updatePluginsAfterCoreUpdateWithLease(
         },
       });
     }
-    if (!recordsOnly) {
+    if (!params.json) {
       for (const change of convergence.configChanges) {
-        recordUpdateDoctorConfigMigration(change);
-        if (!params.json) {
-          runtime.log(theme.muted(change));
-        }
+        runtime.log(theme.muted(change));
       }
     }
     params.assertCurrent?.();

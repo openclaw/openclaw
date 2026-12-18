@@ -7,7 +7,6 @@ import {
   readDeferredPluginMigrationsAsync,
   withDeferredPluginConfigCompletion,
 } from "../../../infra/deferred-plugin-migrations.js";
-import { recordUpdateDoctorConfigMigration } from "../../../infra/update-doctor-config-capture.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../../../plugins/discovery-availability.js";
 import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
@@ -92,7 +91,6 @@ export async function preparePluginUpdateConfigMigration(params: {
       ) {
         return {
           config: params.config,
-          changes: [],
           selectedIds,
           selectedPending,
           inspected,
@@ -125,35 +123,20 @@ export async function preparePluginUpdateConfigMigration(params: {
         ),
       ];
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
-        return {
-          config: params.config,
-          changes: [],
-          selectedIds,
-          selectedPending,
-          inspected,
-          warnings,
-        };
+        return { config: params.config, selectedIds, selectedPending, inspected, warnings };
       }
       const config = restoreDoctorConfigReferences(
         contracts,
         migrated.config,
         prepareDoctorConfigReferenceSource(params.snapshot),
       );
-      return {
-        config,
-        changes: migrated.changes,
-        selectedIds,
-        selectedPending,
-        inspected,
-        warnings,
-      };
+      return { config, selectedIds, selectedPending, inspected, warnings };
     });
     params.assertCurrent();
-    const { config, changes, selectedIds, selectedPending, inspected, warnings } = prepared;
+    const { config, selectedIds, selectedPending, inspected, warnings } = prepared;
     let activationWarning: string | undefined;
     return {
       config,
-      changes,
       warnings,
       skippedForDiscovery: prepared.skippedForDiscovery,
       deferredPluginMigrations: pending,
@@ -243,24 +226,18 @@ export async function preparePluginUpdateConfigMigration(params: {
             .map((entry) => entry.pluginId);
         });
         params.assertCurrent();
-        const committed = async () => {
-          const result = await commit();
-          for (const message of changes) {
-            recordUpdateDoctorConfigMigration(message);
-          }
-          return result;
-        };
-        return resolvedPluginIds.length === 0
-          ? await committed()
-          : await withDeferredPluginConfigCompletion(
-              {
-                configPath: params.snapshot.path,
-                expectedPending: pending,
-                resolvedPluginIds,
-                assertCurrent: params.assertCurrent,
-              },
-              committed,
-            );
+        if (resolvedPluginIds.length === 0) {
+          return await commit();
+        }
+        return await withDeferredPluginConfigCompletion(
+          {
+            configPath: params.snapshot.path,
+            expectedPending: pending,
+            resolvedPluginIds,
+            assertCurrent: params.assertCurrent,
+          },
+          commit,
+        );
       },
     };
   } catch (error) {

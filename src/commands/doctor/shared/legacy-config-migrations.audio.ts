@@ -12,9 +12,7 @@ function applyLegacyAudioTranscriptionModel(
 ) {
   const mapped = mapLegacyAudioTranscription(source);
   if (!mapped) {
-    changes.push(
-      "Removed an invalid or empty audio.transcription command. Configure transcription in tools.media.models instead.",
-    );
+    changes.push("Removed audio.transcription (invalid or empty command).");
     return;
   }
   const tools = ensureRecord(raw, "tools");

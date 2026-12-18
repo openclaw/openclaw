@@ -54,7 +54,7 @@ describe("Tool Search structured config migration", () => {
     expect(resolveToolSearchConfig(migrated.config ?? undefined).enabled).toBe(enabled);
     if (input.maxSearchLimit) {
       expect(migrated.changes).toEqual([
-        "Changed tools.toolSearch.mode from code to tools. Tool Search now uses structured requests instead of executing code.",
+        "Tool Search code mode (tool_search_code) is retired; using structured Tool Search.",
         "Removed tools.toolSearch.codeTimeoutMs; Tool Search no longer executes code.",
       ]);
     }

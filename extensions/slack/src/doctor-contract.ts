@@ -121,7 +121,7 @@ export function normalizeCompatibilityConfig({
     scope: "root-and-accounts",
     onRemove: ({ key, pathPrefix }) =>
       changes.push(
-        `Removed retired ${pathPrefix === "channels.slack" ? pathPrefix : "channels.slack.accounts.*"}.${key}; Slack detects org-wide installations automatically.`,
+        `Removed retired ${pathPrefix}.${key}; Slack detects org-wide installations automatically.`,
       ),
   });
   const aliases = streamingAliasMigration.normalizeChannelConfig({
@@ -132,11 +132,7 @@ export function normalizeCompatibilityConfig({
     cfg: aliases.config,
     channelId: "slack",
     changes,
-    normalizeEntry: (input) => {
-      const params = {
-        ...input,
-        pathPrefix: input.accountId === undefined ? "channels.slack" : "channels.slack.accounts.*",
-      };
+    normalizeEntry: (params) => {
       let { entry } = params;
       let changed = false;
       const capabilities = entry.capabilities;

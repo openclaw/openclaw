@@ -47,7 +47,6 @@ import {
   withLegacySessionInbox,
   withLegacySubagentMaintenanceProtected,
   withLegacyWorkshopActivity,
-  withLegacyUpdateRunConfigMigrations,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
 
@@ -62,10 +61,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const inputs: SqliteSchemaInput[] = [];
   const add = (id: string, store: SqliteSchemaInput["store"], sql: string) => {
     inputs.push({ id, store, sql });
-    const previous = store === "state" ? withLegacyUpdateRunConfigMigrations(sql) : sql;
-    if (previous !== sql) {
-      inputs.push({ id: `${id}-before-config-migrations`, store, sql: previous });
-    }
   };
   add("state", "state", OPENCLAW_STATE_SCHEMA_SQL);
   for (const version of [42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {

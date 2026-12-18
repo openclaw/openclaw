@@ -62,9 +62,9 @@ async function repairAfterAuthKeyCleanup(
     expectDefined(config.auth?.profiles?.[profileId], "auth profile fixture"),
     "key",
   );
-  stripUnknownConfigKeysMock.mockImplementationOnce((_config, _preserved, onRemove) => {
-    onRemove?.(["auth", "profiles", profileId], "key");
-    return { config, removed: [`auth.profiles.${profileId}.key`] };
+  stripUnknownConfigKeysMock.mockReturnValueOnce({
+    config,
+    removed: [`auth.profiles.${profileId}.key`],
   });
   const changes: string[] = [];
   const state = await applyRetiredConfigStep({
@@ -190,10 +190,7 @@ describe("doctor config flow steps", () => {
   });
 
   it("removes unknown keys and adds preview hint", async () => {
-    stripUnknownConfigKeysMock.mockImplementationOnce((_config, _preserved, onRemove) => {
-      onRemove?.([], "bogus");
-      return { config: {}, removed: ["bogus"] };
-    });
+    stripUnknownConfigKeysMock.mockReturnValueOnce({ config: {}, removed: ["bogus"] });
 
     const candidate = { bogus: true } as unknown as OpenClawConfig;
     const state = await applyRetiredConfigStep({
@@ -204,10 +201,7 @@ describe("doctor config flow steps", () => {
       emitChanges: vi.fn(),
     });
 
-    expect(noteMock).toHaveBeenCalledWith(
-      'Unrecognized setting "bogus". No replacement is defined.',
-      "Unknown config keys",
-    );
+    expect(noteMock).toHaveBeenCalledWith("- bogus", "Unknown config keys");
     expect(state.candidate).toStrictEqual({});
     expect(state.fixHints).toStrictEqual(['Run "openclaw doctor --fix" to remove these keys.']);
   });
@@ -217,7 +211,7 @@ describe("doctor config flow steps", () => {
       "openai:default",
       { key: "sk-test" },
       { primary: "anthropic/claude-opus-4-6", fallbacks: ["openai/gpt-5.5"] },
-      ["Repaired provider and mode metadata in auth.profiles for active authentication."],
+      ["Repaired auth.profiles.openai:default metadata for active openai auth."],
     ],
     [
       "openai:default",
@@ -229,7 +223,7 @@ describe("doctor config flow steps", () => {
       "work",
       { key: "sk-test" },
       { primary: "openai/gpt-5.5@work" },
-      ["Repaired provider and mode metadata in auth.profiles for active authentication."],
+      ["Repaired auth.profiles.work metadata for active openai auth."],
     ],
   ])(
     "normalizes %s metadata %j after unknown-key cleanup",
@@ -241,11 +235,9 @@ describe("doctor config flow steps", () => {
         profileId !== "work",
       );
       expect(result.changes).toStrictEqual([
-        'Removed unrecognized setting "key" in auth configuration. No replacement is defined.',
-        ...repairs,
+        `- auth.profiles.${profileId}.key`,
+        ...repairs.map((repair) => `- ${repair}`),
       ]);
-      expect(result.changes.join("\n")).not.toContain(profileId);
-      expect(result.changes.join("\n")).not.toContain("sk-test");
       expect(noteMock).not.toHaveBeenCalled();
       expect(result.state.cfg.auth?.profiles?.[profileId]).toEqual({
         provider: "openai",

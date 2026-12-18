@@ -30,14 +30,12 @@ import {
   UpdateDatabaseBackupSchema,
 } from "../../infra/update-database-backup.js";
 import { restoreUpdateDatabaseBackup } from "../../infra/update-database-restore.js";
-import { UpdateDoctorConfigChangeSchema } from "../../infra/update-doctor-config-schema.js";
 import {
   captureUpdateDoctorConfigWrites,
   UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV,
   UpdateDoctorDeferredInspectionCheckIdsSchema,
 } from "../../infra/update-doctor-result.js";
 import { createUpdateRun, recordUpdateRunDiagnostic } from "../../infra/update-run-ledger.js";
-import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import {
@@ -100,7 +98,6 @@ const ReceiptSchema = z.object({
   configDisplacementHashes: z.record(z.string(), z.string().regex(/^[a-f0-9]{64}$/u)).optional(),
   deferredInspectionCheckIds: UpdateDoctorDeferredInspectionCheckIdsSchema.optional(),
   warnings: z.array(z.string()).optional(),
-  configChanges: z.array(UpdateDoctorConfigChangeSchema).optional(),
   error: z.string().optional(),
 });
 type Receipt = z.infer<typeof ReceiptSchema>;
@@ -334,7 +331,6 @@ export async function updateMigrateCommand(backupRoot: string): Promise<void> {
       }
       receipt.deferredInspectionCheckIds = capture.deferredInspectionCheckIds;
       receipt.warnings = capture.warnings;
-      receipt.configChanges = capture.configChanges;
     });
     const migrated = await measure("schema-verification", () =>
       prepareDoctorDatabasePreflight({ verifyCurrentSchemaShape: true }),
@@ -549,16 +545,7 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
           {
             runId: receipt.runId,
             trigger: "cli",
-            accepted: {
-              startedAtMs,
-              steps: receipt.configChanges?.length
-                ? updateRunStepsFromResultStep({
-                    name: "openclaw doctor",
-                    exitCode: 0,
-                    configChanges: receipt.configChanges,
-                  })
-                : undefined,
-            },
+            accepted: { startedAtMs },
             after: { version: VERSION },
           },
           { env: process.env },
@@ -585,11 +572,13 @@ export async function updateFinishCommand(backupRoot: string): Promise<void> {
           );
           const [
             { readConfigFileSnapshot },
+            { updateRunStepsFromResultStep },
             { waitForGatewayHttpReadiness },
             { resolveUpdateRoot },
             { runPostActivationInspections },
           ] = await Promise.all([
             import("../../config/config.js"),
+            import("../../infra/update-run-step.js"),
             import("../daemon-cli/restart-health-probe.js"),
             import("./shared.js"),
             import("./update-command-post-activation-inspections.js"),

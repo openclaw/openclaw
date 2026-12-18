@@ -214,7 +214,6 @@ export class UpdateFinalizationLifecycle {
     exitCode?: number | null,
     startedAtMs?: number,
     configChange?: UpdateRunStep["configChange"],
-    configChanges?: UpdateStepResult["configChanges"],
   ): void {
     const recordedDetail = typeof detail === "string" ? detail : detail?.recorded;
     const terminalDetail = typeof detail === "string" ? detail : detail?.terminal;
@@ -231,7 +230,6 @@ export class UpdateFinalizationLifecycle {
       ...(status === "in_progress" ? { startedAtMs: at } : { endedAtMs: at }),
       ...(startedAtMs !== undefined ? { startedAtMs } : {}),
       ...(configChange ? { configChange } : {}),
-      ...(configChanges?.length ? { configChanges } : {}),
     };
     if (status === "failed") {
       this.failureReason = failureReason;
@@ -243,8 +241,7 @@ export class UpdateFinalizationLifecycle {
     if (!parentDeferral) {
       const level = status === "failed" ? "error" : name.startsWith("warning:") ? "warn" : "info";
       const message = `[update finalize] ${name}: ${status}${terminalDetail ? `: ${terminalDetail}` : ""}`;
-      const { configChanges: _configChanges, ...diagnosticStep } = step;
-      getLogger()[level](diagnosticStep, message);
+      getLogger()[level](step, message);
       process.stderr.write(
         `${formatConsoleDiagnosticLine({ level, message: redactSensitiveText(message) })}\n`,
       );
@@ -311,29 +308,6 @@ export class UpdateFinalizationLifecycle {
     }
   }
 
-  recordPluginConfigChanges(changes: NonNullable<UpdateStepResult["configChanges"]>): boolean {
-    if (this.runId && changes.length) {
-      try {
-        const saved = recordUpdateRunStep(
-          this.runId,
-          { step: "plugins:config", status: "completed", configChanges: changes },
-          this.ledgerOptions,
-        );
-        return (
-          saved?.steps.some(
-            (step) => step.step === "plugins:config" && step.status === "completed",
-          ) === true
-        );
-      } catch (error) {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
-        }
-        defaultRuntime.error("Settings changes could not be saved to update history.");
-      }
-    }
-    return false;
-  }
-
   recordDoctorStep(step: UpdateStepResult): void {
     const endedAtMs = Date.now();
     for (const row of updateRunStepsFromResultStep(step)) {
@@ -346,7 +320,6 @@ export class UpdateFinalizationLifecycle {
         row.exitCode,
         Math.max(0, endedAtMs - step.durationMs),
         row.configChange,
-        row.configChanges,
       );
     }
   }

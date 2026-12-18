@@ -112,9 +112,7 @@ it.each([
     list: [{ id: "ALPHA" }],
     bindings: ["main", "alpha", "MAIN", "ghost"].map(binding),
     expected: ["main", "alpha"].map(binding),
-    changes: [
-      "Removed 2 bindings for agents that no longer exist. No replacement agent was assigned.",
-    ],
+    changes: ["Removed 2 bindings that referenced missing agents.list ids."],
   },
   {
     name: "malformed roster leaves bindings untouched",
@@ -501,7 +499,7 @@ it.each([
     tailscale: { mode: "serve", resetOnExit: true, preserveFunnel: true },
     retiredKey: "resetOnExit",
     expected: { mode: "serve", preserveFunnel: true },
-    message: expect.stringContaining("Managed Tailscale routes now end automatically"),
+    message: expect.stringContaining("managed Tailscale routes now end automatically"),
   },
   {
     name: "managed Service disables ingress until the operator chooses a device route",

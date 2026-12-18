@@ -320,6 +320,7 @@ async function inspectUpdateAdmission(
             ]);
             if (retired.length > 0) {
               const message = `Doctor will migrate or archive retired state with original bytes preserved: ${retired.join(", ")}`;
+              warnings.push({ code: "retired-state-format", message });
               checks.set("state-format", { status: "warn", detail: message });
             }
           } catch (error) {

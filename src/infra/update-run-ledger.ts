@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { UPDATE_RUN_DRIVER_LIMIT } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
-import { ensureUpdateRunConfigMigrationsSchema } from "../state/openclaw-state-db-schema-additive.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../state/openclaw-state-schema.js";
 import {
@@ -45,7 +44,6 @@ import {
 } from "./update-run-owed-step.js";
 import {
   decodeRun,
-  UPDATE_RUN_METADATA_COLUMNS,
   hasStoredUpdateRecovery,
   readUpdateRunRecord as readRun,
 } from "./update-run-read.kernel.js";
@@ -69,7 +67,6 @@ import {
   mutateRunInTransaction,
   persistRun,
   UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
-  updateRunSchemaCompatibility,
   updateRunLedgerSchema as schema,
 } from "./update-run-write.js";
 import { readWindowsUserSid } from "./windows-user-sid.js";
@@ -128,9 +125,6 @@ export function createUpdateRun(
     finishUpdateRunRecord(initial, { status: "succeeded", reason: input.settlement.reason });
   }
   if (input.accepted) {
-    for (const step of input.accepted.steps ?? []) {
-      upsertStep(initial, step);
-    }
     finishUpdateRunRecord(initial, { status: "succeeded" });
   }
   const row = encodeRun(initial, options);
@@ -159,7 +153,7 @@ export function createUpdateRun(
           db,
           getNodeSqliteKysely<LedgerDatabase>(db)
             .selectFrom("update_runs")
-            .select(UPDATE_RUN_METADATA_COLUMNS)
+            .selectAll()
             .where("status", "=", "running")
             .limit(2),
         ).rows;
@@ -178,9 +172,6 @@ export function createUpdateRun(
           finishUpdateRunRecord(previous, { status: "failed", reason: "superseded" });
           persistRun(db, previous, options);
         }
-      }
-      if (initial.configMigrations !== undefined) {
-        ensureUpdateRunConfigMigrationsSchema(db);
       }
       const admittedRow = encodeRun(recordRecovery(decodeRun(row)), options);
       executeSqliteQuerySync(
@@ -467,11 +458,7 @@ export function reconcilePackageOwnerRefusal(
       const query = getNodeSqliteKysely<LedgerDatabase>(db).selectFrom("update_runs");
       const latest = executeSqliteQueryTakeFirstSync(
         db,
-        query
-          .select(UPDATE_RUN_METADATA_COLUMNS)
-          .orderBy("created_at_ms", "desc")
-          .orderBy("run_id", "desc")
-          .limit(1),
+        query.selectAll().orderBy("created_at_ms", "desc").orderBy("run_id", "desc").limit(1),
       );
       if (
         !latest ||
@@ -506,12 +493,7 @@ export function reconcilePackageOwnerRefusal(
       return true;
     },
     options,
-    {
-      schemaSql: schema,
-      schemaCompatibility: updateRunSchemaCompatibility,
-      operationLabel: "update.run",
-      busyTimeoutMs: options.busyTimeoutMs,
-    },
+    { schemaSql: schema, operationLabel: "update.run", busyTimeoutMs: options.busyTimeoutMs },
   );
 }
 
@@ -546,11 +528,7 @@ export function finishInterruptedUpdatePreview(
   runExistingOpenClawStateWriteTransaction(
     ({ db }) => finishInterruptedRunInTransaction(db, expected, "skipped", options),
     options,
-    {
-      schemaSql: schema,
-      schemaCompatibility: updateRunSchemaCompatibility,
-      operationLabel: "update.preview.interrupted",
-    },
+    { schemaSql: schema, operationLabel: "update.preview.interrupted" },
   );
 }
 
@@ -595,11 +573,7 @@ export function finishInterruptedUpdateBeforeActivation(
       assertCurrent();
     },
     options,
-    {
-      schemaSql: schema,
-      schemaCompatibility: updateRunSchemaCompatibility,
-      operationLabel: "update.interrupted",
-    },
+    { schemaSql: schema, operationLabel: "update.interrupted" },
   );
   if (updateResult) {
     reportUpdateResult?.(updateResult);

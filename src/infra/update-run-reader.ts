@@ -21,7 +21,6 @@ import { hasVerifiedLiveSqliteOwner } from "./sqlite-live-owner.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
 import {
   decodeRun,
-  UPDATE_RUN_METADATA_COLUMNS,
   readActiveUpdateRun,
   readUpdateRunRecord,
   readUpdateRuns,
@@ -36,13 +35,9 @@ import {
 export function getUpdateRun(
   runId: string,
   options: OpenClawStateDatabaseOptions = {},
-  includeConfigMigrations = false,
 ): UpdateRunRecord | undefined {
   return withUpdateRunRead(
-    ({ db }) =>
-      tableExists(db, "update_runs")
-        ? readUpdateRunRecord(db, runId, includeConfigMigrations)
-        : undefined,
+    ({ db }) => (tableExists(db, "update_runs") ? readUpdateRunRecord(db, runId) : undefined),
     options,
   );
 }
@@ -65,7 +60,7 @@ export function readUpdateRunResolutionHistory(options: OpenClawStateDatabaseOpt
       const latest = (failedOnly: boolean) => {
         const query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
           .selectFrom("update_runs")
-          .select(UPDATE_RUN_METADATA_COLUMNS)
+          .selectAll()
           .where("status", failedOnly ? "=" : "!=", failedOnly ? "failed" : "skipped")
           .orderBy("created_at_ms", "desc")
           .orderBy("run_id", "desc");
@@ -85,15 +80,9 @@ export function readUpdateRunResolutionHistory(options: OpenClawStateDatabaseOpt
 export async function getUpdateRunAsync(
   runId: string,
   options: OpenClawStateDatabaseOptions = {},
-  includeConfigMigrations = false,
 ): Promise<UpdateRunRecord | undefined> {
   return await withArtifactPreservingStateReads(() =>
-    readUpdateRunAsync(
-      runId,
-      options,
-      { preferIndependentWarmRead: true },
-      includeConfigMigrations,
-    ),
+    readUpdateRunAsync(runId, options, { preferIndependentWarmRead: true }),
   );
 }
 
@@ -109,11 +98,10 @@ async function readUpdateRunAsync(
   runId: string,
   options: OpenClawStateDatabaseOptions,
   readOptions: OpenClawStateReadOptions,
-  includeConfigMigrations = false,
 ): Promise<UpdateRunRecord | undefined> {
   const reply = await executeExistingOpenClawStateRead(
     options,
-    { type: "updateRuns.get", runId, includeConfigMigrations },
+    { type: "updateRuns.get", runId },
     readOptions,
   );
   if (!reply) {
@@ -196,9 +184,7 @@ export async function getUpdateRunStatusAsync(
 
 export async function getUpdateRunHistoryStatusAsync(
   options: OpenClawStateDatabaseOptions = {},
-  readOptions: Pick<OpenClawStateReadOptions, "current"> & {
-    includeConfigMigrations?: boolean;
-  } = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> = {},
 ): Promise<{
   activeRun?: UpdateRunRecord;
   lastRun?: UpdateRunRecord;
@@ -210,14 +196,12 @@ export async function getUpdateRunHistoryStatusAsync(
 async function readUpdateRunStatusAsync(
   type: "updateRuns.status" | "updateRuns.historyStatus",
   options: OpenClawStateDatabaseOptions,
-  readOptions: Pick<OpenClawStateReadOptions, "current"> & {
-    includeConfigMigrations?: boolean;
-  } = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> = {},
 ) {
   const reply = await executeExistingOpenClawStateRead(
     options,
-    { type, includeConfigMigrations: readOptions.includeConfigMigrations },
-    { current: readOptions.current, preferIndependentWarmRead: true },
+    { type },
+    { ...readOptions, preferIndependentWarmRead: true },
   );
   return reply?.status ?? {};
 }
@@ -225,9 +209,7 @@ async function readUpdateRunStatusAsync(
 export async function listUpdateRunsAsync(
   input: UpdateRunListInput = {},
   options: OpenClawStateDatabaseOptions = {},
-  readOptions: Pick<OpenClawStateReadOptions, "current"> & {
-    includeConfigMigrations?: boolean;
-  } = {},
+  readOptions: Pick<OpenClawStateReadOptions, "current"> = {},
 ): Promise<UpdateRunRecord[]> {
   const reply = await withArtifactPreservingStateReads(() =>
     executeExistingOpenClawStateRead(
@@ -251,7 +233,7 @@ export function getLatestUpdateFetchFailure(
     }
     const query = getNodeSqliteKysely<Pick<DB, "update_runs">>(db)
       .selectFrom("update_runs")
-      .select(UPDATE_RUN_METADATA_COLUMNS)
+      .selectAll()
       .orderBy("created_at_ms", "desc")
       .orderBy("run_id", "desc");
     let latestAtMs = -Infinity;

@@ -51,12 +51,7 @@ function normalizeFeishuLegacyConfigEntries(
     cfg,
     channelId: "feishu",
     changes,
-    normalizeEntry: (input) => {
-      const params = {
-        ...input,
-        pathPrefix:
-          input.accountId === undefined ? "channels.feishu" : "channels.feishu.accounts.*",
-      };
+    normalizeEntry: (params) => {
       const tools = toolsBaseMigration.normalize(params);
       let { entry, changed } = tools;
       const streaming = asObjectRecord(entry.streaming);
@@ -89,7 +84,7 @@ function normalizeFeishuLegacyConfigEntries(
         const next = { ...entry };
         delete next.heartbeat;
         params.changes.push(
-          `Removed ${params.pathPrefix}.heartbeat because these legacy Feishu settings never affected message delivery. No replacement is needed.`,
+          `Removed ${params.pathPrefix}.heartbeat (legacy Feishu fields were never read by runtime).`,
         );
         entry = next;
         changed = true;

@@ -23,9 +23,6 @@ it("repairs an included legacy config without flattening and restores both autho
       import { runInNewContext } from "node:vm";
       import { upgradeStateDirectory } from ${moduleUrl("../../state/state-upgrade.js")};
       import { acquireGatewayLock } from ${moduleUrl("../../infra/gateway-lock.js")};
-      import { createUpdateRun, finishUpdateRun, getUpdateRun } from ${moduleUrl("../../infra/update-run-ledger.js")};
-      import { renderUpdateRunSummary } from ${moduleUrl("../../infra/update-run-notice.js")};
-      import { closeOpenClawStateDatabaseAsync } from ${moduleUrl("../../state/openclaw-state-db-cache.js")};
       import { checkRelease } from ${moduleUrl("../../update/check-release.js")};
       import { createTrialPending, resolvePrefix, writeTrial } from ${moduleUrl("../../update/store.js")};
       import { LEGACY_ROLLBACK_SOURCE } from ${moduleUrl("../../update/legacy-rollback-source.js")};
@@ -37,8 +34,6 @@ it("repairs an included legacy config without flattening and restores both autho
       const env = process.env;
       const stateDir = env.OPENCLAW_STATE_DIR;
       const configPath = env.OPENCLAW_CONFIG_PATH;
-      const run = createUpdateRun({ trigger: "cli" }, { env });
-      await closeOpenClawStateDatabaseAsync();
       const includePath = path.join(stateDir, "diagnostics.json");
       const rootBytes = '{\n  "diagnostics": { "$include": "diagnostics.json" }\n}\n';
       const includeBytes = '{\n  "otel": { "protocol": "grpc" }\n}\n';
@@ -52,7 +47,7 @@ it("repairs an included legacy config without flattening and restores both autho
       const target = path.join(prefix, "releases", "include-candidate", "openclaw");
       fs.mkdirSync(target, { recursive: true });
       const pending = await createTrialPending({
-        runId: run.runId, target, previous: stateDir, version: VERSION,
+        runId: "include-repair", target, previous: stateDir, version: VERSION,
       }, prefix);
       await writeTrial({ ...pending, phase: "trial" }, prefix);
       const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
@@ -65,9 +60,6 @@ it("repairs an included legacy config without flattening and restores both autho
       }
       assert.equal(fs.readFileSync(configPath, "utf8"), rootBytes);
       assert.deepEqual(JSON.parse(fs.readFileSync(includePath, "utf8")), { otel: {} });
-      finishUpdateRun(run.runId, { status: "succeeded" }, { env });
-      assert.match(renderUpdateRunSummary(getUpdateRun(run.runId, { env }, true)), /Removed unsupported diagnostics\.otel\.protocol "grpc"; use "http\/protobuf" with an OTLP\/HTTP collector\./);
-      await closeOpenClawStateDatabaseAsync();
       const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"));
       assert.deepEqual(manifest.files.filter(file => file.preimage !== null).map(file => file.live).sort(),
         [configPath, includePath].sort());

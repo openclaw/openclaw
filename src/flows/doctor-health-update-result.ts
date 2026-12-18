@@ -1,7 +1,5 @@
 import type { beginDoctorMaintenance } from "../commands/doctor-maintenance.js";
-import { isPostCoreConvergencePass } from "../commands/doctor/shared/update-phase.js";
 import { retainCurrentDeferredUpdateWarnings } from "../infra/deferred-update-warnings.js";
-import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
 import { resolveDoctorUpdateRun } from "../infra/update-deferred-model-retirement.js";
 import { formatUpdateDoctorConfigChange } from "../infra/update-doctor-config.js";
 import {
@@ -9,10 +7,7 @@ import {
   type DoctorConfigCapture,
   type UpdatePostInstallDoctorResult,
 } from "../infra/update-doctor-result.js";
-import { recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
-import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { collectDoctorHealthResultWarnings } from "./doctor-health-contribution.js";
 import type { DoctorHealthFlowContext } from "./doctor-health-contributions.js";
 
@@ -39,32 +34,6 @@ export async function publishDoctorUpdateResult(params: {
   updateResult.capture.warnings = warnings;
   if (!updateResult.resultPath) {
     return;
-  }
-  const env = healthContext?.env ?? process.env;
-  if (updateResult.capture.configChanges.some((change) => change.kind === "migration")) {
-    const runId = env[UPDATE_RUN_ID_ENV]?.trim() || resolveDoctorUpdateRun(env)?.runId;
-    if (runId) {
-      try {
-        await recordUpdateRunStepAsync(
-          runId,
-          {
-            step: isPostCoreConvergencePass(env)
-              ? "plugins:doctor-config"
-              : "doctor-config:openclaw doctor",
-            status: "completed",
-            configChanges: updateResult.capture.configChanges,
-          },
-          { env, context: captureOpenClawStateWorkerContext({ env }) },
-        );
-      } catch (error) {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
-        }
-        createSubsystemLogger("update").warn(
-          "Settings changes could not be saved to update history.",
-        );
-      }
-    }
   }
   const outcome = { ...doctorResult };
   delete outcome.warnings;

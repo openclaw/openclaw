@@ -206,12 +206,11 @@ export async function finishAlreadyCurrentUpdate(
     const storedChannel = normalizeUpdateChannel(
       (plan?.config ?? configSnapshot.config).update?.channel,
     );
-    let repaired = false;
+    const beforeRepair = configSnapshot;
     if (plan) {
-      const repairStartedAt = Date.now();
       await params.opts.run?.captureOriginal?.();
       assertCurrent();
-      const repair = await withOwnedManagedUpdateEnv(env, () =>
+      configSnapshot = await withOwnedManagedUpdateEnv(env, () =>
         withPluginLifecycleLease({ assertCurrent }, () =>
           withConfigWriteLock(
             configSnapshot.path,
@@ -226,23 +225,12 @@ export async function finishAlreadyCurrentUpdate(
           ),
         ),
       );
-      configSnapshot = repair.snapshot;
-      repaired = repair.repaired;
-      if (repair.changes?.length) {
-        result.steps.push({
-          name: "config migration",
-          command: "openclaw doctor",
-          cwd: params.root,
-          durationMs: Date.now() - repairStartedAt,
-          exitCode: 0,
-          configChanges: repair.changes.map((message) => ({ kind: "migration", message })),
-        });
-      }
     }
     if (!configSnapshot.valid) {
       throw new Error("Update refused: the selected configuration is still invalid.");
     }
-    result.status = repaired ? "ok" : "skipped";
+    result.status =
+      beforeRepair.raw !== configSnapshot.raw || plan?.changes.length ? "ok" : "skipped";
     if (result.status === "ok") {
       delete result.reason;
     } else {

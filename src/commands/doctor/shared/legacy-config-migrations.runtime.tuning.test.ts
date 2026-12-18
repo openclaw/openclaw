@@ -6,7 +6,7 @@ describe("retired tuning notices", () => {
     {
       diagnostics: { enabled: true, memoryPressureSnapshot: false },
       expectedChanges: [
-        "OpenClaw now uses its built-in limits and defaults instead of these runtime overrides: diagnostics.memoryPressureSnapshot.",
+        "Removed retired runtime tuning knobs: diagnostics.memoryPressureSnapshot; built-in defaults now apply.",
       ],
     },
     { diagnostics: { enabled: true }, expectedChanges: [] },
@@ -29,7 +29,7 @@ describe("retired tuning notices", () => {
       migration.apply(raw, changes);
     }
     expect(changes).toEqual([
-      "OpenClaw now uses its built-in limits and defaults instead of these runtime overrides: channels.*.streaming.progress.render.",
+      "Removed retired runtime tuning knobs: channels.local\\nlegacy.streaming.progress.render; built-in defaults now apply.",
     ]);
   });
 });

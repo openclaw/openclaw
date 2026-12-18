@@ -23,7 +23,6 @@ import { loadCronJobsStore, saveCronJobsStore, saveCronQuarantinedJobs } from ".
 import { bindFreshClientCredentialStore } from "../infra/client-credential-migration.js";
 import { openClientCredentialCustody } from "../infra/client-credential-store.js";
 import { acquireGatewayLock, type GatewayLockHandle } from "../infra/gateway-lock.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import {
   OUTBOUND_DELIVERY_MIGRATION_QUEUE_NAME,
   OUTBOUND_DELIVERY_QUEUE_NAME,
@@ -35,11 +34,6 @@ import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { autoMigrateLegacyState } from "../infra/state-migrations.doctor.js";
 import { throwIfDoctorStateMigrationRefused } from "../infra/state-migrations.messages.js";
-import { encodeRun } from "../infra/update-run-codec.js";
-import { createUpdateRun, finishUpdateRun, getUpdateRun } from "../infra/update-run-ledger.js";
-import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
-import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
-import * as updateRunWrites from "../infra/update-run-write.async.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { LEGACY_ROLLBACK_SOURCE } from "../update/legacy-rollback-source.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
@@ -55,7 +49,6 @@ import {
 } from "./openclaw-schema-versions.js";
 import { closeOpenClawStateDatabaseAsync } from "./openclaw-state-db-cache.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
-import type { DB } from "./openclaw-state-db.generated.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { getOpenClawStatePredecessorSchema } from "./openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
@@ -137,7 +130,6 @@ it("retries config repair after trial rollback and records trial convergence at 
       const authored = JSON.stringify(cfg);
       fs.writeFileSync(state.configPath, authored);
       const planning = vi.spyOn(automaticConfigRepair, "planAutomaticConfigRepair");
-      const historyWrites = vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync");
       const snapshot = await createConfigIO({
         env: state.env,
         configPath: state.configPath,
@@ -148,10 +140,8 @@ it("retries config repair after trial rollback and records trial convergence at 
       const prefix = resolvePrefix(state.env);
       const target = path.join(prefix, "releases", "candidate", "openclaw");
       fs.mkdirSync(target, { recursive: true });
-      const run = createUpdateRun({ trigger: "cli" });
-      await closeOpenClawStateDatabaseAsync();
       const pending = await createTrialPending(
-        { runId: run.runId, target, previous: state.stateDir, version: "synthetic" },
+        { runId: "config-convergence", target, previous: state.stateDir, version: "synthetic" },
         prefix,
       );
       await writeTrial({ ...pending, phase: "trial" }, prefix);
@@ -172,18 +162,11 @@ it("retries config repair after trial rollback and records trial convergence at 
         "openai/gpt-6-astra",
       );
       expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
-      const migration =
-        "Set agents.defaults.model.primary to openai/gpt-6-astra: the model earlier releases ran when no model was configured.";
-      const recorded = getUpdateRun(run.runId, {}, true)!;
-      expect(historyWrites).toHaveBeenCalledTimes(1);
-      expect(recorded.configMigrations).toContainEqual({ kind: "migration", message: migration });
       const migrated = fs.readFileSync(state.configPath, "utf8");
       const readsAfterMigration = readSnapshot.mock.calls.length;
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(readSnapshot).toHaveBeenCalledTimes(readsAfterMigration + 1);
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(migrated);
-      expect(getUpdateRun(run.runId, {}, true)?.steps).toEqual(recorded.steps);
-      expect(historyWrites).toHaveBeenCalledTimes(1);
       expect(fs.readFileSync(`${state.configPath}.bak`, "utf8")).toBe(authored);
       const manifest = JSON.parse(
         fs.readFileSync(path.join(path.dirname(target), ".restore"), "utf8"),
@@ -202,15 +185,11 @@ it("retries config repair after trial rollback and records trial convergence at 
       );
       expect(fs.readFileSync(state.configPath, "utf8")).toBe(authored);
       await writeTrial({ ...pending, phase: "rolled-back" }, prefix);
-      finishUpdateRun(run.runId, { status: "rolled-back", reason: "candidate failed" });
-      expect(renderUpdateRunSummary(getUpdateRun(run.runId, {}, true)!)).not.toContain(migration);
-      const retryRun = createUpdateRun({ trigger: "cli" });
-      await closeOpenClawStateDatabaseAsync();
       const retryTarget = path.join(prefix, "releases", "candidate-retry", "openclaw");
       fs.mkdirSync(retryTarget, { recursive: true });
       const retry = await createTrialPending(
         {
-          runId: retryRun.runId,
+          runId: "config-convergence-retry",
           target: retryTarget,
           previous: state.stateDir,
           version: "synthetic",
@@ -228,8 +207,6 @@ it("retries config repair after trial rollback and records trial convergence at 
 
       await writeTrial({ ...retry, phase: "committed" }, prefix);
       await recordCommittedTrialConvergence();
-      finishUpdateRun(retryRun.runId, { status: "succeeded" });
-      expect(renderUpdateRunSummary(getUpdateRun(retryRun.runId, {}, true)!)).toContain(migration);
       expect(readMachineState("state.upgrade.convergedBuild", { env: state.env })).toBeDefined();
       await readAdmittedConfigSnapshot({ env: state.env, readSnapshot });
       expect(planning).toHaveBeenCalledTimes(3);
@@ -909,21 +886,6 @@ describe("canonical in-place migration", () => {
           }),
         );
       }
-      const runId = "00000000-0000-4000-8000-000000000092";
-      if (trial) {
-        using database = new DatabaseSync(statePath);
-        const run = createUpdateRunRecordFixture(runId, {
-          status: "running",
-          phase: "validating",
-          finishedAtMs: null,
-        });
-        executeSqliteQuerySync(
-          database,
-          getNodeSqliteKysely<Pick<DB, "update_runs">>(database)
-            .insertInto("update_runs")
-            .values(encodeRun(run, {})),
-        );
-      }
       const stateIdentity = fs.statSync(statePath);
       const agentIdentity = fs.statSync(agentPath);
       const prefix = resolvePrefix(env);
@@ -932,7 +894,7 @@ describe("canonical in-place migration", () => {
       if (trial) {
         fs.mkdirSync(target, { recursive: true });
         const pending = await createTrialPending(
-          { runId, target, previous: stateDir, version: "synthetic" },
+          { runId: "in-place-floor", target, previous: stateDir, version: "synthetic" },
           prefix,
         );
         await writeTrial({ ...pending, phase: "trial" }, prefix);
@@ -982,14 +944,6 @@ describe("canonical in-place migration", () => {
       stage.mockRestore();
       publication.mockRestore();
       if (trial) {
-        expect(getUpdateRun(runId, { env }, true)?.configMigrations).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              kind: "migration",
-              message: expect.stringContaining("agents.entries"),
-            }),
-          ]),
-        );
         const repairedConfig = JSON.parse(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8"));
         expect(repairedConfig).toHaveProperty("agents.entries.main", {});
         expect(repairedConfig).not.toHaveProperty("agents.list");
@@ -1073,7 +1027,7 @@ describe("canonical in-place migration", () => {
           runId: string;
           files: Array<{ live: string; preimage: string | null }>;
         };
-        expect(manifest).toMatchObject({ v: 1, runId });
+        expect(manifest).toMatchObject({ v: 1, runId: "in-place-floor" });
         expect(manifest.files.filter((file) => file.preimage !== null)).toEqual([
           { live: statePath, preimage },
           { live: env.OPENCLAW_CONFIG_PATH, preimage: configPreimage },
@@ -1133,16 +1087,6 @@ describe("canonical in-place migration", () => {
         expect(fs.readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8")).toBe(authoredConfig);
         using restored = new DatabaseSync(statePath, { readOnly: true });
         expect(restored.prepare("PRAGMA user_version").get()).toEqual({ user_version: 41 });
-        expect(
-          restored
-            .prepare(
-              "SELECT name FROM pragma_table_info('update_runs') WHERE name = 'config_migrations_json'",
-            )
-            .get(),
-        ).toBeUndefined();
-        expect(
-          restored.prepare("SELECT status FROM update_runs WHERE run_id = ?").get(runId),
-        ).toEqual({ status: "running" });
         expect(
           restored
             .prepare("SELECT value_json FROM config_machine_state WHERE state_key = ?")

@@ -572,9 +572,7 @@ async function runDoctorConfigPreflightOperation(
                   await import("./doctor-automatic-heartbeat-repair.js");
                 const source = normalizeHeartbeatRepairSource(currentSnapshot).sourceConfig;
                 await measurePreflightStep("heartbeat-retirement", () =>
-                  retireHeartbeatWithDoctor(source, process.env, undefined, (change) =>
-                    repair.changes.push(change),
-                  ),
+                  retireHeartbeatWithDoctor(source),
                 );
                 heartbeatMigrationSource = source;
               }

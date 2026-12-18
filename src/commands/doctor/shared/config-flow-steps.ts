@@ -165,7 +165,7 @@ export async function applyRetiredConfigStep(params: {
       const mutation = {
         config: retiredConfig,
         changes: [
-          "Moved legacy heartbeat settings to Automations. Review the converted automations’ schedules and delivery settings.",
+          "Moved legacy heartbeat settings to Automations after verifying the converted automation data.",
         ],
       };
       params.emitChanges(mutation.changes);
@@ -178,16 +178,11 @@ export async function applyRetiredConfigStep(params: {
     }
   }
 
-  const unknownLabels: string[] = [];
   const unknown = stripUnknownConfigKeys(
     state.candidate,
     getDeferredPluginMigrationConfigFacts(params.sourceConfig)?.flatMap((pending) =>
       (pending.configPaths ?? []).concat(pending.validationExcludedPaths ?? []),
     ),
-    (path, key) =>
-      unknownLabels.push(
-        `${JSON.stringify(key)}${typeof path[0] === "string" ? ` in ${path[0]} configuration` : ""}`,
-      ),
   );
   if (unknown.removed.length === 0) {
     return state;
@@ -196,32 +191,20 @@ export async function applyRetiredConfigStep(params: {
     before: state.candidate,
     after: unknown.config,
   });
-  const lines = [
-    ...unknownLabels.map(
-      (label) => `Removed unrecognized setting ${label}. No replacement is defined.`,
-    ),
-    ...protectedAuth.repairs,
-  ];
   state = applyDoctorConfigMutation({
     state,
     mutation: { config: protectedAuth.config, changes: unknown.removed },
     shouldRepair: params.shouldRepair,
     fixHint: `Run "${params.doctorFixCommand}" to remove these keys.`,
   });
+  const lines = [
+    ...unknown.removed.map((pathLocal) => `- ${pathLocal}`),
+    ...protectedAuth.repairs.map((change) => `- ${change}`),
+  ];
   if (params.shouldRepair) {
     params.emitChanges(lines);
   } else {
-    note(
-      [
-        ...unknownLabels.map(
-          (label) => `Unrecognized setting ${label}. No replacement is defined.`,
-        ),
-        ...(protectedAuth.repairs.length
-          ? ["Authentication profile metadata also needs repair."]
-          : []),
-      ].join("\n"),
-      "Unknown config keys",
-    );
+    note(lines.join("\n"), "Unknown config keys");
   }
   if (protectedAuth.warnings.length > 0) {
     note(protectedAuth.warnings.join("\n"), "Doctor warnings");

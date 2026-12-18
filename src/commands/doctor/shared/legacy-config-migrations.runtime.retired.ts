@@ -78,9 +78,7 @@ function migrateTruncateAfterCompaction(raw: Record<string, unknown>, changes: s
     changes.push("Removed maxActiveTranscriptBytes to preserve truncateAfterCompaction: false.");
   }
   delete compaction.truncateAfterCompaction;
-  changes.push(
-    "Byte-triggered compaction now uses maxActiveTranscriptBytes alone. Removed agents.defaults.compaction.truncateAfterCompaction.",
-  );
+  changes.push("Removed retired agents.defaults.compaction.truncateAfterCompaction.");
 }
 
 const RETIRED_COMPACTION_KEYS = [
@@ -202,7 +200,7 @@ function migrateRetiredCompactionKnobs(raw: Record<string, unknown>, changes: st
   });
   if (removed.length > 0) {
     changes.push(
-      `Built-in compaction writes one checkpoint with the session model. Removed retired settings: ${[...new Set(removed)].join(", ")}.`,
+      `Removed retired ${removed.join(", ")}; compaction now writes one checkpoint with the session model.`,
     );
   }
 }
@@ -417,26 +415,20 @@ function migrateFinalLayoutKills(raw: Record<string, unknown>, changes: string[]
   if (deleteRetiredPath(browser, ["color"])) {
     changes.push("Removed browser.color; the built-in color now applies.");
   }
-  for (const profile of Object.values(getRecord(browser?.profiles) ?? {})) {
+  for (const [profileId, profile] of Object.entries(getRecord(browser?.profiles) ?? {})) {
     if (deleteRetiredPath(profile, ["color"])) {
-      changes.push(
-        "Browser profiles now use the built-in color. Removed browser.profiles.*.color.",
-      );
+      changes.push(`Removed browser.profiles.${profileId}.color.`);
     }
   }
 
   visitChannelEntries(raw, "discord", (entry, path) => {
     for (const key of ["healthyText", "degradedText", "exhaustedText"]) {
       if (deleteRetiredPath(entry.autoPresence, [key])) {
-        changes.push(
-          `Removed ${path}.autoPresence.${key}. Healthy presence uses the configured activity; connection problems use built-in status messages.`,
-        );
+        changes.push(`Removed ${path}.autoPresence.${key}.`);
       }
     }
     if (deleteRetiredPath(entry, ["ui", "components", "accentColor"])) {
-      changes.push(
-        `Removed ${path}.ui.components.accentColor. Components use default colors unless a message supplies its own accent color.`,
-      );
+      changes.push(`Removed ${path}.ui.components.accentColor.`);
     }
   });
 
@@ -456,11 +448,7 @@ function migrateFinalLayoutKills(raw: Record<string, unknown>, changes: string[]
     const socketMode = getRecord(entry.socketMode);
     for (const key of ["clientPingTimeout", "serverPingTimeout", "pingPongLoggingEnabled"]) {
       if (deleteRetiredPath(socketMode, [key])) {
-        changes.push(
-          key === "pingPongLoggingEnabled"
-            ? `Removed ${path}.socketMode.pingPongLoggingEnabled. Slack connection messages use the normal logging settings.`
-            : `Removed ${path}.socketMode.${key}. Slack now uses built-in connection timeouts and reconnects automatically.`,
-        );
+        changes.push(`Removed ${path}.socketMode.${key}.`);
       }
     }
     if (socketMode && Object.keys(socketMode).length === 0) {
@@ -469,9 +457,7 @@ function migrateFinalLayoutKills(raw: Record<string, unknown>, changes: string[]
   });
   visitChannelEntries(raw, "imessage", (entry, path) => {
     if (deleteRetiredPath(entry, ["coalesceSameSenderDms"])) {
-      changes.push(
-        `iMessage now uses the shared incoming-message debounce settings. Removed ${path}.coalesceSameSenderDms.`,
-      );
+      changes.push(`Removed ${path}.coalesceSameSenderDms.`);
     }
   });
 
@@ -508,9 +494,7 @@ function migrateFinalLayoutKills(raw: Record<string, unknown>, changes: string[]
 
 function removeUiAssistantIdentity(raw: Record<string, unknown>, changes: string[]): void {
   if (deleteRetiredPath(raw, ["ui", "assistant"])) {
-    changes.push(
-      "Removed retired ui.assistant. Configure each agent’s identity in agents.entries instead.",
-    );
+    changes.push("Removed retired ui.assistant; configure agents.list[].identity instead.");
   }
 }
 
@@ -555,9 +539,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
       if (experimental?.localModelLean === true) {
         if (typeof autoModel === "string" && autoModel === primary) {
           delete experimental.localModelLean;
-          changes.push(
-            "Removed onboarding-owned agents.defaults.experimental.localModelLean. Local models now use Tool Search without reducing their capabilities.",
-          );
+          changes.push("Removed onboarding-owned agents.defaults.experimental.localModelLean.");
         } else {
           changes.push(
             "Retained explicit or unowned agents.defaults.experimental.localModelLean=true; remove it or set it to false to restore the full tool capabilities through Tool Search.",
@@ -565,9 +547,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
         }
       }
       delete wizard.localModelLeanAutoModel;
-      changes.push(
-        "Removed wizard.localModelLeanAutoModel. Onboarding no longer reduces local-model capabilities automatically.",
-      );
+      changes.push("Removed retired wizard.localModelLeanAutoModel.");
     },
   },
   {
@@ -603,7 +583,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
 
       delete internal.handlers;
       changes.push(
-        "Removed hooks.internal.handlers registrations. Move custom hooks to managed or workspace hook directories with HOOK.md and a handler file.",
+        "Removed retired hooks.internal.handlers registrations; hook files must be migrated separately.",
       );
 
       const entries = getRecord(internal.entries);
@@ -704,7 +684,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
   {
     id: "runtime.ui-assistant-identity",
     legacyRules: [
-      rule(["ui", "assistant"], "ui.assistant was retired; use agents.entries.*.identity instead."),
+      rule(["ui", "assistant"], "ui.assistant was retired; use agents.list[].identity instead."),
     ],
     apply: removeUiAssistantIdentity,
   },
@@ -776,9 +756,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
         changes.push("Removed retired tui config; the footer uses the default compact display.");
       }
       if (deleteRetiredPath(raw.commands, ["modelsWrite"])) {
-        changes.push(
-          "Removed commands.modelsWrite. This switch was ignored and needs no replacement.",
-        );
+        changes.push("Removed retired commands.modelsWrite.");
       }
       const messages = getRecord(raw.messages);
       if (messages && Object.hasOwn(messages, "messagePrefix")) {
@@ -794,9 +772,7 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
         delete messages.messagePrefix;
       }
       if (deleteRetiredPath(getRecord(raw.tools)?.media, ["asyncCompletion"])) {
-        changes.push(
-          "Removed tools.media.asyncCompletion.directSend. This switch was ignored and needs no replacement.",
-        );
+        changes.push("Removed retired tools.media.asyncCompletion.directSend.");
       }
       migrateMessageCrossContext(raw, changes);
       const tools = getRecord(raw.tools);

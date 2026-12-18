@@ -185,7 +185,6 @@ function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number
 export function stripUnknownConfigKeys(
   config: OpenClawConfig,
   preservedPaths: readonly (readonly string[])[] = [],
-  onRemove?: (path: readonly (string | number)[], key: string) => void,
 ): {
   config: OpenClawConfig;
   removed: string[];
@@ -225,7 +224,6 @@ export function stripUnknownConfigKeys(
       }
       delete target[key];
       removed.push(formatConfigKeyPath([...issuePath, key]));
-      onRemove?.(issuePath, key);
     }
   }
 

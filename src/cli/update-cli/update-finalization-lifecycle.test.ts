@@ -58,7 +58,7 @@ function finalization(timeoutMs: number | undefined, json = false, attach = true
   if (attach) {
     runId = lifecycle.attachLedger();
   }
-  const read = () => getUpdateRun((runId ??= listUpdateRuns()[0]!.runId), {}, true)!;
+  const read = () => getUpdateRun((runId ??= listUpdateRuns()[0]!.runId))!;
   function hold(phase: Parameters<typeof lifecycle.run>[0]) {
     const work = createDeferredCore();
     const entered = createDeferredCore();
@@ -72,16 +72,6 @@ function finalization(timeoutMs: number | undefined, json = false, attach = true
   }
   return { lifecycle, stopChildren, read, hold };
 }
-
-it("does not acknowledge plugin migrations without an attached history run", () => {
-  const { lifecycle } = finalization(5_000, false, false);
-  expect(
-    lifecycle.recordPluginConfigChanges([
-      { kind: "migration", message: "Moved legacy heartbeat settings to Automations." },
-    ]),
-  ).toBe(false);
-  expect(listUpdateRuns()).toEqual([]);
-});
 
 it("reports standalone repair as repairing before Doctor maintenance", () => {
   const lifecycle = new UpdateFinalizationLifecycle(false, undefined, () => {});
@@ -303,7 +293,11 @@ it("preserves Doctor duration and section diagnostics in run history", () => {
       ),
     ),
   );
-  expect(run.configMigrations).toContainEqual({ kind: "migration", message });
+  expect(run.steps).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ configChange: { kind: "migration", message } }),
+    ]),
+  );
   expect(renderUpdateRunSummary(run)).not.toContain(message);
   ledger.finishUpdateRun(run.runId, { status: "succeeded" });
   expect(renderUpdateRunSummary(read())).toContain(message);

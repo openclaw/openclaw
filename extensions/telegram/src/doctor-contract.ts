@@ -188,10 +188,10 @@ export function normalizeCompatibilityConfig({
     entry: updated,
     pathPrefix: "channels.telegram",
     changes,
-    normalizeAccount: ({ account, changes: accountChanges }) =>
+    normalizeAccount: ({ account, pathPrefix, changes: accountChanges }) =>
       removeRetiredTelegramGroupHistoryContextConfig({
         entry: account,
-        pathPrefix: "channels.telegram.accounts.*",
+        pathPrefix,
         changes: accountChanges,
         ...(rootGroupHistoryContextMode === "none"
           ? { preserveRecentHistoryLimit: rootGroupHistoryLimitBeforeMigration }

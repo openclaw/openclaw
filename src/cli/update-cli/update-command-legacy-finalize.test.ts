@@ -16,11 +16,7 @@ import {
 } from "../../infra/runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
-import {
-  createUpdateRun,
-  getUpdateRun,
-  recordUpdateRunStep,
-} from "../../infra/update-run-ledger.js";
+import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
 import {
   inspectNodeWorkerProcessIdentity,
   requireNodeWorkerProcessIdentity,
@@ -213,18 +209,6 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
     let releaseChild: (() => void) | undefined;
     try {
       const runId = createUpdateRun({ trigger: "cli" }, { env }).runId;
-      const migration = "Moved legacy heartbeat settings to Automations.";
-      if (completed) {
-        recordUpdateRunStep(
-          runId,
-          {
-            step: "doctor-config:openclaw doctor:0",
-            status: "completed",
-            configChange: { kind: "migration", message: migration },
-          },
-          { env },
-        );
-      }
       if (legacyParent) {
         env.OPENCLAW_UPDATE_RUN_HANDOFF = "1";
         env.OPENCLAW_UPDATE_RUN_ID = runId;
@@ -325,7 +309,7 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
           ownedManagedUpdateEnv: ownedTemp ? originalEnv : undefined,
           installKindChanged: switchedRoot,
           configSnapshot: createTestConfigSnapshot({}, {}, env.OPENCLAW_CONFIG_PATH),
-          opts: { json: !completed, yes: true, run: { runId, env } },
+          opts: { json: true, yes: true, run: { runId, env } },
           result: updateResult({
             after: completed
               ? { version: "2026.9.5", buildId: "verified-migrated-candidate" }
@@ -404,9 +388,6 @@ function runLegacyFinalizationScenario(scenario: (typeof scenarios)[number], sig
         expect(receiver.parent).toBe(Number(read("finalizer-pid")));
         expect(receiver.pid).not.toBe(receiver.parent);
         expect(getUpdateRun(runId, { env })).toMatchObject({ status: "succeeded" });
-        if (completed) {
-          expect(result.stdout).toContain(migration);
-        }
         if (legacyParent) {
           expect(store.current(acquired.lease)).toBe(true);
           expect(store.hasUnsettledChildren(acquired.lease)).toBe(false);
