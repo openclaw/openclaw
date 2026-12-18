@@ -11,7 +11,9 @@ sidebarTitle: "Manage jobs"
 
 Day-to-day operation of stored jobs: copy-ready CLI examples, the management commands, run history semantics, and the `cron.*` configuration keys. Part of the [Automations](/automation/cron-jobs) guide.
 
-In the Control UI, **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
+<a id="control-ui-automations-page" />
+
+In the Control UI, **Automations** groups jobs under **Active**, **Paused**, **History**, and **Needs attention**; **Not delivered** marks a finished run whose result failed to send. **Start now** starts an automation immediately, **Activity history** shows its runs, and **Delete** removes it permanently. Editing needs automation access as the owner, or admin access.
 
 - **Owner left.** A deleted owner stops the job's next run or watcher launch. An administrator opens the job on **Automations**, selects an existing **Owner**, and saves. The job keeps running for its current owner until the recipient selects **Accept and use my account**; the handoff keeps the job ID and next run, and stops an in-flight run from using the former owner's access. Paused jobs transfer paused. A personal model pin does not transfer. Verify with `openclaw automations run <jobId> --wait`.
 - **Upgrading.** Before upgrading, run `openclaw cron list --all --json` and note the `id` of each job whose owner has left (`openclaw users list` resolves `ownerProfileId`). After upgrading, run `openclaw doctor --fix` to record the creator profile on older jobs; Doctor backs up the store and keeps existing transfers and tool restrictions.
