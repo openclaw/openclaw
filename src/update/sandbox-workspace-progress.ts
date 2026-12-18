@@ -55,7 +55,7 @@ export async function createSandboxWorkspaceUpdateReporter(
       return;
     }
     startedAtMs ??= Date.now();
-    await recordUpdateRunStepAsync(
+    const recorded = await recordUpdateRunStepAsync(
       trial.runId,
       {
         step: SANDBOX_WORKSPACE_PREPARATION_STEP,
@@ -71,6 +71,9 @@ export async function createSandboxWorkspaceUpdateReporter(
       },
       options,
     );
+    if (!recorded) {
+      throw new Error("Sandbox workspace preparation history was not recorded");
+    }
     finished = status.state === "completed";
     wakeUpdateRunWatcher(trial.runId);
   };

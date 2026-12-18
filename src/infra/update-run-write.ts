@@ -1,5 +1,6 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { SANDBOX_WORKSPACE_PREPARATION_STEP } from "../shared/sandbox-workspace-preparation.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { getOpenClawStateFeatureSchemaSql } from "../state/openclaw-state-feature-schema.js";
@@ -80,6 +81,14 @@ export function applyUpdateRunStep(
   record: UpdateRunRecord,
   { reason, settlePluginConvergence, ...step }: UpdateRunStepInput,
 ): void {
+  if (
+    step.step === SANDBOX_WORKSPACE_PREPARATION_STEP &&
+    (record.status === "succeeded" ||
+      (record.status === "skipped" && record.reason === "already-current"))
+  ) {
+    upsertStep(record, step);
+    return;
+  }
   const settle = () => {
     if (settlePluginConvergence && step.step === "plugins" && step.status === "completed") {
       upsertStep(record, updateOwedStepRow("plugin-convergence"));

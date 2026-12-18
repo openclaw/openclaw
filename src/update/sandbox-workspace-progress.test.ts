@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { createSandboxWorkspaceUpdateReporter } from "./sandbox-workspace-progress.js";
 import type { Trial } from "./store.js";
@@ -39,7 +40,7 @@ beforeEach(() => {
     buildId: "test-build",
   });
   mocks.read.mockResolvedValue({ steps: [] });
-  mocks.write.mockResolvedValue(undefined);
+  mocks.write.mockResolvedValue(createUpdateRunRecordFixture("current", { status: "succeeded" }));
 });
 
 it("records maintenance against the matching trial without changing its outcome", async () => {
@@ -94,6 +95,16 @@ it("keeps an update with no preparation work closed to later configuration chang
   await report?.({ state: "completed", completed: 0, remaining: 0, warnings: [] });
   await report?.({ state: "running", completed: 0, remaining: 1, warnings: [] });
   expect(mocks.write).not.toHaveBeenCalled();
+});
+
+it("retries completion when the ledger skips optional bookkeeping", async () => {
+  const report = await createSandboxWorkspaceUpdateReporter(context, undefined, true);
+  const done = { state: "completed" as const, completed: 1, remaining: 0, warnings: [] };
+  mocks.write.mockResolvedValueOnce(undefined);
+  await expect(report?.(done)).rejects.toThrow("history was not recorded");
+  await report?.(done);
+  expect(mocks.write).toHaveBeenCalledTimes(2);
+  expect(mocks.wake).toHaveBeenCalledTimes(1);
 });
 
 it("records work that finished before the active trial attached", async () => {

@@ -16,6 +16,11 @@ const suite = createControlUiE2eSuite({
   startServer: () => startControlUiE2eServer(undefined, { source: true }),
   startServerBeforeBrowser: true,
 });
+const updateStatus = {
+  sentinel: null,
+  updateAvailable: null,
+  schedule: { channel: "stable", autoEnabled: false },
+};
 const states: SandboxWorkspacePreparation[] = [
   { state: "pending", completed: 0, remaining: 3, warnings: [] },
   {
@@ -55,7 +60,10 @@ suite.define(() => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
-        await installMockGateway(page, { operatorScopes: ["operator.read", "operator.admin"] });
+        await installMockGateway(page, {
+          operatorScopes: ["operator.read", "operator.admin"],
+          methodResponses: { "update.status": updateStatus },
+        });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         const timeline = page.locator(".updates-timeline");
         await timeline.waitFor();
@@ -99,10 +107,11 @@ suite.define(() => {
         "Loading workspace files… First access after an upgrade may prepare the workspace.";
       const loading = panel.getByRole("status", { name: message, exact: true });
       await loading.waitFor();
-      await loading.getByText(message, { exact: true }).waitFor();
-      const frame = await takeControlUiScreenshotFrame(page, panel, [loading], {
+      const proof = loading.getByText(message, { exact: true });
+      await proof.waitFor();
+      const frame = await takeControlUiScreenshotFrame(page, panel, [proof], {
         animations: "disabled",
-        elements: [loading],
+        elements: [proof],
       });
       await saveFrame(`first-access-${viewport.layout}`, page, frame);
       await gateway.resolveDeferred("sessions.files.list");
@@ -122,7 +131,10 @@ suite.define(() => {
         const gateway = await installMockGateway(page, {
           operatorScopes: ["operator.read", "operator.admin"],
           featureMethods: ["config.get", "update.status", "status"],
-          methodResponses: { status: { sandboxWorkspacePreparation: states[0] } },
+          methodResponses: {
+            "update.status": updateStatus,
+            status: { sandboxWorkspacePreparation: states[0] },
+          },
         });
         await page.goto(`${suite.server.baseUrl}settings/updates`);
         await gateway.waitForRequest("status", { match: { includeChannelSummary: false } });
