@@ -36,8 +36,10 @@ function deletionPrefix(accountId: string, chatId: string, botUserId?: number, a
   // A forum topic is shared by every bot on the same Telegram endpoint.
   // A separate root can point at a test network with overlapping chat IDs.
   const direct = !chatId.startsWith("-");
-  const scope = direct ? accountId : normalizeTelegramApiRoot(apiRoot);
-  const chat = `deleted.${sha256Hex(JSON.stringify([scope, chatId]))}.`;
+  // Serialize the same URL prefix used for requests. Keep proxy paths, but
+  // collapse equivalent host casing, dot segments and default ports.
+  const root = new URL(`${normalizeTelegramApiRoot(apiRoot)}/`).href;
+  const chat = `deleted.${sha256Hex(JSON.stringify([root, direct ? accountId : null, chatId]))}.`;
   // A private cache retirement scan includes all prior bots on this account.
   return direct && botUserId ? `${chat}${botUserId}.` : chat;
 }
@@ -58,6 +60,7 @@ export function telegramTopicDeletionKey(
 export async function readTelegramTopicDeletions(
   keys: readonly string[],
   assertCurrent?: () => void,
+  unverified?: Set<string>,
 ) {
   const deleted = new Set<string>();
   if (keys.length === 0) {
@@ -70,7 +73,11 @@ export async function readTelegramTopicDeletions(
     const rows = await store.lookupMany(batch);
     for (const [index, row] of rows.entries()) {
       if (!row.ok) {
-        throw row.error;
+        if (!unverified) {
+          throw row.error;
+        }
+        unverified.add(batch[index]!);
+        continue;
       }
       if (
         row.value === true ||
@@ -95,7 +102,7 @@ export async function readDeletedTelegramTopics(
   if (direct && !botUserId) {
     return { deleted, botUserId };
   }
-  const apiRoot = direct ? undefined : mergeTelegramAccountConfig(cfg, accountId).apiRoot;
+  const apiRoot = mergeTelegramAccountConfig(cfg, accountId).apiRoot;
   const prefix = deletionPrefix(accountId, chatId, botUserId, apiRoot);
   if (candidates) {
     const receipts = await readTelegramTopicDeletions(candidates.map((id) => prefix + id));
@@ -111,8 +118,10 @@ export async function* pendingTelegramTopicRetirements(
   accountId: string,
   chatId: string,
   cacheId: string,
+  apiRoot: string | undefined,
 ) {
-  for await (const { key, value } of deletionEntries(deletionPrefix(accountId, chatId))) {
+  const prefix = deletionPrefix(accountId, chatId, undefined, apiRoot);
+  for await (const { key, value } of deletionEntries(prefix)) {
     if (value === true || !("cleanup" in value)) {
       continue;
     }

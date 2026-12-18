@@ -6,7 +6,7 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
-import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { runQueuedStoreWrite } from "openclaw/plugin-sdk/sqlite-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -140,13 +140,24 @@ async function initializeThreadBindingManager(
     // A reassigned username must not restore a binding in a different forum.
     return topic.scope !== "unresolved-forum";
   });
-  await withForumBindingVisibility(restored, () => {
-    for (const entry of restored) {
-      if (!entry.forum?.deleted) {
+  const unverified = new Set<string>();
+  await withForumBindingVisibility(
+    restored,
+    () => {
+      for (const entry of restored) {
+        if (entry.forum && (entry.forum.deleted || unverified.has(entry.forum.key))) {
+          continue;
+        }
         getThreadBindingsState().bindingsByAccountConversation.set(resolveBindingKey(entry), entry);
       }
-    }
-  });
+    },
+    unverified,
+  );
+  if (unverified.size) {
+    createSubsystemLogger("telegram/bindings").warn(
+      `Skipped ${unverified.size} forum topics for ${accountId} because deletion records could not be read. Check local storage and restart the Telegram account to restore bindings.`,
+    );
+  }
 
   await reconcileTelegramAcpBindingsOnStartup({
     runtime,

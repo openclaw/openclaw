@@ -6,6 +6,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
@@ -56,6 +57,7 @@ type TopicNameStore = Map<string, CachedTopic>;
 
 type AccountTopicScope = {
   accountId: string;
+  apiRoot?: string;
   accountScope: string;
   cacheId: string;
   owner: string;
@@ -125,6 +127,7 @@ export function resolveTelegramTopicNameCacheScope(params: {
   const accountScope = resolveTelegramAccountTopicCacheScope(scope, accountId);
   return {
     accountId,
+    apiRoot: mergeTelegramAccountConfig(params.cfg, accountId).apiRoot,
     accountScope,
     cacheId: topicCacheId(accountScope),
     owner: scope,
@@ -279,6 +282,7 @@ async function retirePendingTopics(
     scope.accountId,
     chatId,
     state.cacheId,
+    scope.apiRoot,
   )) {
     const id = cacheKey(chatId, saved.threadId);
     const entry = state.store.get(id);

@@ -4,7 +4,12 @@ import {
 } from "openclaw/plugin-sdk/acp-runtime";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { openOpenClawStateDatabase } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  openOpenClawStateDatabase,
+  type OpenClawStateKyselyDatabaseForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -232,6 +237,123 @@ describe("telegram thread bindings", () => {
     expect(manager.listBindings()).toEqual([]);
     expect(await storedBindings()).toHaveLength(1);
   });
+
+  it("shares forum receipts across equivalent Bot API URLs and keeps proxy paths separate", async () => {
+    const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+      await import("./topic-discovery-state.js");
+    const accountId = "other";
+    const conversationId = "-1001:topic:77";
+    const binding = {
+      accountId,
+      conversationId,
+      targetSessionKey: "agent:main:subagent:forum",
+      targetKind: "subagent" as const,
+      boundAt: Date.now(),
+      lastActivityAt: Date.now(),
+    };
+    await fixture.store.register(resolveStoredBindingKey(binding), binding);
+    await openTelegramTopicProgress().register(
+      telegramTopicDeletionKey("default", "-1001", 77),
+      true,
+    );
+    const open = (apiRoot: string) =>
+      createManager({
+        accountId,
+        cfg: { channels: { telegram: { accounts: { other: { apiRoot } } } } },
+      });
+    const same = await open("https://API.Telegram.org:443/");
+    expect(same.listBindings()).toEqual([]);
+    await same.stop();
+    const separate = await open("https://api.telegram.org/test");
+    expect(separate.getByConversationId(conversationId)?.targetSessionKey).toBe(
+      binding.targetSessionKey,
+    );
+    expect(await storedBindings()).toEqual([binding]);
+  });
+
+  it.each(["store", "row"] as const)(
+    "keeps other bindings available when a forum deletion %s is unreadable",
+    async (failure) => {
+      const { getTelegramRuntime } = await import("./runtime.js");
+      const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+        await import("./topic-discovery-state.js");
+      const accountId = "default";
+      const blocked = "-1001:topic:77";
+      const live = "-1001:topic:78";
+      const deleted = "-1001:topic:79";
+      const dm = "456:topic:77";
+      for (const conversationId of [blocked, live, deleted, dm]) {
+        const binding = {
+          accountId,
+          conversationId,
+          targetKind: "subagent" as const,
+          targetSessionKey: "agent:main:subagent:" + conversationId,
+          boundAt: Date.now(),
+          lastActivityAt: Date.now(),
+        };
+        await fixture.store.register(resolveStoredBindingKey(binding), binding);
+      }
+      const saved = await storedBindings();
+      const progress = openTelegramTopicProgress();
+      await progress.register(telegramTopicDeletionKey(accountId, "-1001", 79), true);
+      const key = telegramTopicDeletionKey(accountId, "-1001", 77);
+      const state = getTelegramRuntime().state;
+      const open = state.openKeyedStoreV2.bind(state);
+      const intercept = vi.spyOn(state, "openKeyedStoreV2");
+      if (failure === "store") {
+        intercept.mockImplementation((options, authority) => {
+          if (options.namespace === "telegram.topic-discovery") {
+            throw new Error("receipt store unavailable");
+          }
+          return open(options, authority);
+        });
+      } else {
+        // A malformed retained value fails just one slot of the batched lookup.
+        const { db } = openOpenClawStateDatabase();
+        const sql =
+          getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabaseForTests, "plugin_state_entries">>(
+            db,
+          );
+        executeSqliteQuerySync(
+          db,
+          sql.insertInto("plugin_state_entries").values({
+            plugin_id: "telegram",
+            namespace: "@retained.telegram.topic-discovery",
+            entry_key: key,
+            value_json: "invalid",
+            created_at: Date.now(),
+            expires_at: null,
+          }),
+        );
+      }
+      try {
+        const manager = await createManager({ accountId });
+        expect(manager.getByConversationId(dm)).toBeDefined();
+        expect(manager.getByConversationId(blocked)).toBeUndefined();
+        expect(manager.getByConversationId(deleted)).toBeUndefined();
+        expect(Boolean(manager.getByConversationId(live))).toBe(failure === "row");
+        await expect(
+          bind(accountId, "agent:main:subagent:other", {
+            conversation: conversationFor(accountId, blocked),
+            placement: "current",
+          }),
+        ).rejects.toThrow(failure === "store" ? /receipt store unavailable/ : /corrupt JSON/);
+        await manager.stop();
+        expect(await storedBindings()).toEqual(saved);
+      } finally {
+        intercept.mockRestore();
+      }
+      if (failure === "row") {
+        await progress.delete(key);
+      }
+      const restored = await createManager({ accountId });
+      expect(restored.getByConversationId(blocked)).toBeDefined();
+      expect(restored.getByConversationId(live)).toBeDefined();
+      expect(restored.getByConversationId(dm)).toBeDefined();
+      expect(restored.getByConversationId(deleted)).toBeUndefined();
+      expect(await storedBindings()).toEqual(saved);
+    },
+  );
 
   it("requires a numeric forum for a new topic binding", async () => {
     const accountId = "default";
