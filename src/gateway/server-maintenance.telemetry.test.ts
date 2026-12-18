@@ -324,9 +324,10 @@ describe("gateway telemetry maintenance", () => {
           expect(restartRunningChannels.mock.calls[0]?.[0]?.()).toBe(false);
         }
         const stopped = vi.fn();
+        const periodicTasksStopped = timers.stopPeriodicTasks();
         const stopping = closeWithWorktreeSidecar(
           worktreeSidecars,
-          timers.stopPeriodicTasks,
+          () => periodicTasksStopped,
         ).finally(stopped);
         state.refreshGatewayHealthSnapshot.mockRejectedValue(
           new Error("Gateway health refresh owner is closed"),
