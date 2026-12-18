@@ -12,17 +12,22 @@ function resolveDeepSeekEffort(level: string | undefined) {
   return level === "max" ? "max" : "high";
 }
 
-export function createDeepSeekV4ThinkingWrapper(ctx: ProviderWrapStreamFnContext) {
+export function createDeepSeekV4ThinkingWrapper(
+  baseStreamFn: ProviderWrapStreamFnContext["streamFn"],
+  thinkingLevel: ProviderWrapStreamFnContext["thinkingLevel"],
+  route?: Pick<ProviderWrapStreamFnContext, "provider" | "modelId" | "sourceApi">,
+): ProviderWrapStreamFnContext["streamFn"] {
   return createDeepSeekV4OpenAICompatibleThinkingWrapper({
-    baseStreamFn: ctx.streamFn,
+    baseStreamFn,
     thinkingLevel:
-      ctx.thinkingLevel ??
+      thinkingLevel ??
       ((model) => {
+        // Only the registered provider knows both the logical route and the wire model.
         if (
-          ctx.provider !== "deepseek" ||
-          ctx.modelId !== v4Pro?.id ||
-          model.id !== ctx.modelId ||
-          (ctx.sourceApi !== undefined && ctx.sourceApi !== "openai-completions") ||
+          route?.provider !== "deepseek" ||
+          route.modelId !== v4Pro?.id ||
+          model.id !== route.modelId ||
+          (route.sourceApi !== undefined && route.sourceApi !== "openai-completions") ||
           model.api !== "openai-completions" ||
           !isDeepSeekApiUrl(model.baseUrl)
         ) {

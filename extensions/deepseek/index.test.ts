@@ -13,13 +13,13 @@ import { createProviderUsageFetch, makeResponse } from "openclaw/plugin-sdk/test
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../test-support/message-fixtures.test-support.js";
+import { createDeepSeekV4ThinkingWrapper } from "./api.js";
 import deepseekPlugin from "./index.js";
 import { DEEPSEEK_MODEL_CATALOG } from "./models.js";
 import { applyDeepSeekConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildDeepSeekProvider } from "./provider-catalog.js";
 import discovery from "./provider-discovery.js";
-import { createDeepSeekV4ThinkingWrapper } from "./stream.js";
 
 const { catalogFetch } = vi.hoisted(() => ({ catalogFetch: vi.fn<LiveModelCatalogFetchGuard>() }));
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
@@ -397,6 +397,7 @@ it("keeps catalog cancellation unavailable without substituting static models", 
 });
 
 it.each([
+  [undefined, "high"],
   ["none", undefined],
   ["off", undefined],
   ["minimal", "low"],
@@ -405,7 +406,7 @@ it.each([
   ["high", "high"],
   ["xhigh", "high"],
   ["max", "max"],
-] as const)("maps DeepSeek %s effort and reasoning replay", async (thinkingLevel, effort) => {
+] as const)("public wrapper maps %s effort and replay", async (thinkingLevel, effort) => {
   expect.hasAssertions();
   const provider = buildDeepSeekProvider();
   const model = {
@@ -461,12 +462,7 @@ it.each([
     queueMicrotask(() => stream.end());
     return stream;
   };
-  const wrapped = createDeepSeekV4ThinkingWrapper({
-    provider: model.provider,
-    modelId: model.id,
-    streamFn: streamFn as never,
-    thinkingLevel: thinkingLevel as never,
-  });
+  const wrapped = createDeepSeekV4ThinkingWrapper(streamFn as never, thinkingLevel as never);
   await expectDefined(wrapped, "DeepSeek thinking wrapper")(model, context, {});
 });
 
@@ -606,12 +602,7 @@ it("shapes thinking for a listed DeepSeek reasoning row the bundled catalog does
     return stream;
   };
   const wrapped = expectDefined(
-    createDeepSeekV4ThinkingWrapper({
-      provider: "deepseek",
-      modelId: "deepseek-v5-preview",
-      streamFn: streamFn as never,
-      thinkingLevel: "high",
-    }),
+    createDeepSeekV4ThinkingWrapper(streamFn as never, "high"),
     "DeepSeek thinking wrapper",
   );
   const base = {

@@ -37,12 +37,7 @@ function resolveDeepSeekLiveModel(): Model<"openai-completions"> {
 }
 
 function createDeepSeekLiveStream(thinkingLevel: "off" | "high") {
-  const streamFn = createDeepSeekV4ThinkingWrapper({
-    provider: "deepseek",
-    modelId: DEEPSEEK_LIVE_MODEL,
-    streamFn: streamSimple,
-    thinkingLevel,
-  });
+  const streamFn = createDeepSeekV4ThinkingWrapper(streamSimple, thinkingLevel);
   if (!streamFn) {
     throw new Error("expected DeepSeek V4 thinking stream wrapper");
   }
