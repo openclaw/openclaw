@@ -33,6 +33,21 @@ export function withoutOverriddenThinkingProfile(
   return copyProfileDefaultOrigin(rest, undefined);
 }
 
+const profileFields = [
+  "defaultThinkingLevel",
+  "thinkingLevels",
+  "adaptiveThinking",
+  "thinkingRequired",
+  "thinkingLevelLabels",
+] as const;
+export const THINKING_COMPAT_FIELDS = [
+  ...profileFields,
+  "thinkingFormat",
+  "supportedReasoningEfforts",
+  "supportsReasoningEffort",
+  "reasoningEffortMap",
+] as const;
+
 export function resolveCatalogOwnedModelCompat(params: {
   catalogRoute?: ModelTransportRoute;
   catalogCompat?: ModelCompatConfig;
