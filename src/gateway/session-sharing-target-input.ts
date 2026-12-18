@@ -326,7 +326,9 @@ export function resolveSessionMutationTargets(params: {
       continue;
     }
     const parentUsesRequestedAgent =
-      (field !== "parentSessionKey" && field !== "requesterSessionKey") ||
+      (field !== "parentSessionKey" &&
+        field !== "requesterSessionKey" &&
+        field !== "sidebarParentKey") ||
       ["global", "unknown"].includes(sessionKey.toLowerCase());
     directTargets.push({
       sessionKey,

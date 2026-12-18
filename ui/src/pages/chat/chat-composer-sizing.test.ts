@@ -233,19 +233,33 @@ describe("chat composer sizing", () => {
     textarea.dispatchEvent(new InputEvent("input", { bubbles: true }));
     expect(textarea.style.height).toBe("42px");
     expect(textarea.style.overflowY).toBe("hidden");
-    const resizeTextarea = expectDefined(resizeCallback, "textarea resize observer");
+    const resizeTextarea = () => {
+      const size = [{ inlineSize: width, blockSize: clientHeight }];
+      expectDefined(resizeCallback, "textarea resize observer")(
+        [
+          {
+            target: textarea,
+            borderBoxSize: size,
+            contentBoxSize: size,
+            devicePixelContentBoxSize: size,
+            contentRect: new DOMRect(0, 0, width, clientHeight),
+          },
+        ],
+        {} as ResizeObserver,
+      );
+    };
     requestAnimationFrameMock.mockClear();
 
     scrollHeight = 180;
     clientHeight = 150;
-    resizeTextarea([], {} as ResizeObserver);
+    resizeTextarea();
     expect(textarea.style.overflowY).toBe("auto");
     expect(requestAnimationFrameMock).not.toHaveBeenCalled();
 
     width = 180;
     scrollHeight = 120;
     clientHeight = 120;
-    resizeTextarea([], {} as ResizeObserver);
+    resizeTextarea();
     expect(requestAnimationFrameMock).toHaveBeenCalledOnce();
     expect(textarea.style.height).toBe("42px");
 
@@ -254,7 +268,7 @@ describe("chat composer sizing", () => {
     expect(textarea.style.overflowY).toBe("hidden");
 
     width = 160;
-    resizeTextarea([], {} as ResizeObserver);
+    resizeTextarea();
     expect(requestAnimationFrameMock).toHaveBeenCalledTimes(2);
     const pendingAdjustmentFrame = nextAnimationFrameId;
     cleanupSolid();

@@ -480,7 +480,10 @@ if (values.prepare) {
       target: () => database,
       readStore: async (_agentId, _storePath, read) => scope.run(database, read),
       yieldRead: async () => {},
-      readCheckpoint: async (marker) => checkpoints.get(marker.sessionId),
+      ...(values.revision && {
+        readCheckpoint: async (marker: { sessionId: string }) => checkpoints.get(marker.sessionId),
+      }),
+      readCheckpoints: async (batch) => batch.map((marker) => checkpoints.get(marker.sessionId)),
     });
     const markers = ids.map((id) => ({
       agentId: "main",

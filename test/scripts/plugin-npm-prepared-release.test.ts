@@ -73,8 +73,8 @@ it("reports validation errors after the authorize CLI loads its cyclic imports",
   expect(result.stderr).not.toContain("unsettled top-level await");
 });
 
-function digest(bytes: Buffer, algorithm = "sha256") {
-  return createHash(algorithm).update(bytes).digest("hex");
+function digest(bytes: Buffer) {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function plugin(extensionId: string, alreadyPublished = false) {
