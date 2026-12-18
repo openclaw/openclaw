@@ -164,6 +164,13 @@ mixed Gateway/node versions: update either side first, and older node hosts
 continue to use status polling. A newer node advertises `workerHost.statusWait: 1`
 only to a Gateway that announces the capability. Reconnects renegotiate support.
 
+Hosted turns report a cut-off reply, an unanswered tool failure, or a turn that ended
+without an answer with the same notice or warning as Gateway-local turns when the node
+supervisor and its installed worker bundle both support `worker-terminal-evidence-v1`.
+Such a bundle also receives the turn's reply expectation, so its settled-tool recovery
+allows an intentional `NO_REPLY` only where the turn allows silence. With an older node
+or bundle, the answer is still delivered without that notice or warning.
+
 Requester-scoped background-process Stop is optional and negotiated against both
 the connected node supervisor and its installed worker bundle. An older node
 can still run an admitted turn with the same permission mode, approval policy,
@@ -635,6 +642,9 @@ bundle described below read-only. OpenClaw adds no other host mounts.
 Container isolation protects the rest of the host filesystem and separates
 the worker process, but the worker can still modify its assigned workspace
 and private HOME and connect to the Gateway.
+
+Host-side workspace commands such as disk checks keep the session's private
+HOME and use the node host's tools and search path.
 
 The container uses the engine's normal outbound networking and must be able
 to reach the Gateway worker WebSocket endpoint. A Gateway address such as

@@ -6,25 +6,27 @@ import Testing
 
 @MainActor
 struct SessionDashboardScreenTests {
-    @Test func `session roster preserves the dashboard face`() throws {
-        let data = Data(
-            #"{"key":"agent:main:dashboard:cleanup","displayName":"Nightly Disk Cleanup","boardFace":"dashboard","agentId":"main"}"#
-                .utf8)
-
-        let session = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
-
-        #expect(session.boardFace == "dashboard")
-        #expect(session.agentId == "main")
+    @Test func `session roster distinguishes a dashboard from the preferred face`() throws {
+        let chat = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","hasBoard":true,"boardFace":"chat"}"#.utf8))
+        let empty = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","hasBoard":false,"boardFace":"dashboard","agentId":"main"}"#.utf8))
+        #expect(chat.hasBoard == true)
+        #expect(empty.hasBoard == false)
+        #expect(empty.boardFace == "dashboard")
+        #expect(empty.agentId == "main")
+        #expect(chat.offersDashboardShortcut)
+        #expect(!empty.offersDashboardShortcut)
     }
 
-    @Test func `sidebar sends dashboard sessions to the dashboard and ordinary sessions to chat`() throws {
-        let dashboard = try Self.session(boardFace: "dashboard")
-        let chat = try Self.session(boardFace: "chat")
-        let legacyChat = try Self.session(boardFace: nil)
-
-        #expect(RootTabs.sidebarPresentation(for: dashboard) == .dashboard)
-        #expect(RootTabs.sidebarPresentation(for: chat) == .chat)
-        #expect(RootTabs.sidebarPresentation(for: legacyChat) == .chat)
+    @Test func `legacy sessions retain only the dashboard shortcut they already offered`() throws {
+        let dashboard = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","boardFace":"dashboard"}"#.utf8))
+        let chat = try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: Data(
+            #"{"key":"agent:main:notes","boardFace":"chat"}"#.utf8))
+        #expect(dashboard.hasBoard == nil)
+        #expect(dashboard.offersDashboardShortcut)
+        #expect(!chat.offersDashboardShortcut)
     }
 
     @Test func `dashboard URL opens the exact session in the shell-free focus document`() throws {
@@ -223,15 +225,5 @@ struct SessionDashboardScreenTests {
                 clientDisplayName: "Phone"))
 
         #expect(SessionDashboardScreen.dashboardURL(config: config, sessionKey: "main") == nil)
-    }
-
-    private static func session(boardFace: String?) throws -> OpenClawChatSessionEntry {
-        var object: [String: String] = [
-            "key": "agent:main:dashboard:cleanup",
-            "displayName": "Nightly Disk Cleanup",
-        ]
-        object["boardFace"] = boardFace
-        let data = try JSONSerialization.data(withJSONObject: object)
-        return try JSONDecoder().decode(OpenClawChatSessionEntry.self, from: data)
     }
 }

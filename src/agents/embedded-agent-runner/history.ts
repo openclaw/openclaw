@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
 import { resolveChannelAccountEntry } from "../../routing/account-lookup.js";
 import { resolveLinkedDirectPeerId } from "../../routing/session-key.js";
+import { isSchedulerNoticeContextMessage } from "../../shared/transcript-model-context.js";
 
 const THREAD_SUFFIX_REGEX = /^(.*)(?::(?:thread|topic):\d+)$/i;
 const SESSION_HISTORY_PRELUDE = Symbol.for("openclaw.sessionHistoryPrelude");
@@ -36,13 +37,36 @@ export function limitHistoryTurns<T extends { role?: string }>(
     return messages;
   }
   const userTurnIndexes: number[] = [];
+  const admissionKeys = new Set<unknown>();
+  let previousRole = messages[conversationStart - 1]?.role;
+  let noticeStart: number | undefined;
   for (let i = conversationStart; i < messages.length; i++) {
+    const message = asOptionalRecord(messages[i]);
+    const key = message?.idempotencyKey;
+    // A late-resolved attachment is its own user row keyed `<admission>:late-media`. It
+    // continues that admission and never starts a turn; a row replay merged it into still does.
+    if (
+      asOptionalRecord(message?.["__openclaw"])?.lateMedia === true &&
+      typeof key === "string" &&
+      key.endsWith(":late-media") &&
+      admissionKeys.has(key.slice(0, -":late-media".length))
+    ) {
+      continue;
+    }
+    admissionKeys.add(key);
+    // Quoted scheduler context belongs to the user turn that follows it.
+    if (isSchedulerNoticeContextMessage(message)) {
+      noticeStart ??= i;
+      continue;
+    }
     if (
       messages[i]?.role === "user" &&
-      (!options.groupConsecutiveUserTurns || messages[i - 1]?.role !== "user")
+      (!options.groupConsecutiveUserTurns || previousRole !== "user")
     ) {
-      userTurnIndexes.push(i);
+      userTurnIndexes.push(noticeStart ?? i);
     }
+    noticeStart = undefined;
+    previousRole = messages[i]?.role;
   }
 
   const targetUserTurns = Math.floor(limit);

@@ -70,7 +70,7 @@ it.each([
             expect((await start()).status).toBe("current");
           }
           expect(apply).toHaveBeenCalledTimes(1);
-          expect(repair).toHaveBeenCalledTimes(1);
+          expect(repair).not.toHaveBeenCalled();
           expect(await Promise.all(sources.map((source) => fs.readFile(source)))).toEqual(before);
           if (kind !== "auth") {
             expect(readStoredDeviceIdentity({ env: state.env })?.deviceId).toBe(identity.deviceId);
@@ -88,8 +88,8 @@ it.each([
           }
           if (kind === "identity") {
             const orphan = await state.writeText("agent/openclaw-agent.sqlite-wal", "retained WAL");
-            expect(await start()).toMatchObject({ status: standalone ? "refused" : "upgraded" });
-            expect(apply).toHaveBeenCalledTimes(2);
+            expect(await start()).toMatchObject({ status: standalone ? "refused" : "current" });
+            expect(apply).toHaveBeenCalledTimes(1);
             expect(warn).toHaveBeenCalledWith(expect.stringContaining("main database is missing"));
             expect(await fs.readFile(orphan, "utf8")).toBe("retained WAL");
           }

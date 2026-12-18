@@ -64,6 +64,10 @@ import { gatewayPersonPrincipalAuthError, type ResolvedGatewayAuth } from "./aut
 import { prepareChannelOperatorAuthority } from "./channel-operator-authority.js";
 import type { CronAuthenticatedChannelRequester } from "./cron-creator-authority-grant.types.js";
 import {
+  isOpenClawIdBrowserDevice,
+  prepareDeviceTokenBindingLookup,
+} from "./openclaw-id/device-token-binding.js";
+import {
   isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
@@ -92,6 +96,16 @@ export type OperatorAdmissionContext = Pick<
   | "resolveGatewayContext"
   | "sharedGatewaySessionGenerationState"
 >;
+
+export function admitOperatorAgent(
+  authority: AdmittedRunOperatorAuthority | undefined,
+  agentId: string,
+): void {
+  const agents = authority?.rolePolicy?.agents;
+  if (agents && agents !== "*" && !agents.includes(agentId)) {
+    throw new OperatorRefusalError("agent-not-in-role");
+  }
+}
 
 export function admitSessionPrincipalScope(
   authority: AdmittedRunOperatorAuthority,
@@ -145,9 +159,8 @@ export function admitOperatorSessionTarget(
         : null,
     ),
   );
-  const agents = policy?.agents;
-  if (!invited && agents && agents !== "*" && !agents.includes(target.agentId)) {
-    throw new OperatorRefusalError("agent-not-in-role");
+  if (!invited) {
+    admitOperatorAgent(authority, target.agentId);
   }
   const sandboxRequired = authority
     ? policy?.sandboxRequired && !invited
@@ -186,12 +199,14 @@ type PreparedOperatorAdmission = {
   context: OperatorAdmissionContext;
   identity: PreparedUserProfileIdentity | undefined;
   paired: PairedDevice | null | undefined;
+  browserPeerKey: string | undefined;
   ingress:
     | { assertCurrent: () => void; release: () => void; scopes: readonly string[] }
     | undefined;
   channel:
     | {
         isCurrent: (config: OpenClawConfig) => boolean;
+        identity?: UserChannelIdentity;
         operatorProfile: {
           profileId: string;
           scopes: readonly string[];
@@ -251,7 +266,10 @@ export async function prepareOperatorAdmission(
             prepared: native,
           })
         : undefined;
-    const channel = link?.state === "linked" ? link : undefined;
+    if (link?.state === "denied" && link.refusal === "access-check-unavailable") {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
+    const channel = link?.state === "linked" ? { ...link, identity: channelIdentity } : undefined;
     if (facts.kind !== "live" || facts.authority.canonicalIdentity) {
       if (readResidentUserProfileRevision(snapshot.profileId, profileCatalogPath({}))) {
         captureResidentUserProfileAccess(snapshot.profileId).assertCurrent();
@@ -276,6 +294,14 @@ export async function prepareOperatorAdmission(
           throw new GatewayOperatorAccessUnavailableError();
         })
       : undefined;
+    const browserPeerKey =
+      principal && gateway && paired && isOpenClawIdBrowserDevice(paired)
+        ? await prepareDeviceTokenBindingLookup()
+            .then((lookup) => lookup(paired.deviceId, "operator"))
+            .catch(() => {
+              throw new GatewayOperatorAccessUnavailableError();
+            })
+        : undefined;
     if (gateway?.sourceIngress === "principal") {
       ingress = await restoreIngressPrincipalRecovery(
         context,
@@ -297,6 +323,7 @@ export async function prepareOperatorAdmission(
       identity,
       ingress,
       paired,
+      browserPeerKey,
       channel,
       ingressAuth,
     };
@@ -328,7 +355,38 @@ export const LOCAL_HOST = Object.freeze({ grant: decideTurnGrant(["operator.admi
 export const readGatewayRequestAdmission = (client?: GatewayClient | null) => ({
   grant:
     client?.internal?.operatorRunAuthority?.grant ?? decideTurnGrant(client?.connect?.scopes ?? []),
+  scopes: client?.connect?.scopes ?? [],
 });
+
+export function admitGatewayPortalOpen(
+  authority: { grant: TurnGrant; scopes: readonly string[] },
+  target:
+    | { kind: "configured-permanent" }
+    | { kind: "gateway-host"; isToolAllowed: () => boolean }
+    | { kind: "attached-environment"; hasSessionToolCaller: boolean },
+): "owner" | "session" | "configured-permanent" {
+  if (target.kind === "configured-permanent") {
+    return "configured-permanent";
+  }
+  const owner = authority.grant.owner && operatorScopeSatisfied("operator.admin", authority.scopes);
+  if (target.kind === "attached-environment") {
+    if (!target.hasSessionToolCaller) {
+      throw new OperatorRefusalError("portal-session-required", {
+        action: "open an attached-environment portal",
+      });
+    }
+    return owner ? "owner" : "session";
+  }
+  if (!owner) {
+    throw new OperatorRefusalError("owner-only", { action: "open a Gateway-host portal" });
+  }
+  if (!target.isToolAllowed()) {
+    throw new OperatorRefusalError("gateway-tool-policy-denies", {
+      action: "open a Gateway-host portal",
+    });
+  }
+  return "owner";
+}
 
 export function readCommandSenderAdmission(
   ctx: MsgContext,
@@ -572,7 +630,13 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         device.key === publicKey &&
         listApprovedPairedDeviceRoles(paired).includes("operator") &&
         !paired.tokens?.operator?.revokedAtMs;
-      if (!tokenCurrent && !tokenlessIdentityCurrent) {
+      const listedBrowserApproved =
+        principal &&
+        prepared.browserPeerKey === principal.peerKey &&
+        paired &&
+        paired.deviceId === device.deviceId &&
+        listApprovedPairedDeviceRoles(paired).includes("operator");
+      if (!tokenCurrent && !tokenlessIdentityCurrent && !listedBrowserApproved) {
         refuse();
       }
       scopes = intersectOperatorScopes(scopes, [
@@ -704,7 +768,11 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
       source: live?.source,
       channelRecoverySource:
         facts.kind === "channel"
-          ? { reference: facts.snapshot.reference, modelPolicy: originalModels }
+          ? {
+              reference: facts.snapshot.reference,
+              modelPolicy: originalModels,
+              ...(channel?.identity && { sender: channel.identity }),
+            }
           : undefined,
       channelOwner: live?.channelOwner,
       localOwner: facts.kind === "local-owner" ? true : live?.localOwner,
@@ -794,6 +862,9 @@ export async function admitScheduledRequesterGrant(
         captureResidentUserProfileAccess(profileId).readCurrentFacts(),
       );
       enforced = isOperatorRoleEnforcedFor(config, subject);
+      if (!enforced) {
+        return { grant: decideTurnGrant(["operator.admin"]) };
+      }
       facts = { kind: "person", snapshot: { profileId }, agentId };
     }
     const admitted = decideOperatorAdmission(
@@ -814,12 +885,6 @@ export async function admitScheduledRequesterGrant(
     return { grant, ceiling: { profileId, scopes, role } };
   } catch (error) {
     if (requester.kind === "profile") {
-      if (!enforced && error instanceof OperatorRefusalError && error.refusal === "role-denies") {
-        throw new OperatorRefusalError("automation-requester-source-required", {
-          action: "run this automation",
-          cause: error,
-        });
-      }
       throw error;
     }
     if (enforced) {

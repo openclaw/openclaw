@@ -1,5 +1,6 @@
 import { Type, type Static } from "typebox";
 import { GATEWAY_CLIENT_IDS, GATEWAY_CLIENT_MODES } from "../client-info.js";
+import { GATEWAY_SERVER_CAPS } from "../server-capabilities.js";
 import { closedObject } from "./closed-object.js";
 import { FailoverReasonSchema } from "./failover-reason.js";
 import { withSince } from "./since.js";
@@ -91,6 +92,7 @@ export const NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE = "node-worker-idle-ret
 export const WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE = "worker-requester-process-stop-v1";
 export const NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE = "node-worker-process-changes-v1";
 export const WORKER_LOCAL_MCP_PROTOCOL_FEATURE = "worker-local-mcp-v2";
+export const WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE = "worker-terminal-evidence-v1";
 export const WORKER_LOCAL_INFERENCE_PROTOCOL_FEATURE = "worker-local-inference-v1";
 export const WORKER_PROTOCOL_FEATURES = [
   WORKER_TURN_ADMISSION_PROTOCOL_FEATURE,
@@ -114,8 +116,10 @@ export const WORKER_PROTOCOL_FEATURES = [
   WORKER_NATIVE_PROCESS_OWNER_V2_PROTOCOL_FEATURE,
   NODE_WORKER_IDLE_RETENTION_PROTOCOL_FEATURE,
   NODE_WORKER_PROCESS_CHANGES_PROTOCOL_FEATURE,
+  WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
   WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE,
   WORKER_COMPUTER_PROTOCOL_FEATURE,
+  GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS,
   WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE,
   WORKER_EXEC_REVIEW_ENV_ORIGIN_PROTOCOL_FEATURE,
   WORKER_EXEC_DEFAULTS_PROTOCOL_FEATURE,

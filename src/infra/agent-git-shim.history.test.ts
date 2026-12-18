@@ -5,7 +5,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
-import { buildAgentGitShimInstallCommand } from "./agent-git-shim-install.js";
+import { installAgentGitShim } from "./agent-git-shim-install.js";
 
 async function withHistoryFixture(
   run: (fixture: Awaited<ReturnType<typeof historyFixture>>) => Promise<void>,
@@ -40,11 +40,7 @@ async function historyFixture(
   const seed = path.join(root, "seed");
   let file = "folder/history file.txt";
   const shim = path.join(root, "git");
-  const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(root)], {
-    env,
-    encoding: "utf8",
-  });
-  expect(installed.status, installed.stderr).toBe(0);
+  await installAgentGitShim(root, process.env.PATH ?? "");
   git(root, ["init", "--initial-branch=main", origin]);
   git(origin, ["config", "uploadpack.allowFilter", "true"]);
   let input = "";
@@ -171,6 +167,73 @@ async function historyFixture(
   return { root, origin: oracle, file, git, reader };
 }
 
+it.skipIf(process.platform === "win32").each([
+  { verb: "switch", order: "legacy origin last" },
+  { verb: "checkout", order: "legacy origin last" },
+  { verb: "switch", order: "origin first" },
+  { verb: "checkout", order: "origin enrolled after alternate" },
+])("fetches only from origin for cold $verb --detach ($order)", ({ verb, order }) =>
+  withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+    const { base, linked, invoke, requests } = await reader();
+    const target = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+    const blob = git(origin, ["rev-parse", `${target}:${file}`]).trim();
+    if (order === "legacy origin last") {
+      git(base, ["config", "extensions.partialClone", "origin"]);
+    }
+    if (order === "origin enrolled after alternate") {
+      git(base, ["config", "--unset", "remote.origin.partialCloneFilter"]);
+      git(base, ["config", "remote.origin.promisor", "false"]);
+    }
+    git(base, ["config", "remote../retired.bundle.partialclonefilter", "blob:none"]);
+    if (order === "origin enrolled after alternate") {
+      await fs.appendFile(
+        path.join(base, ".git", "config"),
+        '\n[remote "origin"]\n  partialCloneFilter = blob:none\n',
+      );
+    }
+    const trace = path.join(root, "detach.trace");
+    const result = await invoke([verb, "--detach", target], linked, { GIT_TRACE2_EVENT: trace });
+    expect(result.code, result.stderr).toBe(0);
+    expect(git(linked, ["rev-parse", "HEAD"]).trim()).toBe(target);
+    expect(await fs.readFile(path.join(linked, file), "utf8")).toBe(
+      git(origin, ["show", `${target}:${file}`]),
+    );
+    expect(await requests()).toEqual([target, blob]);
+    const starts = (await fs.readFile(trace, "utf8"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+      .filter((event) => event.event === "start");
+    const fetches = starts.filter(({ argv }) => argv?.includes("fetch"));
+    expect(fetches).toHaveLength(2);
+    expect(fetches.filter(({ argv }) => argv?.includes("--refetch"))).toHaveLength(
+      order === "origin first" ? 0 : 1,
+    );
+    expect(starts.filter(({ argv }) => argv?.includes("--exclude-promisor-objects"))).toEqual([]);
+  }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "batches the three sides of a trivial merge without reading unchanged results",
+  () =>
+    withHistoryFixture(async ({ git, origin, reader }) => {
+      const { invoke, requests, newPacks } = await reader();
+      const refs = ["HEAD~5", "HEAD~3", "HEAD~1"] as const;
+      const identical = ["merge-tree", refs[0], refs[1], refs[1]];
+      expect(await invoke(identical)).toMatchObject({ code: 0, stdout: "" });
+      expect(await requests()).toEqual([]);
+
+      const args = ["merge-tree", "--trivial-merge", ...refs];
+      const expected = git(origin, args);
+      expect(expected).toContain("changed in both");
+      expect(await invoke(args)).toMatchObject({ code: 0, stdout: expected });
+      expect(await newPacks()).toHaveLength(1);
+      expect(await requests()).toHaveLength(6);
+      expect(await invoke(["merge-tree", ...refs])).toMatchObject({ code: 0, stdout: expected });
+      expect(await requests()).toHaveLength(6);
+    }),
+);
+
 it.skipIf(process.platform === "win32")(
   "batches historical blobs while preserving native command output and path scope",
   () =>
@@ -291,7 +354,7 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
-  "bounds content discovery without falling back to lazy-fetch packs",
+  "batches oversized path-scoped pickaxe searches only after a missing-blob request",
   () =>
     withTempDir("agent-git-blob-bound-", async (root) => {
       const { origin, file, git, reader } = await historyFixture(root, 2050, false);
@@ -317,6 +380,24 @@ it.skipIf(process.platform === "win32")(
         expect.soft(searched.stderr).toContain("git grep");
         expect.soft(searched.stderr).toContain("--since");
       }
+      const scoped = await reader();
+      const pickaxe = ["log", "--all", "-6", "--format=%h %s", "-S", "history line 0", "--", file];
+      const coldTrace = path.join(root, "cold-trace.jsonl");
+      const picked = await scoped.invoke(
+        ["-c", "promisor.quiet=true", ...pickaxe.slice(0, -1), path.basename(file)],
+        path.join(scoped.linked, path.dirname(file)),
+        { GIT_TRACE2_EVENT: coldTrace },
+      );
+      expect(picked.code, picked.stderr).toBe(0);
+      const expected = git(origin, pickaxe);
+      expect(expected).not.toBe("");
+      expect(picked.stdout).toBe(expected);
+      expect(await scoped.newPacks()).toHaveLength(1);
+      expect(new Set(await scoped.requests()).size).toBeGreaterThan(2048);
+      const coldEvents = await fs.readFile(coldTrace, "utf8");
+      expect(coldEvents.match(/"event":"start".*"--raw"/g)).toHaveLength(2);
+      expect(coldEvents.match(/"event":"start".*"fetch"/g)).toHaveLength(1);
+
       const narrowed = await reader();
       for (const args of [
         ["log", "-S", "history", "--since=2023-11-14T22:45:00Z", "--", file],
@@ -354,9 +435,33 @@ it.skipIf(process.platform === "win32")(
       );
       const before = await hydrated.newPacks();
       const hydratedArgs = ["log", "--oneline", "-S", "history", "--", file];
-      expect((await hydrated.invoke(hydratedArgs)).stdout).toBe(git(origin, hydratedArgs));
+      const warmTrace = path.join(root, "warm-trace.jsonl");
+      const warmed = await hydrated.invoke(hydratedArgs, hydrated.linked, {
+        GIT_TRACE2_EVENT: warmTrace,
+      });
+      expect(warmed.code, warmed.stderr).toBe(0);
+      expect(warmed.stdout).toBe(git(origin, hydratedArgs));
       expect(await hydrated.newPacks()).toEqual(before);
+      expect(await hydrated.requests()).toHaveLength(0);
+      const warmEvents = await fs.readFile(warmTrace, "utf8");
+      expect(warmEvents.match(/"event":"start".*"--raw"/g)).toHaveLength(1);
+      expect(warmEvents).not.toMatch(/"event":"start".*"--no-walk"/);
+      expect(warmEvents).not.toMatch(/"event":"start".*"fetch"/);
     }),
+);
+
+it.skipIf(process.platform !== "linux")("batches blame history without system clock tools", () =>
+  withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+    const shim = path.join(root, "git");
+    const script = await fs.readFile(shim, "utf8");
+    await fs.writeFile(shim, script.replace("\n", "\ncommand() { return 127; }\n"));
+    const { invoke, newPacks } = await reader();
+    const args = ["blame", "HEAD", "--", file];
+    const result = await invoke(args);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe(git(origin, args));
+    expect(await newPacks()).toHaveLength(1);
+  }),
 );
 
 it.skipIf(process.platform === "win32")(

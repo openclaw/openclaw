@@ -685,7 +685,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     const f = createDispatchFixture({ candidateOwned: true, stopAfterAccepted: "admission" });
     expect(f.run().status).toBe(78);
     const pending = f.record();
-    // Recreate the internally consistent pre-Q intent accepted by the old CLI.
     const envelope = JSON.parse(pending.request.inputs.trusted_workflow_json);
     envelope.validationPurpose = "publish";
     envelope.publicationSelection = {
@@ -836,7 +835,6 @@ describe("candidate-owned full release dispatch entry point", () => {
     }
     const before = readFileSync(f.requestPath(), "utf8");
     const refsBefore = runGit(f.origin, ["for-each-ref", "--format=%(refname) %(objectname)"]);
-    // Revoke during the resume inventory, after its initial authority checks.
     if (!failure.startsWith("revoked")) {
       const reconcile = f.run(["--reconcile-request", f.requestPath()], true);
       expect(reconcile.status).toBe(1);
@@ -1257,6 +1255,43 @@ describe("candidate-owned full release dispatch entry point", () => {
     } finally {
       fixture.cleanup();
     }
+  });
+
+  it.each([
+    { shape: "a string", latest: "2026.8.1" },
+    { shape: "a singleton string array", latest: ["2026.8.1"] },
+  ])("accepts npm latest as $shape before admission", ({ latest }) => {
+    const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("candidate gates");
+    expect(dispatches(f)).toEqual([]);
+  });
+
+  it.each([
+    { shape: "an empty array", latest: [] },
+    { shape: "a multi-version array", latest: ["2026.8.1", "2026.8.2"] },
+    { shape: "a non-string singleton", latest: [123] },
+  ])("rejects npm latest as $shape before admission", ({ latest }) => {
+    const f = createDispatchFixture({ candidateOwned: true, npmLatest: latest });
+    const result = f.run([
+      "--dry-run",
+      "-f",
+      "validation_purpose=publish",
+      "-f",
+      "publication_selection_json=" + JSON.stringify(publicationSelectionFixture()),
+    ]);
+    expectDispatchFailure(
+      result,
+      "npm latest must return a version string or a single-element string array",
+    );
+    expect(dispatches(f)).toEqual([]);
   });
 
   it("rejects a stable notes baseline older than npm latest before admission", () => {

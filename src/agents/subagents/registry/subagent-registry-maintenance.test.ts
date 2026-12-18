@@ -72,12 +72,18 @@ afterEach(async () => {
 });
 
 describe("subagent maintenance protection", () => {
-  it.each(["pending", "dispatching"] as const)(
-    "protects a %s requester wake after child cleanup, including restored rows",
+  it.each(["pending", "dispatching", "correction"] as const)(
+    "protects requester work after child cleanup, including restored rows (%s)",
     async (status) => {
       const run = createRun({
         cleanupCompletedAt: 3,
-        requesterSettleWake: { status, attemptCount: 1 },
+        ...(status === "correction"
+          ? {
+              completionTarget: "parent",
+              delivery: { status: "delivered" },
+              lateExecCompletion: { runId: "continued", pendingMessage: "Task completed" },
+            }
+          : { requesterSettleWake: { status, attemptCount: 1 } }),
       });
       saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
       expect(await protectedKeys()).toEqual([run.childSessionKey]);
@@ -86,6 +92,7 @@ describe("subagent maintenance protection", () => {
       subagentRuns.set(run.runId, {
         ...run,
         requesterSettleWake: undefined,
+        lateExecCompletion: run.lateExecCompletion && { runId: "continued", settled: true },
         delivery: { status: "delivered" },
       });
       expect(await protectedKeys()).toEqual([]);

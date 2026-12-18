@@ -4,14 +4,20 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import type { SessionAgentActivity } from "../../../../src/shared/session-types.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
-import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
+import {
+  compareSessionRowsByUpdatedAt,
+  rosterReply,
+  sessionMatchesArchivedFilter,
+} from "./navigation.ts";
 import {
   normalizeAgentId,
   areUiSessionKeysEquivalent,
   isSubagentSessionKey,
+  normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import {
@@ -21,9 +27,12 @@ import {
   type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
+  hasUnconfirmedChildLinks,
   hasSessionChangedAncestorCoverage,
   createExistingSessionMatcher,
+  matchesExistingSession,
   parseSessionChangedEvent,
+  type ParsedSessionChangedEvent,
   reconcileParsedSessionChangedRow,
   sessionChangedSnapshots,
 } from "./session-row-reconcile.ts";
@@ -36,6 +45,7 @@ import type {
   SessionRefreshOptions,
   SessionRefreshOutcome,
 } from "./session-types.ts";
+import { sidebarChildren } from "./sidebar-placement.ts";
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
 
@@ -59,6 +69,10 @@ export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
   return Array.isArray(keys) && keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY);
 }
 
+export function agentActivityKeys(item: SessionAgentActivity) {
+  return [item.reply?.key, ...(item.activeKeys ?? [])];
+}
+
 export function canApplySessionListSnapshot(
   result: SessionsListResult | null,
   payload: unknown,
@@ -67,7 +81,26 @@ export function canApplySessionListSnapshot(
   observedRow?: SessionListRowLookup,
   viewerProfileId?: string,
 ): boolean {
-  const parsed = parseSessionChangedEvent(payload);
+  const parsed = result && parseSessionChangedEvent(payload);
+  if (options.unreadAgentsOnly) {
+    if (!result?.unreadAgentIds || !parsed) {
+      return false;
+    }
+    const [info, event, row] = parsed;
+    const agentId = info.agentId ?? parseAgentSessionKey(info.key)?.agentId;
+    return Boolean(
+      agentId &&
+      event.catalogChanged !== true &&
+      event.phase !== "reset" &&
+      info.reason !== "delete" &&
+      Array.isArray(event.ancestorSessions) &&
+      event.ancestorSessions.length === 0 &&
+      !event.ancestorSessionRefs &&
+      typeof row.unread === "boolean" &&
+      result.unreadAgentIds.includes(normalizeAgentId(agentId)) ===
+        (row.unread && row.archived !== true && row.isDock !== true),
+    );
+  }
   const countsOnly = options.includeOwnerSessionCounts === true;
   if (
     !result ||
@@ -106,9 +139,18 @@ export function canApplySessionListSnapshot(
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
   const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
+  // Coverage can inspect a later ancestor before its own turn. Keep those parses local to this check.
+  const parsedSnapshots: (ParsedSessionChangedEvent | null)[] = [parsed];
+  const snapshotAt = (index: number) =>
+    (parsedSnapshots[index] ??= parseSessionChangedEvent(snapshots[index]));
+  const coversParent = (parent: GatewaySessionRow) =>
+    snapshots.some((_, index) => {
+      const info = snapshotAt(index)?.[0];
+      return info && matchesExistingSession(parent, info.key, info.agentId);
+    });
   let covered = false;
-  for (const snapshot of snapshots) {
-    const parsedSnapshot = parseSessionChangedEvent(snapshot);
+  for (let index = 0; index < snapshots.length; index++) {
+    const parsedSnapshot = snapshotAt(index);
     if (!parsedSnapshot) {
       return false;
     }
@@ -124,39 +166,63 @@ export function canApplySessionListSnapshot(
     if (ownerExecutionChanged) {
       return false;
     }
-    let existing =
-      result.sessions.find(
-        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
-      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
-      if (snapshot === payload) {
-        const children = source.childSessions;
+      if (index === 0) {
+        const raw = source.childSessions;
+        if (raw !== undefined && !Array.isArray(raw)) {
+          return false;
+        }
+        let children: readonly unknown[] | undefined = raw;
+        if (options.sidebarChildren && source.sidebarMoves) {
+          const moves = asOptionalRecord(source.sidebarMoves);
+          if (!Array.isArray(moves?.added) || !Array.isArray(moves.removed)) {
+            return false;
+          }
+          children = sidebarChildren({
+            childSessions: raw,
+            sidebarMoves: { added: moves.added, removed: moves.removed },
+          });
+        }
         if (
           options.subagentView ||
           !complete ||
           result.hasMore !== false ||
           !Array.isArray(source.childOwnerSessionKeys) ||
-          (children !== undefined && !Array.isArray(children)) ||
-          (source.isMain === true && children === undefined) ||
-          (children ?? []).length !== result.sessions.length ||
-          !result.sessions.every((row) =>
-            (children ?? []).some(
-              (key) => typeof key === "string" && areUiSessionKeysEquivalent(row.key, key),
-            ),
-          )
+          (source.isMain === true && raw === undefined) ||
+          (children ?? []).length !== result.sessions.length
         ) {
           return false;
+        }
+        // Keep the raw length check above. Aliases can collapse to one lookup key.
+        const childKeys = new Set<string>();
+        for (const key of children ?? []) {
+          if (typeof key === "string" && key.trim()) {
+            childKeys.add(normalizeDefaultMainSessionAliasForUi(key));
+          }
+        }
+        for (const row of result.sessions) {
+          if (!childKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))) {
+            return false;
+          }
         }
       }
       covered = true;
       continue;
+    }
+    let existing =
+      result.sessions.find(
+        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
+      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
+    if (!existing && matchesSidebarDestination(options, source.sidebarParentKey)) {
+      return false;
     }
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
       existing?.parentSessionKey ?? source.parentSessionKey,
+      existing?.sidebarParentKey ?? source.sidebarParentKey,
     ].filter((key): key is string => typeof key === "string" && Boolean(key));
     if (
       (!complete &&
@@ -167,7 +233,7 @@ export function canApplySessionListSnapshot(
         result.sessions,
         info.key,
         parentKeys,
-        complete ? snapshots : undefined,
+        complete ? coversParent : undefined,
       )
     ) {
       return false;
@@ -176,7 +242,12 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    if (countsOnly && !existing) {
+    const activity =
+      result.hasMore && options.includeAgentActivity ? result.agentActivity : undefined;
+    if (
+      !existing &&
+      (countsOnly || activity?.some((item) => agentActivityKeys(item).includes(info.key)))
+    ) {
       return false;
     }
     const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;
@@ -225,7 +296,12 @@ export function canApplySessionListSnapshot(
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;
-    if (excluded && result.hasMore === true && sortBy === "updatedAt") {
+    if (
+      excluded &&
+      (!activity || excluded.archived) &&
+      result.hasMore === true &&
+      sortBy === "updatedAt"
+    ) {
       const newerRows = result.sessions.filter(
         (row) =>
           sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active") &&
@@ -262,9 +338,18 @@ export function canApplySessionListSnapshot(
     if (
       !existing ||
       !next ||
+      ((existing.sidebarMoves || source.sidebarMoves) &&
+        (!complete ||
+          JSON.stringify(existing.sidebarMoves) !== JSON.stringify(source.sidebarMoves))) ||
+      activity?.some(
+        ({ reply }) =>
+          reply?.key === info.key && (rosterReply(next)?.timestamp ?? -Infinity) < reply.timestamp,
+      ) ||
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
+      hasUnconfirmedChildLinks(existing, next.childSessions, options.archivedFilter, change) ||
       existing.sessionId !== next.sessionId ||
       existing.kind !== next.kind ||
+      (sortBy === "activity" && next.createdVia === "cron") ||
       (options.excludeDock !== false && (existing.isDock === true || next.isDock === true)) ||
       (existing.archived === true) !== (next.archived === true) ||
       (existing.pinned === true) !== (next.pinned === true) ||
@@ -276,6 +361,8 @@ export function canApplySessionListSnapshot(
       existing.controlOwnerSessionKey !== next.controlOwnerSessionKey ||
       existing.parentSessionKey !== next.parentSessionKey ||
       existing.sidebarRoot !== next.sidebarRoot ||
+      existing.sidebarParentKey !== next.sidebarParentKey ||
+      existing.sidebarParentHidden !== next.sidebarParentHidden ||
       (options.involvingMe === true &&
         (!viewerProfileId ||
           next.hiddenFromInvolvingMe !== false ||
@@ -303,8 +390,11 @@ export function canApplySessionListSnapshot(
               existing.classification !== "heartbeat"
             )))) ||
       (parent &&
-        (!existing.childOwnerSessionKeys?.includes(parent) ||
-          !next.childOwnerSessionKeys?.includes(parent))) ||
+        (options.sidebarChildren &&
+        (next.sidebarRoot || next.sidebarParentHidden || next.sidebarParentKey)
+          ? next.sidebarParentKey !== parent
+          : !existing.childOwnerSessionKeys?.includes(parent) ||
+            !next.childOwnerSessionKeys?.includes(parent))) ||
       (options.hasBoard !== undefined &&
         (existing.hasBoard !== options.hasBoard || next.hasBoard !== options.hasBoard)) ||
       (options.boardFace !== undefined &&
@@ -339,15 +429,27 @@ function crossesSharedSessionWindow(
   next: GatewaySessionRow,
   windowSize: number,
 ): boolean {
-  return (
-    next.updatedAt !== existing.updatedAt &&
-    result.hasMore !== false &&
-    result.sessions.length > windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, existing) <= 0).length >
-      windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, next) <= 0).length <
-      windowSize
-  );
+  if (
+    next.updatedAt === existing.updatedAt ||
+    result.hasMore === false ||
+    result.sessions.length <= windowSize
+  ) {
+    return false;
+  }
+  const rankUpperBound = (target: GatewaySessionRow) => {
+    let rank = result.sessions.length;
+    for (const row of result.sessions) {
+      if (compareSessionRowsByUpdatedAt(row, target) <= 0) {
+        continue;
+      }
+      rank -= 1;
+      if (rank < windowSize) {
+        break;
+      }
+    }
+    return rank;
+  };
+  return rankUpperBound(existing) > windowSize && rankUpperBound(next) < windowSize;
 }
 
 export function isForegroundReplacement(options: SessionRefreshOptions): boolean {
@@ -358,6 +460,15 @@ export function sessionListAgentMatcher(agentId?: string | null) {
   const normalized = agentId ? normalizeAgentId(agentId) : null;
   return (queryAgentId?: string | null) =>
     !normalized || !queryAgentId?.trim() || normalizeAgentId(queryAgentId) === normalized;
+}
+
+function matchesSidebarDestination(scope: SessionListScope, key: unknown) {
+  return Boolean(
+    scope.spawnedBy &&
+    (scope.sidebarChildren || scope.source === "sidebar") &&
+    typeof key === "string" &&
+    areUiSessionKeysEquivalent(key, scope.spawnedBy),
+  );
 }
 
 export function sessionListEventMatcher(payload: unknown) {
@@ -402,6 +513,7 @@ function sessionListSnapshotMatcher(payload: unknown) {
       return true;
     }
     if (
+      matchesSidebarDestination(scope, source?.sidebarParentKey) ||
       result?.sessions.some((row) => areUiSessionKeysEquivalent(row.key, info.key)) ||
       owners.some((owner) => typeof owner === "string" && areUiSessionKeysEquivalent(owner, parent))
     ) {
@@ -568,6 +680,7 @@ export function sessionListsNeedingEventRefresh(
       matches(entry.query, entry.snapshot.result) &&
       (entry.connectionEpoch !== connectionEpoch ||
         entry.snapshot.error !== null ||
+        (entry.scope.unreadAgentsOnly && entry.snapshot.loading) ||
         !canApplySessionListSnapshot(
           entry.snapshot.result,
           payload,
@@ -622,6 +735,7 @@ export function sessionListReadNeedsEventRefresh(
 export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   if (
     options.backgroundOnly ||
+    options.unreadAgentsOnly ||
     options.includeDerivedTitles === false ||
     options.includeLastMessage === false
   ) {

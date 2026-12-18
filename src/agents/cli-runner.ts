@@ -88,10 +88,12 @@ import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
 import { isAgentRunDirectAbortReason } from "./run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "./session-permission-exec-mode.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
+import { USAGE_COST_COMPONENTS } from "./usage.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
@@ -304,6 +306,12 @@ async function runPreparedCliAgentOwned(
   });
   const hookContext = {
     runId: params.runId,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: params.sessionEntry?.permissionMode
+        ? { mode: params.sessionEntry.permissionMode }
+        : undefined,
+      participationCeiling: readRunOperatorAuthority(context.params)?.participationCeiling,
+    }),
     jobId: params.jobId,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
@@ -335,12 +343,15 @@ async function runPreparedCliAgentOwned(
       ],
     });
 
-  const finishAgentEndHook = (
+  const finishAgentEndHook = async (
     messages: unknown[],
     error?: string,
     completedTurn?: AgentHarnessHookContext["completedTurn"],
-  ) =>
-    runCliAgentEndHook(params, {
+  ) => {
+    if (params.beforePrompt && hookRunner?.hasHooks("agent_end")) {
+      await params.beforePrompt();
+    }
+    return runCliAgentEndHook(params, {
       event: {
         messages,
         success: error === undefined,
@@ -350,6 +361,7 @@ async function runPreparedCliAgentOwned(
       ctx: { ...hookContext, completedTurn },
       hookRunner,
     });
+  };
   const finishFailedAgentEndHook = (error: unknown) =>
     finishAgentEndHook(buildAgentEndMessages(), formatErrorMessage(error));
 
@@ -449,7 +461,6 @@ async function runPreparedCliAgentOwned(
             promptImages,
             promptImageFailedCount,
             forkImages: hasBeforeAgentRunHooks ? inspectedForkImages : forkImages,
-            freshForkImageContext: options?.freshForkImageContext,
             ...(turnSideEffectsDisabled ? {} : nativeReplies.callbacks),
             ...(diagnosticLifecycle
               ? {
@@ -685,6 +696,8 @@ async function runPreparedCliAgentOwned(
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
           yielded: output.yielded,
+          // Only a request that sent the reseed records its view; a resumed session saw none.
+          contextHandoff: usedHistoryPrompt ? context.contextHandoff : undefined,
         });
         if (assistantTranscript.cliUsageWrite) {
           preparedContextAgentMeta.cliUsageWrite = assistantTranscript.cliUsageWrite;
@@ -707,8 +720,36 @@ async function runPreparedCliAgentOwned(
           userTurnHandled,
         });
         if (childUsage && runResult.meta.agentMeta) {
-          const { totalTokens, ...buckets } = pricedUsage.usage;
-          runResult.meta.agentMeta.diagnosticUsage = { ...buckets, total: totalTokens };
+          const { totalTokens: _pricedTotal, ...buckets } = pricedUsage.usage;
+          const parent = output.diagnosticUsage;
+          for (const key of USAGE_COST_COMPONENTS) {
+            buckets[key] =
+              (parent?.[key] ?? 0) +
+              childUsage.calls.reduce((sum, { usage }) => sum + (usage[key] ?? 0), 0);
+          }
+          const totalTokens =
+            Math.max(
+              parent?.total ?? 0,
+              USAGE_COST_COMPONENTS.reduce((sum, key) => sum + (parent?.[key] ?? 0), 0),
+            ) +
+            childUsage.calls.reduce(
+              (sum, { usage }) =>
+                sum + USAGE_COST_COMPONENTS.reduce((count, key) => count + (usage[key] ?? 0), 0),
+              0,
+            );
+          const parentReport = output.diagnosticUsage?.usageReport?.state;
+          const tokensComplete =
+            !childUsage.incomplete &&
+            parentReport !== "unavailable" &&
+            parent &&
+            [parent.total, ...USAGE_COST_COMPONENTS.map((key) => parent[key])].some(
+              (count) => count !== undefined && (count > 0 || parentReport === "available"),
+            );
+          runResult.meta.agentMeta.diagnosticUsage = {
+            ...buckets,
+            total: totalTokens,
+            usageReport: { state: tokensComplete ? "available" : "unavailable" },
+          };
         }
         if (!terminalInterruption && !output.yielded && assistantTranscript.idempotencyKey) {
           completed = runResult;
@@ -785,6 +826,9 @@ async function runPreparedCliAgentOwned(
     const gateImages = inspectedForkImages?.length
       ? [...inspectedForkImages, ...(promptImages ?? [])]
       : promptImages;
+    if (params.beforePrompt && hookRunner?.hasHooks("before_agent_run")) {
+      await params.beforePrompt();
+    }
     const block = await runBeforeAgentRunGate(
       hookRunner,
       {
@@ -804,6 +848,9 @@ async function runPreparedCliAgentOwned(
     }
 
     userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
+    if (params.beforePrompt && hookRunner?.hasHooks("llm_input")) {
+      await params.beforePrompt();
+    }
     runAgentHarnessLlmInputHook({
       event: {
         runId: params.runId,

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { expandHomePrefix } from "../../infra/home-dir.js";
@@ -22,6 +23,12 @@ import { CronStoreSelectionRequiredError } from "./selection-error.js";
 import type { CronStoreSelection } from "./selection.types.js";
 
 export type { CronStoreSelection } from "./selection.types.js";
+
+export const CRON_DEFERRED_NOTICE_OWNER = "core:cron-deferred-notices";
+
+export function cronDeferredNoticeKey(storeKey: string, jobId: string) {
+  return sha256Hex(JSON.stringify([storeKey, jobId]));
+}
 
 function resolveDefaultCronDir(env: NodeJS.ProcessEnv): string {
   return path.join(resolveConfigDir(env), "cron");

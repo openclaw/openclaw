@@ -193,7 +193,12 @@ Rejected outcomes are reported separately, including when `drop:new` refuses a
 where the ingress ledger records the outcome; surfaces without that ledger retain
 their queue-full feedback. A refused `/followup` reports that it was not queued, without
 asking the sender to retry. Queue capacity, overflow, and cancellation rules still
-apply. Gateway-backed chat and the local embedded TUI support this
+apply. When a message queues behind a turn that the reply watchdog stopped and
+that no remaining forced cleanup can retire, the sender is told that the earlier turn is stuck, that the
+message has not run, and what to do: as a notice on channels, and on the queued row (the pending
+input's `stuck` flag) in clients with queue status. Gateway clients never get it as a chat reply, so the
+Gateway TUI shows no stuck notice yet.
+Gateway-backed chat and the local embedded TUI support this
 command. See [Steer](/tools/steer#one-message-as-a-new-turn) for the contrast with
 steering the active run.
 
@@ -342,7 +347,7 @@ oldest pending message keeps its place ahead of later messages in the same lane.
 
 ## Background work
 
-Plugin background completions, including [dreaming](/concepts/dreaming), use the Gateway's `subagent` lane at background priority. Its concurrency follows `agents.defaults.subagents.maxConcurrent` across plugins and workspaces (default: `8`). Set it to `1` to run one completion at a time. Ordinary spawned sub-agent queues retain their per-spawning-session budgets.
+Plugin background completions use the Gateway's `subagent` lane at background priority. Its concurrency follows `agents.defaults.subagents.maxConcurrent` across plugins and workspaces (default: `8`). Set it to `1` to run one completion at a time. Ordinary spawned sub-agent queues retain their per-spawning-session budgets.
 
 Skill Workshop reviews use a separate background budget, with at most one review running at a time.
 

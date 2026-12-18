@@ -51,7 +51,6 @@ const cleanup = {
     "Removed /fixture/state/state/openclaw.sqlite.pre-startup-migration-1.bak (400 logical bytes, 0 MiB).",
   ],
 };
-// Releases before per-item reporting summarized cleanup in one sentence.
 const legacyCleanup = {
   ...cleanup,
   diagnostics: [
@@ -93,8 +92,6 @@ const legacyAuthDoctorReport = {
   findings: [legacyAuthWarning],
 };
 
-// Run the same Node payload used by the shell entry point, not a duplicate assertion.
-// This qualifies the harness; the published-driver cell separately runs the real updater.
 function check(report: Record<string, unknown>) {
   const file = path.join(tempDirs.make("survivor-update-noop-"), "update.json");
   writeFileSync(file, "Plugin fixture notice\n" + JSON.stringify(report));
@@ -105,7 +102,6 @@ function check(report: Record<string, unknown>) {
   });
 }
 
-// Execute the shell function itself so command settlement and set -e behavior stay under test.
 function checkDoctor(
   report: Record<string, unknown>,
   doctorStatus: number,

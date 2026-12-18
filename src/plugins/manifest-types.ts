@@ -50,7 +50,9 @@ export type PluginDiagnosticCode =
   | "configured-plugin-path-unavailable"
   | "dashboard-declaration-invalid"
   | "explicit-config-plugin-selection"
+  | "plugin-discovery-inspection-failed"
   | "plugin-install-path-missing"
+  | "plugin-manifest-inspection-failed"
   | "plugin-state-migration"
   | "plugin-source-snapshot-invalid"
   | "plugin-verification"
@@ -276,7 +278,12 @@ export type PluginManifestSecretInputContracts = {
   paths: PluginManifestSecretInputPath[];
 };
 
+export type PluginManifestConfigArgvPath =
+  | string
+  | { path: string; normalization: "trim-drop-empty" };
+
 export type PluginManifestConfigContracts = {
+  argvPaths?: PluginManifestConfigArgvPath[];
   compatibilityMigrationPaths?: string[];
   compatibilityRuntimePaths?: string[];
   dangerousFlags?: PluginManifestDangerousConfigFlag[];
@@ -294,6 +301,13 @@ export type PluginManifestTranscriptSource = {
   autoStart?: Partial<
     Record<(typeof TRANSCRIPT_SOURCE_LOCATOR_FIELDS)[number], "optional" | "required">
   >;
+};
+
+export type PluginManifestRecipe = {
+  kind: string;
+  version: number;
+  id: string;
+  spec: Record<string, unknown>;
 };
 
 export type PluginManifestBackupResource = {
@@ -386,6 +400,7 @@ export type PluginManifest = {
   contracts?: PluginManifestContracts;
   decisionModels?: PluginManifestDecisionModel[];
   transcriptSources?: Record<string, PluginManifestTranscriptSource>;
+  recipes?: PluginManifestRecipe[];
   mediaUnderstandingProviderMetadata?: Record<string, MediaUnderstandingProviderMetadata>;
   imageGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;
   videoGenerationProviderMetadata?: Record<string, PluginManifestCapabilityProviderMetadata>;

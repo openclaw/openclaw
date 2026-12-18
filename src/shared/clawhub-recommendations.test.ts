@@ -62,6 +62,12 @@ describe("readClawHubRecommendations", () => {
       { value: [plugin, skill, plugin], expected: [plugin, skill, plugin] },
       { value: [plugin, skill, plugin, skill], expected: [] },
       { value: [{ ...plugin, official: false }], expected: [{ ...plugin, official: false }] },
+      {
+        value: [{ ...plugin, loadOn: "interaction" }],
+        expected: [{ ...plugin, loadOn: "interaction" }],
+      },
+      { value: [{ ...plugin, loadOn: "visible" }], expected: [] },
+      { value: [{ ...skill, loadOn: "interaction" }], expected: [] },
       { value: [{ ...plugin, official: "yes" }], expected: [] },
       { value: [{ ...skill, official: false }], expected: [] },
       { value: [{ ...plugin, extra: true }], expected: [] },

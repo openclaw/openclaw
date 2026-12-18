@@ -16,7 +16,13 @@ import type { Invite, Link, RemovalSummary } from "./types.ts";
 
 type Request = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
-export type CreatedInvite = { email: string; url: string; expiresAt: number; profileId?: string };
+export type CreatedInvite = {
+  inviteId: string;
+  email: string;
+  url: string;
+  expiresAt: number;
+  profileId?: string;
+};
 
 export async function createInvite(
   request: Request,
@@ -50,6 +56,7 @@ export async function createInvite(
   // SAFETY: the Gateway reports rootPub as a formatted ed25519 key; fingerprint rejects anything else.
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
   return {
+    inviteId: invite_id,
     email,
     url: buildInviteLink(link.hostname ?? "", { invite_id, secret, root_fp: rootFp }),
     expiresAt: now + PENDING_REDEMPTION_TTL_SECONDS,

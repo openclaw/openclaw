@@ -101,6 +101,7 @@ import {
 import type { AutoMigrateLegacyStateParams } from "./state-migrations.doctor.types.js";
 import {
   detectLegacyExecApprovals,
+  detectStartupLegacyExecApprovals,
   migrateLegacyExecApprovals,
 } from "./state-migrations.exec-approvals.js";
 import { readSessionStoreJson5 } from "./state-migrations.fs.js";
@@ -110,7 +111,7 @@ import {
   resolveLegacyStateMigrationOwner,
 } from "./state-migrations.legacy-owner.js";
 import {
-  inspectLegacyAgentDir,
+  inspectLegacyAgentDirSource,
   migrateLegacyAgentDir,
   migrateLegacySessions,
 } from "./state-migrations.legacy-sessions.js";
@@ -235,8 +236,10 @@ type LegacyStateDetectionParams = {
   pluginSessionStoreAgentIds?: readonly string[];
   sessionStoreOwnership?: SessionStoreOwnership;
   doctorOnlyStateMigrations?: boolean;
+  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   pluginPlanning?: "enabled" | "deferred";
   artifactPreservingReadOnly?: boolean;
+  skipCorruptAgentStores?: boolean;
   legacySessionSurfaces: PreparedLegacySessionSurfaces;
 };
 
@@ -394,7 +397,7 @@ async function detectLegacyStateMigrationsInReadSnapshot(
                 warning: `Legacy agent source is outside the copied state snapshot: ${source.legacyDir}. Run openclaw doctor --fix on the original installation.`,
               }
             : { status: "empty" as const }
-          : await inspectLegacyAgentDir(source.legacyDir);
+          : await inspectLegacyAgentDirSource(source.legacyDir);
         return { source, inspection, outsideSnapshot };
       }),
   );
@@ -455,13 +458,17 @@ async function detectLegacyStateMigrationsInReadSnapshot(
     doctorOnlyStateMigrations:
       stateSchemaMigrations.length === 0 && params.doctorOnlyStateMigrations === true,
     artifactPreservingReadOnly: params.artifactPreservingReadOnly,
+    skipCorruptAgentStores: params.skipCorruptAgentStores,
   });
   const deviceIdentity = detectLegacyDeviceIdentity({
     stateDir,
     env,
     doctorOnlyStateMigrations: params.doctorOnlyStateMigrations,
   });
-  const execApprovals = detectDoctorOwnedState(detectLegacyExecApprovals);
+  const execApprovals =
+    params.doctorOnlyStateMigrations && params.invocationPurpose === "startup"
+      ? await detectStartupLegacyExecApprovals({ stateDir, env })
+      : detectDoctorOwnedState(detectLegacyExecApprovals);
   const mcpOauth = detectDoctorOwnedState(detectLegacyMcpOAuthStores);
   const meetingTranscripts = await detectLegacyMeetingTranscripts({
     stateDir,
@@ -566,7 +573,13 @@ async function detectLegacyStateMigrationsInReadSnapshot(
       ? []
       : (
           await collectPluginDoctorStateMigrationPlans(
-            { config: pluginConfig, env, stateDir, oauthDir },
+            {
+              config: pluginConfig,
+              env,
+              stateDir,
+              oauthDir,
+              invocationPurpose: params.invocationPurpose,
+            },
             {
               includeDoctorOnly: params.doctorOnlyStateMigrations === true,
               warnings: pluginPlanWarnings,
@@ -687,6 +700,7 @@ async function detectLegacyStateMigrationsInReadSnapshot(
 
   return {
     doctorOnlyStateMigrations: params.doctorOnlyStateMigrations === true,
+    invocationPurpose: params.invocationPurpose,
     targetAgentId,
     targetMainKey,
     targetScope,
@@ -2309,7 +2323,6 @@ async function executeLegacyStateMigrations(
       agentDatabaseTargets,
       agentDatabaseMigrationDiscovery,
       integrityCheck: params.integrityCheck,
-      reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
       inspectedSessionEntryPaths: params.inspectedSessionEntryPaths,
       orphanSessionStores: overrides?.orphanSessionStores,
       pluginSessionStoreAgentIds:
@@ -2327,12 +2340,14 @@ async function executeLegacyStateMigrations(
           cfg: params.cfg,
           sourceConfigBeforeMigrations: params.sourceConfigBeforeMigrations,
           mode,
+          invocationPurpose,
           pluginDoctorConfig: params.pluginDoctorConfig,
           ...(mode === "doctor" ? { pluginSessionStoreAgentIds } : {}),
           sessionStoreOwnership,
           env,
           homedir: params.homedir,
           doctorOnlyStateMigrations: mode === "doctor",
+          skipCorruptAgentStores: params.skipCorruptAgentStores,
           legacySessionSurfaces,
         });
         return {
@@ -2440,7 +2455,7 @@ async function executeLegacyStateMigrations(
   let stateSchemaStep = createStateSchemaMigrationStep({
     stateDir,
     env,
-    mode,
+    mode: invocationPurpose === "startup" ? "automatic" : mode,
     requiredness: "conditional",
     integrityCheck: params.integrityCheck,
   });
@@ -2560,7 +2575,10 @@ async function executeLegacyStateMigrations(
       env,
     });
   }
-  const preparationPreludeSteps = [configMachineStateStep, agentTargetDiscoveryStep];
+  const preparationPreludeSteps =
+    mode === "doctor" && invocationPurpose === "startup"
+      ? [configMachineStateStep]
+      : [configMachineStateStep, agentTargetDiscoveryStep];
   const preparationPreludeSources: MigrationMessages[] = [];
   const preludeReceipts: LegacyStateMigrationStepReceipt[] = [];
   for (const [index, step] of preparationPreludeSteps.entries()) {

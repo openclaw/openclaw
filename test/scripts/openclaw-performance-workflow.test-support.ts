@@ -140,8 +140,6 @@ export function preparePerformanceFixture(root: string, options: PerformanceFixt
   }
   const target = template?.target ?? run(workspace, "rev-parse", "HEAD");
   if (!template && reuseDefault) {
-    // Snapshot complete repositories and their identities before scenario mutation.
-    // Copies own their refs, index and objects; no live process or remote is shared.
     const templateRoot = templateDirs.make(`openclaw-performance-${templateKind}-template-`);
     cpSync(workspace, templateRoot, copyOptions);
     performanceTemplates.set(templateKind, { root: templateRoot, git, target });

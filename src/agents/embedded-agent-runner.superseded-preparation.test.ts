@@ -19,6 +19,7 @@ import { cacheRunnerConfig, providerResponse } from "./embedded-agent-runner.wir
 import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./embedded-agent-runner/run/superseded-runtime-recovery.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
 import { refreshPreparedModelRuntimeSnapshots } from "./prepared-model-runtime.js";
+import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import { writeTempPlugin } from "./test-helpers/temp-plugin-extension-fixtures.js";
 
 const attemptPreparation = vi.hoisted(() => ({
@@ -39,6 +40,7 @@ vi.mock("./embedded-agent-runner/skill-runtime.js", async (importOriginal) => {
 
 const model = "gpt-5.5";
 const profileId = "openai:default";
+const revisionInstruction = "Include the verification result in your answer.";
 
 function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig {
   const next = structuredClone(base);
@@ -53,10 +55,15 @@ function configWithModelName(base: OpenClawConfig, name: string): OpenClawConfig
 async function runWithPublicationDuringPreparation(params: {
   republishEveryPreparation: boolean;
   modelOnlyPrompt?: string;
-  publishDuringInPlaceRetry?: boolean;
+  publishDuringInPlaceRetry?: "silent-error" | "settled-tool" | "revision" | "provider-error";
 }) {
   return await withOpenClawTestState({ label: "superseded-preparation" }, async (state) => {
     await bindSessionMcpRuntimeTestScheduler();
+    if (params.publishDuringInPlaceRetry === "provider-error") {
+      await state.writeJson("agents/main/agent/settings.json", {
+        retry: { provider: { maxRetries: 1 } },
+      });
+    }
     const sessionId = "superseded-preparation";
     await upsertAuthProfileAsync({
       profileId,
@@ -69,6 +76,11 @@ async function runWithPublicationDuringPreparation(params: {
       filename: "index.cjs",
       manifest: { activation: { onStartup: true }, contracts: { tools: ["preparation_probe"] } },
       body: `module.exports = { id: "preparation-proof", register(api) {
+        ${
+          params.publishDuringInPlaceRetry === "revision"
+            ? `api.on("before_agent_finalize", () => { if (!globalThis.openclawPreparationRevisionRuns) { globalThis.openclawPreparationRevisionRuns = 1; return { action: "revise", reason: ${JSON.stringify(revisionInstruction)} }; } });`
+            : ""
+        }
         api.registerTool({ name: "preparation_probe", label: "Preparation probe", description: "Return a synthetic record.", parameters: { type: "object", properties: {} }, execute: async () => { globalThis.openclawPreparationProbeRuns = (globalThis.openclawPreparationProbeRuns ?? 0) + 1; return { content: [{ type: "text", text: "synthetic tool result" }] }; } });
       }};`,
     });
@@ -102,8 +114,12 @@ async function runWithPublicationDuringPreparation(params: {
     await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
     const host = getAiTransportHost();
     const requests: Array<Record<string, unknown>> = [];
-    const probe = globalThis as { openclawPreparationProbeRuns?: number };
+    const probe = globalThis as {
+      openclawPreparationProbeRuns?: number;
+      openclawPreparationRevisionRuns?: number;
+    };
     probe.openclawPreparationProbeRuns = 0;
+    probe.openclawPreparationRevisionRuns = 0;
     const publish = async (label: string) => {
       const next = configWithModelName(config, `GPT publication ${label}`);
       setRuntimeConfigSnapshot(next);
@@ -120,11 +136,26 @@ async function runWithPublicationDuringPreparation(params: {
         assert(isRecord(payload));
         requests.push(payload);
         const turn = requests.length;
-        const retryScript = params.publishDuringInPlaceRetry === true;
-        if (retryScript && turn === 2) {
+        const retryScript = params.publishDuringInPlaceRetry === "settled-tool";
+        if ((retryScript && turn === 2) || params.publishDuringInPlaceRetry === "provider-error") {
           return new Response(
             JSON.stringify({ error: { message: "synthetic overload", type: "server_error" } }),
             { status: 500, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (params.publishDuringInPlaceRetry === "silent-error" && turn === 1) {
+          return new Response(
+            `data: ${JSON.stringify({
+              type: "response.failed",
+              response: {
+                id: "response_1",
+                status: "failed",
+                output: [],
+                error: {},
+                usage: { input_tokens: 100, output_tokens: 0, total_tokens: 100 },
+              },
+            })}\n\ndata: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
           );
         }
         const needsTool = retryScript && !JSON.stringify(payload).includes("function_call_output");
@@ -142,7 +173,7 @@ async function runWithPublicationDuringPreparation(params: {
     let attemptBootstraps = 0;
     attemptPreparation.beforeSkills = async () => {
       attemptBootstraps += 1;
-      if (params.publishDuringInPlaceRetry === true && attemptBootstraps === 2) {
+      if (params.publishDuringInPlaceRetry && attemptBootstraps === 2) {
         await publish("during in-place retry");
       }
     };
@@ -186,7 +217,7 @@ async function runWithPublicationDuringPreparation(params: {
         onExecutionStarted: async () => {
           preparations += 1;
           if (
-            params.publishDuringInPlaceRetry !== true &&
+            !params.publishDuringInPlaceRetry &&
             (preparations === 1 || params.republishEveryPreparation)
           ) {
             await publish(String(preparations));
@@ -210,6 +241,7 @@ async function runWithPublicationDuringPreparation(params: {
       cleanupSessionResources(sessionId);
       clearEmbeddedSessionPromptStates([sessionId]);
       await clearActivePluginRegistry();
+      await resetPreparedModelRuntimeSnapshotsForTest();
     }
   });
 }
@@ -267,18 +299,60 @@ it("resends an unsent model-only prompt instead of continuing from the transcrip
   expect(userTexts(requests[0]).filter((text) => text.includes(prompt))).toHaveLength(1);
 }, 120_000);
 
-it("leaves a superseded in-place retry on the existing path without replaying its tool", async () => {
+it("reprepares a superseded silent-error retry and completes without duplicating the user turn", async () => {
   const { result, error, requests, preparations, attemptBootstraps, toolRuns } =
     await runWithPublicationDuringPreparation({
       republishEveryPreparation: false,
-      publishDuringInPlaceRetry: true,
+      publishDuringInPlaceRetry: "silent-error",
     });
-  expect(attemptBootstraps).toBe(2);
-  expect(toolRuns).toBe(1);
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(result?.payloads).toContainEqual(expect.objectContaining({ text: "Children reported." }));
+  expect(attemptBootstraps).toBe(3);
+  expect(toolRuns).toBe(0);
   expect(requests).toHaveLength(2);
-  expect(preparations).toBe(1);
-  expect(result).toBeUndefined();
-  expect(error).toMatchObject({
-    message: expect.stringContaining("Selected account catalog changed"),
+  expect(preparations).toBe(2);
+  expect(userTexts(requests[1]).filter((text) => text.includes("Children finished."))).toHaveLength(
+    1,
+  );
+}, 120_000);
+
+it("reprepares a superseded in-place retry without replaying its settled tool", async () => {
+  const { result, error, requests, preparations, attemptBootstraps, toolRuns } =
+    await runWithPublicationDuringPreparation({
+      republishEveryPreparation: false,
+      publishDuringInPlaceRetry: "settled-tool",
+    });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(result?.payloads).toContainEqual(expect.objectContaining({ text: "Children reported." }));
+  expect(attemptBootstraps).toBe(3);
+  expect(toolRuns).toBe(1);
+  expect(requests).toHaveLength(3);
+  expect(preparations).toBe(2);
+}, 120_000);
+
+it("preserves a pending finalize revision across a retry preparation supersede", async () => {
+  const { result, error, requests, attemptBootstraps } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    publishDuringInPlaceRetry: "revision",
   });
+  expect(error).toBeUndefined();
+  expect(result?.meta.error).toBeUndefined();
+  expect(JSON.stringify(requests[1])).toContain(revisionInstruction);
+  expect(attemptBootstraps).toBe(3);
+  expect(requests).toHaveLength(2);
+  expect(userTexts(requests[1]).filter((text) => text.includes("Children finished."))).toHaveLength(
+    1,
+  );
+}, 120_000);
+
+it("keeps the one provider retry across a runtime refresh", async () => {
+  const { result, error, requests, preparations } = await runWithPublicationDuringPreparation({
+    republishEveryPreparation: false,
+    publishDuringInPlaceRetry: "provider-error",
+  });
+  expect(preparations).toBe(2);
+  expect(requests).toHaveLength(2);
+  expect(error ?? result?.meta.error).toBeDefined();
 }, 120_000);

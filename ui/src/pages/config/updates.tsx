@@ -64,7 +64,7 @@ import {
 registerEnglishCatalog(registerUpdateActionsEnglish);
 registerEnglishCatalog(registerSettingsEnglish);
 
-const EARLIER_VERSION_DOCS = "https://docs.openclaw.ai/install/updating/rollback-and-recovery";
+const EARLIER_VERSION_DOCS = "https://docs.openclaw.ai/cli/update/repair-and-recovery";
 
 function useCommand<T>(
   props: UpdatesViewProps,
@@ -1007,7 +1007,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               <Icon name="externalLink" />
             </a>
             <a
-              href="https://docs.openclaw.ai/install/update-troubleshooting"
+              href="https://docs.openclaw.ai/cli/update/repair-and-recovery"
               target="_blank"
               rel="noreferrer"
             >

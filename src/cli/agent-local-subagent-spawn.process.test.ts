@@ -1,59 +1,26 @@
 import { randomUUID } from "node:crypto";
-import type { ServerResponse } from "node:http";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
-import {
-  createOpenAiResponsesModelConfig,
-  startOpenAiResponsesModelServer,
-} from "../../test/helpers/openai-responses-model-fixture.js";
-import {
-  writeOpenAiResponsesSse,
-  writeOpenAiResponsesText,
-} from "../../test/helpers/openai-responses-sse.js";
+import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
+import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   readMcpFixtureMessage,
   replyMcpFixtureResult,
   startMcpHttpFixture,
 } from "../agents/agent-bundle-mcp-lifecycle.test-support.js";
-import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
-import { cliRecoveryEntrypoints } from "./cli-entrypoint.test-support.js";
-import { runCliProcessChild } from "./cli-process-child.test-helpers.js";
+import {
+  localAgentModelConfig,
+  runLocalAgent,
+  textReply,
+  toolCall,
+} from "./agent-local-process.test-support.js";
 import { createCliProcessFixture } from "./isolated-process-fixture.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const parentTask = "PARENT-SPAWN-PROBE";
 const childTask = "CHILD-SPAWN-PROBE";
 const childResult = "CHILD-RESULT-323";
-
-function spawnCall(response: ServerResponse) {
-  const id = randomUUID();
-  const item = {
-    type: "function_call",
-    id: `fc_${id}`,
-    call_id: `call_${id}`,
-    name: "dispatch_action",
-    arguments: JSON.stringify({
-      id: "sessions_spawn",
-      args: { task: `${childTask}: reply with 323.`, runtime: "subagent" },
-    }),
-  };
-  writeOpenAiResponsesSse(response, [
-    { type: "response.output_item.added", output_index: 0, item: { ...item, arguments: "" } },
-    { type: "response.output_item.done", output_index: 0, item },
-    {
-      type: "response.completed",
-      response: {
-        id: `resp_${id}`,
-        status: "completed",
-        output: [item],
-        usage: { input_tokens: 10, output_tokens: 10, total_tokens: 20 },
-      },
-    },
-  ]);
-}
 
 it(
   "agent --local spawns a subagent, continues with its result, and exits with an MCP server configured",
@@ -73,18 +40,9 @@ it(
       modelId: "gpt-5.2",
       bindError: "spawn probe provider did not bind",
       onRequest: async (request, response) => {
-        const chunks: Buffer[] = [];
-        for await (const chunk of request) {
-          chunks.push(Buffer.from(chunk));
-        }
-        const body = asRecord(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        const body = asRecord(JSON.parse(await readRequestText(request)));
         const input = JSON.stringify(body.input ?? "");
-        const reply = (text: string) =>
-          writeOpenAiResponsesText(response, {
-            text,
-            messageId: `msg_${randomUUID()}`,
-            responseId: `resp_${randomUUID()}`,
-          });
+        const reply = textReply(response);
         if (input.includes(childTask) && !input.includes(parentTask)) {
           childRequests++;
           reply(childResult);
@@ -96,7 +54,10 @@ it(
         }
         parentRequests++;
         if (parentRequests === 1) {
-          spawnCall(response);
+          toolCall(response, "dispatch_action", {
+            id: "sessions_spawn",
+            args: { task: `${childTask}: reply with 323.`, runtime: "subagent" },
+          });
           return;
         }
         if (!spawnResult && Array.isArray(body.input)) {
@@ -135,42 +96,9 @@ it(
       }
     });
     try {
-      const config = createOpenAiResponsesModelConfig({
-        baseUrl: server.baseUrl,
-        providerId: "openai",
-        modelId: "gpt-5.2",
-        reasoning: false,
-        toolProfile: "full",
-      });
-      config.plugins = { allow: ["openai"] };
+      const config = localAgentModelConfig(root, server.baseUrl, ["openai"]);
       config.mcp = { servers: { probe: { url: `${mcp.url}/mcp`, transport: "streamable-http" } } };
-      config.agents = {
-        ...config.agents,
-        defaults: { ...config.agents?.defaults, workspace: path.join(root, "workspace") },
-        entries: { main: {} },
-      };
-      await fixture.writeConfig(config);
-      const result = await runCliProcessChild({
-        env: fixture.env,
-        nodeArgs: [
-          "--import",
-          path.resolve("scripts/tsx.mjs"),
-          fileURLToPath(resolveRuntimeWorkerUrl(cliRecoveryEntrypoints.cli)),
-          "agent",
-          "--local",
-          "--agent",
-          "main",
-          "--session-id",
-          randomUUID(),
-          "--message",
-          parentTask,
-          "--thinking",
-          "off",
-          "--timeout",
-          "60",
-          "--json",
-        ],
-      });
+      const result = await runLocalAgent(fixture, config, parentTask);
       expect(result, result.stderr).toMatchObject({ code: 0, signal: null });
       expect(spawnResult, result.stderr).toContain("accepted");
       expect(childRequests, result.stderr).toBe(1);
