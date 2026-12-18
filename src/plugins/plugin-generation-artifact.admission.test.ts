@@ -474,6 +474,39 @@ it.each(["npm", "clawhub"] as const)(
   },
 );
 
+it("keeps a correct capture host junction and repairs a missing or redirected one", async () => {
+  await withOpenClawTestState({ label: "capture-host-link" }, async (state) => {
+    await using resources = captureResources();
+    const host = createSdkHost(state.path("host"), "expected");
+    const otherHost = createSdkHost(state.path("other-host"), "unexpected");
+    const plugin = state.path("source");
+    writeTree(plugin, { "index.cjs": "module.exports = 'fixture';" });
+    const artifact = resources.capture(resources.cache(), plugin);
+    const modules = path.join(artifact.boundaryRoot, "node_modules");
+    const link = path.join(modules, "openclaw");
+    const symlink = vi.spyOn(fs, "symlinkSync");
+    try {
+      artifact.linkHost(host);
+      expect(symlink).toHaveBeenCalledExactlyOnceWith(fs.realpathSync(host), link, "junction");
+      if (process.platform !== "win32") {
+        expect(fs.statSync(modules).mode & 0o777).toBe(0o700);
+      }
+      artifact.linkHost(host);
+      expect(symlink).toHaveBeenCalledTimes(1);
+      fs.unlinkSync(link);
+      artifact.linkHost(host);
+      expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
+      fs.unlinkSync(link);
+      fs.symlinkSync(otherHost, link, "junction");
+      artifact.linkHost(host);
+      expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
+      expect(fs.statSync(otherHost).isDirectory()).toBe(true);
+    } finally {
+      symlink.mockRestore();
+    }
+  });
+});
+
 it("readmits a retained native capture after a package swap strands its host link", async () => {
   await withOpenClawTestState({ label: "native-host-package-swap" }, async (state) => {
     await using resources = captureResources();
