@@ -653,9 +653,20 @@ it.each([
     expect(response(client, id)).toMatchObject(permanent ? targetInfos("target-1") : unavailable);
   }
   expect(warn).toHaveBeenCalledTimes(permanent ? 1 : 0);
+  const descriptor = () => bridge.devtoolsTargetDescriptors().find((entry) => entry.tabId === 2);
+  if (permanent) {
+    expect(descriptor()).toMatchObject({ automationBlockedReason: refusal });
+  } else {
+    expect(descriptor()).not.toHaveProperty("automationBlockedReason");
+  }
+  await dispatch(cdp, 4, "Target.setAutoAttach", { autoAttach: true });
+  if (permanent) {
+    expect(descriptor()).toMatchObject({ automationBlockedReason: refusal });
+  }
   refused = false;
   await dispatch(cdp, 3, "Target.getTargets");
   expect(response(client, 3)).toMatchObject(targetInfos("target-1", "target-2"));
+  expect(descriptor()).not.toHaveProperty("automationBlockedReason");
 });
 it.each(["attach", "createTab"])(
   "waits for %s and native detach before closing",

@@ -62,6 +62,16 @@ function mergeOpenedTabSnapshot(
   return merged;
 }
 
+function assertTabAutomationAvailable(tab: BrowserTab): void {
+  if (tab.automationBlockedReason) {
+    throw new Error(
+      `Chrome blocked automation for this shared tab: ${tab.automationBlockedReason}. ` +
+        "Dismiss the interfering extension UI or restriction, then take a fresh snapshot. " +
+        "The interrupted action was not replayed.",
+    );
+  }
+}
+
 export function createProfileSelectionOps({
   profile,
   runtime,
@@ -178,6 +188,7 @@ export function createProfileSelectionOps({
     if (!chosen) {
       throw new BrowserTabNotFoundError({ input: targetId ?? stickyTargetId });
     }
+    assertTabAutomationAvailable(chosen);
     if (
       !isOperatorOnlyBrowserPageUrl(chosen.url) &&
       !(options?.preserveWarmup && getProfileLifecycle(runtime).addressWarmupOnly)
@@ -189,7 +200,9 @@ export function createProfileSelectionOps({
 
   const resolveTabOrThrow = async (targetId: string, options?: BrowserTabTargetOptions) => {
     const tabs = await listTabs(options);
-    return resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    const tab = resolveBrowserTabOrThrow(targetId, tabs, options?.exactTargetId);
+    assertTabAutomationAvailable(tab);
+    return tab;
   };
 
   const assertTabClosed = async (

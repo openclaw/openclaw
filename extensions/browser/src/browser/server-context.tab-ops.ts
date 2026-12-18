@@ -86,6 +86,7 @@ type CdpTarget = {
 
 type ExtensionCdpTarget = CdpTarget & {
   tabId?: unknown;
+  automationBlockedReason?: string;
 };
 
 function normalizeWsUrl(raw: string | undefined, cdpBaseUrl: string): string | undefined {
@@ -171,7 +172,7 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
             : {}),
           ...(options?.signal ? { signal: options.signal } : {}),
         });
-        const webExtensionTabIds =
+        const extensionTargets =
           profile.driver === "extension"
             ? await fetchJson<ExtensionCdpTarget[]>(
                 appendCdpPath(cdpHttpBase, "/json/list"),
@@ -179,39 +180,48 @@ export function createProfileTabOps({ profile, state, runtime }: TabOpsDeps): Pr
                 options?.signal ? { signal: options.signal } : undefined,
                 cdpPolicy,
               )
-                .then(
-                  (targets) =>
-                    new Map(
-                      targets.flatMap((target) =>
-                        typeof target.id === "string" &&
-                        typeof target.tabId === "number" &&
-                        Number.isSafeInteger(target.tabId) &&
-                        target.tabId >= 0
-                          ? [[target.id, target.tabId] as const]
-                          : [],
-                      ),
-                    ),
-                )
-                .catch(() => {
-                  options?.signal?.throwIfAborted();
-                  return new Map<string, number>();
-                })
+            : [];
+        const descriptorsById = new Map(
+          extensionTargets.flatMap((target) => (target.id ? [[target.id, target] as const] : [])),
+        );
+        const nativeTabId = (target: ExtensionCdpTarget | undefined) =>
+          typeof target?.tabId === "number" &&
+          Number.isSafeInteger(target.tabId) &&
+          target.tabId >= 0
+            ? target.tabId
             : undefined;
-        return pages
-          .filter((p) => isSelectableCdpBrowserTarget(p, options))
-          .map((p) => {
-            const webExtensionTabId = webExtensionTabIds?.get(p.targetId);
-            const tab: BrowserTab = {
-              targetId: p.targetId,
-              title: p.title,
-              url: p.url,
-              type: p.type,
-            };
-            if (webExtensionTabId !== undefined) {
-              tab.webExtensionTabId = webExtensionTabId;
-            }
-            return tab;
+        const tabs: BrowserTab[] = [];
+        for (const page of pages) {
+          if (
+            !isSelectableCdpBrowserTarget(page, options) ||
+            descriptorsById.get(page.targetId)?.automationBlockedReason
+          ) {
+            continue;
+          }
+          const webExtensionTabId = nativeTabId(descriptorsById.get(page.targetId));
+          tabs.push({
+            targetId: page.targetId,
+            title: page.title,
+            url: page.url,
+            type: page.type,
+            ...(webExtensionTabId !== undefined ? { webExtensionTabId } : {}),
           });
+        }
+        for (const [targetId, target] of descriptorsById) {
+          if (!target.automationBlockedReason || !isSelectableCdpBrowserTarget(target, options)) {
+            continue;
+          }
+          const webExtensionTabId = nativeTabId(target);
+          tabs.push({
+            targetId,
+            title: target.title ?? "",
+            url: target.url ?? "",
+            type: target.type,
+            ...(webExtensionTabId !== undefined ? { webExtensionTabId } : {}),
+            automationBlockedReason: target.automationBlockedReason,
+          });
+        }
+        return tabs;
       }
     }
 

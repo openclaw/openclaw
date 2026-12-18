@@ -467,4 +467,96 @@ describe("browser extension profile tab ops", () => {
     );
     expect(fetchSignal?.aborted).toBe(true);
   });
+
+  it.each([
+    {
+      failure: "request timeout",
+      fetch: async () => {
+        throw new DOMException("operation timed out", "AbortError");
+      },
+      expected: /operation timed out/,
+    },
+    {
+      failure: "HTTP failure",
+      fetch: async () => new Response(null, { status: 502 }),
+      expected: /HTTP 502/,
+    },
+    {
+      failure: "response read failure",
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error("extension inventory read failed"));
+            },
+          }),
+        ),
+      expected: /extension inventory read failed/,
+    },
+  ])(
+    "fails tab listing when required extension inventory has a $failure",
+    async ({ fetch, expected }) => {
+      mockExtensionPage();
+      globalThis.fetch = vi.fn(fetch);
+
+      await expect(createExtensionProfile().listTabs()).rejects.toThrow(expected);
+    },
+  );
 });
+
+it.each(["not published", "stale Playwright page"] as const)(
+  "keeps a protected extension tab visible and rejects control: %s",
+  async (publication) => {
+    const blockedId = publication === "not published" ? "tab-42" : "TARGET-42";
+    mockExtensionPage(publication === "not published" ? ["TARGET-41"] : ["TARGET-41", blockedId]);
+    const reason = "Cannot access a chrome-extension:// URL of different extension";
+    globalThis.fetch = vi.fn(async () =>
+      Response.json([
+        {
+          id: "TARGET-41",
+          tabId: 41,
+          title: "Healthy",
+          url: "https://example.com/login",
+          type: "page",
+        },
+        {
+          id: blockedId,
+          tabId: 42,
+          title: "Blocked",
+          url: "https://example.com/form",
+          type: "page",
+          automationBlockedReason: reason,
+        },
+        {
+          id: "tab-43",
+          tabId: 43,
+          title: "Unresolved",
+          url: "https://example.com/other",
+          type: "page",
+        },
+      ]),
+    );
+    const profile = createExtensionProfile();
+    const tabs = await profile.listTabs();
+    expect(tabs).toHaveLength(2);
+    const healthyTab = expectDefined(tabs[0], "healthy extension tab");
+    const blockedTab = expectDefined(tabs[1], "blocked extension tab");
+    expect(blockedTab).toMatchObject({
+      targetId: blockedId,
+      webExtensionTabId: 42,
+      automationBlockedReason: reason,
+    });
+    await expect(profile.ensureTabAvailable(blockedTab.tabId)).rejects.toThrow(
+      /Chrome blocked automation.*different extension/,
+    );
+    await expect(profile.focusTab(blockedTab.targetId)).rejects.toThrow(
+      /Chrome blocked automation/,
+    );
+    await expect(profile.closeTab(blockedTab.targetId)).rejects.toThrow(
+      /Chrome blocked automation/,
+    );
+    await expect(profile.ensureTabAvailable(healthyTab.tabId)).resolves.toMatchObject({
+      targetId: "TARGET-41",
+    });
+  },
+);

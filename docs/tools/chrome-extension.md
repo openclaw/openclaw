@@ -567,14 +567,17 @@ invalidate another client's snapshot refs. This is not an isolated browser per
 client or complete isolation of every CDP domain and competing client policy.
 A complete tab-list request returns an error when native targets cannot yet be
 matched to Playwright pages, rather than reporting a partial list as complete.
-Pages that Chrome permanently refuses to debug, such as the Chrome Web Store
-or tabs Chrome reports as "Cannot attach to this target.", are excluded from
-this list. An updated extension also uses this refusal for tabs containing a
-protected OpenClaw extension frame, so existing Gateways can keep listing healthy
-tabs during a staggered upgrade. The Gateway warns the first time it skips a tab
-for a given refusal, then retries on each listing without repeating the same warning. Ordinary tabs
-remain available. Transient attachment failures still fail the complete request. Inventory handling is Gateway-side;
-the protected-extension-frame denial requires an updated Chrome extension.
+Pages that Chrome permanently refuses to debug stay out of the attachable CDP
+target list. The browser tab list still shows eligible shared tabs with the
+exact `automationBlockedReason`. Trying to control one reports the refusal.
+Dismiss the interfering extension UI or restriction, then take a fresh snapshot.
+Interrupted actions aren't replayed. Successful reattachment clears the reason.
+The Gateway warns once per unchanged refusal and still fails complete listing
+on transient attachment or inventory request failures.
+
+An updated Chrome extension also reports a refusal when an ordinary web page
+contains a protected OpenClaw extension frame. Existing Gateways can continue
+listing healthy tabs during a staggered upgrade.
 
 If the extension connection drops, its debugger attachments retire before the
 replacement connection reattaches. An uncertain native Fetch operation also

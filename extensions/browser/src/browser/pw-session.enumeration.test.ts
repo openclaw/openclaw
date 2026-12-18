@@ -420,6 +420,54 @@ describe("pw-session page enumeration", () => {
     },
   );
 
+  it("reconciles a target retired between native discovery and Page enumeration", async () => {
+    vi.useFakeTimers();
+    const fixture = makePageEnumerationBrowser(
+      ["A", "B"].map((targetId) => ({
+        targetId,
+        title: `projected:${targetId}`,
+        url: "https://same.example/",
+        readTargetInfo: async () => {
+          if (targetId === "B") {
+            throw new Error("Target metadata unavailable");
+          }
+          return {
+            targetInfo: {
+              targetId,
+              title: `projected:${targetId}`,
+            },
+          };
+        },
+      })),
+    );
+    const inventoryRead = vi.fn(async () => ({
+      targetInfos: [
+        {
+          targetId: "A",
+          type: "page",
+          title: "native title",
+          url: "https://native.example/",
+        },
+        { targetId: "WORKER", type: "service_worker" },
+      ],
+    }));
+    const detach = installInventory(fixture, inventoryRead);
+    connectOverCdpSpy.mockResolvedValue(fixture.browser);
+    await expect(
+      listPagesViaPlaywright({
+        cdpPolicy: {},
+        cdpUrl,
+        requireCompleteTargetList: true,
+        timeoutMs: 100,
+      }),
+    ).resolves.toEqual([
+      { targetId: "A", title: "projected:A", url: "https://same.example/", type: "page" },
+    ]);
+    expect(inventoryRead).toHaveBeenCalledOnce();
+    expect(detach).toHaveBeenCalledOnce();
+    expectObservedConnection(fixture);
+  });
+
   it.each(["abort", "disconnect"] as const)("releases a publication wait on %s", async (stop) => {
     const specs = [tab("A", "A", "https://a.example/")];
     const fixture = makePageEnumerationBrowser(specs);

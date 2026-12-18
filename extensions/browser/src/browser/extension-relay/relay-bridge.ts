@@ -46,8 +46,15 @@ type PendingExtensionCommand = {
   timer: NodeJS.Timeout;
 };
 
+type RelayTabDescriptor = RelayTabInfo & {
+  id: string;
+  type: string;
+  automationBlockedReason?: string;
+};
+
 type TabState = {
   info: RelayTabInfo;
+  automationBlockedReason?: string;
   lastWarnedRefusal?: PageRefusal;
   claimants: Set<{ client: CdpClientState }>;
   target?: { id: string; sessionId?: string };
@@ -138,15 +145,21 @@ export class ExtensionRelayBridge {
     );
   }
 
-  devtoolsTargetDescriptors(): Array<RelayTabInfo & { id: string; type: string }> {
-    return [...this.tabs.values()].map((tab) => ({
-      tabId: tab.info.tabId,
-      url: tab.info.url,
-      title: tab.info.title,
-      active: tab.info.active,
-      id: tab.target?.id ?? `tab-${tab.info.tabId}`,
-      type: "page",
-    }));
+  devtoolsTargetDescriptors(): RelayTabDescriptor[] {
+    return [...this.tabs.values()].map((tab) => {
+      const descriptor: RelayTabDescriptor = {
+        tabId: tab.info.tabId,
+        url: tab.info.url,
+        title: tab.info.title,
+        active: tab.info.active,
+        id: tab.target?.id ?? `tab-${tab.info.tabId}`,
+        type: "page",
+      };
+      if (tab.automationBlockedReason) {
+        descriptor.automationBlockedReason = tab.automationBlockedReason;
+      }
+      return descriptor;
+    });
   }
 
   get cdpClientCount(): number {
@@ -302,6 +315,7 @@ export class ExtensionRelayBridge {
       tab.retiring = undefined;
       tab.target = undefined;
       tab.lastWarnedRefusal = undefined;
+      tab.automationBlockedReason = undefined;
     }
   }
 
@@ -381,6 +395,9 @@ export class ExtensionRelayBridge {
       const existing = this.tabs.get(info.tabId);
       const shouldAttach = !existing || existing.restoreAttachment;
       if (existing) {
+        if (existing.info.url !== info.url) {
+          existing.automationBlockedReason = undefined;
+        }
         existing.info = info;
       } else {
         this.tabs.set(info.tabId, { info, claimants: new Set(), restoreAttachment: false });
@@ -468,11 +485,26 @@ export class ExtensionRelayBridge {
     if (tab.attaching) {
       return await tab.attaching;
     }
+    const attachmentUrl = tab.info.url;
     const attachment =
       createdTargetId !== undefined
         ? Promise.resolve({ targetId: createdTargetId })
         : this.callExtension({ type: "attach", tabId });
-    const attaching = attachment.then(async (response) => {
+    const observeRefusal = (error: unknown): never => {
+      if (
+        this.extension === extension &&
+        this.tabs.get(tabId) === tab &&
+        tab.attaching === attaching &&
+        tab.info.url === attachmentUrl
+      ) {
+        const refusal = classifyPageRefusal(error, attachmentUrl);
+        if (refusal) {
+          tab.automationBlockedReason = refusal.reason;
+        }
+      }
+      throw error;
+    };
+    const attaching = attachment.catch(observeRefusal).then(async (response) => {
       const result = asOptionalRecord(response);
       const targetId = result?.targetId;
       if (typeof targetId !== "string" || !targetId) {
@@ -519,6 +551,7 @@ export class ExtensionRelayBridge {
         },
       );
       current.restoreAttachment = false;
+      current.automationBlockedReason = undefined;
       await this.callExtension({
         type: "cdp",
         tabId,

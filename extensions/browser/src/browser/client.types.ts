@@ -116,6 +116,7 @@ export type BrowserTab = {
   targetId: string;
   tabId?: string;
   webExtensionTabId?: number;
+  automationBlockedReason?: string;
   label?: string;
   title: string;
   url: string;
