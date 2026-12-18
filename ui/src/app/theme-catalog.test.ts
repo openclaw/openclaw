@@ -145,7 +145,7 @@ it.each([
 );
 
 it("applies routed profile updates and plugin hot reloads, restoring an unavailable selection", async () => {
-  const { gateway, current, clients } = createGatewayStoreTestStore();
+  const { gateway, current, clients } = createGatewayStoreTestStore({ settings: loadSettings() });
   const favicon = document.createElement("link");
   favicon.id = "openclaw-favicon-svg";
   favicon.rel = "icon";
