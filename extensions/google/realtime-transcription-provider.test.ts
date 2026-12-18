@@ -144,10 +144,13 @@ it("delivers each final segment even without voice activity events", () => {
   expect(onTranscript.mock.calls).toEqual([["Yes."], ["Yes."]]);
 });
 
-it("does not promote a partial transcript on reconnect", () => {
-  const { options, transport, onTranscript, receive } = createScenario();
+it("reports an interrupted utterance once on reconnect without promoting a partial", () => {
+  const { options, transport, onTranscript, onError, receive } = createScenario();
   receive(interim("Allume la"));
   options.onOpen?.(transport);
+  expect(onError).toHaveBeenCalledOnce();
+  options.onOpen?.(transport);
+  expect(onError).toHaveBeenCalledOnce();
   expect(onTranscript).not.toHaveBeenCalled();
 });
 

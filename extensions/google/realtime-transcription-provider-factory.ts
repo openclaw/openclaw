@@ -100,7 +100,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
           pendingUtterances = 0;
           req.onError?.(
             new Error(
-              "Google did not confirm all speech before closing. Retry the missing segment.",
+              "Google did not confirm all speech before the connection ended. Retry the missing segment.",
             ),
           );
         }
@@ -170,7 +170,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
         headers: async () => {
           if (model !== GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL) {
             throw new Error(
-              `Google streaming transcription requires ${GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL}. Set streaming.providers.google.model or remove the override.`,
+              `Google streaming transcription requires ${GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL}. Correct or omit the requested model override.`,
             );
           }
           const apiKey =
@@ -192,7 +192,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
         connectClosedBeforeReadyMessage: "Gemini Live transcription connection closed before ready",
         reconnectLimitMessage: "Gemini Live transcription reconnect limit reached",
         onOpen: (transport) => {
-          pendingUtterances = 0;
+          reportUnconfirmedSpeech();
           transport.sendJson({ setup: { model: `models/${model}`, inputAudioTranscription: {} } });
         },
         sendAudio: (audio, transport) => {
