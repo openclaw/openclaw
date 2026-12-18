@@ -8,7 +8,7 @@ title: "Codex approval and sandbox modes"
 sidebarTitle: "Approval and sandbox"
 ---
 
-The approval and sandbox posture of a Codex turn, and where native execution runs. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+The approval and sandbox posture of a Codex turn, and where native execution runs. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 For native plugin/app tools, also follow the
 [app approval decision order](/plugins/codex-native-plugins#approval-decision-order).

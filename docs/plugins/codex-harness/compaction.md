@@ -7,7 +7,7 @@ title: "Codex compaction and transcript mirror"
 sidebarTitle: "Compaction and mirror"
 ---
 
-Who owns compaction on a Codex turn, and what the OpenClaw transcript mirror keeps. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+Who owns compaction on a Codex turn, and what the OpenClaw transcript mirror keeps. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Compaction and transcript mirror
 

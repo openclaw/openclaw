@@ -7,7 +7,7 @@ title: "Codex sandbox process streaming"
 sidebarTitle: "Sandbox streaming"
 ---
 
-Opt-in streaming for sandboxed native execution, and how node-backed remote exec differs from it. Part of the [Codex harness runtime](/plugins/codex-harness-runtime) guide; [Where each section moved](/plugins/codex-harness-runtime#where-each-section-moved) lists every section.
+Opt-in streaming for sandboxed native execution, and how node-backed remote exec differs from it. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Experimental sandbox process streaming
 
@@ -23,7 +23,7 @@ Interactive commands receive a real terminal. Ctrl-C interrupts both interactive
 and noninteractive native commands. Closing the exec-server connection cancels its
 outstanding HTTP requests and waits for cleanup before releasing the sandbox lease.
 
-See [Sandboxed native execution](/plugins/codex-harness-reference#sandboxed-native-execution)
+See [Sandboxed native execution](/plugins/codex-harness/approval-and-sandbox#sandboxed-native-execution)
 for configuration and local-only transport restrictions.
 
 Node-backed `remote-exec`, whether on a paired device or the same Crabbox cloud

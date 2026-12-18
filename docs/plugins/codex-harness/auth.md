@@ -8,7 +8,7 @@ title: "Codex auth and environment isolation"
 sidebarTitle: "Auth and isolation"
 ---
 
-Which credential a Codex turn uses, and what the app-server child process inherits. Part of the [Codex harness reference](/plugins/codex-harness-reference); [Where each section moved](/plugins/codex-harness-reference#where-each-section-moved) lists every section.
+Which credential a Codex turn uses, and what the app-server child process inherits. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Auth and environment isolation
 
@@ -95,7 +95,7 @@ through Codex Sessions uses its private supervision connection instead, which
 preserves the native connection's auth and provider configuration for the
 primary branch and future resumes. If that supervised turn finishes tool work
 without a final answer, OpenClaw does not borrow host credentials to generate
-one. It delivers the [settled-tool fallback](/plugins/codex-harness-runtime#final-answers-after-settled-tool-work)
+one. It delivers the [settled-tool fallback](/plugins/codex-harness/replies#final-answers-after-settled-tool-work)
 without repeating completed actions.
 
 In a model-locked supervised Chat, `codex_threads` cannot attach a different
