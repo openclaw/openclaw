@@ -117,7 +117,7 @@ export function buildCronSelfDescription(params: {
   nextCheckEnabled: boolean;
 }): string {
   const inspection =
-    "Inspect or remove only the current automation. Actions: status; list [includeDisabled] (enabled only by default); get/remove jobId; runs jobId [limit,offset,runId] reads this job's recorded outcomes and delivery receipts (status, channel/target, message IDs when recorded), including deliveries through another account. This grants no channel-history access. Use get with the current job ID to inspect its saved state. To stop a finished job, remove it; creating/updating/running jobs and waking sessions are unavailable. Return the task result; the scheduler owns delivery.";
+    "Only the current automation is available. Actions: status; list [includeDisabled] (enabled only by default); get/remove jobId; runs jobId [limit,offset,runId] reads this job's recorded outcomes and delivery receipts (status, channel/target, message IDs when recorded), including deliveries through another account. This grants no channel-history access. Use get with the current job ID to inspect its saved state. Use remove only to permanently stop future runs. Creating, editing or running jobs and waking sessions are unavailable. Return the task result as your final reply. The scheduler handles delivery and one-shot cleanup.";
   if (!params.activeRun) {
     return inspection;
   }
