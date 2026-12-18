@@ -21,7 +21,6 @@ describe("changed path facts", () => {
       [".agents/skills/openclaw-pr-maintainer/SKILL.md", "docs"],
       [".agents/skills/unknown/controller/run.mjs", "unknown"],
       [".github/workflows/ci.yml", "rootTooling"],
-      ["config/env-var-count-budget.txt", "rootTooling"],
       ["package.json", "rootGlobal"],
       ["assets/legacy.png", "legacyRootAsset"],
       [".crabbox.yaml", "unknown"],

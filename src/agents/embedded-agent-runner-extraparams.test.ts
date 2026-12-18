@@ -481,6 +481,44 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.parallel_tool_calls).toBe(expected);
   });
 
+  it("isolates request params for two declared sibling IDs", () => {
+    const baseUrl = "https://lab.invalid/v1";
+    const api = "openai-completions";
+    const models = ["vision", "lab/vision"].map((id) =>
+      makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: "lab",
+        api,
+        baseUrl,
+      }),
+    );
+    const cfg = {
+      models: { providers: { lab: { api, baseUrl, models } } },
+      agents: {
+        defaults: {
+          models: {
+            "lab/vision": { params: { parallel_tool_calls: true } },
+            "lab/lab/vision": { params: { parallel_tool_calls: false } },
+          },
+        },
+      },
+    };
+    const read = (config: Parameters<typeof runParallelToolCallsPayloadMutationCase>[0]["cfg"]) =>
+      models.map(
+        (model) =>
+          runParallelToolCallsPayloadMutationCase({ cfg: config, model }).parallel_tool_calls,
+      );
+    expect(read(cfg)).toEqual([true, false]);
+    expect(
+      read({
+        ...cfg,
+        agents: {
+          defaults: { models: { "lab/vision": cfg.agents.defaults.models["lab/vision"] } },
+        },
+      }),
+    ).toEqual([true, undefined]);
+  });
+
   function createGoogleCompletionsModel(): Model<"openai-completions"> {
     return {
       api: "openai-completions",
