@@ -275,8 +275,8 @@ export function collectTestObservations(
             remainingEdges -= edges;
             dependency = {
               dependencies: [
-                ...(sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
                 ...native.toSorted((a, b) => a.localeCompare(b)),
+                ...(sortedInputs ??= [...projection.inputs].toSorted((a, b) => a.localeCompare(b))),
               ],
               dependencyReason: undefined,
             };

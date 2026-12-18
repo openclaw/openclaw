@@ -531,10 +531,10 @@ describe("CI observation export", () => {
             expect(row.dependencies).toEqual(
               projected
                 ? [
-                    ...modules.toSorted((a, b) => a.localeCompare(b)),
                     ...[row.file, ...(distinctNative ? [`src/z/native-${index}.ts`] : [])].toSorted(
                       (a, b) => a.localeCompare(b),
                     ),
+                    ...modules.toSorted((a, b) => a.localeCompare(b)),
                   ]
                 : [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
             );
@@ -985,8 +985,8 @@ export function compactTestObservations(observations) {
         complete: true,
         outcome: "passed",
         dependencies: [
-          ...new Set(projection.inputs.toSorted((a, b) => a.localeCompare(b))),
           ...[file.file, "src/é.ts"].toSorted((a, b) => a.localeCompare(b)),
+          ...new Set(projection.inputs.toSorted((a, b) => a.localeCompare(b))),
         ],
         dependencyReason: undefined,
       });
