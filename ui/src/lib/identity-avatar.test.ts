@@ -21,6 +21,29 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("resolveAvatar", () => {
+  it("uses a linked display portrait without promoting the observation identity", () => {
+    const identity = {
+      type: "observation" as const,
+      id: "person",
+      pluginId: "telegram",
+      accountId: "default",
+      senderKind: "human" as const,
+    };
+    const sender = {
+      identity,
+      id: "person",
+      name: "Person",
+      profileAvatarUrl: "/api/users/person/avatar",
+    };
+    expect(resolveAvatar(sender).kind).toBe("initials");
+    expect(resolveAvatar({ ...sender, displayProfileId: "person" })).toEqual({
+      kind: "profile",
+      url: "/api/users/person/avatar",
+    });
+  });
+});
+
 describe("resolveAvatar profile URL origin restriction", () => {
   it("rejects backslash and control-character parser bypasses", () => {
     for (const url of [
