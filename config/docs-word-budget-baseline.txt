@@ -33,7 +33,7 @@ docs/ci/scope-and-routing/selection.md	82
 docs/cli/acp.md	31
 docs/cli/agent.md	71
 docs/cli/agents.md	38
-docs/cli/backup.md	106
+docs/cli/backup.md	33
 docs/cli/browser.md	42
 docs/cli/channels.md	40
 docs/cli/config.md	55
