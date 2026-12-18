@@ -11,14 +11,9 @@ struct PostUpdateBundledRuntimeTests {
     {
         let home = try makeTempDirForTests()
         defer { try? FileManager.default.removeItem(at: home) }
-        let wrapper = URL(fileURLWithPath: CLIInstaller.managedExecutableLocation())
-            .deletingLastPathComponent().appendingPathComponent("custom-host-\(UUID().uuidString).sh")
-        try FileManager.default.createDirectory(
-            at: wrapper.deletingLastPathComponent(),
-            withIntermediateDirectories: true)
-        try "#!/bin/sh\nexec /fixture/runtime-2026.10.4/node /fixture/openclaw.mjs node run\n"
-            .write(to: wrapper, atomically: false, encoding: .utf8)
-        defer { try? FileManager.default.removeItem(at: wrapper) }
+        // The managed launcher proves ownership, but its bare invocation has no
+        // reconstructable Node/Bun prefix. Keep this distinct from an operator wrapper.
+        let managedExecutable = URL(fileURLWithPath: CLIInstaller.managedExecutableLocation())
         let plist = connectionMode == .remote
             ? home.appendingPathComponent("Library/LaunchAgents/\(nodeLaunchdLabel).plist")
             : GatewayLaunchAgentManager.plistURL(homeDirectory: home, profile: .current)
@@ -26,7 +21,7 @@ struct PostUpdateBundledRuntimeTests {
             at: plist.deletingLastPathComponent(),
             withIntermediateDirectories: true)
         try PropertyListSerialization.data(
-            fromPropertyList: ["ProgramArguments": [wrapper.path]],
+            fromPropertyList: ["ProgramArguments": [managedExecutable.path]],
             format: .xml,
             options: 0).write(to: plist)
         try await TestIsolation.withIsolatedState(
@@ -39,6 +34,9 @@ struct PostUpdateBundledRuntimeTests {
             let receipt = PostAppUpdateReceiptStore.setGatewayUpdateIncomplete(previouslyIncomplete, receipt: recorded)
             var context = try PostUpdateController.captureRuntimeContext(
                 connectionMode: connectionMode, bundledApp: true, usesSeededGateway: false)
+            #expect(context.hasService)
+            #expect(context.ownsManagedRuntime)
+            #expect(context.installedCLI == nil)
             context.localCompanionVerified = true
             let resolution = await PostUpdateController.resolveGatewayAction(context: context, receipt: receipt) {
                 Issue.record("An uninspectable service must not probe a different runtime")
@@ -59,7 +57,7 @@ struct PostUpdateBundledRuntimeTests {
             #expect(controller.model.phase == .failed)
             let pending = try #require(PostAppUpdateReceiptStore.pending(currentVersion: receipt.toVersion))
             #expect(pending.coreUpdate == .complete)
-            #expect(LaunchAgentPlist.snapshot(url: plist)?.programArguments == [wrapper.path])
+            #expect(LaunchAgentPlist.snapshot(url: plist)?.programArguments == [managedExecutable.path])
             if connectionMode == .remote {
                 #expect(controller.model.title == "Finishing your OpenClaw update")
                 #expect(controller.model.message == "The Mac node could not be checked.")
@@ -68,8 +66,8 @@ struct PostUpdateBundledRuntimeTests {
                 #expect(!pending.gatewayUpdateIncomplete)
 
                 let prefix = [
-                    wrapper.deletingLastPathComponent().appendingPathComponent("node").path,
-                    wrapper.deletingLastPathComponent().appendingPathComponent("openclaw.mjs").path,
+                    managedExecutable.deletingLastPathComponent().appendingPathComponent("node").path,
+                    managedExecutable.deletingLastPathComponent().appendingPathComponent("openclaw.mjs").path,
                 ]
                 try PropertyListSerialization.data(
                     fromPropertyList: ["ProgramArguments": prefix + ["node", "run"]],

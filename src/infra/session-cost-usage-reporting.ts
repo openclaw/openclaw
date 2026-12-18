@@ -4,7 +4,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import {
-  isPrimarySessionTranscriptFileName,
   isSessionArchiveArtifactName,
   parseSessionArchiveTimestamp,
 } from "../config/sessions/artifacts.js";
@@ -107,35 +106,11 @@ export async function discoverAllSessions(params: {
     throw new Error("Usage worker returned an invalid session inventory");
   }
 
-  const discovered = new Map<string, DiscoveredSession>();
-
-  for (const file of result.files) {
-    const { sourcePath: sessionFile, sessionId } = file;
-    if (!sessionId) {
-      continue;
-    }
-    const isPrimaryTranscript =
-      file.kind === "sqlite" || isPrimarySessionTranscriptFileName(path.basename(sessionFile));
-
-    const existing = discovered.get(sessionId);
-    const existingIsPrimary = existing
-      ? isPrimarySessionTranscriptFileName(path.basename(existing.sessionFile))
-      : false;
-    const shouldReplace =
-      !existing ||
-      (isPrimaryTranscript && !existingIsPrimary) ||
-      (isPrimaryTranscript === existingIsPrimary && file.mtimeMs >= existing.mtime);
-
-    if (shouldReplace) {
-      discovered.set(sessionId, {
-        sessionId,
-        sessionFile,
-        mtime: file.mtimeMs,
-      });
-    }
-  }
-
-  return Array.from(discovered.values()).toSorted((a, b) => b.mtime - a.mtime);
+  return result.files
+    .flatMap(({ sessionId, sourcePath, mtimeMs }) =>
+      sessionId ? [{ sessionId, sessionFile: sourcePath, mtime: mtimeMs }] : [],
+    )
+    .toSorted((a, b) => b.mtime - a.mtime);
 }
 
 export async function loadSessionCostSummary(params: {

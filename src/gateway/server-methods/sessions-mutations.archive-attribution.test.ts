@@ -118,6 +118,69 @@ it.aroundEach((runTest) =>
     await runTest();
   }),
 );
+it("rejects a cycle and a stale drag out after another client moves the chat", async () => {
+  const key = "agent:main:dashboard:source",
+    parent = "agent:main:dashboard:target",
+    child = "agent:main:dashboard:child";
+  await seedSession(key);
+  await seedSession(parent);
+  await seedSession(child, { parentSessionKey: key });
+  const move = await invokePatchSession({
+    ...organizationTarget(key),
+    sidebarParentKey: parent,
+    expectedSidebarParentKey: null,
+  });
+  expect(move[0]?.[0]).toBe(true);
+  expectChanged(
+    await invokePatchSession({ ...organizationTarget(parent), sidebarParentKey: child }),
+  );
+  expectChanged(
+    await invokePatchSession({
+      ...organizationTarget(key),
+      expectedSidebarParentKey: null,
+      sidebarRoot: true,
+    }),
+  );
+  expect(readSession(key)?.$sidebarParentKey).toBe(parent);
+  expect(readSession(parent)?.$sidebarParentKey).toBeUndefined();
+});
+
+it("rejects stale category-only filing per target until the moved chat is promoted", async () => {
+  const key = "agent:main:dashboard:moved";
+  const parent = "agent:main:dashboard:parent";
+  const root = "agent:main:dashboard:root";
+  await seedSession(key);
+  await seedSession(parent);
+  await seedSession(root);
+  const target = { key, expectedSessionId: key };
+  const patch = { category: "Projects" };
+  expect((await invokePatchSession({ ...target, sidebarParentKey: parent }))[0]?.[0]).toBe(true);
+  expect((await invokePatchSession({ ...target, ...patch }))[0]?.[0]).toBe(false);
+  const batch = await invokePatchSession(
+    { targets: [target, { key: root, expectedSessionId: root }], patch },
+    client(),
+    "sessions.patchMany",
+  );
+  expect(batch[0]?.[1]).toMatchObject({
+    outcomes: [
+      { key, ok: false },
+      { key: root, ok: true },
+    ],
+  });
+  expect(readSession(key)?.category).toBeUndefined();
+  expect(readSession(key)?.$sidebarParentKey).toBe(parent);
+  expect(readSession(root)?.category).toBe(patch.category);
+  const retry = await invokePatchSession({
+    ...target,
+    ...patch,
+    sidebarRoot: true,
+    expectedSidebarParentKey: parent,
+  });
+  expect(retry[0]?.[0]).toBe(true);
+  expect(readSession(key)?.category).toBe(patch.category);
+  expect(readSession(key)?.$sidebarParentKey).toBeUndefined();
+});
+
 it("drains an archive behind an unrelated writer, then commits after that writer settles", async ({
   signal,
 }) => {
@@ -525,4 +588,55 @@ it("archives through an alias with attribution", async () => {
   } finally {
     projection.dispose();
   }
+});
+
+it("rejects a cycle when clearing promotion would restore a moved descendant", async () => {
+  const a = "agent:main:dashboard:a",
+    b = "agent:main:dashboard:b";
+  await seedSession(a);
+  await seedSession(b, { parentSessionKey: a, sidebarRoot: true });
+  expect(
+    (await invokePatchSession({ key: a, expectedSessionId: a, sidebarParentKey: b }))[0]?.[0],
+  ).toBe(true);
+  expectChanged(await invokePatchSession({ key: b, expectedSessionId: b, sidebarRoot: false }));
+  expect(readSession(b)?.sidebarRoot).toBe(true);
+});
+
+it.each([true, false])(
+  "validates simultaneous restores against their combined placement (cycle=%s)",
+  async (cycle) => {
+    const a = "agent:main:dashboard:a",
+      b = "agent:main:dashboard:b",
+      c = "agent:main:dashboard:c",
+      d = "agent:main:dashboard:d";
+    await seedSession(a, { $sidebarParentKey: d });
+    await seedSession(b, { sidebarRoot: true, parentSessionKey: a });
+    await seedSession(c, cycle ? { $sidebarParentKey: b } : {});
+    await seedSession(d, { sidebarRoot: true, parentSessionKey: c });
+    const result = await invokePatchSession(
+      {
+        targets: [b, d].map((key) => ({ key, expectedSessionId: key })),
+        patch: { sidebarRoot: false },
+      },
+      client(),
+      "sessions.patchMany",
+    );
+    expect(result[0]?.[1]).toMatchObject({ outcomes: [{ ok: !cycle }, { ok: !cycle }] });
+    for (const key of [b, d]) {
+      expect(readSession(key)?.sidebarRoot === true).toBe(cycle);
+    }
+  },
+);
+
+it("accepts a surviving chat but not its deleted parent as a destination", async () => {
+  const key = "agent:main:dashboard:source",
+    survivor = "agent:main:dashboard:survivor",
+    missing = "agent:main:dashboard:deleted";
+  await seedSession(key);
+  await seedSession(survivor, { $sidebarParentKey: missing });
+  const move = (sidebarParentKey: string) =>
+    invokePatchSession({ key, expectedSessionId: key, sidebarParentKey });
+  expect((await move(missing))[0]?.[0]).toBe(false);
+  expect((await move(survivor))[0]?.[0]).toBe(true);
+  expect(readSession(key)?.$sidebarParentKey).toBe(survivor);
 });

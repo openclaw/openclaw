@@ -242,7 +242,6 @@
         {
           "group": "技能",
           "pages": [
-            "zh-CN/tools/creating-skills",
             "zh-CN/tools/slash-commands",
             "zh-CN/tools/skills",
             "zh-CN/tools/skills-config",

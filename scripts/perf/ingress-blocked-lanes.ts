@@ -8,7 +8,7 @@ import type {
   ChannelIngressQueueClaim,
   ChannelIngressQueueRecord,
 } from "../../src/channels/message/ingress-queue.types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -90,8 +90,7 @@ try {
   const cpu = process.threadCpuUsage(cpuBefore);
   let sampledBytes: number | undefined;
   if (values.allocation) {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   }
   console.log(
     JSON.stringify({

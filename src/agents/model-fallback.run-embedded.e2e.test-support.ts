@@ -37,15 +37,11 @@ function embeddedParams(
   };
 }
 
-export function createEmbeddedFallbackEntryRunner({
-  runEmbeddedAgent,
-  runEmbeddedAgentEntry,
-  createModelRoutingTestAdmission,
-}: {
-  runEmbeddedAgent: typeof import("./embedded-agent-runner/run.js").runEmbeddedAgent;
-  runEmbeddedAgentEntry: typeof import("./embedded-agent-runner/run-entry.js").runEmbeddedAgentEntry;
-  createModelRoutingTestAdmission: typeof import("./test-helpers/model-routing-decision-e2e-fixtures.js").createModelRoutingTestAdmission;
-}) {
+export async function createEmbeddedFallbackEntryRunner() {
+  const { runEmbeddedAgent } = await import("./embedded-agent-runner/run.js");
+  const { runEmbeddedAgentEntry } = await import("./embedded-agent-runner/run-entry.js");
+  const { createModelRoutingTestAdmission } =
+    await import("./test-helpers/model-routing-decision-e2e-fixtures.js");
   return async function runEmbeddedEntryFallback(
     workspace: Workspace,
     name: string,

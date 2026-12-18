@@ -489,6 +489,15 @@ const profileSources = /** @type {const} */ ([
     },
   ],
   [
+    "MISTRAL_5",
+    "extensions/mistral/model-profiles/mistral-5.yml",
+    {
+      provider: "mistral",
+      model: ["mistral-5-flash", "mistral-5-0-flash", "mistral-5-nano", "mistral-5-0-nano"],
+      scope: "catalog",
+    },
+  ],
+  [
     "MISTRAL_ZAI_GLM_53",
     "extensions/mistral/model-profiles/zai-glm-5-3.yml",
     { provider: "mistral", model: ["zai-glm-5-3", "zai-glm-5-3-flash"], scope: "catalog" },

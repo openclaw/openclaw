@@ -1,7 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { describe, expect, it } from "vitest";
 import { canonicalBytes } from "./canonical.js";
-import { base64url } from "./encoding.js";
+import { base64, base64url, fromBase64url } from "./encoding.js";
 import {
   BadSignatureError,
   MalformedError,
@@ -173,6 +173,26 @@ describe("envelope", () => {
   ])("rejects %s", async (_name, fields, error) => {
     const open = opener();
     await expect(open({ envelope: { ...envelope, ...fields } })).rejects.toBeInstanceOf(error);
+  });
+
+  it("opens envelope v2 and still opens v1", async () => {
+    const v2 = seal({ ...sealOptions, version: 2 });
+    expect([envelope.v, v2.v]).toEqual([1, 2]);
+    await expect(opener()({ envelope: v2 })).resolves.toEqual(claimed(defaultBody));
+    await expect(opener()()).resolves.toEqual(claimed(defaultBody));
+  });
+
+  it("refuses a v2 ciphertext re-signed by another friend", async () => {
+    const carol = generateIdentity();
+    const { sig: _sig, ...sealed } = seal({ ...sealOptions, version: 2 });
+    const unsigned = { ...sealed, id: replyTo, from: "carol#1", ts: now + 1 };
+    const resigned = {
+      ...unsigned,
+      sig: base64(ed25519.sign(canonicalBytes(unsigned), fromBase64url(carol.signing.secretKey))),
+    };
+    await expect(
+      opener()({ envelope: resigned, senderSigningPublicKey: carol.signing.publicKey }),
+    ).rejects.toMatchObject({ code: "malformed" });
   });
 });
 

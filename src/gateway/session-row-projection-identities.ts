@@ -291,6 +291,20 @@ export function indexSessionRow(
     row.entry && `id:${row.entry.sessionId}`,
     previous?.entry && `id:${previous.entry.sessionId}`,
   );
+  const sidebarIndex = (candidate: Row | undefined) => {
+    const entry = candidate?.entry;
+    const parent = entry?.$sidebarParentKey;
+    return parent ? `sidebar:${parent}` : undefined;
+  };
+  replaceIndex(byKey, sidebarIndex(row), sidebarIndex(previous));
+  replaceIndex(
+    byKey,
+    row.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
+    previous?.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
+  );
+  const label = (row.storedEntry ?? row.entry)?.label;
+  const oldLabel = (previous?.storedEntry ?? previous?.entry)?.label;
+  replaceIndex(byKey, label && `label:${label}`, oldLabel && `label:${oldLabel}`);
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {

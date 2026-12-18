@@ -17,6 +17,7 @@ import { observeMainThreadReads } from "../../test-utils/main-thread-sql-spies.t
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { STARTUP_UNAVAILABLE_GATEWAY_METHODS } from "../methods/core-method-policy.js";
 import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
+import * as listFilters from "../session-list-filters.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import * as sessionUtils from "../session-utils.js";
 import { sessionByKeyReadHandlers } from "./sessions-read-by-key.js";
@@ -33,6 +34,55 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 describe("resident session rows", () => {
+  it("visits only label matches and keeps disclosure and ordering after relabeling", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const context = requestContext(await seedSessions());
+      const client = identifiedClient("owner@example.com");
+      const viewer = identifiedClient("viewer@example.com");
+      const active = { agentId: "main", sessionKey: "agent:main:active" };
+      const draft = { agentId: "main", sessionKey: "agent:main:draft" };
+      const owned = profileSessionEntry("main-active", 400, "owner@example.com");
+      replaceSessionEntrySync(active, { ...owned, label: "match" });
+      replaceSessionEntrySync(draft, {
+        ...profileSessionEntry("main-draft", 300, "owner@example.com"),
+        label: "match",
+        visibility: "draft",
+      });
+      await listSessions({ context, client, request: { archived: "all" } });
+
+      const filter = listFilters.filterSessionEntries;
+      let visits = 0;
+      using _ = vi.spyOn(listFilters, "filterSessionEntries").mockImplementation((params, window) =>
+        filter(
+          {
+            ...params,
+            *entries(archived) {
+              for (const pair of params.entries(archived)) {
+                visits++;
+                yield pair;
+              }
+            },
+          },
+          window,
+        ),
+      );
+      const list = async (recipient: typeof client, expected: string[], candidates: number) => {
+        visits = 0;
+        const result = await listSessions({
+          context,
+          client: recipient,
+          request: { agentId: "main", archived: "all", label: "match" },
+        });
+        expect(result.sessions.map((row) => row.key)).toEqual(expected);
+        expect(visits).toBe(candidates);
+      };
+      await list(client, [active.sessionKey, draft.sessionKey], 2);
+      await list(viewer, [active.sessionKey], 2);
+      replaceSessionEntrySync(active, { ...owned, label: "renamed" });
+      await list(viewer, [], 1);
+    });
+  });
+
   it.each(["sessions.list", "sessions.subscribe"])(
     "serves prepared rows through %s while startup recovery is pending",
     async (method) => {

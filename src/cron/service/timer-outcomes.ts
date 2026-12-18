@@ -7,6 +7,7 @@ import { resolvePacedNextRunAtMs } from "../pacing.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { isDetachedCronSessionTarget } from "../session-target.js";
 import type {
   CronRunEventPlan,
   CronRunFinalizationOutcome,
@@ -263,6 +264,9 @@ export function applyJobResult(
     !ownsSchedule ||
     preserveOneShotSchedule ||
     (opts.scheduleMode === "preserve" && !isOneShotSchedule);
+  if (!sameOccurrence && job.state.restartRetryConsumed) {
+    job.state.restartRetryConsumed = true;
+  }
   const finish = () => {
     if (!sameOccurrence) {
       delete job.state.restartRetryConsumed;
@@ -364,7 +368,8 @@ export function applyJobResult(
       }
       job.state.nextRunAtMs = restartRetryAtMs;
       job.state.startupCatchupAtMs = restartRetryAtMs;
-      job.state.restartRetryConsumed = true;
+      const sessionId = isDetachedCronSessionTarget(job.sessionTarget) && result.sessionId?.trim();
+      job.state.restartRetryConsumed = sessionId ? { sessionId } : true;
       sameOccurrence = true;
     } else if (
       opts.scheduleMode !== "preserve" &&
@@ -393,6 +398,7 @@ export function applyJobResult(
           errorClassification: result.errorClassification,
           lastErrorReason: job.state.lastErrorReason,
           executionStarted: result.executionStarted,
+          hadPotentialSideEffects: result.hadPotentialSideEffects,
           consecutiveErrors: job.state.consecutiveErrors,
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
@@ -474,6 +480,7 @@ export function applyJobResult(
         errorClassification: result.errorClassification,
         lastErrorReason: job.state.lastErrorReason,
         executionStarted: result.executionStarted,
+        hadPotentialSideEffects: result.hadPotentialSideEffects,
         consecutiveErrors: job.state.consecutiveErrors,
       });
       const holdsForRetry =
@@ -489,7 +496,11 @@ export function applyJobResult(
           normalNext =
             paced !== undefined && paced >= retryFloorMs
               ? paced
-              : computeNaturalNext(retryDecision.retryable || previousConsecutiveErrors > 0);
+              : computeNaturalNext(
+                  retryDecision.retryable ||
+                    result.hadPotentialSideEffects === true ||
+                    previousConsecutiveErrors > 0,
+                );
           normalNextComputed = true;
         }
         return normalNext;

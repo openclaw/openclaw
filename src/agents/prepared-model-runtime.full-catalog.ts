@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Model } from "../llm/types.js";
@@ -26,7 +27,6 @@ import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
-import { modelKey } from "./model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection-config.js";
 import { resolveConfiguredModelFallbacks } from "./model-selection-resolve.js";
 import { applyModelObservations } from "./model-serving-context.js";
@@ -359,7 +359,7 @@ export function createPreparedModelRuntimeSnapshot(
         ...resolveDefaultModelForAgent({ ...selection, allowPluginNormalization: false }),
       });
       for (const { provider, model: modelId } of candidates.length > 1 ? candidates : []) {
-        const key = modelKey(provider, modelId);
+        const key = buildModelCatalogRef(provider, modelId);
         if (!models.has(key)) {
           try {
             models.set(

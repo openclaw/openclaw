@@ -560,7 +560,7 @@ SSH tunnel when connecting without the Linux desktop companion:
 
 1. Install [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a
    WAL-reset-safe linked SQLite library. Node 26 is recommended. For security,
-   Node 24.22.1+ on 24.x or Node 26.12.1+ is strongly recommended.
+   Node 24.24.0+ on 24.x or Node 26.15.1+ is strongly recommended.
 2. On npm 12 or npm 11.16+, run `npm i -g openclaw@latest --allow-scripts=openclaw`. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 3. `openclaw onboard --install-daemon`
 4. From your laptop: `ssh -N -L 18789:127.0.0.1:18789 <user>@<host>`
@@ -612,14 +612,6 @@ A node can be connected and device-paired while its effective `caps` and `comman
 Camera devices must be readable by the service user, commonly through the `video` group. Camera clips use the default PulseAudio or PipeWire source when `includeAudio` is true; microphone audio exists only as that clip track, not as a standalone command. Location requires the node-service user to be permitted by the host's GeoClue policy.
 
 `camera.snap` and `camera.clip` also require explicit Gateway arming through `gateway.nodes.commands.allow`. See [Camera capture](/nodes/camera) and [Location command](/nodes/location-command) for payloads, limits, and errors.
-
-## Retired Linux Canvas
-
-The bundled Linux Canvas bridge and its desktop Canvas window have been removed.
-For inline widgets in the Control UI, use [`show_widget`](/tools/show-widget).
-The separate [macOS widget panel](/platforms/mac/canvas) requires a connected
-Mac and is render-only. These widget surfaces do not restore the former Linux
-Canvas bridge.
 
 ## Install
 

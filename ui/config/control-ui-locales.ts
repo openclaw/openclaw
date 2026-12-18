@@ -37,6 +37,7 @@ const i18nAssetsDir = path.resolve(
 );
 const locales = new Set(CONTROL_UI_LOCALE_ENTRIES.map(({ locale }) => locale));
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const lazyCatalogPath = path.join(repoRoot, "ui/src/i18n/lib/lazy-catalog.ts");
 const sourceCatalogPath = path.join(repoRoot, "scripts/lib/control-ui-i18n-catalog.ts");
 
 async function loadCurrentSourceCatalog(aliases: Alias[]): Promise<{
@@ -132,34 +133,42 @@ function namespaceSource(
     .join("\n")}`;
 }
 
-function configHintKeys(sourceCatalog: TranslationMap): string[] {
-  const { configHints = {} } = sourceCatalog;
-  return [...flattenTranslations({ configHints }).keys()];
+function keyOutline(
+  sourceCatalog: TranslationMap,
+  namespace: string,
+  startupKeys?: ReadonlySet<string>,
+): TranslationMap {
+  const outline: TranslationMap = {};
+  for (const key of flattenTranslations({ [namespace]: sourceCatalog[namespace] ?? {} }).keys()) {
+    if (!startupKeys?.has(key)) {
+      setControlUiCatalogValue(outline, key, "");
+    }
+  }
+  return outline;
+}
+
+function outlineSource(outline: TranslationMap): string {
+  return JSON.stringify(outline, (_key, value: unknown) => (typeof value === "string" ? 0 : value));
+}
+
+function catalogValues(outline: TranslationMap, translations: TranslationMap): string {
+  const translated = flattenTranslations(translations);
+  const keys = [...flattenTranslations(outline).keys()];
+  return JSON.stringify(keys.map((key) => translated.get(key) || 0));
 }
 
 // Every locale translates the same long setting keys. Ship them once and keep only
 // the translated strings, in key order, in each locale's chunk.
 function configHintKeysSource(sourceCatalog: TranslationMap): string {
-  return `const keys = ${JSON.stringify(configHintKeys(sourceCatalog))};
-export default (values) => {
-  const catalog = {};
-  keys.forEach((key, index) => {
-    if (typeof values[index] !== "string") return;
-    const parts = key.split(".");
-    const name = parts.pop();
-    let target = catalog;
-    for (const part of parts) target = target[part] ??= {};
-    target[name] = values[index];
-  });
-  return catalog;
-};`;
+  return `import { expandCatalog } from ${JSON.stringify(lazyCatalogPath)};
+const keys = ${outlineSource(keyOutline(sourceCatalog, "configHints"))};
+export default (values) => expandCatalog(keys, values);`;
 }
 
 function configHintsSource(sourceCatalog: TranslationMap, configHints: TranslationMap): string {
-  const translated = flattenTranslations(configHints);
-  const values = configHintKeys(sourceCatalog).map((key) => translated.get(key) ?? 0);
+  const values = catalogValues(keyOutline(sourceCatalog, "configHints"), configHints);
   return `import createConfigHints from ${JSON.stringify(localeConfigHintKeysModule)};
-export default createConfigHints(${JSON.stringify(values)});`;
+export default createConfigHints(${values});`;
 }
 
 export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin {
@@ -168,6 +177,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
   const createCatalogCache = () => ({
     sourceCatalogLoad: null as ReturnType<typeof loadCurrentSourceCatalog> | null,
     partitionLoads: new Map<string, Promise<ControlUiLocaleCatalogPartition>>(),
+    keyAssets: new Map<string, string>(),
   });
   let catalogCache = createCatalogCache();
   const invalidateCatalogs = () => {
@@ -207,9 +217,10 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
           }
         }
         const helper = files.find((file) => /^assets\/lazy-catalog-[\w-]+\.js$/.test(file));
+        const keys = files.find((file) => /^assets\/locale-keys-chat-[\w-]{8}\.js$/.test(file));
         const hints =
-          helper && Object.keys(hashes).length
-            ? `const base=document.documentElement.getAttribute("data-openclaw-control-ui-base-path")||"";if(locale!==fallback&&(location.pathname===base+"/chat"||location.pathname.startsWith(base+"/chat/"))){const hashes=(${JSON.stringify(hashes)})[locale];if(hashes){for(const file of ["assets/"+locale+"-"+hashes.slice(0,8)+".js",${JSON.stringify(helper)},...${JSON.stringify(namespaces)}.map(name=>"assets/"+(name==="runtimeErrors"?"locale-errors-"+locale:"locale-namespace-"+locale+"-"+name)+"-"+hashes.slice(8)+".js")]){const link=document.createElement("link");link.rel="modulepreload";link.crossOrigin="";link.href=base+"/"+file;document.head.append(link)}}}`
+          helper && keys && Object.keys(hashes).length
+            ? `const base=document.documentElement.getAttribute("data-openclaw-control-ui-base-path")||"";if(locale!==fallback&&(location.pathname===base+"/chat"||location.pathname.startsWith(base+"/chat/"))){const hashes=(${JSON.stringify(hashes)})[locale];if(hashes){for(const file of ["assets/"+locale+"-"+hashes.slice(0,8)+".js",${JSON.stringify(helper)},${JSON.stringify(keys)},...${JSON.stringify(namespaces)}.map(name=>"assets/"+(name==="runtimeErrors"?"locale-errors-"+locale:"locale-namespace-"+locale+"-"+name)+"-"+hashes.slice(8)+".js")]){const link=document.createElement("link");link.rel="modulepreload";link.crossOrigin="";link.href=base+"/"+file;document.head.append(link)}}}`
             : "";
         return [
           {
@@ -325,21 +336,75 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
                 (namespace) =>
                   !shareErrorImport || !controlUiLocaleErrorNamespaces.slice(1).includes(namespace),
               )
-              .map((namespace) => [namespace, namespaceSource(partition, namespace)] as const);
+              .map((namespace) => {
+                const source = namespaceSource(partition, namespace);
+                const ownFile =
+                  CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
+                  controlUiLocaleErrorNamespaces.includes(namespace) ||
+                  Buffer.byteLength(source) > 3 * 1024;
+                const keys =
+                  ownFile && !controlUiLocaleErrorNamespaces.includes(namespace)
+                    ? keyOutline(
+                        sourceCatalogResult.catalog,
+                        namespace,
+                        sourceCatalogResult.startupKeys,
+                      )
+                    : undefined;
+                return {
+                  namespace,
+                  ownFile,
+                  keys,
+                  source: keys
+                    ? `export default ${catalogValues(keys, partition.namespaces[namespace] ?? {})};`
+                    : source,
+                };
+              });
             const hash = createHash("sha256")
               .update(JSON.stringify(sources))
               .digest("base64url")
               .slice(0, 8);
+            const emitKeys = (namespace: string) => {
+              const chat = CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace);
+              const name = chat ? "chat" : namespace;
+              let ref = activeCache.keyAssets.get(name);
+              if (!ref) {
+                const members = chat
+                  ? CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.filter(
+                      (member) => !controlUiLocaleErrorNamespaces.includes(member),
+                    )
+                  : [namespace];
+                const outlines = members.map((member) =>
+                  keyOutline(sourceCatalogResult.catalog, member, sourceCatalogResult.startupKeys),
+                );
+                const source = `export default ${outlineSource(Object.assign({}, ...outlines))};`;
+                const keysHash = createHash("sha256").update(source).digest("base64url");
+                ref = this.emitFile({
+                  type: "asset",
+                  fileName: `assets/locale-keys-${name}-${keysHash.slice(0, 8)}.js`,
+                  source,
+                });
+                activeCache.keyAssets.set(name, ref);
+              }
+              return ref;
+            };
             const groups: Array<Array<readonly [string, string]>> = [];
             let small: Array<readonly [string, string]> = [];
             let smallBytes = 0;
-            for (const [namespace, source] of sources) {
-              if (
-                CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
-                controlUiLocaleErrorNamespaces.includes(namespace) ||
-                Buffer.byteLength(source) > 3 * 1024
-              ) {
-                groups.push([[namespace, source]]);
+            for (const { namespace, source, ownFile, keys } of sources) {
+              if (ownFile) {
+                const name =
+                  namespace === "runtimeErrors"
+                    ? `locale-errors-${request.locale}`
+                    : `locale-namespace-${request.locale}-${namespace}`;
+                const ref = this.emitFile({
+                  type: "asset",
+                  fileName: `assets/${name}-${hash}.js`,
+                  source,
+                });
+                const load = `loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${ref})`;
+                namespaceImports[namespace] = keys
+                  ? `loadLocaleValues(${JSON.stringify(namespace)}, ${load}, loadLocaleAsset(import.meta.ROLLUP_FILE_URL_${emitKeys(namespace)}))`
+                  : load;
                 continue;
               }
               const namedSource = namespaceSource(partition, namespace, true);
@@ -366,9 +431,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
                 : hash;
               const name = grouped
                 ? `locale-namespace-${request.locale}-group`
-                : namespace === "runtimeErrors"
-                  ? `locale-errors-${request.locale}`
-                  : `locale-namespace-${request.locale}-${namespace}`;
+                : `locale-namespace-${request.locale}-${namespace}`;
               const ref = this.emitFile({
                 type: "asset",
                 fileName: `assets/${name}-${groupHash}.js`,
@@ -401,9 +464,13 @@ const loadRuntimeErrors = () => getOrCreatePromise(pendingErrors, "errors", () =
             return `${JSON.stringify(namespace)}: () => ${load}`;
           });
           const assetLoader = building
-            ? "const loadLocaleAsset = (url) => import(/* @vite-ignore */ url);"
+            ? `const loadLocaleAsset = (url) => import(/* @vite-ignore */ url);
+const loadLocaleValues = async (name, ...assets) => {
+  const [values, keys] = await Promise.all(assets);
+  return { default: { [name]: expandCatalog(keys.default[name], values.default) } };
+};`
             : "";
-          return `import { createLazyLocaleCatalog } from ${JSON.stringify(path.join(repoRoot, "ui/src/i18n/lib/lazy-catalog.ts"))};
+          return `import { createLazyLocaleCatalog, expandCatalog } from ${JSON.stringify(lazyCatalogPath)};
 ${assetLoader}
 ${sharedErrorImport}
 export default createLazyLocaleCatalog(${JSON.stringify(partition.base)}, {${loaders.join(",")}});`;

@@ -22,6 +22,7 @@ export type AutoMigrateLegacyStateParams = {
   log?: MigrationLogger;
   now?: () => number;
   doctorOnlyStateMigrations?: boolean;
+  skipCorruptAgentStores?: boolean;
   legacySessionSurfaces?: PreparedLegacySessionSurfaces;
   onStepReceipt?: (receipt: LegacyStateMigrationStepReceipt) => void;
   beforeWorkspaceStateMigration?: (config: OpenClawConfig) => Promise<void>;

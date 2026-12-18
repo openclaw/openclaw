@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi, type Mock } from "vitest";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../config/config.js";
 import { stampConfigWriteMetadata } from "../../config/io.meta.js";
 import { resolveConfigPath } from "../../config/paths.js";
 import { withDaemonRuntimePinMigration } from "../../daemon/runtime-pin-state.js";
@@ -212,7 +212,6 @@ export async function writeRecoveryConfig(configPath: string, version: string) {
       version,
     ),
   );
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
 }
 

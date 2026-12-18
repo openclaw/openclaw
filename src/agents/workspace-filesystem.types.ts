@@ -87,7 +87,6 @@ export type WorkspaceFilesystemReply =
 export type WorkspaceFileSourceIdentity = readonly [
   canonicalPath: string,
   stat: FileIdentityStat | undefined,
-  workspaceRelativePath?: string,
 ];
 
 export type WorkspaceGuardedReadResult =

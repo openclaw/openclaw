@@ -13,7 +13,7 @@ import { recordControlUiE2eFailureFacts } from "../test-helpers/control-ui-e2e-d
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { enterControlUiSession } from "../test-helpers/control-ui-session-entry.ts";
 import {
-  connectChatGateway,
+  createChatGatewayFixture,
   createChatGatewayInstance,
   gatewayChatUrl,
 } from "./chat-real-gateway.test-support.ts";
@@ -58,7 +58,7 @@ type Frame = {
 };
 let artifactDir: string;
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>>;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startProvider>>;
 async function startProvider() {
   const completion = createDeferred();
@@ -139,14 +139,7 @@ async function startProvider() {
 const suite = createControlUiE2eSuite({
   name: "Chat Stop after a real Gateway finished the run",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     artifactDir = createControlUiE2eArtifactDir("stop-finished-run");
     provider = await startProvider();
@@ -201,7 +194,7 @@ suite.define(() => {
         let delayTerminalDescriptors = true;
         const deferredDescriptors: Array<() => void> = [];
         const sessionRow = async () => {
-          const result = await client.request<SessionsListResult>("sessions.list", {
+          const result = await getClient().request<SessionsListResult>("sessions.list", {
             agentId: "main",
             limit: 50,
           });
@@ -251,7 +244,7 @@ suite.define(() => {
           }
           return false;
         };
-        await client.request("sessions.create", {
+        await getClient().request("sessions.create", {
           key: sessionKey,
           agentId: "main",
           label: "Stop finished run",

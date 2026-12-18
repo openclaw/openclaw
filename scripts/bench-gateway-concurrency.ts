@@ -1244,8 +1244,7 @@ function buildConfig(
       model.api = "openai-completions";
     }
   }
-  const plugins = config.plugins as { entries: Record<string, unknown> };
-  plugins.entries["memory-core"] = { config: { dreaming: { enabled: false } } };
+
   const agents = config.agents as Record<string, unknown>;
   agents.defaults = {
     ...(agents.defaults as Record<string, unknown>),

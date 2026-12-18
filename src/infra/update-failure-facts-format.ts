@@ -13,7 +13,7 @@ export type UpdateFailureFact = z.infer<typeof UpdateFailureFactSchema>;
 export type UpdateDestinationFailure = z.infer<typeof UpdateDestinationFailureSchema>;
 
 export const UPDATE_DESTINATION_RECOVERY =
-  "Use the destination's owning installation and service account, or correct the npm prefix mismatch before retrying: https://docs.openclaw.ai/install/update-troubleshooting#node-and-global-install-permissions. Do not overwrite another installation.";
+  "Use the destination's owning installation and service account, or correct the npm prefix mismatch before retrying: https://docs.openclaw.ai/cli/update/repair-and-recovery#node-and-global-install-permissions. Do not overwrite another installation.";
 
 function formatUpdateDestinationFailure(fact: UpdateDestinationFailure): string {
   const paths = [

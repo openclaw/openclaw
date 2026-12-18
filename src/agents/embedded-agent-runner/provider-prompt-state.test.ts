@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import { hash } from "node:crypto";
 import { responsesPromptObserver } from "@openclaw/ai/internal/openai";
 import * as cjk from "@openclaw/normalization-core/cjk-chars";
@@ -21,12 +22,15 @@ import {
   getProviderPromptState,
   markLastProviderPromptContextRejected,
   preparePromptCacheHistory,
+  readSessionForkContext,
+  readSettledTurnRequest,
   type PromptPreparationResult,
   type PromptPreparationTask,
   type ProviderPromptState,
   wrapStreamFnWithProviderPromptState,
 } from "./provider-prompt-state.js";
 import { estimateProjectedRequestTokenPressure } from "./run/preemptive-compaction.js";
+import { applySessionForkRequest } from "./session-fork-request.js";
 
 vi.mock("@openclaw/normalization-core/cjk-chars", async (importOriginal) => {
   const actual = await importOriginal<typeof cjk>();
@@ -470,6 +474,92 @@ describe("provider prompt state", () => {
 });
 
 describe("final model request gate", () => {
+  it.for([false, true])(
+    "keeps the replayable prefix before in-place policy edits (encoded=%s)",
+    async (encoded, { onTestFinished }) => {
+      const runId = "in-place-gate-" + encoded;
+      onTestFinished(() => clearProviderPromptState(runId));
+      const handle = new AbortController().signal;
+      const item = () => ({ role: "user", content: ["original"] });
+      const prepared = { instructions: "stable", input: [item()], config: { handle } };
+      let sent: unknown;
+      const observed = getProviderPromptState(runId);
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        state: observed,
+        effectiveContextTokenBudget: 128000,
+        transformPayload: async (payload) => {
+          deepStrictEqual(payload, prepared);
+          expect(payload.config.handle).toBe(handle);
+          payload.input[0]!.content.push("policy");
+          return payload;
+        },
+        streamFn: async (_model, _context, options) => {
+          const encode = encoded ? prepareModelRequestBody(options) : undefined;
+          const body = await options?.onPayload?.(prepared, model);
+          sent = encode ? JSON.parse(new TextDecoder().decode((await encode(body)).body)) : body;
+          return createResultStream("stop");
+        },
+      });
+      await wrapped(model, context, {});
+      expect(sent).toMatchObject({ input: [{ content: ["original", "policy"] }] });
+      const saved = readSessionForkContext({ model, runId }).preparedRequest?.body;
+      expect(saved?.input).toEqual([item()]);
+      expect(readSettledTurnRequest({ model, runId })).toBe(saved);
+      const child = {
+        instructions: "fresh",
+        input: [item(), { role: "user", content: ["follow up"] }],
+      };
+      applySessionForkRequest(
+        child,
+        { preparedRequest: saved, ownOutputLimit: false },
+        { api: model.api, allowedTools: [] },
+      );
+      expect(child.instructions).toBe("stable");
+      expect(child.input).toEqual([item(), { role: "user", content: ["follow up"] }]);
+      expect(prepared.input).toEqual([item()]);
+    },
+  );
+
+  it.for([false, true])(
+    "does not offer a refused request to a fork (encoded=%s)",
+    async (encoded, { onTestFinished }) => {
+      const runId = "refused-gate-" + encoded;
+      onTestFinished(() => clearProviderPromptState(runId));
+      const observed = getProviderPromptState(runId);
+      const lookup = () => readSessionForkContext({ model, runId }).preparedRequest;
+      let refuse = false;
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        state: observed,
+        effectiveContextTokenBudget: 128000,
+        transformPayload: async (payload) => {
+          if (refuse) {
+            throw new Error("policy refused");
+          }
+          return payload;
+        },
+        streamFn: async (_model, _context, options) => {
+          const encode = encoded ? prepareModelRequestBody(options) : undefined;
+          const prepared = await options?.onPayload?.(
+            { input: [refuse ? "second" : "first"] },
+            model,
+          );
+          if (encode) {
+            await encode(prepared);
+          }
+          return createResultStream("stop");
+        },
+      });
+      await wrapped(model, context, {});
+      expect(lookup()?.body.input).toEqual(["first"]);
+      markLastProviderPromptContextRejected(observed);
+      expect(lookup()).toBeUndefined();
+      refuse = true;
+      await expect(wrapped(model, context, {})).rejects.toThrow("policy refused");
+      expect(lookup()).toBeUndefined();
+      expect(readSettledTurnRequest({ model, runId })).toBeUndefined();
+    },
+  );
+
   it.each([false, true])(
     "awaits one gate after provider transforms (encoded=%s)",
     async (encoded) => {

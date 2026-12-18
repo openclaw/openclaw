@@ -6,7 +6,12 @@ import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { isJavaScriptModulePath } from "./native-module-require.js";
-import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
+import {
+  getPluginCache,
+  getPluginMetadataSnapshotCache,
+  type PluginCache,
+  withPluginCache,
+} from "./plugin-cache.js";
 import { withProfile } from "./plugin-load-profile.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
 import { resolvePluginRuntimeArtifact } from "./plugin-runtime-artifact-resolution.js";
@@ -14,7 +19,10 @@ import {
   prefersBuiltPluginArtifacts,
   resolvePluginRuntimeArtifactPreference,
 } from "./plugin-runtime-artifact-selection.js";
-import { getPluginSetupModuleLoader } from "./plugin-setup-module.js";
+import {
+  getPluginSetupModuleLoader,
+  PluginSetupPreparationRequiredError,
+} from "./plugin-setup-module.js";
 import { pluginProviderAuthUnavailable } from "./provider-auth-scope.js";
 import { buildEffectiveManifestProviderConfig } from "./provider-catalog.js";
 import type {
@@ -48,6 +56,15 @@ type ProviderDiscoveryEntryResult = {
   entryPluginIds: Set<string>;
   runtimeManifestCatalogProviders: Map<string, Set<string>>;
 };
+
+export class ProviderDiscoveryCacheMismatchError extends Error {
+  constructor(
+    readonly pluginCache: PluginCache,
+    cause: unknown,
+  ) {
+    super("Provider discovery entry belongs to another plugin cache", { cause });
+  }
+}
 
 function normalizeDiscoveryModule(value: ProviderDiscoveryModule): ProviderPlugin[] {
   const resolved =
@@ -292,14 +309,23 @@ function resolveProviderDiscoveryEntryPlugins(
     return { ...result, providers: [], complete: false };
   }
   const providers: ProviderPlugin[] = [];
+  const entryCache = getPluginMetadataSnapshotCache(metadataSnapshot);
   for (const manifest of entryRecords) {
     try {
       providers.push(
-        ...withPluginCache(getPluginMetadataSnapshotCache(metadataSnapshot), () =>
-          loadProviderDiscoveryProviders(manifest),
-        ),
+        ...withPluginCache(entryCache, () => loadProviderDiscoveryProviders(manifest)),
       );
-    } catch {
+    } catch (error) {
+      if (
+        params.prepareDiscoveryEntries === true &&
+        error instanceof PluginSetupPreparationRequiredError
+      ) {
+        // Preparation lands in the reader's cache; the reader reruns once in the snapshot's cache.
+        if (entryCache !== getPluginCache()) {
+          throw new ProviderDiscoveryCacheMismatchError(entryCache, error);
+        }
+        throw error;
+      }
       return { ...result, complete: false, entryPluginIds: manifestEntryPluginIds };
     }
   }
@@ -423,8 +449,9 @@ export function resolvePluginDiscoveryProvidersRuntime(
       ? (params.onlyPluginIds ??
         sortUniqueStrings(plan.providers.flatMap(({ pluginId }) => (pluginId ? [pluginId] : []))))
       : plan.pluginIds;
+  const { prepareDiscoveryEntries: _prepare, ...providerParams } = params;
   const fullProviders = resolvePluginProvidersCore({
-    ...params,
+    ...providerParams,
     env: params.env ?? process.env,
     ...(onlyPluginIds ? { onlyPluginIds } : {}),
     ...(plan.kind === "entries" ? { registryScope: "loaded" } : {}),

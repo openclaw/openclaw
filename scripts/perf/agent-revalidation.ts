@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { mock } from "node:test";
@@ -10,7 +10,7 @@ import type { compileStructuredInputField } from "../../src/agents/harness/struc
 import type { materializePreparedRuntimeModel } from "../../src/agents/runtime-plan/materialize-model.js";
 import type { AgentRuntimeAuthPlan } from "../../src/agents/runtime-plan/types.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -151,9 +151,6 @@ async function repeat(count: number) {
     }
   }
 }
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
 const inspector = new Session();
 try {
   await repeat(warmup);
@@ -182,7 +179,9 @@ try {
       subject,
       elapsedMs,
       mainThreadCpuUsPerOperation: (cpu.user + cpu.system) / iterations,
-      allocatedBytesPerOperation: profile ? allocated(profile.head) / iterations : undefined,
+      allocatedBytesPerOperation: profile
+        ? sumSampledHeapBytes(profile.head) / iterations
+        : undefined,
       comparisonsPerOperation:
         values.mode === "counts" ? countComparisons() / iterations : undefined,
       hostLoadStart,

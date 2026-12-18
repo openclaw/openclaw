@@ -58,8 +58,11 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     );
   }
   if (tools.has("knowledge_correct")) {
+    const target = grep
+      ? "first use knowledge_grep to find the currently active claim for that subject and task, even if it replaced an earlier claim. Copy its correctionRef unchanged into knowledge_correct, omitting id and expected fields."
+      : "verify the currently active claim for that subject and task, even if it replaced an earlier claim. Use its verified ID, revision, hash and ontology fingerprint with knowledge_correct.";
     lines.push(
-      "When the user explicitly replaces a saved fact, such as changing an assignment or preference or lifting a hold, use knowledge-correct. For each change, find the currently active claim for that subject and task, even if it replaced an earlier claim. Verify its ID, revision and hash, then use knowledge_correct. If you cannot verify one match, ask which claim they mean. Do not save a second claim. For a plain statement, copy the new words directly from the message into replacement {kind:'claim',userExcerpt}, preserving capitalization even on the first letter. If the quote is rejected, recopy it and retry the correction. This keeps the prior kind and subject links. Use a full replacement for beliefs or structured fields such as owners and deadlines; a date-only change can use occurred_at.",
+      `When the user explicitly replaces a saved fact, even in a request to remember the change, treat it as a correction. For each change, ${target} If you cannot verify one match, ask which claim they mean. Do not save a second claim. For a plain statement, copy the new words directly from the message into replacement {kind:'claim',userExcerpt}, preserving capitalization even on the first letter. If the quote is rejected, recopy it and retry the correction. This keeps the prior kind and subject links. Use a full replacement for beliefs or structured fields such as owners and deadlines; a date-only change can use occurred_at.`,
     );
   } else if (tools.has("knowledge_remember")) {
     lines.push(

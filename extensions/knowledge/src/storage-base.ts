@@ -111,7 +111,36 @@ export class StorageBase {
   }
   protected assertNoPendingPublication(db: DatabaseSync) {
     if (db.prepare("SELECT 1 FROM mutations WHERE state!='published' LIMIT 1").get()) {
+      if (!db.isTransaction && this.publisherRootChanged(db)) {
+        throw new Error(
+          "Knowledge publication blocked because the vault root identity changed. Ask the store owner to review recovery before retrying. No partial catalog returned.",
+        );
+      }
       throw blocked();
+    }
+  }
+  private publisherRootChanged(db: DatabaseSync): boolean {
+    try {
+      const pending = executeSqliteQueryTakeFirstSync(
+        db,
+        getNodeSqliteKysely<StorageTables>(db)
+          .selectFrom("mutations")
+          .select((eb) =>
+            eb
+              .fn<string | null>("json_extract", [eb.ref("plan"), eb.val("$.rootIdentity")])
+              .as("root"),
+          )
+          .where("state", "!=", "published")
+          .where("state", "in", ["accepted", "bulk"])
+          .limit(1),
+      );
+      return (
+        typeof pending?.root === "string" &&
+        /^\d+:\d+$/.test(pending.root) &&
+        pending.root !== new PublicationFiles(this.config.root).identity()
+      );
+    } catch {
+      return false;
     }
   }
   protected row(db: DatabaseSync, scope: string, request: string): Row | undefined {

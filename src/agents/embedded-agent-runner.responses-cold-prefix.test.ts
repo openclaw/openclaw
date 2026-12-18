@@ -582,7 +582,9 @@ it.each([
           if (varyStyle) {
             const personality = styles[index];
             if (personality) {
-              config.plugins!.entries!.openai = { config: { personality } };
+              // The disabled style must persist across reopening and a change of key spelling.
+              const key = index === 1 ? "OpenAI" : "openai";
+              config.plugins!.entries![key] = { config: { personality } };
             }
             // Reopen from persisted state while style is disabled. The replay must keep both turns.
             if (index === 2) {

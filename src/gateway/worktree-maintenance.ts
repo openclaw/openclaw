@@ -8,9 +8,9 @@ import {
   tryResolveLegacyDataOwnerAgentId,
 } from "../agents/agent-scope-config.js";
 import { WorktreeGcProgress } from "../agents/worktrees/gc-progress.js";
+import { createWorktreeGcStallMonitor } from "../agents/worktrees/gc-result.js";
 import { createManagedWorktreeOwnerPolicy } from "../agents/worktrees/owner-protection.js";
 import { managedWorktrees, WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
-import type { WorktreeWarmPoolRequest } from "../agents/worktrees/template-registry.js";
 import type {
   ManagedWorktreeGcReceipt,
   ManagedWorktreeGcResult,
@@ -31,6 +31,7 @@ import {
   cleanScratch,
   closeScratchCleanupCursor,
   type ScratchCleanupCursor,
+  ScratchCleanupPressureError,
 } from "../infra/scratch-cleanup.js";
 import {
   isGatewayWorkAdmissionClosed,
@@ -48,8 +49,9 @@ type MaintenanceOwner = {
   stop: () => Promise<void>;
 };
 const owners = new WeakMap<() => OpenClawConfig, MaintenanceOwner>();
-const REMOVAL_INTERVAL_MS = 60_000;
+const REMOVAL_INTERVAL_MS = 4_000;
 const PRESSURE_BACKOFF_MS = 5 * 60_000;
+const PRESSURE_WAIT_REPORT_MS = 60 * 60_000;
 
 function captureCleanupInputs(config: OpenClawConfig) {
   const defaults = config.agents?.defaults;
@@ -79,11 +81,15 @@ export function startWorktreeMaintenance(params: {
   scheduler: GatewayScheduler;
   getRuntimeConfig: () => OpenClawConfig;
   onComplete: (result: ManagedWorktreeGcResult) => void;
+  onPressureWait?: (message: string) => void;
   onError: (message: string) => void;
 }): MaintenanceOwner {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
   const scheduler = params.scheduler.scope();
   const inOwnerContext = AsyncLocalStorage.snapshot();
+  const sweepStall = createWorktreeGcStallMonitor();
+  const artifactStall = createWorktreeGcStallMonitor();
+  const reportStall = (message: string | undefined) => message && params.onError(message);
   let receipt: ManagedWorktreeGcReceipt | undefined;
   let sweepPending = false;
   const suspended = new Error("Worktree cleanup yielded to Gateway suspension");
@@ -92,8 +98,9 @@ export function startWorktreeMaintenance(params: {
   );
   let manifestSweepPending = true;
   let nextRemovalAt = 0;
+  let pressureBackoffUntil = 0;
   const scratchCursor: ScratchCleanupCursor = {};
-  const scratchDeferred = new Error("host IO pressure");
+  const scratchDeferred = new ScratchCleanupPressureError("host IO pressure");
   const hasIoPressure = createHostIoPressureProbe();
   const isActive = () =>
     !scheduler.signal.aborted &&
@@ -124,108 +131,129 @@ export function startWorktreeMaintenance(params: {
       });
       wake?.addEventListener("abort", resume, { once: true });
     });
-  const paceRemoval = async (assertCurrent: () => void, wake: AbortSignal, deadline?: number) => {
-    for (;;) {
-      assertCurrent();
-      if (deadline !== undefined && Math.max(scheduler.now(), nextRemovalAt) >= deadline) {
-        return false;
+  const paceRemoval = async (
+    assertCurrent: () => void,
+    wake: AbortSignal,
+    deadline?: number,
+    progress?: ManagedWorktreeGcReceipt,
+  ) => {
+    let reported = false;
+    const pressureWait = async (delayMs: number) => {
+      if (!progress) {
+        await pause(delayMs, wake);
+        return;
       }
-      const remaining = nextRemovalAt - scheduler.now();
-      if (remaining > 0) {
-        await pause(remaining, wake);
-        continue;
+      const pausedAt = scheduler.now();
+      const pressure = (progress.removalPressure ??= {
+        waits: 0,
+        waitedMs: 0,
+        waitingSince: null,
+      });
+      pressure.waits += 1;
+      pressure.waitingSince ??= pausedAt;
+      try {
+        await pause(delayMs, wake);
+      } finally {
+        pressure.waitedMs += Math.max(0, scheduler.now() - pausedAt);
       }
-      if (await hasIoPressure()) {
+      // Pressure may clear on the first probe after the hour.
+      const elapsed = scheduler.now() - pressure.waitingSince;
+      if (!reported && elapsed >= PRESSURE_WAIT_REPORT_MS) {
+        reported = true;
+        (params.onPressureWait ?? params.onError)(
+          `Managed worktree removal has waited ${Math.round(elapsed / 60_000)} min for host IO pressure to clear: removed ${progress.removed.length} so far, pressure waits ${pressure.waits}`,
+        );
+      }
+    };
+    try {
+      for (;;) {
         assertCurrent();
-        if (deadline !== undefined) {
+        if (deadline !== undefined && Math.max(scheduler.now(), nextRemovalAt) >= deadline) {
           return false;
         }
-        await pause(PRESSURE_BACKOFF_MS, wake);
-        continue;
+        const remaining = nextRemovalAt - scheduler.now();
+        if (remaining > 0) {
+          if (scheduler.now() < pressureBackoffUntil) {
+            await pressureWait(Math.min(remaining, pressureBackoffUntil - scheduler.now()));
+          } else {
+            await pause(remaining, wake);
+          }
+          continue;
+        }
+        if (await hasIoPressure()) {
+          assertCurrent();
+          if (deadline !== undefined) {
+            return false;
+          }
+          await pressureWait(PRESSURE_BACKOFF_MS);
+          continue;
+        }
+        assertCurrent();
+        if (scheduler.now() >= nextRemovalAt) {
+          nextRemovalAt = scheduler.now() + REMOVAL_INTERVAL_MS;
+          return true;
+        }
       }
-      assertCurrent();
-      if (scheduler.now() >= nextRemovalAt) {
-        nextRemovalAt = scheduler.now() + REMOVAL_INTERVAL_MS;
-        return true;
+    } finally {
+      if (progress?.removalPressure) {
+        progress.removalPressure.waitingSince = null;
       }
     }
   };
-  const warmPending = new Map<
-    string,
-    { request: WorktreeWarmPoolRequest; inputs: ReturnType<typeof captureCleanupInputs> }
-  >();
-  let warmScheduled = false;
-  const scheduleWarmPool = () => {
-    if (warmScheduled) {
+  const refreshPending = new Set<string>();
+  let refreshScheduled = false;
+  const scheduleTemplateRefresh = () => {
+    if (refreshScheduled) {
       return;
     }
-    warmScheduled = true;
+    refreshScheduled = true;
     inOwnerContext(() =>
       scheduler.schedule({
-        id: "maintenance:worktrees:warm-pool",
+        id: "maintenance:worktrees:template-refresh",
         delayMs: 0,
         run: () =>
           runWithGatewayIndependentRootWorkAdmission(
             async () => {
               await previousDrain;
-              while (warmPending.size && isActive()) {
-                const [key, next] = warmPending.entries().next().value!;
-                warmPending.delete(key);
-                let checkedConfig: OpenClawConfig | undefined;
-                let checkedPublication = getRuntimeConfigSnapshotMetadata();
-                const commitGuard = () => {
-                  assertActive();
-                  const config = params.getRuntimeConfig();
-                  const publication = getRuntimeConfigSnapshotMetadata();
-                  if (
-                    config !== checkedConfig ||
-                    publication !== checkedPublication ||
-                    config.worktreeAcceleration === false
-                  ) {
-                    if (
-                      config.worktreeAcceleration === false ||
-                      !isDeepStrictEqual(captureCleanupInputs(config), next.inputs)
-                    ) {
-                      throw new Error("Worktree warm pool configuration changed");
-                    }
-                    checkedConfig = config;
-                    checkedPublication = publication;
-                  }
-                };
+              const { prewarmRecentManagedTemplates } =
+                await import("../agents/worktrees/template-prewarm.js");
+              for (const repoRoot of refreshPending) {
+                refreshPending.delete(repoRoot);
+                if (!isActive()) {
+                  break;
+                }
                 try {
-                  commitGuard();
-                  await managedWorktrees.prewarm(next.request, {
+                  await prewarmRecentManagedTemplates({
+                    getConfig: params.getRuntimeConfig,
                     signal: scheduler.signal,
-                    commitGuard,
+                    repoRoot,
                   });
                 } catch (error) {
-                  params.onError(`Worktree warm pool refill failed: ${String(error)}`);
+                  params.onError(`Worktree template refresh failed: ${String(error)}`);
                 }
               }
             },
-            "runtime:worktree-warm-pool",
+            "runtime:worktree-template-refresh",
             scheduler.signal,
           ).finally(() => {
-            warmScheduled = false;
-            if (warmPending.size && isActive()) {
-              scheduleWarmPool();
+            refreshScheduled = false;
+            if (refreshPending.size && isActive()) {
+              scheduleTemplateRefresh();
             }
           }),
       }),
     );
   };
-  const stopWarmPool = managedWorktrees.onWarmPoolNeeded((request) => {
-    const config = params.getRuntimeConfig();
-    if (!isActive() || config.worktreeAcceleration === false) {
+  const stopTemplateRefresh = managedWorktrees.onTemplateUsed((repoRoot) => {
+    if (!isActive() || params.getRuntimeConfig().worktreeAcceleration === false) {
       return;
     }
-    const key = request.template.cacheKey;
-    if (!warmPending.has(key) && warmPending.size >= 32) {
-      params.onError("Worktree warm pool refill skipped: maintenance queue is full");
+    // Bounded like the recent-recipe map it refreshes from.
+    if (!refreshPending.has(repoRoot) && refreshPending.size >= 32) {
       return;
     }
-    warmPending.set(key, { request, inputs: captureCleanupInputs(config) });
-    scheduleWarmPool();
+    refreshPending.add(repoRoot);
+    scheduleTemplateRefresh();
   });
   const owner: MaintenanceOwner = {
     request: (options = {}) => {
@@ -287,7 +315,7 @@ export function startWorktreeMaintenance(params: {
               assertCurrent();
             };
             const beforeRemoval = async () => {
-              await paceRemoval(assertBetweenRemovals, suspension.signal);
+              await paceRemoval(assertBetweenRemovals, suspension.signal, undefined, current);
               batchStartedAt = scheduler.now();
               batchItems = 0;
             };
@@ -340,7 +368,8 @@ export function startWorktreeMaintenance(params: {
                   }
                 }
                 if (scratchPressure) {
-                  nextRemovalAt = Math.max(nextRemovalAt, scheduler.now() + PRESSURE_BACKOFF_MS);
+                  pressureBackoffUntil = scheduler.now() + PRESSURE_BACKOFF_MS;
+                  nextRemovalAt = Math.max(nextRemovalAt, pressureBackoffUntil);
                 }
                 sweepPending = false;
                 const result = await managedWorktrees.gc({
@@ -393,8 +422,10 @@ export function startWorktreeMaintenance(params: {
                 assertCurrent();
                 result.scratch = current.scratch;
                 result.scratchDeferred = current.scratchDeferred;
+                result.removalPressure = current.removalPressure;
                 Object.assign(current, result);
                 params.onComplete(result);
+                reportStall(sweepStall(result, scheduler.now()));
                 current.state = "completed";
               },
               "runtime:worktree-cleanup",
@@ -434,8 +465,8 @@ export function startWorktreeMaintenance(params: {
     },
     stop: async () => {
       stopStoreArchives();
-      stopWarmPool();
-      warmPending.clear();
+      stopTemplateRefresh();
+      refreshPending.clear();
       await scheduler.stop();
       await closeScratchCleanupCursor(scratchCursor);
       await previousDrain;
@@ -507,6 +538,7 @@ export function startWorktreeMaintenance(params: {
           if (result.orphansDeleted || result.snapshotsPruned || result.issueCount) {
             params.onComplete(result);
           }
+          reportStall(artifactStall(result, scheduler.now()));
         },
         "runtime:worktree-artifact-cleanup",
         scheduler.signal,

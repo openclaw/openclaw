@@ -42,12 +42,12 @@ can be rebased onto repository-relative identities. Global setup dependencies
 apply to every file. A cache shared across incompatible runtime or pool
 identities is treated as missing.
 
-Generated `.artifacts/vitest-workers/` paths stay unknown until a compiler-owned
-source projection exists. Outcomes remain intact. `dependencyReason` distinguishes
-missing records, invalid data, compiled workers, ambiguous runtimes and export-size
-removal. Evaluation counts reasons in `dependencyCoverage`; older captures remain
-`unattributed`. Optional reasons yield to dependency and outcome evidence at the
-export limit. Selection and model features still reject historical generated paths.
+The reporter maps verified `.artifacts/vitest-workers/` outputs to all compiler
+repository inputs, including absent optional inputs. This build graph cannot
+qualify test omission or prove runtime access coverage. Unmatched paths stay
+unknown. `dependencyReason` identifies missing, invalid, compiled, ambiguous and
+oversized graphs; `dependencyCoverage` counts them. Older captures remain
+`unattributed`. Reasons yield to graph and outcome evidence at the limit.
 
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.
@@ -104,16 +104,16 @@ and context. Changes to configuration or include files during execution cannot
 rewrite that frozen identity. A missing or invalid terminal receipt leaves the
 incomplete snapshot available if the artifact upload runs.
 
-If expanded dependency paths exceed the export limit, the capture first uses a
-version-2 observation payload: one shared `dependencyPaths` table with integer
-references in each file's `dependencies` array. Readers resolve those references
-before graph selection or model scoring; missing edges remain `null`. Small
-exports and frozen pre-execution snapshots keep version 1. Both versions remain
-readable, including retained historical artifacts. The outer export stays version 1.
-If the compact payload still exceeds the limit, the capture retains
-terminal outcomes and the frozen snapshot with all dependencies set to `null`,
-and emits a warning. Missing graph data still requires conservative selection.
-If that smaller export also exceeds the limit, the incomplete snapshot remains.
+Large graphs use version-2 payloads with shared paths and integer references.
+Repeated lists use `dependencySets`: shared prefix/suffix lengths and remaining
+indexes. Files use `dependencySet`, leaving `dependencies: null` for older readers.
+Projection and decoding cap expansion at 8,388,608 edges. Native graphs reserve
+budget first; whole projected graphs follow in inventory order while they fit.
+Remaining projections stay unknown. Historical formats remain readable; small
+exports, frozen snapshots and envelopes keep version 1. Oversized compact
+payloads retry native graphs before dropping dependencies. Outcomes and frozen
+snapshots remain. Byte-limit reductions warn. Missing graphs require conservative
+selection; oversized outcome-only exports leave the incomplete snapshot.
 
 Before launching each observed Vitest child, the shard wrapper also writes
 `launch.json`. It records the actual checkout commit/tree and whether tracked or

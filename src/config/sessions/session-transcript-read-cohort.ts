@@ -8,7 +8,11 @@ import type {
   DatabaseFileIdentity,
   DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
-import { runOpenClawAgentPreparedWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import { getOpenClawAgentDatabaseIfOpen } from "../../state/openclaw-agent-db.js";
+import {
+  hasActiveOpenClawAgentWriteReservation,
+  runOpenClawAgentPreparedWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
 import type { SessionTranscriptReadScope } from "./session-accessor.sqlite-contract.js";
 import { SessionEntryChangedDuringReadError } from "./session-entry-read-errors.js";
 import { captureSessionEntryNativeMutationWitness } from "./session-entry-read-ordered.js";
@@ -75,11 +79,55 @@ export async function readSessionTranscriptCohort<T, R>(
     };
   };
   for (let attempt = 0; ; attempt++) {
-    const assertUnchanged = await admitted((identity) => {
-      assertCurrent();
-      return captureMutationWitness(identity);
-    });
-    const value = await read();
+    let assertUnchanged: (currentIdentity: DatabasePathIdentity) => void;
+    let value: T;
+    if (
+      attempt === 0 &&
+      !getOpenClawAgentDatabaseIfOpen(database)?.db.isTransaction &&
+      !hasActiveOpenClawAgentWriteReservation(database)
+    ) {
+      let optimistic:
+        | {
+            value: T;
+            currentIdentity: DatabasePathIdentity;
+            assertUnchanged: (id: DatabasePathIdentity) => void;
+          }
+        | undefined;
+      let needsAdmittedValidation = false;
+      try {
+        assertActive();
+        const identity = await prepare();
+        assertActive();
+        assertUnchanged = captureMutationWitness(identity);
+        value = await read();
+        assertActive();
+        if (hasActiveOpenClawAgentWriteReservation(database)) {
+          needsAdmittedValidation = true;
+        } else {
+          const currentIdentity = await prepare();
+          assertActive();
+          assertUnchanged(currentIdentity);
+          optimistic = { value, currentIdentity, assertUnchanged };
+        }
+      } catch (error) {
+        if (!(error instanceof SessionEntryChangedDuringReadError)) {
+          throw error;
+        }
+        continue;
+      }
+      if (!needsAdmittedValidation && optimistic) {
+        const consumed = consume(optimistic.value);
+        assertActive();
+        optimistic.assertUnchanged(optimistic.currentIdentity);
+        return consumed;
+      }
+    } else {
+      assertUnchanged = await admitted((identity) => {
+        assertCurrent();
+        return captureMutationWitness(identity);
+      });
+      value = await read();
+    }
     const result = await admitted(async (identity, assertOwner) => {
       signal?.throwIfAborted();
       assertCurrent();

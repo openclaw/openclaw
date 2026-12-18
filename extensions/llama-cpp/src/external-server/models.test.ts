@@ -55,6 +55,21 @@ it("keeps cold native context without inventing a loaded runtime cap", () => {
   }
 });
 
+it.each(["loading", "unloaded", "failed"])("ignores stale slot limits for a %s model", (value) => {
+  const model = mapLlamaServerModel(
+    {
+      ...row("cold"),
+      status: { value, failed: value === "failed" },
+      meta: { n_ctx_train: 40960, n_ctx: 2048 },
+      max_model_len: 1024,
+    },
+    undefined,
+    false,
+  );
+  expect(model?.config.contextWindow).toBe(40960);
+  expect(model?.config.contextTokens).toBeUndefined();
+});
+
 it("keeps loaded native context and effective limits separate", () => {
   const discovered = mapLlamaServerModel(
     { ...row("model"), context_length: 40960, meta: { n_ctx: 4096, n_ctx_train: 40960 } },
@@ -128,6 +143,7 @@ it("uses only a template argument that switches a thinking marker, including for
   const template =
     "{%- set enable_thinking = enable_thinking if enable_thinking is defined else True %}" + branch;
   expect(mapProps({ chat_template: template })?.config.reasoning).toBe(true);
+  expect(mapProps({ chat_template: branch })?.config.reasoning).toBe(true);
   for (const props of [
     { chat_template: branch.replace("if enable_thinking", "if ns.enable_thinking") },
     { chat_template: "{% set enable_thinking = true %}" + branch },
@@ -143,6 +159,36 @@ it("uses only a template argument that switches a thinking marker, including for
   });
   expect(scalar?.config.reasoning).toBe(true);
   expect(scalar?.config.compat?.defaultThinkingLevel).toBeUndefined();
+});
+
+it.each([
+  ["enable_thinking", true],
+  ["enable_thinking if enable_thinking is defined else True", true],
+  ["enable_thinking|default(true)", true],
+  ["enable_thinking | default(true, false)", true],
+  ["enable_thinking | default(true, boolean=false)", true],
+  ["enable_thinking | default(default_value=true, boolean=false)", true],
+  ["enable_thinking | d(true)", true],
+  ["enable_thinking | default(true, boolean=true)", false],
+  ["enable_thinking | default(false, true)", true],
+  ["enable_thinking or False", true],
+  ["enable_thinking and true", true],
+  ["enable_thinking is true", true],
+  ["enable_thinking or true", false],
+  ["enable_thinking and false", false],
+  ["enable_thinking|default(true, true)", false],
+  ["enable_thinking is defined", false],
+] as const)("checks whether %s keeps an explicit thinking choice", (expression, switchable) => {
+  const branch = "{% if enable_thinking %}{{ '<think>' }}{% endif %}";
+  const template = `{% set enable_thinking = ${expression} %}${branch}`;
+  for (const props of [
+    { chat_template: template },
+    { chat_template: branch, chat_template_tool_use: template },
+  ]) {
+    const config = mapProps(props)?.config;
+    expect(config?.reasoning).toBe(switchable);
+    expect(config?.compat?.thinkingLevels).toEqual(switchable ? ["off", "low"] : undefined);
+  }
 });
 
 it("rejects malformed and non-model rows", () => {

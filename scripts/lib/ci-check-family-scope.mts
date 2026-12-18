@@ -24,7 +24,7 @@ type CiCheckFamilyScope = {
   checkTasks: string[];
   fastTasks: string[];
   additionalGroups: string[];
-  baselineRatchets: boolean;
+  repositoryChecks: boolean;
   madgeImportCycles: boolean;
   kyselyGuardrails: boolean;
   lint: boolean;
@@ -72,7 +72,7 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
       checkTasks: [...CHECK_TASKS],
       fastTasks: ["bundled-protocol", ...(bunLauncher ? ["bun-launcher"] : [])],
       additionalGroups: [...ADDITIONAL_GROUPS],
-      baselineRatchets: true,
+      repositoryChecks: true,
       madgeImportCycles: true,
       kyselyGuardrails: true,
       lint: true,
@@ -125,7 +125,7 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
         (group === "extension-package-boundary" && runtimeSource) ||
         (group === "runtime-topology-architecture" && (source || code || nativeStorage)),
     ),
-    baselineRatchets: code || runtimeSource || inventoryDocs,
+    repositoryChecks: code || runtimeSource || inventoryDocs,
     madgeImportCycles: matches(/\.(?:[cm]?ts|tsx)$/u),
     kyselyGuardrails: paths.some(
       (path) => SOURCE_PATH_RE.test(path) && /\.(?:[cm]?ts|tsx)$/u.test(path),

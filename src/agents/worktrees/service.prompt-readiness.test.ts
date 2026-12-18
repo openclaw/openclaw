@@ -42,19 +42,16 @@ beforeEach(async () => {
   });
 });
 
-it.each(["ready", "consumer-rejection", "index-failure"])(
-  "publishes cloned prompt files before index finalization (%s)",
+it.each(["ready", "consumer-rejection"])(
+  "publishes a same-commit snapshot's prompt files without refreshing its index (%s)",
   async (outcome) => {
     await service.create({ repoRoot: repo, name: "prompt-template", baseRef: "HEAD" });
     let promptPath: string | undefined;
-    let refreshedAfterPrompt = false;
+    let refreshed = false;
     const run = commandRunner.runCommandWithTimeout;
     vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       if (argv.includes("update-index") && argv.includes("--refresh")) {
-        refreshedAfterPrompt = promptPath !== undefined;
-        if (outcome === "index-failure") {
-          throw new Error("index finalization failed");
-        }
+        refreshed = true;
       }
       return await run(argv, options);
     });
@@ -73,19 +70,16 @@ it.each(["ready", "consumer-rejection", "index-failure"])(
       onPromptReady,
     });
     if (outcome !== "ready") {
-      await expect(creation).rejects.toThrow(
-        outcome === "consumer-rejection" ? "prompt consumer canceled" : "index finalization failed",
-      );
+      await expect(creation).rejects.toThrow("prompt consumer canceled");
       expect(promptPath).toBeDefined();
       await expect(fs.access(promptPath!)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await git(repo, "branch", "--list", "openclaw/prompt-clone")).toBe("");
-      expect(refreshedAfterPrompt).toBe(outcome === "index-failure");
     } else {
       const created = await creation;
       expect(created.path).toBe(promptPath);
-      expect(refreshedAfterPrompt).toBe(true);
       expect(await git(created.path, "status", "--porcelain")).toBe("");
     }
+    expect(refreshed).toBe(false);
     expect(onPromptReady).toHaveBeenCalledOnce();
   },
 );
