@@ -97,6 +97,8 @@ type ManagedLocalService = {
   startupAbort?: AbortController;
   /** The start's health checks are a chat-open preload's until a request joins the start. */
   startupForChatPreload?: boolean;
+  /** The prompt warm-up holding a lease; the next lease taken stops it. */
+  warmup?: ProviderLocalServiceTarget["warmup"];
   active: number;
   idleTimer?: NodeJS.Timeout;
   idleSince?: number;
@@ -149,6 +151,7 @@ export async function ensureModelProviderLocalService(
   model: Model,
   probeHeaders?: HeadersInit,
   signal?: AbortSignal | null,
+  warmup?: ProviderLocalServiceTarget["warmup"],
 ): Promise<ProviderLocalServiceLease | undefined> {
   const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
   const service = getModelProviderLocalService(model);
@@ -179,7 +182,9 @@ export async function ensureModelProviderLocalService(
         baseUrl: model.baseUrl,
         headers,
         service,
-        reconcile: getModelProviderLocalServiceReconciler(model),
+        ...(warmup
+          ? { warmup, forChatPreload: true }
+          : { reconcile: getModelProviderLocalServiceReconciler(model) }),
       },
       getProviderAuthAuthority(model),
     ),
@@ -281,6 +286,13 @@ async function acquireProviderLocalService(
     active: 0,
     origin: URL.parse(target.baseUrl)?.origin,
   };
+  if (!target.warmup) {
+    managed.warmup?.abort();
+  } else if (managed.active > 0) {
+    return undefined;
+  } else {
+    managed.warmup = target.warmup;
+  }
   services.set(key, managed);
   syncServiceLifecycle();
   clearIdleTimer(managed);
@@ -308,6 +320,9 @@ async function acquireProviderLocalService(
     released = true;
     if (leasedProcess) {
       leasedProcess.issuedLeases -= 1;
+    }
+    if (target.warmup && managed.warmup === target.warmup) {
+      managed.warmup = undefined;
     }
     managed.active -= 1;
     scheduleIdleStop(key, managed, service);
@@ -358,6 +373,10 @@ async function acquireProviderLocalService(
           return undefined;
         }
         return leaseFor(currentProcess);
+      }
+      if (target.warmup) {
+        release();
+        return undefined;
       }
       if (!managed.starting) {
         ownsStartup = true;

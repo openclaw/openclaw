@@ -41,6 +41,7 @@ import {
 import { captureSessionControllerInterruptBefore } from "../../sessions/session-controller.stop-runtime.js";
 import { beginAgentJob } from "../agent-turn/agent-job.js";
 import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
+import { stopPromptWarmups } from "../chat-open-warmup.js";
 import { captureIosCompletion } from "../notification-run-facts.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { assertExpectedLeafActive } from "./chat-send-active-leaf.js";
@@ -195,6 +196,7 @@ export async function admitChatSend(
     respondChatSendAdmissionError(new Error(CHAT_SESSION_BUSY), respond);
     return { ok: false as const };
   }
+  stopPromptWarmups(sessionModel?.provider);
   let retryComparison = reserved.retryComparison;
   const uploadAdmission = reserved.uploadAdmission;
   const { retrying } = reserved;

@@ -104,7 +104,7 @@ screen. The Control UI's New chat page does the same when it shows, when you
 come back to it or focus its window, and when you choose a model or agent there,
 with the model you picked or the agent's default, unless the new chat would run
 on another computer or in a hosted environment. OpenClaw starts the
-model's server and sends it no chat request. A server that loads its model at
+model's server; the load itself sends it no chat request. A server that loads its model at
 start, such as `llama-server -m`, is then ready. When the server is a llama.cpp
 router (`--models-preset`, as llama.cpp setup writes it) on this computer's
 loopback address, OpenClaw also asks it to load the chat's model
@@ -113,9 +113,25 @@ loopback address, OpenClaw also asks it to load the chat's model
 start may take (`localService.readyTimeoutMs`), counted from the load request.
 OpenClaw doesn't read or change the router's preset or any model file for this. A message you send while that model loads
 waits for the same load. Other servers that load a model only when a request
-names it start without the model. The unload countdown starts once the server
+names it start without the model.
+
+The unload countdown starts once the server
 is ready, and for the router once the model is loaded; a load that the router
 refuses or that fails does not count as loaded.
+
+After the New chat page's preload has loaded the model on a llama.cpp server
+that this Gateway started, OpenClaw sends that server one request with the
+tools and system prompt it expects the new chat's first message to carry, a
+one-character user turn and a limit of one output token, and discards the
+answer. Your first message then reuses that part of the server's prompt cache.
+The request is a guess: the server reuses only the part that matches your
+message's own prompt, which OpenClaw builds and sends the same way with or
+without it. The request goes only to the server process this Gateway started,
+on this computer's loopback address, stores no chat, transcript or usage, and
+stops when a message for that server starts. OpenClaw sends none when preparing
+it would do more than read: when a plugin hook would see the request, when the
+agent's workspace folder doesn't exist yet, when the chat would run in a
+sandbox, or when an MCP or LSP server is configured.
 
 OpenClaw finds the model as the chat's next reply would: the model picked for
 the chat, else the one its parent chat picked, else the agent's default. It

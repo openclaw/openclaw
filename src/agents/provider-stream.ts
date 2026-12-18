@@ -145,6 +145,9 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
 function wrapPluginProviderStream(streamFn: StreamFn): StreamFn {
   const boundary = "plugin provider stream handoff";
   return (model, context, options) => {
+    if (options?.localPrefixWarmup) {
+      throw new Error("A prompt warm-up cannot use a provider's own stream");
+    }
     const apiKey = options?.apiKey
       ? unwrapSecretSentinelsForProviderEgress(options.apiKey, boundary)
       : options?.apiKey;

@@ -236,6 +236,7 @@ async function runEmbeddedAttemptOwned(
           assertActiveRun?.();
         },
         includeCodeModeSkills: true,
+        applySkillEnvironment: !params.prefixWarmup,
         attempt: params,
         effectiveWorkspace,
         sandbox,
@@ -532,6 +533,17 @@ async function runEmbeddedAttemptOwned(
           ...(params.swarmCollector && params.swarmOutputSchema ? ["structured_output"] : []),
         ],
       });
+      if (params.prefixWarmup) {
+        const session = preparedSessionRuntime.agentSession.activeSession;
+        await session.prompt(params.prompt, { expandPromptTemplates: false });
+        const reply = session.messages.at(-1);
+        if (reply?.role === "assistant" && reply.stopReason === "error") {
+          throw new Error(reply.errorMessage);
+        }
+        params.prefixWarmup.onSent();
+        params.abortSignal?.throwIfAborted();
+        throw new Error("prompt warm-up ended without its owner stopping the run");
+      }
       executionPhaseStarted = true;
       const executionResult = await runEmbeddedAttemptExecutionPhase({
         attempt: params,

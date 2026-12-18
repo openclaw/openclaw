@@ -19,11 +19,16 @@ export type ProviderLocalServiceTarget = {
    * request that joins its start makes the start's remaining checks the request's.
    */
   forChatPreload?: boolean;
+  /**
+   * A prompt warm-up: it leases only the running process this Gateway started, while no other
+   * lease is out, and starts nothing. A lease taken later on that process calls `abort`.
+   */
+  warmup?: { abort: () => void };
 };
 
 export type ConfiguredProviderLocalServiceTarget = Omit<
   ProviderLocalServiceTarget,
-  "service" | "forChatPreload"
+  "service" | "forChatPreload" | "warmup"
 >;
 
 export type ProviderLocalServiceLease = { release: () => void };
@@ -83,7 +88,7 @@ function configuredProviderBaseUrlVariants(value: string): Set<string> {
   return normalized && root ? new Set([normalized, root, `${root}/v1`]) : new Set();
 }
 
-function isLoopbackProviderBaseUrl(value: string): boolean {
+export function isLoopbackProviderBaseUrl(value: string): boolean {
   const normalized = normalizeProviderBaseUrl(value);
   if (!normalized) {
     return false;

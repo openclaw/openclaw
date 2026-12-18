@@ -2,14 +2,15 @@ import {
   areDiagnosticsEnabledForProcess,
   emitDiagnosticEvent,
 } from "../../../infra/diagnostic-events.js";
+import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 
 type ExecutionPhaseCallback = NonNullable<RunEmbeddedAgentParams["onExecutionPhase"]>;
 type SessionIdChangedCallback = NonNullable<RunEmbeddedAgentParams["onSessionIdChanged"]>;
 
 type ExecutionPhaseParams = Pick<
-  RunEmbeddedAgentParams,
-  "onExecutionPhase" | "onSessionIdChanged" | "runId" | "sessionId" | "sessionKey"
+  RunEmbeddedAgentInternalParams,
+  "onExecutionPhase" | "onSessionIdChanged" | "runId" | "sessionId" | "sessionKey" | "prefixWarmup"
 >;
 
 export function withExecutionPhaseDiagnostics<T extends ExecutionPhaseParams>(
@@ -23,7 +24,7 @@ export function withExecutionPhaseDiagnostics<T extends ExecutionPhaseParams>(
     forwardSessionIdChanged?.(sessionId);
   };
   const onExecutionPhase: ExecutionPhaseCallback = (info) => {
-    if (areDiagnosticsEnabledForProcess()) {
+    if (!params.prefixWarmup && areDiagnosticsEnabledForProcess()) {
       emitDiagnosticEvent({
         type: "run.execution_phase",
         runId: params.runId,

@@ -43,6 +43,10 @@ function setup() {
     agentId: "main",
     model: "",
     agentRuntime: undefined as string | undefined,
+    thinkingLevel: "",
+    permissionMode: undefined as string | undefined,
+    toolOverrides: null as Record<string, unknown> | null,
+    visibility: "normal",
     remotePlacement: false,
     hostedEnvironment: undefined as unknown,
     ready: true,
@@ -54,8 +58,17 @@ function setup() {
       agentId: page.agentId,
       remotePlacement: page.remotePlacement,
       hostedEnvironment: page.hostedEnvironment,
-      modelControl: { modelForSubmission: () => page.model, agentRuntime: page.agentRuntime },
+      modelControl: {
+        modelForSubmission: () => page.model,
+        agentRuntime: page.agentRuntime,
+        thinkingLevel: page.thinkingLevel,
+      },
     } as unknown as DraftPlaceState,
+    submission: {
+      visibility: page.visibility,
+      permissionMode: page.permissionMode,
+      capabilities: { toolOverrides: page.toolOverrides },
+    } as unknown as ReturnType<Parameters<typeof createNewChatShownSignal>[0]>["submission"],
     ready: page.ready,
   }));
   disposals.push(() => signal.dispose());
@@ -104,6 +117,83 @@ it("reports the page when it shows and when its model, harness or agent changes"
     [NEW_CHAT_SHOWN, { agentId: "work", model: "local/qwen", agentRuntime: "codex" }],
     [NEW_CHAT_SHOWN, { agentId: "work" }],
   ]);
+});
+
+const CHOICES: Array<[Partial<Page>, Record<string, unknown> | null]> = [
+  [{ thinkingLevel: "high" }, { thinkingLevel: "high" }],
+  [{}, null],
+  [{ permissionMode: "read-only" }, { thinkingLevel: "high", permissionMode: "read-only" }],
+  [
+    { toolOverrides: { webSearch: false } },
+    { thinkingLevel: "high", permissionMode: "read-only", toolOverrides: { webSearch: false } },
+  ],
+  // An equal selection in a new object is not a change.
+  [{ toolOverrides: { webSearch: false } }, null],
+  [
+    { visibility: "incognito" },
+    {
+      thinkingLevel: "high",
+      permissionMode: "read-only",
+      toolOverrides: { webSearch: false },
+      incognito: true,
+    },
+  ],
+  [{ thinkingLevel: "", permissionMode: undefined, toolOverrides: null, visibility: "normal" }, {}],
+];
+
+it("reports the page's think level, permission mode, tool overrides and incognito, and again when one changes", () => {
+  const { page, signal, sent } = setup();
+  for (const [edit] of CHOICES) {
+    Object.assign(page, edit);
+    signal.synchronize();
+  }
+
+  expect(sent()).toEqual(
+    CHOICES.flatMap(([, choices]) =>
+      choices ? [[NEW_CHAT_SHOWN, { agentId: "main", ...choices }]] : [],
+    ),
+  );
+});
+
+function invalidRequest() {
+  return Object.assign(new Error("invalid sessions.newChat.shown params"), {
+    gatewayCode: "INVALID_REQUEST",
+  });
+}
+
+it("reports default choices as no choices and logs a refusal without sending it again", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { page, signal, request, sent } = setup();
+  page.thinkingLevel = " ";
+  page.visibility = "draft";
+  const refusal = invalidRequest();
+  request.mockRejectedValueOnce(refusal);
+
+  signal.synchronize();
+  await settle();
+
+  expect(sent()).toEqual([SHOWN]);
+  expect(logged.mock.calls).toEqual([["[sessions] sessions.newChat.shown failed:", refusal]]);
+});
+
+it("logs a refused report with choices once and keeps reporting the choices", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { page, signal, request, sent } = setup();
+  page.agentId = "removed";
+  page.thinkingLevel = "high";
+  const refusal = invalidRequest();
+  request.mockRejectedValueOnce(refusal);
+
+  signal.synchronize();
+  await settle();
+  page.agentId = "main";
+  signal.synchronize();
+
+  expect(sent()).toEqual([
+    [NEW_CHAT_SHOWN, { agentId: "removed", thinkingLevel: "high" }],
+    [NEW_CHAT_SHOWN, { agentId: "main", thinkingLevel: "high" }],
+  ]);
+  expect(logged.mock.calls).toEqual([["[sessions] sessions.newChat.shown failed:", refusal]]);
 });
 
 it("reports the page again when it becomes visible and on each window focus", () => {

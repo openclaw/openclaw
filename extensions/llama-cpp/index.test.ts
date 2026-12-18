@@ -469,6 +469,17 @@ describe("llama.cpp provider plugin", () => {
     expect(order).toEqual(["prepare", "transport", "prepare", "transport"]);
   });
 
+  it("sends a prompt warm-up without preparing the managed server", async () => {
+    const { config, model } = fixture;
+    const inner = vi.fn(() => ({}) as never);
+    for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+      const send = wrapChat(hook, config, model, inner);
+      await send({} as never, { messages: [] }, { localPrefixWarmup: true });
+    }
+    expect(inner).toHaveBeenCalledTimes(2);
+    expect(mocks.ensureChat).not.toHaveBeenCalled();
+  });
+
   it.each(["target loads", "target also fails", "other model failed", "two requests at once"])(
     "turns a managed draft off for good after it fails to load: %s",
     async (scenario) => {

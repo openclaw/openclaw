@@ -295,7 +295,11 @@ function createAgentHarnessLifecycleDiagnostics(
     contentPolicy.inputMessages && params.prompt
       ? { userPrompt: truncateDiagnosticContent(params.prompt) }
       : undefined;
-  emitTrustedDiagnosticEventWithPrivateData(
+  const quiet = "prefixWarmup" in params && params.prefixWarmup;
+  const emit: typeof emitTrustedDiagnosticEventWithPrivateData = quiet
+    ? () => {}
+    : emitTrustedDiagnosticEventWithPrivateData;
+  emit(
     {
       type: "harness.run.started",
       ...agentHarnessDiagnosticBase(harness, params, trace),
@@ -344,7 +348,7 @@ function createAgentHarnessLifecycleDiagnostics(
         recordAgentHarnessPreflightOwner(error, harness.id);
       }
       const errorMessage = diagnosticErrorMessage(error);
-      emitTrustedDiagnosticEventWithPrivateData(
+      emit(
         {
           type: "harness.run.error",
           ...agentHarnessDiagnosticBase(harness, params, trace),

@@ -511,7 +511,7 @@ export type EmitDiagnosticRunCompleted = (
   extra?: { blockedBy?: string; finalResponse?: string },
 ) => void;
 
-export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams) {
+export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptInternalParams) {
   const diagnosticTrace = freezeDiagnosticTraceContext(
     getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext(),
   );
@@ -529,6 +529,9 @@ export function startEmbeddedAttemptDiagnostics(params: EmbeddedRunAttemptParams
       : {}),
     trace: runTrace,
   };
+  if (params.prefixWarmup) {
+    return { diagnosticTrace, runTrace, emitCompleted: () => {} };
+  }
   emitTrustedDiagnosticEvent({
     type: "run.started",
     ...diagnosticRunBase,

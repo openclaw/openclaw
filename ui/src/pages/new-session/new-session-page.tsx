@@ -443,6 +443,7 @@ function renderPageContent(host: PageHost, shell: NewSessionPageProps) {
       context: owner.context,
       data: owner.data,
       place: owner.place,
+      submission: owner.submission,
       ready: owner.readyToShowNewChat(),
     }));
     owner.newChatShown = shown;

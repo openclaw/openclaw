@@ -28,7 +28,7 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
   return async (...args) => {
     const { wrapLlamaServerStream } = await import("./external-server/stream.js");
     const send = wrapLlamaServerStream(ctx);
-    if (providerConfig?.localService && selectedModel) {
+    if (providerConfig?.localService && selectedModel && !args[2]?.localPrefixWarmup) {
       const { ensureManagedLlamaServerForChat } = await import("./managed-server.js");
       const signal = args[2]?.signal;
       signal?.throwIfAborted();

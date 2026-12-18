@@ -52,6 +52,8 @@ type ShownChat = {
   isShown?: () => boolean;
   signal?: AbortSignal;
   callerSignal?: AbortSignal;
+  /** Called once the model is loaded, while `operator` is still retained. */
+  onLoaded?: (loaded: { provider: string; model: string }) => void;
 };
 
 type QueuedChat = ShownChat & { releaseOperator: () => void };
@@ -102,6 +104,7 @@ async function preload({
   isShown,
   signal: gatewaySignal,
   callerSignal,
+  onLoaded,
 }: ShownChat): Promise<void> {
   const signals = [operator?.signal, callerSignal, gatewaySignal].filter(
     (stop): stop is AbortSignal => stop !== undefined,
@@ -239,6 +242,9 @@ async function preload({
     lease.release();
   }
   log.debug(`Local model preload finished: ${model.provider}/${model.model}`);
+  if (!isShown || isShown()) {
+    onLoaded?.({ provider: model.provider, model: model.model });
+  }
 }
 
 function readPickedModel(

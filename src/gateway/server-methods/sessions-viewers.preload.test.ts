@@ -28,6 +28,11 @@ vi.mock("../../logging/subsystem.js", async (importOriginal) => {
     },
   };
 });
+const warm = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../chat-open-warmup.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../chat-open-warmup.js")>()),
+  warmShownNewChat: warm,
+}));
 vi.mock("../operator-run-authority.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../operator-run-authority.js")>();
   return {
@@ -87,16 +92,19 @@ const CONFIG = {
   },
 } as OpenClawConfig;
 
-function newChatPage() {
-  const client: GatewayClient = {
+function newChatPage(
+  extra: Partial<GatewayRequestContext> = {},
+  client: GatewayClient | null = {
     connId: "conn-page",
     connect: gatewayConnect(["operator.write"]),
     authenticatedUserProfile: gatewayProfile(profileId, "Preload Page Person"),
-  };
+  },
+) {
   const context = {
     getRuntimeConfig: () => CONFIG,
     isConnectionActive: () => true,
     requestEntryLifetime: { signal: new AbortController().signal },
+    ...extra,
   } as unknown as GatewayRequestContext;
   const handler = expectDefined(sessionSubscriptionHandlers["sessions.newChat.shown"], "handler");
   return (params: Record<string, unknown> = {}) =>
@@ -133,6 +141,7 @@ beforeEach(() => {
   acquire.mockReset();
   acquire.mockResolvedValue({ release: vi.fn() });
   preloadLog.mockClear();
+  warm.mockClear();
 });
 
 describe("a New chat page queued behind another preload", () => {
@@ -173,6 +182,46 @@ describe("a New chat page queued behind another preload", () => {
       await preloadLine("finished: spare/small");
       expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local", "spare"]);
     }));
+});
+
+describe("sessions.newChat.shown prompt warm-up", () => {
+  it.each([
+    { name: "a page with a client", warms: true },
+    { name: "a local embedded Gateway", extra: { localEmbedded: true as const }, warms: false },
+    { name: "a call with no client", client: null, warms: false },
+  ])("warms once after the preload only for $name", ({ extra, client, warms }) =>
+    withState(async () => {
+      const authority = createTestOperatorAuthority({ profileId, scopes: ["operator.write"] });
+      admit.mockResolvedValueOnce({ authority, release: vi.fn() });
+      const show = newChatPage(extra, client);
+      const page = {
+        permissionMode: "read-only",
+        toolOverrides: { webSearch: false },
+        incognito: true,
+      };
+
+      await show({ model: "spare/small", thinkingLevel: "Ultrathink", ...page });
+
+      await preloadLine("finished: spare/small");
+      expect(warm.mock.calls).toEqual(
+        warms
+          ? [
+              [
+                {
+                  provider: "spare",
+                  model: "small",
+                  context: expect.anything(),
+                  agentId: "main",
+                  client: expect.objectContaining({ connId: "conn-page" }),
+                  operator: authority,
+                  page: { thinkLevel: "high", ...page },
+                },
+              ],
+            ]
+          : [],
+      );
+    }),
+  );
 });
 
 describe.each(["sessions.viewers.set", "sessions.viewers.focused"] as const)(
@@ -226,6 +275,7 @@ describe.each(["sessions.viewers.set", "sessions.viewers.focused"] as const)(
 
         await preloadLine("finished: local/big");
         expect(acquire.mock.calls.map(([target]) => target.providerId)).toEqual(["local"]);
+        expect(warm).not.toHaveBeenCalled();
       }));
   },
 );

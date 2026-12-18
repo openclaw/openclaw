@@ -1065,4 +1065,63 @@ describe("provider local service", () => {
       await closeServer(server);
     }
   });
+
+  it("stops a prompt warm-up when a request takes a lease while it holds one", async () => {
+    const port = await fixture.claimPort();
+    const reconcile = vi.fn(async () => undefined);
+    const model = attachModelProviderRuntimePluginHandle(
+      serviceModel(port, "local-warmup", localService(port, { idleStopMs: 60_000 })),
+      { plugin: { reconcileLocalService: reconcile } } as never,
+    );
+    const start = await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
+    expectDefined(start, "Expected start lease").release();
+    const abort = vi.fn();
+    const warmup = await ensureModelProviderLocalService(model, undefined, undefined, { abort });
+    expect(warmup).toBeDefined();
+    // Only the start reconciled the server: a warm-up changes nothing on it.
+    expect(reconcile).toHaveBeenCalledOnce();
+    const request = await ensureModelProviderLocalService(model);
+    expect(abort).toHaveBeenCalledOnce();
+    [warmup, request].forEach((lease) => lease?.release());
+    (await ensureModelProviderLocalService(model))?.release();
+    expect(abort).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "no process runs",
+    "a lease is out",
+    "the server runs outside this Gateway",
+    "its process fails its health check",
+    "its health check redirects",
+  ])("gives a prompt warm-up no lease and starts nothing when %s", async (state) => {
+    const external = state.endsWith("Gateway")
+      ? http.createServer((_, res) => res.end())
+      : undefined;
+    const later = state.endsWith("check") ? 503 : state.endsWith("redirects") ? 307 : 200;
+    const unhealthy = later !== 200;
+    const port = external ? await listen(external) : await fixture.claimPort();
+    const starts = path.join(tempDirs.make("openclaw-local-service-"), "starts.txt");
+    // Answers the start's check; an unhealthy server fails or redirects every later one.
+    const script = `let n=0;require("node:fs").appendFileSync(${JSON.stringify(starts)},"s");require("node:http").createServer((q,s)=>{if(q.url!=="/ok"&&++n>1){s.statusCode=${later};s.setHeader("location","/ok")}s.end("ok")}).listen(${port},"127.0.0.1");`;
+    const model = serviceModel(port, "local-warmup", scriptService(port, script));
+    const held =
+      state === "no process runs"
+        ? undefined
+        : await withSpawnReadyHealthProbe(() => ensureModelProviderLocalService(model));
+    if (external || unhealthy) {
+      held?.release();
+    }
+    try {
+      const warmup = ensureModelProviderLocalService(model, undefined, undefined, {
+        abort: vi.fn(),
+      });
+      await expect(warmup).resolves.toBeUndefined();
+      const started = await fs.readFile(starts, "utf8").catch(() => "");
+      expect(started).toBe(state === "a lease is out" || unhealthy ? "s" : "");
+    } finally {
+      held?.release();
+      external?.closeAllConnections();
+      await (external && closeServer(external));
+    }
+  });
 });

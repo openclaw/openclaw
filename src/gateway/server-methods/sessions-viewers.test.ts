@@ -268,6 +268,7 @@ describe("the preloads a request starts", () => {
           agentRuntime: undefined,
           operator: operator.authority,
           signal: shown.closing,
+          onLoaded: expect.any(Function),
         },
       ],
     ]);
@@ -427,6 +428,7 @@ describe("sessions.newChat.shown", () => {
       isShown: expect.any(Function),
       operator: operator.authority,
       signal: closing,
+      onLoaded: expect.any(Function),
     };
     expect(preloadShownChatModel.mock.calls).toEqual([
       [{ ...shown, agentId: "work", model: "local/other", agentRuntime: "codex" }],

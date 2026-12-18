@@ -8,8 +8,10 @@ import {
   validateSessionsViewerPresenceFocusedParams,
   validateSessionsViewerPresenceSetParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { normalizeThinkLevel } from "../../auto-reply/thinking.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { preloadShownChatModel } from "../chat-open-preload.js";
+import { warmShownNewChat } from "../chat-open-warmup.js";
 import { canSubscribeOperatorApprovals } from "../exec-approval-delivery.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { APPROVALS_SCOPE } from "../operator-scopes.js";
@@ -38,6 +40,8 @@ type ShownChatTarget = {
   model?: string;
   agentRuntime?: string;
   shownKey?: string;
+  /** The New chat page's choices: its first message's prompt is warmed after the preload. */
+  page?: Parameters<typeof warmShownNewChat>[0]["page"];
 };
 
 let shownChatRequests = 0;
@@ -74,7 +78,7 @@ async function preloadShownChats(
       client && connId
         ? () => !hiddenNewChatPages.has(client) && context.isConnectionActive?.(connId) !== false
         : undefined;
-    for (const { shownKey, ...chat } of chats) {
+    for (const { shownKey, page, ...chat } of chats) {
       const read = chat.sessionKey
         ? await retainSessionScopedRead(options, chat.sessionKey, chat.agentId).catch(() => null)
         : undefined;
@@ -93,6 +97,19 @@ async function preloadShownChats(
         operator: operator?.authority,
         signal: context.requestEntryLifetime?.signal,
         callerSignal: signal,
+        ...(page && client && !context.localEmbedded
+          ? {
+              onLoaded: (loaded) =>
+                void warmShownNewChat({
+                  ...loaded,
+                  context,
+                  agentId: chat.agentId,
+                  client,
+                  operator: operator?.authority,
+                  page,
+                }),
+            }
+          : {}),
       });
     }
   } finally {
@@ -235,7 +252,17 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
       }
       respond(true, {}, undefined);
       await preloadShownChats(options, [
-        { agentId, model: params.model, agentRuntime: params.agentRuntime },
+        {
+          agentId,
+          model: params.model,
+          agentRuntime: params.agentRuntime,
+          page: {
+            thinkLevel: normalizeThinkLevel(params.thinkingLevel),
+            permissionMode: params.permissionMode,
+            toolOverrides: params.toolOverrides,
+            incognito: params.incognito,
+          },
+        },
       ]);
     },
   ),

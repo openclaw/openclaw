@@ -43,6 +43,7 @@ export function buildBaseOptions(
       ? { cacheRetentionDefault: options.cacheRetentionDefault }
       : {}),
     ...(options?.cachePrewarm ? { cachePrewarm: true as const } : {}),
+    ...(options?.localPrefixWarmup ? { localPrefixWarmup: true as const } : {}),
     promptCacheTtl: options?.promptCacheTtl,
     sessionId: options?.sessionId,
     promptCacheKey: options?.promptCacheKey,

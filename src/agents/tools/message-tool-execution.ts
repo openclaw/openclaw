@@ -110,7 +110,10 @@ export function createMessageTool(options?: MessageToolOptions): AnyAgentTool {
 }
 
 export async function createMessageToolAsync(options?: MessageToolOptions): Promise<AnyAgentTool> {
-  const steps = createMessageToolSteps(options, await prepareMessageToolSessionBinding(options));
+  const steps = createMessageToolSteps(
+    options,
+    options?.unstoredSessionEntry ?? (await prepareMessageToolSessionBinding(options)),
+  );
   let next = steps.next();
   while (!next.done) {
     next = steps.next(await resolveMessageToolDiscoveryAsync(next.value));

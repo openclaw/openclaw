@@ -354,15 +354,18 @@ describe("preloadShownChatModel", () => {
     if (acpOwned) {
       acpMeta.mockResolvedValue({ backend: "codex" });
     }
+    const onLoaded = vi.fn();
 
     await preloadShownChatModel({
       getConfig: () => cfg,
       agentId: "main",
       sessionKey: CHAT,
+      onLoaded,
       ...chat,
     });
 
     expect(acquire).not.toHaveBeenCalled();
+    expect(onLoaded).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -639,10 +642,12 @@ describe("preloadShownChatModel with a llama.cpp router", () => {
 
   it.each([
     { name: "preset as its own argument", args: ["--models-preset", "/models/models.ini"] },
-    { name: "preset after =", args: ["--models-preset=/models/models.ini"] },
+    { name: "preset after =", args: ["--models-preset=/models/models.ini"], leaves: true },
   ])(
     "asks the router to load the chat's model and holds the lease until it is loaded ($name)",
-    async ({ args }) => {
+    async ({ args, leaves }) => {
+      let shown = true;
+      const onLoaded = vi.fn();
       const loaded = createDeferredCore();
       const server = await router((res, url) => {
         if (url?.startsWith("/props")) {
@@ -654,7 +659,12 @@ describe("preloadShownChatModel with a llama.cpp router", () => {
       const lease = fakeLease();
       const cfg = routerConfig(server.port, { args });
 
-      const preload = preloadShownChatModel({ getConfig: () => cfg, agentId: "main" });
+      const preload = preloadShownChatModel({
+        getConfig: () => cfg,
+        agentId: "main",
+        isShown: () => shown,
+        onLoaded,
+      });
 
       await vi.waitFor(() =>
         expect(server.requests).toEqual([
@@ -663,9 +673,12 @@ describe("preloadShownChatModel with a llama.cpp router", () => {
         ]),
       );
       expect(lease.release).not.toHaveBeenCalled();
+      // A page left during the load gets its model loaded and nothing after.
+      shown = !leaves;
       loaded.resolve();
       await preload;
       expect(lease.release).toHaveBeenCalledTimes(1);
+      expect(onLoaded).toHaveBeenCalledTimes(leaves ? 0 : 1);
     },
   );
 
@@ -690,8 +703,15 @@ describe("preloadShownChatModel with a llama.cpp router", () => {
       res.end("{}");
     });
     const lease = fakeLease();
+    const role = operatorAllowing("local/qwen");
+    const loaded: unknown[] = [];
 
-    await preloadShownChatModel({ getConfig: () => routerConfig(server.port), agentId: "main" });
+    await preloadShownChatModel({
+      getConfig: () => routerConfig(server.port),
+      agentId: "main",
+      operator: role.authority,
+      onLoaded: (model) => loaded.push({ ...model, operatorHolds: role.holds.count }),
+    });
 
     expect(server.requests).toEqual([
       'POST /models/load {"model":"qwen"}',
@@ -699,6 +719,8 @@ describe("preloadShownChatModel with a llama.cpp router", () => {
     ]);
     expect(lease.release).toHaveBeenCalledTimes(1);
     expect(preloadLog).toHaveBeenCalledWith(`Local model preload ${line}`);
+    expect(loaded).toEqual(waits ? [{ provider: "local", model: "qwen", operatorHolds: 1 }] : []);
+    expect(role.holds.count).toBe(0);
   });
 
   it.each([

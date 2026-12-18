@@ -246,6 +246,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   return (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
     if (
+      !completionsOptions?.localPrefixWarmup &&
       model.reasoning &&
       context.tools?.length &&
       supportsModelTools(model) &&
@@ -303,6 +304,9 @@ export function streamOpenAICompletionsRequest(
     let discardCandidate = false;
     let firstEventAbort: ReturnType<typeof createFirstStreamEventAbortController> | undefined;
     try {
+      if (options?.localPrefixWarmup && mode !== "managed") {
+        throw new Error("A local prefix warm-up needs the managed transport");
+      }
       const requestContext = await resolveProviderContext(context, options);
       const { default: OpenAI } = await import("openai");
       const { createOpenAIProviderClient } = await import("../providers/openai-provider-client.js");
@@ -360,6 +364,7 @@ export function streamOpenAICompletionsRequest(
               const doneDetector = createSseDoneDetector();
               const baseFetch = withOpenAIErrorResponseHook(
                 buildGuardedModelFetch(model, undefined, {
+                  ...(options?.localPrefixWarmup ? { localPrefixWarmup: true as const } : {}),
                   onSseComment: () => notifyLlmRequestActivity(options?.signal, false),
                 }),
                 options?.onResponse,
@@ -568,6 +573,12 @@ export function streamOpenAICompletionsRequest(
         }),
         options?.signal,
       );
+      if (options?.localPrefixWarmup) {
+        for await (const chunk of providerStream) {
+          void chunk;
+        }
+        return finalizeTransportStream({ stream, output, signal: options.signal });
+      }
       const buffered =
         contextOutputBudget === undefined
           ? undefined

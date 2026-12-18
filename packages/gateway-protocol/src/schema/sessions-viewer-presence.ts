@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../session-limits.js";
 import { closedObject } from "./closed-object.js";
 import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
+import { SessionsCreateParamsSchema } from "./sessions-create.js";
 
 export { SESSION_VIEWER_PRESENCE_MAX_KEYS } from "../session-limits.js";
 
@@ -35,6 +36,10 @@ export const SessionsNewChatShownParamsSchema = closedObject({
   /** The harness picked with that model, as sessions.create takes it. */
   agentRuntime: Type.Optional(NonEmptyString),
   shown: Type.Optional(Type.Boolean()),
+  thinkingLevel: SessionsCreateParamsSchema.properties.thinkingLevel,
+  permissionMode: SessionsCreateParamsSchema.properties.permissionMode,
+  toolOverrides: SessionsCreateParamsSchema.properties.toolOverrides,
+  incognito: SessionsCreateParamsSchema.properties.incognito,
 });
 
 export const SessionsNewChatShownResultSchema = closedObject({});

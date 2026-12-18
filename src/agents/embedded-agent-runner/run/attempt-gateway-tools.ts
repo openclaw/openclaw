@@ -5,6 +5,7 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../../tools/gateway-caller-context.js";
+import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export function withPreparedEmbeddedGatewayTools<T>(
@@ -30,7 +31,12 @@ export function withPreparedEmbeddedGatewayTools<T>(
     | "disableTools"
     | "sessionPersistence"
     | "githubPublicationAvailable"
-  > & { agentId: string; sessionKey: string; agentHarnessId: string },
+  > &
+    Pick<EmbeddedRunAttemptInternalParams, "prefixWarmup"> & {
+      agentId: string;
+      sessionKey: string;
+      agentHarnessId: string;
+    },
   run: () => Promise<T>,
 ): Promise<T> {
   const recorder = attempt.userTurnTranscriptRecorder;
@@ -65,7 +71,7 @@ export function withPreparedEmbeddedGatewayTools<T>(
     const gateway = resolveGatewayContext?.();
     if (
       !attempt.disableTools &&
-      attempt.sessionPersistence !== "detached" &&
+      (attempt.sessionPersistence !== "detached" || attempt.prefixWarmup) &&
       agentHarnessExposesOpenClawTools(attempt.agentHarnessId) &&
       gateway &&
       !gateway.localEmbedded
