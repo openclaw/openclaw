@@ -312,11 +312,9 @@ function consumerFixture() {
             ];
       entry.budget.original.sample = sample;
       entry.budget.original.job = consumer === "producer" ? "sdk-producer" : "sdk-consumer";
-      return {
-        ...entry,
+      return Object.assign(entry, {
         phases,
-        selection: {
-          ...entry.selection,
+        selection: Object.assign(entry.selection, {
           schema: "openclaw-ci-sdk-consumer.v1",
           consumer,
           cohort,
@@ -326,12 +324,12 @@ function consumerFixture() {
           startedAt: stamp(0),
           finishedAt: stamp(950),
           phaseOutcomes: Object.fromEntries(sequence.map((name) => [name, "success"])),
-        },
+        }),
         nativeEvidence: {
           "boundary-compile": { compiled: 1, packages: ["fixture-plugin"] },
           "boundary-canary": { canaries: 1 },
         },
-      };
+      });
     }),
   };
 }
