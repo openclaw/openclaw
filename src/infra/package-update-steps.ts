@@ -29,8 +29,9 @@ import {
   validatePnpmIsolatedUpdate,
 } from "./package-update-manager-preflight.js";
 import { prepareNpmGitSourceInstallSpec } from "./package-update-npm-pack.js";
-import { PACKAGE_REFUSAL_CODES, type PackageRefusalCode } from "./package-update-refusal.js";
+import { PACKAGE_REFUSAL_CODES } from "./package-update-refusal.js";
 import { discardPackageUpdateStage } from "./package-update-stage-cleanup.js";
+import type { PackageUpdateStepsResult } from "./package-update-steps-result.js";
 import {
   PackageUpdateActivationError,
   type PackageActivationOptions,
@@ -66,16 +67,6 @@ import {
   createSystemPackageOwnershipInspection,
   SystemPackageOwnershipError,
 } from "./update-system-package-ownership.js";
-
-type PackageUpdateStepsResult = {
-  localOverrides?: LocalPackageOverridesResult;
-  reason?: "already-current" | typeof UPDATE_GLOBAL_PERMISSION_REASON | PackageRefusalCode;
-  steps: UpdateStepResult[];
-  activePackageRoot: string | null;
-  afterVersion: string | null;
-  failedStep: UpdateStepResult | null;
-  recovery: UpdateRecovery;
-};
 
 /**
  * Stages and verifies a global package update before the swap owner publishes it.
