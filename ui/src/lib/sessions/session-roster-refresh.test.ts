@@ -15,6 +15,7 @@ import {
   listRequest,
   queuedLists,
   rosterFixture,
+  rosterPage,
 } from "./session-roster-refresh.test-support.ts";
 
 const requireRecord = createRequireRecord("object", "expected-label");
@@ -31,6 +32,51 @@ function resultFor(agentId: string, ts: number) {
   return sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: ts }], ts);
 }
 describe("session roster refresh", () => {
+  it("omits key filters on a one-shot read without support", async () => {
+    const request = vi.fn().mockResolvedValue(resultFor("main", 1));
+    const { sessions } = rosterFixture(request);
+    await sessions.list({ agentId: "main", excludeSubagentKeys: true, excludeCronKeys: true });
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeCronKeys");
+    expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+  });
+
+  it.each(["foreground", "managed"])(
+    "refreshes the %s list when an older Gateway moves a worker to the front",
+    async (mode) => {
+      vi.useFakeTimers();
+      const parent = { ...resultFor("main", 1).sessions[0]!, sessionId: "parent", updatedAt: 1 };
+      const worker = {
+        ...parent,
+        key: "agent:main:subagent:recent",
+        sessionId: "worker",
+        spawnedBy: parent.key,
+        updatedAt: 10,
+      };
+      const request = vi.fn().mockResolvedValue(rosterPage([parent], 2, 1));
+      const { sessions, watch, emitEvent, listRows, rows } = rosterFixture(request);
+      const query = { agentId: "main", limit: 1, excludeSubagentKeys: true };
+      const managed = { ...query, archivedFilter: "all" as const };
+      if (mode === "managed") {
+        watch(managed);
+        await sessions.refreshList({ ...managed, force: true });
+      } else {
+        await sessions.refresh({ ...query, force: true });
+      }
+      expect(request.mock.lastCall?.[1]).not.toHaveProperty("excludeSubagentKeys");
+      request.mockResolvedValue(rosterPage([worker], 2, 1));
+      emitEvent(
+        changed({
+          reason: "patch",
+          sessionKey: worker.key,
+          session: worker,
+          ancestorSessions: [{ ...parent, updatedAt: 2 }],
+        }),
+      );
+      await advance(5000);
+      expect((mode === "managed" ? listRows(managed) : rows())?.[0]?.key).toBe(worker.key);
+    },
+  );
+
   it("shares the initial child list across sidebar and chat observers", async () => {
     const initial = createDeferred<SessionsListResult>();
     const result = sessionsResult([{ key: "agent:main:child", kind: "direct" }]);

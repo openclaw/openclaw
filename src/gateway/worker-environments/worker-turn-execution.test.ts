@@ -223,6 +223,74 @@ describe("worker turn execution", () => {
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
 
+  it("omits runtime context from the launch plan for a raw model turn", async () => {
+    await seedActivePlacement();
+    const input = turn("worker-raw-model");
+    onTestFinished(() => input.preparedRunAdmission.close());
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    await expect(
+      execute(provider, { ...input, modelRun: true, disableTools: true }),
+    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+    expect(launchTurn).toHaveBeenCalledOnce();
+    expect(launchTurn.mock.calls[0]![0].plan.assignment).not.toHaveProperty("runtimeContext");
+  });
+
+  it.each([
+    { modelProfile: "openclaw/small", bootstrapMaxChars: undefined, bounded: true },
+    { modelProfile: "openclaw/small", bootstrapMaxChars: 6_000, bounded: false },
+    { modelProfile: "openclaw/base", bootstrapMaxChars: undefined, bounded: false },
+  ])(
+    "applies the selected workspace budget before worker launch ($modelProfile, ceiling=$bootstrapMaxChars)",
+    async ({ modelProfile, bootstrapMaxChars, bounded }) => {
+      await seedActivePlacement();
+      const soul = "Worker identity.\n" + "x".repeat(5_000);
+      await writeFile(path.join(root, "SOUL.md"), soul);
+      const preparePrompt = vi.spyOn(workerPrompt, "prepareWorkerTurnPrompt");
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+        throw new WorkerRunnerCapacityError();
+      });
+      const input = turn("worker-profile-budget");
+      try {
+        const config = {
+          ...input.config,
+          agents: {
+            defaults: {
+              ...input.config.agents.defaults,
+              workspace: root,
+              modelProfile,
+              bootstrapMaxChars,
+            },
+          },
+        };
+        await expect(
+          execute(credentialedProvider(unusedTunnel({ launchTurn })), { ...input, config }),
+        ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+        const { assignment } = launchTurn.mock.calls[0]![0].plan;
+        const preparation = preparePrompt.mock.results.at(-1);
+        assert(preparation?.type === "return");
+        const prepared = await preparation.value;
+        const file = prepared.systemPromptReport?.injectedWorkspaceFiles?.find(
+          (entry) => entry.name === "SOUL.md",
+        );
+        expect(assignment.systemPrompt).toContain("Worker identity.");
+        expect(assignment).not.toHaveProperty("preparedModelProfile");
+        expect(file).toMatchObject({ rawChars: soul.length, truncated: bounded });
+        if (bounded) {
+          expect(file?.injectedChars).toBeLessThanOrEqual(2_000);
+          expect(assignment.systemPrompt).not.toContain(soul);
+        } else {
+          expect(assignment.systemPrompt).toContain(soul);
+        }
+      } finally {
+        preparePrompt.mockRestore();
+        input.preparedRunAdmission.close();
+      }
+    },
+  );
+
   it("reports published worker guidance without offering sessions_yield", async () => {
     await seedActivePlacement();
     const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
@@ -258,7 +326,7 @@ describe("worker turn execution", () => {
   });
 
   it.each([true, false])(
-    "keeps worker Code Mode shell guidance aligned with a callable shell (%s)",
+    "keeps worker Code Mode guidance aligned with callable tools (%s)",
     async (enabled) => {
       await seedActivePlacement();
       const input = turn("worker-code-mode-shell");
@@ -266,14 +334,22 @@ describe("worker turn execution", () => {
       const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
         throw new WorkerRunnerCapacityError();
       });
-      const shell = createStubTool("exec");
+      const handles = [
+        "exec",
+        "edit",
+        "apply_patch",
+        "ask_user",
+        "skills_read",
+        "skills_search",
+        "nodes",
+      ].map((name) => {
+        const tool = createStubTool(name);
+        return enabled ? tool : markAgentToolExecutionUnavailable(tool);
+      });
       const provider = turnProvider({
         acquireTurnCredential: async () => credential(),
         startTunnel: async () => unusedTunnel({ launchTurn }),
-        createGatewayTools: async () => [
-          createStubTool("read"),
-          enabled ? shell : markAgentToolExecutionUnavailable(shell),
-        ],
+        createGatewayTools: async () => [createStubTool("read"), ...handles],
       });
       await expect(
         execute(provider, {
@@ -287,6 +363,15 @@ describe("worker turn execution", () => {
       expect(system.includes("Use the shell tool")).toBe(enabled);
       expect(system.includes("## Exec Approvals")).toBe(enabled);
       expect(system.includes("Use exec or SSH")).toBe(enabled);
+      for (const guidance of [
+        "for file changes instead of shell/Python",
+        "Use ask_user with `requiredAction`",
+        "await skills.search(",
+        "await skills.read(",
+        "nodes: paired Gateway nodes",
+      ]) {
+        expect(system.includes(guidance), guidance).toBe(enabled);
+      }
     },
   );
 

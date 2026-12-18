@@ -5,8 +5,8 @@ read_when:
 title: "Tests"
 ---
 
-- Full testing kit (suites, live, Docker): [Testing](https://docs.openclaw.ai/help/testing)
-- Update and plugin package validation: [Testing updates and plugins](https://docs.openclaw.ai/help/testing-updates-plugins)
+- Full testing kit (suites, live, Docker): [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md)
+- Update and plugin package validation: [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md)
 
 For proof selection, follow the canonical
 [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#proof-policy).
@@ -69,6 +69,6 @@ resolves. Each entry points at the page that now holds the content.
 
 ## Related
 
-- [Testing](https://docs.openclaw.ai/help/testing)
-- [Testing live](https://docs.openclaw.ai/help/testing-live)
-- [Testing updates and plugins](https://docs.openclaw.ai/help/testing-updates-plugins)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing.md)
+- [Testing live](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md)
+- [Testing updates and plugins](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md)

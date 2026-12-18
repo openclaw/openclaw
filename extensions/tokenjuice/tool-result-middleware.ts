@@ -11,19 +11,65 @@ import { createTokenjuiceOpenClawEmbeddedExtension } from "./runtime-api.js";
 const shellToolNames = new Set(["exec", "bash", "gateway_exec", "node_exec"]);
 const retainedRuleScopes = new Set<string>();
 const maxReducerInputLength = 256 * 1024;
-const longInlineWhitespace = /(?:^|[\S\n])[^\S\n]{512}/u;
+const maxWhitespaceWork = 3_000_000;
+const ansiEscape = new RegExp(
+  String.raw`\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\[[0-?]*[ -/]*(?:[@-~]|$)|[@-Z\\^_]|(?![\x1b[\]]))`,
+  "y",
+);
 
 function exceedsReducerBudget(content: OpenClawAgentToolResult["content"], aggregated: unknown) {
+  let text: string;
   if (typeof aggregated === "string") {
-    return aggregated.length > maxReducerInputLength || longInlineWhitespace.test(aggregated);
+    text = aggregated;
+  } else {
+    const blocks: string[] = [];
+    let length = 0;
+    for (const block of content) {
+      if (block.type === "text") {
+        length += block.text.length + 1;
+        if (length > maxReducerInputLength) {
+          return true;
+        }
+        blocks.push(block.text);
+      }
+    }
+    text = blocks.join("\n");
   }
-  let length = 0;
-  for (const block of content) {
-    if (block.type === "text") {
-      length += block.text.length + 1;
-      if (length > maxReducerInputLength || longInlineWhitespace.test(block.text)) {
+  if (text.length > maxReducerInputLength) {
+    return true;
+  }
+
+  let ansiEnd = 0;
+  let ansiWhitespaceRun = 0;
+  let whitespaceRun = 0;
+  let whitespaceWork = 0;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 27 && index >= ansiEnd) {
+      ansiEscape.lastIndex = index;
+      if (!ansiEscape.test(text)) {
         return true;
       }
+      ansiEnd = ansiEscape.lastIndex;
+    }
+
+    const insideAnsi = index < ansiEnd;
+    const whitespace =
+      code === 32 ||
+      (code >= 9 && code <= 13 && code !== 10) ||
+      (code >= 160 && /\s/u.test(text.charAt(index)));
+    if (!whitespace) {
+      if (insideAnsi) {
+        ansiWhitespaceRun = 0;
+      } else {
+        whitespaceRun = 0;
+      }
+      continue;
+    }
+    const run = insideAnsi ? ++ansiWhitespaceRun : ++whitespaceRun;
+    whitespaceWork += 2 * run - 1;
+    if (run >= 512 || whitespaceWork > maxWhitespaceWork) {
+      return true;
     }
   }
   return false;

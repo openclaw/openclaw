@@ -17,7 +17,7 @@ import {
   readChatResetTargetAccess,
   type ChatCommandTarget,
 } from "./chat-commands.ts";
-import { setChatError } from "./chat-history-state.ts";
+import { getChatHistoryLoadState, setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   consumeChatOutboxRetry,
@@ -158,15 +158,14 @@ async function drainStoredChatOutbox(
     if (!outbox) {
       return;
     }
-    const freshActiveRunItem = outbox.queue.find(
+    const priorityItem = outbox.queue.find(
       (entry) =>
         lane.freshAdmissions.has(entry.id) &&
-        (entry.queueMode ||
-          (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
+        (entry.queueMode === "steer" || entry.queueMode === "interrupt"),
     );
     const parked = parkedChatQueueRows(host, scope);
     const storedItem =
-      freshActiveRunItem ??
+      priorityItem ??
       outbox.queue.find(
         (entry) =>
           lane.freshAdmissions.has(entry.id) ||
@@ -380,6 +379,7 @@ async function drainStoredChatOutbox(
       continue;
     }
     chatOutboxOwner(host).syncHost(host);
+    const waitingForHistory = visible && !currentItem.sendAttempts && host.chatLoading;
     const result = await dependencies.sendQueuedChatMessage(
       host,
       item.id,
@@ -404,7 +404,14 @@ async function drainStoredChatOutbox(
         continue;
       }
       if (!pendingOptions?.pendingSettings && lane.freshAdmissions.size === 0) {
-        lane.rerun = false;
+        lane.rerun =
+          lane.rerun &&
+          waitingForHistory &&
+          getChatHistoryLoadState(host).phase === "idle" &&
+          sameQueuedDeliveryVersion(current, storedItem) &&
+          !chatOutboxOwner(host).deferSubmissionWake(scope, current, () => {
+            void scheduleStoredChatOutboxDrain(host, scope, dependencies);
+          });
       }
       return;
     }

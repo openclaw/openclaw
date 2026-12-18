@@ -80,7 +80,132 @@ function capture(dependencyReason?: string | null) {
   };
 }
 
+function comparisonCapture(dependencyReason?: string) {
+  const input = capture(dependencyReason);
+  return {
+    ...input,
+    preExecution: {
+      recordedAt: input.preExecution.recordedAt,
+      observations: input.preExecution.observations,
+      graphInputs: {
+        version: 1,
+        profile: "unit-fast",
+        configDigest: "1".repeat(64),
+        environmentDigest: "2".repeat(64),
+      },
+    },
+  };
+}
+
+function compareCaptures(...captures: Parameters<typeof evaluateAdaptiveCapture>) {
+  const comparison = evaluateAdaptiveCapture(...captures).graphComparison;
+  if (!comparison) {
+    throw new Error("Missing paired-capture comparison");
+  }
+  return comparison;
+}
+
 describe("recorded adaptive evaluation", () => {
+  it("compares shared identities without treating matching profiles as exact context", () => {
+    const baseline = comparisonCapture();
+    const current = comparisonCapture();
+    current.observations.invocations[0]!.files[1]!.project = "three";
+    current.preExecution.observations.invocations[0]!.files[1]!.project = "three";
+    current.observations.context.configDigest = "3".repeat(64);
+    current.preExecution.observations.context.configDigest = "3".repeat(64);
+    const originals = structuredClone([baseline, current]);
+    const comparison = compareCaptures(current, baseline);
+    expect(comparison.files).toEqual({
+      baseline: 2,
+      current: 2,
+      shared: 1,
+      baselineOnly: 1,
+      currentOnly: 1,
+    });
+    expect(comparison.matches.context.configDigest).toBe(false);
+    expect(comparison.matches.graphInputs).toBe(true);
+    expect(comparison.graphs).toEqual({
+      compared: 1,
+      unchanged: 1,
+      changed: 0,
+      unavailable: 0,
+      agreement: 1,
+    });
+    expect([baseline, current]).toEqual(originals);
+  });
+
+  it("compares dependency sets while keeping missing and incomplete graphs unknown", () => {
+    const baseline = comparisonCapture("compiled-worker");
+    const current = comparisonCapture("compiled-worker");
+    baseline.observations.invocations[0]!.files[0]!.dependencies = ["src/a.ts", "src/b.ts"];
+    current.observations.invocations[0]!.files[0]!.dependencies = [
+      "src/b.ts",
+      "src/a.ts",
+      "src/a.ts",
+    ];
+    expect(compareCaptures(current, baseline).graphs).toEqual({
+      compared: 1,
+      unchanged: 1,
+      changed: 0,
+      unavailable: 1,
+      agreement: 1,
+    });
+    current.observations.invocations[0]!.files[0]!.dependencies = ["src/c.ts"];
+    expect(compareCaptures(current, baseline).graphs).toMatchObject({
+      compared: 1,
+      changed: 1,
+      agreement: 0,
+    });
+    current.observations.invocations[0]!.files[0]!.complete = false;
+    expect(compareCaptures(current, baseline).graphs).toMatchObject({
+      compared: 0,
+      unavailable: 2,
+      agreement: null,
+    });
+  });
+
+  it.each(["repository", "runtime", "project", "pool"])(
+    "keeps %s scopes separate and zero-overlap agreement unavailable",
+    (scope) => {
+      const baseline = comparisonCapture();
+      const current = comparisonCapture();
+      for (const observations of [current.observations, current.preExecution.observations]) {
+        if (scope === "repository") {
+          observations.context.repository = "example/other";
+        } else if (scope === "runtime") {
+          observations.invocations[0]!.runtime = "bun";
+        } else {
+          for (const file of observations.invocations[0]!.files) {
+            if (scope === "project") {
+              file.project = `other-${file.project}`;
+            } else {
+              file.pool = "other";
+            }
+          }
+        }
+      }
+      const comparison = compareCaptures(current, baseline);
+      expect(comparison.files.shared).toBe(0);
+      expect(comparison.graphs.compared).toBe(0);
+      expect(comparison.graphs.agreement).toBeNull();
+    },
+  );
+
+  it("does not infer matching graph inputs from missing or malformed profiles", () => {
+    const baseline = comparisonCapture();
+    const current = comparisonCapture();
+    current.preExecution.graphInputs.configDigest = "invalid";
+    expect(compareCaptures(current, baseline).matches.graphInputs).toBeNull();
+    const missing = {
+      ...current,
+      preExecution: { ...current.preExecution, graphInputs: undefined },
+    };
+    expect(compareCaptures(missing, baseline).matches.graphInputs).toBeNull();
+    expect(() => evaluateAdaptiveCapture(current, { ...baseline, version: 99 })).toThrow(
+      "Missing observation export",
+    );
+  });
+
   it("joins project-qualified predictions to failures without inferring causal labels", () => {
     const input = capture();
     const report = evaluateAdaptiveCapture(input);
@@ -159,6 +284,19 @@ describe("recorded adaptive evaluation", () => {
       const report = JSON.parse(readFileSync(path.join(dir, "report.json"), "utf8"));
       expect(report.selection.failedOmitted).toBe(1);
       expect(report.dependencyCoverage).toEqual({ recorded: 2, unavailable: 0, reasons: {} });
+      expect(report).not.toHaveProperty("graphComparison");
+      execFileSync(process.execPath, [
+        "scripts/ci-adaptive-evaluate.mjs",
+        "--input",
+        path.join(dir, "capture.json"),
+        "--baseline",
+        path.join(dir, "capture.json"),
+        "--output",
+        path.join(dir, "paired.json"),
+      ]);
+      const paired = JSON.parse(readFileSync(path.join(dir, "paired.json"), "utf8"));
+      expect(paired.graphComparison.files.shared).toBe(2);
+      expect(paired.graphComparison.graphs.agreement).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

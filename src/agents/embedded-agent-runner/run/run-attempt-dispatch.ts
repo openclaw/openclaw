@@ -97,7 +97,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runtime.providerRuntimeHandle,
   );
 
-  params.assertModelInput?.(effectiveModel);
   const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
   delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
   delete sessionPromptState.activePrompt.afterRepetition;
@@ -492,6 +491,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     groupSpace: params.groupSpace,
     memberRoleIds: params.memberRoleIds,
     spawnedBy: params.spawnedBy,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     isCanonicalWorkspace,
     ...projectEmbeddedMessageContext(params),
     hasRepliedRef: params.hasRepliedRef,

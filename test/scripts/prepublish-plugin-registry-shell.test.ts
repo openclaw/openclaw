@@ -307,11 +307,16 @@ node -e 'const assert=require("node:assert/strict"); for(const name of ["opencla
     },
   );
 
-  it.for(["run_negative_control", "run_positive_hops"])(
-    "isolates published setup before candidate update through %s",
-    async (caller, { signal }) => {
+  it.for([
+    { caller: "run_negative_control", bridgeFreeFirstHop: false, target: "stripped" },
+    { caller: "run_positive_hops", bridgeFreeFirstHop: false, target: "candidate" },
+    { caller: "run_positive_hops", bridgeFreeFirstHop: true, target: "stripped" },
+  ])(
+    "isolates published setup before $caller with $target target",
+    async ({ caller, bridgeFreeFirstHop, target }, { signal }) => {
       const version = "2026.8.1";
       const root = tempDirs.make("openclaw-first-hop-same-version-");
+      writeFileSync(join(root, "source.json"), JSON.stringify({ bridgeFreeFirstHop }));
       const fixture = registryFixture(root, ["openclaw", "@openclaw/ai"], version);
       const published = createTarball(root, root, "openclaw", "published.tgz", version, {
         dependencies: { "@openclaw/ai": version },
@@ -343,6 +348,7 @@ setup_lane() {
   baseline_installed=1
 }
 run_update() {
+  test "$2" = "$EXPECTED_TARGET" || exit 1
   test "$baseline_installed" = 1 || exit 1
   test "$NPM_CONFIG_REGISTRY" = "$registry_before" || exit 1
   test "$npm_config_registry" = "$registry_before" || exit 1
@@ -360,8 +366,9 @@ run_update() {
               CALLER: caller,
               ARTIFACT_DIR: root,
               ADMISSION_PROTOCOL: "0",
-              NEGATIVE_PACKAGE: "unused-before-update-boundary",
-              CANDIDATE_PACKAGE: "unused-before-update-boundary",
+              NEGATIVE_PACKAGE: "stripped",
+              CANDIDATE_PACKAGE: "candidate",
+              EXPECTED_TARGET: target,
               PUBLISHED_TARBALL: published,
               BASELINE_INSTALL: join(root, "baseline"),
               CANDIDATE_INSTALL: join(root, "candidate"),

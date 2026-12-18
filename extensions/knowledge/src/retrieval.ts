@@ -26,6 +26,7 @@ import {
   LookupInput,
   type SearchOutput,
   type LookupOutput,
+  type WorkerSearchHit,
 } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
@@ -556,6 +557,7 @@ export function keywordSearch(
   generation: string,
   withdrawn = new Set<string>(),
   minScore?: number,
+  includeMatchOffset = false,
 ): SearchOutput {
   const strictExpression = keywordExpression(input),
     offset = input.offset ?? 0,
@@ -682,11 +684,26 @@ export function keywordSearch(
           const field = fields.includes("body") ? "body" : (fields[0] ?? "title");
           const record = byId.get(String(row.id))!;
           const marked = String(row[field]);
-          const at =
-            field === "body" && record.body.length > 480 && passageTerms.size > 1
-              ? passageMatchOffset(record.body, marked, marker, passageTerms)
-              : Math.max(0, marked.indexOf(marker));
-          return hit(record, field, at, fields, -Number(row.score));
+          const passage = field === "body" && record.body.length > 480 && passageTerms.size > 1;
+          const at = passage
+            ? passageMatchOffset(record.body, marked, marker, passageTerms)
+            : Math.max(0, marked.indexOf(marker));
+          const result: WorkerSearchHit = hit(record, field, at, fields, -Number(row.score));
+          if (
+            includeMatchOffset &&
+            passage &&
+            result.snippet.start === 0 &&
+            at > COMPACT_SNIPPET_LEAD_IN
+          ) {
+            result.compactMatchOffset = at;
+            if (
+              result.snippet.text.includes("<!--") &&
+              record.body.includes("-->", result.snippet.end - 2)
+            ) {
+              result.compactCommentContinues = true;
+            }
+          }
+          return result;
         });
         const followed =
           ranked.length && minScore === undefined

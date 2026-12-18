@@ -54,7 +54,6 @@ import type {
 import { openSessionAfterProjectionRecovery } from "./attempt-session-projection-recovery.js";
 import { resolveExistingAttemptTranscriptState } from "./attempt-transcript-helpers.js";
 import type { EmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
-import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 import { createUserTranscriptContextRegistry } from "./attempt-user-transcript-context-registry.js";
 import type { EmbeddedRunAttemptInternalParams } from "./internal-params.js";
 import { installMessageToolTerminalHook } from "./message-tool-terminal.js";
@@ -136,6 +135,10 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
 
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
+    initialHistoryGuard:
+      compactionEnabled &&
+      !input.activeContextEngineInfo?.ownsCompaction &&
+      attempt.trigger !== "memory",
     cwd: input.effectiveCwd,
     modelRegistry: attempt.modelRegistry,
     model: attempt.model,
@@ -410,7 +413,7 @@ export async function prepareEmbeddedAttemptSessionBoundary(
 export async function prepareEmbeddedAttemptSessionManager(
   input: EmbeddedAttemptSessionPreparationInput,
 ) {
-  const { attempt } = input;
+  const { attempt, transcriptPolicy } = input;
   const transcriptStateParams = {
     sessionManager: attempt.sessionManager,
     agentId: input.sessionAgentId,
@@ -423,18 +426,6 @@ export async function prepareEmbeddedAttemptSessionManager(
   let transcriptState = attempt.sessionManager
     ? await resolveExistingAttemptTranscriptState(transcriptStateParams)
     : undefined;
-  const transcriptPolicy = resolveAttemptTranscriptPolicy({
-    runtimePlan: attempt.runtimePlan,
-    runtimePlanModelContext: {
-      workspaceDir: input.effectiveWorkspace,
-      modelApi: attempt.model.api,
-      model: attempt.model,
-    },
-    provider: attempt.provider,
-    modelId: attempt.modelId,
-    config: attempt.config,
-    env: process.env,
-  });
   const responsesApi = isOpenAIResponsesApi(attempt.model.api);
 
   const preparedUserTurnMessage =
@@ -585,9 +576,10 @@ export async function prepareEmbeddedAttemptSessionManager(
     agentId: input.sessionAgentId,
     provider: attempt.provider,
     modelId: attempt.modelId,
+    wireModelId: attempt.model.id,
     baseUrl: attempt.model.baseUrl,
     authProfileId: attempt.authProfileId,
-    promptCacheKey: attempt.promptCacheKey,
+    promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
   });
 
   await input.withOwnedTranscriptWrite(async () => {
@@ -655,6 +647,5 @@ export async function prepareEmbeddedAttemptSessionManager(
     isOpenAIResponsesApi: responsesApi,
     preparedUserTurnMessage,
     sessionManager,
-    transcriptPolicy,
   };
 }

@@ -4,6 +4,7 @@ import http, { type IncomingMessage } from "node:http";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { writeConfigFile } from "../config/config.js";
 import { issueDeviceBootstrapToken } from "../infra/device-bootstrap.js";
 import {
@@ -24,7 +25,6 @@ import {
   removePairedDevice,
   requestDevicePairing,
 } from "../infra/device-pairing.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { CONTROL_UI_OWNER_BOOTSTRAP_PROFILE } from "../shared/device-bootstrap-profile.js";
 import {
   ensureCanonicalUserProfileForOpenClawIdIdentity,
@@ -355,34 +355,32 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
   });
 
   test("a profile downgrade during preparation applies the current role ceiling", async () => {
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const ensure = profileWrites.ensureCanonicalUserProfileForOpenClawIdIdentity;
     const spy = vi
       .spyOn(profileWrites, "ensureCanonicalUserProfileForOpenClawIdIdentity")
       .mockImplementationOnce(async (...args) => {
         const profile = await ensure(...args);
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return profile;
       });
     const original = expectDefined(PRINCIPALS[OPERATOR_KEY], "operator principal");
     const pending = connectTunnel(OPERATOR_KEY);
     try {
-      await entered.promise;
+      await gate.entered;
       const profile = await ensureCanonicalUserProfileForOpenClawIdIdentity({
         accountId: "acct_op",
       });
       await profileWrites.setCanonicalUserProfileRole(profile.id, "viewer", {
         onCommitted: (id) => invalidateOperatorRolePolicy(id, { roleOnly: true }),
       });
-      release.resolve();
+      gate.release();
       const connected = await pending;
       connected.ws.close();
       expect(connected.res.ok).toBe(true);
       expect(grantedScopes(connected.res)).toEqual(["operator.sessions.read"]);
     } finally {
-      release.resolve();
+      gate.release();
       PRINCIPALS[OPERATOR_KEY] = original;
       spy.mockRestore();
     }
@@ -407,8 +405,7 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
       (await getPairedDevice(deviceId))?.tokens?.operator,
       "original operator token",
     );
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const createPreparation = deviceTokenPreparation.createGatewayConnectDeviceTokenPreparation;
     using preparation = vi.spyOn(
       deviceTokenPreparation,
@@ -420,21 +417,20 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         return prepare;
       }
       return async (...params) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return prepare(...params);
       };
     });
     const pending = connectTunnel(VIEWER_KEY, { identityPath, scopes });
     let connected: Awaited<typeof pending> | undefined;
     try {
-      await entered.promise;
+      await gate.entered;
       const rotated = await rotateDeviceToken({ deviceId, role: "operator" });
       expect(rotated.ok).toBe(true);
       if (!rotated.ok) {
         throw new Error("Expected the successor credential to be issued");
       }
-      release.resolve();
+      gate.release();
       connected = await pending;
       expect(connected.res.ok, JSON.stringify(connected.res.error)).toBe(true);
       expect(helloAuth(connected.res)?.deviceToken).toBeUndefined();
@@ -456,7 +452,7 @@ describe("OpenClaw ID tunnel devices on a token-mode Gateway", () => {
         }),
       ).toMatchObject({ ok: true });
     } finally {
-      release.resolve();
+      gate.release();
       connected ??= await pending;
       connected.ws.close();
     }

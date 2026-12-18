@@ -57,7 +57,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 ## Tests and Exports
 
 - Export a symbol only when another module imports it. `pnpm deadcode:exports` counts a type that an exported signature references as used, so it does not flag file-local types.
-- `pnpm check:control-ui-test-selectors` fails absence assertions on classes and `data-*` attributes that no production source renders. When UI is removed, delete its absence checks or point them at the replacement. E2E rules: [e2e guide](src/e2e/AGENTS.md).
+- `pnpm check:control-ui-test-selectors` fails absence assertions on `block__element` classes and `data-*` attributes that no production source renders. It skips plain block classes, which may come from props or third-party DOM. When UI is removed, grep its block classes too and delete their absence checks, or point the checks at the replacement. E2E rules: [e2e guide](src/e2e/AGENTS.md).
 
 ## CSS / Template Linting
 
@@ -65,7 +65,7 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 
 ## Stylesheet Policy
 
-- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing. Selector allowances only shrink.
+- Stylelint enforces raw `:has()` limits. Apply them manually to nested `&`. Index unkeyed rightmost classes and IDs separately (`.a, .b` or `:where(.a), :where(.b)`). Preserve specificity and forgiving parsing.
 - Use `src/styles/base.css` tokens. New tabs get pointer cursors, mutations the default arrow. Justify new Stylelint breakpoints in the PR.
 - `main.runtime.ts` alone loads `components/kbd.css`. Never reload `styles.css` content from lazy JS. Resolve ties by specificity. Nest only in sections being rewritten. No `@layer` without computed-style parity on every mocked dev route.
 - `node --import ./scripts/tsx.mjs scripts/audit-control-ui-dead-css.mts` is advisory. Verify before deletion. Extend dynamic-stem detection, not the allowlist.

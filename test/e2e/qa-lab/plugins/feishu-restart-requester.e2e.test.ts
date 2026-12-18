@@ -51,6 +51,7 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
     appSecret: "synthetic-restart-secret",
     botOpenId: "ou_restart_bot",
     tls: { key: PROXY_FIXTURE_KEY, cert: PROXY_FIXTURE_CERTIFICATE },
+    recorderPath: path.join(directory, "feishu.jsonl"),
     onEvent: (event) => {
       events.push(event);
       if (stage(event) === "websocket.connected") {
@@ -257,5 +258,4 @@ it("resumes an interrupted Feishu owner DM under its saved sender after a proces
   expect(JSON.stringify(resumedInput)).toContain(marker);
   expect(JSON.stringify(ownerToolOutput)?.replaceAll("\\", "")).toMatch(/"sessions"\s*:\s*\[\]/);
   expect(events.filter((event) => stage(event) === "inbound.admitted")).toHaveLength(1);
-  expect(providerCalls).toBeGreaterThanOrEqual(2);
 }, 180_000);

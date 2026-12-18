@@ -22,8 +22,10 @@ import {
   restoreCompactedResponsesDeadline,
 } from "./openai-responses-input-replay.js";
 import {
+  getResponsesInputOrigin,
   hasSameResponsesInputPrefix,
   jsonValuesEqual,
+  matchesResponsesInputOrigin,
   projectedJsonEqual,
   projectJsonObject,
   projectJsonPair,
@@ -362,6 +364,7 @@ export function responsesContinuationRequestFingerprint(
 }
 
 type ResponsesPrefixCheckpoint = { previous?: ResponsesPrefixCheckpoint; digest?: Hash };
+type ResponsesReasoningPrefix = { digest: Hash; length: number };
 const emptyPrefix = { digest: createHash("sha256").update("[") };
 const prefixCheckpoints = new WeakMap<object, ResponsesPrefixCheckpoint>();
 
@@ -383,6 +386,64 @@ function appendPrefixValues(digest: Hash, values: readonly unknown[], offset: nu
     writeStableStringify(projectJsonValue(value, String(index++), ancestors) ?? null, write);
   }
   digest.update(text);
+}
+
+function checkpointResponsesReasoningPrefix(
+  input: readonly unknown[],
+  output: readonly unknown[],
+  previousState: ResponsesContinuationState | undefined,
+  previous: ResponsesReasoningPrefix | undefined,
+): { prefix: ResponsesReasoningPrefix; hash: string } {
+  const previousInput = previousState?.lastRequest.input ?? [];
+  const previousOutput = previousState?.lastResponseItems ?? [];
+  let offset = previous?.length ?? 0;
+  const sharedInputLength = Math.min(offset, previousInput.length);
+  let length = 0;
+  for (const item of input) {
+    const origin = getResponsesInputOrigin(item);
+    if (!origin || !matchesResponsesInputOrigin(item, origin)) {
+      break;
+    }
+    if (
+      offset &&
+      length < sharedInputLength &&
+      origin !== getResponsesInputOrigin(previousInput[length])
+    ) {
+      offset = 0;
+    }
+    length++;
+  }
+  if (
+    offset > length ||
+    (offset > previousInput.length &&
+      (offset !== previousInput.length + previousOutput.length ||
+        !jsonValuesEqual(
+          normalizeAssistantReplayInput(input.slice(previousInput.length, offset)),
+          normalizeAssistantReplayInput(previousOutput, true, false, previousOutput),
+        )))
+  ) {
+    offset = 0;
+  }
+  const digest = ((offset && previous?.digest) || emptyPrefix.digest).copy();
+  appendPrefixValues(digest, normalizeAssistantReplayInput(input.slice(offset, length)), offset);
+  const checkpointInput =
+    length < input.length ||
+    output.some(
+      (item) => !isRecord(item) || (item.type !== "message" && item.type !== "reasoning"),
+    );
+  const prefix = checkpointInput ? { digest: digest.copy(), length } : undefined;
+  appendPrefixValues(
+    digest,
+    [
+      ...normalizeAssistantReplayInput(input.slice(length)),
+      ...normalizeAssistantReplayInput(output, true, false, output),
+    ],
+    length,
+  );
+  return {
+    prefix: prefix ?? { digest: digest.copy(), length: length + output.length },
+    hash: digest.update("]").digest("hex"),
+  };
 }
 
 export function responsesContinuationPrefixFingerprint(
@@ -603,6 +664,7 @@ type HttpContinuationEntry =
       sessionId: string;
       owner: SessionResourceOwner;
       state: ResponsesContinuationState;
+      reasoningPrefix?: ResponsesReasoningPrefix;
       idleTimer: ReturnType<typeof setTimeout>;
       retainedBytes: number;
       jsonBytes: ReadonlyMap<string | object, number>;
@@ -984,9 +1046,33 @@ export function claimOpenAIResponsesHttpContinuation(
   const continuationRequest = stateless ? fullRequest : (resolved?.request ?? request);
   const claimed = { kind: "claimed", sessionId, owner } as const;
   httpContinuationEntries.set(key, claimed);
+  let reasoningPrefix: ResponsesReasoningPrefix | undefined;
+  let reasoningInput: ResponsesContinuationRequest["input"];
   return {
     request: continuationRequest,
     fullRequest,
+    prefixFingerprint: (
+      effectiveRequest: ResponsesContinuationRequest,
+      input: readonly unknown[],
+      output: readonly unknown[],
+    ) => {
+      const first = input[0];
+      const origin = getResponsesInputOrigin(first);
+      if (!origin || origin === first || Object.getPrototypeOf(input) !== Array.prototype) {
+        return responsesContinuationPrefixFingerprint(input, output);
+      }
+      reasoningInput = effectiveRequest.input?.slice();
+      const result = checkpointResponsesReasoningPrefix(
+        reasoningInput ?? input,
+        output,
+        previousState,
+        effectiveRequest.model === previousState?.lastRequest.model
+          ? previous?.reasoningPrefix
+          : undefined,
+      );
+      reasoningPrefix = result.prefix;
+      return result.hash;
+    },
     commit: (
       effectiveRequest: ResponsesContinuationRequest,
       response: ContinuationResponse,
@@ -997,7 +1083,7 @@ export function claimOpenAIResponsesHttpContinuation(
       }
       const state = recordResponsesContinuationState(
         previous?.state,
-        effectiveRequest,
+        reasoningInput ? { ...effectiveRequest, input: reasoningInput } : effectiveRequest,
         response,
         previous !== undefined && dispatchedPreviousResponseId === previous.state.lastResponseId,
       );
@@ -1011,6 +1097,7 @@ export function claimOpenAIResponsesHttpContinuation(
         ...claimed,
         kind: "ready",
         state,
+        reasoningPrefix,
         idleTimer: owner.runInDetachedAsyncContext(() => createHttpContinuationTimer(key)),
         retainedBytes,
         jsonBytes,

@@ -401,7 +401,8 @@ function workerDeployBuildConfig(
                   modules.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0)),
                 ),
               )
-              .digest("hex")}.mjs`;
+              .digest("base64url")
+              .slice(0, 22)}.mjs`;
           }
         : "worker/worker-chunk-[hash].mjs",
       assetFileNames: "worker/[name][extname]",
@@ -1161,73 +1162,55 @@ const configs: UserConfig[] = [
     },
     false,
   ),
-  ...workerDeployEntries.map(([name, entry]) =>
-    workerDeployBuildConfig(
-      {
-        ["worker/" + name]: entry.source,
-        ...(name === "worker"
-          ? Object.fromEntries(
-              Object.entries(runtimeProcessWorkerDependencies).map(([key, source]) => [
-                "worker/" + key,
-                // Bare node_modules paths can resolve against an enclosing checkout.
-                path.resolve(repoRoot, source),
-              ]),
-            )
-          : {}),
-      },
-      name === "openclaw-state-read.worker"
-        ? {
-            // Keep lazy owners separate without capturing their shared dependencies.
-            groups: [
-              {
-                name: "state-read-handlers",
-                test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-read-handlers\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-              {
-                name: "state-read-subagent-store",
-                test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.worker\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-              {
-                name: "state-read-subagent-restore",
-                test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.restore\.worker\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-              {
-                name: "state-read-transcript-export",
-                test: /(?:^|[\\/])src[\\/]transcripts[\\/]store-export\.worker\.ts$/u,
-                includeDependenciesRecursively: false,
-              },
-            ],
-          }
-        : name === "sqlite-store.worker"
+  ...workerDeployEntries
+    .filter(([name]) => name !== "sqlite-store.worker")
+    .map(([name, entry]) =>
+      workerDeployBuildConfig(
+        {
+          ["worker/" + name]: entry.source,
+          ...(name === "worker"
+            ? {
+                "worker/sqlite-store.worker":
+                  runtimeProcessDeployManifest["sqlite-store.worker"].source,
+                ...Object.fromEntries(
+                  Object.entries(runtimeProcessWorkerDependencies).map(([key, source]) => [
+                    "worker/" + key,
+                    // Bare node_modules paths can resolve against an enclosing checkout.
+                    path.resolve(repoRoot, source),
+                  ]),
+                ),
+              }
+            : {}),
+        },
+        name === "openclaw-state-read.worker"
           ? {
+              // Keep lazy owners separate without capturing their shared dependencies.
               groups: [
                 {
-                  // Keep each lazy backend independent, including cron and update dispatch.
-                  debugName: "sqlite-lazy",
-                  name: (id, context) =>
-                    context.getModuleInfo(id)?.dynamicImporters.length
-                      ? `sqlite-lazy-${createHash("sha256").update(id).digest("hex")}`
-                      : null,
+                  name: "state-read-handlers",
+                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-read-handlers\.ts$/u,
                   includeDependenciesRecursively: false,
                 },
                 {
-                  name: "sqlite-schema",
-                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state-(?:db|schema)[^\\/]*\.ts$/u,
+                  name: "state-read-subagent-store",
+                  test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.worker\.ts$/u,
                   includeDependenciesRecursively: false,
                 },
                 {
-                  name: "sqlite-backend",
-                  test: /(?:^|[\\/])src[\\/]state[\\/]openclaw-state\.worker\.ts$/u,
+                  name: "state-read-subagent-restore",
+                  test: /(?:^|[\\/])src[\\/]agents[\\/]subagents[\\/]registry[\\/]subagent-registry\.store\.restore\.worker\.ts$/u,
+                  includeDependenciesRecursively: false,
+                },
+                {
+                  name: "state-read-transcript-export",
+                  test: /(?:^|[\\/])src[\\/]transcripts[\\/]store-export\.worker\.ts$/u,
                   includeDependenciesRecursively: false,
                 },
               ],
             }
           : entry.split,
+      ),
     ),
-  ),
   ...createManagedHandoffBuildConfigs().map((config) =>
     Object.assign(config, { name: TSDOWN_UNIFIED_CONFIG_GROUP, env }),
   ),
@@ -1286,6 +1269,16 @@ const configs: UserConfig[] = [
                     if (chunk.sourcemapFileName) {
                       delete bundle[chunk.sourcemapFileName];
                     }
+                  }
+                }
+                // Schema catalogs are emitted while transforming, before their readers are dropped.
+                const code = chunks.filter((chunk) => live.has(chunk.fileName)).map((c) => c.code);
+                for (const name of Object.keys(bundle)) {
+                  if (
+                    name.startsWith("assets/sqlite-schema/") &&
+                    !code.some((source) => source.includes(path.posix.basename(name)))
+                  ) {
+                    delete bundle[name];
                   }
                 }
               },

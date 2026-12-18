@@ -44,6 +44,7 @@ import {
 } from "./attempt-session-prepare.js";
 import { createEmbeddedAttemptSessionResources } from "./attempt-session-settle.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
+import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
@@ -328,6 +329,17 @@ export async function withInterruptedTurn(
         },
         prepare: (onCreated, extra) =>
           prepareEmbeddedAttemptSessionManager({
+            transcriptPolicy: resolveAttemptTranscriptPolicy({
+              runtimePlan: attempt.runtimePlan,
+              runtimePlanModelContext: {
+                workspaceDir: state.workspaceDir,
+                modelApi: attempt.model.api,
+                model: attempt.model,
+              },
+              provider: attempt.provider,
+              modelId: attempt.modelId,
+              config: attempt.config,
+            }),
             ...extra,
             attempt,
             assertCurrent: extra?.assertCurrent ?? assertCurrent,

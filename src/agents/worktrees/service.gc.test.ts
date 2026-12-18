@@ -27,6 +27,7 @@ import {
   useInProcessWorktreeCapacityTransport,
 } from "./capacity.test-support.js";
 import { nativeWorktreeFilesystem } from "./filesystem-native.js";
+import { formatWorktreeGcResult } from "./gc-result.js";
 import { git } from "./git-fixture.test-support.js";
 import * as worktreeGit from "./git.js";
 import { requireGit } from "./git.js";
@@ -524,7 +525,12 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
-  it("gives missing templates, checkouts and on-disk templates each a first turn", async () => {
+  it("gives missing templates, checkouts, on-disk templates and snapshots each a first turn", async () => {
+    const expired = await materializeRegisteredFixture("expiry-backlog");
+    await removeForExpiry(service, expired);
+    await updateRegistryWorktree(env, expired.id, {
+      removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+    });
     const generations = await prepareTemplateGenerations(7);
     const missing = generations.slice(0, 4);
     const present = generations.slice(4, 6);
@@ -566,6 +572,9 @@ describe("ManagedWorktreeService garbage collection", () => {
       expect(remaining).not.toEqual(expect.arrayContaining([present[1]!.id]));
       expect(remaining).toEqual(expect.arrayContaining(missing.map(({ id }) => id)));
       expect(await fs.readdir(parent)).toHaveLength(4);
+      expect(getRegistryWorktree(env, expired.id)?.snapshotRef).toBeTruthy();
+      expect((await sweep()).snapshotsPruned).toBe(1);
+      expect(getRegistryWorktree(env, expired.id)).toBeUndefined();
     } finally {
       vi.restoreAllMocks();
     }
@@ -609,6 +618,7 @@ describe("ManagedWorktreeService garbage collection", () => {
   it("exempts manual worktrees and garbage collects idle run-owned worktrees", async () => {
     const manual = await materializeDownstreamFixture("manual-idle");
     const created = await materializeRunOwnedFixture("idle-dead", "workboard");
+    const fresh = await materializeRunOwnedFixture("recent", "workboard");
     await git(repo, "worktree", "lock", "--reason", "openclaw pid=999999", created.path);
     for (const record of [manual, created]) {
       await ageForCollection(record.id);
@@ -616,9 +626,77 @@ describe("ManagedWorktreeService garbage collection", () => {
 
     const result = await service.gc();
     expect(result.removed).toEqual([created.id]);
+    expect(result.idleSkips).toEqual({ notIdle: 1, ownerKind: 1 });
+    expect(formatWorktreeGcResult(result)).toContain(
+      "not yet idle 1; not idle-collected by owner kind 1",
+    );
+    expect(getRegistryWorktree(env, fresh.id)?.removedAt).toBeUndefined();
     expect(getRegistryWorktree(env, created.id)?.snapshotRef).toBeTruthy();
     expect(getRegistryWorktree(env, manual.id)?.removedAt).toBeUndefined();
     expect(await fs.stat(manual.path)).toBeTruthy();
+  });
+
+  it("keeps a broken scratch clone inside a session checkout from failing cleanup or blocking eviction", async () => {
+    const parent = await materializeRunOwnedFixture("scratch-parent", "session");
+    const scratch = path.join(parent.path, ".openclaw", "tmp", "repos", "openclaworg");
+    await fs.mkdir(scratch, { recursive: true });
+    await git(scratch, "init", "-q");
+    const child = path.join(root, "scratch-child");
+    await fs.mkdir(child);
+    await insertRegistryWorktree(env, {
+      ...parent,
+      id: "scratch-child",
+      ownerKind: "manual",
+      ownerId: undefined,
+      repoRoot: scratch,
+      path: child,
+      branch: "openclaw/scratch-child",
+    });
+    await fs.rm(path.join(scratch, ".git"), { recursive: true, force: true });
+    await fs.writeFile(path.join(scratch, ".git"), "gitdir: missing\n");
+
+    const active = await service.gc();
+    expect(active.issues).not.toContainEqual(expect.objectContaining({ id: scratch }));
+    expect(active.failedCount).toBe(0);
+    await ageForCollection(parent.id);
+    const idle = await service.gc();
+    expect(idle.failedCount).toBe(0);
+    expect(idle.eligibleCount).toBe(1);
+    expect(idle.removed).toEqual([parent.id]);
+  });
+
+  it("reclaims preparing templates abandoned by an earlier process and keeps live builds", async () => {
+    const started = Math.floor(Date.now() - process.uptime() * 1000);
+    const row = async (id: string, createdAt: number) => {
+      const record = {
+        cacheKey: `preparing:${id}`,
+        id,
+        repoRoot: repo,
+        commonDir: path.join(repo, ".git"),
+        worktreeRoot: path.join(root, "templates"),
+        path: path.join(root, "templates", ".templates", id),
+        backend: "native",
+        sourceCommit: id,
+        contentKey: id,
+        status: "preparing" as const,
+        createdAt,
+        lastUsedAt: createdAt,
+      };
+      await fs.mkdir(record.path, { recursive: true });
+      await reserveTemplateAsync(env, record, () => {});
+      return record;
+    };
+    const abandoned = await row("abandoned", started - 60_000);
+    const building = await row("building", Date.now());
+    const builder = await retainWorktreeTemplate(env, building, () => {});
+    try {
+      await service.gc();
+      expect((await listTemplatesAsync(env)).map(({ id }) => id)).toEqual([building.id]);
+      await expect(fs.stat(abandoned.path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect((await fs.stat(building.path)).isDirectory()).toBe(true);
+    } finally {
+      await builder!.release();
+    }
   });
 
   it("drains retired siblings after restart despite activity and a new checkout claim", async () => {
@@ -1957,6 +2035,86 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(getRegistryWorktree(env, removed.id)?.removedAt).toBeLessThanOrEqual(Date.now());
     expect(await git(repo, "rev-parse", snapshot.snapshotRef!)).toBe(snapshotCommit);
     expect(getRegistryWorktree(env, live.id)?.removedAt).toBeUndefined();
+  });
+
+  it.each(["default", "custom"])(
+    "keeps the recovery record for an interrupted %s checkout during a snapshot turn",
+    async (layout) => {
+      const getConfig = () => (layout === "custom" ? { worktreeRoot: path.join(root, "old") } : {});
+      const initial = new ManagedWorktreeService({ env, getConfig });
+      const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
+      const marker = await fs.readFile(path.join(record.path, ".git"));
+      const removed = await removeForExpiry(initial, record);
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+      const retired = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+      );
+      await fs.mkdir(retired, { recursive: true });
+      await fs.writeFile(path.join(retired, ".git"), marker);
+      const unrelated = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.ffffffff-ffff-4fff-8fff-ffffffffffff`,
+      );
+      if (layout === "custom") {
+        await fs.mkdir(unrelated);
+        await fs.writeFile(path.join(unrelated, "keep"), "unrelated");
+      }
+      for (let pass = 0; pass < 3; pass++) {
+        await service.collectArtifacts({ admitOrphanRemoval: () => false });
+      }
+
+      const result = await service.collectArtifacts({ admitOrphanRemoval: () => true });
+      expect(result).toMatchObject({ snapshotsPruned: 0, retiredCheckoutPaths: [retired] });
+      expect(await fs.readFile(path.join(retired, ".git"))).toEqual(marker);
+      expect(getRegistryWorktree(env, record.id)?.snapshotRef).toBe(removed.snapshotRef);
+
+      const restarted = new ManagedWorktreeService({ env });
+      expect(await restarted.collectArtifacts({ admitOrphanRemoval: () => true })).toMatchObject({
+        orphansDeleted: 1,
+        snapshotsPruned: 1,
+        retiredCheckoutPaths: [],
+      });
+      expect(getRegistryWorktree(env, record.id)).toBeUndefined();
+      if (layout === "custom") {
+        expect(await fs.readFile(path.join(unrelated, "keep"), "utf8")).toBe("unrelated");
+      }
+    },
+  );
+
+  it("resumes snapshot expiry past a protected checkout on the next sweep", async () => {
+    const held = await materializeRegisteredFixture("expiry-held");
+    const ready = await materializeRegisteredFixture("expiry-ready");
+    for (const record of [held, ready]) {
+      await removeForExpiry(service, record);
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+    }
+    await fs.mkdir(held.path, { recursive: true });
+    const file = path.join(held.path, "keep.txt");
+    await fs.writeFile(file, "unrecovered data");
+    const sweep = () => {
+      let remaining = 1;
+      return service.collectArtifacts({
+        admitOrphanRemoval: (retired) => retired && remaining-- > 0,
+      });
+    };
+
+    const first = await sweep();
+    expect(first.snapshotsPruned).toBe(0);
+    expect(first.retiredCheckoutPaths).toEqual([held.path]);
+    expect(first.issues).toContainEqual(
+      expect.objectContaining({ id: ready.id, stage: "snapshots", outcome: "deferred" }),
+    );
+    expect(getRegistryWorktree(env, ready.id)?.snapshotRef).toBeTruthy();
+
+    expect((await sweep()).snapshotsPruned).toBe(1);
+    expect(getRegistryWorktree(env, ready.id)).toBeUndefined();
+    expect(getRegistryWorktree(env, held.id)?.gcProtection).toBeTruthy();
+    expect(await fs.readFile(file, "utf8")).toBe("unrecovered data");
   });
 
   it.each(["empty", "files", "symlink"] as const)(
