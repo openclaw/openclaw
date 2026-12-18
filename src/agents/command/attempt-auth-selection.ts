@@ -7,7 +7,6 @@ import {
   isStoredCredentialCompatibleWithAuthProvider,
   resolveAuthProfileOrder,
 } from "../auth-profiles/order.js";
-import { getPreparedRuntimeAuthProfileStoreSnapshotCore } from "../auth-profiles/runtime-snapshots.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles/store-runtime.js";
 import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { providersShareAuthScope } from "../provider-auth-aliases.js";
@@ -42,7 +41,7 @@ export function createCommandSuccessfulAuthProfileCallback(
 export function resolveCommandAuthProfileSelection(params: {
   sessionEntry?: SessionEntry;
   configuredAuthProfileId?: string;
-  agentDir?: string;
+  authProfileCredential?: { profileId: string; provider: string };
   providerOverride?: string;
   modelOverride?: string;
   authProfileProvider?: string;
@@ -52,8 +51,8 @@ export function resolveCommandAuthProfileSelection(params: {
 }): { id: string; source: "auto" | "user" | undefined } | undefined {
   const sessionProfileId = params.sessionEntry?.authProfileOverride?.trim();
   const credential =
-    sessionProfileId && params.agentDir
-      ? getPreparedRuntimeAuthProfileStoreSnapshotCore(params.agentDir)?.profiles[sessionProfileId]
+    params.authProfileCredential?.profileId === sessionProfileId
+      ? params.authProfileCredential
       : undefined;
   const config =
     params.providerOverride && sessionProfileId

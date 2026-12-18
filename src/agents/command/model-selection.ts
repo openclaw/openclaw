@@ -477,6 +477,7 @@ export async function resolveEmbeddedModelSelection(params: {
   });
   assertOperatorModelAllowed(operatorAuthority, { provider, model });
 
+  let authProfileCredential: { profileId: string; provider: string } | undefined;
   const authProfileId = sessionEntryForAttempt?.authProfileOverride;
   if (sessionEntryForAttempt && authProfileId) {
     const entry = sessionEntryForAttempt;
@@ -494,6 +495,9 @@ export async function resolveEmbeddedModelSelection(params: {
       allowKeychainPrompt: false,
     });
     const profile = store.profiles[authProfileId];
+    if (profile) {
+      authProfileCredential = { profileId: authProfileId, provider: profile.provider };
+    }
     const authAliasLookupParams = {
       config: authConfig,
       workspaceDir: params.workspaceDir,
@@ -694,6 +698,7 @@ export async function resolveEmbeddedModelSelection(params: {
     defaultModel,
     configuredDefaultAuthProfileId,
     providerForAuthProfileValidation,
+    ...(authProfileCredential ? { authProfileCredential } : {}),
     hasExplicitRunOverride,
     storedProviderOverride,
     storedModelOverride,

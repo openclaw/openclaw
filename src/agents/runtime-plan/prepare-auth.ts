@@ -214,9 +214,9 @@ export function prepareAgentRuntimeAuth(
 }
 
 export function resolveAgentRuntimeAuthPreparation(
-  source: PrepareAgentRuntimeAuthPlanParams,
+  unprojected: PrepareAgentRuntimeAuthPlanParams,
 ): AgentRuntimeAuthPreparation {
-  const input = { ...source, config: resolveModelProviderAuthConfig(source) };
+  const input = { ...unprojected, config: resolveModelProviderAuthConfig(unprojected) };
   const unusable = (error: Error): AgentRuntimeAuthPreparation => ({ kind: "unusable", error });
   const harnessOwnsOpenAIAuth =
     input.harnessId?.trim().toLowerCase() === "codex" ||

@@ -556,10 +556,10 @@ it.each([
                 ? named
                 : selected;
             if (embeddedAuth) {
-              const prepared = preparations.find((item) => item.model === "backup");
-              expect.soft(prepared?.profiles[0]).toBe(expected);
+              const backupPreparation = preparations.find((item) => item.model === "backup");
+              expect.soft(backupPreparation?.profiles[0]).toBe(expected);
               expect
-                .soft(prepared?.profiles)
+                .soft(backupPreparation?.profiles)
                 .toContain(
                   `${scenario === "same-provider-endpoints" || forecastEndpoint ? "account-routed" : "account-primary"}:automatic`,
                 );

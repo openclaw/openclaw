@@ -442,7 +442,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
           resolveAuthProfileId: (candidateProvider, candidateModel, configuredFallbackProfileId) =>
             resolveCommandAuthProfileSelection({
               ...resolveAttemptAuthContext(candidateProvider, candidateModel),
-              agentDir,
+              authProfileCredential: params.modelSelection.authProfileCredential,
               providerOverride: candidateProvider,
               modelOverride: candidateModel,
               cfg,
@@ -579,6 +579,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
               resolvedVerboseLevel,
               agentDir,
               authProfileProvider: attemptAuthContext.authProfileProvider,
+              authProfileCredential: params.modelSelection.authProfileCredential,
               sessionStore: params.suppressVisibleSessionEffects ? undefined : sessionStore,
               storePath: params.suppressVisibleSessionEffects ? undefined : storePath,
               pluginsEnabled,
