@@ -1921,6 +1921,22 @@
     {
       "source": "/ci/watching-runs",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/watching-runs.md"
+    },
+    {
+      "source": "/channels/slack/threads-and-sessions",
+      "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/channels/slack/media",
+      "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/channels/slack/rich-messages",
+      "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/channels/slack/events",
+      "destination": "/channels/slack/messaging"
     }
   ],
   "navigation": {
@@ -2159,11 +2175,7 @@
                       "channels/slack/enterprise-grid",
                       "channels/slack/manifest-and-scopes",
                       "channels/slack/access-control",
-                      "channels/slack/threads-and-sessions",
-                      "channels/slack/messaging",
-                      "channels/slack/media",
-                      "channels/slack/rich-messages",
-                      "channels/slack/events"
+                      "channels/slack/messaging"
                     ]
                   },
                   "channels/sms",
