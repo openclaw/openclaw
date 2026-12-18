@@ -210,7 +210,7 @@ struct ChatViewModelProgressCardActionTests {
         transport.setCard(progressCard(revision: 8))
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
             sessionkey: "agent:main:main",
-            revision: AnyCodable(8))))?.value
+            revision: 8)))?.value
         #expect(vm.progressCard?.revision == 8)
         #expect(!vm.progressCardRefreshPending)
         #expect(transport.refreshKeys.count == 1)
@@ -265,13 +265,13 @@ struct ChatViewModelProgressCardActionTests {
         vm.requestProgressCardRefresh()
         await transport.refreshes(atLeast: 1)
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:main", revision: AnyCodable(8))))?.value
+            sessionkey: "agent:main:main", revision: 8)))?.value
         #expect(vm.progressCard?.revision == 8)
         #expect(vm.progressCardRefreshPending)
         #expect(transport.refreshKeys.count == 1)
         transport.setCard(progressCard(revision: 9))
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:main", revision: AnyCodable(9))))?.value
+            sessionkey: "agent:main:main", revision: 9)))?.value
         await waitForObservedState { !vm.progressCardRefreshPending }
         #expect(vm.progressCard?.revision == 9)
     }
@@ -286,7 +286,7 @@ struct ChatViewModelProgressCardActionTests {
         await transport.refreshes(atLeast: 1)
         transport.setCard(progressCard(revision: 8))
         await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
-            sessionkey: "agent:main:main", revision: AnyCodable(8))))?.value
+            sessionkey: "agent:main:main", revision: 8)))?.value
         #expect(vm.progressCard?.revision == 8)
         #expect(vm.progressCardRefreshPending)
         transport.releaseAcceptance()

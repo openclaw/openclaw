@@ -10,11 +10,14 @@ export function formatWorktreeGcResult(
     .map((issue) => `${issue.id ?? issue.stage}: ${issue.reason}`)
     .join("; ");
   const omitted = result.issueCount - result.issues.length;
+  const backlog = result.retiredCheckoutBacklog;
   return (
     [
       `Managed worktree cleanup ${outcome}: removed ${result.removed.length}`,
       `deleted ${result.orphansDeleted} orphans`,
       `retired ${result.orphansRetired} orphan records`,
+      backlog &&
+        `${backlog.directoriesComplete ? "" : "at least "}${backlog.directories} retired checkout directories and ${backlog.bytesComplete ? "" : "at least "}${backlog.bytes} apparent bytes at sweep start`,
       ...result.retiredCheckoutPaths.map((checkoutPath) => `preserved checkout: ${checkoutPath}`),
       `pruned ${result.snapshotsPruned} snapshots`,
       result.scratch &&
@@ -38,4 +41,76 @@ export function formatWorktreeGcResult(
       .filter(Boolean)
       .join("; ") + "."
   );
+}
+
+export const retainedCreationIssues = new WeakSet<ManagedWorktreeGcResult["issues"][number]>();
+
+const STALL_PASSES = 2;
+const LIVE_PROTECTIONS = ["owner is active", "run lease is active", "live-refused"];
+const LIVE_ISSUE = /owner is active|run lease is active|has an active run/;
+const BACKLOG_GROWTH_MS = 60 * 60_000;
+
+export function createWorktreeGcStallMonitor() {
+  let stalledPasses = 0;
+  let backlog: { directories: number; at: number; growingSince?: number } | undefined;
+  let warned = false;
+  return (result: ManagedWorktreeGcResult, now: number): string | undefined => {
+    const actionable = result.issues.filter(
+      (issue) =>
+        issue.outcome !== "retired" &&
+        issue.stage !== "git-maintenance" &&
+        (retainedCreationIssues.has(issue) || !LIVE_ISSUE.test(issue.reason)),
+    );
+    const live = LIVE_PROTECTIONS.reduce(
+      (total, reason) => total + (result.protectionReasons[reason] ?? 0),
+      0,
+    );
+    const skipped = result.issues.filter(
+      (issue) => issue.stage === "git-maintenance" && issue.outcome === "deferred",
+    ).length;
+    const noProgress =
+      result.removed.length + result.orphansDeleted + result.snapshotsPruned === 0 &&
+      result.failedCount + result.deferredCount - live - skipped > 0;
+    stalledPasses = noProgress ? stalledPasses + 1 : 0;
+    const observed = result.retiredCheckoutBacklog;
+    const directories = observed?.directoriesComplete ? observed.directories : undefined;
+    backlog =
+      directories === undefined
+        ? undefined
+        : backlog && directories > backlog.directories
+          ? { directories, at: now, growingSince: backlog.growingSince ?? backlog.at }
+          : { directories, at: now };
+    const growingMs = backlog?.growingSince === undefined ? 0 : now - backlog.growingSince;
+    if (stalledPasses < STALL_PASSES && growingMs < BACKLOG_GROWTH_MS) {
+      warned = false;
+      return undefined;
+    }
+    if (warned) {
+      return undefined;
+    }
+    warned = true;
+    const counts = new Map<string, { count: number; sample?: string }>();
+    for (const issue of actionable) {
+      const reason = retainedCreationIssues.has(issue)
+        ? "Interrupted worktree creation awaiting manual recovery"
+        : issue.reason.split("\n")[0]!.slice(0, 160) || issue.stage;
+      const entry = counts.get(reason) ?? { count: 0, sample: issue.id };
+      entry.count += 1;
+      counts.set(reason, entry);
+    }
+    const [reason, top] = [...counts].toSorted((a, b) => b[1].count - a[1].count)[0] ?? [];
+    return [
+      stalledPasses >= STALL_PASSES
+        ? `Managed worktree reclamation stalled for ${stalledPasses} passes: removed 0, eligible ${result.eligibleCount}, failed ${result.failedCount}, deferred ${result.deferredCount}`
+        : `Managed worktree retired backlog grew for ${Math.round(growingMs / 60_000)} min to ${directories} directories`,
+      reason && `top reason (${top?.count}): ${reason}`,
+      top &&
+        result.issueCount > result.issues.length &&
+        `based on ${result.issues.length} of ${result.issueCount} issues`,
+      top?.sample && `sample: ${top.sample}`,
+      "run openclaw worktrees gc and inspect the listed issues",
+    ]
+      .filter(Boolean)
+      .join("; ");
+  };
 }

@@ -131,7 +131,10 @@ function fixture(
       listener();
     }
   });
+  const subscribe = vi.spyOn(context.gateway, "subscribeEvents");
   const data = new SubagentsPanelData(context, changed);
+  const [deliverPanelEvent] = subscribe.mock.calls[0]!;
+  subscribe.mockRestore();
   onTestFinished(() => {
     data.dispose();
     sessions.dispose();
@@ -170,6 +173,7 @@ function fixture(
   };
   return {
     data,
+    deliverPanelEvent,
     context,
     when,
     open,
@@ -217,7 +221,6 @@ describe("Subagents panel data ownership", () => {
       (params) => page(params.spawnedBy === parentKey ? [coordinator] : [reviewer]),
       (params) => history(params.sessionKey === reviewer.key ? reviewer : coordinator),
     );
-    // Details/mobile remain direct-child views; the desktop tab opts into its tree.
     await ready(f);
     expect(f.data.rows.map((row) => row.session.key)).toEqual([coordinator.key]);
     expect(
@@ -609,7 +612,6 @@ describe("Subagents panel data ownership", () => {
     expect(f.subscriptions.has(row.key)).toBe(false);
 
     denied = false;
-    // A shared roster refresh recovers the view without explicitly refreshing this panel.
     await Promise.all([f.refreshWindow("working"), f.refreshWindow("finished")]);
     await f.when(() => view(f)?.session.key === row.key);
     expect(f.data.error).toBeNull();
@@ -641,7 +643,6 @@ describe("Subagents panel data ownership", () => {
     await f.data.stop(view(f)!);
     expect(f.data.stopError).toBeNull();
     const warning = "Stopped, but a reply could not be saved to history.";
-    // Another run's failure is not this Stop's outcome.
     f.connection.publishEvent("chat", {
       sessionKey: row.key,
       runId: "other-run",
@@ -705,7 +706,6 @@ describe("Subagents panel data ownership", () => {
     }
     publish({ ...item, progressText: "Public progress" });
     expect(view(f)?.activity).toBe("Public progress");
-    // A read shows its detail like any other tool purpose.
     publish(
       execItem("next-item", "src/benchmark.ts", {
         toolCallId: "next-call",
@@ -1502,6 +1502,57 @@ describe("subagent roster pages and selected membership", () => {
       expect(f.data.hasCompleteRoster).toBe(false);
     },
   );
+
+  it("skips unchanged ancestor references for an off-page selection", async () => {
+    const selected = child("off-page", { childOwnerSessionKeys: [parentKey] });
+    const listed = child("listed");
+    const readSelected = vi.fn(() => ({ session: selected }));
+    const f = fixture(
+      ({ subagentView }) =>
+        subagentView === "finished" ? page([listed], { hasMore: true, nextOffset: 1 }) : page([]),
+      () => history(selected),
+      ({ key }) => (key === selected.key ? readSelected() : { session: null }),
+    );
+    await ready(f);
+    f.data.selection.select(selected.key, selected.agentId);
+    await vi.waitFor(() => expect(readSelected).toHaveBeenCalledOnce());
+
+    let reads = 0;
+    const reference = {
+      get key() {
+        reads += 1;
+        return selected.key;
+      },
+      sessionId: selected.sessionId,
+      revision: "unchanged",
+      snapshotAt: 2,
+    };
+    let primaryReads = 0;
+    const deliver = (changed: boolean) =>
+      f.deliverPanelEvent({
+        type: "event",
+        event: "sessions.changed",
+        payload: {
+          session: {
+            ...listed,
+            get updatedAt() {
+              primaryReads += 1;
+              return listed.updatedAt;
+            },
+          },
+          ancestorSessions: changed ? [selected] : [],
+          ancestorSessionRefs: changed ? [] : [reference],
+        },
+      });
+    deliver(false);
+    expect(reads).toBe(0);
+    expect(primaryReads).toBe(1);
+    expect(readSelected).toHaveBeenCalledOnce();
+    expect(f.data.selection.target?.key).toBe(selected.key);
+
+    deliver(true);
+    await vi.waitFor(() => expect(readSelected).toHaveBeenCalledTimes(2));
+  });
 
   it("confirms hidden exact-read failures through scoped discovery while retaining inconclusive detail", async () => {
     const selected = child("private", { childOwnerSessionKeys: [parentKey] });

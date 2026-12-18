@@ -1,4 +1,3 @@
-// Run on the approved benchmark host with --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";

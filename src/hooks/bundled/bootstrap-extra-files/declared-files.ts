@@ -1,4 +1,3 @@
-// The bundled handler and diagnostics read the same declared extra files.
 import { resolveExtraBootstrapPatterns } from "../../../agents/workspace-bootstrap-policy.js";
 import { loadExtraBootstrapFilesWithDiagnostics } from "../../../agents/workspace.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";

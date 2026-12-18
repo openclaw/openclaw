@@ -23,9 +23,11 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
@@ -122,15 +124,9 @@ function clearStream(state: ChatPageHost, runId: string) {
 }
 
 function captureAnimationFrames() {
-  let nextFrame = 0;
-  const frames = new Map<number, FrameRequestCallback>();
-  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
-    frames.set(++nextFrame, callback);
-    return nextFrame;
-  });
-  const cancelFrame = vi
-    .spyOn(globalThis, "cancelAnimationFrame")
-    .mockImplementation((id) => frames.delete(id));
+  const { frames, request, cancel } = createFrameClock();
+  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(request);
+  const cancelFrame = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(cancel);
   return { frames, cancelFrame };
 }
 
@@ -340,7 +336,6 @@ describe("canonical session message recovery", () => {
       expect(state.chatRunId).toBe(activeRunId);
       expect(state.chatQueue).toEqual([]);
       if (laterCommentary) {
-        // Embedded turns commit the prior assistant before admitting a durable steer.
         clearStream(state, activeRunId);
         persistMessage(
           state,
@@ -496,8 +491,6 @@ describe("canonical session message recovery", () => {
       timestamp: 1_700_000_000_003,
       __openclaw: localFinalIdentity,
     };
-    // Begin at the settled abandonment snapshot; the new prompt still belongs
-    // to the outbox, not history. Keep the original fixture's Gateway timestamps.
     const { state, request } = createSessionEventState({
       chatMessages: [originalPrompt, abandonedPartial],
       chatRunId: runId,
@@ -530,8 +523,6 @@ describe("canonical session message recovery", () => {
       });
       expect(renderedTranscript(state)).toEqual(expected);
 
-      // setHistoryMessages in the browser fixture changes only future responses;
-      // it does not deliver a user persistence event before this assistant row.
       request.mockResolvedValue({
         messages: [originalPrompt, abandonedPartial, localUser, localFinal],
         sessionId: state.currentSessionId,
@@ -556,8 +547,6 @@ describe("canonical session message recovery", () => {
         replyText,
       ]);
       expect(request).not.toHaveBeenCalled();
-      // Full terminal/outbox retirement and reload use the real browser lifecycle
-      // in session-placement.move.e2e.test.ts; this boundary is before either.
       expect(renderedTranscript(state)).toEqual(expected);
     } finally {
       removeQueuedMessage(state, "placement-local-send-2");
@@ -578,8 +567,6 @@ describe("canonical session message recovery", () => {
     chatEvent(state, "newer-run", "final", "Answer from the newer run.");
     expect(state.chatRunId).toBeNull();
 
-    // The terminal tombstone outlives its run, so a late row carrying some
-    // other reply must not borrow that run's ownership and replace it.
     persistMessage(state, "older-reply", 2, olderReply, {
       ...(runId ? { runId } : {}),
       hasActiveRun: false,
@@ -730,32 +717,55 @@ describe("canonical session message recovery", () => {
   });
 
   it.each([
-    { sessionKey: "agent:main:main", agentId: "main", reason: "branch-switch", retire: true },
+    {
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      reason: "branch-switch",
+      retire: true,
+      observed: false,
+    },
+    {
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      reason: "branch-switch",
+      retire: true,
+      observed: true,
+    },
     { sessionKey: "agent:main:main", agentId: "main", reason: "send", retire: false },
     { sessionKey: "agent:other:main", agentId: "other", reason: "rewind", retire: false },
-  ])("updates checkout presentation for $reason/$sessionKey", ({ retire, ...payload }) => {
-    const oldBranches = [
-      { leafEntryId: "old-leaf", headline: "Old checkout", messageCount: 1, active: true },
-    ];
-    const { state } = createSessionEventState({
-      chatBranches: oldBranches,
-      chatBranchesConnectionEpoch: 1,
-      chatBranchesSessionKey: "agent:main:main",
-    });
-    const listBranches = vi.mocked(state.sessions.listBranches);
-    if (retire) {
-      listBranches.mockImplementation(() => new Promise<never>(() => {}));
-    }
-    emitGatewayEvent(state, "sessions.changed", payload);
-    if (retire) {
-      expect(state.chatBranches).toEqual([]);
-      expect(state.chatBranchesSessionKey).toBeNull();
-      expect(listBranches).toHaveBeenCalled();
-    } else {
-      expect(state.chatBranches).toBe(oldBranches);
-      expect(state.chatBranchesSessionKey).toBe("agent:main:main");
-    }
-  });
+  ])(
+    "updates checkout presentation for $reason/$sessionKey (observed=$observed)",
+    async ({ retire, observed, ...payload }) => {
+      const oldBranches = [
+        { leafEntryId: "old-leaf", headline: "Old checkout", messageCount: 1, active: true },
+      ];
+      const { state } = createSessionEventState({
+        chatBranches: oldBranches,
+      });
+      const listBranches = vi.mocked(state.sessions.listBranches);
+      if (observed) {
+        listBranches.mockResolvedValueOnce(oldBranches);
+        await loadChatBranches(state);
+        listBranches.mockClear();
+      }
+      if (retire) {
+        listBranches.mockImplementation(() => new Promise<never>(() => {}));
+      }
+      emitGatewayEvent(state, "sessions.changed", payload);
+      if (retire) {
+        expect(state.chatBranches).toEqual([]);
+        expect(getChatBranchesQueryState(state).status).toBe(observed ? "loading" : "idle");
+        if (observed) {
+          expect(listBranches).toHaveBeenCalled();
+        } else {
+          expect(listBranches).not.toHaveBeenCalled();
+        }
+      } else {
+        expect(state.chatBranches).toBe(oldBranches);
+        expect(getChatBranchesQueryState(state).status).toBe("idle");
+      }
+    },
+  );
 
   it("keeps the routed row when a hidden pane observes its archive first", async () => {
     const archivedKey = "agent:main:dashboard:archived";
@@ -1429,7 +1439,6 @@ describe("chat state render lifecycle", () => {
     delta("working on it ");
     expect(refreshSessionPullRequests).not.toHaveBeenCalled();
 
-    // Issue links never carry chips.
     delta("see https://github.com/openclaw/openclaw/issues/42 ");
     expect(refreshSessionPullRequests).not.toHaveBeenCalled();
 
@@ -1437,18 +1446,14 @@ describe("chat state render lifecycle", () => {
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(1);
     expect(refreshSessionPullRequests).toHaveBeenCalledWith({ refresh: true, automatic: true });
 
-    // One refresh reloads all of the branch's PRs; further links in the same
-    // run must not spend more GitHub quota.
     delta("also https://github.com/openclaw/openclaw/pull/113900 ");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(1);
 
-    // Streaming may split a URL across chunks; the rolling tail rejoins it.
     delta("continuing https://github.com/openclaw/openclaw/pu", "run-2");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(1);
     delta("ll/113901 done", "run-2");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(2);
 
-    // A later run announcing the same PR (e.g. its merge) refreshes again.
     delta("merged https://github.com/openclaw/openclaw/pull/113840 at last", "run-3");
     expect(refreshSessionPullRequests).toHaveBeenCalledTimes(3);
   });

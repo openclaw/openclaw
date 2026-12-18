@@ -3,12 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n/index.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { captureChatDetailsSnapshot, projectDetailsSubagents } from "./chat-details-snapshot.ts";
+import { MAX_CACHED_CHAT_SNAPSHOT_WEIGHT } from "./session-cache.ts";
 import {
   appendChatMessageToCache,
   cacheChatSessionSnapshot,
   clearChatMessagesFromCache,
   createChatWidgetLayout,
-  MAX_CACHED_CHAT_SNAPSHOT_WEIGHT,
   observeChatCache,
   readChatMessagesFromCache,
   readChatSessionSnapshot,
@@ -336,7 +336,6 @@ describe("session message cache", () => {
     layout.writeRows(heights);
     expect(publish).toHaveBeenCalledTimes(1);
     expect(read()?.widgetHeights).toEqual(heights);
-    // Newly measured rows belong to the next reload, not this admission.
     expect(layout.readRows()).toBeUndefined();
     const reloaded = createLayout();
     expect(reloaded.readRows()).toEqual(heights);

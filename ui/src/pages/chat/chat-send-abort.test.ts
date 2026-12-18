@@ -59,6 +59,22 @@ it.each([
   expect(host.chatRunId).toBe("run-main");
 });
 
+it("stops from the inline slash menu without discarding the surrounding draft", async () => {
+  const reply = { messageId: "budget", text: "Budget review" };
+  const host = makeChatHost({
+    requestHandlers: { "sessions.abort": { status: "aborted" } },
+    chatRunId: "run-main",
+    chatMessage: "Keep the budget figures for Friday.",
+    chatReplyTarget: reply,
+  });
+
+  await handleSendChat(host, "/stop");
+
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
+  expect(host.chatMessage).toBe("Keep the budget figures for Friday.");
+  expect(host.chatReplyTarget).toEqual(reply);
+});
+
 it.each(["current", "terminal", "replacement"] as const)("stop errors: %s", async (scenario) => {
   const response = Promise.withResolvers<never>();
   const host = makeChatHost({

@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_NODE_BOOTSTRAP_TIMEOUT_MS } from "../gateway/worker-environments/bootstrap-timeouts.js";
 import { resetLogger, setLoggerOverride } from "../logging.js";
@@ -39,7 +40,9 @@ import { loadOrCreateDeviceIdentity, publicKeyRawBase64UrlFromPem } from "./devi
 import {
   loadDeviceBootstrapTokenRecords,
   persistDeviceBootstrapTokenRecords,
+  persistDevicePairingStoreState,
 } from "./device-pairing-store.js";
+import { executeDevicePairingMutation } from "./device-pairing-worker.js";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "./kysely-sync.js";
 
 const tempDirs = createTrackedTempDirs();
@@ -144,6 +147,62 @@ describe("device bootstrap tokens", () => {
   let baseDir: string;
   beforeEach(async () => {
     baseDir = await createTempDir();
+  });
+
+  it.each([
+    ["unchanged", true],
+    ["activity", true],
+    ["rotated", false],
+    ["removed", false],
+    ["expired", false],
+  ] as const)("generic recovery: %s", async (change, allowed) => {
+    const issued = await issueDeviceBootstrapToken({ baseDir });
+    const { deviceId, publicKey } = boundIdentity(baseDir, issued.token);
+    const device = {
+      deviceId,
+      publicKey,
+      roles: ["node"],
+      createdAtMs: 1,
+      approvedAtMs: 1,
+      tokens: { node: { token: "synthetic-node", role: "node", scopes: [], createdAtMs: 1 } },
+    };
+    const savePairing = (present: boolean) =>
+      persistDevicePairingStoreState(
+        { pendingById: {}, pairedByDeviceId: present ? { [deviceId]: device } : {} },
+        baseDir,
+        "paired",
+      );
+    savePairing(true);
+    await expectVerification(baseDir, issued.token, true);
+    const consumed = await consumeBootstrapToken(baseDir, issued.token);
+    if (!consumed?.recoveryGeneration) {
+      throw new Error("Expected a bound recovery generation");
+    }
+    const stored = () => loadDeviceBootstrapTokenRecords(baseDir)[issued.token];
+    expect(stored()).toBeUndefined();
+
+    if (change === "rotated") {
+      device.tokens.node.token = "replacement-node";
+      savePairing(true);
+    } else if (change === "removed") {
+      savePairing(false);
+    } else if (change === "activity") {
+      Object.assign(device, { lastSeenAtMs: Date.now() });
+      savePairing(true);
+    }
+    const restored = await executeDevicePairingMutation(
+      {
+        type: "bootstrap.restore",
+        input: {
+          record: consumed.record,
+          recoveryGeneration: consumed.recoveryGeneration,
+          nowMs: change === "expired" ? issued.expiresAtMs + 1 : Date.now(),
+        },
+      },
+      { baseDir },
+    );
+    expect(restored).toBe(allowed);
+    expect(stored()?.token).toBe(allowed ? issued.token : undefined);
   });
 
   it("issues bootstrap tokens and persists them with a ten-minute expiry", async () => {
@@ -790,5 +849,56 @@ describe("device bootstrap tokens", () => {
 
     await expectVerification(baseDir, "profileless-token", false);
     await expectVerification(baseDir, "expired-token", false);
+  });
+
+  it("verifies and consumes an out-of-band setup token after admitted state lacked setup_id", async () => {
+    const initial = openDatabase(baseDir);
+    const dbPath = initial.path;
+    initial.db.exec("ALTER TABLE device_bootstrap_tokens DROP COLUMN setup_id;");
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+
+    await issueDeviceBootstrapToken({ baseDir });
+    expect(tableHasColumn(openDatabase(baseDir).db, "device_bootstrap_tokens", "setup_id")).toBe(
+      false,
+    );
+
+    const setupId = "11111111-1111-4111-8111-111111111111";
+    const token = "out-of-band-setup-token";
+    const nowMs = Date.now();
+    using raw = new DatabaseSync(dbPath);
+    raw.exec("ALTER TABLE device_bootstrap_tokens ADD COLUMN setup_id TEXT;");
+    raw
+      .prepare(
+        `INSERT INTO device_bootstrap_tokens
+         (token_key, token, setup_id, ts, profile_json, issued_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        token,
+        token,
+        setupId,
+        nowMs,
+        JSON.stringify(NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE),
+        nowMs,
+      );
+    raw.close();
+
+    await expectVerification(baseDir, token, true);
+    expect(loadDeviceBootstrapTokenRecords(baseDir)[token]?.setupId).toBe(setupId);
+    await expect(
+      consumeBootstrapToken(baseDir, token, { completedAtMs: nowMs }),
+    ).resolves.toMatchObject({
+      completion: { setupId, deviceId: "device-123", access: "node" },
+    });
+    await expect(readCompletion(baseDir, setupId)).resolves.toMatchObject({
+      setupId,
+      deviceId: "device-123",
+      access: "node",
+    });
+    await expectVerification(baseDir, token, false);
+    await expect(
+      consumeBootstrapToken(baseDir, token, { completedAtMs: nowMs + 1 }),
+    ).resolves.toBeNull();
   });
 });

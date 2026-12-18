@@ -34,7 +34,7 @@ export function isNamedProfile(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(profile && profile.toLowerCase() !== "default");
 }
 
-function resolveSystemAccountHomeDir(): string {
+export function resolveSystemAccountHomeDir(): string {
   return os.userInfo().homedir;
 }
 
@@ -90,11 +90,18 @@ export function isDefaultInstallIdentity(
   env: NodeJS.ProcessEnv = process.env,
   homedir: () => string = resolveSystemAccountHomeDir,
   platform: NodeJS.Platform = process.platform,
+  checkDeadline?: () => void,
 ): boolean {
-  const accountHome = normalizePathForComparison(resolveRequiredHomeDir({}, homedir));
+  const normalize = (candidate: string) => {
+    checkDeadline?.();
+    const resolved = normalizePathForComparison(candidate);
+    checkDeadline?.();
+    return resolved;
+  };
+  const accountHome = normalize(resolveRequiredHomeDir({}, homedir));
   if (
-    normalizePathForComparison(resolveRequiredOsHomeDir(env, homedir)) !== accountHome ||
-    normalizePathForComparison(resolveRequiredHomeDir(env, homedir)) !== accountHome
+    normalize(resolveRequiredOsHomeDir(env, homedir)) !== accountHome ||
+    normalize(resolveRequiredHomeDir(env, homedir)) !== accountHome
   ) {
     return false;
   }
@@ -110,18 +117,15 @@ export function isDefaultInstallIdentity(
   } catch {
     return false;
   }
-  if (
-    normalizePathForComparison(resolveStateDir(env, envHomedir(env))) !==
-    normalizePathForComparison(canonicalStateDir)
-  ) {
+  if (normalize(resolveStateDir(env, envHomedir(env))) !== normalize(canonicalStateDir)) {
     return false;
   }
   if (!isNamedProfile(env) && !env.OPENCLAW_CONFIG_PATH?.trim()) {
     return true;
   }
   return (
-    normalizePathForComparison(resolveConfigPathCandidate(env, envHomedir(env))) ===
-    normalizePathForComparison(path.join(canonicalStateDir, CONFIG_FILENAME))
+    normalize(resolveConfigPathCandidate(env, envHomedir(env))) ===
+    normalize(path.join(canonicalStateDir, CONFIG_FILENAME))
   );
 }
 

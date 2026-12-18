@@ -21,6 +21,7 @@ import type {
 import type { CronIdleAdmissionSource, CronIdleAdmissionWait, CronServiceState } from "./state.js";
 
 export type TimedCronRunOutcome = CronJobExecutionResult & {
+  remainingTimeoutMs?: number;
   jobId: string;
   job: CronJob;
   taskRunId?: string;
@@ -28,7 +29,6 @@ export type TimedCronRunOutcome = CronJobExecutionResult & {
   deliveryState: CronResolvedDeliveryState;
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
   activeJobMarker?: CronActiveJobMarker;
-  onceIntervalChangeId?: string;
   runReceipt?: CronRunReceiptHandle;
   runReceiptContext?: OpenClawStateWorkerContext;
   executionSettlement?: Promise<unknown>;
@@ -86,6 +86,7 @@ export type ExecuteJobCoreOptions = {
   activeJobMarker?: CronActiveJobMarker;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
   onLaneWait?: (info?: { waiting?: boolean }) => void;
   onReplyCommitted?: (result: CronJobExecutionResult) => void;
   onConditionFired?: (wait: ConditionFiredWait) => Promise<ConditionFiredRunSlot>;

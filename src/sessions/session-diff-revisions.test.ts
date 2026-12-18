@@ -456,3 +456,57 @@ it.skipIf(process.platform === "win32")(
       expect(changed.files[0]?.patch).toBeUndefined();
     }),
 );
+
+it("overlaps base resolution with tracked and untracked collection for uncommitted summary diffs", () =>
+  withCheckout("openclaw-uncommitted-summary-diff-", async ({ git, root, write }) => {
+    await seedRepository(root, { "tracked.txt": "line1\n" });
+    await git("checkout", "-b", "feature");
+    await write("tracked.txt", "line1\nline2\n");
+    await write("new.txt", "alpha\nbeta\n");
+
+    const originalRun = execRunner.runCommandBuffersWithTimeout;
+    let activeBase = 0;
+    let activeInventory = 0;
+    let overlappedBaseAndInventory = false;
+    const classify = (argv: readonly string[]): "base" | "inventory" | undefined => {
+      if (argv.includes("symbolic-ref") || argv.includes("merge-base")) {
+        return "base";
+      }
+      if (argv.includes("diff") || argv.includes("ls-files")) {
+        return "inventory";
+      }
+      return undefined;
+    };
+    vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(async (argv, opts) => {
+      const kind = classify(argv);
+      if (kind === "base") {
+        activeBase++;
+      } else if (kind === "inventory") {
+        activeInventory++;
+      }
+      if (activeBase > 0 && activeInventory > 0) {
+        overlappedBaseAndInventory = true;
+      }
+      try {
+        return await originalRun(argv, opts);
+      } finally {
+        if (kind === "base") {
+          activeBase--;
+        } else if (kind === "inventory") {
+          activeInventory--;
+        }
+      }
+    });
+    const diff = await loadCheckoutDiff({
+      cwd: root,
+      sessionKey: "fixture",
+      scope: "uncommitted",
+      summaryOnly: true,
+    });
+    expect(diff.baseRef).toBe("main");
+    expect(diff.files).toEqual([
+      { path: "new.txt", status: "added", additions: 2, deletions: 0, untracked: true },
+      { path: "tracked.txt", status: "modified", additions: 1, deletions: 0 },
+    ]);
+    expect(overlappedBaseAndInventory).toBe(true);
+  }));

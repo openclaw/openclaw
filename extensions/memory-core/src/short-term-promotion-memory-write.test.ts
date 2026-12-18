@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   commitMemoryContent,
   hashMemoryContent,
-  MemoryWriteConflictError,
   readMemoryContent,
   resolveMemoryWritePath,
 } from "./short-term-promotion-memory-write.js";
@@ -71,8 +70,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, default: { ...actual, open, rename }, open, rename };
 });
 
-// Root ignores directory permissions, so a read-only parent cannot force the
-// in-place fallback there; those cases would silently prove atomic replacement.
 const readOnlyParentRejectsWrites = process.getuid?.() !== 0;
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -226,7 +223,7 @@ it.each([[false, false], ...(readOnlyParentRejectsWrites ? [[true, false]] : [])
     const memoryPath = await setupMemoryFile(externalEdit, readOnlyParent);
     await expect(
       commit(memoryPath, removal ? null : `${original}- replacement entry\n`),
-    ).rejects.toBeInstanceOf(MemoryWriteConflictError);
+    ).rejects.toMatchObject({ name: "MemoryWriteConflictError" });
     expect(await fs.readFile(memoryPath, "utf-8")).toBe(externalEdit);
   },
 );
@@ -302,7 +299,6 @@ it("preserves malformed UTF-8 when the parent is read-only", async () => {
 it.each(["append", "delete"] as const)(
   "handles valid non-ASCII memory including a literal replacement character during %s",
   async (operation) => {
-    // A literal U+FFFD is valid UTF-8; only malformed bytes should block mutation.
     const unicode = "# Long-Term Memory\n\n- note: 中文 🦀 \uFFFD tail\n";
     const memoryPath = await setupMemoryFile(unicode);
     const content = operation === "delete" ? null : `${unicode}- promoted entry\n`;

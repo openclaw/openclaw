@@ -173,7 +173,7 @@ it("preserves workspace-only CLI selection and invocation only with local exact 
       );
       if (scenario.allowed) {
         expect(selected.ok).toBe(true);
-        await expect(invoked).resolves.toBe(false);
+        await expect(invoked).resolves.toMatchObject({ consented: false });
       } else {
         expect(selected).toMatchObject({
           ok: false,
@@ -243,7 +243,7 @@ it("admits an explicitly consented chat and refuses a required sandbox at invoca
         permissionMode: "full",
         senderIsOwner: true,
       });
-    await expect(invoke()).resolves.toBe(true);
+    await expect(invoke()).resolves.toMatchObject({ consented: true });
     await replaceSessionEntry(scope, { ...selected, sandbox: "required" });
     await expect(invoke()).rejects.toThrow("requires a sandbox");
   });

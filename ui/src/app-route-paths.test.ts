@@ -241,8 +241,6 @@ describe("Dynamic route startup bridge", () => {
   });
 
   it("matches mixed-case deep links exactly like the uirouter path key", () => {
-    // uirouter lowercases static path keys; a case-sensitive pre-gate would
-    // rewrite /Usage to /chat before the router ever saw it.
     expect(routeIdFromPath("/Usage")).toBe("usage");
     expect(routeIdFromPath("/Settings/About")).toBe("about");
     expect(routeIdFromPath("/ui/Usage", "/ui")).toBe("usage");
@@ -333,9 +331,9 @@ describe("Route path contracts", () => {
     [agentRouteFromPath, "/settings/agents/research/tools/extra", ""],
     [memoryTabFromPath, "/settings/memory//", ""],
     [memoryTabFromPath, "/settings/memory/unknown", ""],
-    [memoryTabFromPath, "/settings/memory/dreams/extra", ""],
+    [memoryTabFromPath, "/settings/memory/memories/extra", ""],
     [routeIdFromPath, "/settings/memory/unknown", ""],
-    [routeIdFromPath, "/settings/memory/dreams/extra", ""],
+    [routeIdFromPath, "/settings/memory/memories/extra", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/linear/extra", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/%2Flinear", ""],
     [pluginCatalogIdFromPath, "/plugins/openclaw/..", ""],

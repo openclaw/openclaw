@@ -23,17 +23,15 @@ import {
 } from "../../../../src/gateway/test-helpers.listener.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../../../src/infra/kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "../../../../src/infra/session-cost-usage-aggregation.js";
-import { USAGE_COST_QUARTER_SCOPE } from "../../../../src/infra/session-cost-usage-quarters.js";
-import type { DB } from "../../../../src/state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   runOpenClawAgentWriteTransaction,
 } from "../../../../src/state/openclaw-agent-db.js";
+import type { UsageTablesDatabase } from "../../../../src/state/openclaw-agent-session-usage-schema.js";
 import { createOpenClawTestState } from "../../../../src/test-utils/openclaw-test-state.js";
 import { isolatedGatewayEnv } from "./gateway-recovery.test-support.js";
 
 const TEST_TIMEOUT_MS = 120_000;
-// Asia/Kolkata (+05:30) days start at 18:30Z. Each session's usage is known exactly.
 const SESSIONS = [
   {
     id: "overview-boundary",
@@ -89,7 +87,6 @@ it(
     let server: Awaited<ReturnType<typeof startGatewayServer>> | undefined;
     let client: Awaited<ReturnType<typeof connectGatewayClient>> | undefined;
     const startGateway = async () => {
-      // The first start adopts the reserved claim; restarts reclaim the same port.
       server = await startClaimedGateway(unstartedPortClaim ?? port, () =>
         startGatewayServer(port, {
           bind: "loopback",
@@ -150,7 +147,6 @@ it(
       expect(Object.fromEntries(cost.daily.map((day) => [day.date, day.totalTokens]))).toEqual(
         TRUTH.daily,
       );
-      // Committed quarters can be complete before the refresh owner closes its writer.
       await expect
         .poll(async () => (await readCost()).cacheStatus.status, { timeout: 10_000 })
         .toBe("fresh");
@@ -211,19 +207,15 @@ it(
       await expectExact();
       await stopGateway();
 
-      // An older build leaves month partitions without quarter rows.
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
           executeSqliteQuerySync(
             db,
-            getNodeSqliteKysely<Pick<DB, "cache_entries">>(db)
-              .deleteFrom("cache_entries")
-              .where("scope", "=", USAGE_COST_QUARTER_SCOPE),
+            getNodeSqliteKysely<UsageTablesDatabase>(db).deleteFrom("session_usage_sources"),
           );
         },
         { agentId: "main", env: state.env },
       );
-      // One bounded backfill batch runs, then the Gateway restarts mid-backfill.
       const remaining: string[] = [];
       await refreshCostUsageCacheForAgent({
         config,
@@ -234,7 +226,6 @@ it(
       expect(remaining).toHaveLength(2);
       await closeOpenClawAgentDatabasesAsync();
 
-      // Reports return committed coverage while restart backfill advances independently.
       await startGateway();
       await expect.poll(overview, { timeout: 10_000 }).toMatchObject({
         cacheStatus: { status: "fresh" },
@@ -243,7 +234,6 @@ it(
       await expectExact();
       await stopGateway();
 
-      // The backfilled rows persist; the next Gateway answers from them directly.
       await closeOpenClawAgentDatabasesAsync();
       await startGateway();
       await expectExact();

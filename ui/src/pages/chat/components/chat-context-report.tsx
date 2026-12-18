@@ -40,7 +40,6 @@ export type ContextReportProps = {
 };
 type ContextReportSnapshot = ReturnType<ReturnType<typeof sessionContextReportsForGateway>["get"]>;
 
-/** Both presentations consume the same read owner; the callback retains its DOM across updates. */
 export function ChatContextReport(
   props: ContextReportProps & {
     children: (read: () => ContextReportSnapshot, refresh: () => Promise<void>) => Element;
@@ -94,7 +93,7 @@ export function ChatContextReport(
         };
         return (
           <>
-            {/* Hidden token changes still reach the store, which invalidates without fetching. */}
+            {}
             <Show when={`${props.used} ${presented()}`} keyed>
               {(_key) => {
                 onSettled(() => reports.watch(owner, target(), presented()));

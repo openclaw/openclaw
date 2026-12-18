@@ -289,7 +289,9 @@ when service installation is allowed, or reports the installation owner's refusa
 This local diagnostic remains available when the Gateway connection fails,
 including a protocol mismatch. JSON exposes the comparison as
 `gatewayService.installationDrift`.
-If local session state requires Doctor, status prints any installation drift to stderr alongside the original error and preserves the failure exit status.
+If a scan fails, status reports the original error and keeps the failure exit status.
+It also warns on stderr if it confirms a mismatch before the check deadline.
+If time runs out, status skips that warning even when the installations differ.
 
 - The **Sessions** overview counts stored conversation rows, including archived
   rows. Running turns and recent activity are separate from this inventory.

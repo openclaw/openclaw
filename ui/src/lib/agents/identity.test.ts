@@ -123,7 +123,6 @@ it.each([undefined, 7_000])(
     request.mockResolvedValueOnce(recovered);
     await capability.ensure(["main"]);
     expect(capability.get("main")).toBe(recovered);
-    // Another agent owns a separate retry window.
     await capability.ensure(["other"]);
     expect(request).toHaveBeenCalledTimes(8);
 
@@ -288,7 +287,6 @@ it.each(["sidebar", "chat"])(
     capability.invalidate(["main"]);
     const firstRefresh =
       first === "sidebar" ? capability.ensure(["main"]) : fetchAssistantIdentity(client, "main");
-    // A slow refresh stays shared regardless of elapsed time.
     clock.mockReturnValue(1_200_000);
     const waitingChat = fetchAssistantIdentity(client, "main");
     expect(request).toHaveBeenCalledTimes(2);
@@ -296,7 +294,6 @@ it.each(["sidebar", "chat"])(
     refresh.resolve(replacement);
     await firstRefresh;
     expect((await waitingChat)?.avatar).toBe(replacement.avatar);
-    // A chat-first completion must update the sidebar's older projection too.
     await capability.ensure(["main"]);
     expect(capability.get("main")?.avatar).toBe(replacement.avatar);
     expect(request).toHaveBeenCalledTimes(2);

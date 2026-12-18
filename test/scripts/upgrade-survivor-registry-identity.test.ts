@@ -270,7 +270,7 @@ read -r done
         expect(metadata.package.latestVersion).toBe(version);
         await expectArchive(
           `${clawhub}${packagePath}/versions/${version}/artifact/download`,
-          companion.candidate,
+          version === BASELINE ? companion.published : companion.candidate,
         );
       }
       const publishedPaths = readFileSync(join(root, "published-paths"), "utf8").trim().split("\n");

@@ -126,6 +126,8 @@ export type OfficialExternalPluginCatalogEntry = {
   kind?: string;
   featured?: boolean;
   featuredAt?: number;
+  categories?: string[];
+  downloads?: number;
   install?: {
     candidates?: readonly OfficialExternalPluginCatalogInstallCandidate[];
   };

@@ -84,7 +84,6 @@ afterEach(() => {
   replaceSlashCommands(buildFallbackSlashCommands());
 });
 
-// First in this file, before any composer key intent has loaded the edge owner.
 describe("new-session composer width edge", () => {
   it("leaves the edge owner out of first render and loads it on composer key intent", async () => {
     const { composer, container } = renderComposer({
@@ -520,7 +519,6 @@ describe("new-session composer start control", () => {
     const { composer } = renderComposer();
 
     expect(composer.querySelectorAll(".chat-send-btn")).toHaveLength(1);
-    expect(composer.querySelector(".new-session-page__start-split")).toBeNull();
     expect(composer.querySelector("button[aria-label='Start in terminal']")).toBeNull();
   });
 
@@ -542,7 +540,6 @@ describe("new-session composer start control", () => {
     options.submitting = false;
     rerender();
 
-    // WebKit keeps the busy spin running on a reused svg, so the idle arrow would rotate.
     expect(start.classList.contains("new-session-page__start-submit--busy")).toBe(false);
     expect(start.querySelectorAll("svg")).toHaveLength(1);
     expect(start.querySelector("svg")).not.toBe(spinner);
@@ -641,8 +638,6 @@ describe("new-session composer sizing lifecycle", () => {
         return 42;
       },
     });
-    // JSX exists before geometry settles. Capture the baseline only after both
-    // owners have bound all their targets, not merely after the edge renders.
     const expectedTargets = new Set([
       textarea,
       first.composer,

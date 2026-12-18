@@ -24,6 +24,7 @@ export function createCodingToolsGatewayCaller(params: {
   sessionKey?: string;
   accountId?: string;
   capabilityProfile: ResolvedConversationCapabilityProfile;
+  readOnly?: boolean;
   tools?: readonly AnyAgentTool[];
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
 }) {
@@ -54,6 +55,7 @@ export function createCodingToolsGatewayCaller(params: {
       ? {
           agentId,
           sessionKey: sessionKey.trim(),
+          readOnly: params.readOnly,
           requesterOrigin:
             activeCaller?.agentId === agentId && activeCaller.sessionKey === sessionKey.trim()
               ? (activeCaller.requesterOrigin ?? capabilityProfile.requesterOrigin)
@@ -67,6 +69,12 @@ export function createCodingToolsGatewayCaller(params: {
           !toolPolicyRestrictsTools(capabilityProfile.policy.groupPolicy) &&
           !toolPolicyRestrictsTools(capabilityProfile.policy.senderPolicy)
             ? { sessionEventToolsAllowSessionScoped: true as const }
+            : {}),
+          ...(options.sessionEventSteerEligible
+            ? { sessionEventSteerEligible: options.sessionEventSteerEligible }
+            : {}),
+          ...(options.sessionEventSteerNarrowed
+            ? { sessionEventSteerNarrowed: options.sessionEventSteerNarrowed }
             : {}),
           sessionEventSettings: params.sessionEventSourcePolicy?.settings ?? {
             permissionMode: options.pluginExecutionAuthority?.participationCeiling

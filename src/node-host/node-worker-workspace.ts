@@ -85,6 +85,7 @@ export class NodeWorkerWorkspaceRuntime {
   private readonly root: string;
   private readonly seedsRoot: string;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly containerIsolation: boolean;
   private readonly isolation?: NodeWorkerCommandIsolation;
   private readonly deviceFolders: NodeWorkerDeviceFolders;
   private readonly platformTrust?: NodeWorkerPlatformTrust;
@@ -112,6 +113,7 @@ export class NodeWorkerWorkspaceRuntime {
       folders?: readonly string[];
       managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
       platformTrust?: NodeWorkerPlatformTrust;
+      containerIsolation?: boolean;
       filesystemIsolation?: boolean;
     } = {},
   ) {
@@ -131,6 +133,7 @@ export class NodeWorkerWorkspaceRuntime {
       options.managedIdentityTransport,
       this.platformTrust,
     );
+    this.containerIsolation = options.containerIsolation === true;
     this.isolation = options.filesystemIsolation
       ? { bundleRoot: this.root, env: this.env }
       : undefined;
@@ -678,8 +681,11 @@ export class NodeWorkerWorkspaceRuntime {
           ) {
             throw new Error("INVALID_REQUEST: workspace inspection root is unavailable");
           }
-          const stdout = await inspectSessionWorkspace(workspaceDir, input.input, () =>
-            signal?.throwIfAborted(),
+          const stdout = await inspectSessionWorkspace(
+            workspaceDir,
+            input.input,
+            () => signal?.throwIfAborted(),
+            { deviceFolder: Boolean(deviceFolder) },
           );
           return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
         }
@@ -699,6 +705,7 @@ export class NodeWorkerWorkspaceRuntime {
           workspaceDir,
           homeDir,
           env: this.env,
+          containerIsolation: this.containerIsolation,
           isolation,
           signal,
           timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,

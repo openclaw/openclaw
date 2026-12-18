@@ -273,6 +273,14 @@ read_pr_observation() {
   read_pr_view_json "$1" "number,url,title,state,isDraft,author,baseRefName,baseRefOid,baseRepository,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository"
 }
 
+pr_identity_json() {
+  local projection="$1"
+  shift
+  # Profile names can differ across REST/GraphQL and retained observations.
+  # Ignore that display field without changing other identity facts or evidence.
+  jq "$@" "del(.headRepositoryOwner.name) | $projection"
+}
+
 use_pr_observation() {
   local pr="$1" observation="$2" repository_url
   repository_url=$(printf '%s\n' "$observation" | jq -er --argjson pr "$pr" '
@@ -366,7 +374,7 @@ resolve_contributor_coauthor_email() {
 common_repo_root() {
   if command -v repo_root >/dev/null 2>&1; then
     repo_root
-    return
+    return "$?"
   fi
 
   local base_dir

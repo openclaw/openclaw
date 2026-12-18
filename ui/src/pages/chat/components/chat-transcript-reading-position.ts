@@ -156,6 +156,17 @@ export class TranscriptReadingPosition {
       const rangeSize = range.endIndex - range.startIndex + 1;
       if (endIndex - startIndex + 1 <= 2 * rangeSize) {
         readerRange = { ...range, startIndex, endIndex };
+      } else if (
+        range.startIndex === 0 &&
+        anchor.index === 0 &&
+        anchor.logical === 0 &&
+        element.scrollTop === 0
+      ) {
+        readerRange = {
+          ...range,
+          startIndex: index,
+          endIndex: Math.min(range.count - 1, index + rangeSize - 1),
+        };
       } else {
         retainAnchor = anchor.rowKey;
       }
@@ -255,7 +266,6 @@ export class TranscriptReadingPosition {
       .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
     for (const line of [top + element.clientHeight / 3, top]) {
       for (const row of rows) {
-        // A fast upward scroll can leave only rows below the reading line painted.
         const rect = row.getBoundingClientRect();
         if (rect.top > line + 0.5 || rect.bottom <= line + 0.5) {
           continue;
@@ -487,8 +497,9 @@ export class TranscriptReadingPosition {
       this.syncColumn();
       this.syncVirtual();
     } else {
+      const target = element.scrollTop + drift;
       this.syncVirtual();
-      this.scrollBy(drift);
+      this.scrollTo(target);
     }
     const applied = this.logicalOffset(element) - logical;
     anchor.logical += applied;
@@ -530,7 +541,9 @@ export class TranscriptReadingPosition {
   }
 
   onScroll(): void {
-    const own = this.host.scrollElement?.scrollTop === this.writtenOffset;
+    const offset = this.host.scrollElement?.scrollTop;
+    const own =
+      offset === this.writtenOffset || offset === this.host.offsetState.maintenanceScrollOffset;
     this.writtenOffset = null;
     this.reconcile();
     this.settle();
@@ -564,7 +577,7 @@ export class TranscriptReadingPosition {
     this.syncColumn();
     this.syncVirtual(true);
     if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
-      this.scrollBy(shift);
+      this.scrollTo(offset + shift);
     }
   }
 
@@ -609,13 +622,12 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollBy(delta: number): void {
+  private scrollTo(target: number): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
     const before = element.scrollTop;
-    const target = before + delta;
     if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
