@@ -231,6 +231,7 @@ const coreCommands = new Set([
   "source.replace",
   "source.replace.group",
   "source.replace.inline",
+  "source.restoreFileProvenance",
   "source.state",
   "set-access",
   "stage.append",

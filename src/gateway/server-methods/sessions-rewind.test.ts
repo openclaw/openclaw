@@ -371,6 +371,22 @@ async function archiveSourceSession(storePath?: string): Promise<void> {
 }
 
 describe("session message-cut methods", () => {
+  it.each([
+    ["sessions.rewind", "user-entry", "unavailable"],
+    ["sessions.branches.switch", "off-path-entry", "available"],
+  ] as const)("clears displaced run usage on %s", async (method, id, state) => {
+    await patchSessionEntryCore(sourceScope, () => ({
+      usageReport: { state },
+      ...(state === "available" ? { inputTokens: 120, cacheRead: 50 } : {}),
+    }));
+    expect((await readEntry())?.usageReport).toEqual({ state });
+    expectCutReply(await invoke(method, id), expect.any(Object));
+    const entry = expectDefined(await readEntry(), "selected session");
+    expect(entry.usageReport).toBeUndefined();
+    expect(entry.inputTokens).toBeUndefined();
+    expect(entry.cacheRead).toBeUndefined();
+  });
+
   it("rejects a disallowed agent fork without restricting existing-session rewind", async () => {
     const { options } = await restrictedOperator(
       "restricted-fork-creator@example.com",
@@ -536,6 +552,7 @@ describe("session message-cut methods", () => {
   it("restores editor text and deduplicated inbound media for rewind and fork", async () => {
     await patchSessionEntryCore(sourceScope, () => ({
       sandboxMode: "off",
+      usageReport: { state: "unavailable" },
       nativeRuntimeConsent: "native-fixture",
     }));
     const profileId = "profile-fork-creator";
@@ -566,6 +583,8 @@ describe("session message-cut methods", () => {
     const forkKey = (fork.mock.calls[0]?.[1] as { sessionKey?: string } | undefined)?.sessionKey;
     expect(forkKey).toBeTruthy();
     const forkEntry = await readEntry(forkKey ?? "");
+    expect(forkEntry).not.toHaveProperty("usageReport");
+    expect((await readEntry())?.usageReport).toEqual({ state: "unavailable" });
     expect(forkEntry).not.toHaveProperty("sandboxMode");
     expect(forkEntry).not.toHaveProperty("nativeRuntimeConsent");
     expect(forkEntry).toMatchObject({

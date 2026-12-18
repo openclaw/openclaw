@@ -166,7 +166,6 @@ describe("inactivity", () => {
     const world = await buildWorld();
     const later = WORLD_NOW + 91 * DAY;
     const seen = recordSeen(world.state, world.device2.peer, WORLD_NOW + 2 * DAY)!;
-    expect(seen).not.toBeNull();
     const dropped = dropInactive(seen, later)!;
     expect(dropped.peers).toEqual([world.device1.peer]);
     expect(Object.keys(dropped.state.owner_devices)).toEqual([

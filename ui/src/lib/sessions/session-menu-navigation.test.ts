@@ -8,10 +8,10 @@ import { copyToClipboard } from "../clipboard.ts";
 import { showToast } from "../toast.ts";
 import {
   canSplitSessionView,
-  registerSessionSplitHost,
   runSessionNavigationAction,
   type SessionNavigationTarget,
 } from "./session-menu-navigation.ts";
+import { registerSessionSplitHost } from "./session-split-host.ts";
 
 vi.mock("../clipboard.ts", () => ({ copyToClipboard: vi.fn(async () => true) }));
 vi.mock("../toast.ts", () => ({ showToast: vi.fn() }));

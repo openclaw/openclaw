@@ -403,7 +403,7 @@ export function createCronRunContinuationSession(params: {
           },
         },
         {
-          fallbackEntry: source,
+          fallbackEntry: params.cronSession.store[params.runSessionKey] ? undefined : source,
           replaceEntry: true,
           skipMaintenance: true,
           workerGuard: { assertCurrent: assertCommitAllowed },

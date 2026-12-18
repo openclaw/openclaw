@@ -28,6 +28,7 @@ export const SESSION_ENTRY_NUMERIC_FIELDS = [
   "estimatedCostUsd",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
   "promptCacheExpiresAt",
   "contextTokens",
   "compactionCount",

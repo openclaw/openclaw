@@ -1051,6 +1051,60 @@ describe("parseCliJsonl", () => {
       },
     );
 
+    it.each([0, 4])("keeps an earlier cache gap separate from %i measured reads", (reads) => {
+      const measured = { ...positive, cache_read_input_tokens: reads };
+      for (const [first, last] of [
+        [positive, measured],
+        [measured, positive],
+      ]) {
+        const output = readClaude(
+          resultFrame("first", { usage: first, openclaw_interim_result: true }),
+          resultFrame("last", { usage: last }),
+        );
+        expect(settled(output)).toBe(24 + reads);
+        expect(output.diagnosticUsage).toMatchObject({
+          input: 20,
+          output: 4,
+          cacheRead: reads,
+          cacheUnmeasuredInput: 10,
+        });
+      }
+    });
+
+    it("retains cache coverage under a total-only authoritative result", () => {
+      const output = readClaude(
+        partial("missing", positive),
+        partial("hit", { ...positive, cache_read_input_tokens: 4 }),
+        resultFrame("done", { usage: { total_tokens: 28 } }),
+      );
+      expect(settled(output)).toBe(28);
+      expect(output.diagnosticUsage).toMatchObject({
+        input: 20,
+        output: 4,
+        cacheRead: 4,
+        cacheUnmeasuredInput: 10,
+      });
+    });
+
+    it("lets an explicit terminal zero replace partial cache coverage", () => {
+      const output = readClaude(
+        partial("missing", positive),
+        partial("hit", { ...positive, cache_read_input_tokens: 4 }),
+        resultFrame("done", {
+          usage: {
+            input_tokens: 24,
+            output_tokens: 4,
+            total_tokens: 28,
+            cache_read_input_tokens: 0,
+          },
+        }),
+      );
+      expect(settled(output)).toBe(28);
+      expect(output.diagnosticUsage).toMatchObject({ input: 24, cacheRead: 0 });
+      expect(output.diagnosticUsage?.cacheUnmeasuredInput).toBeUndefined();
+      expect(output.diagnosticUsage?.cacheTelemetry).toBeUndefined();
+    });
+
     it("refines sparse same-call snapshots before a final delta", () => {
       const output = readClaude(
         claudeStreamEvent({
@@ -1444,7 +1498,7 @@ describe("parseCliJsonl", () => {
     expect(output.usage).toEqual({
       input: 4418,
       output: 534,
-      cacheRead: undefined,
+      cacheRead: 0,
       cacheWrite: 36955,
       cacheWrite1h: 36955,
       total: undefined,
@@ -1452,7 +1506,7 @@ describe("parseCliJsonl", () => {
     expect(output.diagnosticUsage).toEqual({
       input: 4418,
       output: 534,
-      cacheRead: undefined,
+      cacheRead: 0,
       cacheWrite: 36955,
       cacheWrite1h: 36955,
       total: undefined,

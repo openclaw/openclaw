@@ -3,9 +3,11 @@ import {
   escapeRuntimeContextFooter,
   getRuntimeContextDataRanges,
   hasLegacyRuntimeContextEnvelope,
+  hasRuntimeContextMarker,
   isRuntimeContextMessage,
   labelRuntimeContextContent,
   RUNTIME_CONTEXT_HEADER,
+  RUNTIME_CONTEXT_FOOTER,
   setRuntimeContextDataRanges,
 } from "@openclaw/llm-core/types";
 import type { AiTransportHost } from "./host.js";
@@ -33,11 +35,48 @@ const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not suppor
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
 const legacyRuntimeContextProjections = new WeakMap<UserMessage, UserMessage>();
 
+function projectPromptUpdateMessage(
+  message: UserMessage,
+  immutable?: AiTransportHost["immutableData"],
+): UserMessage {
+  if (
+    typeof message.content !== "string" &&
+    !message.content.every((block) => block.type === "text")
+  ) {
+    return message;
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+  if (
+    text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`) &&
+    text.endsWith(`\n${RUNTIME_CONTEXT_FOOTER}`)
+  ) {
+    return message;
+  }
+  const cached = immutable && legacyRuntimeContextProjections.get(message);
+  if (cached) {
+    return cached;
+  }
+  const projected = { ...message, content: labelRuntimeContextContent(message.content) };
+  if (immutable?.isDeeplyFrozenPlainData(message)) {
+    legacyRuntimeContextProjections.set(message, immutable.freezeJsonSnapshot(projected));
+  }
+  return projected;
+}
+
 export function projectLegacyRuntimeContextMessage(
   message: UserMessage,
   immutable?: AiTransportHost["immutableData"],
 ): UserMessage {
-  if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
+  if (!message.operatorMessage) {
+    return message;
+  }
+  if (!hasRuntimeContextMarker(message)) {
+    return projectPromptUpdateMessage(message, immutable);
+  }
+  if (!isRuntimeContextMessage(message)) {
     return message;
   }
   const cached = immutable && legacyRuntimeContextProjections.get(message);

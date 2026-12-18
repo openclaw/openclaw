@@ -87,6 +87,7 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
     input.action.kind === "convert" ||
     input.action.kind === "repair" ||
     input.action.kind === "expire";
+  const needsBothFingerprints = input.action.kind === "scan" && !input.action.prehash;
   const row = executeSqliteQueryTakeFirstSync(
     db,
     query
@@ -103,11 +104,11 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
       ])
       .select((eb) => [
         (needsSourcePaths ? eb.ref("source_paths_json") : eb.val("[]")).as("source_paths_json"),
-        (target === "projection" || input.action.kind === "scan"
+        (target === "projection" || needsBothFingerprints
           ? eb.ref("canonical_fingerprints")
           : eb.val(null)
         ).as("canonical_fingerprints"),
-        (target === "canonical" || input.action.kind === "scan"
+        (target === "canonical" || needsBothFingerprints
           ? eb.ref("projection_fingerprints")
           : eb.val(null)
         ).as("projection_fingerprints"),

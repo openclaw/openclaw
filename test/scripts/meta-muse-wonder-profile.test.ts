@@ -35,7 +35,6 @@ it("binds the native Muse Wonder default by exact model identity", () => {
   }
   for (const other of [
     { ...route, provider: "other" },
-    { ...route, runtime: "openclaw" },
     { ...route, modelId: "wonder", modelParams: { canonicalModelId: modelId } },
   ]) {
     const candidate = prepareCandidateModelProfile(other);

@@ -9,6 +9,7 @@ export const GATEWAY_SERVER_CAPS = {
   BOARD_WIDGET_PUT_CANVAS_DOC,
   CHAT_INPUT_CUSTODY: "chat-input-custody-v1",
   CHAT_SEND_ROUTING_CONTRACT: "chat-send-routing-contract",
+  COMPUTER_RUN_STEPS: "computer-run-steps",
   CONTROL_UI_BROWSER_FOCUS: "control-ui-browser-focus",
   GATEWAY_HTTP_AUTHORIZATION,
   GATEWAY_RESTART_TARGET_SAFE: "gateway-restart-target-safe-v1",

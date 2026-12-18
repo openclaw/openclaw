@@ -1,11 +1,53 @@
 import { MEMORY_IMPORT_PATH_PATTERN } from "openclaw/plugin-sdk/memory-host-markdown";
-import { Type } from "typebox";
-import { RememberInput } from "./remember-contract.js";
+import { Type, type Static } from "typebox";
+import { RememberInput, RememberItem } from "./remember-contract.js";
 
 const MemoryImportPath = Type.String({ pattern: MEMORY_IMPORT_PATH_PATTERN });
 const hash = Type.String({ pattern: "^[a-f0-9]{64}$" });
 export const MEMORY_IMPORT_CHECK_LIMIT = 100;
-const learning = Type.Pick(RememberInput, ["excerpt", "items"], { additionalProperties: false });
+const relativeDate = Type.Object(
+  {
+    quote: Type.String({ minLength: 1, maxLength: 4000 }),
+    expression: Type.String({ minLength: 1, maxLength: 500 }),
+  },
+  { additionalProperties: false },
+);
+const learning = Type.Object(
+  {
+    excerpt: {
+      ...RememberInput.properties.excerpt,
+      description: "Verbatim continuous passage from the selected file.",
+    },
+    items: {
+      ...RememberInput.properties.items,
+      description: undefined,
+      items: Type.Object(
+        {
+          ...RememberItem.properties,
+          text: { ...RememberItem.properties.text, description: undefined },
+          infer_subject: Type.Optional({
+            ...RememberItem.properties.infer_subject,
+            description: undefined,
+          }),
+          sourceRelativeDates: Type.Optional(
+            Type.Record(
+              Type.String({ pattern: "^(occurred_at|due_at|valid_from|expires_at)$" }),
+              relativeDate,
+              {
+                additionalProperties: false,
+                description:
+                  "Per-field source evidence: quote the event and its exact relative expression; resolve against the filename date.",
+              },
+            ),
+          ),
+        },
+        { additionalProperties: false },
+      ),
+    },
+  },
+  { additionalProperties: false },
+);
+export type MemoryImportLearning = Static<typeof learning>;
 const reviewed = Type.Object(
   { noDurableFacts: Type.String({ minLength: 1, maxLength: 500 }) },
   { additionalProperties: false },

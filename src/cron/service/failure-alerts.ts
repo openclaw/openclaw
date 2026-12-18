@@ -625,6 +625,7 @@ function maybeEmitFailureAlert(
     streakCount?: number;
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
+    hadPotentialSideEffects?: boolean;
     previousAlertNotDelivered?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
@@ -712,7 +713,9 @@ function maybeEmitFailureAlert(
         route.threadId !== undefined ||
         route.accountId !== undefined),
   );
-  let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
+  let plainOnly =
+    params.hadPotentialSideEffects === true ||
+    params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
     !hasJobFailureDestination &&
     (terminal || alertConfig.mode === "announce") &&
@@ -748,6 +751,8 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...(plainOnly ? { plainOnly: true as const } : {}),
+    ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
+    ...(params.hadPotentialSideEffects ? { hadPotentialSideEffects: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,
@@ -782,6 +787,9 @@ function maybeEmitFailureAlert(
     });
     return;
   }
+  if (params.hadPotentialSideEffects) {
+    alert.payload.text = `${alert.payload.text}\nThis run may have made changes, so it was not retried. Check what changed. Run it again only if needed.`;
+  }
   if (ownerConversation && isSignInFailure(params.errorReason) && !plainOnly) {
     params.deferredNotifications.push({
       kind: "auto-disabled",
@@ -813,7 +821,9 @@ export function finalizeCronFailureNotifications(
       error?: string;
       failureNotificationDetail?: CronFailureNotificationDetail;
       errorClassification?: CronRunErrorClassification;
+      interruptedByRestart?: boolean;
       terminalAuthRecovery?: CronAuthRecovery;
+      hadPotentialSideEffects?: boolean;
       delivery?: CronDeliveryTrace;
       startedAt: number;
     };
@@ -829,13 +839,16 @@ export function finalizeCronFailureNotifications(
     resolveFailureIncident(params.job);
     return;
   }
-  if (params.result.errorClassification?.kind === "aborted") {
+  const aborted = params.result.errorClassification?.kind === "aborted";
+  if (aborted && !params.result.hadPotentialSideEffects) {
     return;
   }
   const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
   const streakCount =
     params.result.status === "error"
-      ? recordErrorStreak(incident, params.job, params.result)
+      ? aborted || params.result.interruptedByRestart
+        ? 1
+        : recordErrorStreak(incident, params.job, params.result)
       : undefined;
   if (params.replay) {
     return;
@@ -851,13 +864,16 @@ export function finalizeCronFailureNotifications(
       error: params.result.error,
       errorReason: params.job.state.lastErrorReason,
       terminalAuthRecovery: params.result.terminalAuthRecovery,
+      hadPotentialSideEffects: params.result.hadPotentialSideEffects,
       failureNotificationDetail: params.result.failureNotificationDetail,
       runAtMs: params.result.startedAt,
       delivery: params.result.delivery,
-      consecutiveCount:
+      consecutiveCount: Math.max(
         (params.result.status === "skipped"
           ? params.job.state.consecutiveSkipped
           : params.job.state.consecutiveErrors) ?? 0,
+        params.result.hadPotentialSideEffects ? 1 : 0,
+      ),
       streakCount,
       terminalOneShot: params.terminalOneShot,
       previousAlertNotDelivered: params.previousAlertNotDelivered,

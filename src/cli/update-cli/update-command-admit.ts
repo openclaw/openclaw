@@ -15,14 +15,17 @@ import { resolveStateDir } from "../../config/paths.js";
 import type { PluginInstallRecord } from "../../config/types.plugins.js";
 import { compareOpenClawVersions, normalizeOpenClawVersionBase } from "../../config/version.js";
 import { resolveCronJobsStorePathFromConfig } from "../../cron/store/paths.js";
+import { resolveGatewayService } from "../../daemon/service.js";
 import { resolveDatabaseEngineSelection } from "../../infra/database-engine/config.js";
 import { withDatabaseEngineSelection } from "../../infra/database-engine/context.js";
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { readDeferredPluginMigrationsAsync } from "../../infra/deferred-plugin-migrations.js";
+import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { parseRegistryNpmSpec } from "../../infra/npm-registry-spec.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { readPackageVersion } from "../../infra/package-json.js";
+import { getSelfAndAncestorPidsSync } from "../../infra/restart-stale-pids.js";
 import { nodeVersionSatisfiesEngine } from "../../infra/runtime-guard.js";
 import { listRetiredCronStateFiles } from "../../infra/state-migrations.retired-cron-files.js";
 import { listRetiredDeliveryQueueFiles } from "../../infra/state-migrations.retired-delivery-files.js";
@@ -69,6 +72,10 @@ import { resolveUpdateRoot, UpdatePreMutationError } from "./shared.js";
 import { findMacAppStateReader } from "./update-command-admit-mac-worker.js";
 import { inspectSystemServiceAccountForAdmission } from "./update-command-admit-service-account.js";
 import { preflightConfiguredNpmPluginTargets } from "./update-command-plugin-preflight.js";
+import {
+  assertPendingMigrationsAdmitted,
+  captureUpdateActivationSchemas,
+} from "./update-command-schema.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 
 async function reachesShippedUpdaterTreeLimit(root: string): Promise<boolean> {
@@ -429,6 +436,45 @@ async function inspectUpdateAdmission(
             `OpenClaw.app's node worker (PID ${pid}) still has the Gateway's state database open.`,
             "Quit OpenClaw.app, retry the Gateway update, then reopen the app.",
           );
+          schemasAccepted = false;
+        }
+      }
+      const owner =
+        databaseContext && schemasAccepted
+          ? await readActiveGatewayLockIdentity({ env: databaseContext.env, timeoutMs }).catch(
+              () => undefined,
+            )
+          : undefined;
+      if (
+        databaseContext &&
+        owner &&
+        !getSelfAndAncestorPidsSync().has(owner.pid) &&
+        (
+          await resolveGatewayService()
+            .readRuntime(databaseContext.env)
+            .catch(() => undefined)
+        )?.status !== "running"
+      ) {
+        try {
+          const { pendingMigrations } = await captureUpdateActivationSchemas({
+            root,
+            env: databaseContext.env,
+            config: databaseContext.config,
+            run: undefined,
+            candidateSchemaVersions: schemaVersions,
+            gatewayRestartCompletion: false,
+            timeoutMs,
+          });
+          await assertPendingMigrationsAdmitted({
+            pendingMigrations,
+            env: databaseContext.env,
+            timeoutMs,
+          });
+        } catch (error) {
+          if (!(error instanceof UpdatePreMutationError)) {
+            throw error;
+          }
+          refuse("database-schema", error.reason, error.message);
           schemasAccepted = false;
         }
       }

@@ -50,7 +50,7 @@ export function memoryRoute(url: string): ConfigRouteData {
   return configRouteData({ pathname: parsed.pathname, search: parsed.search, hash: parsed.hash });
 }
 
-export function memoryTabRoute(tab: "overview" | "memories" | "dreams" | "settings") {
+export function memoryTabRoute(tab: "overview" | "memories" | "settings") {
   return memoryRoute(`/settings/memory${tab === "overview" ? "" : `/${tab}`}`);
 }
 
@@ -92,7 +92,6 @@ export function createMemoryTestMutationResult(
 
 export function createMemoryPage(params: {
   configObject: Record<string, unknown>;
-  bootstrapConfig?: Record<string, unknown>;
   listCatalog?: (
     call: number,
   ) => Promise<{ plugins: readonly PluginCatalogItem[]; mutationAllowed?: boolean }>;
@@ -173,7 +172,6 @@ export function createMemoryPage(params: {
       configSaving: false,
       configApplying: false,
       configForm: params.configObject,
-      bootstrapConfig: params.bootstrapConfig,
       configSnapshot: null,
     },
     subscribe: (notify: () => void) => {

@@ -177,26 +177,16 @@ succeeds. Message `text` stays as Slack sent it, mentions included.
 
 DM access, allowlists, group policy, mention rules, and existing channel policy fields
 apply to new messages, commands, and system events without reconnecting Slack.
-Root settings and account overrides keep their normal precedence. Each admitted turn
-keeps one resolved policy snapshot; a change does not rewrite a reply already in progress.
-Workspace name resolution runs once per new snapshot and never appends identities from
-an older policy. Presence targets learned under an older config snapshot retire before
-another background wake; fresh admitted activity creates new targets.
 
 Transport credentials, account enablement, adding or removing accounts or channel entries,
-name-matching mode, presence settings, and native command/approval registration still
-restart the Slack monitor. The Gateway remains running.
+name-matching mode, presence settings, and native command/approval registration
+restart the Slack monitor. The Gateway keeps running.
 
 ## Access control and routing
 
 <Tabs>
   <Tab title="DM policy">
-    `channels.slack.dmPolicy` controls DM access. `channels.slack.allowFrom` is the DM allowlist.
-
-    - `pairing` (default)
-    - `allowlist`
-    - `open` (requires `channels.slack.allowFrom` to include `"*"`)
-    - `disabled`
+    `channels.slack.dmPolicy` (default `pairing`) and the DM allowlist `channels.slack.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). Approve pairing codes with `openclaw pairing approve slack <code>`.
 
     DM flags:
 
@@ -218,18 +208,12 @@ restart the Slack monitor. The Gateway remains running.
     - Named accounts inherit `channels.slack.allowFrom` when their own `allowFrom` is unset.
     - Named accounts do not inherit `channels.slack.accounts.default.allowFrom`.
 
-    Legacy `channels.slack.dm.policy` and `channels.slack.dm.allowFrom` still read for compatibility. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
-
-    Pairing in DMs uses `openclaw pairing approve slack <code>`.
+    Legacy `channels.slack.dm.policy` and `channels.slack.dm.allowFrom` still work. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
 
   </Tab>
 
   <Tab title="Channel policy">
-    `channels.slack.groupPolicy` controls channel handling:
-
-    - `open`
-    - `allowlist`
-    - `disabled`
+    `channels.slack.groupPolicy` (`open`, `allowlist`, or `disabled`; see [Group policy](/channels/groups#group-policy)) controls channel handling.
 
     Channel allowlist lives under `channels.slack.channels` and **must use stable Slack channel IDs** (for example `C12345678`) as config keys. Enterprise Grid org installs require `team:<team-id>:channel:<channel-id>` so policies cannot cross workspace boundaries.
 
@@ -286,11 +270,10 @@ restart the Slack monitor. The Gateway remains running.
   <Tab title="Mentions and channel users">
     Channel messages are mention-gated by default.
 
-    Mention sources:
+    Mention sources, in addition to the shared [mention gating](/channels/groups#mention-gating-default) rules:
 
     - explicit app mention (`<@botId>`)
     - Slack user-group mention (`<!subteam^S...>`) when the bot user is a member of that user group; requires `usergroups:read`
-    - mention regex patterns (`agents.entries.*.groupChat.mentionPatterns`, fallback `messages.groupChat.mentionPatterns`)
     - replies to the bot's own Slack message (`implicitMentions.replyToBot`)
     - follow-ups in threads where the bot participated (`implicitMentions.threadParticipation`)
 
@@ -305,10 +288,7 @@ restart the Slack monitor. The Gateway remains running.
     - `skills`
     - `systemPrompt`
     - `tools`, `toolsBySender`
-    - `toolsBySender` key format: `id:`, `e164:`, `username:`, `name:`, or `"*"` wildcard
-      (run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries; prefer
-      `id:` keys when granting extra tools because `username:` and `name:` match mutable sender
-      attributes)
+    - `toolsBySender` keys follow the shared group tool restriction format in [Groups](/channels/groups)
 
     <a id="bot-created-threads" />
     `requireMentionInBotThreads` overrides mention gating only in threads whose root message was sent by this bot. Set it to `false` to allow unmentioned replies there while keeping `requireMention: true` for the rest of the channel. Set it to `true` to require a mention in those threads even when implicit reply or thread-participation mentions are enabled. Authorized text commands keep their existing bypass.
@@ -337,7 +317,7 @@ restart the Slack monitor. The Gateway remains running.
 
     `ignoreOtherMentions` (default `false`) drops channel messages that mention another user or user group but not this bot. DMs and group DMs (MPIMs) are unaffected. The filter requires a resolved bot user ID from `auth.test`; if that identity is unavailable (for example a user-token-only identity), the gate fails open and messages pass through unchanged.
 
-    `allowBots` defaults to `true`. Bot-authored messages follow the same channel access and mention rules as other messages; messages from this bot are always ignored. Set `allowBots: false` to prevent other bots from triggering turns, or `allowBots: "mentions"` to require a mention even in rooms with `requireMention: false`. Room settings override account settings, which override `channels.slack.allowBots`. Existing explicit `false` values remain disabled after an update.
+    `allowBots` defaults to `true`. Bot-authored messages follow the same channel access and mention rules as other messages; messages from this bot are always ignored. Set `allowBots: false` to prevent other bots from triggering turns, or `allowBots: "mentions"` to require a mention even in rooms with `requireMention: false`. Room settings override account settings, which override `channels.slack.allowBots`.
 
     Bot-authored room messages also require either the sending bot to be explicitly listed in that room's `users` allowlist, or at least one explicit Slack owner ID from `channels.slack.allowFrom` to be a current room member. Wildcards and display-name owner entries do not satisfy owner presence. Owner presence uses Slack `conversations.members`; make sure the app has the matching read scope for the room type (`channels:read` for public channels, `groups:read` for private channels). If the member lookup fails, OpenClaw drops the bot-authored room message.
 

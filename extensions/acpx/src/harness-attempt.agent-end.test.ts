@@ -323,6 +323,9 @@ it("refreshes ACP profile and hook instructions across review mode, compaction a
       } else {
         expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
         expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
+        expect(assistant).toMatchObject({
+          usage: { cacheRead: 0, cacheTelemetry: { state: "unavailable" } },
+        });
       }
       const record = await store.load("agent:agent-1:harness:acp-fixture:session-1");
       assert(record?.acpSessionId);
@@ -3103,6 +3106,12 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
     );
   }, 25_000);
 
+  const silent = {
+    first: ["NO_REPLY", "usage", "\n\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
+    reply: "Gates passed.",
+  };
+  const unavailable = { cacheTelemetry: { state: "unavailable" } };
+  const noRead = { original: {}, retry: { totalTokens: 7 }, total: 13, coverage: unavailable };
   it.each([
     {
       name: "after a visible reply and a usage update",
@@ -3112,15 +3121,36 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
         "\n\nNO_REPLY\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n",
       ],
       reply: "Opened the PR.\n\nGates passed.",
+      ...noRead,
+    },
+    { name: "as the first output after a silent reply", ...silent, ...noRead },
+    {
+      name: "with a measured first request",
+      ...silent,
+      original: { cachedReadTokens: 4 },
+      retry: { cachedWriteTokens: 2, totalTokens: 9 },
+      total: 19,
+      coverage: { ...unavailable, cacheRead: 4, cacheWrite: 2, cacheUnmeasuredInput: 8 },
     },
     {
-      name: "as the first output after a silent reply",
-      first: ["NO_REPLY", "usage", "\n\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n"],
-      reply: "Gates passed.",
+      name: "with an explicit zero on retry",
+      ...silent,
+      original: {},
+      retry: { cachedReadTokens: 0, cachedWriteTokens: 2, totalTokens: 9 },
+      total: 15,
+      coverage: { ...unavailable, cacheRead: 0, cacheWrite: 2, cacheUnmeasuredInput: 5 },
+    },
+    {
+      name: "with measured misses on both requests",
+      ...silent,
+      original: { cachedReadTokens: 0 },
+      retry: { cachedReadTokens: 0, totalTokens: 7 },
+      total: 13,
+      coverage: { cacheRead: 0 },
     },
   ])(
     "retries a backend error that follows a silent reply $name",
-    async ({ first, reply }) => {
+    async ({ first, reply, original, retry, total, coverage }) => {
       const usage: AcpRuntimeEvent = usageUpdate(10_000);
       const prompts: string[] = [];
       const requestIds: string[] = [];
@@ -3149,8 +3179,8 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
             requestIds.map((id, index) => [
               id,
               index === 0
-                ? { inputTokens: 5, outputTokens: 1 }
-                : { inputTokens: 6, outputTokens: 1, totalTokens: 7 },
+                ? { inputTokens: 5, outputTokens: 1, ...original }
+                : { inputTokens: 6, outputTokens: 1, ...retry },
             ]),
           ),
         },
@@ -3165,7 +3195,14 @@ describe("runAcpHarnessAttempt Antigravity backend errors", () => {
       expect(result.terminal).toEqual({ kind: "ok" });
       expect(prompts).toEqual([expect.any(String), "continue"]);
       expect(result.assistantTexts).toEqual([reply]);
-      expect(result.attemptUsage).toMatchObject({ input: 11, output: 2, total: 13 });
+      expect(result.attemptUsage).toMatchObject({ input: 11, output: 2, total, ...coverage });
+      expect(result.currentAttemptAssistant).toMatchObject({
+        usage: { input: 11, output: 2, totalTokens: total, ...coverage },
+      });
+      if (!("cacheTelemetry" in coverage)) {
+        expect(result.attemptUsage).not.toHaveProperty("cacheTelemetry");
+        expect(result.currentAttemptAssistant).not.toHaveProperty("usage.cacheTelemetry");
+      }
       expect(JSON.stringify(onPartialReply.mock.calls)).not.toMatch(
         /NOT_FOUND|UNAVAILABLE|NO_REPLY/,
       );

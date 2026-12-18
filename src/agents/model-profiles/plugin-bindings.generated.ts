@@ -153,6 +153,10 @@ const MISTRAL_LARGE_4_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"mistral-large-4","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/c70c6fa3f85232e7ae13fd5721a46e8bb1e85487/extensions/mistral/openclaw.plugin.json#L68-L150","revision":"c70c6fa3f85232e7ae13fd5721a46e8bb1e85487"}]},"extends":"openclaw/base","appliesTo":{"providers":["mistral"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const MISTRAL_5_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"mistral-5","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/f67c4e79b39a86ad81a5f2d3af1b3c5d2b1a6830/extensions/mistral/openclaw.plugin.json#L67-L158","revision":"f67c4e79b39a86ad81a5f2d3af1b3c5d2b1a6830"}]},"extends":"openclaw/base","appliesTo":{"providers":["mistral"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const MISTRAL_ZAI_GLM_53_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"mistral-zai-glm-5-3","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/225a00ce67b01a83883764f06d471f5738919533/extensions/mistral/openclaw.plugin.json#L349-L404","revision":"225a00ce67b01a83883764f06d471f5738919533"}]},"extends":"openclaw/base","appliesTo":{"providers":["mistral"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -243,6 +247,14 @@ const META_MUSE_SPARK_1_3_MODEL_PROFILE = JSON.parse(
 
 const META_MUSE_SPARK_STANDARD_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"meta-muse-spark-standard","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/7bccf0a23fdef86554c05ed360112306528a55f0/extensions/meta/index.ts#L21","revision":"7bccf0a23fdef86554c05ed360112306528a55f0"}]},"extends":"openclaw/base","appliesTo":{"providers":["meta"],"runtimes":["muse"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"meta-embedded-spark-standard","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/meta/index.ts#L17-L27","revision":"089f6d87ec763f6b450a23f743a031d20169165f"}]},"extends":"openclaw/base","appliesTo":{"providers":["meta"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"meta-embedded-max-capable","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/meta/index.ts#L17-L27","revision":"089f6d87ec763f6b450a23f743a031d20169165f"}]},"extends":"openclaw/base","appliesTo":{"providers":["meta"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
 const META_MUSE_WONDER_1_0_MODEL_PROFILE = JSON.parse(
@@ -341,6 +353,10 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-latest" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4" }],
   [MISTRAL_LARGE_4_MODEL_PROFILE, { canonicalModelId: "mistral-large-4-0" }],
+  [MISTRAL_5_MODEL_PROFILE, { canonicalModelId: "mistral-5-flash" }],
+  [MISTRAL_5_MODEL_PROFILE, { canonicalModelId: "mistral-5-0-flash" }],
+  [MISTRAL_5_MODEL_PROFILE, { canonicalModelId: "mistral-5-nano" }],
+  [MISTRAL_5_MODEL_PROFILE, { canonicalModelId: "mistral-5-0-nano" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3" }],
   [MISTRAL_ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-3-flash" }],
   [MISTRAL_API_REASONING_MODEL_PROFILE, { canonicalModelId: "zai-glm-5-4" }],
@@ -375,6 +391,12 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2" }],
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3-contributor" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
+  [META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
+  [META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE, { classId: "openclaw:openrouter-deepseek-v4" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],

@@ -284,16 +284,19 @@ describe("openrouter provider hooks", () => {
 
   it.each([
     { suffix: "nitro", prepared: false },
+    { suffix: "nitro", prepared: false, alias: "deepseek-v4-flash" },
+    { suffix: "floor:exacto", prepared: true, alias: "deepseek-v4-pro" },
     { suffix: "nitro", prepared: true },
     { suffix: "floor:exacto", prepared: false },
     { suffix: "floor:exacto", prepared: true },
   ])(
-    "resolves :$suffix routing variants with prepared=$prepared from the base catalog row",
-    async ({ suffix, prepared }) => {
+    "resolves routing variants from the base catalog row %#",
+    async ({ suffix, prepared, alias }) => {
+      const catalogId = alias ? `deepseek/${alias}` : "acme/vision-model";
       loadedCapabilities.mockReset();
       loadCapabilities.mockClear();
       loadedCapabilities.mockImplementation((id: string) =>
-        id === "acme/vision-model"
+        id === catalogId
           ? {
               name: "Vision model",
               reasoning: true,
@@ -304,13 +307,13 @@ describe("openrouter provider hooks", () => {
             }
           : undefined,
       );
-      const modelId = `openrouter/acme/vision-model:${suffix}`;
+      const modelId = `openrouter/${alias ?? catalogId}:${suffix}`;
       const context = dynamicContext(modelId, prepared ? runtimeModel(modelId) : undefined);
 
       await provider.prepareDynamicModel?.(context);
       const model = provider.resolveDynamicModel?.(context);
 
-      expect(loadCapabilities).toHaveBeenCalledWith("acme/vision-model");
+      expect(loadCapabilities).toHaveBeenCalledWith(catalogId);
       expect(model).toMatchObject({
         id: modelId,
         reasoning: true,

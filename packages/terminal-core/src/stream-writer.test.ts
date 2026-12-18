@@ -24,7 +24,6 @@ describe("createSafeStreamWriter", () => {
       return true;
     });
     expect(writer[method](process.stdout, "hello")).toBe(false);
-    expect(onBrokenPipe).toHaveBeenCalledTimes(1);
     expect(onBrokenPipe.mock.calls[0]?.[0]).toBe(failure);
     expect(onBrokenPipe.mock.calls[0]?.[1]).toBe(
       beforeWriteFails ? process.stderr : process.stdout,

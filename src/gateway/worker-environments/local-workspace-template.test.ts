@@ -830,6 +830,9 @@ it("prepares the exact non-default commit after a source-only chat starts", asyn
     await withinTest(install.waitForStart(preparation), signal);
     using concurrent = await start("concurrent");
     assert(concurrent);
+    // The only ready generation sits across a .gitattributes change, so this start is
+    // source-only rather than a clone that would keep the newer line endings.
+    expect(await git(concurrent.workspaceDir, "rev-parse", "HEAD")).toBe(sourceCommit);
     await expectMissing(concurrent.workspaceDir, dependencyFile);
     install.release.resolve();
     await preparation;
@@ -999,8 +1002,10 @@ it("starts sandbox chats from ready dependencies while the default branch advanc
         );
       }
       expect(await read(workspaceDir, "pnpm-lock.yaml")).toBe(index >= 3 ? secondLock : firstLock);
+      // Incompatible manifests or lockfiles still clone a ready generation; its dependencies
+      // can predate the session's lockfile until the agent reinstalls.
       if (index >= 2) {
-        await expectMissing(workspaceDir, dependencyFile);
+        await fs.access(path.join(workspaceDir, dependencyFile));
       } else {
         expect(await read(workspaceDir, dependencyFile)).toBe(firstLock);
       }
@@ -1264,15 +1269,18 @@ it.each(["shutdown", "config", "base advance"])(
       expect(settled).toBe(false);
       release.resolve();
       await preparation;
-      expect(await listTemplatesAsync(warmed.env)).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            backend: "sandbox-btrfs",
-            sourceCommit: builtCommit,
-            status: reason === "base advance" ? "ready" : "preparing",
-          }),
-        ]),
+      const sandboxTemplates = (await listTemplatesAsync(warmed.env)).filter(
+        (row) => row.backend === "sandbox-btrfs",
       );
+      // An abandoned build is discarded instead of being left preparing.
+      expect(sandboxTemplates.filter((row) => row.status === "preparing")).toEqual([]);
+      if (reason === "base advance") {
+        expect(sandboxTemplates).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ sourceCommit: builtCommit, status: "ready" }),
+          ]),
+        );
+      }
     } finally {
       controller.abort();
       release.resolve();
