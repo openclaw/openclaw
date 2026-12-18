@@ -75,6 +75,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     throw inputError("Select a Telegram forum or a private chat with topics.");
   }
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
+  // Opening captures runtime and request authority for callbacks after this call.
+  // Storage reads start at lookup or observe, where optional failures are handled.
   const progress = openTelegramTopicProgress(assertCurrent);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>

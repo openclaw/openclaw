@@ -124,7 +124,6 @@ export async function runGatewayConversationList(params: {
   }
   const scope = await prepareConversationRegistryScope(params);
   let listing: ThreadListing | undefined;
-  let canAcknowledgeNotice = false;
   const assertScopeCurrent = () => {
     if (params.readCurrentConfig && params.readCurrentConfig() !== params.config) {
       throw new Error(
@@ -139,13 +138,13 @@ export async function runGatewayConversationList(params: {
   let discoveryChannel: string | undefined;
   let registeredConversations: ConversationRecord[] | undefined;
   const discovery = { refs: new Set<string>(), routesComplete: true };
+  const plugin = params.channel
+    ? resolveOutboundChannelPlugin({ channel: params.channel, cfg: params.config })
+    : undefined;
+  const directory = plugin?.directory;
   if (params.channel) {
-    const plugin = resolveOutboundChannelPlugin({
-      channel: params.channel,
-      cfg: params.config,
-    });
-    discoveryChannel = plugin?.directory ? plugin.id : params.channel.trim().toLowerCase();
-    if (plugin?.directory) {
+    discoveryChannel = directory && plugin ? plugin.id : params.channel.trim().toLowerCase();
+    if (plugin && directory) {
       const identities = new Map<string, ConversationIdentity>();
       for (const accountId of new Set(
         plugin.config.listAccountIds(params.config).filter(Boolean),
@@ -170,7 +169,6 @@ export async function runGatewayConversationList(params: {
           limit: params.limit,
           runtime: defaultRuntime,
         };
-        const directory = plugin.directory;
         if (threads) {
           const request = {
             cfg: params.config,
@@ -190,7 +188,6 @@ export async function runGatewayConversationList(params: {
             await directory.acknowledgeThreadNotice({ ...request, operatorId: params.operatorId });
             return { conversations: [] };
           }
-          canAcknowledgeNotice = Boolean(directory.acknowledgeThreadNotice);
           listing = await directory.prepareThreadListing?.({ ...request, agentId: params.agentId });
           assertScopeCurrent();
           if (!listing) {
@@ -400,7 +397,7 @@ export async function runGatewayConversationList(params: {
     if (
       threads.notice === "show" &&
       params.operatorId &&
-      canAcknowledgeNotice &&
+      directory?.acknowledgeThreadNotice &&
       listing.notice &&
       result.threads
     ) {

@@ -1145,6 +1145,40 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it("keeps configured listings independent of progress reads while the runtime is active", async () => {
+    cfg.channels!.telegram!.direct = { "456": { topics: { "78": {} } } };
+    const input = {
+      cfg,
+      agentId: "main",
+      accountId: "default",
+      parent: "456",
+      ...directoryContext,
+    };
+    const progress = topicProgress.openTelegramTopicProgress(input.assertCurrent);
+    const lookup = vi.spyOn(progress, "lookup");
+    const observe = vi.spyOn(progress, "observe");
+    const open = vi.spyOn(topicProgress, "openTelegramTopicProgress").mockReturnValueOnce(progress);
+    try {
+      const listing = await prepareTelegramThreadListing(input);
+      expect(listing.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
+      expect(listing.onRegistered).toBeUndefined();
+      expect(lookup).not.toHaveBeenCalled();
+      expect(observe).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+      lookup.mockRestore();
+      observe.mockRestore();
+    }
+
+    // A warm snapshot must not outlive the plugin that authorized it.
+    clearTelegramRuntimeForTest();
+    try {
+      await expect(prepareTelegramThreadListing(input)).rejects.toThrow(/runtime not initialized/i);
+    } finally {
+      setTelegramPluginStateRuntimeForTests();
+    }
+  });
+
   it("keeps the prepared notice store and checks request authority outside the plugin call", async () => {
     const scope = resolveTelegramAccountTopicCacheScope(
       resolveStorePath(cfg.session?.store, { agentId: "main" }),
