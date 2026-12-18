@@ -8,7 +8,7 @@ on:
         type: choice
         required: true
         default: planner
-        options: [planner, sdk, sdk-consumers]
+        options: [planner, sdk, sdk-consumers, sdk-roots]
       sdk_variant:
         description: Frozen SDK workload (SDK protocol only)
         type: choice
@@ -169,7 +169,7 @@ jobs:
           pnpm deadcode:unused-files
 
   measure:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && inputs.benchmark != 'sdk' && inputs.benchmark != 'sdk-consumers'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && inputs.benchmark != 'sdk' && inputs.benchmark != 'sdk-consumers' && inputs.benchmark != 'sdk-roots'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     defaults:
@@ -1038,3 +1038,141 @@ jobs:
       - *sdkc_22
       - *sdkc_23
       - *sdkc_24
+
+  sdk-root:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && inputs.benchmark == 'sdk-roots'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: workload
+    env:
+      SDK_VARIANT: ${{ inputs.sdk_variant }}
+    steps:
+      - name: Select pinned SDK root workload
+        id: workload
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          case "$SDK_VARIANT" in
+            baseline) sha=d68369eb37a70940db4e0a1b955d16a5aa54a4d3 ;;
+            candidate) sha=11bd412ded0bfa39f33769fbbc1de58040429616 ;;
+            *) exit 1 ;;
+          esac
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout measurement harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: harness
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Checkout SDK root workload
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.workload.outputs.sha }}
+          path: workload
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.24.0"
+          package-manager-cache: false
+
+      - name: Setup frozen pnpm
+        uses: ./workload/.github/actions/setup-pnpm-store-cache
+        with:
+          package-manager-file: workload/package.json
+          lockfile-path: workload/pnpm-lock.yaml
+          node-version: "24.24.0"
+          cache-mode: off
+
+      - name: Setup pinned Bun
+        uses: ./workload/.github/actions/setup-test-bun
+        with:
+          cache-mode: off
+
+      - name: Verify source and tools
+        env:
+          WORKLOAD_SHA: ${{ steps.workload.outputs.sha }}
+          HARNESS_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$WORKLOAD_SHA"
+          test "$(git -C ../harness rev-parse HEAD)" = "$HARNESS_SHA"
+          test "$(node --version)" = v24.24.0
+          test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
+          /usr/bin/time --version
+
+      - name: Install from frozen lockfile
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          git diff --exit-code
+
+      - name: Measure artifact-cold and warm SDK preparation
+        timeout-minutes: 15
+        env:
+          WORKLOAD_SHA: ${{ steps.workload.outputs.sha }}
+          HARNESS_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import path from 'node:path';
+          import os from 'node:os';
+          import { pathToFileURL } from 'node:url';
+          const root = process.cwd();
+          const harness = path.join(process.env.GITHUB_WORKSPACE, 'harness');
+          const { measureSdkPhase } = await import(pathToFileURL(path.join(harness, 'scripts/perf/ci-sdk-phase-measure.mjs')));
+          const { readSdkOutputIdentity } = await import(pathToFileURL(path.join(harness, 'scripts/perf/ci-sdk-run-report.mjs')));
+          const { ensureKyselyTypes } = await import(pathToFileURL(path.join(root, 'scripts/generate-kysely-types.mts')));
+          const { readProcessMemoryCapacity, readProcessCgroupV2Snapshot } = await import(pathToFileURL(path.join(root, 'scripts/lib/process-memory.mts')));
+          if (process.arch !== 'x64' || os.availableParallelism() !== 4) throw new Error('Expected four x64 CPUs');
+          const memory = readProcessMemoryCapacity({});
+          const groups = readProcessCgroupV2Snapshot({}, { includeMemoryDetails: true, requireFullHierarchy: true });
+          if (memory.unresolved || memory.capacityBytes < 7 * 1024 ** 3 || !groups?.length) throw new Error('Unqualified memory or cgroup hierarchy');
+          if (!/^SwapTotal:\s+0 kB$/m.test(fs.readFileSync('/proc/meminfo', 'utf8'))) throw new Error('Swap is enabled');
+          if (fs.existsSync('packages/plugin-sdk/dist') || fs.existsSync('.artifacts/extension-package-boundary/plugin-sdk.json')) throw new Error('Unexpected warm SDK input');
+          await ensureKyselyTypes(root);
+          const output = '.artifacts/ci-sdk-root';
+          fs.mkdirSync(output, { recursive: true });
+          const selection = { workloadSha: process.env.WORKLOAD_SHA, harnessSha: process.env.HARNESS_SHA, runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, variant: process.env.SDK_VARIANT, memory, groups, identities: {} };
+          fs.writeFileSync(path.join(output, 'preflight.json'), JSON.stringify(selection) + String.fromCharCode(10));
+          for (const cohort of ['cold', 'warm']) {
+            const sample = 'root-' + process.env.SDK_VARIANT + '-' + cohort;
+            for (const phase of ['prepare', 'validate']) {
+              const status = await measureSdkPhase([phase, '1', sample]);
+              if (status !== 0) throw new Error(phase + ' failed: ' + status);
+              const receipt = JSON.parse(fs.readFileSync(path.join('.artifacts/ci-sdk-benchmark', sample, phase + '.json'), 'utf8'));
+              if (!receipt.resourceCaptureComplete) throw new Error('Incomplete resource evidence');
+            }
+            const prepared = JSON.parse(fs.readFileSync(path.join('.artifacts/ci-sdk-benchmark', sample, 'prepare.json'), 'utf8'));
+            if (prepared.sdkEmits.length !== (cohort === 'cold' ? 1 : 0) || prepared.sdkFreshChecks !== (cohort === 'warm' ? 1 : 0)) throw new Error('Unexpected SDK work count');
+            selection.identities[cohort] = await readSdkOutputIdentity(root);
+          }
+          if (JSON.stringify(selection.identities.cold) !== JSON.stringify(selection.identities.warm)) throw new Error('SDK output changed on warm preparation');
+          fs.writeFileSync(path.join(output, 'selection.json'), JSON.stringify(selection) + String.fromCharCode(10));
+          NODE
+          git diff --exit-code
+
+      - name: Upload root preparation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-root-${{ github.run_id }}-${{ github.run_attempt }}-${{ inputs.sdk_variant }}
+          path: |
+            workload/.artifacts/ci-sdk-root/
+            workload/.artifacts/ci-sdk-benchmark/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3

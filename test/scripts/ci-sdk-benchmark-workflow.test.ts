@@ -15,6 +15,128 @@ const workflow = readWorkflow(".github/workflows/ci-planner-benchmark.yml");
 const baseline = "fc78e3da5bce33ace117fbc8e2565df435241d26";
 const candidate = "45259e29c0065ab52d6200fa722842baa8aa1285";
 
+describe("SDK root preparation", () => {
+  it.skipIf(process.platform === "win32")(
+    "selects only the two pinned workloads on first attempts",
+    () => {
+      const job = workflow.jobs["sdk-root"];
+      expect(job.if).toContain("inputs.benchmark == 'sdk-roots'");
+      expect(workflow.jobs.measure.if).toContain("inputs.benchmark != 'sdk-roots'");
+      const step = requiredWorkflowStep(job.steps, "Select pinned SDK root workload");
+      const root = mkdtempSync(path.join(tmpdir(), "sdk-root-selection-"));
+      try {
+        for (const [variant, sha] of [
+          ["baseline", "d68369eb37a70940db4e0a1b955d16a5aa54a4d3"],
+          ["candidate", "11bd412ded0bfa39f33769fbbc1de58040429616"],
+        ]) {
+          const output = path.join(root, variant!);
+          expect(
+            runWorkflowShellScript(step.run!, {
+              cwd: root,
+              env: { SDK_VARIANT: variant!, GITHUB_RUN_ATTEMPT: "1", GITHUB_OUTPUT: output },
+            }).status,
+          ).toBe(0);
+          expect(readWorkflowOutputs(output).sha).toBe(sha);
+        }
+        expect(
+          runWorkflowShellScript(step.run!, {
+            cwd: root,
+            env: {
+              SDK_VARIANT: "candidate",
+              GITHUB_RUN_ATTEMPT: "2",
+              GITHUB_OUTPUT: path.join(root, "retry"),
+            },
+          }).status,
+        ).not.toBe(0);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "runs cold and warm native preparation and rejects incomplete evidence",
+    () => {
+      const step = requiredWorkflowStep(
+        workflow.jobs["sdk-root"].steps,
+        "Measure artifact-cold and warm SDK preparation",
+      );
+      const root = mkdtempSync(path.join(tmpdir(), "sdk-root-protocol-"));
+      try {
+        const harness = path.join(root, "harness/scripts/perf");
+        const workload = path.join(root, "workload");
+        mkdirSync(harness, { recursive: true });
+        mkdirSync(path.join(workload, "scripts/lib"), { recursive: true });
+        const preload = path.join(root, "preload.mjs");
+        writeFileSync(
+          preload,
+          "import os from 'node:os';import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';Object.defineProperty(process,'arch',{value:'x64'});os.availableParallelism=()=>4;const read=fs.readFileSync;fs.readFileSync=(file,...args)=>file==='/proc/meminfo'?'SwapTotal: 0 kB\\n':read.call(fs,file,...args);syncBuiltinESMExports();",
+        );
+        writeFileSync(
+          path.join(workload, "scripts/generate-kysely-types.mts"),
+          "export async function ensureKyselyTypes() {}\n",
+        );
+        writeFileSync(
+          path.join(workload, "scripts/lib/process-memory.mts"),
+          "export function readProcessMemoryCapacity(){return {capacityBytes:8*1024**3,unresolved:false};}export function readProcessCgroupV2Snapshot(){return [{}];}\n",
+        );
+        writeFileSync(
+          path.join(harness, "ci-sdk-run-report.mjs"),
+          "export async function readSdkOutputIdentity(){return {digest:'fixture',files:100};}\n",
+        );
+        writeFileSync(
+          path.join(harness, "ci-sdk-phase-measure.mjs"),
+          `
+import fs from 'node:fs';import path from 'node:path';
+export async function measureSdkPhase([phase,,sample]) {
+  fs.appendFileSync(process.env.SDK_TRACE,phase+':'+sample+'\\n');
+  const output=path.join('.artifacts/ci-sdk-benchmark',sample);fs.mkdirSync(output,{recursive:true});
+  const warm=sample.endsWith('-warm');
+  fs.writeFileSync(path.join(output,phase+'.json'),JSON.stringify({resourceCaptureComplete:process.env.SDK_GAP!=='1',sdkEmits:warm&&process.env.SDK_REBUILD!=='1'?[]:[100],sdkFreshChecks:warm?1:0}));
+  return 0;
+}
+`,
+        );
+        writeFileSync(path.join(workload, ".gitignore"), ".artifacts/\n");
+        expect(
+          runWorkflowShellScript("git -c core.hooksPath=/dev/null init -q && git add .", {
+            cwd: workload,
+          }).status,
+        ).toBe(0);
+        for (const failure of ["none", "gap", "rebuild"]) {
+          rmSync(path.join(workload, ".artifacts"), { recursive: true, force: true });
+          const trace = path.join(root, failure);
+          const result = runWorkflowShellScript(step.run!, {
+            cwd: workload,
+            env: {
+              GITHUB_WORKSPACE: root,
+              SDK_VARIANT: "baseline",
+              SDK_TRACE: trace,
+              SDK_GAP: failure === "gap" ? "1" : "0",
+              SDK_REBUILD: failure === "rebuild" ? "1" : "0",
+              NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+            },
+          });
+          expect(result.status, result.stderr).toBe(failure === "none" ? 0 : 1);
+          const calls = readFileSync(trace, "utf8").trim().split("\n");
+          expect(calls).toEqual(
+            failure === "gap"
+              ? ["prepare:root-baseline-cold"]
+              : [
+                  "prepare:root-baseline-cold",
+                  "validate:root-baseline-cold",
+                  "prepare:root-baseline-warm",
+                  "validate:root-baseline-warm",
+                ],
+          );
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 describe("SDK companion consumers", () => {
   it("validates before one isolated producer and four fresh bounded consumers", () => {
     const producer = workflow.jobs["sdk-producer"];
