@@ -23,6 +23,7 @@ import { telegramTopicCreationBlock } from "./accounts.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
+import { isNumericTelegramChatId } from "./targets.js";
 import {
   loadBindingsFromStore,
   persistBindingMutation,
@@ -121,7 +122,19 @@ async function initializeThreadBindingManager(
     DEFAULT_THREAD_BINDING_MAX_AGE_MS,
   );
 
+  function bindingTopicScope(conversationId: string) {
+    const address = telegramTargetForAccount(conversationId, accountId);
+    const topic = address ? parseTelegramTopicConversation({ conversationId: address }) : null;
+    return topic?.thread.scope === "forum" && !isNumericTelegramChatId(topic.chatId)
+      ? "unresolved-forum"
+      : topic?.thread.scope;
+  }
+
   for (const entry of await loadBindingsFromStore(runtime, accountId)) {
+    // A reassigned username must not restore a binding in a different forum.
+    if (bindingTopicScope(entry.conversationId) === "unresolved-forum") {
+      continue;
+    }
     const key = resolveBindingKey(entry);
     getThreadBindingsState().bindingsByAccountConversation.set(key, {
       ...entry,
@@ -329,13 +342,14 @@ async function initializeThreadBindingManager(
         conversation: { ...input.conversation },
         metadata: normalizeMetadataForStore(input.metadata) ?? {},
       };
-      const address =
+      const scope =
         prepared.placement !== "child" && prepared.conversation.channel === "telegram"
-          ? telegramTargetForAccount(prepared.conversation.conversationId, accountId)
+          ? bindingTopicScope(prepared.conversation.conversationId)
           : undefined;
-      const privateTopic =
-        address &&
-        parseTelegramTopicConversation({ conversationId: address })?.thread.scope === "dm";
+      if (scope === "unresolved-forum") {
+        throw new Error("Use the numeric Telegram forum ID to bind a topic.");
+      }
+      const privateTopic = scope === "dm";
       const botUserId = privateTopic ? currentBotUserId() : undefined;
       return mutate(async () => {
         const assertCurrent = () => {
