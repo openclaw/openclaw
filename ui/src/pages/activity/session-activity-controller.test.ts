@@ -326,6 +326,21 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("reuses qualified recap keys only for the matching agent", async () => {
+    const first = row();
+    const second = row(first.key, { agentId: "work", sessionId: "other" });
+    await startBackfill([first, second]);
+    held.resolve(updating(row(first.key, { agentId: undefined })));
+    await waitForSummary(0, "updating");
+    expect(controller.result!.sessions[1]!.activitySummary?.state).toBe("stale");
+
+    const stringify = vi.spyOn(JSON, "stringify");
+    await controller.load(client, filters, "query", true);
+    expect(stringify).not.toHaveBeenCalledWith([first.agentId, first.key]);
+    stringify.mockRestore();
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("forgets only the missing recap attempt when stale rows return unchanged", async () => {
     const kept = row();
     const returning = row("agent:main:returning");
@@ -395,15 +410,22 @@ describe("Activity recap generation", () => {
     const { agentId } = unrelated;
     const readAgent = vi.fn(() => agentId);
     Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    const stringify = vi.spyOn(JSON, "stringify");
     let readsAtDispatch = -1;
+    let targetKeys = -1;
     request.mockImplementationOnce(async () => {
       readsAtDispatch = readAgent.mock.calls.length;
+      targetKeys = stringify.mock.calls.filter(
+        ([value]) => Array.isArray(value) && value[0] === target.agentId && value[1] === target.key,
+      ).length;
+      stringify.mockRestore();
       return updating(target);
     });
     held.resolve({ sessions: [] });
     await waitForSummary(20, "updating");
 
     expect(readsAtDispatch).toBe(0);
+    expect(targetKeys).toBe(2);
     expectEnsure(target);
     expect(controller.result!.sessions[21]).toEqual(other);
   });

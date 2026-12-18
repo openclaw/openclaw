@@ -8,7 +8,11 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
-import { type ContextHandoffRecord, withContextHandoff } from "../../harness/context-handoff.js";
+import {
+  type ContextHandoffRecord,
+  emitContextHandoff,
+  withContextHandoff,
+} from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -93,7 +97,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
   /** The switch view this attempt opens its model's run with; its replies record it. */
-  contextHandoff?: ContextHandoffRecord;
+  contextHandoff?: { record: ContextHandoffRecord; runId: string };
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -241,11 +245,19 @@ export async function submitEmbeddedAttemptPrompt(input: {
             assertRequestCurrent();
           }
           if (foregroundRequest) {
+            if (!attemptDispatched && input.contextHandoff) {
+              emitContextHandoff({
+                ...input.contextHandoff,
+                sessionKey: attempt.sessionKey,
+                provider: model.provider,
+                model: model.id,
+              });
+            }
             attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
           const stream = await baseStreamFn(model, context, options);
-          const handoff = foregroundRequest ? input.contextHandoff : undefined;
+          const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
             const result = stream.result.bind(stream);
