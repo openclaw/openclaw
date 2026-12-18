@@ -31,11 +31,11 @@ import {
 
 export type AutomaticHeartbeatRepairAdmission = {
   snapshot: ConfigFileSnapshot;
+  pendingJobs: boolean;
 };
 
-const changes = [
-  "Moved legacy heartbeat settings to Automations after verifying the converted automation data.",
-];
+const heartbeatChange =
+  "Moved legacy heartbeat settings to Automations after verifying the converted automation data.";
 
 function assertHeartbeatRepairSourceCurrent(before: ConfigFileSnapshot, after: ConfigFileSnapshot) {
   const unreadable = [before, after].find(isConfigReadFailure);
@@ -57,9 +57,15 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
     context: { authoredRaw: snapshot.parsed, resolvedRaw: snapshot.sourceConfig },
     pluginContracts: false,
   });
+  const sourceConfig = migrated.next ?? snapshot.sourceConfig;
+  const projected = tryProjectRetiredHeartbeatConfig(sourceConfig);
   return {
-    sourceConfig: migrated.next ?? snapshot.sourceConfig,
-    changes: [...migrated.changes, ...(migrated.warnings ?? []), ...changes],
+    sourceConfig,
+    changes: [
+      ...migrated.changes,
+      ...(migrated.warnings ?? []),
+      ...(projected && !isDeepStrictEqual(projected, sourceConfig) ? [heartbeatChange] : []),
+    ],
   };
 }
 
@@ -123,25 +129,28 @@ export async function prepareAutomaticHeartbeatRepair(
   if (!config) {
     return undefined;
   }
-  if (isDeepStrictEqual(config, snapshot.sourceConfig)) {
+  let pendingJobs = false;
+  if (!migrated.changes.includes(heartbeatChange)) {
     const { hasPendingHeartbeatCadenceMigration } =
       await import("./doctor-heartbeat-cadence-migration.js");
     try {
-      if (!(await hasPendingHeartbeatCadenceMigration(snapshot.sourceConfig, env))) {
-        return undefined;
-      }
+      pendingJobs = await hasPendingHeartbeatCadenceMigration(migrated.sourceConfig, env);
     } catch (error) {
       if (!(error instanceof CronStoreSelectionRequiredError)) {
         throw error;
       }
+      pendingJobs = true;
     }
+  }
+  if (!pendingJobs && isDeepStrictEqual(config, snapshot.sourceConfig)) {
+    return undefined;
   }
   if (
     !(await planAutomaticConfigRepair(
       snapshot,
       {
         config,
-        changes: migrated.changes,
+        changes: pendingJobs ? [...migrated.changes, heartbeatChange] : migrated.changes,
         pendingStateMigration: true,
       },
       env,
@@ -149,7 +158,7 @@ export async function prepareAutomaticHeartbeatRepair(
   ) {
     return undefined;
   }
-  return { snapshot };
+  return { snapshot, pendingJobs };
 }
 
 export async function commitAutomaticHeartbeatRepair(
@@ -168,7 +177,7 @@ export async function commitAutomaticHeartbeatRepair(
   const projected = projectRetiredHeartbeatConfig(migrated.sourceConfig);
   const plan = await planAutomaticConfigRepair(snapshot, {
     config: projected,
-    changes: migrated.changes,
+    changes: admission.pendingJobs ? [...migrated.changes, heartbeatChange] : migrated.changes,
     pendingStateMigration: true,
   });
   if (!plan) {
