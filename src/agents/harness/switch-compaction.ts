@@ -1,10 +1,20 @@
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
-import type { Message, Model, SimpleStreamOptions, StreamFn, Tool } from "@openclaw/llm-core";
-import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
+import type {
+  Usage,
+  Message,
+  Model,
+  SimpleStreamOptions,
+  StreamFn,
+  Tool,
+} from "@openclaw/llm-core";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { formatErrorMessage } from "../../infra/errors.js";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import {
+  assertOperatorModelAllowed,
+  type AdmittedRunOperatorAuthority,
+} from "../admitted-run-context.js";
 import { buildCoreCompactionInstructions } from "../agent-hooks/compaction-instructions.js";
 import { minPositiveContextTokens } from "../context-cache.js";
 import { readModelServingContextWindow } from "../model-serving-context.js";
@@ -19,13 +29,11 @@ import {
 import { prepareAgentCompactionWork } from "../sessions/compaction/preparation.js";
 import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../sessions/context-token-pressure.js";
-import type { ModelRegistry } from "../sessions/model-registry.js";
 import { generateSessionEntryId } from "../sessions/session-manager-id.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
-import { createSessionStreamFn } from "../sessions/session-stream.js";
 import type { SettingsManager } from "../sessions/settings-manager.js";
+import { hasNonzeroUsage, hasRecordedUsageCost, normalizeUsage } from "../usage.js";
 import {
-  findSwitchPreviousRoute,
   measureHandoffReplayBytes,
   measureMechanicallyPrunedMessageBytes,
 } from "./context-handoff.js";
@@ -137,7 +145,7 @@ export function selectSwitchCompactionCandidates(params: {
   }
   const minAux = params.minAuxiliaryContextTokens ?? 0;
   for (const aux of params.auxiliaryCandidates ?? []) {
-    if (aux.contextWindow !== undefined && minAux > 0 && aux.contextWindow < minAux) {
+    if (minAux > 0 && !(aux.contextWindow && aux.contextWindow >= minAux)) {
       continue;
     }
     push({
@@ -190,17 +198,22 @@ function computePromptTokenBudget(params: {
 
 export async function resolveSwitchCompactionCheckpoint(params: {
   sessionKey: string;
-  messages: readonly AgentMessage[];
-  recorded?: readonly AgentMessage[];
-  pendingStart: number;
+  previousSummary?: string;
+  sourceRoute: string;
+  cacheOnly: boolean;
+  operatorAuthority?: AdmittedRunOperatorAuthority;
+  recordAttempt: (receipt: {
+    provider: string;
+    model: string;
+    usage: Usage;
+    timestamp: number;
+  }) => void;
   branch: readonly SessionEntry[];
   destinationModel: Model;
   destinationContextTokens: number;
   handoffMaxBytes: number;
   config?: OpenClawConfig;
-  settingsManager: Pick<SettingsManager, "getCompactionSettings" | "getProviderRetrySettings">;
-  modelRegistry?: ModelRegistry;
-  destinationStreamFn?: StreamFn;
+  settingsManager: Pick<SettingsManager, "getCompactionSettings">;
   convertToLlm: (messages: AgentMessage[]) => Message[] | Promise<Message[]>;
   systemPrompt: string;
   tools?: Tool[];
@@ -212,7 +225,7 @@ export async function resolveSwitchCompactionCheckpoint(params: {
   }[];
   thresholdShare?: number;
   signal?: AbortSignal;
-  resolveTarget?: (
+  resolveTarget: (
     candidate: SwitchCompactionCandidate,
   ) => Promise<ResolvedSwitchCompactionTarget | undefined>;
 }): Promise<SwitchCompactionCheckpoint | undefined> {
@@ -222,81 +235,37 @@ export async function resolveSwitchCompactionCheckpoint(params: {
   if (!Number.isFinite(params.handoffMaxBytes) || params.handoffMaxBytes <= 0) {
     return undefined;
   }
-  if (params.branch.length === 0 || params.pendingStart <= 0) {
+  params.signal?.throwIfAborted();
+  const branchPrefix = params.branch;
+  const anchorEntry = branchPrefix.at(-1);
+  if (!anchorEntry) {
     return undefined;
   }
   const destRoute = `${params.destinationModel.provider}/${params.destinationModel.id}`;
-  const lastAnswerRoute = findSwitchPreviousRoute({
-    messages: params.messages,
-    route: destRoute,
-    pendingStart: params.pendingStart,
-    recorded: params.recorded,
-  });
-  if (!lastAnswerRoute || lastAnswerRoute === destRoute) {
-    return undefined;
+  const cacheKey = [
+    params.sessionKey,
+    destRoute,
+    branchPrefix[0]!.id,
+    anchorEntry.id,
+    params.handoffMaxBytes,
+  ].join("\n");
+  const cached = getCachedSwitchCheckpoint(cacheKey);
+  if (cached || params.cacheOnly) {
+    return cached;
   }
-  let switchBoundaryEnd = params.pendingStart;
-  let continuingDestRun = false;
-  for (let index = params.pendingStart - 1; index >= 0; index -= 1) {
-    const message = params.messages[index]!;
-    if (message.role === "assistant" && message.provider && message.model) {
-      const msgRoute = `${message.provider}/${message.model}`;
-      if (msgRoute === destRoute) {
-        continuingDestRun = true;
-        switchBoundaryEnd = index;
-        continue;
-      }
-      break;
-    }
-    if (continuingDestRun) {
-      switchBoundaryEnd = index;
-    }
-  }
-  const historySlice = params.messages.slice(0, switchBoundaryEnd);
-  if (historySlice.length === 0) {
-    return undefined;
-  }
-  const lastHistoryMessage = historySlice.at(-1)!;
-  let boundaryBranchIndex = params.branch.length - 1;
-  for (let index = params.branch.length - 1; index >= 0; index -= 1) {
-    const entry = params.branch[index]!;
-    if (entry.type === "message" && entry.message === lastHistoryMessage) {
-      boundaryBranchIndex = index;
-      break;
-    }
-    if (
-      entry.type === "message" &&
-      entry.message.role === lastHistoryMessage.role &&
-      Reflect.get(entry.message, "timestamp") === Reflect.get(lastHistoryMessage, "timestamp")
-    ) {
-      boundaryBranchIndex = index;
-      break;
-    }
-  }
-  const branchPrefix = params.branch.slice(0, boundaryBranchIndex + 1);
-  const anchorEntry = branchPrefix.findLast((entry) => entry.type === "message");
-  const cacheKey = anchorEntry
-    ? `${params.sessionKey}\n${destRoute}\n${anchorEntry.id}\n${params.handoffMaxBytes}`
-    : undefined;
-  if (cacheKey) {
-    const cached = getCachedSwitchCheckpoint(cacheKey);
-    if (cached) {
-      return cached;
-    }
-  }
-  if (continuingDestRun) {
-    return undefined;
-  }
+  const historySlice = branchPrefix.flatMap((entry) =>
+    entry.type === "message" ? [entry.message] : [],
+  );
   const rawHistoryBytes = estimateHistoryReplayBytes(historySlice);
   const thresholdShare = params.thresholdShare ?? SWITCH_COMPACTION_THRESHOLD_SHARE;
   const thresholdBytes = Math.floor(
     Math.max(0, params.destinationContextTokens) * 4 * thresholdShare,
   );
-  if (rawHistoryBytes <= params.handoffMaxBytes || rawHistoryBytes < thresholdBytes) {
+  if (rawHistoryBytes <= params.handoffMaxBytes || rawHistoryBytes <= thresholdBytes) {
     return undefined;
   }
   const prunedHistoryBytes = estimateMechanicallyPrunedHistoryBytes(historySlice);
-  if (prunedHistoryBytes < thresholdBytes) {
+  if (prunedHistoryBytes <= Math.max(thresholdBytes, params.handoffMaxBytes)) {
     return undefined;
   }
   const baseSettings = params.settingsManager.getCompactionSettings();
@@ -314,16 +283,28 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     systemPrompt: params.systemPrompt,
     tools: params.tools,
   });
-  const work = prepareAgentCompactionWork(
-    [...branchPrefix],
-    {
-      itemId: generateSessionEntryId(),
-      settings,
-      mode: "auto",
-      requestBudget,
-    },
-    (entry, message) => entryByMessage.set(message, entry),
-  );
+  const signal = params.signal ?? new AbortController().signal;
+  signal.throwIfAborted();
+  let work;
+  try {
+    work = prepareAgentCompactionWork(
+      [...branchPrefix],
+      {
+        itemId: generateSessionEntryId(),
+        settings,
+        mode: "auto",
+        requestBudget,
+      },
+      (entry, message) => entryByMessage.set(message, entry),
+    );
+  } catch (error) {
+    signal.throwIfAborted();
+    if (isOperatorAuthorityUnavailable(error)) {
+      throw error;
+    }
+    log.warn("Switch checkpoint preparation failed; keeping the bounded handoff");
+    return undefined;
+  }
   if (work.status !== "prepared") {
     return undefined;
   }
@@ -342,14 +323,14 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     messages: collectCheckpointMessages(branchPrefix, preparation, (message) =>
       entryByMessage.get(message),
     ),
-    previousSummary: preparation.previousSummary,
+    previousSummary: params.previousSummary ?? preparation.previousSummary,
   };
   const additionalInstructions = buildCoreCompactionInstructions(
     undefined,
     preparation.latestUnresolvedUserRequest,
   );
   const candidates = selectSwitchCompactionCandidates({
-    sourceRoute: lastAnswerRoute,
+    sourceRoute: params.sourceRoute,
     destination: {
       provider: params.destinationModel.provider,
       modelId: params.destinationModel.id,
@@ -358,96 +339,56 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     auxiliaryCandidates: params.auxiliaryCandidates,
     minAuxiliaryContextTokens: Math.ceil(prunedHistoryBytes / 4),
   });
-  const defaultResolveTarget = async (
-    candidate: SwitchCompactionCandidate,
-  ): Promise<ResolvedSwitchCompactionTarget | undefined> => {
-    if (candidate.role === "destination") {
-      const streamFn =
-        params.destinationStreamFn ??
-        (params.modelRegistry
-          ? createSessionStreamFn(
-              params.modelRegistry,
-              params.settingsManager as SettingsManager,
-              undefined,
-            )
-          : undefined);
-      if (!streamFn) {
-        return undefined;
-      }
-      return {
-        model: params.destinationModel,
-        streamFn,
-        options: {
-          maxTokens: compactionSummaryMaxTokens(params.destinationModel, settings.reserveTokens),
-        },
-        contextWindow: params.destinationContextTokens,
-      };
-    }
-    if (!params.modelRegistry) {
-      return undefined;
-    }
-    const found = params.modelRegistry.find(candidate.provider, candidate.modelId);
-    if (!found) {
-      return undefined;
-    }
-    const auth = await params.modelRegistry.getApiKeyAndHeaders(found);
-    if (!auth.ok) {
-      return undefined;
-    }
-    const streamFn = createSessionStreamFn(
-      params.modelRegistry,
-      params.settingsManager as SettingsManager,
-      undefined,
-    );
-    return {
-      model: found,
-      streamFn,
-      options: {
-        apiKey: auth.apiKey,
-        headers: auth.headers,
-        maxTokens: compactionSummaryMaxTokens(found, settings.reserveTokens),
-      },
-      contextWindow: found.contextWindow ?? found.contextTokens,
-    };
-  };
-  const resolveTarget = params.resolveTarget ?? defaultResolveTarget;
-  const signal = params.signal ?? new AbortController().signal;
-  const failures: string[] = [];
   for (const candidate of candidates) {
-    if (signal.aborted) {
-      return undefined;
-    }
-    let target: ResolvedSwitchCompactionTarget | undefined;
+    signal.throwIfAborted();
     try {
-      target = await resolveTarget(candidate);
-    } catch (error) {
-      failures.push(`${candidate.role} (${candidate.route}): ${formatErrorMessage(error)}`);
-      continue;
-    }
-    if (!target) {
-      failures.push(`${candidate.role} (${candidate.route}): unavailable`);
-      continue;
-    }
-    const promptTokens = computePromptTokenBudget({
-      model: target.model,
-      contextWindow: target.contextWindow,
-      reserveTokens: settings.reserveTokens,
-      fixedTokens: requestBudget.fixedTokens,
-      maxOutputTokens: target.options.maxTokens,
-    });
-    const cold = createColdCheckpointRequest({
-      pathEntries: branchPrefix,
-      model: target.model,
-      streamFn: target.streamFn,
-      convertToLlm: params.convertToLlm,
-      systemPrompt: params.systemPrompt,
-      tools: params.tools,
-      options: target.options,
-      promptTokens,
-      historyStrategy: "even-sample",
-      maxOverflowShrinkRetries: COLD_HISTORY_SHRINK_STEPS.length,
-    });
-    try {
+      assertOperatorModelAllowed(params.operatorAuthority, {
+        provider: candidate.provider,
+        model: candidate.modelId,
+      });
+      const target = await params.resolveTarget(candidate);
+      signal.throwIfAborted();
+      if (!target) {
+        continue;
+      }
+      if (target.model.provider !== candidate.provider || target.model.id !== candidate.modelId) {
+        assertOperatorModelAllowed(params.operatorAuthority, {
+          provider: target.model.provider,
+          model: target.model.id,
+        });
+      }
+      const promptTokens = computePromptTokenBudget({
+        model: target.model,
+        contextWindow: target.contextWindow,
+        reserveTokens: settings.reserveTokens,
+        fixedTokens: requestBudget.fixedTokens,
+        maxOutputTokens: target.options.maxTokens,
+      });
+      const cold = createColdCheckpointRequest({
+        pathEntries: branchPrefix,
+        model: target.model,
+        streamFn: target.streamFn,
+        convertToLlm: params.convertToLlm,
+        systemPrompt: params.systemPrompt,
+        tools: params.tools,
+        options: target.options,
+        promptTokens,
+        historyStrategy: "even-sample",
+        maxOverflowShrinkRetries: COLD_HISTORY_SHRINK_STEPS.length,
+        onResponse: ({ usage }) => {
+          if (
+            usage &&
+            (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))
+          ) {
+            params.recordAttempt({
+              usage,
+              provider: target.model.provider,
+              model: target.model.id,
+              timestamp: Date.now(),
+            });
+          }
+        },
+      });
       const result = await runCheckpointCompaction({
         preparation,
         source,
@@ -463,27 +404,24 @@ export async function resolveSwitchCompactionCheckpoint(params: {
         source: candidate.role,
         modelRoute: candidate.route,
       };
-      if (cacheKey) {
-        setCachedSwitchCheckpoint(cacheKey, checkpoint);
-      }
+      signal.throwIfAborted();
+      setCachedSwitchCheckpoint(cacheKey, checkpoint);
       log.info(
         `switch compaction for ${destRoute} via ${candidate.role} (${candidate.route}): ${result.tokensBefore} tokens before`,
       );
       return checkpoint;
     } catch (error) {
-      if (signal.aborted) {
-        return undefined;
+      signal.throwIfAborted();
+      if (isOperatorAuthorityUnavailable(error)) {
+        throw error;
       }
-      const message = formatErrorMessage(error);
-      failures.push(`${candidate.role} (${candidate.route}): ${message}`);
-      log.warn(`switch compaction via ${candidate.role} (${candidate.route}) failed: ${message}`);
     }
   }
+  signal.throwIfAborted();
   const fallback = buildDeterministicFallbackCheckpoint({
     preparation,
     source,
     toolNames: params.toolNames,
-    reason: failures.join("; "),
   });
   const checkpoint: SwitchCompactionCheckpoint = {
     summary: fallback.summary,
@@ -491,11 +429,6 @@ export async function resolveSwitchCompactionCheckpoint(params: {
     tokensBefore: fallback.tokensBefore,
     source: "deterministic-fallback",
   };
-  if (cacheKey) {
-    setCachedSwitchCheckpoint(cacheKey, checkpoint);
-  }
-  log.warn(
-    `switch compaction for ${destRoute} used deterministic fallback (${failures.join("; ")})`,
-  );
+  setCachedSwitchCheckpoint(cacheKey, checkpoint);
   return checkpoint;
 }

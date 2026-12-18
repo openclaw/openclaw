@@ -1,3 +1,4 @@
+import { compactionSummaryMaxTokens } from "../../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { filterHeartbeatTranscriptArtifacts } from "../../../auto-reply/heartbeat-filter.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
@@ -20,13 +21,15 @@ import { resolveMaxActiveTranscriptBytes } from "../../../context-engine/transcr
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
 import { isPromptCacheKeepWarmSessionKey } from "../../../sessions/prompt-cache-recovery.js";
 import { freezeJsonSnapshot } from "../../../shared/immutable-data.js";
+import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { shouldMergeConsecutiveTurns } from "../../embedded-agent-helpers/turns.js";
 import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
 import {
   type ContextHandoffRecord,
+  type HandoffCheckpoint,
   mayUseSwitchView,
   resolveHandoffMaxBytes,
-  selectSwitchView,
+  planSwitchView,
 } from "../../harness/context-handoff.js";
 import { resolveSwitchCompactionCheckpoint } from "../../harness/switch-compaction.js";
 import { historyLengthBeforeUser } from "../../internal-runtime-context.js";
@@ -45,6 +48,9 @@ import {
 import type { AgentMessage } from "../../runtime/index.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { sessionManagerInheritedMessages } from "../../sessions/session-manager-current-turn.js";
+import { recordSessionModelUsage } from "../../sessions/session-model-usage.js";
+import { createSessionStreamFn } from "../../sessions/session-stream.js";
+import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../../usage.js";
 import { resolveReplayCacheLifetimeMs } from "../cache-ttl.js";
 import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "../history.js";
 import { log } from "../logger.js";
@@ -431,52 +437,25 @@ export async function prepareEmbeddedAttemptHistory(
       const pendingStart = activeTurn
         ? limited.length
         : historyLengthBeforeUser(limited, admission?.idempotencyKey);
-      const branchForSwitch =
-        !cacheReadFork &&
-        !(readable && foreignHeld?.result.firstKeptEntryId) &&
-        typeof sessionManager.getBranch === "function"
-          ? sessionManager.getBranch()
-          : [];
-      const switchCheckpoint =
-        branchForSwitch.length > 0 && destinationContextTokens
-          ? await resolveSwitchCompactionCheckpoint({
-              sessionKey,
-              messages: switchMessages,
-              recorded: replaySource,
-              pendingStart,
-              branch: branchForSwitch,
-              destinationModel: attempt.model,
-              destinationContextTokens,
-              handoffMaxBytes,
-              config: attempt.config,
-              settingsManager,
-              modelRegistry: attempt.modelRegistry,
-              destinationStreamFn: activeSession.agent.streamFn,
-              convertToLlm: (messages) => activeSession.agent.convertToLlm(messages),
-              systemPrompt: systemPromptText,
-              tools: activeSession.agent.state.tools,
-              toolNames: capabilityToolNames,
-              signal: attempt.abortSignal,
-            })
-          : undefined;
-      assertActive();
-      const checkpoint = () =>
-        readable && foreignHeld?.result.firstKeptEntryId
-          ? {
-              summary: foreignHeld.result.summary,
-              firstKeptEntryId: foreignHeld.result.firstKeptEntryId,
-              tokensBefore: foreignHeld.result.tokensBefore,
-            }
-          : switchCheckpoint
-            ? {
-                summary: switchCheckpoint.summary,
-                firstKeptEntryId: switchCheckpoint.firstKeptEntryId,
-                tokensBefore: switchCheckpoint.tokensBefore,
-              }
-            : undefined;
       let entryIds: Map<unknown, string> | undefined;
+      let entries: ReturnType<typeof sessionManager.getBranch> | undefined;
+      const getEntries = () => (entries ??= sessionManager.getBranch());
+      const entryId = (message: AgentMessage) => {
+        if (!entryIds) {
+          entryIds = new Map();
+          for (const entry of getEntries()) {
+            if (entry.type === "message") {
+              entryIds.set(entry.message, entry.id);
+              entryIds.set(replayIdentity(entry.message), entry.id);
+            }
+          }
+        }
+        const original =
+          replayOrigins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY)) ?? message;
+        return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
+      };
       // The admitted turn travels apart from the history, but its tool work is route evidence.
-      const view = selectSwitchView({
+      const plan = planSwitchView({
         messages: switchMessages,
         pendingStart,
         route,
@@ -502,23 +481,98 @@ export async function prepareEmbeddedAttemptHistory(
             searchTool: lookupTools.has("sessions_search"),
           };
         },
-        checkpoint,
         ...(idleReturn ? { idleReturn } : {}),
-        entryId: (message) => {
-          if (!entryIds) {
-            entryIds = new Map();
-            for (const entry of sessionManager.getBranch()) {
-              if (entry.type === "message") {
-                entryIds.set(entry.message, entry.id);
-                entryIds.set(replayIdentity(entry.message), entry.id);
-              }
-            }
-          }
-          const original =
-            replayOrigins.get(Reflect.get(message, TOOL_RESULT_PROJECTION_KEY)) ?? message;
-          return entryIds.get(original) ?? entryIds.get(replayIdentity(original));
-        },
+        entryId,
       });
+      let checkpoint: HandoffCheckpoint | undefined =
+        readable && foreignHeld?.result.firstKeptEntryId
+          ? { ...foreignHeld.result, firstKeptEntryId: foreignHeld.result.firstKeptEntryId }
+          : undefined;
+      if (
+        plan?.previousModel &&
+        !checkpoint &&
+        destinationContextTokens &&
+        typeof sessionManager.getBranch === "function"
+      ) {
+        const history = switchMessages.slice(0, plan.historyEnd);
+        const allowed = new Map(history.map((message) => [entryId(message), message]));
+        const branch = getEntries().flatMap((entry) => {
+          if (entry.type !== "message") {
+            return [];
+          }
+          const message = allowed.get(entry.id);
+          return message ? [{ ...entry, message }] : [];
+        });
+        const billed: Record<string, unknown>[] = [];
+        const authority = readRunOperatorAuthority(attempt);
+        const signals = [
+          input.runAbortController?.signal,
+          attempt.abortSignal,
+          authority?.signal,
+        ].filter((signal): signal is AbortSignal => Boolean(signal));
+        const signal = AbortSignal.any(signals);
+        try {
+          checkpoint = await resolveSwitchCompactionCheckpoint({
+            sessionKey,
+            sourceRoute: plan.previousModel,
+            cacheOnly: cacheReadFork || !plan.switched || plan.historyEnd !== pendingStart,
+            branch,
+            previousSummary:
+              history[0]?.role === "compactionSummary" ? history[0].summary : undefined,
+            destinationModel: attempt.model,
+            destinationContextTokens,
+            handoffMaxBytes,
+            config: attempt.config,
+            settingsManager,
+            operatorAuthority: authority,
+            signal,
+            resolveTarget: async (candidate) => {
+              const registry = attempt.modelRegistry;
+              const destination = candidate.role === "destination";
+              const model = destination
+                ? attempt.model
+                : registry?.find(candidate.provider, candidate.modelId);
+              if (!model) {
+                return undefined;
+              }
+              const streamFn = destination
+                ? activeSession.agent.streamFn
+                : registry &&
+                  createSessionStreamFn(registry, settingsManager, undefined, assertActive);
+              if (!streamFn) {
+                return undefined;
+              }
+              return {
+                model,
+                streamFn,
+                options: {
+                  maxTokens: compactionSummaryMaxTokens(
+                    model,
+                    settingsManager.getCompactionSettings().reserveTokens,
+                  ),
+                },
+                contextWindow: destination ? destinationContextTokens : model.contextWindow,
+              };
+            },
+            recordAttempt: (receipt) => {
+              billed.push(receipt);
+              recordSessionModelUsage(sessionManager, receipt.usage);
+            },
+            convertToLlm: (messages) => activeSession.agent.convertToLlm(messages),
+            systemPrompt: systemPromptText,
+            tools: activeSession.agent.state.tools,
+            toolNames: capabilityToolNames,
+          });
+        } finally {
+          for (const receipt of billed) {
+            await sessionManager
+              .appendCustomEntryAsync(COMPACTION_ATTEMPT_CUSTOM_TYPE, receipt)
+              .catch(() => log.warn("Switch compaction usage was not recorded"));
+          }
+        }
+        assertActive();
+      }
+      const view = plan?.render(checkpoint);
       if (view) {
         limited = activeTurn ? view.messages.slice(0, -activeTurn.length) : view.messages;
         projectedHistory = true;

@@ -1,4 +1,5 @@
 import * as crypto from "node:crypto";
+import { createAssistantMessageEventStream } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, beforeEach, expect, it, vi } from "vitest";
 import { model } from "../../../../packages/agent-core/src/agent-loop.test-support.js";
@@ -26,15 +27,19 @@ import {
 } from "../../../shared/immutable-data.js";
 import { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { clearSwitchCompactionCheckpoints } from "../../harness/switch-compaction.js";
 import { promptCacheKeepWarmState } from "../../prompt-cache-keep-warm-candidates.js";
 import type { AgentMessage } from "../../runtime/index.js";
+import { checkpointText } from "../../sessions/compaction/checkpoint.test-support.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { estimateVariableRequestTokens } from "../../sessions/context-token-pressure.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { buildInitialContext } from "../../sessions/session-manager-codec.js";
 import { sessionManagerReadInitialContext } from "../../sessions/session-manager-current-turn.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { setSessionModelUsageSink } from "../../sessions/session-model-usage.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { createUsageFixture } from "../../test-helpers/usage-fixtures.js";
 import { resolveTranscriptPolicy } from "../../transcript-policy.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import { transformTransportMessages } from "../../transport-message-transform.js";
@@ -1246,65 +1251,161 @@ it("scales default switch handoff by target context window and honors contextHan
   expect(raisedSmallRun.sent.length).toBe(9);
 });
 
-it("injects a switch compaction checkpoint when a model switch exceeds 50% of the destination window", async () => {
-  mocks.realReplay.on = true;
-  const fixture = createFixture();
-  mocks.readEntry.mockResolvedValue(undefined);
-  const previous = { ...anthropicModel, id: "claude-fable-5-2", maxTokens: 8192 };
-  fixture.messages.splice(0);
-  for (let index = 0; index < 8; index += 1) {
-    fixture.messages.push(
-      { role: "user", content: `task ${index} ` + "u".repeat(30_000), timestamp: index * 2 + 1 },
-      {
-        ...createAssistantOutput(previous),
-        content: [{ type: "text", text: `reply ${index} ` + "r".repeat(30_000) }],
-        timestamp: index * 2 + 2,
+it.each(["fallback", "warm return", "prewarm"])(
+  "uses the foreground switch prefix: %s",
+  async (scenario) => {
+    clearSwitchCompactionCheckpoints();
+    mocks.realReplay.on = true;
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-fable-5-2", maxTokens: 8192 };
+    fixture.messages.splice(0);
+    for (let index = 0; index < 8; index += 1) {
+      fixture.messages.push(
+        { role: "user", content: `task ${index} ` + "u".repeat(30_000), timestamp: index * 2 + 1 },
+        {
+          ...createAssistantOutput(previous),
+          content: [{ type: "text", text: `reply ${index} ` + "r".repeat(30_000) }],
+          timestamp: index * 2 + 2,
+        },
+      );
+    }
+    const pending = {
+      role: "user" as const,
+      content: "continue on smaller model",
+      timestamp: 99,
+      idempotencyKey: "switch",
+    };
+    fixture.messages.push(pending);
+    Object.assign(fixture.input.attempt, {
+      userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "switch" }) },
+    });
+    const destination = { ...anthropicModel, id: "claude-sonnet-5-5", contextWindow: 200_000 };
+    if (scenario === "warm return") {
+      const own = createAssistantOutput(destination);
+      own.timestamp = Date.now() - 1000;
+      own.usage.cacheWrite5m = 100;
+      own.content = [{ type: "text", text: "cached" }];
+      fixture.messages.splice(
+        -1,
+        0,
+        { role: "user", content: "resume", timestamp: own.timestamp - 1 },
+        own,
+        { role: "user", content: "brief detour", timestamp: own.timestamp + 1 },
+        {
+          ...createAssistantOutput(previous),
+          content: [{ type: "text", text: "short" }],
+          timestamp: own.timestamp + 2,
+        },
+      );
+    }
+    const branchEntries = fixture.messages.map((message, index) => ({
+      type: "message" as const,
+      id: `m${index}`,
+      parentId: index > 0 ? `m${index - 1}` : null,
+      timestamp: new Date((index + 1) * 1_000).toISOString(),
+      message,
+    }));
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      contextTokenBudget: 200_000,
+      model: destination,
+      provider: "anthropic",
+      modelId: destination.id,
+      modelRegistry: undefined,
+    });
+    const appendCustomEntryAsync = vi.fn(async (_type: string, _data?: unknown) => "receipt");
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: {
+        getSessionTarget: () => undefined,
+        getBranch: () => branchEntries,
+        appendCustomEntryAsync,
       },
+      settingsManager: {
+        getCompactionReserveTokens: () => 8_192,
+        getCompactionSettings: () => ({
+          enabled: true,
+          reserveTokens: 8_192,
+          keepRecentTokens: 4_000,
+        }),
+        getProviderRetrySettings: () => ({ timeoutMs: 30_000, maxRetryDelayMs: 5_000 }),
+      },
+    });
+    const manager = fixture.input.prepared.sessionRuntime.sessionManager;
+    const sink = vi.fn();
+    setSessionModelUsageSink(manager, sink);
+    const streamFn = vi.fn(() => {
+      const stream = createAssistantMessageEventStream();
+      const message = createAssistantOutput(destination);
+      message.content = [{ type: "text", text: checkpointText({ Goal: "Keep the prefix" }) }];
+      message.usage = createUsageFixture(8, 2, 10);
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime.transport, { effectiveExtraParams: {} });
+    Object.assign(fixture.agent, {
+      convertToLlm: (msgs: unknown[]) => msgs,
+      streamFn: scenario === "fallback" ? undefined : streamFn,
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history", "sessions_search"]),
+      replayAllowedToolNames: new Set(["sessions_history", "sessions_search"]),
+    });
+    const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    if (scenario === "warm return") {
+      expect(result.handoffRecord).toBeUndefined();
+      expect(streamFn).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result.handoffRecord).toBeDefined();
+    expect(fixture.agent.state.messages.some((m) => m.role === "compactionSummary")).toBe(true);
+    if (scenario === "prewarm") {
+      const prefix = fixture.agent.state.messages.filter(
+        (message) => Reflect.get(message, "idempotencyKey") !== "switch",
+      );
+      expect(JSON.stringify(prefix)).toContain("Keep the prefix");
+      const reply = createAssistantOutput(destination);
+      reply.timestamp = 100;
+      reply.content = [{ type: "text", text: "continued" }];
+      Object.assign(reply, { __openclaw: { contextHandoff: result.handoffRecord } });
+      const continued = [...branchEntries.map((entry) => entry.message), reply];
+      const next = { ...pending, content: "again", timestamp: 101, idempotencyKey: "next" };
+      fixture.agent.state.messages = [...continued, next];
+      Object.assign(fixture.input.attempt, {
+        userTurnTranscriptRecorder: { getAdmissionReceipt: () => ({ idempotencyKey: "next" }) },
+      });
+      await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+      expect(fixture.agent.state.messages.slice(0, prefix.length)).toEqual(prefix);
+      fixture.agent.state.messages = continued;
+      Object.assign(fixture.input.attempt, {
+        sandboxSessionKey: fixture.input.attempt.sessionKey,
+        sessionKey: "agent:main:prewarm",
+        userTurnTranscriptRecorder: undefined,
+        sessionForkRequest: { cachePrewarm: true },
+      });
+      await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+      expect(fixture.agent.state.messages.slice(0, prefix.length)).toEqual(prefix);
+      expect(streamFn).toHaveBeenCalledTimes(1);
+      expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ totalTokens: 10 }));
+      expect(
+        appendCustomEntryAsync.mock.calls.filter(
+          ([type]) => type === "openclaw.compaction-attempt",
+        ),
+      ).toEqual([
+        [
+          "openclaw.compaction-attempt",
+          expect.objectContaining({
+            provider: "anthropic",
+            model: destination.id,
+            usage: expect.objectContaining({ totalTokens: 10 }),
+          }),
+        ],
+      ]);
+      return;
+    }
+    expect(JSON.stringify(fixture.agent.state.messages)).toContain(
+      "Deterministic fallback checkpoint",
     );
-  }
-  fixture.messages.push({ role: "user", content: "continue on smaller model", timestamp: 99 });
-  const branchEntries = fixture.messages.map((message, index) => ({
-    type: "message" as const,
-    id: `m${index}`,
-    parentId: index > 0 ? `m${index - 1}` : null,
-    timestamp: new Date((index + 1) * 1_000).toISOString(),
-    message,
-  }));
-  Object.assign(fixture.input.attempt, {
-    replayCurrentTranscript: true,
-    contextTokenBudget: 200_000,
-    model: { ...anthropicModel, id: "claude-sonnet-5-5", contextWindow: 200_000 },
-    provider: "anthropic",
-    modelId: "claude-sonnet-5-5",
-    modelRegistry: undefined,
-  });
-  Object.assign(fixture.input.prepared.sessionRuntime, {
-    sessionManager: {
-      getSessionTarget: () => undefined,
-      getBranch: () => branchEntries,
-    },
-    settingsManager: {
-      getCompactionReserveTokens: () => 8_192,
-      getCompactionSettings: () => ({
-        enabled: true,
-        reserveTokens: 8_192,
-        keepRecentTokens: 4_000,
-      }),
-      getProviderRetrySettings: () => ({ timeoutMs: 30_000, maxRetryDelayMs: 5_000 }),
-    },
-  });
-  Object.assign(fixture.agent, {
-    convertToLlm: (msgs: unknown[]) => msgs,
-    streamFn: undefined,
-  });
-  Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
-    capabilityToolNames: new Set(["sessions_history", "sessions_search"]),
-    replayAllowedToolNames: new Set(["sessions_history", "sessions_search"]),
-  });
-  const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
-  expect(result.handoffRecord).toBeDefined();
-  expect(fixture.agent.state.messages.some((m) => m.role === "compactionSummary")).toBe(true);
-  expect(JSON.stringify(fixture.agent.state.messages)).toContain(
-    "Deterministic fallback checkpoint",
-  );
-});
+  },
+);

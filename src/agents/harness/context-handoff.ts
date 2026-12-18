@@ -565,27 +565,6 @@ export function measureMechanicallyPrunedMessageBytes(message: AgentMessage): nu
   return handoffMessageBytes(pruned) + thinking;
 }
 
-export function findSwitchPreviousRoute(params: {
-  messages: readonly AgentMessage[];
-  route: string;
-  pendingStart: number;
-  recorded?: readonly AgentMessage[];
-}): string | undefined {
-  const answers = createSwitchAnswerPredicate(params.messages, params.recorded);
-  const history = params.messages.slice(0, params.pendingStart);
-  const lastModel = previousHandoffModel(history, answers);
-  if (lastModel && lastModel !== params.route) {
-    return lastModel;
-  }
-  for (let index = history.length - 1; index >= 0; index -= 1) {
-    const candidate = messageRoute(history[index]!);
-    if (candidate && candidate !== params.route && answers(history[index]!)) {
-      return candidate;
-    }
-  }
-  return undefined;
-}
-
 /**
  * Replayed size of one message on a direct provider request. Unlike `handoffMessageBytes`,
  * thinking and images are sent again, so they count, including images the request restores
@@ -669,7 +648,7 @@ type ReplayTurn = {
  * view always opens a run, and such a run never extends back past its start, so the run's later
  * turns rebuild the same prefix from the record alone.
  */
-export function selectSwitchView(params: {
+type SwitchViewInput = {
   /** Sanitized replay history, oldest first; may end with the pending turn. */
   messages: readonly AgentMessage[];
   /**
@@ -695,15 +674,17 @@ export function selectSwitchView(params: {
   /** Size of one message as this consumer sends it; by default its replayed provider size. */
   messageBytes?: (message: AgentMessage) => number;
   /** A ready idle summary of the transcript up to `firstKeptEntryId`; read only for a view. */
-  checkpoint?: () =>
-    | { summary: string; firstKeptEntryId: string; tokensBefore: number }
-    | undefined;
+  checkpoint?: () => HandoffCheckpoint | undefined;
   /**
    * Lets a cold return of the route that answered last open a view. `cacheExpiresAt` is the
    * session's recorded cache expiry, which keep-warm prewarms extend past the last reply's.
    */
   idleReturn?: { minPromptTokens: number; cacheExpiresAt?: number };
-}):
+};
+
+export type HandoffCheckpoint = { summary: string; firstKeptEntryId: string; tokensBefore: number };
+
+type SwitchView =
   | {
       messages: AgentMessage[];
       omitted: number;
@@ -713,7 +694,13 @@ export function selectSwitchView(params: {
       /** On a switch, what the request's replies record so the run's later turns keep the view. */
       record?: ContextHandoffRecord;
     }
-  | undefined {
+  | undefined;
+
+export function selectSwitchView(params: SwitchViewInput): SwitchView {
+  return planSwitchView(params)?.render(params.checkpoint?.());
+}
+
+export function planSwitchView(params: SwitchViewInput) {
   const { messages, route, maxBytes } = params;
   const measure = params.messageBytes ?? replayMessageBytes;
   const lead = messages[0];
@@ -1016,9 +1003,7 @@ export function selectSwitchView(params: {
     content: [{ type: "text", text }],
     timestamp: typeof timestamp === "number" ? timestamp : 0,
   });
-  const select = (
-    checkpoint: { summary: string; firstKeptEntryId: string; tokensBefore: number } | undefined,
-  ) => {
+  const select = (checkpoint: HandoffCheckpoint | undefined) => {
     const kept = checkpoint
       ? messages.findIndex(
           (message, index) =>
@@ -1094,30 +1079,32 @@ export function selectSwitchView(params: {
       ? undefined
       : selection;
   };
-  const checkpoint = params.checkpoint?.();
-  const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
-  // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
-  // since), so earlier replies' copies drop it and the request is priced from what it sends.
-  return {
-    messages: [
-      ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
-      ...selection.values.flat(),
-      ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
-      ...messages.slice(pendingStart),
-    ],
-    omitted: selection.omitted,
-    switched,
-    ...(idle ? { idle: true as const } : {}),
-    ...(opened
-      ? {
-          record: {
-            ...(previousModel ? { previousModel } : {}),
-            omitted: selection.omitted,
-            ...(idle ? { idle: true as const } : {}),
-          },
-        }
-      : {}),
+  const render = (checkpoint: HandoffCheckpoint | undefined): NonNullable<SwitchView> => {
+    const selection = (checkpoint && select(checkpoint)) ?? select(undefined)!;
+    // Nothing records which prefix an earlier reply's usage measured (a held summary can be gone
+    // since), so earlier replies' copies drop it and the request is priced from what it sends.
+    return {
+      messages: [
+        ...(selection.pointer ? [pointerMessage(selection.pointer)] : []),
+        ...selection.values.flat(),
+        ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
+        ...messages.slice(pendingStart),
+      ],
+      omitted: selection.omitted,
+      switched,
+      ...(idle ? { idle: true as const } : {}),
+      ...(opened
+        ? {
+            record: {
+              ...(previousModel ? { previousModel } : {}),
+              omitted: selection.omitted,
+              ...(idle ? { idle: true as const } : {}),
+            },
+          }
+        : {}),
+    };
   };
+  return { historyEnd, previousModel, switched, render };
 }
 
 /**

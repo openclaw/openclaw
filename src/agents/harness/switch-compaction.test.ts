@@ -2,7 +2,11 @@ import { createAssistantMessageEventStream } from "@openclaw/llm-core";
 import type { AssistantMessage, Model, StreamFn } from "@openclaw/llm-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
+import { decideTurnGrant } from "../../gateway/operator-admission.js";
+import { createAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
+import { createUsageFixture } from "../test-helpers/usage-fixtures.js";
 import {
   clearSwitchCompactionCheckpoints,
   resolveSwitchCompactionCheckpoint,
@@ -80,22 +84,19 @@ function makeBranch(messages: readonly AgentMessage[]): SessionEntry[] {
 function makeStream(reply: Partial<AssistantMessage>): StreamFn {
   return (model) => {
     const stream = createAssistantMessageEventStream();
-    const message = {
-      role: "assistant",
+    const message = makeAgentAssistantMessage({
       content: [{ type: "text", text: validCheckpointText }],
       api: model.api,
       provider: model.provider,
       model: model.id,
-      usage: { input: 100, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 180 },
-      stopReason: "stop",
-      timestamp: Date.now(),
+      usage: createUsageFixture(100, 80, 180),
       ...reply,
-    } as AssistantMessage;
-    stream.push({
-      type: "done",
-      reason: message.stopReason === "stop" ? "stop" : "error",
-      message,
     });
+    stream.push(
+      message.stopReason === "error" || message.stopReason === "aborted"
+        ? { type: "error", reason: message.stopReason, error: message }
+        : { type: "done", reason: message.stopReason, message },
+    );
     stream.end(message);
     return stream;
   };
@@ -158,25 +159,92 @@ describe("selectSwitchCompactionCandidates", () => {
 });
 
 describe("resolveSwitchCompactionCheckpoint", () => {
-  it("skips compaction when history is below the 50% destination threshold", async () => {
-    const history = makeOversizedHistory(3, 8_000);
-    const messages: AgentMessage[] = [
-      ...history,
-      { role: "user", content: "continue", timestamp: 99 },
-    ];
-    const resolveTarget = vi.fn();
-    const checkpoint = await resolveSwitchCompactionCheckpoint({
-      sessionKey: "agent:main:below-threshold",
-      messages,
-      pendingStart: history.length,
-      branch: makeBranch(messages),
+  function routeInput(history: AgentMessage[]) {
+    return {
+      sourceRoute: "anthropic/claude-fable-5-2",
+      cacheOnly: false,
+      recordAttempt: vi.fn(),
+      branch: makeBranch(history),
+    };
+  }
+  function switchInput(history = makeOversizedHistory(8, 30_000)) {
+    return {
+      sessionKey: "switch-test",
+      ...routeInput(history),
       destinationModel: makeModel("anthropic", "claude-sonnet-5-5", 200_000),
       destinationContextTokens: 200_000,
       handoffMaxBytes: 64_000,
       settingsManager: makeSettingsManager(),
-      convertToLlm: (msgs) => msgs as never,
+      convertToLlm: () => [],
       systemPrompt: "System",
-      toolNames: new Set(["sessions_search", "sessions_history"]),
+      toolNames: new Set(["sessions_history", "sessions_search"]),
+    };
+  }
+
+  it("skips forbidden routes before lookup and stops on cancellation", async () => {
+    const operatorAuthority = createAdmittedRunOperatorAuthority({
+      canonicalIdentity: null,
+      profileId: "operator",
+      scopes: ["operator.write"],
+      grant: decideTurnGrant(["operator.write"]),
+      modelPolicy: {
+        models: [{ provider: "anthropic", model: "claude-sonnet-5-5" }],
+        allows: ({ model }) => model === "claude-sonnet-5-5",
+      },
+    });
+    const controller = new AbortController();
+    const reason = new Error("cancel switch");
+    const resolveTarget = vi.fn(async (candidate: SwitchCompactionCandidate) => {
+      if (candidate.role === "destination") {
+        controller.abort(reason);
+      }
+      return undefined;
+    });
+    await expect(
+      resolveSwitchCompactionCheckpoint({
+        ...switchInput(),
+        operatorAuthority,
+        auxiliaryCandidates: [{ provider: "test", modelId: "aux", contextWindow: 500_000 }],
+        signal: controller.signal,
+        resolveTarget,
+      }),
+    ).rejects.toBe(reason);
+    expect(resolveTarget.mock.calls.map(([candidate]) => candidate.role)).toEqual(["destination"]);
+  });
+
+  it("leaves an unretainable newest answer to bounded handoff before summarization", async () => {
+    const history = makeOversizedHistory(2, 200_000);
+    const resolveTarget = vi.fn();
+    const input = switchInput(history);
+    expect(
+      await resolveSwitchCompactionCheckpoint({
+        ...input,
+        destinationContextTokens: 32_000,
+        resolveTarget,
+      }),
+    ).toBeUndefined();
+    expect(resolveTarget).not.toHaveBeenCalled();
+  });
+
+  it("recovers inside the candidate catch when no history fits the cold request", async () => {
+    const streamFn = vi.fn<StreamFn>();
+    const resolveTarget = vi.fn(async (candidate: SwitchCompactionCandidate) => ({
+      model: makeModel(candidate.provider, candidate.modelId, 1024),
+      streamFn,
+      options: {},
+    }));
+    const checkpoint = await resolveSwitchCompactionCheckpoint({ ...switchInput(), resolveTarget });
+    expect(resolveTarget).toHaveBeenCalledTimes(2);
+    expect(streamFn).not.toHaveBeenCalled();
+    expect(checkpoint?.source).toBe("deterministic-fallback");
+  });
+
+  it("skips compaction when history is below the 50% destination threshold", async () => {
+    const history = makeOversizedHistory(3, 15_000);
+    const resolveTarget = vi.fn();
+    const checkpoint = await resolveSwitchCompactionCheckpoint({
+      ...switchInput(history),
+
       resolveTarget,
     });
     expect(checkpoint).toBeUndefined();
@@ -198,23 +266,10 @@ describe("resolveSwitchCompactionCheckpoint", () => {
       { role: "user", content: "Next step", timestamp: 4 },
       makeReply("anthropic/claude-fable-5-2", "Done reading.", 5),
     ];
-    const messages: AgentMessage[] = [
-      ...history,
-      { role: "user", content: "switch now", timestamp: 6 },
-    ];
     const resolveTarget = vi.fn();
     const checkpoint = await resolveSwitchCompactionCheckpoint({
-      sessionKey: "agent:main:pruned-fit",
-      messages,
-      pendingStart: history.length,
-      branch: makeBranch(messages),
-      destinationModel: makeModel("anthropic", "claude-sonnet-5-5", 200_000),
-      destinationContextTokens: 200_000,
-      handoffMaxBytes: 64_000,
-      settingsManager: makeSettingsManager(),
-      convertToLlm: (msgs) => msgs as never,
-      systemPrompt: "System",
-      toolNames: new Set(["sessions_search", "sessions_history"]),
+      ...switchInput(history),
+
       resolveTarget,
     });
     expect(checkpoint).toBeUndefined();
@@ -223,11 +278,6 @@ describe("resolveSwitchCompactionCheckpoint", () => {
 
   it("compacts with source model first and reuses the cached checkpoint on subsequent destination turns", async () => {
     const history = makeOversizedHistory(8, 30_000);
-    const messages: AgentMessage[] = [
-      ...history,
-      { role: "user", content: "continue on sonnet", timestamp: 100 },
-    ];
-    const branch = makeBranch(messages);
     const attempted: string[] = [];
     const resolveTarget = vi.fn(async (candidate: SwitchCompactionCandidate) => {
       attempted.push(`${candidate.role}:${candidate.route}`);
@@ -242,17 +292,8 @@ describe("resolveSwitchCompactionCheckpoint", () => {
       };
     });
     const first = await resolveSwitchCompactionCheckpoint({
-      sessionKey: "agent:main:source-first",
-      messages,
-      pendingStart: history.length,
-      branch,
-      destinationModel: makeModel("anthropic", "claude-sonnet-5-5", 200_000),
-      destinationContextTokens: 200_000,
-      handoffMaxBytes: 64_000,
-      settingsManager: makeSettingsManager(),
-      convertToLlm: (msgs) => msgs as never,
-      systemPrompt: "System",
-      toolNames: new Set(["sessions_search", "sessions_history"]),
+      ...switchInput(history),
+
       resolveTarget,
     });
     expect(first?.source).toBe("source");
@@ -260,23 +301,9 @@ describe("resolveSwitchCompactionCheckpoint", () => {
     expect(first?.summary).toContain("## Goal");
     expect(attempted).toEqual(["source:anthropic/claude-fable-5-2"]);
 
-    const turn2Messages: AgentMessage[] = [
-      ...messages,
-      makeReply("anthropic/claude-sonnet-5-5", "Sonnet turn 1 reply", 101),
-      { role: "user", content: "turn 2 on sonnet", timestamp: 102 },
-    ];
     const second = await resolveSwitchCompactionCheckpoint({
-      sessionKey: "agent:main:source-first",
-      messages: turn2Messages,
-      pendingStart: turn2Messages.length - 1,
-      branch: makeBranch(turn2Messages),
-      destinationModel: makeModel("anthropic", "claude-sonnet-5-5", 200_000),
-      destinationContextTokens: 200_000,
-      handoffMaxBytes: 64_000,
-      settingsManager: makeSettingsManager(),
-      convertToLlm: (msgs) => msgs as never,
-      systemPrompt: "System",
-      toolNames: new Set(["sessions_search", "sessions_history"]),
+      ...switchInput(history),
+      cacheOnly: true,
       resolveTarget,
     });
     expect(second).toEqual(first);
@@ -285,107 +312,75 @@ describe("resolveSwitchCompactionCheckpoint", () => {
 
   it("falls back to destination model when source is out of quota, surviving overflow via shrink ladder", async () => {
     const history = makeOversizedHistory(8, 30_000);
-    const messages: AgentMessage[] = [
-      ...history,
-      { role: "user", content: "continue on sonnet", timestamp: 100 },
-    ];
     const attempted: string[] = [];
+    let sourceCalls = 0;
     let destCalls = 0;
+    const recordAttempt = vi.fn();
     const resolveTarget = vi.fn(async (candidate: SwitchCompactionCandidate) => {
       attempted.push(`${candidate.role}:${candidate.route}`);
       if (candidate.role === "source") {
         return {
           model: makeModel(candidate.provider, candidate.modelId, 1_000_000),
-          streamFn: makeStream({ stopReason: "error", errorMessage: "429 rate limit exceeded" }),
+          streamFn: ((...args) =>
+            makeStream({
+              stopReason: "error",
+              errorMessage: "429 rate limit exceeded",
+              usage: createUsageFixture(++sourceCalls, 0, sourceCalls),
+            })(...args)) satisfies StreamFn,
           options: { maxTokens: 4_096 },
         };
       }
       return {
         model: makeModel(candidate.provider, candidate.modelId, 200_000),
-        streamFn: (model) => {
-          destCalls += 1;
-          const stream = createAssistantMessageEventStream();
-          const message = (
-            destCalls === 1
-              ? {
-                  role: "assistant",
-                  content: [],
-                  api: model.api,
-                  provider: model.provider,
-                  model: model.id,
-                  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-                  stopReason: "error",
-                  errorMessage: "maximum context length exceeded",
-                  timestamp: Date.now(),
-                }
-              : {
-                  role: "assistant",
-                  content: [{ type: "text", text: validCheckpointText }],
-                  api: model.api,
-                  provider: model.provider,
-                  model: model.id,
-                  usage: { input: 100, output: 80, cacheRead: 0, cacheWrite: 0, totalTokens: 180 },
-                  stopReason: "stop",
-                  timestamp: Date.now(),
-                }
-          ) as AssistantMessage;
-          stream.push({
-            type: "done",
-            reason: message.stopReason === "stop" ? "stop" : "error",
-            message,
-          });
-          stream.end(message);
-          return stream;
-        },
+        streamFn: ((...args) =>
+          makeStream({
+            usage: createUsageFixture(++destCalls, 0, destCalls),
+            ...(destCalls === 1
+              ? { stopReason: "error", errorMessage: "maximum context length exceeded" }
+              : destCalls === 2
+                ? { content: [{ type: "text", text: "not a checkpoint" }] }
+                : {}),
+          })(...args)) satisfies StreamFn,
         options: { maxTokens: 4_096 },
       };
     });
     const checkpoint = await resolveSwitchCompactionCheckpoint({
-      sessionKey: "agent:main:dest-fallback",
-      messages,
-      pendingStart: history.length,
-      branch: makeBranch(messages),
-      destinationModel: makeModel("anthropic", "claude-sonnet-5-5", 200_000),
-      destinationContextTokens: 200_000,
-      handoffMaxBytes: 64_000,
-      settingsManager: makeSettingsManager(),
-      convertToLlm: (msgs) => msgs as never,
-      systemPrompt: "System",
-      toolNames: new Set(["sessions_search", "sessions_history"]),
+      ...switchInput(history),
+      recordAttempt,
       resolveTarget,
     });
     expect(attempted).toEqual([
       "source:anthropic/claude-fable-5-2",
       "destination:anthropic/claude-sonnet-5-5",
     ]);
-    expect(destCalls).toBe(2);
+    expect(destCalls).toBe(3);
+    expect(
+      recordAttempt.mock.calls.map(([receipt]) => [
+        receipt.provider,
+        receipt.model,
+        receipt.usage.totalTokens,
+      ]),
+    ).toEqual([
+      ["anthropic", "claude-fable-5-2", 1],
+      ["anthropic", "claude-fable-5-2", 2],
+      ["anthropic", "claude-sonnet-5-5", 1],
+      ["anthropic", "claude-sonnet-5-5", 2],
+      ["anthropic", "claude-sonnet-5-5", 3],
+    ]);
     expect(checkpoint?.source).toBe("destination");
     expect(checkpoint?.modelRoute).toBe("anthropic/claude-sonnet-5-5");
   });
 
   it("synthesizes a local deterministic fallback checkpoint when every model fails", async () => {
     const history = makeOversizedHistory(8, 30_000);
-    const messages: AgentMessage[] = [
-      ...history,
-      { role: "user", content: "continue anyway", timestamp: 100 },
-    ];
     const resolveTarget = vi.fn(async (candidate: SwitchCompactionCandidate) => ({
       model: makeModel(candidate.provider, candidate.modelId, 200_000),
       streamFn: makeStream({ stopReason: "error", errorMessage: "503 service unavailable" }),
       options: { maxTokens: 4_096 },
     }));
     const checkpoint = await resolveSwitchCompactionCheckpoint({
-      sessionKey: "agent:main:all-fail",
-      messages,
-      pendingStart: history.length,
-      branch: makeBranch(messages),
-      destinationModel: makeModel("anthropic", "claude-sonnet-5-5", 200_000),
-      destinationContextTokens: 200_000,
-      handoffMaxBytes: 64_000,
-      settingsManager: makeSettingsManager(),
-      convertToLlm: (msgs) => msgs as never,
-      systemPrompt: "System",
-      toolNames: new Set(["sessions_search", "sessions_history"]),
+      ...switchInput(history),
+
       resolveTarget,
     });
     expect(checkpoint?.source).toBe("deterministic-fallback");

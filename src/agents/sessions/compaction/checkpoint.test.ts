@@ -1029,7 +1029,7 @@ describe("checkpoint inputs", () => {
       (sum, message) => sum + estimateMessageTokenPressure(message),
       0,
     );
-    expect(sampledTokens).toBeLessThanOrEqual(budget + 100);
+    expect(sampledTokens).toBeLessThanOrEqual(budget);
   });
 
   it("progressively shrinks cold checkpoint requests across overflow and 413 payload rejections", async () => {
@@ -1054,47 +1054,25 @@ describe("checkpoint inputs", () => {
       sentSizes.push(historyTokens);
       const stream = createAssistantMessageEventStream();
       const attempt = sentSizes.length;
-      const message =
-        attempt === 1
-          ? ({
-              role: "assistant",
-              content: [],
-              api: model.api,
-              provider: model.provider,
-              model: model.id,
-              usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-              stopReason: "error",
-              errorMessage: "413 Payload Too Large",
-              timestamp: 1,
-            } as AssistantMessage)
-          : attempt === 2
-            ? ({
-                role: "assistant",
-                content: [],
-                api: model.api,
-                provider: model.provider,
-                model: model.id,
-                usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-                stopReason: "error",
-                errorMessage: "maximum context length exceeded",
-                timestamp: 2,
-              } as AssistantMessage)
-            : ({
-                role: "assistant",
-                content: [{ type: "text", text: checkpointText() }],
-                api: model.api,
-                provider: model.provider,
-                model: model.id,
-                usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
-                stopReason: "stop",
-                timestamp: 3,
-              } as AssistantMessage);
-      expect(historyCount).toBeGreaterThan(0);
-      stream.push({
-        type: "done",
-        reason: message.stopReason === "stop" ? "stop" : "error",
-        message,
+      const failed = attempt <= 4;
+      const message = makeAgentAssistantMessage({
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        content: failed ? [] : [{ type: "text", text: checkpointText() }],
+        stopReason: failed ? "error" : "stop",
+        errorMessage: failed
+          ? attempt === 1
+            ? "413 Payload Too Large"
+            : "maximum context length exceeded"
+          : undefined,
       });
+      expect(historyCount).toBeGreaterThan(0);
+      stream.push(
+        failed
+          ? { type: "error", reason: "error", error: message }
+          : { type: "done", reason: "stop", message },
+      );
       stream.end(message);
       return stream;
     };
@@ -1110,9 +1088,11 @@ describe("checkpoint inputs", () => {
       maxOverflowShrinkRetries: COLD_HISTORY_SHRINK_STEPS.length,
     });
     const result = await run({ cold });
-    expect(sentSizes.length).toBe(3);
-    expect(sentSizes[1]!).toBeLessThan(sentSizes[0]!);
-    expect(sentSizes[2]!).toBeLessThan(sentSizes[1]!);
+    expect(sentSizes).toHaveLength(5);
+    for (const [index, share] of [0.85, 0.7, 0.5, 0.35].entries()) {
+      expect(sentSizes[index + 1]!).toBeLessThan(sentSizes[index]!);
+      expect(sentSizes[index + 1]!).toBeLessThanOrEqual(sentSizes[0]! * share);
+    }
     expect(result.summary).toContain("## Goal");
   });
 

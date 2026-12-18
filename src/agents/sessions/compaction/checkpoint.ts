@@ -505,16 +505,11 @@ function selectEvenSampleUnits(
   let tailUsed = 0;
   for (let index = lastIndex; index >= 0; index -= 1) {
     const unit = units[index]!;
-    const markerReserve = index > 0 && !unit.isUser ? markerTokens : 0;
+    const markerReserve = !unit.isUser ? markerTokens : 0;
     if (tailUsed > 0 && tailUsed + unit.cost > tailBudget) {
       break;
     }
     if (unit.cost + markerReserve > remaining) {
-      if (selected.size === 0 && unit.cost <= maxTokens) {
-        selected.add(index);
-        remaining -= unit.cost;
-        tailStart = index;
-      }
       break;
     }
     selected.add(index);
@@ -532,13 +527,16 @@ function selectEvenSampleUnits(
   const middleStart = firstUserIndex >= 0 && selected.has(firstUserIndex) ? firstUserIndex + 1 : 0;
   const middleCount = Math.max(0, tailStart - middleStart);
   if (middleCount > 0 && remaining > markerTokens * 2) {
-    const middleBudget = Math.max(0, remaining - markerTokens * 2);
+    const middleBudget = remaining - markerTokens;
     const middleUnits = units.slice(middleStart, tailStart);
     const avgCost = Math.max(
       1,
       middleUnits.reduce((sum, unit) => sum + unit.cost, 0) / middleUnits.length,
     );
-    const desired = Math.min(middleCount, Math.max(1, Math.floor(middleBudget / avgCost)));
+    const desired = Math.min(
+      middleCount,
+      Math.max(1, Math.floor(middleBudget / (avgCost + markerTokens))),
+    );
     let used = 0;
     for (let slot = 0; slot < desired; slot += 1) {
       const offset = Math.floor(((slot + 0.5) * middleCount) / desired);
@@ -547,11 +545,11 @@ function selectEvenSampleUnits(
         continue;
       }
       const unit = units[unitIndex]!;
-      if (used + unit.cost > middleBudget) {
+      if (used + unit.cost + markerTokens > middleBudget) {
         continue;
       }
       selected.add(unitIndex);
-      used += unit.cost;
+      used += unit.cost + markerTokens;
     }
   }
   return [...selected].toSorted((a, b) => a - b);
@@ -767,19 +765,26 @@ export function createColdCheckpointRequest(params: {
         onProgress,
       );
       params.onResponse?.(response);
+      const switchRetry = params.historyStrategy === "even-sample" && maxShrinkRetries > 0;
       const isSizeRejection =
         response.stopReason === "error" &&
         !isProviderRefusalAssistantError(response) &&
         !isRateLimitErrorMessage(response.errorMessage ?? "") &&
         (isContextOverflow(response) ||
           isContextOverflowErrorFromTables(response.errorMessage) ||
-          isPayloadTooLargeErrorMessage(response.errorMessage));
+          (switchRetry && isPayloadTooLargeErrorMessage(response.errorMessage)));
       if (isSizeRejection) {
         const sentHistory = messages.reduce(
           (sum, message) => sum + estimateMessageTokenPressure(message),
           0,
         );
         const observedOverflow = extractObservedOverflowTokenCount(response.errorMessage);
+        if (!switchRetry) {
+          if (observedOverflow === undefined) {
+            retryHistoryLimit = Math.floor(sentHistory / SAFETY_MARGIN);
+          }
+          return dropped ? { ...response, historyDropped: true } : response;
+        }
         if (firstRejectedHistoryTokens === undefined) {
           firstRejectedHistoryTokens = sentHistory;
         }
@@ -877,7 +882,7 @@ function extractFallbackDoneLines(messages: readonly AgentMessage[]): string[] {
         continue;
       }
       if (block.type === "toolCall") {
-        toolNames.push(String(block.name));
+        toolNames.push(block.name);
       } else if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
         texts.push(block.text.trim());
       }
