@@ -113,6 +113,37 @@ import Testing
         #expect(!connection.isPausedOnlyForPairing)
     }
 
+    @Test @MainActor func `operator cancellation echo does not block recovery after approval`() {
+        let model = NodeAppModel()
+        defer { model.disconnectGateway() }
+        let problem = Self.approvalProblem(.pairingScopeUpgradeRequired)
+        model.applyOperatorGatewayConnectionProblem(problem, route: nil)
+        let shown = model._test_applyNodeGatewayConnectionError(URLError(.cancelled))
+        #expect(shown == problem)
+        #expect(model.connection.node.pausedProblem == nil)
+        model.resumeAfterUserAction(only: .operator)
+        #expect(model.canAutoReconnect)
+    }
+
+    @Test func `approval upgrades retry but mismatched device credentials do not`() {
+        for kind in [GatewayConnectionProblem.Kind.pairingScopeUpgradeRequired, .pairingMetadataUpgradeRequired] {
+            let connection = GatewayConnection(operator: .paused(Self.approvalProblem(kind)))
+            #expect(connection.isPausedOnlyForPairing)
+        }
+        let mismatch = GatewayConnection(node: .paused(Self.approvalProblem(.deviceTokenScopeMismatch)))
+        #expect(!mismatch.isPausedOnlyForPairing)
+    }
+
+    private static func approvalProblem(_ kind: GatewayConnectionProblem.Kind) -> GatewayConnectionProblem {
+        GatewayConnectionProblem(
+            kind: kind,
+            owner: .gateway,
+            title: "Approval required",
+            message: "Review the request.",
+            retryable: false,
+            pauseReconnect: true)
+    }
+
     @Test func `automatic pairing retry waits while a credential pause is live`() throws {
         let pairing = GatewayConnectionProblem(
             kind: .pairingRequired,

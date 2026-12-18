@@ -174,7 +174,7 @@ struct GatewayConnection: Equatable {
     var isPausedOnlyForPairing: Bool {
         let problems = [self.node.pausedProblem, self.operator.pausedProblem].compactMap(\.self)
         return !problems.isEmpty && problems.allSatisfy {
-            $0.kind == .pairingRequired || $0.kind == .pairingRoleUpgradeRequired
+            $0.needsPairingApproval && $0.kind != .deviceTokenScopeMismatch
         }
     }
 }
@@ -5436,9 +5436,7 @@ extension NodeAppModel {
                           self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
                     else { break }
                     attempt += 1
-                    let problem = self.mapNodeGatewayConnectionError(error)
-                    // Fixture mode drops every live event, so the record below is a no-op there.
-                    self.recordNodeGatewayConnectionError(problem, route: (routeGeneration, stableID))
+                    let problem = self.recordNodeGatewayConnectionError(error, route: (routeGeneration, stableID))
                     GatewayDiagnostics.log("gateway connect error: \(error.localizedDescription)")
                     if !self.isLocalGatewayFixtureEnabled, problem.pauseReconnect || problem.needsPairingApproval {
                         continue
@@ -5452,24 +5450,25 @@ extension NodeAppModel {
     }
 
     private func recordNodeGatewayConnectionError(
-        _ nextProblem: GatewayConnectionProblem,
-        route: (generation: UInt64, stableID: String)?)
+        _ error: Error,
+        route: (generation: UInt64, stableID: String)?) -> GatewayConnectionProblem
     {
-        if nextProblem != self.operatorGatewayProblem || nextProblem.needsPairingApproval {
-            self.applyGatewayConnectionProblem(nextProblem, route: route)
-            return
+        let problem = self.mapNodeGatewayConnectionError(error)
+        if let previous = self.operatorGatewayProblem,
+           GatewayConnectionProblemMapper.shouldPreserve(previousProblem: previous, over: problem)
+        {
+            if self.apply(.failed(nil), to: .node, route: route) { self.lastGatewayProblem = previous }
+            return previous
         }
-        // A node cancellation echoing the operator's pause does not pause the node: the operator
-        // session owns that pause, so resolving the operator clears it.
-        guard self.apply(.failed(nil), to: .node, route: route) else { return }
-        self.lastGatewayProblem = nextProblem
+        self.applyGatewayConnectionProblem(problem, route: route)
+        return problem
     }
 
     /// Every node connect error yields a problem; one the mapper does not know retries without pausing.
     func mapNodeGatewayConnectionError(_ error: Error) -> GatewayConnectionProblem {
         let problem = GatewayConnectionProblemMapper.map(
             error: error,
-            preserving: self.operatorGatewayProblem ?? self.nodeGatewayProblem)
+            preserving: self.nodeGatewayProblem)
             ?? GatewayConnectionProblem.unmapped(error)
         let url = self.activeGatewayConnectConfig?.url
         return GatewayConnectionIssue.addingEndpointGuidance(
@@ -10567,9 +10566,7 @@ extension NodeAppModel {
     }
 
     func _test_applyNodeGatewayConnectionError(_ error: Error) -> GatewayConnectionProblem {
-        let nextProblem = self.mapNodeGatewayConnectionError(error)
-        self.recordNodeGatewayConnectionError(nextProblem, route: nil)
-        return nextProblem
+        self.recordNodeGatewayConnectionError(error, route: nil)
     }
 
     func _test_pendingExecApprovalInboxItems() -> [(id: String, gatewayStableID: String)] {
