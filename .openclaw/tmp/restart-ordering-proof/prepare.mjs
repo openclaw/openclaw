@@ -39,7 +39,10 @@ const required = [
   "src/agents/subagents/announce/subagent-announce.requester-settle-wake.ts",
 ];
 for (const revision of [base, head]) for (const file of required) git("cat-file", "-e", revision + ":" + file);
-const paths = [...new Set([...changed, ...required])].sort();
+const paths = [...new Set([
+  ...changed.filter((file) => !file.startsWith(".openclaw/tmp/restart-ordering-proof/")),
+  ...required,
+])].sort();
 const files = Object.fromEntries(paths.map((file) => [file, Object.fromEntries([["before", base], ["after", head]].map(([stage, rev]) => {
   try { return [stage, { blob: text("rev-parse", rev + ":" + file), sha256: hash(git("show", rev + ":" + file)) }]; }
   catch { return [stage, null]; }
