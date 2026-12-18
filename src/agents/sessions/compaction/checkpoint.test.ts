@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import {
   createAssistantMessageEventStream,
   type AssistantMessage,
@@ -6,6 +7,7 @@ import {
   type StreamFn,
   type Tool,
 } from "@openclaw/llm-core";
+import { REPETITIVE_OUTPUT_ERROR_CODE } from "@openclaw/llm-core/types";
 import {
   CHARS_PER_TOKEN_ESTIMATE,
   estimateStringTokenPressure,
@@ -20,6 +22,7 @@ import {
   LEGACY_MISSING_TOOL_RESULT_TEXT,
   makeMissingToolResult,
 } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { convertToLlm } from "../../../../packages/agent-core/src/harness/messages.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
@@ -847,6 +850,59 @@ describe("checkpoint compaction", () => {
     isError: false,
     timestamp,
   });
+
+  it.each([
+    { stopReason: "error", errorCode: undefined, native: false },
+    { stopReason: "aborted", errorCode: undefined, native: false },
+    { stopReason: "error", errorCode: REPETITIVE_OUTPUT_ERROR_CODE, native: true },
+    { stopReason: "aborted", errorCode: REPETITIVE_OUTPUT_ERROR_CODE, native: true },
+  ] as const)(
+    "keeps completed output in replay order for $stopReason (native=$native)",
+    async ({ stopReason, errorCode, native }) => {
+      const sent = await sendCold([
+        { role: "user", content: "Read the file.", timestamp: 1 },
+        makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "call_1", name: "read", arguments: {} }],
+          stopReason,
+          errorCode,
+          timestamp: 2,
+        }),
+        { role: "user", content: "FOLLOW_UP", timestamp: 3 },
+        toolOutput("read", "COMPLETED_OUTPUT", 4),
+      ]);
+      const model: Model<"openai-completions"> = {
+        api: "openai-completions",
+        provider: "fixture",
+        id: "fixture",
+        name: "Fixture",
+        baseUrl: "https://example.com/v1",
+        reasoning: false,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 100_000,
+        maxTokens: 4_096,
+      };
+      const request = buildOpenAICompletionsParams(
+        model,
+        { messages: convertToLlm(sent) },
+        undefined,
+      );
+      const serialized = JSON.stringify(request.messages);
+      expect(serialized).toContain("FOLLOW_UP");
+      expect(serialized.match(/COMPLETED_OUTPUT/gu)).toHaveLength(1);
+      if (native) {
+        expect(serialized).toContain('"tool_calls"');
+        expect(serialized.indexOf("COMPLETED_OUTPUT")).toBeLessThan(
+          serialized.indexOf("FOLLOW_UP"),
+        );
+      } else {
+        expect(serialized).not.toContain('"tool_calls"');
+        expect(serialized.indexOf("FOLLOW_UP")).toBeLessThan(
+          serialized.indexOf("COMPLETED_OUTPUT"),
+        );
+      }
+    },
+  );
 
   it("keeps recorded order for a retired tool that Chat Completions quotes", async () => {
     const followUp: AgentMessage = { role: "user", content: "Also check tomorrow.", timestamp: 3 };

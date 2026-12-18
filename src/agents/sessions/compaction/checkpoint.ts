@@ -1,5 +1,6 @@
 import { projectOpenAITools } from "@openclaw/ai/internal/openai";
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
+import { resolveFailedAssistantReplay } from "@openclaw/ai/internal/shared";
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
   type ProviderStreamOptions,
@@ -550,6 +551,7 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
 }
 
 type HistoryEntry = { id: string; message: AgentMessage };
+type NativeToolReplay = (name: string, assistant: AssistantMessage) => boolean;
 
 function isPlaceholderResult(message: AgentMessage): boolean {
   if (message.role !== "toolResult" || !isSyntheticMissingToolResult(message)) {
@@ -563,10 +565,7 @@ function isPlaceholderResult(message: AgentMessage): boolean {
   );
 }
 
-function nativeResultFrames(
-  messages: readonly AgentMessage[],
-  isNative: (name: string) => boolean,
-) {
+function nativeResultFrames(messages: readonly AgentMessage[], isNative: NativeToolReplay) {
   const facts = messages.map((message) => collectToolPairingMessageFact(message));
   return classifyToolPairingFacts(facts).map((frame) => {
     const call = messages[frame.startIndex];
@@ -579,7 +578,8 @@ function nativeResultFrames(
           !occurrence.result.synthetic &&
           block?.type === "toolCall" &&
           !block.async &&
-          isNative(block.name)
+          call?.role === "assistant" &&
+          isNative(block.name, call)
           ? [occurrence.result.index]
           : [];
       }),
@@ -594,7 +594,7 @@ function nativeResultFrames(
 // results keep their recorded priority. Calls the transport quotes keep recorded order.
 function dropSupersededPlaceholders(
   history: readonly HistoryEntry[],
-  isNative: (name: string) => boolean,
+  isNative: NativeToolReplay,
 ): readonly HistoryEntry[] {
   const messages = history.map(({ message }) => message);
   const frames = nativeResultFrames(messages, isNative);
@@ -619,7 +619,7 @@ function dropSupersededPlaceholders(
 // after any results already beside it, in recorded order.
 function pairNativeToolResults(
   messages: AgentMessage[],
-  isNative: (name: string) => boolean,
+  isNative: NativeToolReplay,
 ): AgentMessage[] {
   const moved = new Set<number>();
   const placed = new Map<number, number[]>();
@@ -648,7 +648,7 @@ function nativeToolNames(
   model: Pick<Model, "api" | "compat">,
   tools: readonly Tool[] | undefined,
   deferred: ReadonlySet<string> | undefined,
-): ((name: string) => boolean) | undefined {
+): NativeToolReplay | undefined {
   if (model.api !== "openai-completions") {
     return () => true;
   }
@@ -656,17 +656,13 @@ function nativeToolNames(
   if (compat?.supportsTools === false || compat?.strictMessageKeys === true) {
     return undefined;
   }
-  // Chat Completions quotes calls to tools the request does not declare.
-  if (!tools?.length) {
-    return () => true;
-  }
-  // Use the catalog serialization sends: tools with rejected schemas are quoted too.
-  const projection = projectOpenAITools(tools);
-  if (!projection.inputToolCount) {
-    return () => true;
-  }
-  const declared = new Set([...projection.tools.map((tool) => tool.name), ...(deferred ?? [])]);
-  return (name) => declared.has(name);
+  const projection = tools?.length ? projectOpenAITools(tools) : undefined;
+  const declared = projection?.inputToolCount
+    ? new Set([...projection.tools.map((tool) => tool.name), ...(deferred ?? [])])
+    : undefined;
+  return (name, assistant) =>
+    (!declared || declared.has(name)) &&
+    resolveFailedAssistantReplay(assistant, { pairingAware: false }) === "keep";
 }
 
 export function createColdCheckpointRequest(params: {
