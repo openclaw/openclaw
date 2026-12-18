@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { assertGatewayServiceMutationAllowed } from "./gateway-supervision.js";
+import { createUpdateFailureFact } from "./update-failure-facts.js";
 import {
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
 } from "./update-run-conversation-notice.js";
 import { createPluginMaintenanceRetry, renderUpdateRunSummary } from "./update-run-notice.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
+import { updateRunStepsFromResultStep } from "./update-run-step.js";
 
 describe("update conversation notices", () => {
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
@@ -300,6 +302,36 @@ describe("update conversation notices", () => {
       "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("projects a recorded child cause once while preserving independent output and raw detail", () => {
+    const error = new TypeError("Cannot read properties of undefined (reading 'port')");
+    const independent = "The saved configuration was kept.";
+    const result = {
+      name: "pre-plugin doctor",
+      exitCode: 1,
+      stdoutTail: independent,
+      stderrTail: error.stack!,
+      failureFacts: [
+        createUpdateFailureFact({
+          check: "doctor",
+          code: "doctor-failed",
+          message: error.stack!,
+        }),
+      ],
+    };
+    const steps = updateRunStepsFromResultStep(result);
+    const raw = JSON.stringify({ result, steps });
+    expect(steps[0]?.detail).toBe(`Exit code: 1; ${independent}; TypeError: ${error.message}`);
+    expect(result.failureFacts[0]?.message).toBe(`TypeError: ${error.message}`);
+    expect(result.stderrTail).toMatch(/\n\s+at /u);
+    const text = renderUpdateRunSummary({ status: "failed", reason: "doctor-failed", steps });
+    expect(text.split(error.message)).toHaveLength(2);
+    expect(text).toContain(independent);
+    expect(text).not.toMatch(/Exit code:|TypeError:|Failing check|Failed step:|\bat .*:\d+:\d+/u);
+    expect(text).toContain("openclaw triage");
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    expect(JSON.stringify({ result, steps })).toBe(raw);
   });
 
   it("keeps a service refusal and recovery without exposing its stack or changing diagnostics", () => {

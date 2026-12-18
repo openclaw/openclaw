@@ -8,6 +8,7 @@ import {
 import {
   isAcknowledgedAbandonedUpdateRun,
   isUpdateRepairRun,
+  summarizeUpdateStepFailure,
   updateStepDiagnostics,
   type UpdateRunRecord,
 } from "./update-run-record.js";
@@ -95,6 +96,29 @@ export function createPluginMaintenanceRetry(
   return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
+function updateRunDiagnosticDetail(step: UpdateRunRecord["steps"][number]): string | undefined {
+  const outcome = {
+    name: step.step,
+    exitCode: step.exitCode ?? null,
+    termination: step.termination,
+    signal: step.signal,
+  };
+  const prefix = summarizeUpdateStepFailure(outcome);
+  const summarized = summarizeUpdateStepFailure({ ...outcome, failureFacts: step.failureFacts });
+  if (step.detail === prefix && step.termination && step.termination !== "exit") {
+    return step.detail;
+  }
+  if (step.detail === summarized || step.detail === prefix) {
+    return undefined;
+  }
+  if (!step.detail?.startsWith(`${prefix}; `)) {
+    return step.detail;
+  }
+  const detail = step.detail.slice(prefix.length + 2);
+  const excerpt = summarized.slice(prefix.length + 2);
+  return excerpt && detail.endsWith(`; ${excerpt}`) ? detail.slice(0, -excerpt.length - 2) : detail;
+}
+
 function formatUpdateRunDiagnostic(value: string): string {
   const lines = stripAnsi(value)
     .trim()
@@ -162,7 +186,7 @@ export function renderUpdateRunSummary(
     }
     const observed = updateStepDiagnostics(step);
     for (const value of [
-      step.detail,
+      updateRunDiagnosticDetail(step),
       observed.reasonDetails,
       ...observed.tails,
       ...(step.failureFacts?.map(

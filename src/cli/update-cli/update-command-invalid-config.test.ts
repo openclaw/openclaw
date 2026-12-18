@@ -13,7 +13,7 @@ import { defaultRuntime } from "../../runtime.js";
 import { withUpdateAdmissionReporting } from "./update-command-admission-report.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import { installFreshUpdateFixture } from "./update-command-fresh.test-support.js";
-import { resolveMutableUpdateFailure } from "./update-command-result.js";
+import * as commandResult from "./update-command-result.js";
 import { updateCommand } from "./update-command.js";
 
 const { fixture } = installFreshUpdateFixture();
@@ -93,7 +93,7 @@ it.each(["contention", "cleanup", "data-at-risk", "revoked"] as const)(
       serviceRestartSafe: true as const,
       version: "2026.10.3",
     }));
-    const outcome = resolveMutableUpdateFailure({
+    const outcome = commandResult.resolveMutableUpdateFailure({
       cause: caught,
       durationMs: 0,
       mode: "npm",
@@ -187,5 +187,42 @@ it("classifies an unreadable config preview without changing its source", async 
     }),
   );
   expect(fs.statSync(configPath).isDirectory()).toBe(true);
+  expect(fs.existsSync(fixture.databasePath)).toBe(false);
+});
+
+it("reports a config-source admission cause once in non-JSON output without changing raw facts", async () => {
+  const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => undefined);
+  const result = vi.spyOn(commandResult, "createUpdateCommandFailureResult");
+  const configPath = process.env.OPENCLAW_CONFIG_PATH!;
+  fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const original = "{\n";
+  fs.writeFileSync(configPath, original);
+
+  await expect(updateCommand({ tag: "2026.9.2", yes: true, restart: false })).rejects.toMatchObject(
+    { name: "ExitError", code: 1 },
+  );
+
+  expect(result).toHaveBeenCalledOnce();
+  const failure = result.mock.results[0]!.value;
+  expect(failure).toMatchObject({
+    reason: "invalid-config",
+    failedStep: {
+      exitCode: 1,
+      failureFacts: [
+        {
+          check: "invalid-config",
+          code: "invalid-config",
+          affectedKey: "<root>",
+          message: "Invalid configuration field",
+        },
+      ],
+    },
+  });
+  const output = log.mock.calls.map(([message]) => String(message)).join("\n");
+  expect(output.split("Invalid configuration field")).toHaveLength(2);
+  expect(output).not.toMatch(/Exit code:|Failing check|Failed step:/u);
+  expect(output).toContain("openclaw doctor --fix");
+  expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+  expect(fs.readFileSync(configPath, "utf8")).toBe(original);
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
 });
