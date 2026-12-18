@@ -451,12 +451,17 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
           'if (process.env.OPENCLAW_NODE_UPDATE_RESPAWNED !== "1") throw new Error("legacy lifecycle loaded"); export function completePendingPackageLifecycle() {}',
         );
       }
-      const run = (input: string, args = ["status"], env: NodeJS.ProcessEnv = {}, cwd = root) =>
+      const run = (
+        input: string,
+        args = ["status"],
+        env: NodeJS.ProcessEnv = {},
+        entry = "openclaw.mjs",
+      ) =>
         spawnSync(
           testNodeExecPath,
-          ["--import", pathToFileURL(preload).href, path.join(root, "openclaw.mjs"), ...args],
+          ["--import", pathToFileURL(preload).href, path.join(root, entry), ...args],
           {
-            cwd,
+            cwd: root,
             env: {
               ...launcherEnv(),
               HOME: home,
@@ -546,6 +551,38 @@ exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.vers
         await expectAbsent(fixture.installLog);
       },
     );
+
+    it("warns without replaying the importing host when a patched Node is cached", async () => {
+      const fixture = await prepareRecovery({ version: "26.15.0", cached: true });
+      await writeFixture(
+        "host.mjs",
+        'process.stdout.write("host\\n"); await import("./openclaw.mjs");',
+      );
+      await writeEntry(`
+        import { emitNodeSecurityWarning } from "../node-version.mjs";
+        emitNodeSecurityWarning(process.versions.node);
+        process.stdout.write(process.versions.node);
+      `);
+      const result = fixture.run(
+        "",
+        ["status"],
+        { NODE_COMPILE_CACHE: path.join(fixture.home, "cache") },
+        "host.mjs",
+      );
+      expectOutput(result, "host\n26.15.0");
+      expect(result.stderr).toContain("CVE-2026-143945");
+      await expectAbsent(fixture.installLog);
+    });
+
+    it("keeps Gateway main uncached when switching to a patched Node", async () => {
+      const fixture = await prepareRecovery({ version: "26.15.0", cached: true });
+      await addCompileCacheProbe();
+      const result = fixture.run("", ["gateway", "run"], {
+        NODE_COMPILE_CACHE: path.join(fixture.home, "cache"),
+      });
+      expectOutput(result, "cache:disabled;respawn:0");
+      expect(result.stderr).toContain("recommended security patch");
+    });
 
     it("accepts Yes before pending lifecycle imports, installs only Node, and retries exact arguments", async () => {
       const fixture = await prepareRecovery({ pendingLifecycle: true });

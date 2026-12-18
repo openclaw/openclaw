@@ -65,13 +65,23 @@ const ensureSupportedRuntimeVersion = async () => {
   }
   const probe = await detectCurrentSqliteCapabilities();
   const failure = nodeRuntimeFailure(process.versions.node, probe);
+  if (!failure && (!import.meta.main || process.connected)) {
+    return false;
+  }
+  const env =
+    process.env.NODE_COMPILE_CACHE && isForegroundGatewayRunArgv(process.argv)
+      ? resolveOpenClawCompileCacheRespawnEnv({
+          directory: process.env.NODE_COMPILE_CACHE,
+          foregroundGateway: true,
+        })
+      : undefined;
   if (!failure) {
-    return await recoverNodeRuntime();
+    return await recoverNodeRuntime({ env });
   }
   const unsupportedCommand = classifyUnsupportedNodeCommand(process.argv);
   const canRunDiagnostics = canRunOpenClawNodeDiagnostics(process.versions.node, probe.available);
   const diagnosticExemption = unsupportedCommand === "diagnostic" && canRunDiagnostics;
-  if (await recoverNodeRuntime({ allowInstall: !diagnosticExemption })) {
+  if (await recoverNodeRuntime({ env, allowInstall: !diagnosticExemption })) {
     return true;
   }
   if (!diagnosticExemption) {
