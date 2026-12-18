@@ -367,7 +367,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
           this.closed ||
           this.provider !== fallback ||
           this.syncProviderGeneration ||
-          this.fallbackProviderInitPromise
+          this.fallbackProviderInit
         ) {
           return;
         }
@@ -406,7 +406,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         !this.provider &&
         this.getCachedEmbeddingAvailability() === null;
       if (!bootstrapRetryDue && !this.provider?.weightsChanged?.aborted) {
-        await this.fallbackProviderInitPromise?.catch(() => undefined);
+        await this.fallbackProviderInit?.promise.catch(() => undefined);
         signal?.throwIfAborted();
         if (this.providerInitialized) {
           return;
@@ -425,7 +425,7 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
     }
     if (!this.providerInitPromise) {
       this.providerInitPromise = (async () => {
-        await this.fallbackProviderInitPromise?.catch(() => undefined);
+        await this.fallbackProviderInit?.promise.catch(() => undefined);
         signal?.throwIfAborted();
         await this.retireCurrentProvider();
         signal?.throwIfAborted();

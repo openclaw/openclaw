@@ -441,7 +441,7 @@ describe("memory manager reindex recovery", () => {
       ),
     ).toEqual([]);
     vi.restoreAllMocks();
-    await memoryManager.sync({ reason: "cli", force: true });
+    await memoryManager.sync({ reason: "test" });
     expect(
       chunkTexts(published)
         .map((row) => String(row.text))
@@ -449,44 +449,49 @@ describe("memory manager reindex recovery", () => {
     ).toEqual(["Another replacement", "Replacement memory"]);
   });
 
-  it("cancels an outstanding embedding request without replacing the published index", async () => {
-    const source = path.join(memoryDir, "alpha.md");
-    await fs.writeFile(source, "Published semantic memory");
-    const memoryManager = await openManager(createCfg({ sources: ["memory"] }));
-    await memoryManager.sync({ reason: "cli", force: true });
-    const provider = (memoryManager as unknown as ReindexHarness).provider;
-    if (!provider) {
-      throw new Error("fixture provider missing");
-    }
-    using published = new DatabaseSync(resolveOpenClawAgentSqlitePath({ agentId: "main" }), {
-      readOnly: true,
-    });
-    const original = chunkTexts(published);
-    await fs.writeFile(source, "Replacement semantic memory");
-    const controller = new AbortController();
-    const cancelled = new Error("Indexing cancelled");
-    const started = createDeferred<AbortSignal | undefined>();
-    const release = createDeferred<void>();
-    vi.spyOn(provider, "embedBatch").mockImplementationOnce(async (inputs, options) => {
-      started.resolve(options?.signal);
-      await (options?.signal
-        ? racePromiseWithAbortSignal(release.promise, options.signal)
-        : release.promise);
-      return inputs.map(() => [0, 1, 0]);
-    });
-    const sync = memoryManager.sync({ reason: "cli", force: true, signal: controller.signal });
-    void sync.catch(() => undefined);
-    try {
-      const requestSignal = await started.promise;
-      controller.abort(cancelled);
-      expect(requestSignal?.aborted).toBe(true);
-      await expect(sync).rejects.toBe(cancelled);
-      expect(chunkTexts(published)).toEqual(original);
-    } finally {
-      release.resolve();
-      await Promise.allSettled([sync]);
-    }
-  });
+  it.each([false, true])(
+    "retains the published index on cancelled embedding and retries without force (rebuild: %s)",
+    async (force) => {
+      const source = path.join(memoryDir, "alpha.md");
+      await fs.writeFile(source, "Published semantic memory");
+      const memoryManager = await openManager(createCfg({ sources: ["memory"] }));
+      await memoryManager.sync({ reason: "cli", force: true });
+      const provider = (memoryManager as unknown as ReindexHarness).provider;
+      if (!provider) {
+        throw new Error("fixture provider missing");
+      }
+      using published = new DatabaseSync(resolveOpenClawAgentSqlitePath({ agentId: "main" }), {
+        readOnly: true,
+      });
+      const original = chunkTexts(published);
+      await fs.writeFile(source, "Replacement semantic memory");
+      const controller = new AbortController();
+      const cancelled = new Error("Indexing cancelled");
+      const started = createDeferred<AbortSignal | undefined>();
+      const release = createDeferred<void>();
+      vi.spyOn(provider, "embedBatch").mockImplementationOnce(async (inputs, options) => {
+        started.resolve(options?.signal);
+        await (options?.signal
+          ? racePromiseWithAbortSignal(release.promise, options.signal)
+          : release.promise);
+        return inputs.map(() => [0, 1, 0]);
+      });
+      const sync = memoryManager.sync({ reason: "cli", force, signal: controller.signal });
+      void sync.catch(() => undefined);
+      try {
+        const requestSignal = await started.promise;
+        controller.abort(cancelled);
+        expect(requestSignal?.aborted).toBe(true);
+        await expect(sync).rejects.toBe(cancelled);
+        expect(chunkTexts(published)).toEqual(original);
+        await memoryManager.sync({ reason: "test" });
+        expect(chunkTexts(published)).toEqual([{ text: "Replacement semantic memory" }]);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([sync]);
+      }
+    },
+  );
 
   it.each(["succeeded", "failed"] as const)(
     "does not start fallback setup or lock acquisition when interrupted setup %s",

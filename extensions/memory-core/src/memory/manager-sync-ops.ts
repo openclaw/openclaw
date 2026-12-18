@@ -55,7 +55,11 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected abstract readonly createProvider: MemoryManagerProviderFactory;
-  protected fallbackProviderInitPromise: Promise<boolean> | null = null;
+  protected fallbackProviderInit: {
+    promise: Promise<boolean>;
+    signal?: AbortSignal;
+    selection: ReturnType<MemoryManagerSyncOps["resolveConfiguredFallbackProvider"]>;
+  } | null = null;
   protected providerInitialized = false;
 
   protected abstract beginSyncProviderGeneration(options?: { forceFtsOnly?: boolean }): void;
@@ -217,7 +221,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         });
       }
       this.syncSignal?.throwIfAborted();
-      const vectorReady = syncProvider ? await this.ensureVectorReady() : false;
+      const vectorReady = syncProvider
+        ? await this.ensureVectorReady(undefined, this.syncSignal)
+        : false;
+      this.syncSignal?.throwIfAborted();
       const meta = this.database.facts.meta;
       if (this.database.ensuredVectorDimensions !== meta?.vectorDims) {
         this.database.ensuredVectorDimensions = undefined;
@@ -271,6 +278,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         const upgraded = await database.updateIndexStructure(
           { type: "index.upgradeProviderKey", input: { meta, providerKey: syncProviderKey } },
           () => this.assertDatabaseMutationCurrent(database),
+          this.syncSignal,
         );
         if (!upgraded) {
           return MEMORY_SYNC_DEFERRED;
@@ -392,6 +400,9 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         this.clearFullReindexRetryBackoff();
       }
     } catch (err) {
+      if (syncingSources && this.syncSignal?.aborted) {
+        this.dirty ||= this.sources.has("memory");
+      }
       this.syncSignal?.throwIfAborted();
       const changed = syncProvider?.weightsChanged;
       if (
@@ -513,34 +524,44 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async activateFallbackProvider(reason: string, signal?: AbortSignal): Promise<boolean> {
-    signal?.throwIfAborted();
-    if (this.closed) {
-      return false;
-    }
-    const pending = this.fallbackProviderInitPromise;
-    if (pending) {
-      const activated = await pending;
+    let selection = this.resolveConfiguredFallbackProvider();
+    for (;;) {
       signal?.throwIfAborted();
-      return activated;
-    }
-    const activation = this.activateFallbackProviderOnce(reason, signal);
-    this.fallbackProviderInitPromise = activation;
-    try {
-      const activated = await activation;
-      signal?.throwIfAborted();
-      return activated;
-    } finally {
-      if (this.fallbackProviderInitPromise === activation) {
-        this.fallbackProviderInitPromise = null;
+      if (this.closed) {
+        return false;
+      }
+      const pending = this.fallbackProviderInit ?? {
+        promise: this.activateFallbackProviderOnce(reason, selection, signal),
+        signal,
+        selection,
+      };
+      this.fallbackProviderInit = pending;
+      try {
+        const activated = await pending.promise;
+        signal?.throwIfAborted();
+        return activated;
+      } catch (err) {
+        signal?.throwIfAborted();
+        if (!pending.signal?.aborted || err !== pending.signal.reason) {
+          throw err;
+        }
+        selection = pending.selection;
+      } finally {
+        if (this.fallbackProviderInit === pending) {
+          this.fallbackProviderInit = null;
+        }
       }
     }
   }
 
   private async activateFallbackProviderOnce(
     reason: string,
+    {
+      currentProviderId,
+      fallbackRequest,
+    }: ReturnType<MemoryManagerSyncOps["resolveConfiguredFallbackProvider"]>,
     signal?: AbortSignal,
   ): Promise<boolean> {
-    const { currentProviderId, fallbackRequest } = this.resolveConfiguredFallbackProvider();
     if (!fallbackRequest || !currentProviderId) {
       return false;
     }

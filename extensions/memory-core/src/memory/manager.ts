@@ -383,12 +383,14 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
         return this.sessionSyncQueue.enqueue(params);
       }
+      let joinedSignal = this.syncSignal;
       try {
         const joinedWatchGeneration = this.syncingMemoryWatchGeneration;
         await this.joinIndexSync(this.syncing, options?.background);
         if (!this.closing && !this.closed) {
           const nextSync = this.syncing;
           if (nextSync !== null && this.syncingMemoryWatchGeneration > joinedWatchGeneration) {
+            joinedSignal = this.syncSignal;
             return await this.joinIndexSync(nextSync, options?.background);
           }
           if (this.dirty && this.memoryWatchGeneration > joinedWatchGeneration) {
@@ -397,6 +399,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
         return;
       } catch (err) {
+        params?.signal?.throwIfAborted();
+        if (joinedSignal?.aborted && err === joinedSignal.reason && !this.closing && !this.closed) {
+          return await this.syncAdmitted(params, options);
+        }
         if (
           options?.allowEmbeddingBootstrapFallback &&
           this.providerRequirement.mode === "optional" &&
@@ -707,7 +713,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     await this.awaitManagerIdle();
     this.closed = true;
     const pendingProviderInit = this.providerInitPromise;
-    const pendingFallbackInit = this.fallbackProviderInitPromise;
+    const pendingFallbackInit = this.fallbackProviderInit?.promise;
     const reportPendingWorkError = (err: unknown) => {
       log.warn(`memory close: pending manager work failed: ${formatErrorMessage(err)}`);
     };
