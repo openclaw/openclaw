@@ -1,5 +1,5 @@
 ---
-summary: "Job graph, failure reporting, and the Control UI size budgets"
+summary: "Job graph, failure reporting, and Control UI assets"
 title: "CI pipeline jobs"
 read_when:
   - You need to know which CI job owns a check
@@ -96,9 +96,9 @@ the job's uploaded artifacts.
 | `preflight`                      | Detect changed scopes and build the CI manifest; all-Blacksmith upstream Node-relevant runs also restore the exact dependency cache before fanout                                                                                                                                                        | Always on non-draft pushes and PRs                   |
 | `security-fast`                  | Private key detection and changed-workflow audit via `zizmor`; warn-only production lockfile audit for release dispatches                                                                                                                                                                                | Always on non-draft pushes and PRs                   |
 | `build-artifacts`                | Build `dist/`, Control UI, built-CLI smoke checks, startup memory, and embedded built-artifact checks                                                                                                                                                                                                    | Node-relevant changes                                |
-| `control-ui-performance`         | Compare Control UI CSS with the exact base revision and enforce asset budgets independently of artifact generation                                                                                                                                                                                       | UI/build/dependency/import owners and manual CI      |
+| `control-ui-performance`         | Check startup assets and report transfer sizes.                                                                                                                                                                                                                                                          | UI/build/dependency/import owners and manual CI      |
 | `control-ui-i18n`                | Verify generated Control UI locale bundles, metadata, and translation memory; advisory on automatic runs, blocking on manual release CI                                                                                                                                                                  | Control UI i18n-relevant changes and manual CI       |
-| `checks-baseline-ratchets`       | Baseline ratchets, including environment-variable counts, assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                           | Node-relevant, non-frozen targets                    |
+| `checks-baseline-ratchets`       | Baseline ratchets, including assertion safety, config docs, and plugin inventory; run alongside Node test shards and remain required by `ci-gate`                                                                                                                                                        | Node-relevant, non-frozen targets                    |
 | `checks-fast-core`               | Parallel fast Linux correctness lanes: startup corpus, coercion helpers, bundled + protocol, Bun launcher, and the CI-routing fast task                                                                                                                                                                  | Node-relevant changes                                |
 | `qa-smoke-ci-profile`            | Self-contained balanced parts of the automatic QA Smoke coverage set; one admitted shared private runtime, with a local-build fallback per part (the smoke set has no docker-lane or Control UI scenarios; the run step rejects any such scenario)                                                       | QA-owned main changes and ordinary manual CI         |
 | `checks-fast-contracts-plugins`  | One setup shared by two sequential weighted plugin contract processes; frozen targets keep separate rows                                                                                                                                                                                                 | Node-relevant changes                                |
@@ -1286,23 +1286,14 @@ and reserves native-memory headroom. If the default budget cannot fit the build,
 it stops before build steps or cache restoration; `OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB`
 remains the explicit operator override for attempting a different budget.
 
-## Control UI size budgets
+<a id="control-ui-size-budgets" />
 
-`pnpm ui:build` produces and verifies the bundle without measuring its budgets,
-so budget violations do not prevent artifact generation. The separate
-`control-ui-performance` job enforces the budgets without blocking other jobs
-from building or testing the same source.
+## Control UI assets
 
-Both the absolute check and `ui:check-performance:base` normalize generated
-asset hashes before measuring gzip and Brotli budgets. Asset stems, extensions,
-and code stay intact, so a rename alone cannot consume the budget. The report's
-compressed budget numbers are normalized; its separate **served** gzip, Brotli,
-and raw sizes describe the bytes on the wire. npm installations omit gzip
-sidecars. For assets listed in `assets/gzip.list`, the Gateway file worker and
-the budget check use the same level-12 libdeflate encoder as the build. Other
-assets fall back to identity when the requested encoding is unavailable.
-JSON metrics use `gzipBytes`/`brotliBytes` for
-budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
+The `control-ui-performance` job builds the selected revision once. Run
+`pnpm ui:check-performance` on a built UI to check startup assets and report
+transfer sizes. The report separates normalized gzip and Brotli measurements
+from served sizes, which account for indexed gzip, sidecars and identity fallback.
 
 Source installation and production builds prepare protocol validators before
 consuming them. The Control UI build also prepares them before looking up its
@@ -1311,51 +1302,6 @@ generated JavaScript and declarations. `pnpm protocol:validators:prepare` refres
 them explicitly, and `pnpm ui:validators:check` verifies that the generated files
 are current. The browser still receives standalone validators, not the compiler
 or schema builders.
-
-Startup CSS has a 45 KiB advisory target and a 50 KiB hard ceiling. Growth below
-1 KiB passes; an increase of 1 KiB or more in either startup CSS or the largest
-CSS file fails the comparison. The existing largest-file, JavaScript, request-count,
-and isolated-renderer ceilings still apply independently. Reports include exact
-bytes, base deltas, and remaining headroom, with an early warning when the largest
-CSS file has less than 1 KiB of headroom.
-
-JavaScript accounting separates ordinary chunks, deferred special-purpose
-chunks, startup assets, and the full bundle total. The 215 KiB ordinary-chunk
-ceiling excludes the isolated Mermaid renderer and configured locale catalogs.
-A locale catalog must match `assets/<locale>-<nonempty-suffix>.js`; each
-configured locale may produce one deferred chunk, with at most 20 locale chunks
-overall and a 300 KiB ceiling per chunk. Locale chunks remain forbidden in the
-startup asset set. Total JavaScript accounting includes ordinary, deferred, and
-startup assets for reporting while enforcement stays on the category-specific
-limits.
-
-Hourly main CI builds the scheduled revision and enforces its absolute budgets.
-For differential checks, CI builds the selected checkout and the exact preflight
-base with the same Node and build identity. Each revision uses its own locked
-dependencies, including Vite. The base install is frozen with lifecycle scripts
-disabled; an install failure stops the check. The temporary base's CSS sidecars
-are normalized through the candidate's pinned compressor before comparison.
-There is no manually updated CSS baseline, and the cumulative ceilings still
-bound a series of small changes. If historical source preparation or its UI
-build exits unsuccessfully, CI reports the unavailable comparison and enforces
-the candidate's absolute budgets. Candidate build failures, interrupted
-processes, and process-launch failures remain fatal.
-If a base already exceeds a size ceiling, the head may hold or reduce that
-surface, but growth beyond 64 bytes of gzip build variance fails the check.
-Request counts have no variance allowance. Locale comparisons track each locale
-separately, so shrinking one catalog cannot hide growth in another. Absolute
-checks and newly introduced violations fail locally and in GitHub Actions.
-
-Run the same comparison locally after installing dependencies:
-
-```bash
-pnpm ui:check-performance:base <base-commit-sha>
-```
-
-To enforce absolute budgets on an existing build, run `pnpm ui:check-performance`.
-Use `--base-dist <directory>` to compare with an already-built base, or
-`--report-only` to report violations without failing. Missing or malformed build
-artifacts remain errors in report-only mode.
 
 ## Related
 

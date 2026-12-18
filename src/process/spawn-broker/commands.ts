@@ -21,7 +21,6 @@ export type BrokerCommandRequest = {
   child: BrokerChild;
   initiateSpawn?: BrokerSpawnInitiation;
   nativeInitiated?: ReturnType<typeof createDeferredCore<void>>;
-  pid?: number;
   detached: boolean;
   result?: ReturnType<typeof createDeferredCore<BrokerExecaResult>>;
   output?: ReturnType<typeof createDeferredCore<number>>;
@@ -182,7 +181,7 @@ export function receiveBrokerCommandResponse(
     request.resultSettled = true;
     request.child.settleFileOutput();
   } else if (message.type === "execa-result") {
-    if (request.pid === undefined && message.result.failed) {
+    if (request.child.ownedPid === undefined && message.result.failed) {
       request.child.markNotStarted();
     }
     request.result?.resolve(message.result);

@@ -541,6 +541,45 @@ describe("sessionsCommand", () => {
     });
   });
 
+  it("indexes unrelated runtime choices once while preserving each model's capacity", async () => {
+    const small = { provider: "llama-cpp", id: "small", name: "Small" };
+    const large = { provider: "llama-cpp", id: "large", name: "Large" };
+    let unrelatedReads = 0;
+    catalogState.catalog = {
+      entries: [small, large],
+      routeVariants: [
+        {
+          get provider() {
+            unrelatedReads++;
+            return "llama-cpp";
+          },
+          id: "unused",
+          name: "Unused",
+        },
+        { ...large, contextTokens: 65_536 },
+        { ...small, contextTokens: 32_768 },
+      ],
+    };
+    const store = await writeStore(
+      Object.fromEntries(
+        ["small", "large", "small", "large"].map((model, index) => [
+          `agent:main:task-${index}`,
+          makeSession(`task-${index}`, {
+            updatedAt: Date.now() - index,
+            modelProvider: "llama-cpp",
+            model,
+          }),
+        ]),
+      ),
+    );
+
+    const payload = await readSessionsJson(store, { limit: "all" });
+    expect(payload.sessions?.map((row) => row.contextTokens)).toEqual([
+      32_768, 65_536, 32_768, 65_536,
+    ]);
+    expect(unrelatedReads).toBeLessThanOrEqual(1);
+  });
+
   it("shares saved catalogs and prepares one workspace at a time in a full listing", async () => {
     const dirs = ["alpha", "beta", "alpha", "gamma"];
     const store = await writeStore(

@@ -176,8 +176,11 @@ export function createSessionActivity(notify: () => void) {
       return false;
     }
     const stale = row.activitySummary.state === "stale";
-    if (!summaryAttempts.size && !summaryRetries.size) {
-      return stale;
+    if (!stale && !summaryRetries.size) {
+      return false;
+    }
+    if (stale && !summaryAttempts.size) {
+      return true;
     }
     const key = summaryRowKey(row);
     return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);

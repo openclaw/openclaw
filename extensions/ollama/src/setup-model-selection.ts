@@ -93,12 +93,9 @@ export function selectAppGuidedOllamaModelFromDiscovery(
   return orderPreferredOllamaModelIds(fastest.map((model) => model.name))[0];
 }
 
-export function createOllamaSetupModelLookup(
-  models: readonly ModelDefinitionConfig[],
-  baseUrl: string,
-) {
-  // Tags are local to a server. Prefer an authored exact ID, then the first
-  // equivalent bare or :latest tag in config order.
+export function createOllamaModelLookup(models: readonly ModelDefinitionConfig[], baseUrl: string) {
+  // Tags are local to a server. Prefer an exact ID, then the first
+  // equivalent bare or :latest tag in source order.
   const exact = new Map<string, ModelDefinitionConfig>();
   const aliases = new Map<string, ModelDefinitionConfig>();
   for (const model of models) {

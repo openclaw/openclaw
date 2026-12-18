@@ -106,6 +106,7 @@ export function captureQueuedOperatorRecoverySource(
       snapshot: {
         reference: source.reference,
         profileId: authority.profileId,
+        requesterBound: authority.requesterBound,
         scopes: [...authority.scopes],
         modelPolicy,
       },
@@ -127,7 +128,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
   client: GatewayClient;
   authority: Pick<
     AdmittedRunOperatorAuthority,
-    "profileId" | "scopes" | "gatewayAccessGrant" | "openclawIdPrincipal"
+    "profileId" | "requesterBound" | "scopes" | "gatewayAccessGrant" | "openclawIdPrincipal"
   >;
   modelPolicy: PreparedOperatorModelPolicy | undefined;
   identity: Awaited<ReturnType<typeof prepareUserProfileIdentity>>;
@@ -202,6 +203,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
     const profile = identity.readCurrentProfile();
     const snapshot = normalizeGatewayOperatorRecoverySnapshot({
       profileId: authority.profileId,
+      requesterBound: authority.requesterBound,
       openclawIdPrincipal: authority.openclawIdPrincipal,
       scopes: [...authority.scopes],
       assignedRole: profile.assignedRole,
@@ -240,6 +242,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
   const profile = identity.readCurrentProfile();
   const source = {
     profileId: authority.profileId,
+    requesterBound: authority.requesterBound,
     openclawIdPrincipal: authority.openclawIdPrincipal,
     scopes: [...authority.scopes],
     assignedRole: profile.assignedRole,
