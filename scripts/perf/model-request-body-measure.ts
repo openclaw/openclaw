@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
 import * as candidate from "../../packages/ai/src/transports/model-request-body.js";
 import { fetchWithSsrFGuard } from "../../src/infra/net/fetch-guard.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
 const { values } = parseArgs({
@@ -83,9 +83,7 @@ async function arm(module: typeof candidate, label: string, pair: number) {
   let allocationBytes: number | undefined;
   if (values.allocation) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocationBytes = sum(profile.head) / iterations;
+    allocationBytes = sumSampledHeapBytes(profile.head) / iterations;
     inspector.disconnect();
   }
   assert.equal(hash("sha256", new Uint8Array(last!)), wireSha256);
