@@ -30,8 +30,8 @@ import { readSessionMembersInWorker } from "./session-sharing-store.js";
 import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
 import { addSessionMember, removeSessionMember } from "./session-sharing-store.native.js";
 
-function memberRow(identityId: string, addedAt: number, addedBy = "owner") {
-  return { identityId, addedBy, addedAt };
+function memberRow(identityId: string, addedAt: number) {
+  return { identityId, addedBy: "owner", addedAt };
 }
 
 type Scope = { agentId: string; env: NodeJS.ProcessEnv; sessionKey: string };
@@ -137,7 +137,6 @@ it("joins exited maintenance leases before removing sharing fixture state", asyn
     if (!worker) {
       throw new Error("Expected the archive maintenance worker");
     }
-    // Parent-owned lease cleanup still needs the original store after native exit.
     await worker.terminate();
   });
   expect(fs.existsSync(fixtureRoot)).toBe(false);
@@ -224,7 +223,6 @@ it("reads existing and missing memberships without opening or creating writable 
 it("does not recreate a missing canonical membership table", async () => {
   await withSharingState(async (scope) => {
     const databasePath = resolveOpenClawAgentSqlitePath(scope);
-    // Corrupt an offline fixture, not a store whose workers still hold admission receipts.
     await closeOpenClawAgentDatabasesAsync();
     closeOpenClawAgentDatabasesForTest();
     using database = new DatabaseSync(databasePath);

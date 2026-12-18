@@ -233,7 +233,6 @@ it("restores missing retained dependencies, stays dormant across reopen and keep
     }),
   ).toThrow("does not match its attached environment");
   expect(findCredential(f.database.db, environmentId)).toBeUndefined();
-  // The normal lifecycle still owns this row: terminal pruning cannot discard the retained disk.
   const store = await createWorkerEnvironmentStore({ database: f.database, now: () => 2_000 });
   expect(await store.pruneTerminalEnvironments({ nowMs: 100 * 86400_000 })).toBe(0);
   expect(store.get(environmentId)?.resourceReceipt).toEqual(receipt);

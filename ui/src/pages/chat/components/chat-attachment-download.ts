@@ -83,7 +83,6 @@ export function createAttachmentDownload(
       };
       const pending = download();
       void setCompletion(pending);
-      // The error slot may be retired before it observes this completion.
       void pending.catch(() => {});
       await presentation.observe(pending, () => request === currentRequest).catch(() => {});
     },

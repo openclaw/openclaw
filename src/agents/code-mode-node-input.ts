@@ -8,7 +8,6 @@ type Catalog = Pick<
   "catalog" | "namespaces" | "apiFiles" | "swarmEnabled"
 >;
 
-/** Core catalog snapshots own these bytes; public executor inputs remain mutable. */
 export function prepareCodeModeNodeCatalog(input: Catalog) {
   const { catalog, namespaces, apiFiles, swarmEnabled } = input;
   const json = JSON.stringify({

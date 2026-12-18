@@ -150,7 +150,6 @@ describe("desktop resize fixture provenance and carrier", () => {
             });
           }
         } finally {
-          // Close the exact store before restoring selectors or removing its root.
           await closeOpenClawStateDatabaseAsync();
           closeOpenClawStateDatabaseByPath(database.path);
         }

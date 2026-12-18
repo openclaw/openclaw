@@ -36,6 +36,7 @@ import {
   isTranscriptRangeCommitted,
   measureTranscriptRow,
   readConnectedTranscriptRows,
+  resolveTranscriptScrollMargin,
 } from "./chat-transcript-geometry.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
@@ -144,7 +145,6 @@ it("reserves only the matching width and appearance, including text scale, width
   expect(reserve()).toBe(0);
   vi.stubGlobal("innerHeight", viewportHeight);
   expect(reserve()).toBe(300);
-  // A repeated expansion counter cannot admit a footprint from another recovered message.
   cachedKey = undefined;
   expect(reserve(2)).toBe(0);
 });
@@ -450,19 +450,17 @@ it.each([false, true])(
         throw new Error("Expected the session virtualizer owner");
       }
       setTranscriptViewport(container, 1200);
-      // Native scrolling clamps without invoking the JavaScript geometry getter under test.
       container.scrollTo = (options?: ScrollToOptions | number) => {
         if (typeof options === "object") {
           container.scrollTop = Math.max(0, Math.min(options.top ?? container.scrollTop, 600));
         }
       };
       container.scrollTop = 600;
-      // JSDOM does not emit the browser's scroll read-back that settles initial compensation.
       container.dispatchEvent(new Event("scroll"));
       flushFrames();
       renderRows(rows);
+      measureRows(container, 1200);
       flushFrames();
-      // Join native scroll idle and the owner's stable end before counting idle work.
       await waitForSolid(() => {
         flushFrames();
         expect(session.initialRange.pending).toBe(false);
@@ -633,7 +631,6 @@ it("remeasures panes from a plain owner geometry commit while preserving hidden 
       render: () => render(renderChatThread(props, transcript), panel),
     };
   };
-  // Detail precedes main in DOM order, but must not steal its observation or scrolling.
   const detailPane = makePane("detail");
   const mainPane = makePane("main", viewportChanged);
   const { transcript: detail, panel: detailPanel } = detailPane;
@@ -729,4 +726,14 @@ it("keeps rendering rows after a hide-transition zero rect", async () => {
   expect(transcriptRows(container).length).toBeGreaterThan(0);
   expect(transcriptSize(container)).toBe(visibleSize);
   transcript.dispose();
+});
+
+it("resolves the scroll margin from the layout owner's copied padding", () => {
+  const viewport = document.createElement("div");
+  viewport.style.paddingTop = "26px";
+  const computed = vi.spyOn(window, "getComputedStyle");
+  // Resize observers run after other writes; computing style here forced a recalc.
+  expect(resolveTranscriptScrollMargin(viewport, 40)).toBe(66);
+  expect(computed).not.toHaveBeenCalled();
+  computed.mockRestore();
 });

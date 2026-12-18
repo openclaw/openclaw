@@ -2,8 +2,6 @@ import observed from "../benchmarks/render-shape-2026-10-23.json" with { type: "
 import { PROMETHEUS_FAMILY_LIMITS, type PrometheusMetricName } from "./prometheus-family-budget.js";
 import type { PrometheusMetricStore } from "./prometheus-metric-store.js";
 
-// Recorded family counts, synthetic labels/values. Populate newer families too;
-// the two reader families were absent from the earlier observed shape.
 export function familyBudgetPopulation(readerOperations = 121) {
   const rows = new Map([...observed.histograms, ...observed.scalars].map((row) => [row.name, row]));
   return (Object.keys(PROMETHEUS_FAMILY_LIMITS) as PrometheusMetricName[]).map((name) => {

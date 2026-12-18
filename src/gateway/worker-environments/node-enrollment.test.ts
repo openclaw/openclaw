@@ -473,8 +473,6 @@ describe("worker node enrollment", () => {
     const dispatcher = new Agent({ connections: 1 });
     const resumeEof = createDeferredCore();
     const openFile = transfer.openFile.bind(transfer);
-    // Delay the last archive's EOF, after all advertised bytes have reached the client.
-    // Replacing preparation must not abort a completed response's keep-alive socket.
     vi.spyOn(transfer, "openFile").mockImplementation(async (...args) => {
       const file = await openFile(...args);
       if (file?.bytes === bundle().tarballBytes) {
@@ -532,7 +530,6 @@ describe("worker node enrollment", () => {
         status: number,
       ) => {
         for (const descriptor of [runtime.nodeBootstrap, runtime.workerBundle]) {
-          // Route the advertised public URL to this test's local HTTP server.
           const downloadUrl = new URL(descriptor.url);
           expect(downloadUrl.origin).toBe(PUBLIC_ORIGIN);
           const response = await fetchWithDispatcher(new URL(downloadUrl.pathname, testOrigin), {
@@ -562,7 +559,6 @@ describe("worker node enrollment", () => {
         nodeSetupId: null,
         nodeDeviceId: null,
       });
-      // Client body completion precedes the server releasing its transfer authorization.
       await Promise.all(handledRequests);
       const authorization = transfer.authorize(downloadRequest(current.workerBundle))!;
       const enrollment = await manager.begin(record);

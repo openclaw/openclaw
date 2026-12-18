@@ -1,5 +1,3 @@
-// One released OpenClaw reader over one catalog bundle, inside a throwaway sandbox.
-// Spawned by scripts/catalog-compare-released.mts; never run against real state.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -15,22 +13,16 @@ import type { ReleaseRun, RowObservation, CapturedCall } from "./catalog-compare
 type Args = {
   releaseDir: string;
   bundle: string;
-  /** Both sides of the comparison, so both runs enable the same plugins. */
   comparedBundles: string[];
   sandbox: string;
   cert: string;
   key: string;
   out: string;
   filter?: string;
-  /** Publish gate: only the release's own refresh verdict, no row behavior. */
   refreshOnly?: boolean;
-  /** RELEASED_READER_ENTRIES: reader name to its stable dist entry, without extension. */
   readerEntries: Record<string, string>;
 };
 
-// Node prints an uncaught error with every own property, and a released
-// PluginLoadFailureError carries its whole plugin registry: thousands of lines
-// that push the message out of the log tail the parent reports.
 process.on("uncaughtException", (error) => {
   const report: unknown[] = [];
   let cause: unknown = error;
@@ -52,10 +44,7 @@ const packageDir = path.join(args.releaseDir, "node_modules/openclaw");
 const dist = path.join(packageDir, "dist");
 const pluginScope = path.join(args.releaseDir, "node_modules/@openclaw");
 
-// The release must see only this process's sandbox. A real HOME would expose
-// ~/.openclaw state, credentials and a running Gateway.
 function assertSandboxed(sandbox: string): string {
-  // userInfo reads the account database, so it still names the real home under a fake HOME.
   const realHome = fs.realpathSync(os.userInfo().homedir);
   const root = fs.realpathSync(sandbox);
   if (
@@ -85,11 +74,6 @@ function assertSandboxed(sandbox: string): string {
   return insideSandbox("OPENCLAW_CONFIG_PATH");
 }
 
-// A release that ships the reader's stable entry runs it from there; a missing export
-// fails. Older releases are searched: chunk names are hashed and export aliases
-// minified, but function declarations keep source names (also in whitespace-minified
-// chunks, since 2026.11.10-beta.1). Find the chunk that declares and exports one.
-// Remove the search once every tagged release ships the stable entries.
 const chunks = fs
   .readdirSync(dist)
   .filter((file) => file.endsWith(".mjs"))
@@ -124,14 +108,6 @@ async function releasedExport(name: string, marker?: string): Promise<unknown> {
   );
 }
 
-// Every TCP socket except this process's own fake upstream goes to the fake upstream:
-// the release builds requests for its real base URLs, nothing leaves the machine,
-// and no local service (such as a running Gateway) is reachable over TCP.
-// Socket paths pass through: plugin loading dials the release's own native resource
-// broker in the sandbox TMPDIR or, when that path is too long for a socket (as it
-// always is here), a private random /tmp directory. Redirected, the broker read HTTP
-// bytes as a frame length and no plugin loaded. A fixed system socket would be
-// reachable too; no reader this tool drives dials one.
 const captured: CapturedCall[] = [];
 const ports = { http: 0, https: 0 };
 type ConnectOptions = {
@@ -141,7 +117,6 @@ type ConnectOptions = {
   servername?: string;
   socket?: unknown;
 };
-// Node's own rule: a string first argument that is not a port number names a socket path.
 const connectOptions = (input: unknown[]): ConnectOptions =>
   typeof input[0] === "object" && input[0] !== null
     ? (input[0] as ConnectOptions)
@@ -150,8 +125,6 @@ const connectOptions = (input: unknown[]): ConnectOptions =>
       : { port: input[0] as number, host: typeof input[1] === "string" ? input[1] : undefined };
 const isFakeUpstream = ({ host, port }: ConnectOptions) =>
   host === "127.0.0.1" && (Number(port) === ports.http || Number(port) === ports.https);
-// Redirected TLS trusts only the fake upstream's self-signed certificate, pinned by
-// fingerprint because the redirected socket keeps the vendor host name.
 const fakeUpstreamCert = fs.readFileSync(args.cert);
 const fakeUpstreamFingerprint = new crypto.X509Certificate(fakeUpstreamCert).fingerprint256;
 const realNetConnect = net.connect;
@@ -188,8 +161,6 @@ tls.connect = ((...input: unknown[]) => {
   );
 }) as typeof tls.connect;
 
-// Request and turn IDs come from randomUUID; number them per cell so the same
-// request shape gives the same bytes in the baseline and candidate runs.
 let uuidSequence = 0;
 const sequentialUuid = () =>
   `00000000-0000-4000-8000-${String(++uuidSequence).padStart(12, "0")}` as `${string}-${string}-${string}-${string}-${string}`;
@@ -358,7 +329,6 @@ function respond(req: http.IncomingMessage, res: http.ServerResponse): void {
     return;
   }
   if (req.method === "GET") {
-    // Empty model listing; also an empty models.dev-style provider feed.
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({ object: "list", data: [] }));
     return;
@@ -430,7 +400,6 @@ const readManifests = (root: string) =>
   });
 const externalManifests = readManifests(pluginScope);
 
-// Synthetic keys make every provider count as signed in, as a user with its env var would.
 for (const manifest of [...readManifests(path.join(dist, "extensions")), ...externalManifests]) {
   for (const provider of manifest.setup?.providers ?? []) {
     if (provider.envVars?.[0]) {
@@ -439,9 +408,6 @@ for (const manifest of [...readManifests(path.join(dist, "extensions")), ...exte
   }
 }
 
-// Enable the installed external provider plugins that own a catalog provider, as
-// `openclaw plugins install` would. Plugins for providers the catalog never names
-// cannot change behavior, and some probe cloud credentials for minutes at load.
 const catalogProviders = new Set(
   args.comparedBundles.flatMap((file) =>
     Object.keys(
@@ -460,7 +426,6 @@ const config = {
   },
 };
 
-// The released readers this tool drives, typed as far as it uses them.
 type Entry = { provider: string; id: string; cost?: unknown };
 type ThinkingParams = {
   provider: string;
@@ -504,7 +469,6 @@ const READERS: Array<[keyof Readers, string?]> = [
   ["loadManifestModelCatalog"],
   ["ensurePluginRegistryLoaded"],
   ["captureRuntimeConfigAsyncReader"],
-  // Provider policy chunks declare their own resolveThinkingProfile.
   ["resolveThinkingProfile", "function resolveModelThinkingProfile("],
   ["resolveThinkingDefaultForModel"],
   ["resolveModelAsync"],
@@ -527,10 +491,8 @@ const llm = (await import(pathToFileURL(path.join(dist, "plugin-sdk/llm.js")).hr
   streamSimple: StreamFn;
 };
 
-// Load config the way a started process does; some request paths read the prepared snapshot.
 fs.writeFileSync(configPath, JSON.stringify(config));
 await reader.captureRuntimeConfigAsyncReader()();
-// The release's own fetch, parse, minVersion and freshness rules decide what it accepts.
 const refresh = await reader.refreshRemoteModelCatalog({ config, force: true });
 const version = (
   JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")) as { version: string }
@@ -559,9 +521,6 @@ function withTimeout<T>(promise: Promise<T>): Promise<T> {
   ]);
 }
 
-// Bundled providers resolve through the release's model resolver. External
-// provider plugins only resolve through live discovery, so their runtime model
-// is the release's merged catalog row (the same row the resolver would enrich).
 async function runtimeModel(entry: Entry): Promise<{ source: string; model: Entry }> {
   const resolved = await reader.resolveModelAsync(entry.provider, entry.id, undefined, config, {
     skipAgentDiscovery: true,
@@ -650,9 +609,7 @@ for (const entry of catalog) {
   try {
     const { source, model } = await runtimeModel(entry);
     row.source = source;
-    // Serialized with the run: the JSON projection drops runtime handles and functions.
     row.runtimeModel = model;
-    // Codex builds its own upstream requests; only the OpenClaw runtime has a released request path.
     for (const level of row.profiles.openclaw.offered) {
       row.requests[level] = await captureRequest(model, level);
     }
@@ -666,5 +623,4 @@ const run: ReleaseRun = { version, refresh, rows };
 fs.writeFileSync(args.out, JSON.stringify(run));
 plainServer.close();
 tlsServer.close();
-// Released modules keep timers and workers alive; the result is already written.
 process.exit(0);

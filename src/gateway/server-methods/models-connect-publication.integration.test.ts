@@ -36,8 +36,6 @@ vi.mock("../server-startup-handler-prewarm.js", () => ({
   scheduleGatewayPrewarm: () => [{ stop() {} }],
 }));
 
-// Keep real catalog publication while excluding automatic startup work from the
-// manual-RPC root-work assertion.
 vi.mock("../server-runtime-services.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../server-runtime-services.js")>();
   return {
@@ -49,7 +47,6 @@ vi.mock("../server-runtime-services.js", async (importOriginal) => {
   };
 });
 
-// Compile the server before starting the real Gateway.
 beforeAll(() => import("../server-start.js"));
 
 it("connect negotiates snapshots and preserves draft and saved-session catalog scopes", async ({
@@ -179,7 +176,6 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
     },
   });
   try {
-    // Authentication and healthy reads are usable while the model owner is still preparing.
     expect(publications).toEqual([]);
     await expect(client.request("sessions.list", {})).resolves.toMatchObject({
       sessions: expect.any(Array),
@@ -253,8 +249,6 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
         modelCatalog,
         caps: ["model-selection-policy"],
       });
-      // hello-ok precedes worker-backed catalog publication; join that event
-      // instead of assuming preparation fits the polling matcher's deadline.
       await saved.published;
       expect(saved.snapshots[0]?.catalog.models).toHaveLength(2);
       expect(saved.snapshots).toMatchObject(
@@ -303,7 +297,6 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
             },
           };
         });
-    // Cached projections still cross the live publication authority boundary.
     const publicationSpy = holdNextPublication(publicationStarted, releasePublication);
     const replacementAccount = { authProfileId: "fixture:replacement-account" };
     const sessionChanges: unknown[] = [];
@@ -341,7 +334,6 @@ it("connect negotiates snapshots and preserves draft and saved-session catalog s
       expect(getActiveGatewayRootWorkCount()).toBeGreaterThan(0);
       releasePublication.resolve();
       await expect.poll(() => getActiveGatewayRootWorkCount()).toBe(0);
-      // A response on this same socket is a delivery barrier after initial work settles.
       await expect(
         racingClient.request("models.list", { agentId: "alpha", sessionKey }),
       ).resolves.toMatchObject({

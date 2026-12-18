@@ -11,7 +11,6 @@ const MATRIX_SYNC_CACHE_NAMESPACE = "sync-cache";
 const MATRIX_STATE_POLL_INTERVAL_MS = 100;
 const MATRIX_SYNC_CACHE_MAX_ENTRIES = 20_000;
 const MATRIX_SYNC_CACHE_MAX_CHUNKS = Math.floor((MATRIX_SYNC_CACHE_MAX_ENTRIES - 1) / 2);
-// PluginState serializes this string inside a row object; 24KB leaves room for JSON escaping.
 const MATRIX_SYNC_CACHE_CHUNK_BYTES = 24_000;
 
 type MatrixSyncStoreCursor = {

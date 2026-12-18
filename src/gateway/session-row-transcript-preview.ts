@@ -2,6 +2,7 @@ import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-c
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionRow } from "../../packages/gateway-protocol/src/index.js";
 import { isHeartbeatAcknowledgementText } from "../auto-reply/heartbeat.js";
+import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { readSessionTranscriptFailureRunId } from "../sessions/transcript-events.js";
 import {
   isSessionTranscriptTerminalModel,
@@ -11,12 +12,31 @@ import {
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
 
 export const SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES = 64 * 1024;
+
+export function needsSessionRowFallbackTitle(
+  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">,
+) {
+  return Boolean(entry.titleFallbackReady && !entry.displayName && !entry.label);
+}
+
+export function owesSessionRowTranscriptFacts(facts: {
+  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">;
+  transcriptPreview?: unknown;
+  transcriptHasMessages?: boolean;
+  transcriptAssistantMessage?: SessionRowAssistantMessageFact;
+  fallbackTitle?: string | null;
+}) {
+  return (
+    facts.transcriptPreview === undefined ||
+    facts.transcriptHasMessages === undefined ||
+    facts.transcriptAssistantMessage === "unknown" ||
+    (facts.fallbackTitle === undefined && needsSessionRowFallbackTitle(facts.entry))
+  );
+}
 export const SESSION_ROW_TRANSCRIPT_TERMINAL_MAX_BYTES = 256 * 1024;
 
 export type SessionRowAssistantMessage = NonNullable<SessionRow["lastAssistantMessage"]>;
-/** Null is known empty; unknown needs a bounded transcript backfill. */
 export type SessionRowAssistantMessageFact = SessionRowAssistantMessage | null | "unknown";
-/** An append can preserve the resident owner's fact without reading the transcript. */
 export type SessionRowAssistantMessageUpdate = SessionRowAssistantMessageFact | "unchanged";
 
 export function isSessionRowAssistantMessage(value: unknown): value is SessionRowAssistantMessage {
@@ -28,7 +48,6 @@ export function isSessionRowAssistantMessage(value: unknown): value is SessionRo
   );
 }
 
-/** Message time orders agents' replies independently of later user or metadata activity. */
 export function projectSessionRowAssistantMessage(
   event: unknown,
   text: string,
@@ -64,8 +83,6 @@ export function sessionRowPreviewMessage(event: unknown): unknown {
   if (!isRecord(event) || event.type === "session") {
     return undefined;
   }
-  // Only the lifecycle owner's visible notice supersedes the attempted reply. Its
-  // diagnostic details and the contents of the preceding text are not preview input.
   if (
     event.type === "custom_message" &&
     event.display === true &&
@@ -77,7 +94,6 @@ export function sessionRowPreviewMessage(event: unknown): unknown {
   return event.message;
 }
 
-/** Undefined needs a bounded tail lookup; a complete projection can include empty fields. */
 export function projectSessionRowTranscriptFields(
   event: unknown,
   message: unknown,
@@ -115,7 +131,6 @@ export function projectSessionRowTranscriptFields(
   };
 }
 
-/** Older imports may preserve mtime while appending; their index still advances. */
 export function readStoredSessionRowTranscriptProjection(params: {
   json: string | null | undefined;
   updatedAt: number | null | undefined;
@@ -138,8 +153,6 @@ export function readStoredSessionRowTranscriptProjection(params: {
         value.lastAssistantMessage === "unknown" ||
         value.lastAssistantMessage === "unchanged" ||
         value.lastAssistantMessage === null ||
-        // Cached text lacks forwarding/media facts. Rebuild acknowledgements from
-        // the bounded transcript; a legitimate forwarded literal remains visible.
         (isSessionRowAssistantMessage(value.lastAssistantMessage) &&
           !isHeartbeatAcknowledgementText(value.lastAssistantMessage.text))) &&
       (value.terminalModel === null || isSessionTranscriptTerminalModel(value.terminalModel)) &&
@@ -147,7 +160,6 @@ export function readStoredSessionRowTranscriptProjection(params: {
       ? {
           hasMessages: value.hasMessages,
           lastMessagePreview: value.lastMessagePreview,
-          // A persisted append directive has no resident predecessor after a cold load.
           lastAssistantMessage:
             value.lastAssistantMessage === undefined || value.lastAssistantMessage === "unchanged"
               ? "unknown"

@@ -41,7 +41,6 @@ suite.define(() => {
         );
         const card = page.locator(".session-progress-hovercard");
         await link.waitFor({ state: "visible" });
-        // Warm the lazy provider before the measured mouse gesture.
         await link.focus();
         await card.waitFor({ state: "visible" });
         await page.mouse.move(width - 5, 10);

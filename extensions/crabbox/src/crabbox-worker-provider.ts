@@ -58,7 +58,7 @@ import {
   prepareCrabboxRetention,
 } from "./crabbox-worker-retention.js";
 import {
-  assertCrabboxSetupEgressSupport,
+  assertCrabboxSetupEgressTarget,
   createCrabboxSetupCommandRunner,
 } from "./crabbox-worker-setup-egress.js";
 import {
@@ -235,18 +235,15 @@ export function createCrabboxWorkerProvider(
     ]);
     const allocation = await resolveAllocation(profile, operationId);
     signal?.throwIfAborted();
-    const { binary, version: cliVersion } = await resolveBinary(parsed.binary, preparationSignal);
+    const { binary } = await resolveBinary(parsed.binary, preparationSignal);
     preparationSignal.throwIfAborted();
     if (retention) {
       await assertCrabboxRetentionSupport({ binary, signal: preparationSignal });
       assertCurrent();
     }
     if (protectedSetup) {
-      await assertCrabboxSetupEgressSupport({
-        binary,
+      assertCrabboxSetupEgressTarget({
         target: parsed.target,
-        assertCurrent,
-        signal: preparationSignal,
         projectPrepared: project ? Boolean(project.preparation) : undefined,
       });
     }
@@ -299,8 +296,6 @@ export function createCrabboxWorkerProvider(
           assertCurrent();
         }
       }
-      // Completed setup can survive a crash before its capture requirement returns.
-      // Sample before allocate creates the first-call record; enrolled replay stays closed.
       const priorAllocation =
         project?.preparation || (!project && parsed.warmImage)
           ? await warmImages.lookupLease(leaseId)
@@ -338,15 +333,12 @@ export function createCrabboxWorkerProvider(
           signal?.throwIfAborted();
         } catch (error) {
           signal?.throwIfAborted();
-          // Resource qualification failures (including retained or malformed observations)
-          // cannot authorize cleanup or terminalize an allocation whose identity is unknown.
           if (receiptRequired) {
             throw new Error(
               `Crabbox resource qualification failed; allocation preserved: ${coerceErrorMessage(error)}`,
               { cause: error },
             );
           }
-          // Transport failure after warmup is indeterminate; preserve the lease for durable replay.
           if (error instanceof WorkerProviderError) {
             return await failProvisionAfterCleanup(
               { ...context, id: leaseId, stopLease: stopProvisionLease },
@@ -370,8 +362,6 @@ export function createCrabboxWorkerProvider(
           assertCurrent();
           resourceReceipt = observed;
         }
-        // The provider owns idle protection as soon as allocation is known,
-        // including readiness, transfer, enrollment, and admitted capture.
         if (!retention) {
           assertCurrent();
           heartbeats.start({
@@ -411,14 +401,12 @@ export function createCrabboxWorkerProvider(
         }
         inspectedParams.inspect = await waitForProvisionReady(inspectedParams);
         inspectedParams.deadline = setupDeadline;
-        // The image key covers the exact setup script, so a fork already carries its results.
         if (parsed.setup && allocationChoice.kind !== "checkpoint") {
           await runProvisionSetup({
             ...inspectedParams,
             phase: "profile setup",
             setup: parsed.setup,
           });
-          // Setup may restart SSH; refresh its endpoint and security attestation before bootstrap.
           inspectedParams.inspect = await waitForProvisionReady({
             ...inspectedParams,
             refresh: true,
@@ -430,8 +418,6 @@ export function createCrabboxWorkerProvider(
           prepareBeforeEnrollment: Boolean(project),
         });
         if (project?.preparation && (await warmImages.lookupLease(leaseId))?.phase === "enrolled") {
-          // An enrolled replay may have lost its response before core registration.
-          // Verify the preserved completion only; setup and capture remain closed.
           try {
             await prepareCrabboxProjectFiles({
               ...context,
@@ -536,7 +522,6 @@ export function createCrabboxWorkerProvider(
                         ...context,
                         id: leaseId,
                         profile: parsed,
-                        cliVersion,
                         signal: workSignal,
                         assertCurrent,
                         projectCaptureRequired:
@@ -549,7 +534,6 @@ export function createCrabboxWorkerProvider(
                       prepareRuntime,
                     );
             } catch (error) {
-              // The runtime grant has a separate abort signal; revalidate the project owner.
               signal?.throwIfAborted();
               assertCurrent();
               if (overlap || runtimeSetupFailed) {
@@ -560,7 +544,6 @@ export function createCrabboxWorkerProvider(
                 error,
               );
             }
-            // Only native capture can have restarted the source since preparation returned.
             if (captured === true) {
               inspectedParams.inspect = await waitForProvisionReady({
                 ...inspectedParams,
@@ -583,25 +566,19 @@ export function createCrabboxWorkerProvider(
           }
           let enrollment: CrabboxWorkerNodeEnrollment;
           try {
-            // A fork of an image captured for this exact runtime already holds it. Enrollment still
-            // verifies the runtime, and the node fetches a missing worker bundle from the Gateway.
             const fork =
               allocationChoice.kind === "checkpoint"
                 ? await warmImages.checkpointRuntimes(allocationChoice.checkpointId)
                 : undefined;
-            const forkHasRuntime = fork && isDeepStrictEqual(fork.identity, nodeRuntimeIdentity);
             if (
               options?.prepareNodeRuntime &&
               !runtimePrepared &&
-              !(project?.preparation && priorAllocation?.phase === "enrolled") &&
-              !forkHasRuntime &&
-              (!project || allocationChoice.kind === "checkpoint")
+              !project &&
+              !priorAllocation &&
+              fork?.retained?.length &&
+              !isDeepStrictEqual(fork.identity, nodeRuntimeIdentity)
             ) {
-              await (
-                await prepareRuntime(
-                  !options.project && !priorAllocation ? fork?.retained : undefined,
-                )
-              ).run();
+              await (await prepareRuntime(fork.retained)).run();
             }
             workSignal.throwIfAborted();
             context.reportStartupPhase(inspectWorkspace ? "preparing-repository" : "enrolling");
@@ -627,7 +604,6 @@ export function createCrabboxWorkerProvider(
           const enrollmentSignal = enrollment.signal
             ? AbortSignal.any([workSignal, enrollment.signal])
             : workSignal;
-          // These owned scripts do not restart SSH; authenticated enrollment proves node readiness.
           const enrollmentStarted = performance.now();
           const runEnrollment = (setup: string, commandSignal = enrollmentSignal) =>
             runProvisionSetup({
@@ -636,7 +612,6 @@ export function createCrabboxWorkerProvider(
               deferCleanup: overlap || inspectWorkspace,
               signal: commandSignal,
               setup,
-              // Combine the existing phase budgets; desktop work starts after node launch.
               timeoutMs:
                 resolveCrabboxNodeEnrollmentTimeoutMs(enrollment.bootstrapTimeoutMs) +
                 (desktop && !project ? CRABBOX_SETUP_TIMEOUT_MS : 0),
@@ -644,8 +619,6 @@ export function createCrabboxWorkerProvider(
             });
           if (inspectWorkspace && project?.inspectPreparedWorkspace) {
             try {
-              // The transport settles and removes its private environment before a repair can capture.
-              // Only the exact completion verdict lets the same command activate enrollment.
               completedWorkspace =
                 (await project.inspectPreparedWorkspace({
                   runScript: (inspection, inspectionSignal) =>
@@ -691,7 +664,6 @@ export function createCrabboxWorkerProvider(
             prepareProject().catch(cancelSibling),
             enrollNode().catch(cancelSibling),
           ]);
-          // Both commands release transport and scratch before the one lease owner cleans up.
           signal?.throwIfAborted();
           assertCurrent();
           if (prepared.status === "rejected") {
@@ -719,12 +691,10 @@ export function createCrabboxWorkerProvider(
           signal?.throwIfAborted();
         } catch (error) {
           signal?.throwIfAborted();
-          // Gateway shutdown cancels its wait, not the fixed operation-owned provider lease.
           if (enrollment.signal?.aborted) {
             throw error;
           }
           const leaseContext = { ...inspectedParams, id: leaseId };
-          // Read node evidence before cleanup destroys its only copy on the leased machine.
           const evidence = await collectCrabboxNodeEnrollmentEvidence({
             ...leaseContext,
             target: parsed.target,
@@ -754,15 +724,12 @@ export function createCrabboxWorkerProvider(
           ...(desktop ? { desktop: desktop.endpoint } : {}),
         };
       } finally {
-        // Failed/cancelled preparation may retain a recoverable allocation, but
-        // its abandoned caller no longer owns background idle renewal.
         if (!provisioned) {
           await heartbeats.stop(leaseId);
         }
       }
     };
     return async () => {
-      // An admitted dispatch may not have created its lease yet; absence cannot release its hold.
       const owner = { leaseId };
       activeProvisions.add(owner);
       try {
@@ -779,7 +746,6 @@ export function createCrabboxWorkerProvider(
     resolveDisplayId: (profile) => parseCrabboxProfile(profile).provider,
     resolveExecMemoryBoundary: (profile) =>
       parseCrabboxProfile(profile).provider === "azure-sandbox" ? "sandbox" : undefined,
-    // Disposable worker desktops may resize only when the RFB server negotiates support.
     allowsDesktopResize: true,
     async dispose() {
       providerAbort.abort();
@@ -810,8 +776,6 @@ export function createCrabboxWorkerProvider(
             context.assertCurrent();
           };
           assertCurrent();
-          // Records have no binary owner: try sorted executables until deletion or all report absent.
-          // Crabbox prints `checkpoint absent id=<id>` with exit 0 (internal/cli/checkpoint.go).
           const resolvedBinaries = await resolveMaintenanceBinaries(context.profiles, signal);
           assertCurrent();
           await warmImages.maintain({
@@ -831,7 +795,6 @@ export function createCrabboxWorkerProvider(
     requiresNodeEnrollment: true,
     resolveNodeRuntimeTarget: (profile, machineClass, os) => {
       const { profile: parsed } = resolveCrabboxProvisionProfile(profile, machineClass, os);
-      // Native Crabbox configuration can select the CPU; do not guess it from the Gateway.
       return {
         platform:
           parsed.target === "macos"

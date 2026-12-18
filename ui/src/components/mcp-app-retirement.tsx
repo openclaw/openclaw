@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Show } from "solid-js";
 import { createMcpAppUnmountGate } from "./mcp-app-unmount.ts";
 
-/** Keep the old child tree connected until its Apps have acknowledged retirement. */
 export function McpAppRetirement(props: {
   identity: string;
   roots: () => Iterable<ParentNode>;

@@ -11,21 +11,15 @@ import {
   type FreshnessState,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 
-/** Public enrollment facts only. W's secret is held separately in private node state. */
 export type NodeHostOpenClawIdTarget = {
   hostname: string;
   pin: ClawPin & { claw_id: string };
   evidence: BindingEvidence;
   relayUrl: string;
-  /** Deployment-selected routing; never derived from hostname or relay. */
   discoveryUrl: string;
   freshness?: FreshnessState;
 };
 
-/**
- * Preview builds saved targets without a Discovery origin. Their trust facts still load so
- * `node join --discovery-url` can retain them, but such a target never dials.
- */
 export type SavedNodeHostOpenClawIdTarget = Omit<NodeHostOpenClawIdTarget, "discoveryUrl"> & {
   discoveryUrl?: string;
 };
@@ -123,12 +117,10 @@ export function parseSavedNodeHostOpenClawIdTarget(value: unknown): SavedNodeHos
     evidence: { root_pub: value.evidence.root_pub, binding: binding.statement },
     relayUrl,
     ...(discoveryUrl ? { discoveryUrl } : {}),
-    // Only verified bindings raise the high-water; a marker saved before that rule is capped.
     ...(freshness ? { freshness: clampFreshnessState(freshness, value.pin.binding_seq) } : {}),
   };
 }
 
-/** Unsigned routing hint: a dialable relay URL without credentials or fragments. */
 export function parseNodeRelayUrl(value: unknown): string | undefined {
   const relay = typeof value === "string" ? URL.parse(value) : null;
   if (
@@ -143,7 +135,6 @@ export function parseNodeRelayUrl(value: unknown): string | undefined {
   return relay.href;
 }
 
-/** Discovery routing is deployment configuration, not an authority or a relay hint. */
 export function parseNodeDiscoveryOrigin(value: unknown): string {
   if (typeof value !== "string" || !isNodeDiscoveryOrigin(value)) {
     throw new Error("invalid OpenClaw ID Discovery origin");
@@ -155,7 +146,6 @@ function isNonNegativeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Discovery routing can change without changing the claw's trust identity. */
 export function sameNodeHostOpenClawIdIdentity(
   a: SavedNodeHostOpenClawIdTarget,
   b: SavedNodeHostOpenClawIdTarget,
@@ -165,7 +155,6 @@ export function sameNodeHostOpenClawIdIdentity(
   );
 }
 
-/** A reconnect may advance trust within a claw, never switch its configured identity or route. */
 export function sameNodeHostOpenClawIdScope(
   a: SavedNodeHostOpenClawIdTarget,
   b: SavedNodeHostOpenClawIdTarget,

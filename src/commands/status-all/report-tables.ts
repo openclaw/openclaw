@@ -69,7 +69,6 @@ export function buildStatusChannelDetailSections(params: {
     columns: detail.columns.map((column) => ({
       key: column,
       header: sanitizeTerminalText(column),
-      // Notes can include file paths and credential source summaries; give them remaining width.
       flex: column === "Notes",
       minWidth: column === "Notes" ? 28 : 10,
     })),

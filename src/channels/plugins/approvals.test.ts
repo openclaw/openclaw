@@ -1,4 +1,3 @@
-// Approval tests cover channel plugin approval request formatting and dispatch.
 import { describe, expect, it, vi } from "vitest";
 import { createApproverRestrictedNativeApprovalCapabilityAsync } from "../../plugin-sdk/approval-delivery-runtime.js";
 import { createLazyChannelApprovalNativeRuntimeAdapterAsync } from "../../plugin-sdk/approval-handler-adapter-runtime.js";

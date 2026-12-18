@@ -252,7 +252,6 @@ it("runs a chat-based Template opening hidden, under the agent's own tool policy
   );
   const [request] = sendInternalChat.mock.calls[0]!;
   expect(request.params.message).toBe("Fixture setup prompt");
-  // Inherit the selected model's policy: a nonreasoning model cannot accept explicit low effort.
   expect(request.params).not.toHaveProperty("thinking");
   expect(request.params.systemInputProvenance).toEqual({
     kind: "internal_system",
@@ -265,7 +264,6 @@ it("runs a chat-based Template opening hidden, under the agent's own tool policy
     timeoutMs: 172_860_000,
   });
   const internal = sendInternalChat.mock.calls[0]![2];
-  // No runtime allowlist: an empty one would remove automations, plugins and message.
   expect(internal).toEqual({
     transcript: { display: false },
     deferWorkspaceBootstrap: true,
@@ -324,8 +322,18 @@ it("reconciles an exact unpublished session when preparation throws after commit
   });
 });
 
+it("lets a reviewed import continue when the admitted greeting is still pending", async () => {
+  sendInternalChat.mockReset().mockImplementation(async (request: GatewayRequestHandlerOptions) => {
+    request.respond(true, { status: "started" });
+  });
+  waitForAgentJob.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+  const open = (prompt?: string) =>
+    startAgentOnboardingConversation(invocation(), "scout", "agent:scout:home", "template", prompt);
+  await expect(open()).resolves.toBe("greeting-pending");
+  await expect(open("Run setup")).rejects.toThrow(/Template opening/);
+});
+
 it.each([
-  null,
   { status: "error", error: "Fixture provider failed" },
   { status: "ok", terminalReply: { disposition: "silent" } },
 ])("does not report the Template opening ready without visible output: %j", async (terminal) => {

@@ -20,8 +20,6 @@ async function openLogbook(page: Page) {
   );
 }
 
-// The interaction harness owns production HTTP delivery, synthetic WebSocket
-// responses, AB/control ordering, browser custody, and CPU/trace collection.
 export const logbookReadinessScenarios: InteractionScenario[] = [false, true].flatMap(
   (historical) =>
     [false, true].map((sampleRss) => ({
@@ -40,8 +38,6 @@ export const logbookReadinessScenarios: InteractionScenario[] = [false, true].fl
         "The selected card uses the capture timezone and fresh status settles without duplicate reads.",
       setup: async (page) => {
         const session = await page.context().newCDPSession(page);
-        // Detaching resets the override. The observation-owned browser closes
-        // this session with the page after all measured requests settle.
         await session.send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
       },
       fixtureOverrides: () => ({
@@ -85,8 +81,6 @@ export const logbookReadinessScenarios: InteractionScenario[] = [false, true].fl
         const lifetime = new AbortController();
         let sampledPeakRendererRssBytes = 0;
         let rssSamples = 0;
-        // Sample only the validated renderer PIDs. This diagnostic is a sampled
-        // process sum, not a true allocation peak or a retained-memory/leak test.
         const sampling = (async () => {
           if (!session) {
             return;
@@ -112,8 +106,6 @@ export const logbookReadinessScenarios: InteractionScenario[] = [false, true].fl
           const statusBefore = (await gateway.getRequests("logbook.status")).length;
           const timelineBefore = (await gateway.getRequests("logbook.timeline")).length;
           const started = await page.evaluate(() => performance.now());
-          // Start status observation at the same boundary in both variants;
-          // serial locator polling after the card would bias settlement latency.
           const settledStatus = page.getByText(statusMarker, { exact: true }).waitFor();
           void settledStatus.catch(() => undefined);
           if (historical) {

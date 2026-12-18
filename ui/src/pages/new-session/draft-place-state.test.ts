@@ -272,7 +272,6 @@ describe("DraftPlaceState repository selection", () => {
   });
 
   it("keeps a route-selected model in the unsent composer instead of restoring a remembered model", async () => {
-    // This test owns draft selection; settle lazy code loading before the interaction deadline.
     await import("../chat/components/chat-model-picker-panel.tsx");
     const { state, context, readPreference, persistModelPreference, request } =
       createRepositoryFixture({
@@ -608,13 +607,13 @@ describe("DraftPlaceState repository selection", () => {
     async (projectSelected) => {
       const { state, browser } = createRepositoryFixture({ workspaceGit: true, unavailable: true });
       if (projectSelected) {
-        vi.spyOn(browser, "selectedProject").mockReturnValue({
+        const project = {
           id: "workspace",
           displayName: "Workspace",
           repoRoot: "/workspace",
-          source: "workspace",
-        });
-        browser.selectProject({ kind: "local", id: "workspace" });
+          source: "workspace" as const,
+        };
+        browser.selectProject({ kind: "local", project });
       }
 
       state.adoptAgentDefaults();

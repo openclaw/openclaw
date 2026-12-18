@@ -1,5 +1,4 @@
 import { kindFromMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
-/** Channel inbound media normalization and compatibility projection. */
 import type { HistoryMediaEntry } from "../../auto-reply/reply/history.types.js";
 import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import {
@@ -14,7 +13,6 @@ const MAX_INBOUND_MEDIA_PROBES = 8;
 const INBOUND_MEDIA_PROBE_CONCURRENCY = 2;
 const INBOUND_MEDIA_PROBE_BUDGET_MS = 3000;
 
-/** Attachment metadata accepted from channel plugins before core normalization. */
 export type ChannelInboundMediaInput = {
   path?: string | null;
   url?: string | null;
@@ -56,7 +54,6 @@ const PLURAL_MEDIA_PLACEHOLDER_LABELS: Readonly<Record<MediaPlaceholderKind, str
   attachment: "attachments",
 };
 
-/** Renders structured media facts for channel surfaces that can carry text only. */
 export function formatMediaPlaceholderText(media: readonly MediaPlaceholderTextFact[]): string {
   if (media.length === 0) {
     return "";
@@ -80,7 +77,6 @@ export function formatMediaPlaceholderText(media: readonly MediaPlaceholderTextF
  */
 export type ChannelInboundMediaPayload = MediaFactLegacyProjection;
 
-/** Appends an unavailable-media notice to real caption text, or returns the notice alone. */
 export function formatInboundMediaUnavailableText(params: {
   body?: string | null;
   notice: string;
@@ -93,7 +89,6 @@ export function formatInboundMediaUnavailableText(params: {
   return `${body}\n\n${notice}`;
 }
 
-/** Normalizes plugin-provided attachments into ordered runtime facts. */
 export function toInboundMediaFacts(
   media: readonly ChannelInboundMediaInput[] | null | undefined,
   defaults: {
@@ -105,13 +100,15 @@ export function toInboundMediaFacts(
   return normalizeMediaFacts(media, defaults);
 }
 
-function resolveProbeKind(media: InboundMediaFacts): MediaProbeKind | undefined {
+function resolveProbeKind(media: InboundMediaFacts): MediaProbeKind | "image" | undefined {
   const kind =
     media.kind ?? kindFromMime(media.contentType) ?? kindFromMime(mimeTypeFromFilePath(media.path));
+  if (kind === "image" && !(media.width && media.height)) {
+    return kind;
+  }
   return kind === "audio" || kind === "video" ? kind : undefined;
 }
 
-/** Adds best-effort audio/video metadata without probing URL-only media. */
 export async function toInboundMediaFactsWithMetadata(
   media: readonly ChannelInboundMediaInput[] | null | undefined,
   defaults: Parameters<typeof toInboundMediaFacts>[1] = {},
@@ -120,7 +117,7 @@ export async function toInboundMediaFactsWithMetadata(
   const candidates: {
     fact: InboundMediaFacts;
     index: number;
-    kind: MediaProbeKind;
+    kind: MediaProbeKind | "image";
     localPath: string;
   }[] = [];
   for (const [index, fact] of facts.entries()) {
@@ -130,6 +127,7 @@ export async function toInboundMediaFactsWithMetadata(
       candidates.push({ fact, index, kind, localPath });
     }
   }
+  candidates.sort((a, b) => Number(a.kind === "image") - Number(b.kind === "image"));
   const metadata = await probeMediaFilesWithinBudget(
     candidates.map((candidate) => ({ filePath: candidate.localPath, kind: candidate.kind })),
     {
@@ -144,7 +142,6 @@ export async function toInboundMediaFactsWithMetadata(
   return facts;
 }
 
-/** Projects facts into history without transient turn-only fields. */
 export function toHistoryMediaEntries(
   media: readonly ChannelInboundMediaInput[] | null | undefined,
   defaults: {

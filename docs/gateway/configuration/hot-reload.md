@@ -284,6 +284,7 @@ notification handoff.
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
 | Channels                  | `channels.*`, `web` (WhatsApp)                                                                                                                                                                                                                                     | Depends on setting and loaded plugin                                                           |
 | Agent & models            | `agents`, `models`, `auth.order`, `auth.profiles`, `broadcast`, `worktreeRoot`, `worktreeAcceleration`                                                                                                                                                             | No                                                                                             |
+| Environment variables     | `env.vars.*` (and flat `env.<KEY>`), except `OPENCLAW_*` runtime flags and process-selector keys (`HOME`, `XDG_CONFIG_HOME`, etc.)                                                                                                                                 | No (re-resolves secrets and provider auth)                                                     |
 | Automation                | `hooks`, `cron`                                                                                                                                                                                                                                                    | No (reloads the owning subsystem)                                                              |
 | Sessions & messages       | `session`, `messages`                                                                                                                                                                                                                                              | No                                                                                             |
 | Tools & media             | `tools`, `skills`, `mcp` except Apps listener settings, `audio`, `talk`, `tts`, `memory.citations`, `attachments.ttlHours`                                                                                                                                         | No                                                                                             |
@@ -307,7 +308,7 @@ notification handoff.
 | Browser defaults          | `browser.profiles`, `browser.defaultProfile`, `browser.headless`, `browser.executablePath`, `browser.attachOnly`, `browser.cdpUrl`, `browser.noSandbox`, `browser.extraArgs`, `browser.snapshotDefaults`, `browser.tabCleanup`, `browser.allowSystemProfileImport` | No                                                                                             |
 | Browser control policy    | `browser.enabled`, `browser.evaluateEnabled`, `browser.ssrfPolicy`, `browser.extensionRelay.allowLegacyAuth`                                                                                                                                                       | No (replaces Browser control service)                                                          |
 | Gateway server            | Other `gateway.*` settings (port, bind, auth mode, tailscale, TLS)                                                                                                                                                                                                 | **Yes**                                                                                        |
-| Infrastructure            | Other `discovery` and `browser` settings, MCP Apps listener settings, `secrets.egressProxy`                                                                                                                                                                        | **Yes**                                                                                        |
+| Infrastructure            | `env.shellEnv`, `OPENCLAW_*` and process-selector `env.vars.*` keys, other `discovery` and `browser` settings, MCP Apps listener settings, `secrets.egressProxy`                                                                                                   | **Yes**                                                                                        |
 
 Channel plugins declare which settings restart their channel
 (`reload.configPrefixes`) and which need no reload action (`reload.noopPrefixes`).
@@ -317,8 +318,9 @@ no-action prefix.
 
 Changes to `channels.defaults`, `channels.modelByChannel`, `commands`,
 `accessGroups`, `tts`, `surfaces`, `acp.stream`, and `diagnostics.flags` refresh
-loaded channel runtimes that capture those policies. Manually stopped accounts
-stay stopped, and the Gateway keeps running.
+loaded channel runtimes that capture those policies. Discord reads `channels.modelByChannel`
+for each new turn, so changing only those mappings does not reconnect Discord.
+Manually stopped accounts stay stopped, and the Gateway keeps running.
 
 [Inbound debounce settings](/concepts/messages#inbound-debouncing) apply at the
 next inbound admission without reconnecting supported channels.
@@ -460,7 +462,7 @@ TLS certificate renewal watches the files at the running Gateway's accepted
 certificate, key, and CA paths. Valid replacement material updates existing and
 future HTTPS listeners, discovery, and pairing fingerprints without interrupting
 connections. Incomplete or invalid replacements keep the previous material serving.
-This includes an expired certificate anywhere in the served chain or a leaf whose
+This includes any certificate in the served chain that has expired or whose
 extended key usage does not permit TLS server authentication.
 If the server certificate or an intermediate is not valid yet, the Gateway keeps
 serving the current chain and rechecks the files when the entire replacement chain becomes valid.

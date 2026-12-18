@@ -77,7 +77,6 @@ const OPENAI_COMPLETIONS_APIS = new Set([
   "openclaw-openai-completions-transport",
 ]);
 const OPAQUE_REPLAY_TOKEN_RE = /^[A-Za-z0-9+/_-]+={0,2}$/;
-// Transport replay fences use the two-word base-36 output from shortHash.
 const OPENAI_REPLAY_CONTEXT_HASH_RE = /^[a-z0-9]{2,16}$/;
 
 function isOpenAIReplayContextHash(value: unknown): value is string {
@@ -127,6 +126,10 @@ function isStructurallyValidOpaqueReplayToken(value: unknown): value is string {
   );
 }
 
+function isDotJoinedOpaqueReplayToken(value: unknown): value is string {
+  return typeof value === "string" && value.split(".").every(isStructurallyValidOpaqueReplayToken);
+}
+
 function resolveTranscriptAssistantRoute(
   source: Record<string, unknown>,
 ): TranscriptAssistantRoute {
@@ -156,11 +159,6 @@ function isOpenAIResponseItemId(
   return isSafeReplayIdentifier(value, isGitHubCopilotResponsesRoute(route) ? 64 : 512);
 }
 
-/**
- * Keep only the Responses item-recovery receipt. Older provider compaction checkpoints
- * (Anthropic `compaction` blocks, Responses compaction items) are dropped: no transport
- * replays them, and the transcript still holds every message they summarized.
- */
 function sanitizeItemRecoveryReplayState(
   value: unknown,
   route: TranscriptAssistantRoute | undefined,
@@ -307,12 +305,14 @@ export function sanitizeOpenAIReasoningSignature(
   });
 }
 
-function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
+const REASONING_DETAIL_REPLAY_FIELDS = new Set(["type", "data", "id", "format", "index"]);
+
+export function sanitizeOpenAICompletionsToolSignature(value: string): string | undefined {
   const parsed = safeParseJsonRecord(value);
   if (
     !parsed ||
     parsed.type !== "reasoning.encrypted" ||
-    !isStructurallyValidOpaqueReplayToken(parsed.data) ||
+    !isDotJoinedOpaqueReplayToken(parsed.data) ||
     (parsed.id !== undefined &&
       parsed.id !== null &&
       (typeof parsed.id !== "string" || !isSafeReplayIdentifier(parsed.id))) ||
@@ -325,6 +325,9 @@ function sanitizeOpenAICompletionsToolSignature(value: string): string | undefin
       (typeof parsed.index !== "number" || !Number.isSafeInteger(parsed.index) || parsed.index < 0))
   ) {
     return undefined;
+  }
+  if (Object.keys(parsed).every((key) => REASONING_DETAIL_REPLAY_FIELDS.has(key))) {
+    return value;
   }
   return JSON.stringify({
     type: "reasoning.encrypted",
@@ -366,12 +369,9 @@ function sanitizeTranscriptStructuredValue(
     return value;
   }
   if (seen.has(value)) {
-    // Circular refs serialize as a stable marker instead of crashing persistence.
     return "[Circular]";
   }
   if (!isPlainTranscriptObject(value)) {
-    // Non-plain instances can carry runtime state; leave them untouched instead
-    // of cloning unexpected prototypes into transcripts.
     return value;
   }
 
@@ -472,7 +472,6 @@ function sanitizeTranscriptStructuredValue(
   return next ?? value;
 }
 
-/** Normalize transcript images and provider replay metadata without changing source text. */
 export function sanitizeTranscriptMessage(message: AgentMessage): AgentMessage {
   return sanitizeTranscriptStructuredValue(
     message,

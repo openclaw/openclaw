@@ -52,7 +52,6 @@ it("recovers released numeric restore journals and refuses replacement files", a
       const identity = await fs.stat(file);
       const legacyIno = scenario.observedIno ? Number(scenario.observedIno) : identity.ino;
       const ino = scenario.storedIno ?? (scenario.exact ? "9007199254740992" : legacyIno);
-      // This is the v2026.10.2 writer's schema, independent of today's serializer.
       const journal = `${JSON.stringify({
         schemaVersion: scenario.exact ? 7 : 6,
         rawBase64: sourceRaw.toString("base64"),
@@ -84,7 +83,6 @@ it("recovers released numeric restore journals and refuses replacement files", a
       return { directory, file, journal, ...scenario };
     }
     const cases = await Promise.all(scenarios.map(makeCase));
-    // Bun on Windows releases retained SQLite resources when the owning process exits.
     const result = await fixture.track(
       runNodeScript(
         (workerArgv) => [

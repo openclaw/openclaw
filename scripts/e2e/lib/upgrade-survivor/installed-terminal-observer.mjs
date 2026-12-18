@@ -1,4 +1,3 @@
-// External process and SQLite observation preserves native behavior.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
@@ -9,6 +8,7 @@ import { fileURLToPath, URL, URLSearchParams } from "node:url";
 import { types } from "node:util";
 import workerThreads from "node:worker_threads";
 import { gzipSync } from "node:zlib";
+import currentProbeDigest from "./daemon-runtime-probe-digest.generated.json" with { type: "json" };
 import {
   fileIdentity,
   installedRecoveryEvidenceMode,
@@ -30,8 +30,6 @@ import {
 } from "./worker-cell-package.mjs";
 
 const specPath = process.env.OPENCLAW_INSTALLED_TERMINAL_OBSERVER;
-// Published 2026.10.9 uses this exact builtin-only inline package hash worker.
-// Its empty environment intentionally prevents all ambient preloads.
 const historicalHasherSha256 = "27908b03b67e1b9a820228dd69a1938eef0a1444f1d5ad2d4239010fb140b3c7";
 const hasherRelativePath = "dist/infra/package-update-integrity-hasher.worker.js";
 const heartbeatRelativePath = "dist/state/openclaw-state-lease-heartbeat.worker.js";
@@ -39,12 +37,7 @@ const closedEntryPaths = {
   "sqlite-session": "dist/infra/sqlite-readonly-location.worker.js",
   "finalizer-check": "dist/infra/update-migrated-finalize.worker.js",
 };
-const currentProbeSha256 = "747c79c4720921675448ae7cbedf6c1889a32446f6e2153f5e3ce370a51fcb43";
-// Fixed 2026.10.9/SRI fixture: runtime-paths-CNOx8gw6 + node-sqlite-C2ThNhQ8
-// emit this exact Node -e script. Its no-op selector and memory probe join locally.
 const publishedProbeSha256 = "954fe0502bbd8beb9de99ca78dced72c87b9a8ebd6110dd62fc25ee19eeb61ce";
-// These root modules are outside the dist inventory. Bind their complete published
-// bytes separately; the same-named current helpers have different contracts.
 const publishedWorkerRoots = {
   "published-sqlite-probe": {
     relativePath: "node-sqlite.mjs",
@@ -61,6 +54,7 @@ const publishedProgressSha256 = "3f74e8b47c704a23722b1d6d444bfc189b15b36c88314a7
 const reviewedRevision = "7ef902d3b4126b2f1f5d58aaad3d1340b1e0315d";
 const publishedRevision = "8b18b5578f66eab1501cba4cef2310d88bfb9a41";
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const currentProbeSha256 = currentProbeDigest.sha256;
 const workerUrlDescriptors = Object.getOwnPropertyDescriptors(URL.prototype);
 const workerSearchParamsDescriptors = Object.getOwnPropertyDescriptors(URLSearchParams.prototype);
 const nativeArraySpecies = Object.getOwnPropertyDescriptor(Array, Symbol.species);
@@ -104,8 +98,6 @@ function inertNativeSlots(value) {
 }
 
 function workerEntrySnapshot(entry) {
-  // Native URL detection reads inherited properties before consuming execArgv.
-  // Only inert built-in URL inputs can bind a pre-construction launch snapshot.
   const hooks = ["href", "protocol", "auth", "path", Symbol.toPrimitive];
   if (
     hooks.some(
@@ -127,8 +119,6 @@ function workerEntrySnapshot(entry) {
     return undefined;
   }
   try {
-    // URL serialization can consult the exposed searchParams object when dirty.
-    // Inspect its descriptors before allowing native serialization to touch it.
     const params = Reflect.apply(workerUrlDescriptors.searchParams.get, entry, []);
     if (
       Object.getPrototypeOf(params) !== URLSearchParams.prototype ||
@@ -143,10 +133,6 @@ function workerEntrySnapshot(entry) {
   }
 }
 
-// Snapshot metadata without invoking getters or Proxy traps. Unsupported shapes
-// remain ordinary unqualified launches with their original native arguments.
-// Child-process normalization spreads options, ignoring non-enumerable fields;
-// Worker options retain their separate own-data contract.
 function plainData(value, enumerableOnly = false) {
   if (!value || typeof value !== "object" || types.isProxy(value)) {
     return undefined;
@@ -195,8 +181,6 @@ function workerOptionsData(options) {
   if (!data) {
     return undefined;
   }
-  // Worker reads these properties directly, including non-enumerable inherited
-  // values. Refuse hooks that could change argv before native initialization.
   const prototype = Object.getPrototypeOf(options);
   const nativeKeys = [
     "execArgv",
@@ -284,8 +268,6 @@ function sqliteHeartbeatLaunch(fact) {
 }
 
 function heartbeatWorkerData(options) {
-  // V8 clones enumerable own values in order. A nested getter could change the
-  // engine selection before it is cloned, despite an earlier shallow snapshot.
   const fields = (value, allowed) => {
     const data = plainData(value, true);
     return data && Object.keys(data).every((key) => allowed.includes(key)) ? data : undefined;
@@ -390,8 +372,6 @@ function heartbeatWorkerData(options) {
   ) {
     return undefined;
   }
-  // Node's SafeArrayIterator bypasses public iterator hooks, but still consumes
-  // the original array's length and indices before serializing workerData.
   const transfers = Object.getOwnPropertyDescriptors(options.transferList);
   if (
     Reflect.ownKeys(transfers).length !== 3 ||
@@ -401,7 +381,6 @@ function heartbeatWorkerData(options) {
   ) {
     return undefined;
   }
-  // Retain mode/clone facts only; process identity and environment values are private.
   return fact;
 }
 
@@ -417,8 +396,6 @@ function childLaunchSnapshot(argv, options, synchronous = false) {
           Object.getOwnPropertyDescriptor(Array, Symbol.species)?.get === nativeArraySpecies?.get));
     const data = plainData(options, true);
     const env = data && plainData(data.env);
-    // Node slices argv, spreads options, then coerces cwd before reading env.
-    // Copy inert launch facts now; getters must never become safe after consumption.
     const scalarKeys = [
       "cwd",
       "argv0",
@@ -433,8 +410,6 @@ function childLaunchSnapshot(argv, options, synchronous = false) {
       "encoding",
       "serialization",
     ];
-    // Async spawn ignores maxBuffer; Execa retains a per-stream array here.
-    // Only spawnSync consumes it, so do not inspect async nested values.
     if (synchronous) {
       scalarKeys.push("maxBuffer");
     }
@@ -507,8 +482,6 @@ function physicalAncestors(target) {
   if (typeof target !== "string" || !path.isAbsolute(target) || path.resolve(target) !== target) {
     return false;
   }
-  // Reject an external hop even if a later symlink returns inside the cache.
-  // Missing descendants may be created by the published maintenance owner.
   for (let current = target; ; current = path.dirname(current)) {
     try {
       const stat = fs.lstatSync(current);
@@ -577,8 +550,6 @@ function publishedEnvironment(options, spec, progress = false) {
 }
 
 function isHeartbeatPackageRoot(root, spec) {
-  // prepareStagedPackageInstall owns this npm prefix beneath the task's global
-  // root. A foreign identical entry is not an admitted source of shared chunks.
   return (
     typeof root === "string" &&
     typeof spec.root === "string" &&
@@ -593,8 +564,6 @@ if (specPath) {
   try {
     install(JSON.parse(fs.readFileSync(specPath, "utf8")));
   } catch (error) {
-    // Missing startup evidence fails the external reader. A bad preload must
-    // not replace the installed CLI's own behavior or failure diagnostics.
     try {
       fs.writeSync(
         2,
@@ -668,7 +637,6 @@ function install(spec) {
         }
       }
     } catch (error) {
-      // Reporting failure cannot replace a native return, callback or exception.
       try {
         fs.writeSync(
           2,
@@ -780,8 +748,6 @@ function install(spec) {
               entry.identity !== undefined &&
               entry.identity === facts.identity),
         );
-      // Keep the persisted intent until native completion. Only the exact tail
-      // can be removed; reentrant getters/events retain their complete pair.
       if (
         scope &&
         !relevant(intent.before) &&
@@ -805,8 +771,6 @@ function install(spec) {
         }
       });
       const intent = beginSqlite(location);
-      // Native code reads option getters once. Observe only after forwarding the
-      // original arguments, receiver and exception; do not inspect options here.
       let result;
       try {
         result = Reflect.construct(target, args, newTarget);
@@ -899,7 +863,6 @@ function install(spec) {
     }
     let entry = path.resolve(process.argv[1]);
     if (entry === spec.bin) {
-      // The installed CLI enters through this one journal-bound npm launcher.
       entry = fs.realpathSync(entry);
       assert.equal(
         entry,
@@ -914,8 +877,6 @@ function install(spec) {
     if (!isHeartbeatPackageRoot(root, spec)) {
       return;
     }
-    // npm lifecycle children inherit this preload, including extensionless
-    // entries. Only application mains can qualify the inventoried package.
     const relativeEntry = path.relative(root, entry);
     if (relativeEntry !== "openclaw.mjs" && !relativeEntry.startsWith(`dist${path.sep}`)) {
       return;
@@ -924,8 +885,6 @@ function install(spec) {
     const facts = heartbeatFacts(root);
     const file = heartbeatReceipt(facts);
     if (!fs.existsSync(file)) {
-      // Qualify before any product code or Worker starts. Activation renames
-      // the same physical package; its receipt follows identity, not a path.
       const actual = readWorkerCellPackageIdentity(root);
       const inventorySha256 = digest(JSON.stringify(actual.files));
       const contract = spec.heartbeatWorkers.find(
@@ -963,8 +922,6 @@ function install(spec) {
         fs.closeSync(receiptFd);
       }
       try {
-        // A hard link publishes only completed bytes. A racing preload reads
-        // and validates the completed same-identity receipt; it never overwrites.
         try {
           fs.linkSync(temporary, file);
         } catch (error) {
@@ -1047,8 +1004,6 @@ function install(spec) {
   };
   const observedWorker = new Proxy(original.Worker, {
     construct(target, args, newTarget) {
-      // Native construction can invoke workerData clone getters after consuming
-      // loader flags. Capture inert descriptors first; forward original inputs.
       const entry = workerEntrySnapshot(args[0]);
       const options = workerOptionsData(args[1]);
       const launch = entry === undefined ? undefined : isolatedWorkerLaunch(options);
@@ -1120,8 +1075,6 @@ function install(spec) {
   let spawnId = 0;
   const nativeOperation = (command, argv, data) => {
     const env = data?.env;
-    // Node's sole --version operation returns in native initialization, before
-    // JS or preloads. An explicit empty environment excludes native loaders too.
     return !process.versions.bun &&
       command === process.execPath &&
       argv?.length === 1 &&
@@ -1140,8 +1093,6 @@ function install(spec) {
     try {
       result = Reflect.apply(original.spawnSync, this, args);
     } catch (error) {
-      // Node can throw while decoding output after the child already ran.
-      // Preserve that exact exception; it proves neither no-start nor settlement.
       fail("Synchronous spawn threw; native completion is unknown", "spawn-sync");
       throw error;
     }
@@ -1152,8 +1103,6 @@ function install(spec) {
       const command = args[0];
       assert.equal(typeof command, "string");
       const { argv } = launch;
-      // The PID becomes available only on return. This timestamp records the
-      // invocation bound, not an invented native start/async exit event.
       report("spawn", {
         api: "spawnSync",
         spawnId: id,
@@ -1258,8 +1207,6 @@ function install(spec) {
       return undefined;
     }
     const root = values[0].slice(0, -relativePath.length - 1);
-    // Snapshot children retain ordinary startup/lifetime coverage. Only an
-    // admitted installed root may supply the missing-startup qualification.
     if (!isHeartbeatPackageRoot(root, spec)) {
       return undefined;
     }
@@ -1293,8 +1240,6 @@ function install(spec) {
     const launch = childLaunchSnapshot(args[1], args[2]);
     let directoryWatch;
     let retainedRuntime;
-    // Registration is owned by the spawning process, not the retained child.
-    // Capture it before native launch; never initialize the product registry.
     observe("directory-watch-custody", () => {
       if (args[0] === process.execPath) {
         retainedRuntime = captureRetainedDirectoryWatchRuntime(launch, qualifiedApplication, spec);
@@ -1310,8 +1255,6 @@ function install(spec) {
       const id = spawnId++;
       const pid = child.pid ?? null;
       let spawned = false;
-      // Failed starts have no PID. Bind closure to this attempt, and observe
-      // success without an error listener that would swallow native failures.
       child.once("spawn", () => {
         spawned = true;
       });
@@ -1330,8 +1273,6 @@ function install(spec) {
         retainedRuntime,
         nativeOperation: nativeOperation(args[0], argv, launch.options),
       });
-      // Native exit owns process lifetime. Parent-side IPC disconnect can omit
-      // aggregate close; selected finalizer output still requires close and EOF.
       child.once("exit", (code, signal) =>
         report("spawn-exit", { spawnId: id, child: pid, spawned, code, signal }),
       );
@@ -1374,8 +1315,6 @@ function install(spec) {
   });
 }
 
-// A single source-qualified builtin leaf may lack the ambient preload. Reject
-// unexpected emitted edges before any installed cell; never follow a new graph.
 export function readInstalledTerminalHasher(root, identity, capture) {
   const file = path.join(root, hasherRelativePath);
   const stat = fs.lstatSync(file);
@@ -1393,7 +1332,6 @@ export function readInstalledTerminalHasher(root, identity, capture) {
       imports.push(name);
       return "";
     })
-    // The emitted worker ends with this inert ESM marker, not a loader edge.
     .replace(/\nexport \{\};\n$/u, "\n");
   assert.deepEqual(
     imports.toSorted((a, b) => a.localeCompare(b)),
@@ -1410,9 +1348,6 @@ export function readInstalledTerminalEvents(directory, spec = {}) {
   return readObservation(directory, spec).rows;
 }
 
-// This state-capable worker deliberately has no ambient preload. Its selected
-// Linux/Node SQLite closure has no escaping subprocess; native exit joins any
-// nested Workers. Package bytes alone never exempt an in-window predecessor.
 export function readInstalledTerminalHeartbeat(root, identity) {
   const file = path.join(root, heartbeatRelativePath);
   const stat = fs.lstatSync(file);
@@ -1433,9 +1368,6 @@ export function readInstalledTerminalHeartbeat(root, identity) {
   };
 }
 
-// These are reviewed Linux/Node owners, not a filename permitlist. SQLite's
-// finite session handlers join synchronous snapshot descendants; current --check
-// initializes only bookkeeping/lazy owners, including the empty disk-budget pool.
 export function readInstalledTerminalClosedEntries(root, identity, historical = false) {
   if (historical) {
     assert.equal(identity.buildInfo.commit, publishedRevision);
@@ -1499,12 +1431,8 @@ function readIsolates(directory) {
   return { files, isolates };
 }
 
-// Call only after the command owner joins. ESRCH proves current absence, not an
-// exit code or an earlier death; the reader keeps these processes' full traces.
 export function captureInstalledTerminalProcessAbsence(directory) {
   assert.equal(process.platform, "linux");
-  // Receipts must share the observed Node processes' monotonic clock;
-  // Bun's process-origin timer cannot bound those events.
   assert.equal(
     process.versions.bun,
     undefined,
@@ -1554,9 +1482,6 @@ export function captureInstalledTerminalProcessAbsence(directory) {
   });
 }
 
-// A native shell has no preload startup. Combine recorded spawn edges with
-// startup PPIDs so its observed Node descendants keep their real ancestry.
-// This classification does not replace the separate lifetime/coverage gates.
 export function installedTerminalDescendants(rows, root) {
   const found = new Set([root]);
   for (let changed = true; changed;) {
@@ -1747,8 +1672,6 @@ function readObservation(directory, spec = {}) {
         : threadEnd(owner, next);
     const before = handoff && BigInt(end.time) < BigInt(handoff.time);
     assert(before || candidate.has(created.pid), "Enclosing native bound spans predecessor window");
-    // Node disables JS callbacks before recursively joining Workers at teardown.
-    // A recorded enclosing native exit is an upper bound, never the child's exit code.
     const subtree = new Set([created.childThread]);
     for (let changed = true; changed;) {
       changed = false;
@@ -1879,8 +1802,6 @@ function readObservation(directory, spec = {}) {
     if (row.event === "spawn" && row.nodeChild && row.child !== null) {
       assert(row.argv !== null, "Node child argv observation is unqualified");
       if (directoryWatches.has(row)) {
-        // This finite helper has no JS preload. Its native exit or post-join
-        // ESRCH bound proves teardown only; it never enters fullTraceProcesses.
         heartbeatCoverage.set(row, directoryWatches.get(row));
       }
       const ownerStarts = startups.filter(
@@ -1970,9 +1891,6 @@ function readObservation(directory, spec = {}) {
         typeof row.argv[1] === "string" &&
         Buffer.byteLength(row.argv[1]) <= 64 * 1024 &&
         digest(row.argv[1]) === publishedProbeSha256;
-      // The published I/O monitor reads directory metadata only and joins its
-      // cancellation. SIGKILL bounds that exact script, not a successful result
-      // or a general missing-preload child.
       const boundProgress =
         publishedParent(entry, row) &&
         entry.role === "published-copy-progress" &&
@@ -2153,8 +2071,6 @@ function readObservation(directory, spec = {}) {
     }
     const { pid, thread } = isolate[0];
     if (thread === 0) {
-      // SIGKILL cannot run the child's JS exit hook. Reuse the direct native
-      // lifetime validated above; later absence is not this settlement fact.
       const created = rows.filter((row) => row.event === "spawn" && row.child === pid);
       assert.equal(created.length, 1, "Observer isolate has no unique process creation");
       const end = requireUniqueExit(created[0], nativeExits(created[0]));
@@ -2167,8 +2083,6 @@ function readObservation(directory, spec = {}) {
       fullTraceProcesses.add(pid);
       continue;
     }
-    // Native teardown can suppress the isolate's JS exit hook. Every creation
-    // above already has a direct exit or qualified enclosing native bound.
     assert(
       thread !== 0 &&
         rows.some((row) => row.event === "thread" && row.pid === pid && row.childThread === thread),
@@ -2187,10 +2101,7 @@ function readObservation(directory, spec = {}) {
         : created.length === 1
           ? [threadEnd(created[0])]
           : [];
-    // Native settlement excludes only this lifetime, never its descendants.
-    // Keep every ancestry edge even when its SQL history predates the handoff.
     const before = handoff && exits.length === 1 && BigInt(exits[0].time) < BigInt(handoff.time);
-    // Preserve every SQL record when settlement lacks the isolate's own hook.
     if (!fullTraceProcesses.has(pid) && (before || candidate.has(pid))) {
       excluded.set(files[index], before ? "settled-before-handoff" : "candidate-subtree");
     }
@@ -2231,8 +2142,6 @@ function locationFromEntry(entry) {
   return entry.startsWith("file:") ? fileURLToPath(new URL(entry)) : path.resolve(entry);
 }
 
-// This bounded header census diagnoses rejected traces; it never substitutes
-// for complete operation pairs, isolate coverage or the no-reopen oracle.
 function readIsolateCensus(directory, files) {
   const census = {
     diagnosticOnly: true,
@@ -2315,7 +2224,6 @@ function readIsolateCensus(directory, files) {
     census.status = "partial";
   }
   const bytes = Buffer.from(`${JSON.stringify(census, null, 2)}\n`);
-  // Bound even hostile diagnostic strings without claiming a partial census.
   if (bytes.length > 128 * 1024) {
     return Buffer.from(
       `${JSON.stringify({
@@ -2333,8 +2241,6 @@ function readIsolateCensus(directory, files) {
   return bytes;
 }
 
-// Export complete bounded evidence, not one artifact per Node isolate. The raw
-// files stay private; a failed export still leaves its census and exact error.
 export function publishInstalledTerminalEvidence(directory, summary) {
   const destination = path.join(directory, "export");
   const mode = installedRecoveryEvidenceMode(directory, true);
@@ -2357,8 +2263,6 @@ export function publishInstalledTerminalEvidence(directory, summary) {
   };
   const publish = (name, bytes, sources) => {
     assert(manifest.files.length < 94, "Evidence export exceeds 96 files including receipts");
-    // Reserve 1 MiB for the manifest/summary and native tar framing. The native
-    // 256-file/10-MiB cap remains authoritative, including outer phase reports.
     assert(manifest.bytes + bytes.length <= 7 * 1024 * 1024, "Evidence export exceeds 7 MiB");
     const fd = openInstalledRecoveryEvidence(path.join(destination, name));
     try {
@@ -2424,8 +2328,6 @@ export function publishInstalledTerminalEvidence(directory, summary) {
       );
       let selectedFiles = files;
       if (files.length > 256) {
-        // Preserve launch identities before coverage can reject them. This is
-        // diagnostic evidence only; exclusions still require the strict reader.
         const lifecycle = [];
         let lifecycleBytes = 0;
         let inputBytes = 0;
@@ -2479,7 +2381,6 @@ export function publishInstalledTerminalEvidence(directory, summary) {
                 events,
               })}\n`,
             );
-            // Leave space for a truthful footer even when the projection stops.
             assert(
               lifecycleBytes + line.length <= 4 * 1024 * 1024 - 4096,
               "Observer lifecycle evidence exceeds 4 MiB",

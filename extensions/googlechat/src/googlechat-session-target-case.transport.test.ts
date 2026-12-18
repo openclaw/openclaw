@@ -20,7 +20,6 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>();
   return {
     ...actual,
-    // Keep the real guarded fetch; only send it at the loopback origin.
     fetchWithSsrFGuard: async (...args: Parameters<typeof actual.fetchWithSsrFGuard>) => {
       const [params] = args;
       return await actual.fetchWithSsrFGuard({
@@ -91,7 +90,6 @@ describe("session-derived Google Chat delivery", () => {
         };
         setRuntimeConfigSnapshot(config);
 
-        // The session recorded its canonical destination on the inbound turn.
         await upsertSessionEntry({
           agentId: "main",
           env: process.env,
@@ -116,8 +114,6 @@ describe("session-derived Google Chat delivery", () => {
 
         requests.length = 0;
 
-        // The ambient surface is webchat; the destination exists only in the folded session
-        // key and in the session's stored delivery metadata.
         const tools = createOpenClawCodingTools({
           config,
           agentId: "main",
@@ -129,7 +125,6 @@ describe("session-derived Google Chat delivery", () => {
         const tool = tools.find((entry) => entry.name === "message");
         expect(tool, "message tool present in the harness tool list").toBeDefined();
 
-        // No explicit target: the tool must derive the destination from the session.
         const result = await tool!.execute("proof-1", {
           action: "send",
           message: "session-derived reply",

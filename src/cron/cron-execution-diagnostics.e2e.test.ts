@@ -24,7 +24,6 @@ import { readCronRunHistoryPageForTests } from "./run-history.test-support.js";
 import { CronService, type CronEvent } from "./service.js";
 import { createNoopLogger } from "./service.test-harness.js";
 import { cronStoreKey } from "./store/key.js";
-// Keep lazy execution imports outside cron's setup deadline.
 import "./isolated-agent/run-executor.runtime.js";
 
 vi.doUnmock("./isolated-agent/model-preflight.runtime.js");
@@ -164,7 +163,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
       let drained: Awaited<ReturnType<typeof abortAndDrainEmbeddedAgentRun>> | undefined;
       removeCronRunContinuationSessionIfIdleMock.mockImplementation(async (sessionKey) => {
         const sessionId = sessionKey.slice(sessionKey.lastIndexOf(":run:") + 5);
-        // Exercise the native deletion drain with a virtual deadline, without a paid provider.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
         try {
           const cleanup = abortAndDrainEmbeddedAgentRun({ sessionId, settleMs: 100 });
@@ -361,7 +359,6 @@ describe("cron execution diagnostics", { concurrent: false }, () => {
 
     const { finished, history, lastError } = await runCase("renamed mcp tool");
 
-    // The scheduler's failure alert and repair request read this error.
     expect(lastError).toBe(cause);
     expectOutcomes([finished, history], {
       status: "error",

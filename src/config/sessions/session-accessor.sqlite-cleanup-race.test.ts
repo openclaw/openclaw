@@ -57,7 +57,6 @@ const hooks = vi.hoisted(() => ({
   observe: undefined as ((sessionIds: string[]) => void) | undefined,
   publicationFailure: undefined as Error | undefined,
 }));
-// Mutate after the real Worker returns, before cleanup opens its final transaction.
 vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./session-accessor.sqlite-archive.js")>();
   return {
@@ -96,7 +95,6 @@ vi.mock("./session-accessor.sqlite-archive-store.js", async (importOriginal) => 
     },
   };
 });
-// Suites are sequential; each keeps its original directory lifetime and hook reset.
 let storePath: string;
 let tempDir: string;
 function setupCleanupSuite(
@@ -144,7 +142,6 @@ describe("cleanup races", () => {
       ...options,
       sessionKey: options.sessionKey ?? `agent:main:cleanup-race-${sessionId}`,
     };
-    // Automatic maintenance must not consume the explicit cleanup's archive hooks.
     replaceEntrySync(scope, { sessionId, updatedAt: now, ...entry });
     if (events) {
       await replaceTranscript(scope, events);
@@ -428,7 +425,6 @@ describe("generation cleanup races", () => {
     event: (id: string, index: number) => TranscriptEvent,
   ) {
     const scope = { sessionKey, storePath };
-    // Do not schedule maintenance against these deliberately old generations.
     for (const [index, sessionId] of ids.entries()) {
       replaceEntrySync(scope, { sessionId, updatedAt: index + 1 });
       await replaceTranscript({ ...scope, sessionId }, [event(sessionId, index)]);
@@ -497,7 +493,6 @@ describe("generation cleanup races", () => {
               : changed === "other history"
                 ? historicalIds.find((id) => id !== plannedId)!
                 : plannedId;
-        // Extraction has finished; the final transactional generation check has not run.
         mutation = write((database) => {
           const rowsChanged =
             changed === "new history"
@@ -597,7 +592,6 @@ describe("generation cleanup races", () => {
             )
             .run(changedJson, sessionId, originalJson);
           expect(Number(updated.changes)).toBe(1);
-          // This race must invalidate content even when generation metadata stays unchanged.
           expect(identities()).toEqual(before);
         });
       }
@@ -693,7 +687,6 @@ describe("cleanup reclamation", () => {
       try {
         await entered.promise;
         deletion = deleteLifecycle(deletionParams);
-        // Preparation observes the old row while the preceding lifecycle owner is held.
         await awaitGateBeforeSettlement(
           previous,
           deletion,
@@ -792,7 +785,6 @@ describe("cleanup reclamation", () => {
     );
     const eventJson = JSON.stringify(event);
     runSqliteImmediateTransactionSync(requireNativeSqliteDatabase(db.db), () => {
-      // The one-event replacement seeds seq 0; append without allocating 100k fixture objects.
       for (let index = 1; index < rows; index += 1) {
         insert.run(current.sessionId, index, eventJson, now - 600_000 + index);
       }

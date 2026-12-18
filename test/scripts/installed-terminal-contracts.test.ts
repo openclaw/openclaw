@@ -159,7 +159,6 @@ it("rejects a freshly self-certified application closure", () => {
 });
 
 it("binds finite initialization metadata and refuses foreign, changed or oversized candidates", () => {
-  // Keep both ancestor candidates inside this fixture, below the runner package scope.
   const parent = path.join(fs.realpathSync(dirs.make("installed-contract-metadata-")), "prefix");
   const root = path.join(parent, "app");
   fs.mkdirSync(path.join(root, "dist/infra"), { recursive: true });
@@ -256,8 +255,6 @@ function dependencyFixture() {
     ),
   };
   const load = async () => {
-    // The repository's bundled npm supplies real native placements and errors.
-    // This exercises the adapter, not the separate image npm-version admission.
     const npmRequire = createRequire(createRequire(import.meta.url).resolve("npm/package.json"));
     const Arborist = npmRequire("@npmcli/arborist");
     const tree = await new Arborist({ path: prefix, global: true, forceActual: true }).loadActual();

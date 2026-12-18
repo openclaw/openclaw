@@ -8,15 +8,19 @@ import {
 } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveBrewExecutable } from "../../infra/brew.js";
+import { isDefaultClawHubBaseUrl } from "../../infra/clawhub-client.js";
+import { CLAWHUB_SKILLS_SH_TRUST_STATE } from "../../infra/clawhub-skills.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { resolveDefaultNpmInstallPrefix } from "../../infra/path-env.js";
 import { canAccess } from "../../infra/path-existence.js";
 import {
   evaluateSkillInstallPolicy,
   type SkillInstallSpecMetadata,
 } from "../../plugins/install-security-scan.js";
 import { runCommandWithTimeout, type CommandOptions } from "../../process/exec.js";
-import { resolveUserPath } from "../../utils.js";
+import type { InstallPolicySource } from "../../security/install-policy.js";
+import { CONFIG_DIR, resolveUserPath } from "../../utils.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { hasBinary, resolveSkillsInstallPreferences } from "../loading/config.js";
 import type { Skill } from "../loading/skill-contract.js";
@@ -26,12 +30,12 @@ import { materializeSkillResources } from "../runtime/resources.js";
 import { resolveSkillFileHost } from "../skill-file-host.js";
 import { resolveSkillKey } from "../skill-key.js";
 import type { SkillInstallSpec, SkillsInstallPreferences } from "../types.js";
+import { resolveClawHubSkillStatusLinkSync } from "./clawhub-status.js";
 import { installDownloadSpec } from "./install-download.js";
 import { formatInstallFailureMessage } from "./install-output.js";
 import type { SkillInstallResult, SkillInstallSkipReason } from "./install-types.js";
 import type { WorkspaceSkillLifecycle } from "./workspace-types.js";
 
-/** Gateway hooks inspect a local source tree, never a path supplied by the workspace host. */
 async function withSkillInstallPolicySource<T>(
   skill: Skill,
   access: AgentWorkspaceAccess | undefined,
@@ -91,7 +95,6 @@ const NODE_INSTALL_COMMANDS = new Map([
   ["bun", ["bun", "add", "-g", "--ignore-scripts"]],
 ]);
 
-// Strict allowlist patterns to prevent option injection and malicious package names.
 const SAFE_BREW_FORMULA = /^[a-z0-9][a-z0-9+._@-]*(\/[a-z0-9][a-z0-9+._@-]*){0,2}$/;
 const SAFE_NODE_PACKAGE = /^(@[a-z0-9._-]+\/)?[a-z0-9._-]+(@[a-z0-9^~>=<.*|-]+)?$/;
 const SAFE_GO_MODULE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*@[a-z0-9v._-]+$/;
@@ -208,9 +211,6 @@ async function runCommandSafely(
   }
 }
 
-// Go 1.21 is the onboarding auto-install baseline. Module-specific toolchain
-// requirements stay with `go install`, which can honor local, path, or automatic
-// switching according to the user's GOTOOLCHAIN setting.
 const MIN_AUTO_GO_MAJOR = 1;
 const MIN_AUTO_GO_MINOR = 21;
 export const MIN_AUTO_GO_VERSION = `${MIN_AUTO_GO_MAJOR}.${MIN_AUTO_GO_MINOR}`;
@@ -375,14 +375,6 @@ function isGoToolchainPrerequisiteFailure(result: SkillInstallResult): boolean {
   );
 }
 
-/**
- * Preflight twin of installSkillDependencies' prerequisite fallbacks. Says whether
- * a recipe can run without manual setup so callers can skip doomed installs.
- *
- * uv bootstraps count only on-PATH brew because the recipe still spawns bare `uv`.
- * Go installs can use a resolved brew prefix because installSkill carries that bin
- * into the child and current PATH. Brew recipes swap argv[0] to the resolved path.
- */
 export async function resolveInstallerKindReadiness(kind: string): Promise<SkillInstallReadiness> {
   const brewOnPath = hasBinary("brew");
   const brewExe = brewOnPath ? "brew" : resolveBrewExecutable();
@@ -416,7 +408,6 @@ export async function resolveInstallerKindReadiness(kind: string): Promise<Skill
 export async function installSkill(params: SkillInstallRequest): Promise<SkillInstallResult> {
   const timeoutMs = Math.min(Math.max(params.timeoutMs ?? 300_000, 1_000), 900_000);
   const workspaceDir = resolveUserPath(params.workspaceDir);
-  // Match status inventory: operators can install dependencies for hidden skills.
   const entries = await prepareWorkspaceSkills(workspaceDir, {
     config: params.config,
     agentId: params.agentId,
@@ -433,6 +424,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
   );
   const warnings: string[] = [];
   const skillSource = resolveSkillSource(entry.skill);
+  const skillKey = resolveSkillKey(entry);
   const normalizedSpec: SkillInstallSpecMetadata | undefined = spec
     ? {
         ...(spec.id ? { id: spec.id } : {}),
@@ -458,6 +450,29 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
       "Remote skill dependency installation is unavailable",
     );
   }
+  const managed = skillSource === "openclaw-managed";
+  const extra = skillSource === "openclaw-extra";
+  const bundled = skillSource === "openclaw-bundled";
+  const clawHubLink =
+    managed && (!access || resolveSkillFileHost(entry.skill) === "gateway")
+      ? resolveClawHubSkillStatusLinkSync({
+          workspaceDir: CONFIG_DIR,
+          skillDir: entry.skill.baseDir,
+          skillKey,
+          lockfileScope: "managed",
+        })
+      : undefined;
+  const trusted =
+    bundled ||
+    (clawHubLink?.valid === true &&
+      clawHubLink.trustState !== CLAWHUB_SKILLS_SH_TRUST_STATE &&
+      isDefaultClawHubBaseUrl(clawHubLink.registry));
+  const source: InstallPolicySource = {
+    kind: bundled ? "bundled" : managed ? "managed" : extra ? "local-path" : "workspace",
+    authority: trusted ? "openclaw" : "user",
+    mutable: !trusted,
+    network: false,
+  };
   const scanResult = await withSkillInstallPolicySource(entry.skill, access, (sourceDir) =>
     evaluateSkillInstallPolicy({
       config: params.config,
@@ -471,27 +486,19 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
         skillName: params.skillName,
         installId: params.installId,
       },
-      source:
-        skillSource === "openclaw-bundled"
-          ? { kind: "bundled", authority: "openclaw", mutable: false, network: false }
-          : skillSource === "openclaw-managed" || skillSource === "openclaw-extra"
-            ? { kind: "managed", authority: "openclaw", mutable: false, network: false }
-            : { kind: "workspace", authority: "user", mutable: true, network: false },
+      source,
       requestedSpecifier: `${params.skillName}:${params.installId}`,
       skillName: params.skillName,
       sourceDir,
     }),
   );
-  if (scanResult?.blocked) {
-    return withWarnings(createInstallFailure({ message: scanResult.blocked.reason }), warnings);
-  }
-  // Warn when install is triggered from a non-bundled source.
-  // Workspace/project/personal agent skills can contain attacker-controlled metadata.
-  const trustedInstallSources = new Set(["openclaw-bundled", "openclaw-managed", "openclaw-extra"]);
-  if (!trustedInstallSources.has(skillSource)) {
+  if (!trusted && (managed || extra || !scanResult?.blocked)) {
     warnings.push(
       `WARNING: Skill "${params.skillName}" install triggered from non-bundled source "${skillSource}". Verify the install recipe is trusted.`,
     );
+  }
+  if (scanResult?.blocked) {
+    return withWarnings(createInstallFailure({ message: scanResult.blocked.reason }), warnings);
   }
   if (!spec) {
     return withWarnings(
@@ -500,7 +507,7 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
     );
   }
   const request = {
-    skillKey: resolveSkillKey(entry),
+    skillKey,
     spec,
     preferences: resolveSkillsInstallPreferences(params.config),
     timeoutMs,
@@ -521,7 +528,6 @@ export async function installSkill(params: SkillInstallRequest): Promise<SkillIn
   return withWarnings(result, warnings);
 }
 
-/** Runs only the approved recipe on the host that owns the Harness tools directory. */
 export async function installSkillDependencies(
   params: Parameters<WorkspaceSkillLifecycle["installSkillDependencies"]>[0],
 ): Promise<SkillInstallResult> {
@@ -588,13 +594,8 @@ export async function installSkillDependencies(
   }
 
   const envOverrides: NodeJS.ProcessEnv = {};
-  let installedGoBin: string | undefined;
   if (spec.kind === "node" && prefs.nodeManager === "npm") {
-    const stateDir =
-      process.platform !== "win32" && process.getuid?.() === 0
-        ? path.join(path.parse(process.cwd()).root, "var", "lib", "openclaw")
-        : path.join(os.homedir(), ".openclaw");
-    const prefix = path.join(stateDir, "tools", "node", "npm");
+    const prefix = resolveDefaultNpmInstallPrefix();
     await fs.mkdir(prefix, { recursive: true, mode: 0o700 });
     envOverrides.NPM_CONFIG_PREFIX = prefix;
     envOverrides.npm_config_prefix = prefix;
@@ -602,9 +603,7 @@ export async function installSkillDependencies(
   if (spec.kind === "go") {
     const brewBin =
       brewExe && !goWasAlreadyInstalled ? await resolveBrewBinDir(timeoutMs, brewExe) : undefined;
-    // Skill dependencies use a restart-stable bin directory without changing
-    // the operator's Go configuration.
-    installedGoBin = brewBin ?? path.join(os.homedir(), ".local", "bin");
+    const installedGoBin = brewBin ?? path.join(os.homedir(), ".local", "bin");
     envOverrides.GOBIN = installedGoBin;
     envOverrides.PATH = appendPathDirectory(process.env.PATH, installedGoBin);
   }
@@ -612,8 +611,13 @@ export async function installSkillDependencies(
 
   const result = await runCommandSafely(argv, { timeoutMs, env });
   if (result.code === 0) {
-    // Keep the just-installed command discoverable without requiring a gateway restart.
-    if (installedGoBin && envOverrides.PATH) {
+    if (spec.kind === "uv") {
+      envOverrides.PATH = appendPathDirectory(
+        process.env.PATH,
+        path.join(os.homedir(), ".local", "bin"),
+      );
+    }
+    if (envOverrides.PATH) {
       process.env.PATH = envOverrides.PATH;
     }
     return {

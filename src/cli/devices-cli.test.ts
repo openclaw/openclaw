@@ -9,7 +9,13 @@ import { registerDevicesCli } from "./devices-cli.js";
 import { ExpectedCliError } from "./expected-cli-error.js";
 
 const mocks = vi.hoisted(() => ({
-  runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn(), writeJson: vi.fn() },
+  runtime: {
+    log: vi.fn(),
+    error: vi.fn(),
+    exit: vi.fn(),
+    writeJson: vi.fn(),
+    writeStdout: vi.fn(),
+  },
   callGateway: vi.fn(),
   formatGatewayTransportErrorJson: vi.fn(),
   listDevicePairing: vi.fn(),
@@ -17,7 +23,8 @@ const mocks = vi.hoisted(() => ({
   summarizeDeviceTokens: vi.fn(),
 }));
 const { runtime, callGateway, listDevicePairing, approveDevicePairing } = mocks;
-vi.mock("../gateway/call.js", () => ({
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
   callGateway: mocks.callGateway,
   formatGatewayTransportErrorJson: mocks.formatGatewayTransportErrorJson,
   buildGatewayConnectionDetails: () => ({
@@ -420,7 +427,7 @@ describe("mutations", () => {
       scopes: ["operator.admin"],
     });
     expectText(
-      output(),
+      runtime.writeStdout.mock.calls.map(([text]) => text).join("\n"),
       [
         joinUrl,
         joinCommands.command,
@@ -430,6 +437,7 @@ describe("mutations", () => {
       ],
       ["opaque"],
     );
+    expect(runtime.log).not.toHaveBeenCalled();
   });
   it("returns JSON join commands unless Ctrl+C lands while the request is pending", async () => {
     callGateway.mockResolvedValueOnce({ joinUrl, ...joinCommands });

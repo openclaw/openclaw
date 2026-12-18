@@ -113,7 +113,6 @@ export function maybeRunCliInContainer(
   const invocationArgv = ["node", "openclaw", ...parsed.argv.slice(2)];
   if (
     getPrimaryCommand(invocationArgv) === "update" ||
-    // A shorthand is blocked even when malformed root options hide the rewritten primary.
     rewriteUpdateFlagArgv(invocationArgv) !== invocationArgv
   ) {
     throw new Error(
@@ -140,7 +139,6 @@ export function maybeRunCliInContainer(
   }
   const runningContainer = expectDefined(matches[0], "matches capture group 0");
   const containerArgs = parsed.argv.slice(2);
-  // Preserve proxy env only after loopback validation; localhost would point inside the container.
   const envFlag = runningContainer === "docker" ? "-e" : "--env";
   const proxyUrl = normalizeOptionalString(process.env.OPENCLAW_PROXY_URL);
   if (proxyUrl) {
@@ -161,16 +159,11 @@ export function maybeRunCliInContainer(
     ...containerArgs,
   ];
   const next = { ...process.env };
-  // Container-targeted CLI invocations should use the container's own profile
-  // and gateway auth/runtime state rather than inheriting host overrides.
   delete next.OPENCLAW_PROFILE;
   delete next.OPENCLAW_GATEWAY_PORT;
   delete next.OPENCLAW_GATEWAY_URL;
   delete next.OPENCLAW_GATEWAY_TOKEN;
   delete next.OPENCLAW_GATEWAY_PASSWORD;
-  // The child CLI should render container-aware follow-up commands via
-  // OPENCLAW_CONTAINER_HINT, but it should not treat itself as still
-  // container-targeted for validation/routing.
   next.OPENCLAW_CONTAINER = "";
   const result = spawnSync(runningContainer, execArgs, { stdio: "inherit", env: next });
   if (result.error) {

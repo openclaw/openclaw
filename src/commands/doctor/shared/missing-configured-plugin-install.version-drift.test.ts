@@ -51,9 +51,10 @@ vi.mock("../../../plugins/bundled-sources.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../plugins/bundled-sources.js")>()),
   resolveBundledPluginSources: () => new Map(),
 }));
-vi.mock("../../../plugins/update-capability-consent.js", () => ({
-  // The lower installer is stubbed; its staged artifact consent has separate owner tests.
+vi.mock("../../../plugins/update-capability-consent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../plugins/update-capability-consent.js")>()),
   preparePluginUpdateCapabilityConsent: () => ({
+    onPluginArtifactAccept: async () => {},
     onBeforePluginArtifactCommit: async () => {},
     acceptInstallRecord: <T extends PluginInstallRecord>(record: T): T => record,
   }),

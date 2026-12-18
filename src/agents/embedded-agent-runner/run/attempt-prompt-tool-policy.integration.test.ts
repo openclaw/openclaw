@@ -16,6 +16,8 @@ import {
   streamMocks,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { createClientToolDefinition, createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { bindToolPolicyNames } from "../../tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../../tool-operation-scope.js";
 import {
   applyToolSearchCatalog,
   clearToolSearchCatalog,
@@ -63,6 +65,38 @@ describe("prompt tool policy with the session registry", () => {
       content: [{ type: "text", text: "This route cannot send messages" }],
       details: { gated: true },
     });
+  });
+
+  it("retains the pinned direct definition but not the unrestricted executor after a prompt cap", async () => {
+    const source = bindToolPolicyNames(createStubTool("test_list"), ["test_list", "test_snapshot"]);
+    source.execute = async () => ({
+      content: [],
+      details: {
+        list: isToolOperationAdmitted("test_list"),
+        snapshot: isToolOperationAdmitted("test_snapshot"),
+      },
+    });
+    const tools = [source];
+    const { session } = await createTestSession({ customTools: tools });
+    const policy = createPromptBuildToolPolicy({
+      session,
+      effectiveTools: tools,
+      uncompactedEffectiveTools: tools,
+      tools,
+      codeModeControlsEnabled: false,
+    });
+    for (const id of ["test_snapshot", "test_list"]) {
+      policy.apply([id]);
+      const listed = expectDefined(
+        session.agent.state.tools.find((tool) => tool.name === source.name),
+        "stable direct definition",
+      );
+      expect(projectAgentToolDefinition(listed)).toEqual(projectAgentToolDefinition(source));
+      expect((await listed.execute("pinned", {})).details).toEqual({
+        list: id === "test_list",
+        snapshot: id === "test_snapshot",
+      });
+    }
   });
 
   it.each([

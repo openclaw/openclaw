@@ -82,6 +82,7 @@ export type WorkerProviderLifecycleInputOptions = {
     >;
     assertCurrent: () => void;
     signal?: AbortSignal;
+    onDisconnect?: () => Promise<void>;
   }) => Promise<void>;
   bindPreparedWorkspace?: (params: {
     environmentId: string;

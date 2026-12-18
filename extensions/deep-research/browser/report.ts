@@ -22,7 +22,6 @@ export type ReportSegment =
   | { text: string; sourceId?: undefined }
   | { text: string; sourceId: string; startByte: number };
 
-/** Text-only semantic rendering: no HTML, image, preview or privileged URL retrieval. */
 function reportSegments(
   job: Pick<ResearchView, "report" | "citations" | "sources">,
 ): Array<ReportSegment> {
@@ -47,15 +46,12 @@ function reportSegments(
         { text, sourceId: citation.sourceId, startByte: citation.startByte },
       );
       offset = citation.endByte;
-    } catch {
-      /* An invalid range remains ordinary report text. */
-    }
+    } catch {}
   }
   segments.push({ text: decoder.decode(bytes.slice(offset)) });
   return segments;
 }
 
-/** Headings are presentation only; citation offsets always refer to the original report bytes. */
 export function reportBlocks(job: Pick<ResearchView, "report" | "citations" | "sources">) {
   const lines: Array<Array<ReportSegment>> = [[]];
   for (const segment of reportSegments(job)) {

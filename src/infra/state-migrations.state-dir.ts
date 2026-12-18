@@ -41,7 +41,6 @@ function lstatIfPresent(filePath: string): fs.Stats | null {
 
 function resolveProfileWorkspaceIdentity(workspace: string): string {
   try {
-    // Config can own a workspace before it exists, including through dangling aliases.
     const resolved = resolvePathPrefixSync(workspace);
     const canonicalPath = path.join(resolved.existingPath, ...resolved.unresolvedSegments);
     if (
@@ -113,8 +112,6 @@ export function resolvePendingLegacyProfileWorkspaceMigrationPaths(params: {
   homedir?: () => string;
 }): { source: string; target: string } | undefined {
   const paths = resolveLegacyProfileWorkspaceMigrationPaths(params);
-  // An occupied target remains pending owner work: execution refuses it, so the
-  // read-only plan must retain both endpoints instead of silently omitting it.
   return paths && lstatIfPresent(paths.source) ? paths : undefined;
 }
 
@@ -180,7 +177,6 @@ export function migrateLegacyProfileWorkspace(params: {
   }
 }
 
-/** Default relocation names remain useful for locating retained pre-migration evidence. */
 export function resolveLegacyStateDirMigrationCandidates(params: {
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
@@ -251,7 +247,6 @@ type StateDirMigrationParams = {
   homedir?: () => string;
 };
 
-/** Reserve the once-only migration while its caller transfers maintenance custody. */
 export function prepareLegacyStateDirMigration(params: StateDirMigrationParams) {
   if (autoMigrateStateDirChecked) {
     return undefined;
@@ -314,8 +309,6 @@ function migrateLegacyStateDirRoot(params: StateDirMigrationParams): StateDirMig
   renameLegacyPath(source, target, "directory");
   clearPluginMetadataLifecycleCaches();
   changes.push(`State dir: ${source} → ${target}`);
-  // Configured absolute/tilde locators are not rewritten by the directory owner.
-  // Keep their preserved credential bytes recoverable without restoring a legacy alias.
   const movedOAuthDirs = new Set(
     sidecarPaths
       .filter((file) => isPathInside(source, file))
@@ -331,7 +324,6 @@ function migrateLegacyStateDirRoot(params: StateDirMigrationParams): StateDirMig
   return result();
 }
 
-/** Read-only: whether {@link renameLegacyConfigFile} would rename `clawdbot.json`. */
 export function hasPendingLegacyConfigFileRename(stateDir: string): boolean {
   return (
     Boolean(lstatIfPresent(path.join(stateDir, "clawdbot.json"))) &&

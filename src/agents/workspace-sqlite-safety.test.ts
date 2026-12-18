@@ -43,8 +43,6 @@ afterEach(async () => {
 function deleteWorkspaceAttestation(workspaceDir: string): void {
   const key = resolveWorkspaceStateIdentity(workspaceDir).workspaceKey;
   const db = openOpenClawStateDatabase().db;
-  // Mirrors the pre-v13 attestation-row delete: clearing the merged columns
-  // must also drop the generated hashes the old FK cascade removed.
   db.prepare(
     `UPDATE workspace_setup_state
         SET attested_at_ms = NULL, attestation_updated_at_ms = NULL

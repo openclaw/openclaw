@@ -60,7 +60,11 @@ The proxy's destination trust and exported subprocess CA bundle exclude the emSi
 
 Upstream connections honor the Gateway's `HTTPS_PROXY` and `HTTP_PROXY` environment settings and `NO_PROXY` exclusions, including loopback destinations, using the same routing rules as Gateway outbound traffic. This also applies to `bypassHosts` tunnels and permitted loopback HTTP requests: without a matching `NO_PROXY` exclusion, a loopback HTTP target is forwarded to `HTTP_PROXY`, where its address refers to the upstream proxy's loopback interface. HTTPS destinations use CONNECT through the upstream proxy, keeping substituted secrets inside destination TLS. Destination allowlists and secret bindings still apply to the destination, not the proxy hop. With no proxy environment configured, connections remain direct. Restart the Gateway after changing its proxy environment.
 
-Each secret must also name the exact HTTPS hosts where substitution is allowed. Hostnames are stored lowercase in ASCII/punycode form and matched exactly; wildcards, suffix matching, and ports are not supported. A secret with no allowed hosts is never substituted. Bind a host without replacing the stored value:
+Each secret must also name the exact HTTPS hosts where substitution is allowed. Hostnames are stored lowercase in ASCII/punycode form and matched exactly; wildcards, suffix matching, and ports are not supported. A secret with no allowed hosts is never substituted.
+
+In **Settings → Secrets**, open the protected entry’s action menu and choose **Edit allowed hosts**. Save an empty list to remove every binding without replacing the value. If another administrator changes the entry, reopen the editor to review the current hosts before saving.
+
+To bind a host from the CLI without replacing the stored value:
 
 ```bash
 openclaw secrets store set OPENAI_API_KEY --allow-host api.openai.com
@@ -106,10 +110,12 @@ Equivalent config:
 
 When enabled, OpenClaw adds these values to non-durable Gateway-hosted exec environments:
 
-- `HTTPS_PROXY` and `HTTP_PROXY`, with per-process credentials embedded in the loopback proxy URL
+- `HTTPS_PROXY`, `HTTP_PROXY`, `https_proxy`, and `http_proxy`, all set to the same loopback proxy URL with per-process credentials
 - `NODE_USE_ENV_PROXY=1`, which makes supported Node.js global `fetch` clients honor `HTTP_PROXY` and `HTTPS_PROXY` without using `NODE_OPTIONS`
 - `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, and `GIT_SSL_CAINFO`, pointing at the Gateway's trusted certificate bundle
 - each team-store `secret` entry as an `oc-sent-v2...end` sentinel; `env` entries keep their existing behavior and precedence
+
+When Secret Egress is enabled, these managed settings replace inherited uppercase and lowercase proxy routes. Clients that prefer lowercase variables, such as curl and Python `requests`, therefore use the authenticated Gateway proxy instead of an inherited route. Requests to destinations excluded by the traffic policy, or plain-HTTP requests outside the literal-loopback exception described below, may be refused even if the inherited route previously allowed them. `NO_PROXY` and `no_proxy` remain unchanged; clients that honor those bypass settings still bypass the proxy and receive no secret substitution. With Secret Egress disabled, inherited proxy routes are unchanged.
 
 [Durable commands](/gateway/background-process#durable-processes) launch without
 these grants, sentinels, or proxy settings because grants end with the Gateway.

@@ -81,7 +81,6 @@ function captureMemoryRead(params: {
   };
 }
 
-/** Full planning rows stay with their consumer; only the actor owns current effect metadata. */
 export async function withGatewaySessionEntryReadOnly<T>(
   params: {
     cfg: OpenClawConfig;
@@ -126,7 +125,6 @@ export async function withGatewaySessionEntryReadOnly<T>(
   return consume(loaded, () => params.assertActive?.());
 }
 
-/** Retain the selected row and physical owner through asynchronous metadata preparation. */
 export async function retainGatewaySessionEntryReadOnly(
   sessionKey: string,
   agentId: string | undefined,
@@ -210,7 +208,6 @@ export async function retainGatewaySessionEntryReadOnly(
     unregister();
   };
   try {
-    // A caller that already selected a physical source retains that source without discovery.
     const selected =
       options.prepared ??
       (await loadGatewaySessionEntryReadOnlyInWorker({

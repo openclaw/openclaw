@@ -35,7 +35,6 @@ function input(content: string): MemoryIndexPreparationInput {
 const provenance = { originClass: "untrusted", sessionKind: "interactive", observedAt: 7 } as const;
 const summary = { hash: "fixture" } as SessionEntrySummary;
 
-/** A paged export whose lines are produced lazily, as the transcript worker delivers them. */
 function pagedExport(count: number, line: (index: number) => string, linesPerPage = 2048) {
   return async (stream: SessionEntryStream) => {
     for (let start = 0; start < count; start += linesPerPage) {
@@ -52,7 +51,6 @@ function pagedExport(count: number, line: (index: number) => string, linesPerPag
   };
 }
 
-/** Pages a whole-document fixture so the whole-document owner can serve as an oracle. */
 function exportOf(source: MemoryIndexPreparationInput, linesPerPage = 97) {
   const lines = source.content.split("\n");
   source.entry.lineMap ??= lines.map((_, index) => index + 1);
@@ -85,7 +83,6 @@ function prepareSession(
 }
 
 it("prepares an oversized high-cardinality transcript through the bounded production worker", async () => {
-  // Seven million short lines overflowed the original 512 MiB isolate before it returned a chunk.
   const count = 7_000_002;
   const prepared = await prepareSession(
     input(""),
@@ -155,7 +152,6 @@ it("returns no chunks for a transcript that disappeared", async () => {
 it("keeps Unicode, overlap and giant-line boundaries independent of transport frames", async () => {
   const source = input("HEAD \u{20000}" + "word \u{20000}".repeat(10_000) + " TAIL\nNext line");
   const streamed = await prepareSession(source, exportOf(source));
-  // The existing whole-document owner is an independent transport/framing oracle.
   expect({ contentHash: undefined, chunks: streamed!.chunks }).toEqual(
     prepareMemoryIndexChunks(source),
   );
@@ -166,7 +162,6 @@ it("keeps Unicode, overlap and giant-line boundaries independent of transport fr
   }
 });
 
-/** Frames a whole fixture the way the host hands export pages to the index worker. */
 function framedPages(source: MemoryIndexPreparationInput): Iterator<SessionIndexPage> {
   const lines = source.content.split("\n");
   return sessionIndexPages({

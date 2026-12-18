@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +16,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { diffConfigPaths } from "../gateway/config-diff.js";
 import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import {
   createGatewayModelRuntimeReload,
@@ -138,6 +138,67 @@ it("rejects descriptors captured before auth reload rebinds the retained plugin 
   plans.mockClear();
   expect((await read(after))?.[id]?.models[0]?.id).toBe("configured");
   expect(plans).toHaveBeenCalledOnce();
+});
+
+it("rebinds a retained generation only while its activation, metadata and environment still match", async () => {
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "custom", activation: { onConfigPaths: ["agents.defaults.fastModeDefault"] } }],
+  });
+  const ref = "custom/configured";
+  let config: OpenClawConfig = { agents: { defaults: { models: { [ref]: { alias: "old" } } } } };
+  fixture.mocks.configuredAgentIds = ["default"];
+  const load = fixture.mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+    (params) => params.reusableRegistry ?? createEmptyPluginRegistry(),
+  );
+  setRuntimeConfigSnapshot(config, config);
+  await refreshPreparedModelRuntimeSnapshots(config, {
+    gatewayLifecycle: true,
+    catalogMode: "static",
+    allowGatewaySubagentBinding: true,
+    pluginMetadataSnapshot: metadata,
+  });
+  const dispatch = async () => (await loadDispatch({ agentId: "default" }))!.pluginGeneration!;
+  const first = await dispatch();
+  const reload = async (alias: string, active: boolean, snapshot = metadata) => {
+    const next: OpenClawConfig = {
+      agents: {
+        defaults: {
+          models: { [ref]: { alias, streaming: true } },
+          typingIntervalSeconds: 3,
+          ...(active ? { fastModeDefault: true } : {}),
+        },
+      },
+    };
+    const { scope } = createGatewayModelRuntimeReload().prepare(
+      buildGatewayReloadPlan(diffConfigPaths(config, next)),
+      config,
+      next,
+    );
+    setRuntimeConfigSnapshot(next, next);
+    load.mockClear();
+    await refreshModelRuntimeAfterHotReload({
+      config: next,
+      ...scope,
+      pluginMetadataSnapshot: snapshot,
+    });
+    config = next;
+    const current = await dispatch();
+    expect(getPluginRuntimeLoadContextState(current.pluginRegistry!)?.rawConfig).toEqual(next);
+    return current;
+  };
+  expect(await reload("second", false)).toBe(first);
+  expect(load.mock.calls.every(([params]) => params.reusableRegistry)).toBe(true);
+  const activated = await reload("third", true);
+  expect(activated).not.toBe(first);
+  const replacement = createPluginMetadataSnapshotFixture();
+  const replaced = await reload("fourth", true, replacement);
+  expect(replaced.pluginRegistry).not.toBe(activated.pluginRegistry);
+  vi.stubEnv("OPENCLAW_TEST_GENERATION_CHANGE", "changed");
+  try {
+    expect(await reload("fifth", true, replacement)).not.toBe(replaced);
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 const { mocks } = fixture;

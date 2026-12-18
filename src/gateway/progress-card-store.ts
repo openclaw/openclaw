@@ -87,7 +87,6 @@ export const progressCardStore: ProgressCardStore = {
   async put(
     sessionKey: string,
     input: Parameters<typeof writeSessionProgressCard>[2] & {
-      // The storage owner checks authority inside its write transaction.
       assertCurrent?: () => void;
     },
     agentId?: string,
@@ -235,7 +234,6 @@ export const progressCardStore: ProgressCardStore = {
       });
       return "card" in result ? result : { card: null };
     };
-    // Reserve the existing FIFO before asynchronous filesystem qualification can reorder calls.
     return unsuffixed.agentId || unsuffixed.shared
       ? runOpenClawAgentWriteAdmission(
           { agentId: resolved.agentId, path: unsuffixed.path, env },

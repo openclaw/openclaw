@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
   GatewayErrorDetailCodes,
   errorShape,
@@ -66,20 +70,17 @@ import {
   startAgentOnboardingConversation,
   startTemplateDependencyConversation,
 } from "./agents-onboarding.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import {
+  captureCronCreatorSession,
+  prepareCronModelSelectionGuard,
+} from "./cron-input-validation.js";
 import { publishTemplateInstallEvent } from "./templates-add-conversation.js";
 import { captureTemplateAddReceipt, readTemplateAddReceipt } from "./templates-add-receipt.js";
 import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
-import { preparePersonalModelSelection } from "./users-model-account-access.js";
 import { assertValidParams, defineValidatedGatewayMethod } from "./validation.js";
 
 const log = createSubsystemLogger("gateway/templates-add");
 
-/**
- * What this Gateway's inventory says about each ClawHub plugin the Template references.
- * The first turn would otherwise spend a model round trip per plugin asking for the same
- * facts. Undefined leaves one lookup to the agent.
- */
 function declaredPluginStates(
   opening: TemplateSetupOpening,
   inventory: Awaited<ReturnType<typeof listManagedPlugins>>["plugins"] | undefined,
@@ -97,7 +98,6 @@ function declaredPluginStates(
     : undefined;
 }
 
-// One terminal record per request; never serialize request data or caught errors.
 function templateAddDiagnostic(operation: "plan" | "apply") {
   const correlationId = randomUUID();
   const started = performance.now();
@@ -122,18 +122,15 @@ function templateAddDiagnostic(operation: "plan" | "apply") {
   };
 }
 
-/** A Template that declares the reserved workspace-root CLAW.md; Add removed the new agent. */
 function isTemplateManifestConflict(error: unknown): error is TemplateAddMutationError {
   return error instanceof TemplateAddMutationError && error.code === "workspace_conflict";
 }
 
-/** One error-disclosure boundary for UI RPCs and the setup helper. */
 export function reportTemplateAddFailure(
   error: unknown,
   operation: "plan" | "apply",
   localSource?: "local" | "upload",
 ): string {
-  // Local project failures retain bounded diagnostics, never package content from caught errors.
   if (!localSource) {
     log.error(
       "templates.add." +
@@ -164,13 +161,10 @@ export function reportTemplateAddFailure(
     : "Could not add this Template. Review Gateway logs before retrying.";
 }
 
-/** Uses published picker facts, never new provider discovery during Add. */
 function preferredModelResolver(context: GatewayRequestHandlerOptions["context"]) {
   return (requested: string, targetAgentId: string) =>
     resolveTemplatePreferredModel(requested, async () => {
       const config = context.getRuntimeConfig();
-      // Chat Add has already admitted this agent and prepared its model owner.
-      // A reviewed preview has no new agent yet, so it uses the host's ambient view.
       const agentId = config.agents?.entries?.[targetAgentId]
         ? targetAgentId
         : resolveAmbientOwnerAgentId(config);
@@ -180,7 +174,6 @@ function preferredModelResolver(context: GatewayRequestHandlerOptions["context"]
     });
 }
 
-/** Shared request owner: callers retain their original administrator and lifetime. */
 export async function planTemplateAddForRequest(
   options: GatewayRequestHandlerOptions & {
     params: TemplatesAddPlanParams;
@@ -216,6 +209,9 @@ export async function planTemplateAddForRequest(
     deviceTimeZone: resolveReportedTimeZone(client?.connect.client?.timeZone),
     onStage: options.onStage,
     ...(params.agentId ? { agentId: params.agentId } : {}),
+    ...(client && !client.connect.scopes?.includes(ADMIN_SCOPE)
+      ? { prepareDependencies: false as const }
+      : {}),
     config,
     resolvePreferredModel: preferredModelResolver(context),
     sourceMcpServers: async () => {
@@ -239,7 +235,6 @@ export async function applyTemplateAddForRequest(
 ): Promise<GatewayTemplateAddApplyResult> {
   const { context, client, signal, sessionMutationCommitGuard, hasCurrentClientAuthority } =
     options;
-  // The handler option type also carries an open record; name the union so `mode` narrows.
   const params: TemplatesAddApplyParams = options.params;
   const deviceTimeZone = resolveReportedTimeZone(client?.connect.client?.timeZone);
   const configPath = resolveConfigPath();
@@ -301,7 +296,6 @@ export async function applyTemplateAddForRequest(
       );
     }
   };
-  // Asked for now, while the Template is fetched and written, so it is ready by the first turn.
   const pluginInventory =
     "mode" in params
       ? listManagedPlugins({ config: context.getRuntimeConfig(), cachedCatalogOnly: true }).then(
@@ -310,6 +304,7 @@ export async function applyTemplateAddForRequest(
         )
       : Promise.resolve(undefined);
   options.onStage?.("apply");
+  let greetingPending = false;
   const result = await withTemplateAddTimings(
     options.req.id,
     async () =>
@@ -335,8 +330,6 @@ export async function applyTemplateAddForRequest(
                   ),
                 );
               },
-              // Creation has finished: the first turn starts now, with its outcome, and
-              // nothing was installed here that needs an installer card in the chat.
               onAgentCreated: async (agent, opening, onModelRequested) => {
                 assertCurrent();
                 await measureTemplateAddStage(
@@ -350,7 +343,6 @@ export async function applyTemplateAddForRequest(
                       buildTemplateOpeningMessage(
                         opening,
                         agent,
-                        // Use the inventory only if it is already here; the greeting never waits for it.
                         declaredPluginStates(
                           opening,
                           await Promise.race([pluginInventory, Promise.resolve(undefined)]),
@@ -384,12 +376,13 @@ export async function applyTemplateAddForRequest(
               onAgentReady: async (agent) => {
                 assertCurrent();
                 publishProgress("agent-ready", agent);
-                await startAgentOnboardingConversation(
+                const opening = await startAgentOnboardingConversation(
                   options,
                   agent.agentId,
                   agent.sessionKey,
                   "template",
                 );
+                greetingPending = opening === "greeting-pending";
               },
               onSetupEvent: async (event) => {
                 assertCurrent();
@@ -453,8 +446,6 @@ export async function applyTemplateAddForRequest(
             return "applied";
           }
           const outcome = application.claimed ? await application.result : "unclaimed";
-          // Report publication before the caller rechecks authority: an already exposed
-          // ordinary agent must be retained even when installation authority expires.
           if (outcome !== "applied" && outcome !== "applied-restart-required") {
             throw new Error(
               `Template agent configuration was saved but its application to the active Gateway was not confirmed (${typeof outcome === "string" ? outcome : JSON.stringify(outcome)}); inspect config.get before retrying.`,
@@ -494,9 +485,9 @@ export async function applyTemplateAddForRequest(
           context.getRuntimeConfig,
           assertCurrent,
           async (job, cfg) => {
-            const personalSelection = await preparePersonalModelSelection(
+            const assertPersonalModelSelectionCurrent = await prepareCronModelSelectionGuard(
               { client, context, signal },
-              job.payload.kind === "agentTurn" ? job.payload.model : undefined,
+              job.payload,
             );
             const creator = await captureCronCreatorSession(
               job,
@@ -510,10 +501,7 @@ export async function applyTemplateAddForRequest(
               },
               cfg,
             );
-            return {
-              ...creator,
-              assertPersonalModelSelectionCurrent: () => personalSelection?.assertCurrent(),
-            };
+            return { ...creator, assertPersonalModelSelectionCurrent };
           },
         ),
         rollbackNewAgent: async (
@@ -555,7 +543,11 @@ export async function applyTemplateAddForRequest(
         },
       }),
   );
-  return result;
+  return greetingPending &&
+    result.status === "complete" &&
+    hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.TEMPLATE_GREETING_PENDING)
+    ? { ...result, greetingPending: true }
+    : result;
 }
 
 export const templatesAddHandlers: GatewayRequestHandlers = {
@@ -578,7 +570,6 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
       diagnostic(stage, "success", "kind" in params.source ? params.source.kind : "clawhub");
       respond(true, result);
     } catch (error) {
-      // A preview never mutates state; say so, or owner-routed CLIs report a possible partial Add.
       const noEffect = { details: { mutationAccepted: false } };
       if (
         error instanceof TemplatesDisabledError ||

@@ -15,7 +15,6 @@ export function sortPluginEntriesById<T extends PluginEntryIdentity>(entries: re
   return entries.toSorted(comparePluginEntryIdentity);
 }
 
-/** Sorts auto-detect candidates by priority, then stable plugin identity. */
 export function sortPluginEntriesForAutoDetect<T extends PluginAutoDetectEntry>(
   entries: readonly T[],
 ): T[] {

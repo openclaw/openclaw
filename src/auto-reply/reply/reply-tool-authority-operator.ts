@@ -6,7 +6,6 @@ const operatorAuthorityIdentities = resolveGlobalSingleton(
   () => ({ keys: new WeakMap<object, number>(), nextId: 1 }),
 );
 
-/** Compare original live owners without treating profile labels as authority. */
 export function resolveReplyOperatorAuthorityKey(
   authority: AdmittedRunOperatorAuthority | undefined,
 ): string {

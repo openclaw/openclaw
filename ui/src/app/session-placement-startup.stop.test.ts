@@ -395,7 +395,6 @@ describe("placement startup Retry", () => {
           session: { sessionId: "physical-startup-session", placement },
         }),
         "sessions.dispatch": async () => {
-          // The Gateway rejects redispatch once an existing placement is active.
           throw new GatewayRequestError({
             code: "INVALID_REQUEST",
             message: `session cannot dispatch from placement ${placement.state}`,
@@ -478,7 +477,13 @@ describe("placement startup Retry", () => {
         startup.retry(key);
         startup.retry(key);
         await vi.waitFor(() => {
-          if (released) {
+          if (state === "missing") {
+            expect(startup.get(key)).toMatchObject({
+              phase: "failed",
+              action: "retry",
+              initialTurn: { text: "fix the cloud task" },
+            });
+          } else if (released) {
             expect(startup.get(key)).toBeNull();
           } else {
             expect(startup.get(key)).toMatchObject({
@@ -495,7 +500,7 @@ describe("placement startup Retry", () => {
             : ["sessions.dispatch", "sessions.describe", ...(released ? ["chat.send"] : [])]),
         ]);
         if (state === "missing") {
-          expect(sessionStorage.length).toBe(0);
+          expect(sessionStorage.length).toBe(1);
         }
       },
     );
@@ -558,7 +563,6 @@ describe("placement startup Retry", () => {
 describe("placement startup reload", () => {
   beforeEach(() => {
     vi.spyOn(Math, "random").mockReturnValue(0);
-    // Each case represents a fresh document, including in-memory reload ownership.
     vi.stubGlobal("sessionStorage", createStorageMock());
   });
   afterEach(() => restoreMocksAndGlobals());
@@ -634,7 +638,7 @@ describe("placement startup reload", () => {
         expect(startup.get(sessionKey)).toMatchObject({
           phase: "failed",
           retryable: false,
-          error: "Recovery needs a reload. Unsaved starts will be lost.",
+          error: "Page not reloaded. Reloading would discard an unsaved session start.",
         });
       }
       startup.retry(key);
@@ -655,7 +659,6 @@ describe("placement startup reload", () => {
       ).toEqual(saved);
       expect(startup.hasPendingTurn(privateKey)).toBe(true);
 
-      // Credential replacement retires this input's authority; it cannot block the new owner.
       Object.assign(gateway, { connectionRevision: gateway.connectionRevision + 1 });
       vi.mocked(gateway.subscribe).mock.calls[0]?.[0](gateway.snapshot);
       expect(startup.get(privateKey)).toBeNull();

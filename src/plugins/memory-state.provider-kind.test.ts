@@ -1,4 +1,3 @@
-// Covers classifying the memory slot owner from owners this process already loaded.
 import { afterEach, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -28,7 +27,6 @@ function registryWith(pluginId: string, capability: MemoryPluginCapability) {
   return registry;
 }
 
-// A run-scoped registry without memory registrations is the cold context.
 function inColdRun<T>(run: () => T): T {
   return withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), run);
 }
@@ -41,10 +39,8 @@ afterEach(async () => {
 it("finds the configured native slot owner in the process registry from a cold run", () => {
   setActivePluginRegistry(registryWith("knowledge", nativeCapability));
 
-  // The run's own registry has no memory owner, so a registry-only check misses it.
   expect(inColdRun(() => getMemoryProviderRuntime())).toBeUndefined();
   expect(inColdRun(() => resolveLoadedMemoryProviderKind(knowledgeSlot))).toBe("native");
-  // A process owner answers only for the slot the config selects.
   expect(
     inColdRun(() => resolveLoadedMemoryProviderKind({ plugins: { slots: { memory: "other" } } })),
   ).toBeUndefined();

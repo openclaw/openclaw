@@ -1,4 +1,5 @@
-import { unlinkSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, onTestFinished } from "vitest";
@@ -29,9 +30,12 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
     const fixture = createCliRunnerPrepareFixture(prepareCliRunContext);
     onTestFinished(() => fixture.cleanup());
     const { dir, sessionTarget } = fixture.session;
+    const workspaceDir = join(dir, "workspace");
+    mkdirSync(workspaceDir);
     const { skillFilePath, snapshot } = createWeatherSkillFixture(dir, true);
     const config = {
-      agents: { defaults: { workspace: dir, skipBootstrap: true } },
+      agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
+      tools: { fs: { workspaceOnly: true } },
       plugins: { enabled: false },
     };
     setRuntimeConfigSnapshot(config);
@@ -48,7 +52,8 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
       config,
       agentId: "main",
       provider: "claude-cli",
-      cliToolAvailability: { native: [], openClaw: ["read"] },
+      workspaceDir,
+      cliToolAvailability: { native: [], openClaw: ["read", "write"] },
       skillsSnapshot: snapshot,
       sessionKey: sessionTarget.sessionKey,
     });
@@ -69,12 +74,30 @@ it.each(["plain", "missing", "file URL", "@ reference"])(
         : file === "@ reference"
           ? `@${skillFilePath}`
           : skillFilePath;
-    const response = await mcp.request(
-      mcp.runtime(),
-      mcp.toolCall("read", { path, optional: true }),
-      { token: capture.transportToken, captureKey },
-    );
-    expect(await mcp.json(response)).toMatchObject({
+    const call = async (name: string, args: Record<string, unknown>) =>
+      mcp.json(
+        await mcp.request(mcp.runtime(), mcp.toolCall(name, args), {
+          token: capture.transportToken,
+          captureKey,
+        }),
+      );
+    if (file === "plain") {
+      const sibling = join(dir, "skills", "other");
+      mkdirSync(sibling);
+      const unselected = join(sibling, "SKILL.md");
+      writeFileSync(unselected, "unselected");
+      const denied = {
+        result: {
+          isError: true,
+          content: [{ type: "text", text: expect.stringContaining("escapes sandbox root") }],
+        },
+      };
+      expect(await call("read", { path: unselected })).toMatchObject(denied);
+      expect(await call("write", { path: skillFilePath, content: "overwritten" })).toMatchObject(
+        denied,
+      );
+    }
+    expect(await call("read", { path, optional: true })).toMatchObject({
       result: {
         isError: false,
         content: [

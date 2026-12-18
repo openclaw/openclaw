@@ -1,4 +1,3 @@
-// Plugin Lifecycle Probe tests cover QA Lab plugin lifecycle evidence.
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -235,16 +234,12 @@ it("keeps fallback SIGKILL armed for ignored-stdio descendants", async ({
     parentClosed = new Promise<void>((resolve) => {
       child.once("close", () => resolve());
     });
-    // runCommand registered its exit listener before this observer, so the
-    // fallback is tested only after the product handled the parent's exit.
     const parentExited = new Promise<void>((resolve, reject) => {
       child.once("exit", () => resolve());
       child.once("error", reject);
     });
     void parentExited.catch(() => {});
     const settled = completed.then((error) => {
-      // The receipt and command exit use different channels. Publication is
-      // durable before sending ready, so a delayed receipt cannot lose the race.
       if (!existsSync(descendantPidPath) || !readFileSync(descendantPidPath, "utf8").trim()) {
         throw error instanceof Error
           ? error
@@ -254,7 +249,6 @@ it("keeps fallback SIGKILL armed for ignored-stdio descendants", async ({
     await withinTest(Promise.race([receipts.waitFor(descendantPidPath, "ready"), settled]), signal);
     descendantPid = Number(readFileSync(descendantPidPath, "utf8"));
 
-    // Readiness proves the descendant ignores SIGTERM before the timeout starts.
     await vi.advanceTimersByTimeAsync(500);
     await withinTest(
       awaitGateBeforeSettlement(parentExited, run, "Fixture parent did not exit during kill grace"),
@@ -272,7 +266,6 @@ it("keeps fallback SIGKILL armed for ignored-stdio descendants", async ({
       ? Number(readFileSync(descendantPidPath, "utf8"))
       : undefined;
     try {
-      // These existing timers own group cleanup even if readiness never arrived.
       await vi.advanceTimersByTimeAsync(500 + 100 + 100);
       await completed;
     } finally {

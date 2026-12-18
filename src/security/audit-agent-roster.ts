@@ -10,8 +10,6 @@ import type { SecurityAuditFinding } from "./audit.types.js";
 
 export function collectAgentRosterFindings(cfg: OpenClawConfig): SecurityAuditFinding[] {
   const agents = listAgentEntries(cfg);
-  // A missing roster is the supported pre-roster compatibility state and is
-  // materialized by config loading. An explicitly authored empty roster is invalid.
   if (agents.length === 0 && !hasAgentRosterProperty(cfg)) {
     return [];
   }
@@ -26,9 +24,6 @@ export function collectAgentRosterFindings(cfg: OpenClawConfig): SecurityAuditFi
     (agent) => asNullableRecord(agent)?.default === true,
   ).length;
   const explicitOwnership = cfg.agents?.ownership === "explicit";
-  // Mirror runtime default resolution: explicit fleets are ownerless by design,
-  // otherwise the roster is valid exactly when the canonical resolver finds an
-  // owner (sole agent or one raw legacy marker).
   const resolvable = explicitOwnership
     ? defaultCount === 0
     : tryResolveLegacyCompatibilityAgentId(cfg) !== undefined;

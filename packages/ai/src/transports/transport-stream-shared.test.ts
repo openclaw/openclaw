@@ -82,6 +82,17 @@ it("does not collect log-only failure labels when warnings are disabled", () => 
   expect(logWarn).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["before any response", {}, undefined],
+  ["after a response id", { responseId: "resp_fixture" }, { state: "unavailable" }],
+  ["after output", { content: [{ type: "text", text: "partial" }] }, { state: "unavailable" }],
+] as const)("marks failed-call usage %s", (_, response, report) => {
+  const output = Object.assign(createOpenAIResponsesAssistantOutput(model), response);
+  assignTransportErrorDetails(output, Object.assign(new Error("unavailable"), { status: 503 }));
+  expect(output.usage.usageReport).toEqual(report);
+  expect(output.usage.contextUsage).toEqual(report);
+});
+
 function captureError(run: () => unknown): Error & { errorCode?: string; errorBody?: string } {
   try {
     run();
@@ -92,35 +103,33 @@ function captureError(run: () => unknown): Error & { errorCode?: string; errorBo
 }
 
 it("repairs invalid escapes by preserving the backslash the model meant", () => {
-  // JS string is: {"command":"grep -E \d+ file"} — an unescaped regex backslash.
   expect(parseArguments('{"command":"grep -E \\d+ file"}', undefined, REPAIR)).toEqual({
     command: "grep -E \\d+ file",
   });
 });
 
-it.each([
-  null,
-  // Never turn a truncated command into a shorter executable command.
-  '{"command":"rm -rf /srv/app/tmp/bu',
-])("rejects non-object or malformed terminal input %# without exposing it", (value) => {
-  for (const options of [undefined, REPAIR]) {
-    const thrown = captureError(() => parseArguments(value, undefined, options));
-    const diagnostics = {
-      code: "malformed_tool_call_arguments",
-      argumentChars: value?.length ?? 0,
-      argumentHash: value === null ? "" : expect.stringMatching(/^[0-9a-z]+$/),
-      repairAttempted: options === REPAIR && typeof value === "string",
-    };
-    expect(thrown).toMatchObject({
-      message: "Provider completed tool call with malformed JSON arguments",
-      errorCode: "malformed_tool_call_arguments",
-    });
-    expect(thrown.cause).toEqual(diagnostics);
-    expect(JSON.parse(thrown.errorBody ?? "{}")).toEqual(diagnostics);
-    const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
-    expect(surfaced).not.toContain("rm -rf");
-  }
-});
+it.each([null, '{"command":"rm -rf /srv/app/tmp/bu'])(
+  "rejects non-object or malformed terminal input %# without exposing it",
+  (value) => {
+    for (const options of [undefined, REPAIR]) {
+      const thrown = captureError(() => parseArguments(value, undefined, options));
+      const diagnostics = {
+        code: "malformed_tool_call_arguments",
+        argumentChars: value?.length ?? 0,
+        argumentHash: value === null ? "" : expect.stringMatching(/^[0-9a-z]+$/),
+        repairAttempted: options === REPAIR && typeof value === "string",
+      };
+      expect(thrown).toMatchObject({
+        message: "Provider completed tool call with malformed JSON arguments",
+        errorCode: "malformed_tool_call_arguments",
+      });
+      expect(thrown.cause).toEqual(diagnostics);
+      expect(JSON.parse(thrown.errorBody ?? "{}")).toEqual(diagnostics);
+      const surfaced = `${String(thrown)}${JSON.stringify(thrown.cause ?? null)}${thrown.errorBody ?? ""}`;
+      expect(surfaced).not.toContain("rm -rf");
+    }
+  },
+);
 it("does not wait for unread response cancellation after the observer fails", async () => {
   const hookError = new Error("acceptance failed");
   const { promise: cancelStarted, resolve: markCancelStarted } = Promise.withResolvers<void>();
@@ -324,7 +333,6 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     await expect(stream.next()).resolves.toEqual({ done: false, value: "first" });
     now = 6;
     const second = stream.next();
-    // Let the upstream read reach admission without advancing the shared timer.
     await Promise.resolve();
     await Promise.resolve();
     let delivered = false;
@@ -336,7 +344,6 @@ describe("model stream cooperative scheduler", { concurrent: false }, () => {
     now = 25;
     await vi.runOnlyPendingTimersAsync();
     await expect(second).resolves.toEqual({ done: false, value: "second" });
-    // Waiting for the loop must not consume the newly available work budget.
     await expect(stream.next()).resolves.toEqual({ done: false, value: "third" });
     await stream.return(undefined);
   });
@@ -399,7 +406,6 @@ describe("SSE pending limits", () => {
               }
               return result;
             })();
-            // An incomplete delimiter counts toward the pending limit, as before.
             if (allowed < max || (allowed === max && ending)) {
               await expect(frames).rejects.toThrow("fixture limit");
             } else {

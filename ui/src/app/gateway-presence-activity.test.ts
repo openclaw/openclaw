@@ -34,7 +34,6 @@ function setup(visibility: DocumentVisibilityState = "visible") {
   const input = (type: string, trusted = true) => {
     const callback = added.mock.calls.find(([event]) => event === type)?.[1];
     if (typeof callback === "function") {
-      // jsdom cannot create trusted browser input; exercise the installed listener.
       callback.call(target, { isTrusted: trusted } as Event);
     }
   };

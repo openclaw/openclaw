@@ -16,11 +16,9 @@ import {
 import type { SqliteWorkerRequestCustodyDescriptor } from "./sqlite-worker-request-custody.js";
 
 export type SqliteWorkerOperationContext = {
-  /** Native source checks finish before the live authority cells are observed. */
   assertPhysicalSourceCurrent?: () => void;
   port: MessagePort;
   databaseAdmissionDeadlineAtMs?: number;
-  /** Present for broker-owned work; standalone admission owners keep their own lifetime. */
   requestCustody?: SqliteWorkerRequestCustodyDescriptor;
   executionAuthority?: SqliteWorkerExecutionAuthority;
   databaseIdentity?: SqliteWorkerRequest["databaseIdentity"];
@@ -38,7 +36,6 @@ export type NativeCommitReceipt = {
   facts: unknown;
 };
 
-// The private MessagePort already detached this receipt from its sender.
 function isNativeCommitReceipt(value: unknown): value is NativeCommitReceipt {
   return (
     isRecord(value) &&
@@ -60,7 +57,6 @@ function isNativeSettlementReceipt(
   );
 }
 
-// Keep the latest committed evidence for settlement if ordinary delivery fails.
 const nativeCommitReceipts = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteWorkerNativeCommitReceipts"),
   () =>
@@ -70,13 +66,11 @@ const nativeCommitReceipts = resolveGlobalSingleton(
     >(),
 );
 
-/** Native settlement is independent of whether delivery of the result succeeded. */
 export type SqliteWorkerOperationSettlement =
   | { kind: "completed" }
   | { kind: "not-entered"; error: unknown }
   | { kind: "unknown"; error: unknown; nativeStopped?: true };
 
-/** Private operation receipts describe completed work; they never grant write authority. */
 export type SqliteWorkerNativeSettlement =
   | { kind: "completed"; committed?: { facts: unknown } }
   | { kind: "unknown"; committed?: { facts: unknown } };
@@ -89,10 +83,8 @@ export type SqliteWorkerNativeSettlementOwner = {
   ): Extract<SqliteWorkerNativeSettlement, { kind: "completed" }>;
 };
 
-/** The broker resolves this only from the executing owner's settlement evidence. */
 export type RetainedWorkerTransactionAdmission = {
   readonly settled: Promise<SqliteWorkerOperationSettlement>;
-  /** Actual native retirement, including failed-close recovery after an unknown outcome. */
   readonly nativeStopped?: Promise<void>;
 };
 
@@ -101,14 +93,11 @@ function resolveSqliteWorkerFinishSettlement(
   committed: SqliteWorkerNativeSettlementOwner["committed"],
   outcome?: "not-entered",
 ): SqliteWorkerNativeSettlement | undefined {
-  // Only the broker proves dispatch never began. Preserve that no-effect outcome
-  // before publication observers mistake missing receipts for an unknown write.
   return (
     settlement ?? (outcome === "not-entered" && !committed ? { kind: "completed" } : undefined)
   );
 }
 
-/** Observe each finish after the previously installed handler, including failure. */
 export function observeSqliteWorkerAdmissionFinish(
   admission: { finish(outcome?: "not-entered"): void | Promise<void> },
   observer: () => void,
@@ -141,8 +130,6 @@ export function captureSqliteWorkerCommitReceipt(
   if (payloadBytes > SQLITE_WORKER_MAX_MESSAGE_BYTES) {
     return { kind: "oversized", serialized };
   }
-  // Keep the size and detached facts together so transport selection and native
-  // publication use one capture, even if the producer mutates its result later.
   return { kind: "inline", facts: structuredClone(facts), payloadBytes };
 }
 
@@ -195,7 +182,6 @@ function deferSqliteWorkerNativeCommitReceipt(
   }
 }
 
-/** The executing worker calls this only after its backend's native settlement check. */
 export function settleSqliteWorkerOperationContext(
   owner: SqliteWorkerOperationContext,
   kind: "completed" | "unknown",
@@ -205,7 +191,6 @@ export function settleSqliteWorkerOperationContext(
   }
   owner.settled = true;
   const retained = nativeCommitReceipts.get(owner);
-  // This private port is FIFO: settlement only carries facts not already posted successfully.
   const pending = retained?.delivered ? undefined : retained;
   owner.port.postMessage(
     {
@@ -218,19 +203,16 @@ export function settleSqliteWorkerOperationContext(
 }
 
 export type WorkerAdmissionScope = {
-  // Published SDK request helpers share these port/active carrier fields.
   port: MessagePort;
   owner: SqliteWorkerOperationContext;
   active: boolean;
+  schemaMaintenancePath?: string;
 };
-// Source brokers and built plugin backends can load separate module copies in
-// one Worker. Share the carrier, while each operation still owns its private port.
 export const currentSqliteWorkerOperationAdmission = resolveGlobalSingleton(
   Symbol.for("openclaw.sqliteWorkerOperationAdmission"),
   () => new AsyncLocalStorage<WorkerAdmissionScope>(),
 );
 
-/** Record facts only after the real transaction commits, before native settlement is announced. */
 export function deferSqliteWorkerCommitReceipt(
   database: DatabaseSync | PostgresSqlConnection,
   facts: unknown,
@@ -248,7 +230,6 @@ export function deferSqliteWorkerCommitReceipt(
   );
 }
 
-/** Reuse the capture that selected an inline transport; publication still belongs to COMMIT. */
 export function deferCapturedSqliteWorkerCommitReceipt(
   database: DatabaseSync | PostgresSqlConnection,
   captured: Extract<CapturedSqliteWorkerCommitReceipt, { kind: "inline" }>,
@@ -261,7 +242,6 @@ export function deferCapturedSqliteWorkerCommitReceipt(
   deferSqliteWorkerNativeCommitReceipt(scope.owner, database, captured, delivery);
 }
 
-/** A typed fenced write cannot commit without its destination owner's settlement evidence. */
 export function assertSqliteWorkerCommitReceiptPending(
   database: DatabaseSync | PostgresSqlConnection,
 ): void {
@@ -274,7 +254,6 @@ export function assertSqliteWorkerCommitReceiptPending(
   }
 }
 
-/** Host publication retains only native receipts after its operation releases authority. */
 export function createSqliteWorkerNativeReceiptOwner(
   inOwnerContext: (operation: () => void) => void,
   recordFailure: (error: unknown) => void,
@@ -287,7 +266,6 @@ export function createSqliteWorkerNativeReceiptOwner(
   const invalidProtocol = (kind: "commit receipt" | "native settlement") =>
     recordFailure(new SqliteWorkerError(`SQLite worker ${kind} is invalid`, "outcome-unknown"));
   const installCommitted = (receipt: NativeCommitReceipt): void => {
-    // Each private port delivers receipts in order; repeated receipts remain idempotent.
     if (receipt.sequence <= nativeReceiptSequence) {
       return;
     }
@@ -354,7 +332,6 @@ export function createSqliteWorkerNativeReceiptOwner(
     },
     finish(outcome?: "not-entered") {
       settlement = resolveSqliteWorkerFinishSettlement(settlement, committed, outcome);
-      // Preserve an active observer iteration when publication itself ends custody.
       if (observingCommit) {
         queueMicrotask(() => {
           commitObservers.length = 0;

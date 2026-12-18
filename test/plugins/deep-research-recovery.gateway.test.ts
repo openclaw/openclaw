@@ -67,7 +67,6 @@ import {
   probeUnadmittedRuntimeSiblings,
 } from "./deep-research-recovery.test-support.js";
 
-// The scoped fixture joins writers/agent leases before shared singleton drainage.
 afterEach(() => drainGlobalSingletonLifecycleState());
 
 type StoredJob = {
@@ -119,8 +118,6 @@ it.each([
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       clearPluginLoaderCache();
       resetPluginRuntimeStateForTest();
-      // Keep real Gateway runtime, registration and authority; select current source
-      // with the native loader option instead of a previous build's plugin artifacts.
       const loadSource = pluginLoader.loadOpenClawPluginsAsync;
       const sourceLoader = vi
         .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
@@ -446,7 +443,6 @@ it.each([
           polls += 1;
         }
         if (phase === "foreground") {
-          // End the foreground observation window without timers or new remote work.
           clock.setTime(clock.clock.now() + 2);
           return jsonResponse({ id: "native-recovery-receipt", status: "in_progress" });
         }
@@ -516,8 +512,6 @@ it.each([
                     const accepted = await pendingAdmission;
                     if (duplicate && interruptedAdmissions++ < 2) {
                       expect(accepted.recoverable).toBe(true);
-                      // Real host admission commits, then feature registration is
-                      // interrupted. Retrying must not substitute another source.
                       throw new Error("Interrupted after durable admission");
                     }
                     return accepted;
@@ -549,7 +543,6 @@ it.each([
                         expect(
                           projection.sharingTargetState({ agentId, key: sessionKey }).status,
                         ).toBe("ready");
-                        // This borrow cannot become live again even if facts are ready before catch.
                         expect(current.signal.aborted).toBe(true);
                         expect(() => current.assertCurrent()).toThrow("refreshing");
                         throw interruption;
@@ -665,7 +658,6 @@ it.each([
           await expect(invoke("orphan", startArgs)).rejects.toThrow(
             "Interrupted after durable admission",
           );
-          // A same-source retry matches the persisted snapshot after JSON roundtrip.
           await expect(invoke("same-source", startArgs)).rejects.toThrow(
             "Interrupted after durable admission",
           );
@@ -688,8 +680,6 @@ it.each([
             )
           ) {
             assert.ok(services);
-            // The observable progress boundary follows the committed plan/fetch
-            // receipts and precedes the next paid step. Stop the real service here.
             portableStop = services.stop({ strict: true });
           }
         });
@@ -817,7 +807,6 @@ it.each([
               );
             }),
           ]);
-          // An overlapping host tick may coalesce, but cannot acquire a second job execution.
           const overlap = clock.advanceBy(6000);
           if (scenario === "reset-after-await") {
             await resetSessionEntryLifecycle({
@@ -844,10 +833,8 @@ it.each([
             await projection.ensureMaterialized();
           }
           if (scenario === "provider-reload-after-await") {
-            // Actual plugin disposal retires the registered provider and its pending HTTP work.
             const google = registry.plugins.find((item) => item.id === "google");
             assert.ok(google);
-            // Start disposal before remote completion; do not wait on its in-flight consumer.
             const instance = getPluginInstance(google);
             assert.ok(instance);
             const disposing = instance.dispose(async () => {

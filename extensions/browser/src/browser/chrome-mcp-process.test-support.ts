@@ -34,16 +34,23 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }
     return afterCensus(actual.readdir(...args), args[0] === "/proc");
   };
-  const readFile = async (...args: Parameters<typeof actual.readFile>) => {
+  const open = async (...args: Parameters<typeof actual.open>) => {
     const match = typeof args[0] === "string" ? /^\/proc\/(\d+)\/stat$/.exec(args[0]) : null;
     if (match && fixture.mocks?.listProcesses) {
       const row = fixture.linuxRows.get(Number(match[1]));
       assert(row, "fixture process exited");
-      return `${row.pid} (fixture) S ${row.ppid} ${Array(17).fill("0").join(" ")} ${row.identity}`;
+      const stat = `${row.pid} (fixture) S ${row.ppid} ${Array(17).fill("0").join(" ")} ${row.identity}`;
+      return {
+        read: async (buffer: Buffer, offset: number, length: number) => ({
+          bytesRead: buffer.write(stat, offset, length),
+          buffer,
+        }),
+        close: async () => {},
+      };
     }
-    return actual.readFile(...args);
+    return actual.open(...args);
   };
-  return { ...actual, readdir, readFile, default: { ...actual, readdir, readFile } };
+  return { ...actual, readdir, open, default: { ...actual, readdir, open } };
 });
 
 vi.mock("node:timers/promises", async (importOriginal) => {

@@ -1,14 +1,15 @@
-import { formatErrorMessage, readErrorName } from "@openclaw/normalization-core/error-coercion";
+import {
+  extractErrorCode,
+  formatErrorMessage,
+  readErrorName,
+} from "@openclaw/normalization-core/error-coercion";
 import {
   attachInternalToolExecutionPreparer,
   copyInternalToolResultState,
   getInternalToolExecutionPreparer,
+  copyInternalToolRepeatArguments,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { readOperatorRefusalToolText } from "../gateway/operator-refusal.js";
-/**
- * Owns hook execution, client-tool delegation, result coercion, and safe
- * logging for failed tool calls.
- */
 import { isLocalStorageOutcomeError } from "../infra/sqlite-error-diagnostics.js";
 import { logDebug, logError } from "../logger.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -40,7 +41,9 @@ import { readNodePermissionError } from "./node-permission-error.js";
 import { projectAgentToolDefinition } from "./prepared-tool-definition.js";
 import type { AgentTool as AnyAgentTool, AgentToolResult } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
+import { isExecLikeToolName } from "./tool-error-summary.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { copyToolPolicyNames } from "./tool-operation-identity.js";
 import { readToolOperatorHint } from "./tool-operator-hint.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
 import { copyAgentToolReplaySafety } from "./tool-replay-safety.js";
@@ -49,7 +52,6 @@ import { jsonResult, payloadTextResult } from "./tools/tool-results.js";
 type ToolExecuteArgs = Parameters<ToolDefinition["execute"]>;
 const toolDefinitionSources = new WeakMap<ToolDefinition, AnyAgentTool>();
 
-/** Policy follows the concrete registered definition back to its runtime-owned source. */
 export function getToolDefinitionSource(definition: ToolDefinition): AnyAgentTool | undefined {
   return toolDefinitionSources.get(definition);
 }
@@ -72,10 +74,13 @@ function buildToolExecutionErrorResult(params: {
   cause?: unknown;
 }): AgentToolResult<unknown> {
   const permissionMissing = readNodePermissionError(params.cause);
+  const execDenied =
+    isExecLikeToolName(params.toolName) && extractErrorCode(params.cause) === "SYSTEM_RUN_DENIED";
   return jsonResult({
     status: "error",
     tool: params.toolName,
     error: readOperatorRefusalToolText(params.cause, params.toolName) ?? params.message,
+    ...(execDenied ? { code: "SYSTEM_RUN_DENIED" } : {}),
     ...(permissionMissing ? { permissionMissing } : {}),
   });
 }
@@ -105,8 +110,6 @@ async function executeAdaptedToolOperation(params: {
     }
     const described = describeToolExecutionError(err);
     const operatorHint = described.operatorHint ? ` ${described.operatorHint}` : "";
-    // Operator-only: the hint names containment configuration and stays out of the
-    // model-visible result below.
     const name = readErrorName(err);
     const diagnostic = formatErrorMessage(err, { includeCode: true });
     logError(
@@ -117,7 +120,6 @@ async function executeAdaptedToolOperation(params: {
       message: described.message,
       cause: err,
     });
-    // Error presentation must preserve private execution and content provenance.
     return typeof err === "object" && err !== null
       ? copyInternalToolResultState(err, result)
       : result;
@@ -144,8 +146,6 @@ export function toToolDefinitions(
   hookContext?: HookContext,
   abortSignal?: AbortSignal,
 ): ToolDefinition[] {
-  // Adaptation installs policy hooks outside source tools. Bind their lifetime
-  // here too, so revoked generations cannot leave approvals waiting upstream.
   const resolveAbortSignal = (signal?: AbortSignal) =>
     signal && abortSignal ? AbortSignal.any([signal, abortSignal]) : (signal ?? abortSignal);
   return tools.map((tool) => {
@@ -230,7 +230,9 @@ export function toToolDefinitions(
         });
       },
     } satisfies ToolDefinition;
+    copyInternalToolRepeatArguments(tool, definition);
     toolDefinitionSources.set(definition, tool);
+    copyToolPolicyNames(tool, definition);
     copyCodeModeControlToolIdentity(tool, definition);
     copyAgentToolReplaySafety(tool, definition);
     if (!sourcePreparer) {
@@ -375,8 +377,6 @@ export function toClientToolDefinitions(
             throw new Error(outcome.reason);
           }
           const paramsRecord = coerceParamsRecord(outcome.params, func.parameters);
-          // Client-hosted tools have no tool-owned finalizer, so hook reconciliation
-          // produces the canonical execution shape consumed here.
           const decision = control ? await control.pause(paramsRecord) : undefined;
           if (decision && !decision.launch) {
             recorder?.discard?.(toolCallId, func.name);
@@ -402,7 +402,6 @@ export function toClientToolDefinitions(
           }
           throw err;
         }
-        // Return a terminal pending result; the client will execute the tool.
         return {
           ...jsonResult({
             status: "pending",

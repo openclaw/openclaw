@@ -54,7 +54,6 @@ function createClient(
   } as unknown as GatewayClient;
 }
 
-// The admitted grant of a socket with these connect scopes; transport facts never change it.
 const grantFor = (client: GatewayClient | null | undefined) =>
   decideTurnGrant(client?.connect.scopes ?? []);
 
@@ -372,7 +371,7 @@ it("keeps the request's invocation lifetime when it admits an authless local soc
           authPolicy: { authMethod: "none" },
           internal: { isLocalClient: true },
         } as never,
-        context: { getRuntimeConfig: () => ({}) },
+        context: { getRuntimeConfig: () => ({ gateway: { auth: { mode: "none" } } }) },
         invocationAuthority: {
           assertCurrent: () => invocation.signal.throwIfAborted(),
           signal: invocation.signal,

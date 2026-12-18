@@ -110,7 +110,6 @@ it("isolates overlapping and nested deadline owners and retires captured continu
       expect(first.view.deadlineAtMs).toBe(110);
       expect(second.view.deadlineAtMs).toBe(210);
     });
-    // The caller is outside both invocations, including after their synchronous prefixes.
     recordDiagnosticToolExecutionDeadline(999);
     expect(registerDiagnosticToolExecutionDeadline(999)).toBeUndefined();
     expect(first.view.deadlineAtMs).toBe(110);

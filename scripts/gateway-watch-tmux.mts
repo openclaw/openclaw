@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Starts gateway watch in tmux while preserving useful dev environment state.
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
@@ -104,8 +103,6 @@ const parsePortValue = (raw: unknown, { allowHost = false }: { allowHost?: boole
 };
 
 const resolveGatewayWatchPort = (args: string[], env: NodeJS.ProcessEnv) => {
-  // Keep CLI precedence and Compose-style env parsing aligned with the Gateway
-  // owners in src/cli/gateway-cli/run.ts and src/config/paths.ts.
   if (hasArg(args, "--port")) {
     return { explicitCli: true, port: parsePortValue(readArgValue(args, "--port")) };
   }
@@ -240,8 +237,6 @@ export const buildGatewayWatchTmuxCommand = ({
 }: GatewayWatchParams = {}): string => {
   const shell = env.SHELL || "/bin/sh";
   const colorEnv = resolveColorEnv(env);
-  // tmux sessions retain their own environment across respawns. Clear supported
-  // selectors before applying the invoking process's current values.
   const childEnv = [
     "env",
     ...colorEnv.options,
@@ -288,14 +283,11 @@ const parseTrailingJsonObject = (
       if (isRecord(parsed)) {
         return parsed;
       }
-    } catch {
-      // Build output can precede the CLI JSON; keep scanning for the outer object.
-    }
+    } catch {}
   }
   return null;
 };
 
-/** Stops the matching managed service without targeting an unrelated listener. */
 export const runGatewayWatchServiceHandoff = (params: GatewayWatchRuntimeParams = {}): number => {
   const args = params.args ?? [];
   const cwd = params.cwd ?? process.cwd();
@@ -335,7 +327,6 @@ export const runGatewayWatchServiceHandoff = (params: GatewayWatchRuntimeParams 
 
   const { explicitCli, port: requestedPort } = resolveGatewayWatchPort(args, env);
   if (explicitCli && requestedPort === null) {
-    // The watcher will report the invalid CLI value without disrupting a healthy service.
     return 0;
   }
   const managedPort = parsePortValue(gateway?.port);
@@ -350,8 +341,6 @@ export const runGatewayWatchServiceHandoff = (params: GatewayWatchRuntimeParams 
     return 0;
   }
 
-  // If the service unloads after status, keep the unmanaged fallback scoped to
-  // the watch target instead of a lower-precedence environment port.
   const stopEnv = { ...env };
   if (explicitCli) {
     stopEnv.OPENCLAW_GATEWAY_PORT = String(watchPort);
@@ -405,7 +394,6 @@ const shouldAttachTmux = (env: NodeJS.ProcessEnv) => {
   if (TMUX_DISABLE_VALUES.has(raw)) {
     return false;
   }
-  // TERM=dumb pseudo-TTYs cannot satisfy tmux's clear/cursor requirements.
   const term = (env.TERM ?? "").trim().toLowerCase();
   return (
     !env.CI &&
@@ -486,8 +474,6 @@ export const runGatewayWatchTmuxMain = (params: GatewayWatchRuntimeParams = {}):
   const prepareSession = () =>
     runTmux(["set-option", "-w", "-t", sessionName, "remain-on-exit", "on"]);
   const startSession = () => {
-    // Create a durable shell pane first so remain-on-exit is active before the
-    // watcher can fail. Agents can then capture the original startup error.
     const created = runTmux(["new-session", "-d", "-s", sessionName, "-c", cwd]);
     if (created.error || created.status !== 0) {
       return created;

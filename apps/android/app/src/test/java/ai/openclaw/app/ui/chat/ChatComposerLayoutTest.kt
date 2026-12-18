@@ -20,15 +20,19 @@ import ai.openclaw.app.PersonalSessionPinAccess
 import ai.openclaw.app.R
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.chat.ChatCacheScope
+import ai.openclaw.app.chat.ChatCommandOutbox
 import ai.openclaw.app.chat.ChatComposerOwner
 import ai.openclaw.app.chat.ChatController
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatMessageCost
 import ai.openclaw.app.chat.ChatOutboxAttachment
+import ai.openclaw.app.chat.ChatOutboxEnqueueResult
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
 import ai.openclaw.app.chat.ChatThinkingLevelOption
+import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
+import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
 import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.closeNodeRuntimeTestFixture
 import ai.openclaw.app.drainWithMainLooper
@@ -6304,6 +6308,36 @@ class ChatComposerLayoutTest {
   }
 
   @Test
+  fun heldRenamesStayOutsideHistoryAndEachActionUsesItsOwnCommand() {
+    prefs.gatewayRegistry.upsert(GatewayRegistryEntry(stableId = AndroidScreenshotFixture.gatewayId, kind = GatewayRegistryEntryKind.MANUAL, name = "Test gateway"))
+    prefs.gatewayRegistry.setActive(AndroidScreenshotFixture.gatewayId)
+    val model = showChat(viewportHeight = { 720.dp })
+    val store = ReflectionHelpers.getField<ChatCommandOutbox>(controller, "commandOutbox")
+    val gateway = AndroidScreenshotFixture.gatewayId
+    val items =
+      runBlocking(Dispatchers.IO) {
+        for ((title, reason) in listOf("Summer" to OUTBOX_RENAME_CHANGED_ERROR, "Winter" to OUTBOX_RENAME_UNVERIFIED_ERROR)) {
+          val queued = store.enqueue(gateway, model.chatSessionKey.value, "/name $title", "low", System.currentTimeMillis(), ownerAgentId = "main", idempotencyKey = title) as ChatOutboxEnqueueResult.Queued
+          assertEquals(1, store.updateStatusIfAttempt(queued.item.id, queued.item.attemptVersion, ChatOutboxStatus.Failed, 0, reason))
+        }
+        store.load(gateway)
+      }
+    composeRule.runOnIdle {
+      controllerFlow<Boolean>("_healthOk").value = false
+      controllerFlow<List<ChatOutboxItem>>("_outboxItems").value = items
+    }
+    val inHistory = hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsActions.ScrollToIndex))
+    for (title in listOf("Summer", "Winter")) {
+      composeRule.onNode(hasText(title, substring = true) and inHistory).assertDoesNotExist()
+      composeRule.onNodeWithText(title, substring = true).performScrollTo().assertIsDisplayed()
+    }
+    composeRule.onAllNodesWithText("Retry")[1].performScrollTo().performClick()
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.any { it.id == "Winter" && it.status == ChatOutboxStatus.Queued } } }
+    composeRule.onNode(hasText("Delete") and !inHistory).performScrollTo().performClick()
+    composeRule.waitUntil { composeRule.runOnIdle { model.chatOutboxItems.value.map { it.id } == listOf("Winter") } }
+  }
+
+  @Test
   @Config(qualifiers = "en-rUS-w360dp-h800dp-mdpi", instrumentedPackages = ["ai.openclaw.app.AndroidScreenshotFixture"])
   fun deliveryTransitionsKeepRoleGeometryInFullChatScreen() =
     withReaderHistory(
@@ -6387,10 +6421,9 @@ class ChatComposerLayoutTest {
         if (status == ChatOutboxStatus.Failed) capture("failed-and-working")
         verifyGeometry(status.name)
         if (status == ChatOutboxStatus.Failed) composeRule.onNodeWithText("Retry").assertIsDisplayed() else composeRule.onNodeWithText("Retry").assertDoesNotExist()
-        if (status == ChatOutboxStatus.Queued || status == ChatOutboxStatus.Failed) {
-          composeRule.onNodeWithText("Delete").assertIsDisplayed()
-        } else {
-          composeRule.onNodeWithText("Delete").assertDoesNotExist()
+        when (status) {
+          ChatOutboxStatus.Queued, ChatOutboxStatus.Failed, ChatOutboxStatus.Stopped -> composeRule.onNodeWithText("Delete").assertIsDisplayed()
+          ChatOutboxStatus.Sending, ChatOutboxStatus.Accepted -> composeRule.onNodeWithText("Delete").assertDoesNotExist()
         }
       }
       composeRule.runOnIdle {

@@ -1,4 +1,3 @@
-// Tests exported HTML transcript escaping and template safety.
 import { describe, expect, it } from "vitest";
 import {
   now,

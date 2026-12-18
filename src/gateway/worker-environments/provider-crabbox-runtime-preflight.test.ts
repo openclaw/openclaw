@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { OpenClawPluginApi, WorkerProvider } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import * as processRuntime from "openclaw/plugin-sdk/process-runtime";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { importFreshModule } from "../../plugin-sdk/test-helpers/import-fresh.js";
@@ -70,9 +70,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     expectDefined(register, "Crabbox plugin registration")(api);
     return expectDefined(registered, "registered Crabbox provider");
   }
-  beforeEach(() => {
-    vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
-  });
   afterEach(async () => {
     for (const lifecycle of pluginLifecycles.splice(0)) {
       await lifecycle.cleanup?.({ reason: "restart" });
@@ -351,7 +348,6 @@ describe("Crabbox runtime preflight cleanup", () => {
       return commandResult();
     });
     const provider = await registerProvider();
-    // Seed the real persisted provider snapshot without allocating any cloud resource.
     const intent = await support.testState.store.createIntent({
       environmentId,
       providerId: "crabbox",
@@ -761,7 +757,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     },
   );
 
-  // Synthetic CLI diagnostics exercise the real error producer, not captured native output.
   it.each([
     { kind: "config", name: "config command failure", result: commandResult({ code: 2 }) },
     { kind: "config", name: "invalid config JSON", result: commandResult({ stdout: "{" }) },
@@ -794,7 +789,6 @@ describe("Crabbox runtime preflight cleanup", () => {
     };
     support.getDevelopmentProfile().provider = "crabbox";
     support.getDevelopmentProfile().settings = profile;
-    // This replay fixture owns lifecycle commands; periodic heartbeats have separate coverage.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let changed = false;
     let live = false;

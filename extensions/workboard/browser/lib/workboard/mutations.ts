@@ -13,9 +13,9 @@ import {
   selectedWorkboardBoardParams,
   setWorkboardCards,
 } from "./card-state.ts";
-import { loadWorkboard } from "./loading.ts";
+import { loadWorkboard, reloadDispatchedWorkboard } from "./loading.ts";
 import { formatError } from "./normalization-utils.ts";
-import { normalizeCardPayload, normalizeCardsPayload } from "./normalization.ts";
+import { normalizeCardPayload } from "./normalization.ts";
 import {
   getWorkboardRuntime,
   getWorkboardState,
@@ -137,8 +137,6 @@ export async function addWorkboardCardComment(
       if (state.editingCardId === cardId && state.editingCardBase?.id === cardId) {
         rebaseWorkboardDraft(state, current);
       }
-      // The operator may type another note or switch cards while this request settles.
-      // Clear only the draft that submitted it, preserving the raw text for comparison.
       const draftCardId =
         draftField === "draftCommentBody" ? state.editingCardId : state.detailCardId;
       if (
@@ -209,7 +207,6 @@ export async function moveWorkboardCard(
   await runWorkboardCardMutation(
     { ...params, cardIds: moves.map((move) => move.id), reconcileConflict: false },
     async (state, client) => {
-      // A recovered older load must not clear an error owned by this move.
       delete getWorkboardRuntime(params.host).loadError;
       if (dropPlan.length) {
         for (const move of dropPlan) {
@@ -238,14 +235,12 @@ export async function moveWorkboardCard(
       } catch (error) {
         state.error = formatError(error);
         if (!reconcileCardConflict(state, error)) {
-          // Even a single move can commit before its acknowledgment is lost.
           state.mutationReadiness = "canonical_reload_required";
           state.loaded = false;
           state.loadAttempted = false;
           reloadAfterFailure = true;
         }
       } finally {
-        // Only remove this drop's unconfirmed placements; never rewind a successful peer write.
         for (const move of dropPlan) {
           state.pendingDrops.delete(move.id);
         }
@@ -324,7 +319,6 @@ export async function updateWorkboardCardProperties(
           return;
         }
         if (current.position === receipt.position) {
-          // A property edit doesn't move the card behind peers with the same position.
           setWorkboardCards(state, state.cards.with(index, receipt));
         } else {
           replaceCard(state, receipt);
@@ -335,8 +329,6 @@ export async function updateWorkboardCardProperties(
     { ...params, cardId: params.card.id, reconcileConflict: applyCard },
     async (state, client) => {
       const { card, patch } = params;
-      // Only the observed card gets the preview. A replacement from the Gateway
-      // supplies its own values; dropping the preview never restores an old list.
       if (params.previewInline) {
         state.inlinePreviews.set(card, { ...card, ...patch });
         notifyWorkboard(params.host);
@@ -431,16 +423,9 @@ export async function dispatchWorkboard(params: WorkboardClientContext) {
       "workboard.cards.dispatch",
       selectedWorkboardBoardParams(state),
     );
-    const payload = await params.client.request("workboard.cards.list", {});
-    const normalized = normalizeCardsPayload(payload);
-    setWorkboardCards(state, normalized.cards);
-    state.statuses = normalized.statuses;
-    state.nextCursor = normalized.nextCursor;
-    state.boards = normalized.boards;
-    state.lastDispatchSummary = normalizeDispatchSummary(dispatchResult);
-    // A teardown may have invalidated this in-flight dispatch. Keep its cached
-    // result reload-required so reconnect cannot treat an old completion as canonical.
-    state.loaded = workboardMutationsReady(state);
+    if (await reloadDispatchedWorkboard(params)) {
+      state.lastDispatchSummary = normalizeDispatchSummary(dispatchResult);
+    }
   } catch (error) {
     state.error = formatError(error);
   } finally {

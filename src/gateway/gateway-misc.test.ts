@@ -1,5 +1,3 @@
-// Gateway miscellaneous tests cover shared utility edges around control UI,
-// proxy state, node command policy, and server helper behavior.
 import { EventEmitter } from "node:events";
 import * as fs from "node:fs/promises";
 import { beforeAll, beforeEach, describe, expect, it, test, vi } from "vitest";
@@ -344,8 +342,6 @@ describe("gateway broadcaster", () => {
 
     broadcastToConnIds("tick", { ts: 1 }, new Set(["c-seq"]));
     broadcast("heartbeat", { ts: 2 });
-    // A slow-consumer drop between targeted sends must consume a sequence
-    // number: the next delivered frame exposes the loss to gap detection.
     socket.bufferedAmount = MAX_BUFFERED_BYTES + 1;
     broadcastToConnIds("tick", { ts: 3 }, new Set(["c-seq"]), { dropIfSlow: true });
     expect(socket.close).not.toHaveBeenCalled();
@@ -753,7 +749,6 @@ describe("late-arriving invoke results", () => {
       const [ok, rawPayload, error] = respond.mock.lastCall ?? [];
       const payload = rawPayload as { ok?: boolean; ignored?: boolean } | undefined;
 
-      // Late-arriving results return success instead of error to reduce log noise.
       expect(ok).toBe(true);
       expect(error).toBeUndefined();
       expect(payload?.ok).toBe(true);

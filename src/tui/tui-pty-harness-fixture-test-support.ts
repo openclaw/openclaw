@@ -1,4 +1,3 @@
-// Keeps fake-terminal test-only logs and opaque-session fixtures independently bounded.
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -67,7 +66,6 @@ export async function startTuiFixture(
         OPENCLAW_CONFIG_PATH: configPath,
         OPENCLAW_THEME: "dark",
         OPENCLAW_TUI_PTY_LOG_PATH: logPath,
-        // This virtual terminal does not implement OSC 7501 program-status replies.
         PI_PROGRAM_STATUS: "0",
         NO_COLOR: undefined,
         ...opts.env,
@@ -106,7 +104,6 @@ export async function startTuiFixture(
 export async function writeTuiPtyFixtureScript(dir: string, opts: TuiStartupFixtureOptions = {}) {
   const tuiUrl = resolveRuntimeWorkerUrl(tuiPtyRuntimeEntrypoints.tui);
   const prepared = tuiUrl.pathname.endsWith(".js");
-  // Direct source runs retain TSX; prepared runs compile this final generated fixture before launch.
   const scriptPath = path.join(dir, `run-tui-pty-fixture.${prepared ? "mjs" : "mts"}`);
   const tuiModuleUrl = tuiUrl.href;
   const payloadsModuleUrl = resolveRuntimeWorkerUrl(tuiPtyRuntimeEntrypoints.embeddedPayloads).href;

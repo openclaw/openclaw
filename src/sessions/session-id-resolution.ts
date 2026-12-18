@@ -3,7 +3,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 
-type SessionIdMatch = [string, SessionEntry];
+type SessionIdMatch = [string, Pick<SessionEntry, "updatedAt">];
 type SessionIdMatchSelection =
   | { kind: "none" }
   | { kind: "ambiguous"; sessionKeys: string[] }
@@ -13,8 +13,6 @@ function newestFirst([, a]: SessionIdMatch, [, b]: SessionIdMatch): number {
   return (b?.updatedAt ?? 0) - (a?.updatedAt ?? 0);
 }
 
-// Structural suffix/request-key matches beat fuzzy matches; ties between
-// distinct sessions remain ambiguous, in their original store order.
 export function resolveSessionIdMatchSelection(
   matches: SessionIdMatch[],
   sessionId: string,
@@ -29,7 +27,6 @@ export function resolveSessionIdMatchSelection(
   const canonical: SessionIdMatch[] = [];
   const structural: SessionIdMatch[] = [];
   for (const [requestKey, group] of aliases) {
-    // A fresh alias wins; equal timestamps prefer canonical spelling, then key order.
     const selected = group.toSorted((a, b) => {
       const timeDiff = newestFirst(a, b);
       if (timeDiff !== 0) {

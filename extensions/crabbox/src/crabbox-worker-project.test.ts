@@ -191,7 +191,6 @@ describe("Crabbox project snapshot provisioning", () => {
       const events: string[] = [];
       let current = projectOptions(events, undefined, preparation);
       let captures = 0;
-      // Recorded large-S2-1/-2 receipts: client wall minus commandMs is the native envelope.
       const timingSamples = [
         { wall: [25648.798792, 18696.794417], body: [4681, 6041] },
         { wall: [18893.663125, 18028.049708], body: [4701, 5381] },
@@ -522,7 +521,6 @@ exec "$CRABBOX_TEST_NODE" "$@"
     ]);
     expect((await warmImage())?.capture).toEqual(capture);
 
-    // Recovery releases the stopped source; only a new dispatch may capture again.
     blocked = false;
     await recoverCrabboxWarmImageCapture(crabboxState, capture!.selector, true);
     expect(await f.allocation()).toBeUndefined();
@@ -697,7 +695,6 @@ exec "$CRABBOX_TEST_NODE" "$@"
         return undefined;
       }
       entered.resolve();
-      // Crabbox only continues an admitted checkpoint_pending response when wait is enabled.
       if (call.argv.includes("--wait=false")) {
         return commandResult({ code: 1, stderr: "http 503: checkpoint_pending" });
       }
@@ -721,7 +718,6 @@ exec "$CRABBOX_TEST_NODE" "$@"
       .provision({
         project: {
           ...options.project,
-          // Reserves still wait for upload; first session captures can use --wait=false.
           preparation: reservePreparation(),
         },
       })
@@ -731,7 +727,6 @@ exec "$CRABBOX_TEST_NODE" "$@"
       );
     try {
       await entered.promise;
-      // A provider can still be preparing its snapshot after the old 3m submission cap.
       await vi.advanceTimersByTimeAsync(4 * 60_000);
       expect(options.beginNodeEnrollment).not.toHaveBeenCalled();
       available.resolve();
@@ -1039,15 +1034,16 @@ exec "$CRABBOX_TEST_NODE" "$@"
     },
   );
 
-  it("prepares runtime without project capture for an opted-out profile", async () => {
+  it("enrolls without separate runtime preparation or project capture for an opted-out profile", async () => {
     const profile = { ...PROFILE, warmImage: false };
     const f = projectFixture();
     const { options, provider, calls } = f;
     expect(provider.supportsProjectPreparation?.(profile)).toBe(false);
     await f.provision({}, profile);
     expect(options.project.prepare).not.toHaveBeenCalled();
-    expect(options.prepareNodeRuntime).toHaveBeenCalledOnce();
+    expect(options.prepareNodeRuntime).not.toHaveBeenCalled();
     expect(options.beginNodeEnrollment).toHaveBeenCalledOnce();
+    expect(commandCount(calls, "run")).toBe(1);
     expect(commandCount(calls, "checkpoint")).toBe(0);
     expect(await listCrabboxWarmImages(crabboxState)).toEqual([]);
   });

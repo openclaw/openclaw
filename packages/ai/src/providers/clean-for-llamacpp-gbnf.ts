@@ -2,10 +2,8 @@ import { isRecord as isSchemaRecord } from "@openclaw/normalization-core/record-
 import { SCHEMA_MAP_KEYS, SCHEMA_NESTED_KEYS } from "./schema-walk.js";
 import { inheritToolSchemaTruncation, truncateToolSchemaDepth } from "./tool-schema-depth.js";
 
-/** llama.cpp rejects grammar repetitions whose expanded rule count reaches 2000. */
 export const LLAMACPP_GBNF_MAX_REPETITION_THRESHOLD = 2000;
 
-/** Removes JSON Schema constraints that llama.cpp cannot compile into GBNF. */
 export function cleanSchemaForLlamacppGbnf(schema: unknown, toolName?: string): unknown {
   const bounded = truncateToolSchemaDepth(schema, toolName);
   return inheritToolSchemaTruncation(bounded, cleanSchema(bounded));
@@ -93,7 +91,6 @@ function collectSchemaViolations(node: unknown, path: string, violations: string
   }
 }
 
-/** Reports schema paths that llama.cpp cannot compile into GBNF. */
 export function findLlamacppGbnfSchemaViolations(schema: unknown, path: string): string[] {
   const violations: string[] = [];
   collectSchemaViolations(truncateToolSchemaDepth(schema), path, violations);

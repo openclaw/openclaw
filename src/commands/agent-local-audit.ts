@@ -1,4 +1,3 @@
-/** Direct-local agent audit writer lifecycle shared by CLI entrypoints. */
 import { createAuditEventRecorder } from "../audit/audit-recorder.js";
 import { configureExecutionDecisionWorkSink } from "../audit/execution-decision-work.js";
 import {
@@ -9,7 +8,6 @@ import { configureRuntimeActionDecisionSink } from "../audit/runtime-action-deci
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { GatewayScheduler } from "../infra/gateway-scheduler.js";
 
-/** Own one direct-process writer unless a surrounding runtime already owns it. */
 export function startAgentLocalAuditWriter(
   config: OpenClawConfig,
   options: { stateDir?: string } = {},

@@ -22,7 +22,6 @@ import type {
   SavedNodeHostOpenClawIdTarget,
 } from "./openclaw-id-target.js";
 
-/** Mail W's signed declaration, then verify admitted-node evidence before saving or dialing. */
 export async function enrollNode(params: {
   link: NodeJoinLink;
   discoveryUrl: string;
@@ -71,11 +70,6 @@ export async function enrollNode(params: {
       signal,
     });
   try {
-    // Membership names W, not the approved invitation or description: an already listed W would
-    // look approved before the owner decides on this invitation. Refuse before spending it.
-    // Accepted gap until signed invitation outcomes (openclaw-607): a still-pending earlier
-    // invitation for this W, approved later, also completes this wait. The Gateway still pairs
-    // only the description the owner approved, so this cannot widen the node's commands.
     const listed = await call("getNodeDescriptor").then(
       () => true,
       (error: unknown) => {
@@ -125,7 +119,6 @@ export async function enrollNode(params: {
         });
         signal.throwIfAborted();
         if (sameClaw) {
-          // Refusal must not erase stronger trust learned for an already configured claw.
           await previous.persist(assessed.target);
         }
         if (assessed.error) {

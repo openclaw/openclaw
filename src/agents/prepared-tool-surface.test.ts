@@ -192,7 +192,6 @@ it("issues byte-identical definitions to the local session adapter", () => {
   expect(JSON.stringify(placed)).toBe(JSON.stringify(local));
   expect(placed[0]).toMatchObject({ executionMode: "sequential", hideFromChannelProgress: true });
   expect(Object.keys(placed[0]!)).not.toContain("execute");
-  // Workers enforce the same repeat guard, so the plain-data exemption crosses the wire.
   expect(placed[0]).toMatchObject({ repeatable: { actions: ["poll"] } });
 });
 

@@ -101,6 +101,25 @@ describe("resolveAuthProfileOrder", () => {
     }
   });
 
+  it("reports expiry only when all selected profiles are expired", () => {
+    const store = storeWith({
+      "openai:expired": oauth({ refreshExpiresAt: 1 }),
+      "openai:ready": createApiKeyCredential("openai", "test-key"),
+      "openai:missing": { type: "token", provider: "openai", token: "" },
+    });
+    for (const [order, expected] of [
+      [["openai:expired"], "expired"],
+      [["openai:expired", "openai:ready"], undefined],
+      [["openai:expired", "openai:missing"], undefined],
+      [[], undefined],
+    ] as const) {
+      store.order = { openai: [...order] };
+      expect(
+        resolveAuthProfileOrderWithMetadata({ store, provider: "openai" }).unavailableReason,
+      ).toBe(expected);
+    }
+  });
+
   it("applies provider auth pins to ambient credentials through auth aliases", () => {
     const cfg = {
       models: {

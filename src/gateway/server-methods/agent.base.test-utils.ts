@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
@@ -49,6 +48,7 @@ import {
   waitForAgentCommandCall,
   waitForAgentCommandCallAfter,
   invokeAgent,
+  mainAgentParams,
   observeAgentLifecycleAdmission,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
@@ -228,15 +228,9 @@ describe("gateway agent handler", () => {
       };
     });
 
-    await invokeAgent(
-      {
-        message: "create an automation",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { client: localOwnerCliClient() },
-    );
+    await invokeAgent(mainAgentParams("create an automation", runId), {
+      client: localOwnerCliClient(),
+    });
 
     await waitForAssertion(() => expect(capability?.active).toBe(false));
   });
@@ -822,15 +816,11 @@ describe("gateway agent handler", () => {
       }));
       mocks.stageSessionPendingInput.mockRejectedValueOnce(inputError);
       const respond = vi.fn(() => order.push("response"));
-      const outcome = invokeAgent(
-        {
-          message: "persist this input",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, respond, flushDispatch: false },
-      ).then(
+      const outcome = invokeAgent(mainAgentParams("persist this input", runId), {
+        context,
+        respond,
+        flushDispatch: false,
+      }).then(
         () => undefined,
         (error: unknown) => error,
       );
@@ -886,21 +876,13 @@ describe("gateway agent handler", () => {
   it("attributes gateway agent prompts to the authenticated connection user", async () => {
     primeMainAgentRun();
 
-    await invokeAgent(
-      {
-        message: "persist me",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "idem-attributed-user-turn-recorder",
+    await invokeAgent(mainAgentParams("persist me", "idem-attributed-user-turn-recorder"), {
+      reqId: "idem-attributed-user-turn-recorder",
+      client: {
+        ...requireValue(operatorWriteCliClient(), "expected operator client"),
+        authenticatedUserId: "alice@example.com",
       },
-      {
-        reqId: "idem-attributed-user-turn-recorder",
-        client: {
-          ...requireValue(operatorWriteCliClient(), "expected operator client"),
-          authenticatedUserId: "alice@example.com",
-        },
-      },
-    );
+    });
 
     const call = await waitForAgentCommandCall<
       AgentCommandCall & { userTurnTranscriptRecorder?: { message?: unknown } }
@@ -1353,8 +1335,6 @@ describe("gateway agent handler", () => {
       storePath: getAgentTestStorePath(),
       entry: { sessionId: "restored-session", updatedAt: 2 },
       canonicalKey: "agent:main:work",
-      // Post-flip the accessor target carries the alias set prepared at request
-      // start; freshest-entry resolution happens inside the patch transaction.
       storeKeys: ["agent:main:work", "agent:main:main"],
     });
     const store = {

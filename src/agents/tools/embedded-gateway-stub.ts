@@ -149,9 +149,6 @@ async function handleSessionsSearch(params: Record<string, unknown>) {
         (sessionKey): sessionKey is string => typeof sessionKey === "string",
       )
     : undefined;
-  // Mirror the gateway protocol validator: an explicit sessionKeys filter must
-  // stay non-empty, or an empty array would silently widen to an unfiltered
-  // agent-wide search.
   if (params.sessionKeys !== undefined && (requestedSessionKeys?.length ?? 0) === 0) {
     throw new Error("sessionKeys must be a non-empty array of session keys");
   }
@@ -267,7 +264,6 @@ async function handleChatHistory(params: Record<string, unknown>) {
     }
   }
   const sessionId = requestedSessionId ?? entry?.sessionId;
-  // Reset archives share a logical key, but not the replacement's start boundary or CLI binding.
   const historyEntry =
     requestedSessionId && requestedSessionId !== entry?.sessionId ? undefined : entry;
   const resolvedSessionModel = rt.resolveSessionModelRef(cfg, entry, sessionAgentId);
@@ -312,7 +308,6 @@ async function handleChatHistory(params: Record<string, unknown>) {
   };
 }
 
-/** Creates a local callGateway replacement for supported session methods. */
 export function createEmbeddedCallGateway(): EmbeddedCallGateway {
   return async <T = Record<string, unknown>>(opts: CallGatewayOptions): Promise<T> => {
     const method = opts.method?.trim();

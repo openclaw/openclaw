@@ -1,6 +1,5 @@
 import { isBigIntObject, isBooleanObject, isNumberObject, isStringObject } from "node:util/types";
 
-/** Keep immutable credential strings in place while detaching their JSON containers. */
 export function cloneAuthProfileJsonValue<T>(input: T): T {
   const ancestors = new Set<object>();
   const clone = (current: unknown, key: string): unknown => {

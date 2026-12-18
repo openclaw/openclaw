@@ -107,7 +107,7 @@ function streamInput(messages: unknown[] = [], currentAttemptAssistant?: unknown
     abortable: async (promise) => await promise,
     prePromptMessageCount: 0,
     nestedToolActivityState: createAttemptNestedToolActivityState(),
-    cache: { retention: undefined },
+    cache: { retention: undefined, promptCacheTtl: undefined },
     shouldFlushForContextEngine: false,
   };
   return { input, sessionManager };
@@ -126,7 +126,6 @@ function prepared(
   return {
     bootstrap: { shouldRecordCompletedBootstrapTurn: record },
     bundleTools: { uncompactedEffectiveTools: tools },
-    // A prompt hook's toolsAllow narrows the bundle to the callable surface.
     promptToolPolicy: { current: { uncompactedEffectiveTools: callableTools } },
     toolBase: { nestedToolActivityState: createAttemptNestedToolActivityState() },
     sessionRuntime: {
@@ -204,6 +203,18 @@ describe("embedded attempt phase lifecycle state", () => {
         const saved = await recorder.persistApproved();
         expect(saved?.messageId).toBeTruthy();
         expect(requester()?.userEntryId).toBe(saved?.messageId);
+      });
+      const fallback = {
+        ...attempt,
+        suppressNextUserMessagePersistence: true,
+        fallbackActive: true,
+      };
+      await withPreparedEmbeddedGatewayTools(fallback, async () =>
+        expect(requester()).toBeUndefined(),
+      );
+      recorder.markSentToProvider?.();
+      await withPreparedEmbeddedGatewayTools(fallback, async () => {
+        expect(requester()?.userEntryId).toBe(recorder.getAdmissionReceipt()?.entryId);
       });
       for (const internal of [
         { suppressNextUserMessagePersistence: true },
@@ -303,8 +314,6 @@ describe("embedded attempt phase lifecycle state", () => {
             });
           const legacyReads: Read[] = [];
           const projectedReads: Read[] = [];
-          // Reconstruct main's spread at the real callee boundary. Explicit caller
-          // overrides retain their precedence; nested consumers see the same Proxy.
           const legacyOverrides = {
             abortSignal: params.abortSignal,
             contextEngine: params.contextEngine,
@@ -459,7 +468,6 @@ describe("embedded attempt phase lifecycle state", () => {
       await completeEmbeddedAttemptAfterTurn(
         {
           ...finalizationInput(
-            // A listed tool this turn refuses is not part of the surface the model could call.
             prepared(sessionManager, true, [{ name: "read" }, { name: "write" }], null, [
               { name: "read" },
               markAgentToolExecutionUnavailable({ name: "edit" }),
@@ -502,7 +510,6 @@ describe("embedded attempt phase lifecycle state", () => {
         prompt(),
       );
 
-      // Only foreground prompt projection still copies the full attempt.
       expect(enumerateAttempt).toHaveBeenCalledOnce();
       if (boundary === "complete") {
         expect(onContextEngineTurnCandidate).toHaveBeenCalledWith(
@@ -860,7 +867,6 @@ describe("embedded attempt phase lifecycle state", () => {
         completed = true;
       });
       const needsWrite = scenario === "eligible completion" || scenario === "abort while queued";
-      // Drain this event-loop turn while the real competing owner remains held.
       await setImmediate();
       expect(completed).toBe(!needsWrite);
       expect(hoisted.runAgentEndSideEffects).toHaveBeenCalledTimes(needsWrite ? 0 : 1);
@@ -889,5 +895,44 @@ describe("embedded attempt phase lifecycle state", () => {
       await Promise.allSettled([heldWriter, afterTurn]);
       await lifecycle.dispose();
     }
+  });
+
+  it("defers agent_end when completion hooks are deferred for supersession recovery", async () => {
+    const { dir, target } = await seedSession(
+      "defer-agent-end",
+      undefined,
+      "openclaw-agent.sqlite",
+    );
+    const sessionManager = SessionManager.open(target, dir);
+    sessionManager.appendMessage({ role: "user", content: "continue work", timestamp: 1 });
+    await completeEmbeddedAttemptAfterTurn(
+      {
+        ...finalizationInput(prepared(sessionManager, false)),
+        attempt: {
+          runId: "defer-agent-end",
+          contextTokenBudget: 180_000,
+          sessionId: target.sessionId,
+          sessionKey: target.sessionKey,
+          sessionTarget: target,
+          sessionFile: target.sessionKey,
+        },
+        agentDir: dir,
+        setup: { effectiveWorkspace: dir, sessionAgentId: target.agentId },
+        sessionLock: {
+          withOwnedTranscriptWrite: <T>(operation: () => Promise<T> | T) => operation(),
+        },
+        state: { terminal: { kind: "ok" } },
+      } as never,
+      settled(target.sessionId, {
+        currentAttemptAssistant: makeAgentAssistantMessage({
+          content: [],
+          stopReason: "error",
+          errorMessage: "prepared model runtime publication was superseded for /tmp/agent",
+        }),
+      }) as never,
+      { ...prompt(), deferCompletionHooks: true },
+    );
+
+    expect(hoisted.runAgentEndSideEffects).not.toHaveBeenCalled();
   });
 });

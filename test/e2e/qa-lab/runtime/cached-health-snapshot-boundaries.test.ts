@@ -6,14 +6,14 @@ import {
 } from "./cached-health-snapshot-boundaries.js";
 
 describe("cached health snapshot boundary producer", () => {
-  it("proves deterministic cache reuse and invalidation boundaries", async () => {
+  it("serves the published snapshot while passive diagnostics refresh", async () => {
     await expect(runHandlerBoundaryProof()).resolves.toEqual({
       cacheHitSameTimestamp: true,
       cachedMeta: true,
       passiveRefreshBounded: true,
-      staleRefresh: true,
+      staleSnapshotServed: true,
       explicitProbeRefresh: true,
-      lifecycleMismatchRefresh: true,
+      lifecycleSnapshotServed: true,
       liveOverlayMerged: true,
       publicSensitiveOmitted: true,
     });

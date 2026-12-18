@@ -29,34 +29,21 @@ export type DurableProcessObservation =
       exitSignal: NodeJS.Signals | number | null;
       reason: TerminationReason;
       result: string;
-      /** Supervisor-measured run time, when the supervisor records one. */
       durationMs?: number;
-      /** Explains an exit whose outcome the supervisor could not record. */
       note?: string;
-      /** Processes the command left running; undefined when they could not be listed. */
       survivors?: ReleasedProcess[];
     };
 
-/**
- * One host service manager (Linux systemd user manager, macOS launchd) that keeps a
- * durable process outside the Gateway. The registry owns all bookkeeping; a supervisor
- * only launches, observes, stops and releases its retained job by identity.
- */
 export type DurableProcessSupervisor = {
   unitName(id: string): string;
   requireHost(env?: NodeJS.ProcessEnv): Promise<void>;
   launch(params: DurableLaunchOptions): Promise<{ unitName: string }>;
   read(unit: string, signal?: AbortSignal): Promise<DurableProcessObservation>;
   stop(unit: string, options?: DurableStopOptions): Promise<void>;
-  /**
-   * Release the retained job; the registry records its real result first. Never stops
-   * what the command left running. Returns false when the job must stay retained.
-   */
   cleanup(unit: string, options?: DurableStopOptions): Promise<boolean>;
 };
 const MAX_OUTPUT = 256_000;
 
-/** Run one service-manager CLI call through the Gateway's process supervisor and spawn broker. */
 export async function runDurableControlCommand(
   argv: string[],
   { signal, ...options }: DurableControlOptions,

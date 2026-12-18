@@ -214,7 +214,6 @@ function createFixtureBackend(
         ).rows.map((row) => row.value);
       }
       if (command.type === "commitWithoutReceipt") {
-        // Exit inside the native call: the durable COMMIT precedes its receipt observer.
         const exec = db.exec.bind(db);
         db.exec = (sql) => {
           exec(sql);
@@ -245,7 +244,6 @@ function createFixtureBackend(
       }
       const receipt = append(command.input.value);
       if (command.type === "commitThenExit") {
-        // Leave an outstanding native lock as well as a committed write when the worker exits.
         db.exec("BEGIN IMMEDIATE");
         process.exit(17);
       }

@@ -167,7 +167,6 @@ try:
     mounted = True
     report["filesystem"] = command(["findmnt", "-n", "-o", "FSTYPE,OPTIONS", str(mount)]).stdout.decode().strip()
     if args.database_gib:
-        # Independent synthetic storage load, never production data or schema.
         database = mount / "synthetic-sessions.sqlite"
         with closing(sqlite3.connect(database)) as db, db:
             db.execute("CREATE TABLE sessions (id INTEGER PRIMARY KEY, payload BLOB)")
@@ -206,7 +205,6 @@ try:
                 variant = "candidate" if candidate else "baseline"
                 arms.append((f"{size}-pair{pair}-{variant}", tag, candidate))
     for arm, tag, candidate in arms:
-        # Exclude dirty-seed flush and preceding sample transactions from the pair.
         command(["btrfs", "filesystem", "sync", str(mount)])
         commit = heads[tag]
         target = mount / arm
@@ -226,7 +224,6 @@ try:
         measure(arm, "indexPack", lambda: index_pack(target, pack_file))
         with (target / ".git/shallow").open("a") as stream:
             stream.write(commit + "\n")
-        # Read the exited child's counters before reaping; no tracing on a live host.
         checkout_started = time.perf_counter()
         pid = os.fork()
         if pid == 0:

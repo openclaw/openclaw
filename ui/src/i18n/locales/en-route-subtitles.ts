@@ -44,7 +44,7 @@ const enRouteSubtitles = {
     talk: "Voice conversations",
     infrastructure: "Manage the Gateway, browser, and device service.",
     labs: "Labs contains experimental capabilities that may change, break, or disappear between releases.",
-    updates: "Release channel, automatic updates, and current update status.",
+    updates: "What changed on this Gateway, and what’s next.",
     about: "Web app and connected Gateway build identity.",
     aiAgents: "Global agent defaults: skills, tools, and session.",
     modelSetup: "Connect a verified AI model",

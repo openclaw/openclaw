@@ -9,6 +9,5 @@ import "./loader-model-request-permission.test-support.js";
 import "./loader.discovery-and-security.test-utils.js";
 
 beforeEach(() => {
-  // Registry retirement captures fixture config before asynchronous cleanup.
   setRuntimeConfigSnapshot({});
 });

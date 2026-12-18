@@ -1,5 +1,7 @@
+import { deepStrictEqual } from "node:assert";
 import { hash } from "node:crypto";
 import { responsesPromptObserver } from "@openclaw/ai/internal/openai";
+import * as cjk from "@openclaw/normalization-core/cjk-chars";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
   createAssistantMessageEventStream,
@@ -10,18 +12,30 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import type { Message } from "../../llm/types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
   clearProviderPromptState,
   getProviderPromptState,
   markLastProviderPromptContextRejected,
+  preparePromptCacheHistory,
+  readSessionForkContext,
+  readSettledTurnRequest,
   type PromptPreparationResult,
   type PromptPreparationTask,
   type ProviderPromptState,
   wrapStreamFnWithProviderPromptState,
 } from "./provider-prompt-state.js";
+import { estimateProjectedRequestTokenPressure } from "./run/preemptive-compaction.js";
+import { applySessionForkRequest } from "./session-fork-request.js";
+
+vi.mock("@openclaw/normalization-core/cjk-chars", async (importOriginal) => {
+  const actual = await importOriginal<typeof cjk>();
+  return { ...actual, estimateStringTokenPressure: vi.fn(actual.estimateStringTokenPressure) };
+});
 
 const model = {
   id: "model-1",
@@ -74,6 +88,81 @@ function createResultStream(stopReason: "error" | "stop", errorMessage?: string)
 }
 
 describe("provider prompt state", () => {
+  it.each([false, true])(
+    "preserves projected token pressure when the worker fails=%s",
+    async (workerFails) => {
+      const profile = { ...model, imageTokenProfile: "openai-astra-patches" as const };
+      const text = "tool result 0123456789 中".repeat(2048);
+      const historical: Message = {
+        role: "toolResult",
+        toolName: "read",
+        toolCallId: "call-read",
+        content: [
+          { type: "text", text },
+          { type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAABLAAAALp" },
+        ],
+        isError: false,
+        timestamp: 1,
+      };
+      freezeJsonSnapshot(historical);
+      const current = { role: "user" as const, content: "before", timestamp: 2 };
+      const legacyBlock = { type: "text" as const, text: "legacy text field".repeat(20) };
+      Object.defineProperty(legacyBlock, "text", { enumerable: false });
+      const legacy = freezeJsonSnapshot({
+        role: "user" as const,
+        timestamp: 3,
+        content: [legacyBlock],
+      });
+      const toolText = "projected tool result 中".repeat(2048);
+      const editedBlock = { type: "text" as const, text: "before edit" };
+      const projectedTool = {
+        ...historical,
+        content: [{ type: "text" as const, text: toolText }, editedBlock],
+      };
+      const messages = [historical, current, legacy, projectedTool];
+      const pool = resolveGlobalSingleton<
+        WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>
+      >(Symbol.for("openclaw.providerPromptHashPool"), () => {
+        throw new Error("Expected provider prompt state to initialize its worker pool");
+      });
+      const worker = vi.spyOn(pool, "run");
+      if (workerFails) {
+        worker.mockRejectedValueOnce(new Error("Fixture pressure worker failure"));
+      }
+      try {
+        await preparePromptCacheHistory(messages, undefined, true);
+        current.content = "after".repeat(20);
+        editedBlock.text = "after edit".repeat(20);
+        const expected = estimateProjectedRequestTokenPressure({
+          context: {
+            messages: [
+              structuredClone(historical),
+              { ...current },
+              { ...legacy, content: [{ type: "text", text: legacyBlock.text }] },
+              structuredClone(projectedTool),
+            ],
+          },
+          model: profile,
+        });
+        vi.mocked(cjk.estimateStringTokenPressure).mockClear();
+        expect(
+          estimateProjectedRequestTokenPressure({ context: { messages }, model: profile }),
+        ).toEqual(expected);
+        expect(worker).toHaveBeenCalledTimes(1);
+        const scanned = vi
+          .mocked(cjk.estimateStringTokenPressure)
+          .mock.calls.map(([input]) => input);
+        expect(scanned.includes(text)).toBe(workerFails);
+        expect(scanned.includes(toolText)).toBe(workerFails);
+        expect(scanned).toContain(current.content);
+        expect(scanned).toContain(legacyBlock.text);
+        expect(scanned).toContain(editedBlock.text);
+      } finally {
+        worker.mockRestore();
+      }
+    },
+  );
+
   it("retains active run state until its owned cleanup", () => {
     const runIds = Array.from({ length: 80 }, (_, index) => `active-run-${index}`);
     const first = getProviderPromptState(runIds[0]!);
@@ -279,8 +368,6 @@ describe("provider prompt state", () => {
     };
     const prepared = prepareProviderPrompt({ payload, encode: false });
     const entries = vi.spyOn(Array.prototype, "entries");
-    // A prior file can own the pool through an earlier module evaluation;
-    // replace only its transport so admission and payload observation stay real.
     const pool = resolveGlobalSingleton<
       WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>
     >(Symbol.for("openclaw.providerPromptHashPool"), () => {
@@ -387,6 +474,104 @@ describe("provider prompt state", () => {
 });
 
 describe("final model request gate", () => {
+  it.for([false, true])(
+    "keeps the replayable prefix before in-place policy edits (encoded=%s)",
+    async (encoded, { onTestFinished }) => {
+      const runId = "in-place-gate-" + encoded;
+      onTestFinished(() => clearProviderPromptState(runId));
+      const handle = new AbortController().signal;
+      const item = () => ({ role: "user", content: ["original"] });
+      const prepared = { instructions: "stable", input: [item()], config: { handle } };
+      let sent: unknown;
+      const observed = getProviderPromptState(runId);
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        state: observed,
+        effectiveContextTokenBudget: 128000,
+        transformPayload: async (payload) => {
+          deepStrictEqual(payload, prepared);
+          expect(payload.config.handle).toBe(handle);
+          payload.input[0]!.content.push("policy");
+          return payload;
+        },
+        streamFn: async (_model, _context, options) => {
+          const encode = encoded ? prepareModelRequestBody(options) : undefined;
+          const body = await options?.onPayload?.(prepared, model);
+          sent = encode ? JSON.parse(new TextDecoder().decode((await encode(body)).body)) : body;
+          return createResultStream("stop");
+        },
+      });
+      await wrapped(model, context, {});
+      expect(sent).toMatchObject({ input: [{ content: ["original", "policy"] }] });
+      const live = readSessionForkContext({
+        modelId: "selected-alias",
+        model,
+        runId,
+        promptCacheKey: "parent",
+      });
+      expect(live).toMatchObject({
+        modelId: "selected-alias",
+        model: { id: model.id },
+        promptCacheKey: "parent",
+      });
+      const saved = live.preparedRequest?.body;
+      expect(saved?.input).toEqual([item()]);
+      expect(readSettledTurnRequest({ model, runId })).toBe(saved);
+      const child = {
+        instructions: "fresh",
+        input: [item(), { role: "user", content: ["follow up"] }],
+      };
+      applySessionForkRequest(
+        child,
+        { preparedRequest: saved, ownOutputLimit: false },
+        { api: model.api, allowedTools: [] },
+      );
+      expect(child.instructions).toBe("stable");
+      expect(child.input).toEqual([item(), { role: "user", content: ["follow up"] }]);
+      expect(prepared.input).toEqual([item()]);
+    },
+  );
+
+  it.for([false, true])(
+    "does not offer a refused request to a fork (encoded=%s)",
+    async (encoded, { onTestFinished }) => {
+      const runId = "refused-gate-" + encoded;
+      onTestFinished(() => clearProviderPromptState(runId));
+      const observed = getProviderPromptState(runId);
+      const lookup = () =>
+        readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest;
+      let refuse = false;
+      const wrapped = wrapStreamFnWithProviderPromptState({
+        state: observed,
+        effectiveContextTokenBudget: 128000,
+        transformPayload: async (payload) => {
+          if (refuse) {
+            throw new Error("policy refused");
+          }
+          return payload;
+        },
+        streamFn: async (_model, _context, options) => {
+          const encode = encoded ? prepareModelRequestBody(options) : undefined;
+          const prepared = await options?.onPayload?.(
+            { input: [refuse ? "second" : "first"] },
+            model,
+          );
+          if (encode) {
+            await encode(prepared);
+          }
+          return createResultStream("stop");
+        },
+      });
+      await wrapped(model, context, {});
+      expect(lookup()?.body.input).toEqual(["first"]);
+      markLastProviderPromptContextRejected(observed);
+      expect(lookup()).toBeUndefined();
+      refuse = true;
+      await expect(wrapped(model, context, {})).rejects.toThrow("policy refused");
+      expect(lookup()).toBeUndefined();
+      expect(readSettledTurnRequest({ model, runId })).toBeUndefined();
+    },
+  );
+
   it.each([false, true])(
     "awaits one gate after provider transforms (encoded=%s)",
     async (encoded) => {

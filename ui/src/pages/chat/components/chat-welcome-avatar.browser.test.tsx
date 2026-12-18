@@ -47,7 +47,6 @@ it.each(
     try {
       const image = container.querySelector<HTMLImageElement>(".agent-chat__welcome-avatar img")!;
       await expect.poll(() => image.naturalWidth).toBe(imageWidth);
-      // Intrinsic dimensions can arrive before the load handler reveals the image.
       await expect.poll(() => getComputedStyle(image).visibility).toBe("visible");
       expect(image.naturalHeight).toBe(imageHeight);
       const avatar = container.querySelector<HTMLElement>(

@@ -2,16 +2,17 @@ import { createHash } from "node:crypto";
 import { tokTypes } from "acorn";
 import type { CatalogSource } from "./tool-search-protocol.js";
 
-type CompactCatalogEntry = {
+type CatalogName = {
   id: string;
   source: CatalogSource;
   name: string;
+};
+
+type CompactCatalogEntry = CatalogName & {
   label?: string;
   description: string;
   input?: string;
   output?: string;
-  /** Set for on-demand tools, which run only as their own top-level call. */
-  call?: string;
 };
 
 export type CodeModeCatalogBinding = Omit<CompactCatalogEntry, "id"> & {
@@ -19,7 +20,7 @@ export type CodeModeCatalogBinding = Omit<CompactCatalogEntry, "id"> & {
   callableName: string;
 };
 
-const RESERVED_GLOBAL_NAMES = new Set(
+export const CODE_MODE_RESERVED_GLOBAL_NAMES = new Set(
   "ALL_TOOLS API MCP agents catalog clearTimeout globalThis json load log namespaces nodes phase results setTimeout skills store text tools yield_control AggregateError Array ArrayBuffer Atomics BigInt BigInt64Array BigUint64Array Boolean DataView Date Error EvalError FinalizationRegistry Float32Array Float64Array Function Infinity Int16Array Int32Array Int8Array Intl JSON Map Math NaN Number Object Promise Proxy RangeError ReferenceError Reflect RegExp Set SharedArrayBuffer String Symbol SyntaxError TextDecoder TextEncoder TypeError URIError Uint16Array Uint32Array Uint8Array Uint8ClampedArray WeakMap WeakRef WeakSet WebAssembly console decodeURI decodeURIComponent encodeURI encodeURIComponent escape eval isFinite isNaN parseFloat parseInt undefined unescape".split(
     " ",
   ),
@@ -57,8 +58,8 @@ function suffixedCallableName(base: string, id: string, used: ReadonlySet<string
   throw new Error("could not allocate a unique code mode callable name");
 }
 
-function selectEffectiveEntries(entries: readonly CompactCatalogEntry[]): CompactCatalogEntry[] {
-  const winners = new Map<string, CompactCatalogEntry>();
+function selectEffectiveEntries<T extends CatalogName>(entries: readonly T[]): T[] {
+  const winners = new Map<string, T>();
   for (const entry of entries) {
     if (entry.source === "mcp") {
       continue;
@@ -71,12 +72,11 @@ function selectEffectiveEntries(entries: readonly CompactCatalogEntry[]): Compac
   return [...winners.values()];
 }
 
-/** Canonical callable names shared by the prompt, guest bindings, and bridge routing. */
-export function createCodeModeCatalogBindings(
-  entries: readonly CompactCatalogEntry[],
+export function bindCodeModeCatalogNames<T extends CatalogName>(
+  entries: readonly T[],
   options?: { reservedNames?: Iterable<string> },
-): CodeModeCatalogBinding[] {
-  const used = new Set([...RESERVED_GLOBAL_NAMES, ...(options?.reservedNames ?? [])]);
+) {
+  const used = new Set([...CODE_MODE_RESERVED_GLOBAL_NAMES, ...(options?.reservedNames ?? [])]);
   const candidates = selectEffectiveEntries(entries)
     .map((entry) => {
       const base = normalizedCallableBase(entry.name);
@@ -90,15 +90,25 @@ export function createCodeModeCatalogBindings(
         left.base.localeCompare(right.base) ||
         left.entry.id.localeCompare(right.entry.id),
     );
-  const bindings: CodeModeCatalogBinding[] = [];
+  const bindings: { entry: T; callableName: string }[] = [];
   for (const candidate of candidates) {
     let callableName = candidate.base;
     if (RESERVED_WORDS.has(callableName) || used.has(callableName)) {
       callableName = suffixedCallableName(candidate.base, candidate.entry.id, used);
     }
     used.add(callableName);
-    const { id, source, name, label, description, input, output, call } = candidate.entry;
-    const binding: CodeModeCatalogBinding = {
+    bindings.push({ entry: candidate.entry, callableName });
+  }
+  bindings.sort((left, right) => left.callableName.localeCompare(right.callableName));
+  return bindings;
+}
+
+export function createCodeModeCatalogProjection(
+  entries: readonly CompactCatalogEntry[],
+  options?: { reservedNames?: Iterable<string>; mcpIds?: Iterable<string> },
+) {
+  const bindings: CodeModeCatalogBinding[] = bindCodeModeCatalogNames(entries, options).map(
+    ({ entry: { id, source, name, label, description, input, output }, callableName }) => ({
       id,
       source,
       name,
@@ -107,19 +117,8 @@ export function createCodeModeCatalogBindings(
       input,
       output,
       callableName,
-    };
-    bindings.push(call ? { ...binding, call } : binding);
-  }
-  bindings.sort((left, right) => left.callableName.localeCompare(right.callableName));
-  return bindings;
-}
-
-/** Execution owns guest copies and routing maps; prompt construction needs only bindings. */
-export function createCodeModeCatalogProjection(
-  entries: readonly CompactCatalogEntry[],
-  options?: { reservedNames?: Iterable<string>; mcpIds?: Iterable<string> },
-) {
-  const bindings = createCodeModeCatalogBindings(entries, options);
+    }),
+  );
   return {
     bindings,
     guestBindings: bindings.map(({ id: _id, ...binding }) => binding),

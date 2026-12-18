@@ -36,7 +36,6 @@ export type SetupCredentialActivationReceipt = {
   assertCurrent: () => void;
 };
 
-/** Prepares one selected account without publishing a candidate runtime. */
 export async function withPreparedSetupCredentialAccess(
   ctx: StageContext,
   staged: StagedCandidate,
@@ -62,8 +61,6 @@ export async function withPreparedSetupCredentialAccess(
     if (!credential || !ref) {
       return await verify();
     }
-    // Prepare the selected account with the existing secrets owner, but do not
-    // publish a candidate config or replace the live Gateway's auth snapshot.
     const source = structuredClone(credential);
     const { prepareSecretsRuntimeSnapshot } = await import("../secrets/runtime.js");
     const assertOriginalGeneration = (revision: number) => {
@@ -202,7 +199,6 @@ export async function activateSavedSetupCredential(params: {
   };
   let mutationToken: RuntimeAuthProfileStoreMutationToken;
   const rollback = async () => {
-    // Restore this credential only; unrelated profile and usage writes remain current.
     await replaceCredential(activated, original, true);
     mutationToken = readMutationToken();
   };

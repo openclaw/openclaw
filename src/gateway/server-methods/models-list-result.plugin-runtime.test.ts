@@ -401,7 +401,6 @@ describe("models.list plugin metadata handoff", () => {
   it.each([
     { view: "configured", cliOnly: undefined },
     { view: "default", cliOnly: undefined },
-    // A role or manual model policy that allows only Claude CLI refs keeps the twin.
     { view: "configured", cliOnly: "role" },
     { view: "configured", cliOnly: "agent" },
   ] as const)(

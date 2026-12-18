@@ -11,11 +11,6 @@ import { resolveServiceEntrypointIndex } from "../daemon/service-layout.js";
 import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
-/**
- * Doctor refused a database newer than this build. When the running macOS Gateway uses the
- * same profile, config file and state database, a build that supports it is already
- * installed: name that Gateway's CLI with the user's arguments. Doctor never runs it.
- */
 export async function describeCompatibleGatewayCli(
   env: NodeJS.ProcessEnv,
   argv: readonly string[],
@@ -32,7 +27,6 @@ export async function describeCompatibleGatewayCli(
     return undefined;
   }
   const entryIndex = resolveServiceEntrypointIndex(command.programArguments);
-  // The macOS installer selects state through the plist environment, never argv.
   const serviceEnv = mergeGatewayServiceEnv(env, command);
   if (entryIndex === undefined) {
     return undefined;
@@ -51,7 +45,6 @@ export async function describeCompatibleGatewayCli(
   ) {
     return undefined;
   }
-  // Root `--profile`/`--dev` were stripped from argv into the env at CLI entry.
   const args = [
     ...command.programArguments.slice(0, entryIndex + 1),
     ...(profile ? ["--profile", profile] : []),

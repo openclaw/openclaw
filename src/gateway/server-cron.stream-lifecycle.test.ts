@@ -1,5 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// mock-isolation: this suite exercises process lifecycle and durable cron mutations; requester
+
+vi.mock("./cron-stream-source-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cron-stream-source-authority.js")>()),
+  prepareCronStreamSourceAuthority: async () => ({ isCurrent: () => true, release: () => {} }),
+}));
+
 import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import * as cronStore from "../cron/service/store.js";
@@ -106,8 +114,6 @@ describe("buildGatewayCronService stream lifecycle", () => {
     try {
       await starting.promise;
       updating = state.cron.update("observed-source", { name: "later name" });
-      // The read joins the mutation lock, while its post-commit watcher route
-      // still waits behind the first source startup.
       expect(await state.cron.readJob("observed-source")).toMatchObject({ name: "later name" });
       releaseStart.resolve();
       const added = await adding;
@@ -213,7 +219,6 @@ describe("buildGatewayCronService stream lifecycle", () => {
 
   it("discards a stale reconcile list snapshot that raced a direct mutation route", async () => {
     const { watched, spawn, state } = watchSource("server-cron-stream-stale-snapshot");
-    // Release the pre-add snapshot after the direct route starts the owner.
     const originalList = state.cron.list.bind(state.cron);
     const { promise: staleListGate, resolve: releaseStaleList } = createDeferred();
     let armed = true;
@@ -363,11 +368,8 @@ describe("buildGatewayCronService stream lifecycle", () => {
 
     try {
       const streamJob = await addSource(state, "stubborn update stream source");
-      // The durable disable commits before teardown settles; an extinction failure
-      // must not surface as a failed update after the mutation persisted.
       updatePromise = state.cron.update(streamJob.id, { enabled: false });
       await commitEntered.promise;
-      // Even while commit is delayed, no source interruption is permitted.
       expect(cancel).not.toHaveBeenCalled();
       commitReleased.resolve();
       const updated = await updatePromise;

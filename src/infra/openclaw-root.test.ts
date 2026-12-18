@@ -79,6 +79,18 @@ describe("resolveOpenClawPackageRoot", () => {
       await import("./openclaw-root.js"));
   });
 
+  it("stops before reading a parent manifest when the child lookup spends the budget", async () => {
+    const cwd = path.join(setPackageRoot(fx("expired")), "dist");
+    using reads = vi.spyOn(state.entries, "get");
+    const checkDeadline = () => {
+      if (reads.mock.calls.length) {
+        throw new Error("expired");
+      }
+    };
+    await expect(resolveOpenClawPackageRoot({ cwd, checkDeadline })).rejects.toThrow("expired");
+    expect(reads).toHaveBeenCalledExactlyOnceWith(path.join(cwd, "package.json"));
+  });
+
   function binScenario(name: string, target?: string | false) {
     const project = fx(name);
     const argv1 = path.join(project, "node_modules", ".bin", "openclaw");

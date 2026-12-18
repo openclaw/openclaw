@@ -58,9 +58,6 @@ export async function executePendingInputAction(
   }
   if (action.kind === "steer") {
     await client.request("chat.steerNow", { ...scope, sessionId, runId: action.runId });
-    // A refused steer stays queued; the refreshed row shows why (listing and
-    // steering read the same controller state). If it changed in between, the
-    // row still offers "Send now" and the user can retry.
     if (current()) {
       await requestPendingInputPage(state, view.before, "refresh");
     }
@@ -89,7 +86,6 @@ export async function executePendingInputAction(
     "chat.pendingInputs.dismiss",
     { ...scope, sessionId, inputIds: [action.inputId] },
   );
-  // Route changes retain this connection's custody; a replacement Gateway owns its own copies.
   if (connectionIsCurrent()) {
     for (const runId of result.runIds) {
       const copy = readDeliveredQueuedChatSendForRun(state, runId, scope);
@@ -126,6 +122,7 @@ export async function fetchPendingInputPage(
     return;
   }
   while (current()) {
+    const queuedAtRequest = view.queuedInputs;
     const inputRunIds = readChatInputRunIds(state);
     const result = await request.client.request<{
       sessionId?: string;
@@ -142,23 +139,23 @@ export async function fetchPendingInputPage(
     if (!current() || result.sessionId !== view.sessionId) {
       return;
     }
-    // An overlapping live update may leave this page briefly behind; the next
-    // ordinary refresh catches it up without restarting navigation reads.
     const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    view.queuedInputs = reconcileQueuedInputs(
-      view.queuedInputs,
-      page,
-      result.inputReceipts,
-      inputRunIds,
-    );
-    view.queuedCount = page.queuedCount ?? view.queuedCount;
-    rotateInputReceipts(state, view, inputRunIds);
+    if (view.queuedInputs === queuedAtRequest) {
+      view.queuedInputs = reconcileQueuedInputs(
+        queuedAtRequest,
+        page,
+        result.inputReceipts,
+        inputRunIds,
+      );
+      view.queuedCount = page.queuedCount ?? view.queuedCount;
+      rotateInputReceipts(state, view, inputRunIds);
+      if (request.kind === "discovery" || request.before === undefined) {
+        view.queueBefore = page.nextBefore;
+      }
+    }
     if (request.kind !== "discovery") {
       view.page = page;
       view.before = request.before;
-    }
-    if (request.kind === "discovery" || request.before === undefined) {
-      view.queueBefore = page.nextBefore;
     }
     if (view.queuedInputs.length < view.queuedCount && view.queueBefore !== undefined) {
       request.kind = "discovery";
@@ -193,7 +190,5 @@ export async function restoreOwnCancelledInputs(
     if (view) {
       view.ownOnly = true;
     }
-  } catch {
-    // The history failure already owns presentation; an unavailable private queue adds no notice.
-  }
+  } catch {}
 }

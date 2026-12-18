@@ -69,7 +69,6 @@ beforeEach(() => {
     output += String(chunk);
     return true;
   });
-  // Fixed RPC I/O with the production scope gate, not a permissive method mock.
   vi.mocked(callGatewayFromCli)
     .mockClear()
     .mockImplementation(async (method, _opts, params, extra) => {
@@ -141,6 +140,20 @@ async function run(command: "status" | "rebind", json = true, rebindArgs = valid
 }
 
 describe("registered id commands", () => {
+  it("prints relay recovery advice from the Gateway status", async () => {
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({
+      status: {
+        state: "on",
+        tunnel: { relayOnline: false, relayError: "Upgrade the relay and configure relay_urls." },
+      },
+      link: { linked: false },
+    });
+    await run("status", false);
+    expect(output).toContain(
+      "Remote access: relay offline. Upgrade the relay and configure relay_urls.",
+    );
+  });
+
   it.each(["status", "rebind"] as const)(
     "authorizes %s through the real method scope gate",
     async (command) => {

@@ -6,7 +6,6 @@ import {
 } from "../plugins/install-config.js";
 import { resolveBundledInstallOption } from "./plugins-install-bundled.js";
 
-/** Commander resolves arguments and options before invoking pre-action hooks. */
 function resolvePluginInstallPreactionRequest(
   actionCommand: Command,
 ): PluginInstallRequestContext | null {

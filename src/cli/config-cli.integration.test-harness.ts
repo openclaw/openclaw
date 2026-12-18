@@ -3,14 +3,12 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterEach, expect, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import * as tmpDirOwner from "../infra/tmp-openclaw-dir.js";
 import { defaultRuntime } from "../runtime.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { registerConfigCli } from "./config-cli.js";
 
-// Config mutation owns these assertions; plugin discovery suites own registry breadth.
-// Keep the real schemas this suite exercises and their owner-scoped metadata cache.
 vi.mock("../plugins/plugin-metadata-snapshot.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../plugins/plugin-metadata-snapshot.js")>();
   const resolveSnapshot = (params: Parameters<typeof actual.resolvePluginMetadataSnapshot>[0]) => {
@@ -92,13 +90,11 @@ export function useConfigCliIntegrationHarness() {
       fs.writeFileSync(configPath, raw, "utf8");
       setTestEnvValue("OPENCLAW_TEST_FAST", "1");
       setTestEnvValue("OPENCLAW_CONFIG_PATH", configPath);
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       await run({ configPath, tempDir });
     } finally {
       tempRoot.mockRestore();
       envSnapshot.restore();
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
     }
   }

@@ -13,8 +13,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 
-// Status runtime labels turn harness/provider/session state into a short
-// operator-facing name, sanitizing any persisted ACP/backend text.
 const AGENT_RUNTIME_LABELS: Readonly<Record<string, string>> = {
   openclaw: "OpenClaw Default",
   codex: "OpenAI Codex",
@@ -23,7 +21,6 @@ const AGENT_RUNTIME_LABELS: Readonly<Record<string, string>> = {
   "google-gemini-cli": "Gemini CLI",
 };
 
-/** Operator-facing name for a runtime id; a plugin-declared label wins over the raw id. */
 export function formatAgentRuntimeName(runtime: string, pluginLabel?: string): string {
   const id = runtime.trim().toLowerCase();
   const label = normalizeOptionalString(pluginLabel);
@@ -48,8 +45,6 @@ export function resolveAgentRuntimeLabel(args: {
 }): string {
   const acpAgentRaw = normalizeOptionalString(args.sessionEntry?.acp?.agent);
   const acpAgent = acpAgentRaw ? sanitizeTerminalText(acpAgentRaw) : undefined;
-  // ACP sessions own their displayed runtime because the backend can differ
-  // from the normal model/provider selection path.
   if (acpAgent) {
     const backendRaw = normalizeOptionalString(args.sessionEntry?.acp?.backend);
     const backend = backendRaw ? sanitizeTerminalText(backendRaw) : undefined;
@@ -79,7 +74,6 @@ export function resolveAgentRuntimeLabel(args: {
   }
 
   const recordedRuntime = normalizeOptionalAgentRuntimeId(args.sessionEntry?.agentHarnessId);
-  // Unlocked harness ids describe transcript history; locked ids describe an active pin.
   const recordedLabel = recordedRuntime ? formatAgentRuntimeName(recordedRuntime) : undefined;
   if (!recordedRuntime || isDefaultAgentRuntimeId(recordedRuntime) || recordedLabel === label) {
     return label;

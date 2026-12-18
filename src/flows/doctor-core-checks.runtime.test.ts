@@ -259,7 +259,6 @@ describe("doctor runtime tool schema checks", () => {
       const findings = await check!.detect({
         mode: inProgress === "1" ? "doctor" : "lint",
         runtime: { log() {}, error() {}, exit() {} },
-        // The published driver clears IN_PROGRESS for lint but retains the parent marker.
         env: {
           ...process.env,
           OPENCLAW_UPDATE_IN_PROGRESS: inProgress,
@@ -865,7 +864,6 @@ describe("doctor provider catalog projection checks", () => {
   it("reports revoked result proxies at the hook boundary", async () => {
     const { proxy, revoke } = Proxy.revocable({ providers: {} }, {});
     revoke();
-    // Promise resolution reads "then", so this fails before result-key inspection.
     mockProviderCatalog({ order: "simple", run: async () => proxy });
     expect(await inspectCatalog({})).toContainEqual(
       findingMatching("provider-catalog-projection", "error", {

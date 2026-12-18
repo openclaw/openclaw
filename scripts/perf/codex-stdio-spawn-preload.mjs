@@ -1,5 +1,3 @@
-// Benchmark-only injection: delay the synchronous spawn call, then execute the real child.
-// NODE_OPTIONS loads this in both the measured host and its real transport Worker.
 import childProcess from "node:child_process";
 import { Session } from "node:inspector";
 import { syncBuiltinESMExports } from "node:module";
@@ -31,7 +29,6 @@ if (process.env.OPENCLAW_STDIO_BENCH_SAMPLE === "1") {
   memoryTimer?.unref();
   const nativeSpawn = childProcess.spawn;
   childProcess.spawn = (...args) => {
-    // Unrelated runtime helpers and the orchestrator are never delayed.
     if (
       !Array.isArray(args[1]) ||
       !args[1].some((arg) => arg.includes("CODEX_STDIO_BENCH_CHILD"))

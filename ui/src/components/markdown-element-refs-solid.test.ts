@@ -258,7 +258,6 @@ it("rechecks retained file links when read permissions change, ignoring old answ
     }));
     change(readScope());
     await waitForSolid(() => expect(root.querySelector("a")).toBeNull());
-    // Hidden run completion retires the workspace without changing its permission/revision scope.
     const { retireSessionWorkspaceCheckout } =
       await import("../pages/chat/components/chat-session-workspace-state.ts");
     show(false);
@@ -278,7 +277,6 @@ it("rechecks retained file links when read permissions change, ignoring old answ
     }));
     change("refresh-negative");
     await waitForSolid(() => expect(root.querySelector("a")).toBeNull());
-    // A completed run creates the missing file and uses the ordinary workspace refresh.
     statFiles.mockImplementation(async () => ({
       sessionKey: workspace.sessionKey,
       files: [{ path: "/tmp/report.md", status: "file" }],

@@ -343,8 +343,6 @@ it.each([false, true])("admits the production worker on its own credential (tunn
 
 it("rejects an admitted worker before hello when the receiver payload limit is unusable", () =>
   withHarness({}, async (harness) => {
-    // The Gateway's own connection listener runs first; freezing the limit
-    // afterwards still precedes the connect frame that admits the worker.
     harness.wss.on("connection", (socket) => {
       const receiver = (socket as WebSocket & { _receiver: PayloadLimited })["_receiver"];
       Object.defineProperty(receiver, "_maxPayload", {

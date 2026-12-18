@@ -2,10 +2,8 @@ import { isJsonObject, type JsonObject } from "./protocol.js";
 
 export type CodexNativeModelInputTools = readonly string[];
 
-/** Codex hook `tool_name` -> OpenClaw tool id, for every name that differs. */
 export type CodexNativeToolNames = ReadonlyMap<string, string>;
 
-/** Stock native hooks flatten the configured V2 namespace without a delimiter. */
 export function resolveCodexNativeModelInputTools(config: JsonObject): CodexNativeModelInputTools {
   const features = isJsonObject(config.features) ? config.features : undefined;
   const multiAgent = isJsonObject(features?.multi_agent_v2) ? features.multi_agent_v2 : undefined;
@@ -24,7 +22,6 @@ export function resolveCodexNativeModelInputTools(config: JsonObject): CodexNati
   ];
 }
 
-/** Codex sends exec as `Bash`, stdin writes as `write_stdin`, namespaced spawn as `<ns>spawn_agent`. */
 export function buildCodexNativeToolNames(
   tools: CodexNativeModelInputTools = resolveCodexNativeModelInputTools({}),
 ): CodexNativeToolNames {

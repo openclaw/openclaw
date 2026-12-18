@@ -73,11 +73,11 @@ describe("config route data", () => {
     expect(
       configRouteData({
         pathname: "/settings/memory",
-        search: "?__openclawMemoryPath=%2Fsettings%2Fmemory%2Fdreams&agent=main",
+        search: "?__openclawMemoryPath=%2Fsettings%2Fmemory%2Fmemories&agent=main",
         hash: "",
       }),
     ).toMatchObject({
-      pathname: "/settings/memory/dreams",
+      pathname: "/settings/memory/memories",
       search: "?agent=main",
       tab: null,
     });

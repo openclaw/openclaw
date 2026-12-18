@@ -28,7 +28,6 @@ export function chatSendIncarnationChangedError() {
   );
 }
 
-/** Bind routing checks to the prepared session rather than rediscovering its target. */
 export function createChatSessionRoutingAssertion(
   sessionRoutingChanged: (config: OpenClawConfig) => boolean,
   context: Pick<GatewayRequestContext, "getRuntimeConfig">,
@@ -119,7 +118,6 @@ export function respondChatSendAdmissionError(
     { message: storageMessage ?? formatForLog(error) },
   );
   respond(false, undefined, failure);
-  // Other admission failures retain the RPC-only contract, including unclassified refusals.
   if (storageMessage !== undefined || hasSqliteWorkerOutcomeUnknown(error)) {
     onStorageError?.(failure.message);
   }

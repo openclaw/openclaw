@@ -43,7 +43,6 @@ export function mutateBindingsForTargetSession(
       stoppingAtAdmission.set(ownerAccountId, manager.isStopping());
     }
   }
-  // Include pending binds whose target rows do not exist until their account work settles.
   return runThreadBindingAccountOperation(managers, () =>
     runThreadBindingMutation(async () => {
       await ensureBindingsLoadedAsync();
@@ -54,7 +53,6 @@ export function mutateBindingsForTargetSession(
           continue;
         }
         const manager = MANAGERS_BY_ACCOUNT_ID.get(existing.accountId);
-        // Shutdown drains admitted work; only newly discovered owners use their current state.
         if (stoppingAtAdmission.get(existing.accountId) ?? manager?.isStopping()) {
           throw new Error("Discord thread binding manager is stopping");
         }

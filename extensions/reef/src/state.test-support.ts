@@ -109,7 +109,6 @@ export function createStateTestDirectory(): string {
 export async function cleanupStateTestDirectory(stateDir: string): Promise<void> {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  // Drain worker admissions before deleting files whose physical identity can be reused.
   await closeOpenClawStateDatabaseAsync();
   resetPluginStateStoreForTests();
   fs.rmSync(stateDir, { recursive: true, force: true });

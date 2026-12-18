@@ -5,21 +5,6 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { parseArgs } from "node:util";
-/**
- * Missing-widget owner cost, excluding the unchanged session admission and transport.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/canvas-missing-document-measure.ts \
- *   --fixture /absolute/new/synthetic-fixture --prepare
- * Then repeat without --prepare, with --mode timing or allocation.
- * --native runs the SQLite match owner in this isolate for allocation/CPU profiles.
- * --workload mixed queues 32 missing views then measures a different session's
- * history page through the real shared history workers (use --iterations 2).
- * A/A controls precede five interleaved before/after pairs in each process.
- * Before: authorize the retained transcript receipt, then open the missing file.
- * After: the same missing file refuses before transcript matching. No negative cache.
- * Acceptance: identical missing-file outcome, zero history requests after, lower CPU,
- * no increase in main-isolate allocation. Process CPU includes history worker work.
- * This is 10k-session/10k-message owner proof, not 35-GiB/btrfs or full Gateway proof.
- */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 

@@ -8,9 +8,13 @@ export async function runWorkspaceManifestProgram(
   assertManifestCurrent,
   readManifestGit,
   MAX_WORKSPACE_HASH_MEMO_BYTES,
+  manifestFilesystem = require("node:fs"),
 ) {
   const crypto = require("node:crypto");
-  const fs = require("node:fs");
+  const fs = manifestFilesystem;
+  const captureDiagnostics = require("node:diagnostics_channel").channel(
+    "openclaw.workspace.capture.step",
+  );
   const path = require("node:path");
 
   const STAGED_INPUT_DIRECTORY_PREFIX = "media/inbound/openclaw-staged-";
@@ -481,6 +485,14 @@ export async function runWorkspaceManifestProgram(
   }
   function addWithParents(relative) {
     if (isExcludedWorkspacePath(relative)) return;
+    // Git lists a nested checkout as a directory marker without its contents.
+    if (relative.endsWith("/")) {
+      fail(
+        "Cannot capture nested Git repository " +
+          JSON.stringify(relative.slice(0, -1)) +
+          ". Move it outside the synchronized workspace and retry.",
+      );
+    }
     const segments = relative.split("/");
     for (let index = 1; index < segments.length; index += 1) {
       addEntry(segments.slice(0, index).join("/"));
@@ -927,7 +939,15 @@ export async function runWorkspaceManifestProgram(
     }
     const entries = [...entriesByPath.values()];
     assertSerializedManifestBudget(requestedBaseCommit, entries);
+    const hashStartedAt = captureDiagnostics.hasSubscribers ? performance.now() : 0;
     await hashFiles(entries);
+    if (captureDiagnostics.hasSubscribers)
+      captureDiagnostics.publish({
+        step: "content hash pass",
+        elapsedMs: performance.now() - hashStartedAt,
+        contentHashCount: metrics.contentHashCount,
+        memoHitCount: metrics.memoHitCount,
+      });
     preserveWindowsFileModes(entries, manifestRoot);
     const manifest = serializeManifest(requestedBaseCommit, entries);
     assertManifestCurrent();

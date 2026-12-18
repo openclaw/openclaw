@@ -32,8 +32,6 @@ async function fixtureReadyBeforeSettlement(
       }
       throw error;
     });
-  // A receipt can arrive after the operation settles; the fixture writes this
-  // record before reporting readiness, so the durable fact wins that race.
   const settled = Promise.resolve(operation)
     .then(
       () => new Error(`Operation settled while waiting for ${recordPath}`),
@@ -87,7 +85,6 @@ async function abortedCatalog(signal: AbortSignal, cleanExit: boolean) {
       ].join("\n"),
     );
     runPromise = loadQaRunnerModelOptions({ repoRoot, signal: controller.signal });
-    // Readiness follows both the signal handler and the complete PID write.
     await withinTest(fixtureReadyBeforeSettlement(pidPath, runPromise), signal);
     descendantPid = Number.parseInt(await fs.readFile(pidPath, "utf8"), 10);
     expect(isProcessAlive(descendantPid)).toBe(true);
@@ -96,7 +93,6 @@ async function abortedCatalog(signal: AbortSignal, cleanExit: boolean) {
     await expect(withinTest(runPromise, signal)).rejects.toThrow("qa model catalog aborted");
     if (cleanExit) {
       expect(await fs.readFile(cleanupPath, "utf8")).toBe("clean");
-      // The grace window is 300ms; allow loaded runners, not a fixed kill ceiling.
       expect(Date.now() - startedAt).toBeLessThan(5_000);
     }
     await waitForDead(descendantPid);

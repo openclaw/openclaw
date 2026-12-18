@@ -104,7 +104,7 @@ struct ControlUIHubScreen: View {
         let url = self.page.url(config: config)
         let accessCookieAdmission = AuthenticatedControlUI.dashboardAccessCookieAdmission(
             url: url,
-            requiresCookie: authorization != nil,
+            requiresCookie: authorization?.requiresForegroundSignIn == true,
             cookieForURL: { authorization?.dashboardCookie($0) })
         let authScript: String?
         let authScriptProvider: (@MainActor () async -> String?)?
@@ -133,6 +133,7 @@ struct ControlUIHubScreen: View {
                     basicProxyCredentialProvider: {
                         AuthenticatedControlUI.basicProxyCredential(config: config)
                     },
+                    basicProxyDestination: config?.ingressAuthorization?.basicLogin?.destination,
                     accessCookie: accessCookieAdmission.cookie,
                     accessAdmissionIsCurrent: authorization?.isCurrent,
                     accessResponseCheck: authorization?.checkResponse,

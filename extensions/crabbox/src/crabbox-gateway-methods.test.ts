@@ -218,7 +218,6 @@ describe("Crabbox snapshots Gateway methods", () => {
     for (let index = 0; index < 21; index++) {
       current.allocations[`cbx_${String(index).padStart(2, "0")}`] = allocation;
     }
-    // The only holder is beyond the output limit; truncation cannot change held status.
     current.allocations.cbx_20 = {
       ...allocation,
       choice: { kind: "checkpoint", checkpointId: "chk_fixture" },

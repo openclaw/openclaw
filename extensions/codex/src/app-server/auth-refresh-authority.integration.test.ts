@@ -91,7 +91,6 @@ function expectStoredRotation(store: AuthProfileStore, prefix: string) {
 }
 
 function createStdioAuthRefreshHarness() {
-  // Retained pipe handles carry the first turn's async context, not their listeners'.
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL("./test-support/auth-refresh-child.test-support.mjs", import.meta.url))],
@@ -284,7 +283,6 @@ it("keeps a retained client fenced after a rejected account rotation", () =>
     const rejected = await refreshResponse(harness, "refresh-rejected");
     expectRefreshError(rejected, /different OAuth account/i);
 
-    // The rejected rotation consumed the refresh token: the terminal fence needs a fresh sign-in.
     const afterFence = await refreshResponse(harness, "refresh-after-fence");
     expectRefreshError(
       afterFence,
@@ -344,7 +342,6 @@ it("joins an admitted rotation through persistence without replying or admitting
         sendRefresh(harness, "refresh-after-close");
         transport.emitExit();
         await closeCodexAppServerTransportAndWait(transport.process);
-        // Physical-exit barrier exposes early close without waiting for the provider.
         await setImmediate();
         expect(closed).toBe(false);
 
@@ -356,7 +353,6 @@ it("joins an admitted rotation through persistence without replying or admitting
         expect(harness.writes).toEqual([]);
       } finally {
         releaseProvider.resolve();
-        // Settle persistence before private DB cleanup even on assertion failure.
         await authRefreshFailed;
         await closing;
       }

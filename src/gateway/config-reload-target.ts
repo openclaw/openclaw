@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { resolveConfigWidePluginMetadataSnapshot } from "../config/io.plugin-metadata.js";
+import { resolveConfigWidePluginMetadataSnapshotAsync } from "../config/io.plugin-metadata.js";
 import {
   copyConfigResolutionFacts,
   serializeConfigResolutionFacts,
@@ -28,10 +28,12 @@ import type {
 } from "./config-reload.types.js";
 import { resolveGatewayStartupPluginActivationConfig } from "./plugin-activation-runtime-config.js";
 
-/** Plugin ids the Gateway startup plan loads for one config; reload replaces the set when it moves. */
-function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) {
+async function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) {
   const env = process.env;
-  const metadataSnapshot = resolveConfigWidePluginMetadataSnapshot({ config: sourceConfig, env });
+  const metadataSnapshot = await resolveConfigWidePluginMetadataSnapshotAsync({
+    config: sourceConfig,
+    env,
+  });
   const config = resolveGatewayStartupPluginActivationConfig({
     runtimeConfig,
     activationSourceConfig: sourceConfig,
@@ -49,17 +51,43 @@ function planGatewayPluginIds(runtimeConfig: OpenClawConfig, sourceConfig: OpenC
   );
 }
 
-// Only independent core sections are eligible. Their effective plan must also
-// require no actions (for example, changing a Talk capability owner is not a no-op).
 const INDEPENDENT_NOOP_SECTIONS = ["meta", "logging", "talk", "tui", "ui"] as const;
 
 function projectIndependentConfigEdit(
   applied: OpenClawConfig,
-  deferred: OpenClawConfig,
+  snapshot: ConfigFileSnapshot,
   next: OpenClawConfig,
   appliedRuntime: OpenClawConfig,
   nextRuntime: OpenClawConfig,
+  activationIds?: readonly string[],
+  mixedEdit = false,
 ) {
+  const deferred = snapshot.sourceConfig;
+  if (
+    !isDeepStrictEqual(
+      serializeConfigResolutionFacts(applied),
+      serializeConfigResolutionFacts(next),
+    ) ||
+    !isDeepStrictEqual(
+      serializeConfigResolutionFacts(appliedRuntime),
+      serializeConfigResolutionFacts(nextRuntime),
+    )
+  ) {
+    return undefined;
+  }
+  if (activationIds) {
+    const sourceConfig = projectPluginActivation(applied, deferred, next, activationIds, mixedEdit);
+    const runtimeConfig =
+      sourceConfig &&
+      projectPluginActivation(
+        appliedRuntime,
+        snapshot.config,
+        nextRuntime,
+        activationIds,
+        mixedEdit,
+      );
+    return sourceConfig && runtimeConfig ? { sourceConfig, runtimeConfig } : undefined;
+  }
   const live: Readonly<Record<string, unknown>> = applied;
   const before: Readonly<Record<string, unknown>> = deferred;
   const after: Readonly<Record<string, unknown>> = next;
@@ -74,17 +102,7 @@ function projectIndependentConfigEdit(
     }
     sections.push(section);
   }
-  if (
-    !sections.length ||
-    !isDeepStrictEqual(
-      serializeConfigResolutionFacts(applied),
-      serializeConfigResolutionFacts(next),
-    ) ||
-    !isDeepStrictEqual(
-      serializeConfigResolutionFacts(appliedRuntime),
-      serializeConfigResolutionFacts(nextRuntime),
-    )
-  ) {
+  if (!sections.length) {
     return undefined;
   }
   const project = (base: OpenClawConfig, candidate: OpenClawConfig) => {
@@ -106,6 +124,69 @@ function projectIndependentConfigEdit(
   };
 }
 
+function projectPluginActivation(
+  applied: OpenClawConfig,
+  deferred: OpenClawConfig,
+  next: OpenClawConfig,
+  ids: readonly string[],
+  mixedEdit: boolean,
+) {
+  const entries = applied.plugins?.entries;
+  const pending = deferred.plugins?.entries;
+  const selected = next.plugins?.entries;
+  if (!entries || !pending || !selected || !ids.length) {
+    return undefined;
+  }
+  const otherIds = (config: OpenClawConfig) =>
+    config.plugins?.allow?.filter((id) => !ids.includes(id)) ?? [];
+  if (
+    (!applied.plugins?.allow?.length && next.plugins?.allow?.length) ||
+    !isDeepStrictEqual(otherIds(applied), otherIds(next))
+  ) {
+    return undefined;
+  }
+  const projected = { ...entries };
+  const restored = { ...pending };
+  const expected = { ...pending };
+  let held = false;
+  for (const [id, entry] of Object.entries(entries)) {
+    if (isDeepStrictEqual(entry, pending[id])) {
+      continue;
+    }
+    if (
+      (!mixedEdit && ids.includes(id)) ||
+      !pending[id] ||
+      !isDeepStrictEqual(pending[id], selected[id]) ||
+      !isDeepStrictEqual({ ...entry, config: undefined }, { ...pending[id], config: undefined })
+    ) {
+      return undefined;
+    }
+    restored[id] = entry;
+    held ||= !ids.includes(id);
+  }
+  for (const id of ids) {
+    const requested = selected[id];
+    if (!requested?.enabled) {
+      return undefined;
+    }
+    projected[id] = requested;
+    expected[id] = requested;
+  }
+  if (
+    !held ||
+    !isDeepStrictEqual(
+      { ...deferred, meta: undefined, plugins: { ...deferred.plugins, entries: restored } },
+      { ...applied, meta: undefined },
+    ) ||
+    !isDeepStrictEqual(expected, selected)
+  ) {
+    return undefined;
+  }
+  const result = { ...next, plugins: { ...next.plugins, entries: projected } };
+  copyConfigResolutionFacts(next, result);
+  return result;
+}
+
 export async function prepareConfigReloadTarget(params: {
   opts: Pick<
     GatewayConfigReloaderOptions,
@@ -114,6 +195,8 @@ export async function prepareConfigReloadTarget(params: {
   sourceSnapshot: ConfigFileSnapshot;
   candidate: GatewayConfigReloadCandidate | null | undefined;
   deferred: { snapshot: ConfigFileSnapshot } | undefined;
+  activationIds?: readonly string[];
+  mixedEdit?: boolean;
   followUp: ReturnType<typeof resolveConfigWriteFollowUp>;
   currentConfig: OpenClawConfig;
   currentCompareConfig: OpenClawConfig;
@@ -124,6 +207,7 @@ export async function prepareConfigReloadTarget(params: {
     sourceSnapshot,
     candidate,
     deferred,
+    activationIds,
     followUp,
     currentConfig,
     currentCompareConfig,
@@ -135,7 +219,7 @@ export async function prepareConfigReloadTarget(params: {
     preparedCandidate: preflightCandidate,
     runtimeRefresh,
   } = candidate ?? {};
-  const projected =
+  const canProject =
     deferred &&
     followUp.mode === "auto" &&
     !runtimeRefresh?.includeAuthStoreRefs &&
@@ -143,17 +227,19 @@ export async function prepareConfigReloadTarget(params: {
     !opts.hasOutstandingGatewayRestart?.() &&
     !candidateApplications(candidate).some(
       (claim) => claim.prepare || claim.requireImmediateApplication,
-    )
+    );
+  const projected =
+    canProject && deferred
       ? projectIndependentConfigEdit(
           currentRuntimeEnvSourceConfig,
-          deferred.snapshot.sourceConfig,
+          deferred.snapshot,
           candidateSourceConfig,
           currentConfig,
           candidateRuntimeConfig,
+          activationIds,
+          params.mixedEdit,
         )
       : undefined;
-  // Reprepare against the current env owner. Do not prepare or publish the
-  // deferred plugin's configuration as part of this independent edit.
   const prepareCandidate = (runtimeConfig: OpenClawConfig, sourceConfig: OpenClawConfig) =>
     opts.prepareConfigCandidate?.({
       runtimeConfig,
@@ -171,8 +257,18 @@ export async function prepareConfigReloadTarget(params: {
   const independent =
     projected &&
     projection &&
-    projection.reloadPaths.length > 0 &&
-    isNoopGatewayReloadPlan(buildGatewayReloadPlan(projection.reloadPaths))
+    (!params.mixedEdit || projection.reloadPaths.length > 0) &&
+    (activationIds
+      ? projection.reloadPaths.every(
+          (path) =>
+            path === "plugins.allow" ||
+            path.startsWith("meta.") ||
+            activationIds.some(
+              (id) => path === `plugins.entries.${id}` || path.startsWith(`plugins.entries.${id}.`),
+            ),
+        )
+      : projection.reloadPaths.length > 0 &&
+        isNoopGatewayReloadPlan(buildGatewayReloadPlan(projection.reloadPaths)))
       ? projected
       : undefined;
   const nextSourceConfig = independent?.sourceConfig ?? candidateSourceConfig;
@@ -219,7 +315,7 @@ export function resolveConfigReloadDelta(
     nextPluginInstallConfig,
   );
   const changedPaths = [...configPaths.changedPaths, ...pluginInstallRecordChangedPaths];
-  const buildPlan = (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) => {
+  const buildPlan = async (pluginLifecycle: GatewayReloadPlan["pluginLifecycle"]) => {
     const plan = buildGatewayReloadPlan(
       [...configPaths.reloadPaths, ...pluginInstallRecordChangedPaths],
       {
@@ -238,9 +334,8 @@ export function resolveConfigReloadDelta(
     if (plan.reloadPlugins || plan.restartGateway || changedPaths.length === 0) {
       return plan;
     }
-    // Any config path can move the plugin set (for example a selected web search provider).
-    const previousIds = planGatewayPluginIds(currentConfig, currentCompareConfig);
-    const nextIds = planGatewayPluginIds(nextConfig, nextCompareConfig);
+    const previousIds = await planGatewayPluginIds(currentConfig, currentCompareConfig);
+    const nextIds = await planGatewayPluginIds(nextConfig, nextCompareConfig);
     const movedIds = [
       ...[...previousIds].filter((id) => !nextIds.has(id)),
       ...[...nextIds].filter((id) => !previousIds.has(id)),

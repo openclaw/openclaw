@@ -20,7 +20,6 @@ beforeEach(async () => {
   native.spawn.mockReset().mockImplementation(() => {
     child = createStubChild(40999 + native.spawn.mock.calls.length);
     const current = child;
-    // The broker inherits stdin and ignores output; it owns no piped stdio descriptors.
     Object.defineProperty(current.child, "stdio", { value: [null, null, null, null] });
     current.disconnectMock.mockImplementation(() => retire(current, 0));
     return current.child;
@@ -70,7 +69,6 @@ it("stops after bounded consecutive recovery failures following a healthy startu
     retire(child, 1);
     await failed;
   }
-  // Exhaustion must leave no later generation queued, even beyond its backoff.
   await vi.advanceTimersToNextTimerAsync();
   expect(native.spawn).toHaveBeenCalledTimes(6);
   await host.waitForCleanup();

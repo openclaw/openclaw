@@ -325,7 +325,6 @@ describe("doctor-contract-registry state migrations", () => {
   });
 
   it("retains config inputs without withholding eligible state migrations", async () => {
-    // The harness reloads the registry, so use its matching config-facts module.
     const { setDeferredPluginMigrationConfigFacts } =
       await import("../config/deferred-plugin-migration-config.js");
     const config = {

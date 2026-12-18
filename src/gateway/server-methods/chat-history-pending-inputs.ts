@@ -11,7 +11,6 @@ import type { ChatHistoryMethod } from "./chat-history-recovery.js";
 import { captureQueuedChatInputRunIds, readChatPendingInputs } from "./chat-pending-inputs.js";
 import type { GatewayClient } from "./types.js";
 
-/** Exact receipts and the display page belong to the current physical session, not archived history. */
 export async function readChatHistoryPendingInputs(
   scope: { agentId: string; sessionKey: string; storePath: string; sessionId?: string },
   options: Pick<

@@ -18,6 +18,7 @@ import ai.openclaw.app.chat.MessageSpeechState
 import ai.openclaw.app.chat.OutgoingAttachment
 import ai.openclaw.app.chat.PERSONAL_SESSION_PINS_CAPABILITY
 import ai.openclaw.app.chat.SESSION_UNREAD_ACK_CAPABILITY
+import ai.openclaw.app.chat.SelectedTalkTarget
 import ai.openclaw.app.chat.SessionDiffSnapshot
 import ai.openclaw.app.chat.SessionForkResult
 import ai.openclaw.app.chat.SessionRewindResult
@@ -131,6 +132,7 @@ import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearReplyText
 import ai.openclaw.wear.shared.WearReplyTextPage
 import ai.openclaw.wear.shared.WearReplyTextStatus
+import ai.openclaw.wear.shared.isWearNotificationReplyTerminal
 import ai.openclaw.wear.shared.wearSha256Hex
 import android.Manifest
 import android.content.Context
@@ -1117,6 +1119,7 @@ class NodeRuntime internal constructor(
     val previousFingerprintSha256: String? = null,
     val probeFailure: GatewayTlsProbeFailure? = null,
     val systemTrustAvailable: Boolean = false,
+    val systemTrustLost: Boolean = false,
   )
 
   data class VoiceE2eSliceResult(
@@ -1332,8 +1335,6 @@ class NodeRuntime internal constructor(
 
   private val channelsSummary = GatewaySummaryOwner<GatewayChannelsSummary>()
   val channelsState: StateFlow<GatewaySummaryState<GatewayChannelsSummary>> = channelsSummary.state
-  private val dreamingSummary = GatewaySummaryOwner<GatewayDreamingSummary>()
-  val dreamingState: StateFlow<GatewaySummaryState<GatewayDreamingSummary>> = dreamingSummary.state
   private val healthLogsSummary = GatewaySummaryOwner<GatewayHealthLogsSummary>()
   val healthLogsState: StateFlow<GatewaySummaryState<GatewayHealthLogsSummary>> = healthLogsSummary.state
 
@@ -1502,6 +1503,10 @@ class NodeRuntime internal constructor(
   }
 
   private fun completeOperatorConnection() {
+    talkMode.invalidateConfig()
+    if (voiceReplySpeakerLazy.isInitialized()) {
+      voiceReplySpeaker.invalidateConfig()
+    }
     updateStatus {
       operatorConnectionProblem = null
       operatorConnected = true
@@ -1520,9 +1525,6 @@ class NodeRuntime internal constructor(
       refreshBrandingFromGateway()
       refreshWakeWordsFromGateway()
       refreshExecApprovalsFromGateway()
-      if (voiceReplySpeakerLazy.isInitialized()) {
-        voiceReplySpeaker.refreshConfig()
-      }
     }
   }
 
@@ -1594,6 +1596,10 @@ class NodeRuntime internal constructor(
       supportsSessionModelCatalog = { gatewayAdvertisesCapability("session-scoped-model-catalog") == true },
       activeAgentId = ::currentWearAgentId,
       activeSessionKey = { chat.sessionKey.value },
+      activeReplySessionKey = {
+        chat.selectedTalkTarget().let { target -> target.callKey.takeIf { target.gatewayId == lease?.endpointStableId } }
+      },
+      isProvisionalReplySession = { key -> chat.isProvisionalTalkTarget(lease?.endpointStableId, key) },
       selectedModelRef = { chat.selectedModelRef.value },
       agents = { gatewayAgents.value.selectableAgents() },
       selectGatewayAgent = { agentId ->
@@ -1746,7 +1752,13 @@ class NodeRuntime internal constructor(
       } catch (err: GatewayRequestRejected) {
         val error = err.gatewayError
         val reason = error.details?.reason
-        val code = if (method == "chat.send" && error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled") reason else error.code
+        val code =
+          when {
+            method != "chat.send" -> error.code
+            error.code == "INVALID_REQUEST" && reason == "chat-input-cancelled" -> reason
+            error.code == "UNAVAILABLE" && reason == "chat-input-failed" -> reason
+            else -> error.code
+          }
         throw WearProxyGatewayException(code, error.message)
       } catch (_: GatewayRequestNotEnqueued) {
         // Only a definite pre-enqueue failure releases the watch's text for editing.
@@ -1846,7 +1858,6 @@ class NodeRuntime internal constructor(
     }
     mutableExecApprovalInbox.value = GatewayExecApprovalInboxState()
     channelsSummary.reset()
-    dreamingSummary.reset()
     healthLogsSummary.reset()
   }
 
@@ -2184,7 +2195,7 @@ class NodeRuntime internal constructor(
         ack.copy(runId = ack.runId ?: idempotencyKey)
       },
       refreshAfterTerminalSuccess = {
-        chat.refresh()
+        chat.refresh(retryModelDiscovery = false)
       },
       speakAssistantReply = { text ->
         // Voice-tab replies should speak through the dedicated reply speaker.
@@ -2219,6 +2230,7 @@ class NodeRuntime internal constructor(
       },
       onBeforeSpeak = { micCapture.pauseForTts() },
       onAfterSpeak = { micCapture.resumeAfterTts() },
+      isChimeEnabled = { prefs.talkChimeEnabled(it).value },
       captureRelayStopNotification = {
         val ownershipEpoch = voiceCaptureOwnershipEpoch.get()
 
@@ -2835,8 +2847,6 @@ class NodeRuntime internal constructor(
 
   fun refreshChannels() = launchGatewayRefresh { refreshChannelsFromGateway() }
 
-  fun refreshDreaming() = launchGatewayRefresh { refreshDreamingFromGateway() }
-
   fun refreshHealthLogs() = launchGatewayRefresh { refreshHealthLogsFromGateway() }
 
   val cameraEnabled: StateFlow<Boolean> = prefs.cameraEnabled
@@ -3373,7 +3383,14 @@ class NodeRuntime internal constructor(
                       }
                     },
                     // Only the focused runtime owns node commands and UI state.
-                    onEvent = { _, _ -> },
+                    onEvent = { event, payload ->
+                      if (event == "chat") {
+                        val chat = parseJsonParamsObject(payload)
+                        if (chat != null && isWearNotificationReplyTerminal(chat.nonBlankString("runId"), chat.nonBlankString("state"))) {
+                          wearProxyBridge()?.publishChat(chat, gatewayRoute = wearSha256Hex(stableId))
+                        }
+                      }
+                    },
                     customHeadersProvider = prefs::loadGatewayCustomHeaders,
                     ingressAuthorizationProvider = prefs::gatewayProxyAuthorization,
                   )
@@ -3781,7 +3798,9 @@ class NodeRuntime internal constructor(
 
   internal fun acknowledgeTalkModeFailure(notice: TalkFailureNotice): Unit = talkMode.acknowledgeFailure(notice)
 
-  fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off)
+  fun setTalkModeEnabled(value: Boolean): Unit = setVoiceCaptureMode(if (value) VoiceCaptureMode.TalkMode else VoiceCaptureMode.Off, userEndedTalk = !value)
+
+  internal fun startTalkAfterPermission(target: SelectedTalkTarget): Unit = setVoiceCaptureMode(VoiceCaptureMode.TalkMode, expectedTalkTarget = target)
 
   fun setTalkMicrophoneMuted(value: Boolean): Unit = talkMode.setMicrophoneMuted(value)
 
@@ -4239,7 +4258,17 @@ class NodeRuntime internal constructor(
   private fun setVoiceCaptureMode(
     mode: VoiceCaptureMode,
     persistManualMic: Boolean = true,
+    userEndedTalk: Boolean = false,
+    expectedTalkTarget: SelectedTalkTarget? = null,
   ) {
+    // Microphone handoff can suspend while the user switches chats.
+    val target = if (mode == VoiceCaptureMode.TalkMode) chat.selectedTalkTarget() else null
+    if (expectedTalkTarget != null && expectedTalkTarget != target) return
+    val talkSessionKey = target?.callKey
+    if (talkSessionKey.equals("unknown", true) || talkSessionKey.equals("global", true)) {
+      talkMode.reportUnsupportedConversation()
+      return
+    }
     var startAfterSuppression: VoiceCaptureMode? = null
     var ownershipEpoch = 0L
     val suppressionUpdate =
@@ -4258,7 +4287,7 @@ class NodeRuntime internal constructor(
         when (captureMode) {
           VoiceCaptureMode.Off -> {
             talkMode.ttsOnAllResponses = false
-            talkMode.stopAllCapture()
+            talkMode.stopAllCapture(userEndedTalk = userEndedTalk)
             stopVoicePlayback()
             micCapture.setMicEnabled(false)
             if (persistManualMic) {
@@ -4324,7 +4353,7 @@ class NodeRuntime internal constructor(
         if (voiceCaptureOwnershipEpoch.get() != ownershipEpoch || _voiceCaptureMode.value != startAfterSuppression) return@launch
         when (startAfterSuppression) {
           VoiceCaptureMode.ManualMic -> micCapture.setMicEnabled(true)
-          VoiceCaptureMode.TalkMode -> talkMode.setEnabled(true)
+          VoiceCaptureMode.TalkMode -> talkMode.setEnabled(true, sessionKey = talkSessionKey, selectedKey = target?.selectedKey)
           else -> Unit
         }
       }
@@ -4764,6 +4793,10 @@ class NodeRuntime internal constructor(
       options,
       tls,
       bootstrapHandoff = auth.bootstrapHandoff,
+      onReady =
+        tls?.takeIf { it.expectedFromSetupCode }?.expectedFingerprint?.let { fingerprint ->
+          { scope.launch(Dispatchers.IO) { prefs.promoteGatewaySetupTlsFingerprint(endpoint.stableId, fingerprint) } }
+        },
     )
   }
 
@@ -4835,7 +4868,7 @@ class NodeRuntime internal constructor(
       connectAfterTlsCheckLocked(endpoint = endpoint, auth = auth, connectAttemptId = connectAttemptId)
       return
     }
-    if (tls != null) {
+    if (tls != null && !tls.expectedFromSetupCode) {
       val storedFingerprint = tls.expectedFingerprint
       intent.handedOff = true
       if (intent.manualTlsTrust && storedFingerprint == null) {
@@ -4890,6 +4923,9 @@ class NodeRuntime internal constructor(
                   storedFingerprint = storedFingerprint,
                   systemTrustCandidate = isGatewayTlsSystemTrustCandidate(endpoint.host),
                   probeResult = tlsProbe,
+                  previouslyConnected =
+                    prefs.gatewayRegistry.entries.value
+                      .any { it.stableId == endpoint.stableId && it.lastConnectedAtMs > 0L },
                 )
             ) {
               GatewayTlsTrustDecision.SystemTrusted -> {
@@ -4918,6 +4954,7 @@ class NodeRuntime internal constructor(
                       previousFingerprintSha256 = decision.previousFingerprintSha256,
                       probeFailure = decision.probeFailure,
                       systemTrustAvailable = decision.systemTrustAvailable,
+                      systemTrustLost = decision.systemTrustLost,
                     ),
                 )
               }
@@ -5543,7 +5580,20 @@ class NodeRuntime internal constructor(
 
   suspend fun rewindChatAtEntry(entryId: String): SessionRewindResult? = chat.rewindSessionAtEntryResult(chat.sessionKey.value, entryId)
 
-  suspend fun forkChatAtEntry(entryId: String): SessionForkResult? = chat.forkSessionAtEntry(chat.sessionKey.value, entryId)
+  internal suspend fun forkChatAtEntry(
+    entryId: String,
+    source: ChatComposerOwner,
+    selectionGeneration: Long,
+  ): SessionForkResult? {
+    val sequence = chatSelectionSeq.get()
+    val result = chat.forkSessionAtEntry(source.sessionKey, entryId) ?: return null
+    synchronized(gatewayDataScopeLock) {
+      if (chatSelectionSeq.get() == sequence && chat.selectionGeneration.value == selectionGeneration) {
+        applyChatSessionSelection(result.sessionKey, source.agentId)
+      }
+    }
+    return result
+  }
 
   suspend fun switchChatSessionBranch(leafEntryId: String): Boolean = chat.switchSessionBranch(chat.sessionKey.value, leafEntryId)
 
@@ -5743,6 +5793,7 @@ class NodeRuntime internal constructor(
     event: String,
     payloadJson: String?,
   ) {
+    val wearGatewayRoute = if (event == "chat") operatorSession.currentEndpointStableId()?.let(::wearSha256Hex) else null
     if (event == "update.available") {
       _gatewayUpdateAvailable.value = parseGatewayUpdateAvailable(payloadJson)
     }
@@ -5820,6 +5871,9 @@ class NodeRuntime internal constructor(
     handleExecApprovalGatewayEvent(event = event, payloadJson = payloadJson)
     micCapture.handleGatewayEvent(event, payloadJson)
     talkMode.handleGatewayEvent(event, payloadJson)
+    if (event == "config.changed" && voiceReplySpeakerLazy.isInitialized()) {
+      voiceReplySpeaker.handleGatewayEvent(event, payloadJson)
+    }
     if (wearRealtimeTalkControllerLazy.isInitialized()) {
       wearRealtimeTalkController.handleGatewayEvent(event, payloadJson)
     }
@@ -5827,7 +5881,7 @@ class NodeRuntime internal constructor(
     if (event == "chat" && !payloadJson.isNullOrBlank()) {
       runCatching { json.parseToJsonElement(payloadJson) }
         .getOrNull()
-        ?.let { wearProxyBridge()?.publishChat(it) }
+        ?.let { wearProxyBridge()?.publishChat(it, gatewayRoute = wearGatewayRoute) }
     }
   }
 
@@ -8672,18 +8726,6 @@ class NodeRuntime internal constructor(
       )
     }
 
-  private suspend fun refreshDreamingFromGateway() =
-    refreshGatewaySummary(
-      summary = dreamingSummary,
-      failureText = nativeText("Could not load dreaming."),
-    ) { gatewayScope ->
-      val agentId = resolveActiveAgentId().takeIf { it.isNotEmpty() } ?: error("No active agent")
-      val paramsJson = buildJsonObject { put("agentId", JsonPrimitive(agentId)) }.toString()
-      val statusRoot = requestGatewayObject(gatewayScope, "doctor.memory.status", paramsJson)
-      val diaryRoot = requestGatewayObject(gatewayScope, "doctor.memory.dreamDiary", paramsJson)
-      parseDreamingSummary(dreaming = statusRoot?.get("dreaming").asObjectOrNull(), diary = diaryRoot)
-    }
-
   private suspend fun refreshHealthLogsFromGateway() =
     refreshGatewaySummary(
       summary = healthLogsSummary,
@@ -8881,45 +8923,6 @@ class NodeRuntime internal constructor(
           ?.let { key to it }
       }?.toMap()
       .orEmpty()
-
-  private fun parseDreamingSummary(
-    dreaming: JsonObject?,
-    diary: JsonObject?,
-  ): GatewayDreamingSummary {
-    val diaryContent = diary?.get("content").asStringOrNull()
-    val entries = if (diary.boolean("found")) parseDreamDiaryEntries(diaryContent) else emptyList()
-    return GatewayDreamingSummary(
-      enabled = dreaming.boolean("enabled"),
-      timezone = dreaming.nonBlankString("timezone"),
-      shortTermCount = dreaming.long("shortTermCount")?.toInt() ?: 0,
-      totalSignalCount = dreaming.long("totalSignalCount")?.toInt() ?: 0,
-      promotedToday = dreaming.long("promotedToday")?.toInt() ?: 0,
-      promotedTotal = dreaming.long("promotedTotal")?.toInt() ?: 0,
-      nextRunAtMs = dreamingNextRunAtMs(dreaming),
-      storeHealthy = dreaming.nonBlankString("storeError") == null,
-      phaseSignalHealthy = dreaming.nonBlankString("phaseSignalError") == null,
-      diaryFound = diary.boolean("found"),
-      diaryEntries = entries,
-    )
-  }
-
-  private fun dreamingNextRunAtMs(dreaming: JsonObject?): Long? {
-    val phases = dreaming?.get("phases").asObjectOrNull()
-    return listOf("light", "deep", "rem")
-      .mapNotNull { phase -> phases?.get(phase).asObjectOrNull().long("nextRunAtMs") }
-      .minOrNull()
-  }
-
-  private fun parseDreamDiaryEntries(content: String?): List<GatewayDreamDiaryEntry> {
-    val raw = content?.trim().orEmpty()
-    if (raw.isEmpty()) return emptyList()
-    val body = raw.substringAfter("<!-- openclaw:dreaming:diary:start -->", raw).substringBefore("<!-- openclaw:dreaming:diary:end -->")
-    return body
-      .split(Regex("\\n---\\n"))
-      .mapNotNull(::parseGatewayDreamDiaryEntry)
-      .asReversed()
-      .take(4)
-  }
 
   private fun resolveActiveAgentId(): String = resolveAgentIdFromMainSessionKey(_mainSessionKey.value) ?: gatewayDefaultAgentId.value?.trim().orEmpty()
 }
@@ -9261,50 +9264,6 @@ data class GatewayChannelSummary(
   val connected: Boolean,
   val error: String?,
 )
-
-data class GatewayDreamingSummary(
-  val enabled: Boolean = false,
-  val timezone: String? = null,
-  val shortTermCount: Int = 0,
-  val totalSignalCount: Int = 0,
-  val promotedToday: Int = 0,
-  val promotedTotal: Int = 0,
-  val nextRunAtMs: Long? = null,
-  val storeHealthy: Boolean = true,
-  val phaseSignalHealthy: Boolean = true,
-  val diaryFound: Boolean = false,
-  val diaryEntries: List<GatewayDreamDiaryEntry> = emptyList(),
-)
-
-data class GatewayDreamDiaryEntry(
-  val date: NativeText,
-  val text: String,
-)
-
-internal fun parseGatewayDreamDiaryEntry(block: String): GatewayDreamDiaryEntry? {
-  val lines = block.trim().lines()
-  val date =
-    lines
-      .firstOrNull { line ->
-        val trimmed = line.trim()
-        trimmed.length > 2 && trimmed.startsWith("*") && trimmed.endsWith("*")
-      }?.trim()
-      ?.trim('*')
-      ?.takeIf { it.isNotEmpty() }
-  val text =
-    lines
-      .map { it.trim() }
-      .filter { line -> line.isNotEmpty() && !line.startsWith("#") && !line.startsWith("<!--") && !(line.startsWith("*") && line.endsWith("*")) }
-      .joinToString(" ")
-      .replace(Regex("\\s+"), " ")
-      .takeIf { it.isNotEmpty() }
-  return text?.let {
-    GatewayDreamDiaryEntry(
-      date = date?.let(::verbatimText) ?: nativeText("Dream"),
-      text = it,
-    )
-  }
-}
 
 data class GatewayHealthLogsSummary(
   val fileName: String? = null,

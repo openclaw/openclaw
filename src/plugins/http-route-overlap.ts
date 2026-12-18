@@ -1,4 +1,3 @@
-/** Detects conflicting plugin HTTP routes before Gateway registration accepts them. */
 import { getPluginHttpRouteCanonicalPath, prefixMatchPath } from "./http-path.js";
 import type { OpenClawPluginHttpRouteMatch } from "./types.js";
 
@@ -8,7 +7,6 @@ type PluginHttpRouteRegistrationLike = {
   auth: string;
 };
 
-/** Resolves the collision classes shared by static and lifecycle route registration. */
 export function findPluginHttpRouteRegistrationConflicts<T extends PluginHttpRouteRegistrationLike>(
   routes: readonly T[],
   candidate: PluginHttpRouteRegistrationLike,
