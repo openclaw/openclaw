@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { WORKTREE_GC_INTERVAL_MS } from "../agents/worktrees/service.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   isGatewayWorkAdmissionClosed,
@@ -21,6 +22,7 @@ import { DEDUPE_MAX, DEDUPE_TTL_MS, TICK_INTERVAL_MS } from "./server-constants.
 import { startGatewayMaintenanceTimers } from "./server-maintenance.js";
 import { createChannelThawScenario } from "./server-maintenance.thaw.test-support.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
+import { prepareGatewayWorktreeMaintenance } from "./server-worktree-maintenance.js";
 import { createGatewayMaintenanceStateForTest } from "./test-helpers.maintenance-state.js";
 import * as worktreeMaintenance from "./worktree-maintenance.js";
 
@@ -79,11 +81,6 @@ function createMaintenanceTimerDeps(
 type MaintenanceTimerDeps = ReturnType<typeof createMaintenanceTimerDeps>;
 
 async function createThawScenario() {
-  vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance").mockReturnValue({
-    request: vi.fn(),
-    notifyArchive: vi.fn(),
-    stop: async () => {},
-  });
   const clock = createGatewaySchedulerClock();
   let nowMs = 0;
   let cpuUsage = { user: 0, system: 0 };
@@ -576,11 +573,50 @@ describe("startGatewayMaintenanceTimers", () => {
     await stopMaintenanceTimers(timers);
   });
 
+  it("accepts one manual worktree job before background maintenance starts", async () => {
+    vi.useFakeTimers();
+    const deps = createMaintenanceTimerDeps();
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    const request = () =>
+      worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig);
+    try {
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(deps.worktreeGc).not.toHaveBeenCalled();
+
+      const queued = request();
+      expect(queued).toMatchObject({ jobId: expect.any(String), state: "queued" });
+      expect(request()).toEqual(queued);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.worktreeGc).toHaveBeenCalledOnce();
+      expect(
+        worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig, {
+          jobId: queued.jobId,
+        }),
+      ).toMatchObject({ jobId: queued.jobId, state: "completed" });
+
+      maintenance.startBackground();
+      maintenance.startBackground();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deps.worktreeGc).toHaveBeenCalledOnce();
+      expect(
+        worktreeMaintenance.requestGatewayWorktreeMaintenance(deps.getRuntimeConfig, {
+          jobId: queued.jobId,
+        }),
+      ).toMatchObject({ jobId: queued.jobId, state: "completed" });
+      await vi.advanceTimersByTimeAsync(WORKTREE_GC_INTERVAL_MS);
+      expect(deps.worktreeGc).toHaveBeenCalledTimes(2);
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
+    expect(request).toThrow(/not running/);
+  });
+
   it("distinguishes active worktree pressure waits from failed cleanup", async () => {
     vi.useFakeTimers();
     const start = vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance");
     const deps = createMaintenanceTimerDeps();
-    const timers = startGatewayMaintenanceTimers(deps);
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
     try {
       const { onPressureWait, onError } = start.mock.calls[0]![0];
       onPressureWait?.("still waiting for host IO");
@@ -590,7 +626,8 @@ describe("startGatewayMaintenanceTimers", () => {
         "managed worktree cleanup failed: cleanup error",
       );
     } finally {
-      await stopMaintenanceTimers(timers);
+      await maintenance.stop();
+      await deps.scheduler.stop();
     }
   });
 
@@ -613,13 +650,17 @@ describe("startGatewayMaintenanceTimers", () => {
       failedCount: 1,
       limitsSatisfied: false,
     });
-    const timers = startGatewayMaintenanceTimers(deps);
-
-    await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
-    expect(deps.logHealth.error).toHaveBeenCalledWith(
-      expect.stringContaining("retained: cleanup-failed"),
-    );
-    await stopMaintenanceTimers(timers);
+    const maintenance = prepareGatewayWorktreeMaintenance(deps);
+    try {
+      maintenance.startBackground();
+      await vi.advanceTimersByTimeAsync(60 * 60_000 + 1);
+      expect(deps.logHealth.error).toHaveBeenCalledWith(
+        expect.stringContaining("retained: cleanup-failed"),
+      );
+    } finally {
+      await maintenance.stop();
+      await deps.scheduler.stop();
+    }
   });
 
   it("updates attachment cleanup policy between sweeps without restarting maintenance", async () => {
