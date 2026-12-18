@@ -11,8 +11,12 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { floatToPcm16, RealtimeTalkPcmInputPump } from "../talk/audio.ts";
 import { RealtimeTalkInputOwner } from "../talk/input.ts";
-import { attachmentReservationBytes } from "./chat-attachment-admission.ts";
+import {
+  attachmentReservationBytes,
+  chatAttachmentBatchBytes,
+} from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
+import { currentAttachments } from "./chat-attachment-draft.ts";
 import { appendChatAttachmentFiles, stagedAttachmentBytes } from "./chat-attachments.ts";
 
 export function AudioRecorder(props: {
@@ -58,11 +62,15 @@ export function AudioRecorder(props: {
   };
   const start = async () => {
     const limits = props.controls.attachmentLimits;
+    const attachments = currentAttachments(props.controls);
+    const recordingBytes = chatAttachmentBatchBytes(
+      attachments.filter((item) => item.recordedAudio),
+    );
     const bytes = attachmentReservationBytes(
-      MAX_AUDIO_BYTES,
+      MAX_AUDIO_BYTES - recordingBytes,
       "audio/wav",
       limits,
-      (limits?.maxBatchBytes ?? Infinity) - stagedAttachmentBytes(props.controls),
+      (limits?.maxBatchBytes ?? Infinity) - stagedAttachmentBytes(props.controls, attachments),
     );
     const capacity = Math.floor((bytes - WAV_HEADER_BYTES) / 2);
     if (capacity < 1) {
@@ -96,7 +104,7 @@ export function AudioRecorder(props: {
     const signal = props.controls.readSignal ?? props.controls.attachmentReads?.readSignal;
     if (signal?.aborted) {
       cancel();
-      return;
+      return undefined;
     }
     const stopAbort = signal && listen(signal, "abort", cancel);
     const stopHide = listen(window, "pagehide", cancel);

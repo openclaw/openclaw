@@ -167,18 +167,17 @@ export function readModelPromptProjection(message: unknown): string | undefined 
 
 export function prepareModelPromptProjection(
   message: unknown,
-  text: string,
+  promptText: string,
 ): PersistedUserTurnMessage | undefined {
   if (!isUserMessage(message)) {
     throw new Error("Model prompt projection lost its canonical user turn");
   }
-  if (
-    text === MEDIA_ONLY_USER_TEXT &&
+  const text =
+    promptText === MEDIA_ONLY_USER_TEXT &&
     message.content === "" &&
     readPersistedMediaFacts(message)?.some((fact) => fact.nativeAudio)
-  ) {
-    text = "";
-  }
+      ? ""
+      : promptText;
   const existing = readModelPromptProjection(message);
   if (existing !== undefined) {
     if (existing !== text) {

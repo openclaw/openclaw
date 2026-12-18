@@ -128,37 +128,50 @@ it("rejects a recording before dispatch rather than substituting text", async ()
   });
 });
 
-it("rejects a 17 MiB recording at admission before the turn is recorded", async () => {
-  await withOpenClawTestState({ label: "oversized-native-audio" }, async (state) => {
-    const clip = Buffer.alloc(17 * 1024 * 1024);
-    wav.copy(clip);
-    clip.writeUInt32LE(clip.length - 8, 4);
-    clip.writeUInt32LE(clip.length - 44, 40);
-    const params = attachmentParams("large-audio", "clip.wav", clip, { message: "" });
-    assert(params.attachments[0]);
-    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
-    const { result, respond } = await prepareAttachmentFixture({
-      params,
-      session: { cfg: attachmentConfig(state, { mode: "off" }) },
-      abortCleanup: () => {},
-      context: {
-        logGateway: createSubsystemLogger("test/native-audio"),
-        loadGatewayModelCatalog: async () => [
-          {
-            id: "fixture",
-            provider: "fixture",
-            name: "Audio",
-            api: "openai-responses",
-            input: ["text", "audio"],
-          },
-        ],
-      },
+it.each([[17], [9, 8]])(
+  "rejects 17 MiB of recordings at admission (%s MiB first)",
+  async (first, second = 0) => {
+    await withOpenClawTestState({ label: "oversized-native-audio" }, async (state) => {
+      const clip = Buffer.alloc(first * 1024 * 1024);
+      wav.copy(clip);
+      clip.writeUInt32LE(clip.length - 8, 4);
+      clip.writeUInt32LE(clip.length - 44, 40);
+      const params = attachmentParams("large-audio", "clip.wav", clip, { message: "" });
+      if (second) {
+        const next = clip.subarray(0, second * 1024 * 1024);
+        next.writeUInt32LE(next.length - 8, 4);
+        next.writeUInt32LE(next.length - 44, 40);
+        const other = attachmentParams("large-audio", "second.wav", next);
+        assert(other.attachments[0]);
+        params.attachments.push(
+          Object.assign(other.attachments[0], { type: "native-audio", mimeType: "audio/wav" }),
+        );
+      }
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const { result, respond } = await prepareAttachmentFixture({
+        params,
+        session: { cfg: attachmentConfig(state, { mode: "off" }) },
+        abortCleanup: () => {},
+        context: {
+          logGateway: createSubsystemLogger("test/native-audio"),
+          loadGatewayModelCatalog: async () => [
+            {
+              id: "fixture",
+              provider: "fixture",
+              name: "Audio",
+              api: "openai-responses",
+              input: ["text", "audio"],
+            },
+          ],
+        },
+      });
+      expect(result.ok).toBe(false);
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ message: expect.stringMatching(/exceeds.*limit/i) }),
+      );
     });
-    expect(result.ok).toBe(false);
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: expect.stringMatching(/exceeds.*limit/i) }),
-    );
-  });
-});
+  },
+);

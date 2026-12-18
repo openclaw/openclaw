@@ -360,6 +360,7 @@ export async function parseMessageWithAttachments(
   const offloadedRefs: OffloadedRef[] = [];
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
+  let remainingRecordingBytes = MAX_AUDIO_BYTES;
   const savedMediaIds: string[] = [];
   const commits: (() => Promise<void>)[] = [];
 
@@ -403,10 +404,13 @@ export async function parseMessageWithAttachments(
       }
       const prepared = await prepareMediaAttachment(
         { base64: b64, label, mime, imageStorage: opts?.imageStorage },
-        att.type === "native-audio" ? Math.min(maxBytes, MAX_AUDIO_BYTES) : maxBytes,
+        att.type === "native-audio" ? Math.min(maxBytes, remainingRecordingBytes) : maxBytes,
         opts?.signal,
       );
       const { sizeBytes, mime: finalMime } = prepared;
+      if (att.type === "native-audio") {
+        remainingRecordingBytes -= sizeBytes;
+      }
       if (
         opts?.imagesForModelOnly &&
         (!prepared.byteMime?.startsWith("image/") || !(await resolveSupportsImages()))
