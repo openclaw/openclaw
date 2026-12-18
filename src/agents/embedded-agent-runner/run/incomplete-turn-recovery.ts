@@ -92,16 +92,19 @@ type IncompleteTurnRecoveryParams = {
   attempt: IncompleteTurnAttempt;
 };
 
-export async function needsReplyAfterFailedModelStep(
+export async function resolveReplyAfterFailedModelStep(
   attempt: Parameters<typeof resolveAttemptReplyCustody>[0] &
     Pick<EmbeddedRunAttemptResult, "assistantTexts" | "messagesSnapshot"> & {
       answerSegments?: readonly { messageEnd: number; textEnd?: number }[];
       keptAnswer?: CompletedAssistantAnswer;
     },
   observer: ReplyDeliveryObserver | undefined,
-): Promise<boolean> {
+): Promise<ReturnType<typeof resolveAttemptReplyCustody> | "composed"> {
+  const custody = resolveAttemptReplyCustody(attempt);
+  if (custody !== "owed") {
+    return custody;
+  }
   if (
-    resolveAttemptReplyCustody(attempt) !== "owed" ||
     attempt.keptAnswer !== undefined ||
     hasComposedVisibleAnswerAfterSettledTools({
       assistantTexts: attempt.assistantTexts
@@ -119,7 +122,7 @@ export async function needsReplyAfterFailedModelStep(
       ),
     })
   ) {
-    return false;
+    return "composed";
   }
   const delivery = await observeReplyDelivery(
     observer,
@@ -129,7 +132,7 @@ export async function needsReplyAfterFailedModelStep(
         `reply delivery observation failed; retaining custody: ${formatErrorMessage(error)}`,
       ),
   );
-  return resolveAttemptReplyCustody(attempt, delivery) === "owed";
+  return resolveAttemptReplyCustody(attempt, delivery);
 }
 
 export function shouldRetrySilentErrorAssistantTurn(params: {

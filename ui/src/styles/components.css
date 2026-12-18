@@ -3382,7 +3382,6 @@ openclaw-tooltip:last-child > .refresh-button,
   }
 
   .settings-status__dot,
-  .activity-pulse__running,
   .activity-feed__presence-dot {
     forced-color-adjust: none;
     background: CanvasText !important;

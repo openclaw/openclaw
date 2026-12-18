@@ -122,11 +122,18 @@ keep native work from appearing stalled. Terminal interaction also informs proce
 cleanup. These notifications remain enabled. Older app-servers that do not recognize
 the optional capability ignore it; the normal minimum-version check still applies.
 
-Local app-server process creation and stdio forwarding run in a dedicated worker
-thread. A slow executable launch therefore leaves the Gateway event loop available
-for other requests. The worker preserves the Gateway's parent-process identity,
-so existing orphan registration and descendant cleanup still apply. Each retained
-app-server has one transport worker; shared-client idle retirement closes both.
+On unhosted Linux Gateways, the spawn broker starts local app-servers in their own
+process groups and hands their stdio sockets directly to the transport. Orphan
+registration tracks both the Gateway and the broker process that started the
+app-server. Hosted Gateways, macOS, Windows, and Linux runtimes without broker
+socket handoff use the dedicated stdio worker. Shared-client idle retirement
+closes the transport and its app-server.
+
+To count short-lived Codex starts, search the Gateway log at info level for
+`Codex bounded app-server started`. Each line records the launch purpose and
+whether the completion carried operator authority. `admission=unspecified`
+indicates that the caller did not supply an admission classification. These lines
+count child starts, including starts followed by a failed handshake.
 
 The native session catalog keeps one resident index per Codex home, shared across
 agents, working-directory filters, searches, and pages. After a config reload,
@@ -647,19 +654,22 @@ disable interruption guidance globally or rewrite the native rollout.
 
 ### Stop and cancellation
 
-Stopping an active Codex run interrupts its turn. After a parent yields to native
-children, Stop waits for its admitted descendants to reach real terminal events
-and finish completion settlement. A child that completes successfully during
-Stop keeps its result. Stop does not cancel a sibling run or a replacement
-session generation. After Stop settles, you can send another message in the same
-chat without reconnecting.
-Stop also retires an already-interrupted child without interrupting its finished
-turn again, so that child cannot keep its parent session blocked.
-Before retiring a canceled native child, Stop also waits for its owned process
-cleanup. An interrupted turn alone does not prove its commands stopped. This
-includes children whose parent has yielded and children interrupted before Stop.
-If its previous native process is already closing, Stop cancels the waiting run
-without waiting for physical exit. A replacement writer still waits for that exit.
+Stop interrupts the active Codex turn, not sibling runs or a replacement
+session. After Stop finishes, you can send another message in the same chat
+without reconnecting.
+
+If a parent yielded to native children, Stop waits for its admitted descendants
+to finish and record their results. Children that finish successfully keep their
+results. Stop waits for each canceled child's processes to exit, even if the
+turn was already interrupted. It doesn't interrupt a finished turn again.
+
+Stop cancels a pending handoff without waiting for the old process to exit.
+Before resuming, the next turn still needs confirmation that the old process
+exited or the thread unloaded. If it misses the shutdown notice, it checks the
+old thread again without interrupting other chats. It waits up to ten seconds
+for confirmation, less if startup times out first. If it times out, retry in the
+same chat after a few seconds. Other sessions can keep using the replacement client.
+
 Session-wide Stop preserves the caller's request ownership, protected-run, and
 side-run restrictions. Native descendants retain host-captured request custody
 after their foreground parent finishes; restored observations without that
@@ -849,7 +859,7 @@ delegation, regardless of these tool denies.
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
-  `@openai/codex` `0.177.3` and uses a newer stable `codex` from `PATH` only
+  `@openai/codex` `0.178.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned
@@ -1069,6 +1079,6 @@ nine child pages below. The anchors from the single-page version still resolve h
 - [Plugin hooks](/plugins/hooks)
 - [Diagnostics export](/gateway/diagnostics)
 - [Status](/cli/status)
-- [Testing](/help/testing-live#live-codex-app-server-harness-smoke)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md#live-codex-app-server-harness-smoke)
 - [ACP agents](/tools/acp-agents) — how ACP agents are configured and bound
 - [ACP agents — setup](/tools/acp-agents-setup) — configuring this harness as an ACP agent

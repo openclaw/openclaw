@@ -12,17 +12,24 @@ function configJson(controlUi: Record<string, unknown>, extraGateway = {}) {
   return json({ label: "keep", gateway: { publicOrigin, controlUi, ...extraGateway }, tail: [1] });
 }
 
-function runPodman(operation: keyof typeof podmanEntrypoints, input: string, python = true) {
+function runPodman(
+  operation: keyof typeof podmanEntrypoints,
+  input: string,
+  python = true,
+  publishHost = "127.0.0.1",
+) {
   const root = tempDirs.make("openclaw-podman-origins-");
   const { config, command, run } = podmanFixture(root, python ? ["python3"] : []);
   const configPath = path.join(config, "openclaw.json");
   const cliCalls = path.join(root, "cli-calls");
   fs.mkdirSync(config, { recursive: true, mode: 0o700 });
   fs.writeFileSync(configPath, input, { mode: 0o640 });
+  fs.chmodSync(configPath, 0o640);
   fs.writeFileSync(path.join(config, ".env"), "OPENCLAW_GATEWAY_TOKEN=fixture-token\n", {
     mode: 0o600,
   });
-  command("podman", "exit 0");
+  const containerCalls = path.join(root, "container-calls");
+  command("podman", 'printf "%s\\n" "$*" >> "$CONTAINER_CALLS"');
   command(
     "openclaw",
     `printf '%s\\n' "$*" >> "$CLI_CALLS"
@@ -34,11 +41,14 @@ esac`,
   const result = run(podmanEntrypoints[operation], {
     OPENCLAW_PODMAN_GATEWAY_HOST_PORT: "43123",
     CLI_CALLS: cliCalls,
+    CONTAINER_CALLS: containerCalls,
+    OPENCLAW_PODMAN_PUBLISH_HOST: publishHost,
   });
   expect(result.status, result.stderr).toBe(0);
   expect(fs.readdirSync(config).filter((name) => name.startsWith(".config.tmp."))).toEqual([]);
   return {
     result,
+    containerCalls: fs.existsSync(containerCalls) ? fs.readFileSync(containerCalls, "utf8") : "",
     output: fs.readFileSync(configPath, "utf8"),
     mode: fs.statSync(configPath).mode & 0o777,
     calls: fs.existsSync(cliCalls) ? fs.readFileSync(cliCalls, "utf8") : "",
@@ -107,3 +117,14 @@ describe.each(["seed", "sync"] as const)("Podman %s Control UI origins", (operat
     }
   });
 });
+
+it.each(["127.0.0.1", "192.0.2.1"])(
+  "hands the actual published address to the Gateway: %s",
+  (publishHost) => {
+    const fixture = runPodman("sync", configJson({}), true, publishHost);
+    expect(fixture.containerCalls).toContain(`-p ${publishHost}:43123:18789`);
+    expect(fixture.containerCalls).toContain(
+      `-e OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT=${publishHost}:43123`,
+    );
+  },
+);

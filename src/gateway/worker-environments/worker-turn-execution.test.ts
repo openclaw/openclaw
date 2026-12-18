@@ -223,6 +223,21 @@ describe("worker turn execution", () => {
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
 
+  it("omits runtime context from the launch plan for a raw model turn", async () => {
+    await seedActivePlacement();
+    const input = turn("worker-raw-model");
+    onTestFinished(() => input.preparedRunAdmission.close());
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    await expect(
+      execute(provider, { ...input, modelRun: true, disableTools: true }),
+    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+    expect(launchTurn).toHaveBeenCalledOnce();
+    expect(launchTurn.mock.calls[0]![0].plan.assignment).not.toHaveProperty("runtimeContext");
+  });
+
   it("reports published worker guidance without offering sessions_yield", async () => {
     await seedActivePlacement();
     const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
@@ -256,6 +271,56 @@ describe("worker turn execution", () => {
       input.preparedRunAdmission.close();
     }
   });
+
+  it.each([true, false])(
+    "keeps worker Code Mode guidance aligned with callable tools (%s)",
+    async (enabled) => {
+      await seedActivePlacement();
+      const input = turn("worker-code-mode-shell");
+      onTestFinished(() => input.preparedRunAdmission.close());
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+        throw new WorkerRunnerCapacityError();
+      });
+      const handles = [
+        "exec",
+        "edit",
+        "apply_patch",
+        "ask_user",
+        "skills_read",
+        "skills_search",
+        "nodes",
+      ].map((name) => {
+        const tool = createStubTool(name);
+        return enabled ? tool : markAgentToolExecutionUnavailable(tool);
+      });
+      const provider = turnProvider({
+        acquireTurnCredential: async () => credential(),
+        startTunnel: async () => unusedTunnel({ launchTurn }),
+        createGatewayTools: async () => [createStubTool("read"), ...handles],
+      });
+      await expect(
+        execute(provider, {
+          ...input,
+          config: { ...input.config, tools: { codeMode: true } },
+        }),
+      ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+      const system = launchTurn.mock.calls[0]?.[0].plan.assignment.systemPrompt;
+      assert(typeof system === "string");
+      expect(system).toContain("Run JavaScript Code Mode");
+      expect(system.includes("Use the shell tool")).toBe(enabled);
+      expect(system.includes("## Exec Approvals")).toBe(enabled);
+      expect(system.includes("Use exec or SSH")).toBe(enabled);
+      for (const guidance of [
+        "for file changes instead of shell/Python",
+        "Use ask_user with `requiredAction`",
+        "await skills.search(",
+        "await skills.read(",
+        "nodes: paired Gateway nodes",
+      ]) {
+        expect(system.includes(guidance), guidance).toBe(enabled);
+      }
+    },
+  );
 
   it("measures and sends unchanged snapshots when launch fitting drops their only carrier", async () => {
     await seedActivePlacement();

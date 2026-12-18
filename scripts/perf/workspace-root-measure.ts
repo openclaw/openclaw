@@ -43,6 +43,8 @@ const gitDir = path.join(commonDir, "worktrees", "workspace");
 const gitFile = path.join(root, ".git");
 const originalSync = fs.readFileSync;
 const originalAsync = asyncFs.readFile;
+const originalOpenSync = fs.openSync;
+const originalOpen = asyncFs.open;
 let armed = false;
 let syncReads = 0;
 let asyncReads = 0;
@@ -74,27 +76,37 @@ function observeRead(input: unknown, synchronous: boolean): boolean {
   );
   return true;
 }
-fs.readFileSync = new Proxy(originalSync, {
-  apply(method, receiver, args) {
-    if (observeRead(args[0], true)) {
-      Atomics.wait(sleeper, 0, 0, delayMs);
-    }
-    return Reflect.apply(method, receiver, args);
-  },
-});
-asyncFs.readFile = new Proxy(originalAsync, {
-  async apply(method, receiver, args) {
-    if (observeRead(args[0], false)) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, delayMs);
-      });
-    }
-    return Reflect.apply(method, receiver, args);
-  },
-});
+function observeSync<T extends typeof fs.readFileSync | typeof fs.openSync>(original: T) {
+  return new Proxy(original, {
+    apply(method, receiver, args) {
+      if (observeRead(args[0], true)) {
+        Atomics.wait(sleeper, 0, 0, delayMs);
+      }
+      return Reflect.apply(method, receiver, args);
+    },
+  });
+}
+function observeAsync<T extends typeof asyncFs.readFile | typeof asyncFs.open>(original: T) {
+  return new Proxy(original, {
+    async apply(method, receiver, args) {
+      if (observeRead(args[0], false)) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, delayMs);
+        });
+      }
+      return Reflect.apply(method, receiver, args);
+    },
+  });
+}
 try {
+  fs.readFileSync = observeSync(originalSync);
+  fs.openSync = observeSync(originalOpenSync);
+  asyncFs.readFile = observeAsync(originalAsync);
+  asyncFs.open = observeAsync(originalOpen);
   fs.mkdirSync(root, { recursive: true });
   fs.mkdirSync(gitDir, { recursive: true });
+  fs.mkdirSync(path.join(commonDir, "objects"));
+  fs.mkdirSync(path.join(commonDir, "refs"));
   fs.writeFileSync(gitFile, `gitdir: ${gitDir}\n`);
   fs.writeFileSync(path.join(gitDir, "commondir"), "../..\n");
   fs.writeFileSync(path.join(gitDir, "gitdir"), `${gitFile}\n`);
@@ -155,6 +167,8 @@ try {
   );
 } finally {
   fs.readFileSync = originalSync;
+  fs.openSync = originalOpenSync;
   asyncFs.readFile = originalAsync;
+  asyncFs.open = originalOpen;
   fs.rmSync(fixture, { recursive: true, force: true });
 }

@@ -310,15 +310,13 @@ it("readmits persisted participant work after restart without substituting the c
         providerReplies.reply = undefined;
       });
       await withinTest(recovery.promise, signal);
-      await vi.waitFor(async () => {
-        const pending = await listSessionPendingInputs({ ...target, sessionId });
-        expect(pending.items.find((item) => item.id === inputId)).toMatchObject({
-          state: "cancelled",
-          endCause: "revoked",
-        });
-        const history = await fixture.sender.request("chat.history", target, { signal });
-        expect(JSON.stringify(history)).toContain("this run could not resume");
+      const pending = await listSessionPendingInputs({ ...target, sessionId });
+      expect(pending.items.find((item) => item.id === inputId)).toMatchObject({
+        state: "cancelled",
+        endCause: "revoked",
       });
+      const history = await fixture.sender.request("chat.history", target, { signal });
+      expect(JSON.stringify(history)).toContain("this run could not resume");
       expect(providerRequests).toHaveLength(beforeRestart);
       expect((await loadCronJobsStore()).jobs[0]?.operatorSource).toEqual(job.operatorSource);
       const activeSender = fixture.sender;

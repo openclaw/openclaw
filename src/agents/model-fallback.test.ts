@@ -20,8 +20,6 @@ import {
 import {
   createFailedOAuthRefreshFence,
   createOAuthRefreshFence,
-  isOAuthRefreshFence,
-  isPendingOAuthRefreshFence,
 } from "./auth-profiles/oauth-refresh-marker.js";
 import { resolveAuthProfileEligibility } from "./auth-profiles/order.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
@@ -73,7 +71,8 @@ vi.mock("../infra/file-lock.js", () => ({
   withFileLock: async <T>(_filePath: string, _options: unknown, run: () => Promise<T>) => run(),
 }));
 
-vi.mock("../plugins/provider-runtime.js", () => ({
+vi.mock("../plugins/provider-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/provider-runtime.js")>()),
   buildProviderMissingAuthMessageWithPlugin: () => undefined,
 }));
 
@@ -93,10 +92,6 @@ const authRuntimeMock = vi.hoisted(() => {
   const keyFor = (agentDir?: string) => agentDir ?? "__main__";
   const getStore = (agentDir?: string): AuthProfileStore =>
     stores.get(keyFor(agentDir)) ?? { version: 1, profiles: {} };
-  const getProfileIds = (store: AuthProfileStore, provider: string) =>
-    Object.entries(store.profiles)
-      .filter(([, profile]) => profile.provider === provider)
-      .map(([id]) => id);
 
   return {
     clear: () => stores.clear(),
@@ -108,24 +103,6 @@ const authRuntimeMock = vi.hoisted(() => {
         getStore(agentDir),
       ),
       loadAuthProfileStoreForRuntimeAsync: vi.fn(async (agentDir?: string) => getStore(agentDir)),
-      resolveAuthProfileOrder: vi.fn(
-        (params: {
-          store: AuthProfileStore;
-          provider: string;
-          includePendingOAuthRefresh?: boolean;
-        }) =>
-          (
-            params.store.order?.[params.provider] ?? getProfileIds(params.store, params.provider)
-          ).filter((profileId) => {
-            const credential = params.store.profiles[profileId];
-            if (credential?.type !== "oauth" || !isOAuthRefreshFence(credential)) {
-              return true;
-            }
-            return (
-              params.includePendingOAuthRefresh === true && isPendingOAuthRefreshFence(credential)
-            );
-          }),
-      ),
       resolveAuthProfileEligibility: (
         params: Parameters<typeof resolveAuthProfileEligibility>[0],
       ) => resolveAuthProfileEligibility(params),
@@ -139,6 +116,10 @@ vi.mock("./auth-profiles.runtime.js", async () => {
   const usage = await import("./auth-profiles/usage-state.js");
   return {
     ...authRuntimeMock.runtime,
+    resolveAuthProfileOrderWithMetadata: (await import("./auth-profiles/order.js"))
+      .resolveAuthProfileOrderWithMetadata,
+    hasRuntimeAvailableProviderAuth: (await import("./model-auth-runtime.js"))
+      .hasRuntimeAvailableProviderAuth,
     getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
     isProfileInCooldown: usage.isProfileInCooldown,
     resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,
@@ -182,7 +163,6 @@ afterEach(() => {
   authRuntimeMock.clear();
   authRuntimeMock.runtime.ensureAuthProfileStoreAsync.mockClear();
   authRuntimeMock.runtime.loadAuthProfileStoreForRuntimeAsync.mockClear();
-  authRuntimeMock.runtime.resolveAuthProfileOrder.mockClear();
   authRuntimeMock.runtime.maybeReprobeWhamBlockedProfiles.mockReset();
   authSourceCheckMock.hasAnyAuthProfileStoreSourceAsync.mockReset().mockReturnValue(false);
   resetDiagnosticEventsForTest();
@@ -1085,6 +1065,38 @@ describe("runWithModelFallback", () => {
       ]);
       expect(result.attempts[0]?.reason).toBe(oauth ? "auth_permanent" : "unknown");
       expect(result.attempts[0]?.authMode).toBe(oauth ? "oauth" : undefined);
+    },
+  );
+
+  it.each(["expired", "pinned", "environment"])(
+    "carries expired-only evidence without overriding another credential: %s",
+    async (credential) => {
+      if (credential === "environment") {
+        vi.stubEnv("GEMINI_API_KEY", "test-key");
+        vi.stubEnv("GOOGLE_API_KEY", "test-key");
+      }
+      const provider = "google";
+      const store = apiKeyStore(["fallback"]);
+      store.profiles["google:expired"] = { ...oauthCredential(provider), refreshExpiresAt: 1 };
+      store.profiles["google:ready"] = createApiKeyCredential(provider, "test-key");
+      store.order = { google: ["google:expired"] };
+      const result = await runWithStoredAuth({
+        store,
+        provider,
+        userLockedAuthProfileId: credential === "pinned" ? "google:ready" : undefined,
+        run: recoverAfter(
+          new FailoverError("401 auth canary", { reason: "auth", code: "raw_auth" }),
+        ),
+      });
+      expect(result.attempts[0]).toMatchObject({
+        provider,
+        reason: "auth",
+        code: "raw_auth",
+      });
+      expect(result.attempts[0]?.authProfileReason).toBe(
+        credential === "expired" ? "expired" : undefined,
+      );
+      expect(result.result).toBe("ok");
     },
   );
 

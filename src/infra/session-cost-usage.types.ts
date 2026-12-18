@@ -102,6 +102,7 @@ export type SessionUtcQuarterHourMessageCounts = SessionMessageCounts & {
 export type SessionUtcQuarterHourTokenUsage = {
   date: string;
   quarterIndex: number;
+  cacheUnmeasuredInput?: number;
   input: number;
   output: number;
   cacheRead: number;

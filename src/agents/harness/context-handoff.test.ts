@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { projectTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/preemptive-compaction.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   type ContextHandoffRecord,
-  handoffMaxBytes,
   mayUseSwitchView,
-  resolveContextHandoffLimits,
   resolveHandoffMaxBytes,
   selectNativeSwitchHistory,
   selectSwitchView as selectView,
@@ -44,34 +43,53 @@ const selectSwitchView = (params: Parameters<typeof selectView>[0]) => {
   return view;
 };
 
-it("scales the handoff cap with the target window, narrowed by the configured limit", () => {
-  expect(handoffMaxBytes(200_000)).toBe(64_000);
-  expect(handoffMaxBytes(1_000_000)).toBe(64_000);
-  expect(handoffMaxBytes(2_000_000)).toBe(64_000);
-  expect(handoffMaxBytes(32_000)).toBe(10_240);
-  expect(handoffMaxBytes(200_000, 5_000)).toBe(5_000);
-});
+it.each([
+  [200_000, undefined, 64_000],
+  [400_000, undefined, 128_000],
+  [1_000_000, undefined, 320_000],
+  [2_000_000, undefined, 640_000],
+  [32_000, undefined, 10_240],
+  [200_000, 5_000, 5_000],
+] as const)(
+  "scales the handoff cap for %i tokens and a %s-byte transcript limit",
+  (contextTokens, maxActiveTranscriptBytes, expected) => {
+    expect(resolveHandoffMaxBytes({ contextTokens, maxActiveTranscriptBytes })).toBe(expected);
+  },
+);
 
-it("honors configured contextHandoff maxBytes and windowShare overrides", () => {
-  expect(handoffMaxBytes(200_000, undefined, { maxBytes: 262_144 })).toBe(262_144);
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 524_288 })).toBe(524_288);
-  expect(handoffMaxBytes(32_000, undefined, { maxBytes: 262_144 })).toBe(128_000);
-  expect(handoffMaxBytes(1_000_000, undefined, { windowShare: 0.25 })).toBe(1_000_000);
-  expect(handoffMaxBytes(200_000, undefined, { windowShare: 0.25 })).toBe(200_000);
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 524_288, windowShare: 0.25 })).toBe(
-    524_288,
-  );
-  expect(handoffMaxBytes(200_000, undefined, { maxBytes: 524_288, windowShare: 0.25 })).toBe(
-    200_000,
-  );
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 0 })).toBe(Number.POSITIVE_INFINITY);
-  expect(handoffMaxBytes(1_000_000, 120_000, { maxBytes: 0 })).toBe(120_000);
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 0, windowShare: 0.25 })).toBe(1_000_000);
+it.each([
+  [200_000, undefined, { maxBytes: 262_144 }, 262_144],
+  [1_000_000, undefined, { maxBytes: 524_288 }, 524_288],
+  [32_000, undefined, { maxBytes: 262_144 }, 128_000],
+  [1_000_000, undefined, { windowShare: 0.25 }, 1_000_000],
+  [200_000, undefined, { windowShare: 0.25 }, 200_000],
+  [1_000_000, undefined, { maxBytes: 524_288, windowShare: 0.25 }, 524_288],
+  [200_000, undefined, { maxBytes: 524_288, windowShare: 0.25 }, 200_000],
+  [1_000_000, undefined, { maxBytes: 0 }, Number.POSITIVE_INFINITY],
+  [1_000_000, 120_000, { maxBytes: 0 }, 120_000],
+  [1_000_000, undefined, { maxBytes: 0, windowShare: 0.25 }, 1_000_000],
+] as const)(
+  "honors configured handoff limits for %i tokens and a %s-byte transcript limit: %j",
+  (contextTokens, maxActiveTranscriptBytes, contextHandoff, expected) => {
+    expect(
+      resolveHandoffMaxBytes({
+        contextTokens,
+        maxActiveTranscriptBytes,
+        config: { agents: { defaults: { contextHandoff } } },
+      }),
+    ).toBe(expected);
+  },
+);
+
+it("normalizes configured handoff byte sizes and active transcript limits", () => {
   expect(
-    resolveContextHandoffLimits({
-      agents: { defaults: { contextHandoff: { maxBytes: "256kb", windowShare: 0.25 } } },
+    resolveHandoffMaxBytes({
+      contextTokens: 1_000_000,
+      config: {
+        agents: { defaults: { contextHandoff: { maxBytes: "256kb", windowShare: 0.25 } } },
+      },
     }),
-  ).toEqual({ maxBytes: 262_144, windowShare: 0.25 });
+  ).toBe(262_144);
   expect(
     resolveHandoffMaxBytes({
       contextTokens: 1_000_000,
@@ -95,7 +113,7 @@ it("honors configured contextHandoff maxBytes and windowShare overrides", () => 
   ).toBe(131_072);
 });
 
-it("keeps full switch history when contextHandoff.maxBytes raises or disables the cap", () => {
+it("scales default switch history by target context window and honors contextHandoff overrides", () => {
   const history: AgentMessage[] = [
     userTurn("initial goal"),
     reply("openai/gpt-5", "a".repeat(30_000)),
@@ -103,21 +121,30 @@ it("keeps full switch history when contextHandoff.maxBytes raises or disables th
     reply("openai/gpt-5", "b".repeat(45_000)),
     userTurn("resume"),
   ];
-  const defaultCut = selectNativeSwitchHistory({
+  const smallWindowCut = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 200_000,
+  });
+  expect(smallWindowCut?.record?.omitted).toBeGreaterThan(0);
+
+  const largeWindowDefault = selectNativeSwitchHistory({
     messages: history,
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
     contextTokens: 1_000_000,
   });
-  expect(defaultCut?.record?.omitted).toBeGreaterThan(0);
+  expect(largeWindowDefault).toBeUndefined();
 
   const raised = selectNativeSwitchHistory({
     messages: history,
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
-    contextTokens: 1_000_000,
+    contextTokens: 200_000,
     config: { agents: { defaults: { contextHandoff: { maxBytes: "256kb" } } } },
   });
   expect(raised).toBeUndefined();
@@ -127,10 +154,20 @@ it("keeps full switch history when contextHandoff.maxBytes raises or disables th
     route: "google/gemini-3",
     sessionKey: "agent:main:test",
     historyTool: true,
-    contextTokens: 1_000_000,
+    contextTokens: 200_000,
     config: { agents: { defaults: { contextHandoff: { maxBytes: 0 } } } },
   });
   expect(disabled).toBeUndefined();
+
+  const tightenedLarge = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: "64kb" } } } },
+  });
+  expect(tightenedLarge?.record?.omitted).toBeGreaterThan(0);
 });
 
 let clock = 1_000;
@@ -393,7 +430,7 @@ it("bounds a return after the returning model's cache expired, stable on its lat
 });
 
 it.each([400_000, 800_000])("bounds a %d-token transcript on switch and cold return", (tokens) => {
-  const maxBytes = handoffMaxBytes(1_000_000);
+  const maxBytes = resolveHandoffMaxBytes({ contextTokens: 1_000_000 });
   // About 4 bytes per token, in 20 KB tool-heavy turns. Serialized bytes include message
   // metadata the cap does not charge.
   const history = Array.from({ length: Math.ceil((tokens * 4) / 20_000) }, (_, index) => [
@@ -732,4 +769,40 @@ describe("idle return", () => {
     expect(next.idle).toBe(true);
     expect(next.messages).toEqual([...first.messages, ...round]);
   });
+});
+
+it("never gives a quoted scheduler notice the latest user pin under a tight cap", () => {
+  const mirror = {
+    ...reply("openclaw/delivery-mirror", "PAUSED_FLEET_JOB was paused."),
+    openclawDeliveryMirror: { kind: "plugin-notice", pluginId: "cron", type: "system-notice" },
+  };
+  const history = [
+    ...projectTranscriptForModel(
+      [
+        userTurn("GOAL: keep the fleet healthy"),
+        ...Array.from({ length: 4 }, (_, index) => [
+          userTurn(`filler ${index} ${"f".repeat(5_000)}`),
+          reply("openai/gpt-5", `filler answer ${index} ${"g".repeat(5_000)}`),
+        ]).flat(),
+        userTurn(`LATEST REQUEST ${"r".repeat(3_000)}`),
+        reply("openai/gpt-5", `LATEST ANSWER ${"a".repeat(8_000)}`),
+        mirror,
+      ],
+      userTurn("Fix it"),
+    ),
+  ];
+  const text = (messages: readonly AgentMessage[]) => JSON.stringify(messages);
+  expect(text(history)).toContain("Scheduler notice shown to the user");
+  const switched = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: "10kb" } } } },
+  });
+  expect(switched?.record?.omitted).toBeGreaterThan(0);
+  const kept = text(switched?.messages ?? []);
+  expect(kept).toContain("GOAL: keep the fleet healthy");
+  expect(kept).toContain("LATEST REQUEST");
 });
