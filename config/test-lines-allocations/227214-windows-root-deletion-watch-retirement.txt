@@ -1,0 +1,6 @@
+37
+# Folds the Windows root-deletion regression into the existing shared-watcher it in
+# src/infra/owned-directory-observation.test.ts: under a win32 platform stub, a rename
+# carrying the watched root's full \\?\ identity must retire and re-attach the watcher
+# (and keep delivering events), while a sibling rename must not; a second block covers
+# the 8.3 alias case where the helper reports the expanded opened root. No new test files.

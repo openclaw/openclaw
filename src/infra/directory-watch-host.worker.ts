@@ -22,7 +22,7 @@ if (process.platform === "linux") {
 
 type Request = { id: number; path?: string; recursive?: boolean };
 const live = new Map<number, fs.FSWatcher>();
-const send = (message: { id: number; event?: string; filename?: string | null }) =>
+const send = (message: { id: number; event?: string; filename?: string | null; root?: string }) =>
   process.stdout.write(`${JSON.stringify(message)}\n`);
 let buffered = "";
 process.stdin.setEncoding("utf8").on("data", (chunk: string) => {
@@ -52,7 +52,7 @@ process.stdin.setEncoding("utf8").on("data", (chunk: string) => {
         })
         .on("error", () => live.delete(id) && send({ id }));
       live.set(id, watcher);
-      send({ id, event: "change" });
+      send({ id, event: "change", root: watchPath !== path ? watchPath : undefined });
     } catch {
       send({ id });
     }
