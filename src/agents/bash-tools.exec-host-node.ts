@@ -101,8 +101,13 @@ async function reviewNodeHostCommand(
         host: "node",
       });
 
+  // A placed command runs in the placement sandbox, never through this node's
+  // system.run, so the device returns its policy and an unbound plan. Review
+  // below still applies the session's policy and the device's approvals.
   const prepared = await prepareNodeSystemRun({
-    request: { ...params, security: hostSecurity, ask: hostAsk },
+    request: placed
+      ? { ...params, security: "full", ask: "off" }
+      : { ...params, security: hostSecurity, ask: hostAsk },
     target,
   });
   const approvalAnalysis = await analyzeNodeApprovalRequirement({

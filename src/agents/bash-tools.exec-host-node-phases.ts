@@ -120,21 +120,6 @@ function extractPreparedNodeShellPayload(argv: readonly string[]): string | null
   return null;
 }
 
-// A placed command runs in the placement sandbox, never through node system.run,
-// so a plain single command is reviewed as its argv: the node binds script operands
-// and version probes there, but refuses interpreters nested in a shell wrapper.
-const PLAIN_COMMAND = /^[\w./:@%+,-]+(?: [\w./:@%+,-]+)*$/u;
-function placedDirectArgv(
-  params: ExecuteNodeHostCommandParams,
-  platform: string | null | undefined,
-): string[] | undefined {
-  return params.placementDispatch &&
-    !platform?.toLowerCase().startsWith("win") &&
-    PLAIN_COMMAND.test(params.command)
-    ? params.command.split(" ")
-    : undefined;
-}
-
 export async function resolveNodeExecutionTarget(
   params: ExecuteNodeHostCommandParams,
 ): Promise<NodeExecutionTarget> {
@@ -201,9 +186,7 @@ export async function resolveNodeExecutionTarget(
   return {
     nodeId: nodeInfo.nodeId,
     platform: nodeInfo.platform,
-    argv:
-      placedDirectArgv(params, nodeInfo.platform) ??
-      buildNodeShellCommand(params.command, nodeInfo.platform),
+    argv: buildNodeShellCommand(params.command, nodeInfo.platform),
     env:
       !executionContext && params.executionContext
         ? { ...params.requestedEnv, ...buildExecRoutingEnv(params.executionContext) }
