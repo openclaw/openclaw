@@ -1,4 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { raceWithTimeout } from "@openclaw/retry";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -8,6 +9,7 @@ import { resolveCronRunErrorReason } from "../run-error-reason.js";
 import { getCronJobsStoreRevision, noteCronJobsStoreCommit } from "../store.js";
 import { cronRunResultEvent } from "../store/run-result.js";
 import type { CronJob } from "../types.js";
+import { CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS } from "./active-run-cancellation.js";
 import { needsCronTimerMaintenance } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { clearManualCronJobActive, maybeNotifyManualIsolatedSetupTimeout } from "./ops-shared.js";
@@ -81,7 +83,26 @@ export async function finalizeCompletedCronRunOutcomes(
       });
     }
     const settlement = trackAsyncWork(async () => {
-      const settled = await executionSettlement.catch(() => undefined);
+      let expired = false;
+      const settled = await raceWithTimeout(
+        executionSettlement
+          .catch(() => undefined)
+          .then((settledResult) => {
+            if (expired) {
+              state.deps.log.info(
+                { jobId: outcome.jobId },
+                "cron: execution settled after settlement grace",
+              );
+            }
+            return settledResult;
+          }),
+        CRON_TASK_RUN_SETTLEMENT_TRACKING_MAX_MS,
+        () => {
+          expired = true;
+          return undefined;
+        },
+        { ref: false },
+      );
       await finalizeCompletedCronRunOutcomes(
         state,
         [
@@ -90,7 +111,9 @@ export async function finalizeCompletedCronRunOutcomes(
             runReceiptContext: result.runReceiptContext ?? context,
             sessionId: settledRestartSessionId(result, settled),
             hadPotentialSideEffects:
-              result.hadPotentialSideEffects || settled?.hadPotentialSideEffects === true,
+              result.hadPotentialSideEffects ||
+              expired ||
+              settled?.hadPotentialSideEffects === true,
           },
         ],
         opts,
