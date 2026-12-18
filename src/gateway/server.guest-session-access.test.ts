@@ -4,6 +4,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { loadPublishedPreparedModelCatalog } from "../agents/prepared-model-catalog.js";
 import { managedWorktrees } from "../agents/worktrees/service.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { getSessionRowSelectionMetrics } from "../infra/gateway-work-metrics.js";
@@ -83,6 +84,7 @@ it("refreshes warmed activity lists on sharing commits without rebuilding the ro
         client.request("sessions.subscribe", {}, { signal }),
       ),
     );
+    await loadPublishedPreparedModelCatalog({ agentId: "main", readOnly: false });
     expect(await visible()).toEqual([true, false, false]);
     expect(await visible()).toEqual([true, false, false]);
     const warmMisses = partitionMisses();

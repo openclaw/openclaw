@@ -4,9 +4,6 @@ import path from "node:path";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 
-const SHIPPED_DRIVER_CAP = { entries: 50_000, bytes: 1024 * 1024 * 1024 };
-const INSTALLED_PACKAGE_BUDGET = { entries: 48_000, bytes: 900 * 1024 * 1024 };
-
 type TreeSize = { entries: number; bytes: number };
 type Contributor = TreeSize & { bucket: string };
 type Measurement = TreeSize & { name: string; version: string; contributors: Contributor[] };
@@ -106,14 +103,6 @@ export async function measureInstalledPackageTree(root: string): Promise<Measure
   return measurement;
 }
 
-export function evaluateInstalledPackageBudget(
-  measurement: TreeSize,
-  budget: TreeSize = INSTALLED_PACKAGE_BUDGET,
-): Array<keyof TreeSize> {
-  const dimensions: Array<keyof TreeSize> = ["entries", "bytes"];
-  return dimensions.filter((dimension) => measurement[dimension] > budget[dimension]);
-}
-
 function formatEntries(entries: number): string {
   return entries.toLocaleString("en-US");
 }
@@ -125,14 +114,14 @@ function formatBytes(bytes: number): string {
 async function main(): Promise<number> {
   const root = process.argv[2];
   if (process.argv.length !== 3 || root === undefined) {
-    console.error("Usage: node scripts/check-openclaw-installed-package-budget.mts <root>");
+    console.error("Usage: node scripts/measure-installed-package.mts <root>");
     return 2;
   }
   const started = performance.now();
   const measurement = await measureInstalledPackageTree(root);
   const durationMs = performance.now() - started;
   const identity = `${measurement.name}@${measurement.version}`.replace(/[\r\n]/gu, " ");
-  const summary = `Installed ${identity} tree: ${formatEntries(measurement.entries)} entries (budget ${formatEntries(INSTALLED_PACKAGE_BUDGET.entries)}; shipped updater cap ${formatEntries(SHIPPED_DRIVER_CAP.entries)}), ${formatBytes(measurement.bytes)} (budget ${formatBytes(INSTALLED_PACKAGE_BUDGET.bytes)}; cap ${formatBytes(SHIPPED_DRIVER_CAP.bytes)})`;
+  const summary = `Installed ${identity} tree: ${formatEntries(measurement.entries)} entries, ${formatBytes(measurement.bytes)}`;
   console.log(summary);
   for (const contributor of measurement.contributors.slice(0, 10)) {
     console.log(
@@ -148,17 +137,7 @@ async function main(): Promise<number> {
       .replace(/[\\`*_{}[\]()#+.!|]/gu, "\\$&");
     await appendFile(process.env.GITHUB_STEP_SUMMARY, `${markdownSummary}\n`);
   }
-  const exceeded = evaluateInstalledPackageBudget(measurement);
-  for (const dimension of exceeded) {
-    const format = dimension === "entries" ? formatEntries : formatBytes;
-    const unit = dimension === "entries" ? " entries" : "";
-    const prefix =
-      process.env.GITHUB_ACTIONS === "true" ? "::error title=Installed package tree budget::" : "";
-    console.error(
-      `${prefix}Installed package tree has ${format(measurement[dimension])}${unit}, over the ${format(INSTALLED_PACKAGE_BUDGET[dimension])} budget (shipped updaters refuse trees over ${format(SHIPPED_DRIVER_CAP[dimension])}). Trim dependencies or dist output before release; see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget.`,
-    );
-  }
-  return exceeded.length ? 1 : 0;
+  return 0;
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {

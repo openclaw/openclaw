@@ -125,6 +125,32 @@ it("bounds passive notices separately from the turn-owned occurrences that resum
   expect(texts(sessionKey)).toHaveLength(40);
 });
 
+it.each(["wake", "passive"] as const)(
+  "requires a free %s slot when only the other pool holds the replacement target",
+  (pool) => {
+    const sessionKey = "agent:main:replacement";
+    const target = { sessionKey, contextKey: "exec:target" };
+    const enqueue = pool === "wake" ? enqueueRequiredSystemEventEntry : enqueueSystemEventEntry;
+    const other = pool === "wake" ? enqueueSystemEventEntry : enqueueRequiredSystemEventEntry;
+    const original = other("Original", target);
+    expect(original).not.toBeNull();
+    for (let i = 0; i < 20; i++) {
+      expect(enqueue(`Pending ${i}`, { sessionKey, contextKey: `exec:${i}` })).not.toBeNull();
+    }
+    const pending = peekSystemEventEntries(sessionKey);
+    const replace = () => enqueue("Updated", { ...target, replace: true });
+    if (pool === "wake") {
+      expect(replace).toThrow("queue is full");
+    } else {
+      expect(replace()).toBeNull();
+    }
+    expect(peekSystemEventEntries(sessionKey)).toEqual(pending);
+    expect(consumeSelectedSystemEventEntries(sessionKey, pending.slice(1, 2))).toHaveLength(1);
+    expect(replace()).not.toBeNull();
+    expect(texts(sessionKey)).toEqual([...pending.slice(2).map(({ text }) => text), "Updated"]);
+  },
+);
+
 it("coalesces deferred duplicates only within the same selected scheduled slot", async () => {
   const sessionKey = "agent:main:scheduled-slots";
   const owner = scheduledOwner("receiver");

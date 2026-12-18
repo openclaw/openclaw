@@ -73,7 +73,6 @@ export function waitForQueuedChatHistory(
   item: ChatQueueItem,
   queuedSessionKey: string,
   options?: QueuedChatSendOptions,
-  sameDelivery = sameQueuedDeliveryVersion,
 ):
   | Promise<{ item: ChatQueueItem; expectedLeafEntryId: string | null | undefined } | null>
   | undefined {
@@ -106,11 +105,7 @@ export function waitForQueuedChatHistory(
           startup: isInitialChatHistoryUnavailable(host),
           deferBranches: true,
         });
-  const recording = options?.dictationAudio;
-  const handoff = recording
-    ? loading.then((loaded) => loaded && recording.awaitHandoff())
-    : loading;
-  return handoff.then((loaded) => {
+  return loading.then((loaded) => {
     const current = readQueuedMessageById(host, item.id);
     if (
       !loaded ||
@@ -118,7 +113,7 @@ export function waitForQueuedChatHistory(
       host.sessions !== sessions ||
       !ownsTarget() ||
       !current ||
-      !sameDelivery(current, item) ||
+      !sameQueuedDeliveryVersion(current, item) ||
       isQueuedMessageBeingEdited(host, item.id)
     ) {
       return null;
@@ -229,10 +224,7 @@ export function finishChatDeliveryAdmission(
       false,
       current.agentId,
     ) ||
-    chatOutboxOwner(host).admissions.has(
-      scope,
-      storageMode === "memory" ? current.id : undefined,
-    ) ||
+    chatOutboxOwner(host).admissions.has(scope) ||
     (options?.routingSessionKey && !routeVisible(current.agentId)) ||
     (!sendsDuringActiveRun &&
       !current.sendAttempts &&

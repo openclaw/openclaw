@@ -642,7 +642,12 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.syncActiveBindings();
       this.activateComposerPresentation();
     }
-    if (changes.draft && this.draft !== undefined && this.state) {
+    if (
+      changes.draft &&
+      this.draft !== undefined &&
+      this.state &&
+      this.draft !== this.state.chatMessage
+    ) {
       this.state.handleChatDraftChange(this.draft, []);
     }
     this.adoptWorkContextAttachment();

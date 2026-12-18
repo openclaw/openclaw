@@ -12,7 +12,6 @@ import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/co
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
@@ -30,7 +29,6 @@ import {
   shouldQueueLocalSlashCommand,
 } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { DictationSubmission, recoveredDictationDelivery } from "./chat-dictation.ts";
 import { readChatFailureEvidence, retirePrivateChatFailure } from "./chat-failure-evidence.ts";
 import {
   chatGoalCreationObjective,
@@ -39,13 +37,11 @@ import {
 } from "./chat-goals.ts";
 import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { enqueueChatMessage, readQueuedMessageById } from "./chat-queue.ts";
+import { enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
-  restoreRejectedChatDelivery,
   cancelChatDelivery,
   chatSubmitKey,
   clearSubmittedComposerState,
@@ -55,15 +51,14 @@ import {
   submittedCommandScopeIsVisible,
 } from "./chat-send-composer.ts";
 import type { ChatHost, ChatSendSubmitOptions } from "./chat-send-contract.ts";
-import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
+import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { sendDetachedCommandMessage } from "./chat-send-detached-command.ts";
 import {
   canSendVolatileQueueItem,
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
-import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
-import { resolveChatSendRouting, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
+import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
   chatSendAdmissionHoldReason,
@@ -89,12 +84,7 @@ import {
   retireOutboxPayload,
 } from "./outbox-payloads.ts";
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
-import {
-  activeQueuedMessageEdit,
-  cancelQueuedMessageEdit,
-  isQueuedMessageBeingEdited,
-  retireEditedQueuedMessageSource,
-} from "./queued-message-edit.ts";
+import { activeQueuedMessageEdit, retireEditedQueuedMessageSource } from "./queued-message-edit.ts";
 import {
   chatFailureRunId,
   handleAbortChat,
@@ -106,10 +96,6 @@ import { scheduleChatScroll } from "./scroll.ts";
 
 registerChatGoalsEnglish();
 registerMcpEnglish();
-
-function samePendingRecording(current: ChatQueueItem, submitted: ChatQueueItem): boolean {
-  return sameQueuedDeliveryVersion(current, { ...submitted, orderKey: current.orderKey });
-}
 
 async function waitForSubmittedRoute(host: ChatHost, sessionKey: string): Promise<boolean> {
   const pending = getPendingChatPickerPatch(host, sessionKey);
@@ -161,7 +147,6 @@ export async function handleSendChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
-  const recordingLeaf = opts.dictationAudio ? host.chatDisplayedLeafEntryId : undefined;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId = recoveryRunId ?? chatFailureRunId(host.chatRunError, review);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
@@ -211,16 +196,6 @@ export async function handleSendChat(
   const inlineEdit = requestedEditId ? activeQueuedMessageEdit(host) : null;
   if (requestedEditId != null && inlineEdit?.id !== requestedEditId) {
     return undefined;
-  }
-  if (
-    inlineEdit &&
-    inlineEdit.revision === 0 &&
-    rawMessage === inlineEdit.source.text &&
-    !attachmentsToSend.length &&
-    !draftMentions?.length &&
-    chatOutboxOwner(host).admissions.recording(inlineEdit.id)?.pending
-  ) {
-    return cancelQueuedMessageEdit(host);
   }
   const editRevision = inlineEdit?.revision;
   const editIsCurrent = () =>
@@ -663,245 +638,79 @@ export async function handleSendChat(
     };
     recordHistory();
 
-    const outbox = chatOutboxOwner(host);
-    const pendingRecordingRow = () => {
-      const current = readQueuedMessageById(host, queued.id);
-      if (!current) {
-        return undefined;
-      }
-      const expected =
-        current.sendState === "waiting-reconnect"
-          ? { ...queued, sendState: current.sendState }
-          : queued;
-      return samePendingRecording(current, expected) ? current : undefined;
-    };
-    const recordingOwnerIsCurrent = () =>
-      submissionOwnerIsCurrent() &&
-      submittedConnectionIsCurrent() &&
-      host.connected &&
-      host.currentSessionId === submittedSessionId;
-    const rejectRecording = (keptDraft = false, rejection?: string) => {
-      if (submissionOwnerIsCurrent() && host.currentSessionId !== submittedSessionId) {
-        outbox.change(host, queued.id);
-        return false;
-      }
-      const guidance =
-        rejection ??
-        (keptDraft ? t("chat.sendErrors.dictationTooLarge") : t("chat.sendErrors.dictationResend"));
-      if (
-        !submissionOwnerIsCurrent() ||
-        isQueuedMessageBeingEdited(host, queued.id) ||
-        !restoreRejectedChatDelivery(host, queued, recovery)
-      ) {
-        outbox.change(
-          host,
-          queued.id,
-          (row) => ({ ...row, ...recoveredDictationDelivery(guidance) }),
-          true,
+    queued = chatOutboxOwner(host).keep(host, admission.scope, queued);
+    if (!inlineEdit) {
+      scheduleChatScroll(host, true, true, { source: "manual" });
+    }
+    const admissionResult = chatOutboxOwner(host).admit(
+      host,
+      admission,
+      queued,
+      inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
+    );
+    const admittedDurably = admissionResult === "admitted";
+    if (admittedDurably) {
+      guard.releaseAttachments();
+      if (fromComposer && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
+        const retained = host.chatAttachments.filter(
+          (attachment) =>
+            (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
         );
-      }
-      if (!keptDraft && submissionOwnerIsCurrent()) {
-        setChatError(host, guidance);
-      }
-      return false;
-    };
-    const checkRecording =
-      opts.dictationAudio &&
-      fromComposer &&
-      !connectionBound &&
-      !widgetPrompt &&
-      !recoveryRunId &&
-      !replyTarget &&
-      !attachmentsToSend.length &&
-      !effectiveMentions?.length &&
-      !appContext &&
-      !workContext &&
-      acceptsAmbientContext &&
-      !applyRunPolicy &&
-      !pendingSettings &&
-      uploadsEnabled(host.uploadConfig);
-    const editing = () => isQueuedMessageBeingEdited(host, queued.id);
-    const recording =
-      checkRecording && opts.dictationAudio
-        ? new DictationSubmission(
-            opts.dictationAudio,
-            recordingOwnerIsCurrent,
-            (rejection) => {
-              if (rejection || pendingRecordingRow()) {
-                rejectRecording(false, rejection);
-              }
-            },
-            editing,
-          )
-        : undefined;
-    const hold =
-      recording &&
-      outbox.admissions.holdRecording(host, admission.scope, queued.id, sendRunId, recording);
-    try {
-      if (recording) {
-        queued.sessionId = submittedSessionId ?? undefined;
-      }
-      queued = outbox.keep(host, admission.scope, queued, Boolean(recording));
-      if (!inlineEdit) {
-        scheduleChatScroll(host, true, true, { source: "manual" });
-      }
-      let dictationAudio: DictationSubmission | undefined;
-      if (recording && hold) {
-        const waitForRefresh = async () => {
-          const ready = await waitForQueuedChatHistory(
-            host,
-            queued,
-            submittedSessionKey,
-            {
-              routingSessionKey: submittedSessionKey,
-              storageMode: "memory",
-              dictationAudio: recording,
-            },
-            samePendingRecording,
-          );
-          if (!pendingRecordingRow() || editing()) {
-            return false;
-          }
-          if (!ready || recording.interrupted) {
-            return rejectRecording(recording.keptDraft);
-          }
-          queued = ready.item;
-          expectedLeafEntryId = ready.expectedLeafEntryId;
-          if (recordingLeaf !== undefined && recordingLeaf !== expectedLeafEntryId) {
-            return rejectRecording(false, t("chat.sendErrors.activeLeafChanged"));
-          }
-          return true;
-        };
-        const canSendRecording = () =>
-          canSendVolatileQueueItem(host, queued) &&
-          !hasDirectSessionRun(host) &&
-          !resolveChatSendRouting(host, queued).controlUiReconnectResume;
-        if (host.chatLoading && !(await waitForRefresh())) {
-          return false;
-        }
-        if (canSendRecording()) {
-          const supported = await recording.prepare(
-            host,
-            submittedSessionKey,
-            submittedAgentId,
-            queued.text,
-            hold.signal,
-          );
-          const current = pendingRecordingRow();
-          if (!current || editing()) {
-            return false;
-          }
-          queued = current;
-          if (recording.interrupted || current.sendState === "waiting-reconnect") {
-            return rejectRecording(recording.keptDraft);
-          }
-          if (host.chatLoading && !(await waitForRefresh())) {
-            return false;
-          }
-          if (supported && canSendRecording()) {
-            dictationAudio = recording;
-          }
-        }
-      }
-      const admissionResult = dictationAudio
-        ? undefined
-        : outbox.admit(
-            host,
-            admission,
-            queued,
-            inlineEdit ? { id: inlineEdit.id, expected: inlineEdit.source } : undefined,
-          );
-      const admittedDurably = admissionResult === "admitted";
-      if (admittedDurably) {
-        guard.releaseAttachments();
-        if (fromComposer && !rawParsedCommand && !intent && submissionOwnerIsCurrent()) {
-          const retained = host.chatAttachments.filter(
-            (attachment) =>
-              (keepsReference && attachment.workContext) || !guard.canRetireAttachment(attachment),
-          );
-          if (retained.length !== host.chatAttachments.length) {
-            host.chatAttachments = retained;
-            host.composerDraftChanged?.();
-          }
-        }
-      }
-      if (inlineEdit) {
-        retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
-      }
-      if (
-        admissionResult !== undefined &&
-        !admittedDurably &&
-        (queued.attachments?.length ||
-          inlineEdit?.sourceWasDurable ||
-          activeQueuedMessageEdit(host) ||
-          pendingSettings ||
-          !canSendVolatileQueueItem(host, queued, submittedSessionKey))
-      ) {
-        retireOutboxPayload(queued);
-        cancelChatDelivery(host, queued, recovery);
-        setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
-        return false;
-      }
-      if (!admittedDurably && !recording) {
-        queued = outbox.keep(
-          host,
-          admission.scope,
-          { ...queued, sessionId: queued.sessionId ?? submittedSessionId ?? undefined },
-          true,
-        );
-      }
-      retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
-      setChatError(host, null);
-      opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
-      const sendResult = await withChatSubmitHandoff(
-        host,
-        queued,
-        {
-          yieldToInput: admittedDurably && Boolean(submissionAction),
-          isCurrent: () => submissionOwnerIsCurrent() && submittedConnectionIsCurrent(),
-          allowActiveRunSend,
-          pendingSettings,
-        },
-        (deliveryItem) =>
-          deliverChatQueueItem(host, deliveryItem, {
-            ...recovery,
-            dictationAudio,
-            queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
-            ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
-            ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
-            ...(pendingSettings ? { pendingSettings } : {}),
-            restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),
-            routingSessionKey: submittedSessionKey,
-            storageMode: admittedDurably ? "durable" : "memory",
-          }),
-      );
-      if (dictationAudio && sendResult !== "sent") {
-        if (dictationAudio.sentAudio || dictationAudio.interrupted) {
-          return rejectRecording(dictationAudio.keptDraft);
-        }
-        if (dictationAudio.pending && sendResult === "pending") {
-          const current = pendingRecordingRow();
-          if (!current || editing()) {
-            return false;
-          }
-          if (current.sendState === "waiting-reconnect") {
-            return rejectRecording();
-          }
-        }
-      }
-      return sendResult !== "failed";
-    } finally {
-      if (hold) {
-        hold.release();
-        if (
-          submittedOwnerIsCurrent() &&
-          submittedConnectionIsCurrent() &&
-          outbox.snapshot(host, admission.scope).some((row) => row.sendState === "waiting-idle")
-        ) {
-          void scheduleStoredChatOutboxDrain(host, admission.scope, chatOutboxDrainDependencies);
+        if (retained.length !== host.chatAttachments.length) {
+          host.chatAttachments = retained;
+          host.composerDraftChanged?.();
         }
       }
     }
+    if (inlineEdit) {
+      retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
+    }
+    if (
+      !admittedDurably &&
+      (queued.attachments?.length ||
+        inlineEdit?.sourceWasDurable ||
+        activeQueuedMessageEdit(host) ||
+        pendingSettings ||
+        !canSendVolatileQueueItem(host, queued, submittedSessionKey))
+    ) {
+      retireOutboxPayload(queued);
+      cancelChatDelivery(host, queued, recovery);
+      setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
+      return false;
+    }
+    if (!admittedDurably) {
+      queued = chatOutboxOwner(host).keep(
+        host,
+        admission.scope,
+        { ...queued, sessionId: queued.sessionId ?? submittedSessionId ?? undefined },
+        true,
+      );
+    }
+    retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
+    setChatError(host, null);
+    opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
+    const sendResult = await withChatSubmitHandoff(
+      host,
+      queued,
+      {
+        yieldToInput: admittedDurably && Boolean(submissionAction),
+        isCurrent: () => submissionOwnerIsCurrent() && submittedConnectionIsCurrent(),
+        allowActiveRunSend,
+        pendingSettings,
+      },
+      (deliveryItem) =>
+        deliverChatQueueItem(host, deliveryItem, {
+          ...recovery,
+          queueModePendingHistory: Boolean(activeRunQueueMode && awaitingInitialHistory),
+          ...(allowActiveRunSend && !activeRunQueueMode ? { allowActiveRunSend: true } : {}),
+          ...(expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
+          ...(pendingSettings ? { pendingSettings } : {}),
+          restoreOnTerminalFailure: Boolean(rawParsedCommand || intent),
+          routingSessionKey: submittedSessionKey,
+          storageMode: admittedDurably ? "durable" : "memory",
+        }),
+    );
+    return sendResult !== "failed";
   };
   const accepted = await withChatSubmitGuard(
     host,

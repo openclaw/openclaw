@@ -14,7 +14,6 @@ import type { PreparedCandidateModelProfile } from "../../agents/model-profile.t
 import { resolveCliRuntimeExecutionProvider } from "../../agents/model-runtime-aliases.js";
 import {
   findNormalizedProviderKey,
-  modelKey,
   normalizeModelRef,
   normalizeProviderId,
 } from "../../agents/model-selection.js";
@@ -53,13 +52,12 @@ export function findSelectedCatalogEntry(params: {
   model: string;
 }): ModelCatalogEntry | undefined {
   const normalizedProvider = normalizeProviderId(params.provider);
-  const selectedKey = modelKey(normalizedProvider, params.model);
-  return (
-    params.catalog?.find(
-      (entry) =>
-        normalizeProviderId(entry.provider) === normalizedProvider &&
-        entry.id.trim() === params.model.trim(),
-    ) ?? params.catalog?.find((entry) => modelKey(entry.provider, entry.id) === selectedKey)
+  // Selection already resolved the provider. A repeated prefix can be
+  // literal, so a partial refresh must not substitute a different model.
+  const modelId = params.model.trim();
+  return params.catalog?.find(
+    (entry) =>
+      normalizeProviderId(entry.provider) === normalizedProvider && entry.id.trim() === modelId,
   );
 }
 

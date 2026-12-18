@@ -24,7 +24,6 @@ struct LiveActivitySettingsScreen: View {
                             .font(OpenClawType.title3SemiBold)
                             .foregroundStyle(OpenClawBrand.textStrong)
                         Text(
-                            // swiftlint:disable:next line_length
                             "The Dynamic Island and Lock Screen show what the agent is doing, when it needs you, and its reply when it's done.")
                             .font(OpenClawType.subhead)
                             .foregroundStyle(SettingsInk.secondary)
@@ -76,7 +75,6 @@ struct LiveActivitySettingsScreen: View {
             }
         } else {
             SettingsFootnote(
-                // swiftlint:disable:next line_length
                 "On the Lock Screen, Deny and Allow once work after you unlock iPhone. Always allow is only in the app.")
         }
     }
@@ -157,7 +155,6 @@ struct LiveActivityFeaturePreview: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
             Text(
-                // swiftlint:disable:next line_length
                 "Preview: the Dynamic Island and Lock Screen show the agent thinking, running a command, asking for approval, and finishing."))
         .task(id: self.reduceMotion ? nil : self.scenePhase) { await self.run() }
     }
