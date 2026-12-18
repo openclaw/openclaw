@@ -253,7 +253,7 @@ describe("runDaemonInstall integration", () => {
         expect(readDaemonRuntimePinMigrationReceipt(process.env)).toBeUndefined();
         expectNoCalls(serviceMock.stage, serviceMock.install);
       } else {
-        await refresh.catch((error) => {
+        await refresh.catch((error: unknown) => {
           throw new Error(runtimeLogs.join("\n"), { cause: error });
         });
         expect(readDaemonRuntimePinMigrationReceipt(process.env)).toEqual({
