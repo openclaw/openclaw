@@ -368,15 +368,76 @@ describe("command explainer tree-sitter runtime", () => {
   );
 
   it.each([
+    "env -S 'TAG=one\\ntwo sh -c true'",
+    "env --split-string='TAG=\"one\\ntwo\" sh -c true'",
+  ])("keeps the shell after a decoded assignment newline in %s", async (source) => {
+    const explanation = await explainShellCommand(source);
+    expectCommand(explanation.nestedCommands, ["true"]);
+    const summary = await resolveCommandAnalysisSummaryForDisplay({
+      host: "gateway",
+      commandText: source,
+    });
+    expect(summary?.nestedCommandCount).toBe(1);
+    expect(summary?.riskKinds).toContain("shell-wrapper-through-carrier");
+  });
+
+  it("retains incomplete input after a decoded assignment newline", async () => {
+    const source = "env -S 'TAG=one\\ntwo sh -c \"true \\\\ # note\"'";
+    await expectSourceRisk(source, { kind: "unparsed-source" }, "\\\\ ");
+  });
+
+  it.each([
+    ["env -S 'TAG=ok\\c python3 -c pass' sh -c true", false],
+    ["env -S 'TAG=ok\\c python3 -c pass' true", false],
+    ["env -S 'TAG=ok\\c sh -c ignored' python3 -c pass", true],
+    ["timeout 1 env -S 'TAG=ok\\c sh -c ignored' python3 -c pass", true],
+  ] as const)(
+    "bases the inline split warning on the retained command in %s",
+    async (source, inline) => {
+      const summary = await resolveCommandAnalysisSummaryForDisplay({
+        host: "gateway",
+        commandText: source,
+      });
+      expect(summary?.riskKinds.includes("inline-eval")).toBe(inline);
+    },
+  );
+
+  it.each([
+    ["env -S 'TAG=ok\\c pwsh -Command ignored' sh -c true", ["env", "true"]],
+    ["env -S 'TAG=ok\\c sh -c ignored' pwsh -Command true", []],
+  ] as const)("bases split highlights on the retained shell in %s", async (source, words) => {
+    const explanation = await explainShellCommand(source);
+    expect(
+      formatCommandSpans(explanation).map(({ startIndex, endIndex }) =>
+        source.slice(startIndex, endIndex),
+      ),
+    ).toEqual(words);
+  });
+
+  it.each([
+    "env -S 'sh -c echo\\rdemo'",
+    "env -S 'sh -c echo\\fdemo'",
+    "env -S 'sh -c echo\\vdemo'",
+    "env --split-string='sh -c \"echo\\rdemo\"'",
+  ])("keeps an opaque split executable out of the command list in %s", async (source) => {
+    const explanation = await expectSourceRisk(source, { kind: "shell-wrapper-through-carrier" });
+    expect(formatCommandSpans(explanation)).toEqual([{ startIndex: 0, endIndex: 3 }]);
+    expect(explanation.nestedCommands).toEqual([]);
+  });
+
+  it("retains recognized commands on either side of an opaque split executable", async () => {
+    const source = "env -S 'sh -c \"true; echo\\rdemo; true\"'";
+    const explanation = await explainShellCommand(source);
+    expectExecutables(explanation.nestedCommands, ["true", "true"]);
+  });
+
+  it.each([
     "env -S 'sh -c echo\\_demo'",
     "env --split-string='sh -c echo\\_demo'",
     "env -S 'sh -c \"echo\\_demo\"'",
     "env -S 'env -S \"sh -c echo\\\\_demo\"'",
     "env -S 'sh -c echo\\tdemo'",
     "env --split-string='sh -c \"echo\\ndemo\"'",
-    "env -S 'sh -c echo\\rdemo'",
-    "env -S 'sh -c echo\\fdemo'",
-    "env -S 'sh -c echo\\vdemo'",
     "env -S 'sh -c echo\\cdemo'",
   ])("omits the nested highlight for an unsupported split separator in %s", async (source) => {
     const explanation = await expectSourceRisk(source, { kind: "shell-wrapper-through-carrier" });
@@ -401,6 +462,8 @@ describe("command explainer tree-sitter runtime", () => {
     ["env -S 'sh -c echo\\\\cdemo'", "echo\\\\cdemo"],
     ["env -S \"sh -c 'echo\\tdemo'\"", "echo\\tdemo"],
     ["env -S 'sh -c echo\\\\tdemo'", "echo\\\\tdemo"],
+    ["env -S \"sh -c 'echo\\rdemo'\"", "echo\\rdemo"],
+    ["env -S 'sh -c echo\\\\fdemo'", "echo\\\\fdemo"],
   ])("keeps a literal backslash distinct from a split separator in %s", async (source, word) => {
     const explanation = await explainShellCommand(source);
     const startIndex = source.indexOf(word);
@@ -452,6 +515,7 @@ describe("command explainer tree-sitter runtime", () => {
   it.each([
     "env -S 'sh -c \"true \\\\ # note\"\\_demo'",
     "env -S 'sh -c \"true \\\\ # note\"\\cdemo'",
+    "env -S 'sh -c \"true \\\\ # note\"\\rdemo'",
   ])(
     "retains incomplete input and command inspection before a split separator in %s",
     async (source) => {

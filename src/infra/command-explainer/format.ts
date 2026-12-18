@@ -3,7 +3,7 @@ import { normalizeExecutableToken } from "../exec-wrapper-tokens.js";
 import {
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
-  resolveShellWrapperTransportArgv,
+  resolveShellWrapperSource,
 } from "../shell-wrapper-resolution.js";
 import type { CommandExplanation } from "./types.js";
 
@@ -21,7 +21,7 @@ function spanToCommandSpan(span: {
 }
 
 export function isUnsupportedShellWrapperArgv(argv: readonly string[]): boolean {
-  const shellWrapperArgv = resolveShellWrapperTransportArgv([...argv]) ?? argv;
+  const shellWrapperArgv = resolveShellWrapperSource([...argv])?.argv ?? argv;
   const executable = shellWrapperArgv[0];
   if (!executable) {
     return false;

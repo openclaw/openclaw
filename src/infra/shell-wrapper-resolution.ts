@@ -147,19 +147,11 @@ function resolveShellWrapperCandidate(
   return null;
 }
 
-function resolveShellWrapperPayload(
-  argv: string[],
-  inspection?: ShellWrapperInspection,
-): {
-  argv: string[];
-  wrapper: ShellWrapperKind;
-  payload: string;
-  baseExecutable: string;
-  hasEnvManipulation: boolean;
-  sourcesByTrailingCount?: EnvSplitToken[];
-  valueTokenIndex: number | null;
-} | null {
-  const candidate = resolveShellWrapperCandidate(argv, inspection);
+function resolveShellWrapperPayload(argv: string[], inspection?: ShellWrapperInspection) {
+  return shellWrapperPayload(resolveShellWrapperCandidate(argv, inspection));
+}
+
+function shellWrapperPayload(candidate: ReturnType<typeof resolveShellWrapperCandidate>) {
   if (!candidate) {
     return null;
   }
@@ -511,8 +503,7 @@ export function extractShellWrapperCommand(
   };
 }
 
-export function resolveShellWrapperSource(inputArgv: string[]) {
-  const wrapper = resolveShellWrapperPayload(inputArgv, "source");
+function shellWrapperSource(inputArgv: string[], wrapper: ReturnType<typeof shellWrapperPayload>) {
   if (!wrapper) {
     return null;
   }
@@ -530,6 +521,18 @@ export function resolveShellWrapperSource(inputArgv: string[]) {
     payloadOffset: value.trimEnd().length - payload.trimEnd().length,
     splitToken,
   };
+}
+
+export function inspectShellWrapperSource(inputArgv: string[]) {
+  const candidate = resolveShellWrapperCandidate(inputArgv, "source");
+  return {
+    argv: candidate?.sourcesByTrailingCount ? candidate.argv : inputArgv,
+    wrapper: shellWrapperSource(inputArgv, shellWrapperPayload(candidate)),
+  };
+}
+
+export function resolveShellWrapperSource(inputArgv: string[]) {
+  return inspectShellWrapperSource(inputArgv).wrapper;
 }
 
 export function resolveShellWrapperTransportArgv(argv: string[]): string[] | null {

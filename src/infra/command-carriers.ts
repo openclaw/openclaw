@@ -215,6 +215,14 @@ function resolveEnvSplitPayload(
       separatorStart: parent?.separatorStart,
     });
     const sourceStart = parent?.start[offset + start] ?? offset + start;
+    if (
+      escape === "r" ||
+      escape === "f" ||
+      escape === "v" ||
+      parent?.opaqueStarts?.has(sourceStart)
+    ) {
+      (token.opaqueStarts ??= new Set()).add(sourceStart);
+    }
     if (source[end] !== payload[end] || (escape && ENV_SPLIT_BOUNDARY_ESCAPES.has(escape))) {
       const limit = whitespace ? (token.start.at(-1) ?? sourceStart) : sourceStart;
       token.separatorStart = Math.min(token.separatorStart ?? limit, limit);
@@ -261,6 +269,7 @@ export type EnvSplitToken = {
   start: number[];
   end: number[];
   separatorStart?: number;
+  opaqueStarts?: Set<number>;
 };
 
 export function parseEnvInvocationPrelude(
@@ -279,9 +288,11 @@ export function parseEnvInvocationPrelude(
     if (!token) {
       return null;
     }
-    if (isEnvAssignmentToken(token)) {
+    const equals = token.indexOf("=");
+    const assignment = inspection && depth > 0 ? token.slice(0, equals + 1) : token;
+    if (isEnvAssignmentToken(assignment)) {
       usesModifiers = true;
-      assignmentKeys.push(token.slice(0, token.indexOf("=")));
+      assignmentKeys.push(token.slice(0, equals));
       continue;
     }
     if (optionsAllowed && (token === "-" || token === "--")) {

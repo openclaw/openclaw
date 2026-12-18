@@ -9,6 +9,7 @@ import {
 import { SOURCE_EXECUTABLES } from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
+  inspectShellWrapperSource,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
   resolveShellWrapperSource,
@@ -79,6 +80,7 @@ export class CommandExplanationWorkLimitError extends Error {}
 
 type SpanBase = {
   highlightEnd: number;
+  opaqueOffsets?: ReadonlySet<number>;
   mapOffset?: (offset: number, edge: "start" | "end") => number;
   positionAt: (index: number) => SourceSpan["startPosition"];
 };
@@ -400,15 +402,25 @@ function payloadBaseFromArguments(
   if (rawPayloadOffset === undefined) {
     return null;
   }
+  const sourceIndex = (offset: number) => {
+    const index = argument.node.startIndex + (sourceOffsets.start[offset] ?? rawPayloadOffset);
+    return parentBase.mapOffset?.(index, "start") ?? index;
+  };
   let highlightEnd = parentBase.highlightEnd;
   if (splitToken?.separatorStart !== undefined) {
-    const index =
-      argument.node.startIndex +
-      (sourceOffsets.start[splitToken.separatorStart] ?? rawPayloadOffset);
-    highlightEnd = Math.min(highlightEnd, parentBase.mapOffset?.(index, "start") ?? index);
+    highlightEnd = Math.min(highlightEnd, sourceIndex(splitToken.separatorStart));
+  }
+  let opaqueOffsets = parentBase.opaqueOffsets;
+  if (splitToken?.opaqueStarts) {
+    const offsets = new Set(opaqueOffsets);
+    for (const start of splitToken.opaqueStarts) {
+      offsets.add(sourceIndex(start));
+    }
+    opaqueOffsets = offsets;
   }
   return {
     highlightEnd,
+    opaqueOffsets,
     positionAt: parentBase.positionAt,
     mapOffset(offset, edge) {
       const decodedOffset = payloadOffset + offset;
@@ -417,6 +429,17 @@ function payloadBaseFromArguments(
       return parentBase.mapOffset?.(index, edge) ?? index;
     },
   };
+}
+
+function hasOpaqueEscape(span: SourceSpan, base: SpanBase): boolean {
+  if (base.opaqueOffsets) {
+    for (let index = span.startIndex; index < span.endIndex; index++) {
+      if (base.opaqueOffsets.has(index)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function recordCommandRisks(
@@ -439,7 +462,9 @@ function recordCommandRisks(
       span: argument.span,
     });
   }
-  const inlineEval = detectInlineEvalArgv(argv) ?? detectSharedCarrierInlineEvalArgv(argv);
+  const { argv: inspectedArgv, wrapper } = inspectShellWrapperSource(argv);
+  const inlineEval =
+    detectInlineEvalArgv(inspectedArgv) ?? detectSharedCarrierInlineEvalArgv(inspectedArgv);
   if (inlineEval) {
     output.risks.push({
       kind: "inline-eval",
@@ -449,7 +474,6 @@ function recordCommandRisks(
     });
   }
 
-  const wrapper = resolveShellWrapperSource(argv);
   let wrapperPayload: { command: string; spanBase: SpanBase } | null = null;
   if (wrapper) {
     const { argv: transportArgv, payload } = wrapper;
@@ -605,7 +629,7 @@ function visitNode(
       if (step.executableSpan.endIndex > state.spanBase.highlightEnd) {
         step.omitExecutableHighlight = true;
       }
-      if (step.executable) {
+      if (step.executable && !hasOpaqueEscape(step.executableSpan, state.spanBase)) {
         output.commands.push(step);
         const wrapperPayload = recordCommandRisks(parsed, span, output, state.spanBase);
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
