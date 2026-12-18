@@ -21,6 +21,7 @@ import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import {
   getTopicMetadata,
   resolveTelegramAccountTopicCacheScope,
+  resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -72,6 +73,44 @@ describeTelegramDispatch("DM topic label recovery", () => {
   });
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
+  it.each(["generation", "edit", "renewal"])(
+    "keeps automatic topic names with the receiving bot during %s",
+    async (phase) => {
+      const telegram = { botToken: "123456:original" };
+      const context = topicContext("Review invoice", "New Thread");
+      context.botUserId = 123456;
+      const cfg = { channels: { telegram }, session: { store: context.turn.storePath } };
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+        if (phase === "edit") {
+          telegram.botToken = "654321:replacement";
+        }
+        return true as const;
+      });
+      replyWith("Done");
+      generateTopicLabel.mockImplementationOnce(async () => {
+        if (phase === "generation") {
+          telegram.botToken = "654321:replacement";
+        } else if (phase === "renewal") {
+          telegram.botToken = "123456:renewed";
+        }
+        return "Invoice review";
+      });
+      await dispatchAndSettle({ context, bot, cfg, streamMode: "off" });
+      expect(generateTopicLabel).toHaveBeenCalledOnce();
+      expect(edit).toHaveBeenCalledTimes(phase === "generation" ? 0 : 1);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+      const cached = await getTopicMetadata(123, 777, scope);
+      if (phase === "renewal") {
+        expect(cached).toMatchObject({ name: "Invoice review", botUserId: 123456 });
+        expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledOnce();
+      } else {
+        expect(cached).toBeUndefined();
+        expect(sessionRuntime.recordSessionMetaFromInbound).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it("names from the first real message after a command, outside the closed turn scope", async () => {
     replyWith("Done");
     generateTopicLabel.mockImplementation(async () => {

@@ -51,6 +51,7 @@ import {
   resolveTelegramReactionVariant,
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   observeTelegramTopic,
   resolveTelegramTopicNameCacheScope,
@@ -74,6 +75,7 @@ export type TelegramMessageContext = {
   ctxPayload: TelegramMessageContextPayload["ctxPayload"];
   turn: TelegramMessageContextPayload["turn"];
   primaryCtx: BuildTelegramMessageContextParams["primaryCtx"];
+  botUserId?: number;
   msg: BuildTelegramMessageContextParams["primaryCtx"]["message"];
   chatId: BuildTelegramMessageContextParams["primaryCtx"]["message"]["chat"]["id"];
   isGroup: boolean;
@@ -106,6 +108,7 @@ export type TelegramMessageContext = {
 export const buildTelegramMessageContext = async ({
   nativeCommandNames,
   primaryCtx,
+  botUserId = primaryCtx.me?.id,
   resolveDirectAvatar,
   allMedia,
   replyMedia = [],
@@ -191,6 +194,7 @@ export const buildTelegramMessageContext = async ({
       cfg,
       accountId: account.accountId,
       defaultAgentId: route.agentId,
+      botUserId,
     });
     return resolveTelegramForumTopicMetadata({
       msg,
@@ -317,6 +321,20 @@ export const buildTelegramMessageContext = async ({
     isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
   }
   if (!isGroup && isDmTopic && dmThreadId != null) {
+    // A buffered update can outlive a token-file change. A private topic ID
+    // only identifies a topic for the bot that received the update.
+    if (
+      botUserId !== undefined &&
+      botUserId !== resolveTelegramAccountBotId(cfg, account.accountId, "inspect")
+    ) {
+      logInboundDrop({
+        log: logVerbose,
+        channel: "telegram",
+        reason: "private topic belongs to a previous bot",
+        target: account.accountId,
+      });
+      return null;
+    }
     const topic = await resolveTopicMetadata(dmThreadId);
     topicName = topic.topicName;
     topicNameSource = topic.nameSource;
@@ -579,6 +597,7 @@ export const buildTelegramMessageContext = async ({
     ctxPayload,
     turn,
     primaryCtx,
+    botUserId,
     msg,
     chatId,
     isGroup,

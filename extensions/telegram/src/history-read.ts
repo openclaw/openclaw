@@ -1,4 +1,5 @@
 import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-core";
+import { readBooleanParam } from "openclaw/plugin-sdk/boolean-param";
 import {
   jsonResult,
   readPositiveIntegerParam,
@@ -196,14 +197,14 @@ export async function readTelegramHistoryAction(
   await assertAllowed();
   if (scope.listing) {
     if (
-      params.pageToken ||
-      params.guildId ||
-      params.includeArchived ||
-      params.before ||
-      params.after
+      ["pageToken", "pageSize", "around", "before", "after", "guildId"].some((key) =>
+        readStringOrNumberParam(params, key),
+      ) ||
+      readBooleanParam(params, "includeArchived") ||
+      readBooleanParam(params, "fromMe")
     ) {
       throw new Error(
-        "Telegram can only list your current topic in this session. Omit paging and guild filters.",
+        "Telegram can only list your current topic in this session. Omit paging and guild filters. Remove fromMe if set.",
       );
     }
     const cacheScope = resolveTelegramTopicNameCacheScope({

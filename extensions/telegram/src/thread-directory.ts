@@ -87,14 +87,14 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   const deleted =
     kind === "direct-messages"
       ? new Set<number>()
-      : await readDeletedTelegramTopics(accountId, chatId, cfg);
+      : await readDeletedTelegramTopics(accountId, chatId, cfg, scope);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
-  const sources = new Map<number, "binding" | "observed" | "configured">();
+  const sources = new Map<number, "binding" | "observed" | "configured" | "imported">();
   function match(target: string, threadId?: string, peerId?: string) {
     const stored = resolveTelegramStoredConversation(
       { target, threadId, peerId },
@@ -130,7 +130,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       includeBoundTopic(peer.id);
     }
   }
-  for (const binding of listBindingsForAccount(accountId, cfg)) {
+  for (const binding of listBindingsForAccount(accountId, cfg, scope)) {
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
@@ -154,7 +154,9 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     if (!registered) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
-        sources.set(id, "observed");
+        if (!sources.has(id)) {
+          sources.set(id, "imported");
+        }
       }
       if (enabled.length === legacy.length) {
         onRegistered = () => progress.register(key, true);
