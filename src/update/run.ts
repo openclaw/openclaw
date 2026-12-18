@@ -118,6 +118,7 @@ export async function prepareUpdate(params: {
   timeoutMs?: number;
   acceptCapabilities?: boolean;
   onProgress?: (record: UpdateRunRecord) => void;
+  signal?: AbortSignal;
 }): Promise<UpdateRunOutcome> {
   const timeoutMs = params.timeoutMs ?? PREPARE_DEADLINE_MS;
   const deadline = Date.now() + timeoutMs;
@@ -163,6 +164,7 @@ export async function prepareUpdate(params: {
       await removeTrial(prefix);
     }
     const pluginsChanged = await maintainPlugins(serving.root);
+    params.signal?.throwIfAborted();
     await finishRun({ status: "skipped", reason: "already-current" });
     undoPinChannel = false;
     return { status: "current", version, pluginsChanged };
@@ -556,6 +558,7 @@ export async function prepareUpdate(params: {
           },
         });
       }
+      params.signal?.throwIfAborted();
       if (!verdict.ok) {
         return await fail(
           "release-check-failed",
@@ -621,6 +624,7 @@ export async function prepareUpdate(params: {
           });
         }
       }
+      params.signal?.throwIfAborted();
       const record = await recordPhase("activating", {
         after: {
           version: prepared.version,
@@ -653,6 +657,9 @@ export async function prepareUpdate(params: {
       }
       return { status: "pending", record };
     } catch (error) {
+      if (params.signal?.aborted) {
+        return await fail("interrupted", "Update interrupted. The current version keeps running.");
+      }
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
       }
