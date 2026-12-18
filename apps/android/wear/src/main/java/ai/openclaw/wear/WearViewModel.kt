@@ -834,9 +834,8 @@ internal class WearViewModel(
     if (accepted) confirmOriginalOfCopy(draft.attempt, runId, terminal)
     if (draft.attempt?.idempotencyKey != runId) return
     if (
-      terminal?.outcome != WearReplyOutcome.Canceled &&
-      state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true &&
-      (terminal != null || state.value.replyCompletion?.runId == runId)
+      (terminal ?: state.value.replyCompletion)?.let { it.runId == runId && it.outcome == WearReplyOutcome.Error } == true &&
+      state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true
     ) {
       return
     }
@@ -1811,7 +1810,9 @@ internal class WearViewModel(
         if (event.runId != pending.runId || current.replyCompletion != null) return@drainAfterSnapshot
         // The snapshot owns the visible conversation, but may omit a silent run's completion.
         val terminal = event.terminal(current.selectedSession) ?: return@drainAfterSnapshot
-        mutableState.value = current.copy(replyCompletion = terminal)
+        val retiredSend = sendAttemptTracker.retire(terminal.sessionKey, sourceNodeId, event.runId)
+        mutableState.value = current.copy(replyCompletion = terminal, sending = if (retiredSend) false else current.sending)
+        settleDraft(current.draftTarget, event.runId, accepted = true, terminal = terminal)
       }
     eventSequenceTracker.adoptSnapshot(streamId, sequence)
     return pendingEvents

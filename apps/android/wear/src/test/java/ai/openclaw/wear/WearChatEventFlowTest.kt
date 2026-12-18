@@ -1077,18 +1077,32 @@ class WearChatEventFlowTest {
     }
 
   @Test
-  fun silentFinalAcrossSequenceGapAllowsFollowUpInSameChat() =
-    withFlow { flow ->
-      flow.send()
-      assertEquals(flow.runId, flow.state.pendingReply?.runId)
-      flow.historyMessages = """[{"role":"user","content":"Hello"}]"""
-      // The phone skipped event 1. History covers final 2 but has no silent assistant row.
-      flow.emit("final", eventSequence = 2)
-      assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
-      flow.vm.sendReply("Follow-up")
-      flow.idle()
-      assertEquals(listOf("Hello", "Follow-up"), flow.sentMessages)
+  fun coveredTerminalsSettleDraftsAndAllowFollowUp() {
+    for ((terminal, missedAck) in listOf("final" to false, "error" to true, "final" to true)) {
+      withFlow { flow ->
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.dropSendAck = missedAck
+        flow.send()
+        val original = flow.runId
+        assertEquals(original, flow.state.pendingReply?.runId)
+        flow.historyMessages = """[{"role":"user","content":"Hello"}]"""
+        flow.emit(terminal, eventSequence = 2)
+        assertEquals(listOf("Hello"), flow.state.messages.map { it.text })
+        val draft = flow.vm.drafts.value[target]
+        if (terminal == "error") {
+          assertEquals("Hello", draft?.text)
+        } else {
+          assertNull("A completed send must not remain available for retry", draft)
+        }
+        val followUp = if (terminal == "error") "Hello" else "Follow-up"
+        flow.dropSendAck = false
+        assertTrue(flow.vm.sendReply(followUp))
+        flow.idle()
+        assertEquals(listOf("Hello", followUp), flow.sentMessages)
+        assertTrue("A known terminal must not reuse its old request", flow.runId != original)
+      }
     }
+  }
 
   @Test
   fun missedNotificationReplyFailureCanBeRetriedAfterReconnect() {
@@ -2375,6 +2389,25 @@ class WearChatEventFlowTest {
       assertNull(flow.state.pendingReply)
       assertTrue(SemanticsProperties.Disabled !in flow.composerAction().config)
       assertEquals(listOf("Corrected reply"), speech.spokenTextList)
+    }
+
+  @Test
+  fun successfulSendSettlesBeforeStopAcknowledgmentOrDisconnect() =
+    withFlow { flow ->
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.dropSendAck = true
+      flow.send()
+      val original = flow.runId
+      flow.abortGate = CompletableDeferred()
+      flow.vm.abort()
+      flow.idle()
+      flow.emit("final")
+      flow.changeReachablePhone(null)
+      flow.abortGate?.complete(Unit)
+      flow.idle()
+      flow.changeReachablePhone("phone-a")
+      assertNull("A completed message must not reappear after an interrupted Stop", flow.vm.drafts.value[target])
+      assertEquals(listOf(original), flow.sentRunIds)
     }
 
   @Test
