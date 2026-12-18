@@ -29,7 +29,9 @@ export function resolveThinkingProfile(
 ): ProviderThinkingProfile {
   const modelId = normalizeXaiModelId(ctx.modelId.trim().toLowerCase());
   const isGrok43 = isXaiGrok43ModelId(modelId);
-  const reasoning = ctx.reasoning ?? resolveXaiCatalogEntry(modelId)?.reasoning ?? isGrok43;
+  const catalog =
+    isGrok43 || ctx.reasoning === undefined ? resolveXaiCatalogEntry(modelId) : undefined;
+  const reasoning = ctx.reasoning ?? catalog?.reasoning ?? isGrok43;
   if (!isXaiProviderId(ctx.provider) || !reasoning) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
@@ -58,8 +60,13 @@ export function resolveThinkingProfile(
   if (!isGrok43) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
-  return {
-    levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
-    defaultLevel: "low",
-  };
+  const levels: ProviderThinkingProfile["levels"] = [
+    { id: "off" },
+    { id: "minimal" },
+    { id: "low" },
+    { id: "medium" },
+    { id: "high" },
+  ];
+  const catalogDefault = catalog?.compat?.defaultThinkingLevel;
+  return { levels, defaultLevel: levels.find(({ id }) => id === catalogDefault)?.id ?? "low" };
 }

@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as models from "./model-definitions.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
 import { applyXaiRuntimeModelCompat } from "./runtime-model-compat.js";
 
@@ -26,6 +27,28 @@ describe("xai provider thinking policy", () => {
         "high",
       ]);
     }
+  });
+
+  it("uses the Grok 4.3 catalog default while preserving account and family defaults", () => {
+    const resolve = models.resolveXaiCatalogEntry;
+    using _ = vi.spyOn(models, "resolveXaiCatalogEntry").mockImplementation((id) => {
+      const row = resolve(id);
+      return row?.id === "grok-4.3"
+        ? { ...row, compat: { ...row.compat, defaultThinkingLevel: "medium" } }
+        : row;
+    });
+    const route = { provider: "xai", modelId: "grok-4.3", reasoning: true };
+    for (const modelId of [route.modelId, "grok-4.3-latest"]) {
+      expect(resolveThinkingProfile({ ...route, modelId }).defaultLevel).toBe("medium");
+    }
+    for (const modelId of ["grok-latest", "grok-4.3-preview"]) {
+      expect(resolveThinkingProfile({ ...route, modelId }).defaultLevel).toBe("low");
+    }
+    const compat = { supportedReasoningEfforts: ["none", "high"] };
+    expect(resolveThinkingProfile({ ...route, compat })).toEqual({
+      levels: [{ id: "off" }, { id: "high" }],
+      defaultLevel: "high",
+    });
   });
 
   it.each([["x-ai", "grok-build-latest"]])(
