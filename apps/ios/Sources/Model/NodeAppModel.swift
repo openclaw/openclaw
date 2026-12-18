@@ -3822,7 +3822,7 @@ extension NodeAppModel {
         selecting agentID: String? = nil,
         focusComposer: Bool = false,
         quoting excerpt: OpenClawChatReplyTarget? = nil,
-        onAccepted: (() -> Void)? = nil) -> Bool
+        onAccepted: () -> Void = {}) -> Bool
     {
         guard let target = agentID ?? self.activeAgentID,
               self.selectableGatewayAgents?.contains(where: { $0.id == target }) == true
@@ -3842,7 +3842,7 @@ extension NodeAppModel {
     }
 
     @discardableResult
-    func requestNewChat(from source: OpenClawChatViewModel? = nil, onAccepted: (() -> Void)? = nil) -> Bool {
+    func requestNewChat(from source: OpenClawChatViewModel? = nil, onAccepted: () -> Void = {}) -> Bool {
         if self.canStartNewChat {
             if source == nil {
                 self.chatPresentation.sync(appModel: self)

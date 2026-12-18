@@ -879,7 +879,7 @@ public final class OpenClawChatViewModel {
         agentID: String? = nil,
         focusComposer: Bool = false,
         quoting excerpt: OpenClawChatReplyTarget? = nil,
-        onAccepted: (() -> Void)? = nil) -> Bool
+        onAccepted: () -> Void = {}) -> Bool
     {
         let carriesComposer = agentID != nil && self.canCarryNewChatDraft
         guard !self.isCreatingSession,
@@ -1376,7 +1376,7 @@ extension OpenClawChatViewModel {
         to sessionKey: String,
         intent: SessionSwitchIntent,
         newChat: (draft: NewChatDraft, carriesComposer: Bool)? = nil,
-        onAccepted: (() -> Void)? = nil,
+        onAccepted: () -> Void = {},
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil)
     {
@@ -1439,7 +1439,7 @@ extension OpenClawChatViewModel {
             return
         }
         #endif
-        onAccepted?()
+        onAccepted()
         let composer = newChat?.carriesComposer == true ? self.takeNewChatComposer() : nil
         self.prepareComposerForSessionSwitch(
             to: next, agentID: nextAgentID, newChat: newChat.map { ($0.draft, composer) })
