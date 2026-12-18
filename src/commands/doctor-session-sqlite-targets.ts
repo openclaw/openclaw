@@ -279,8 +279,13 @@ function withNativeAgentDatabasePaths(
       "agent",
       "openclaw-agent.sqlite",
     );
-    return derived === layoutDefault && derived !== sqlitePath
-      ? [target, { ...target, sqlitePath }]
+    const derivedFile = fs.statSync(derived, { throwIfNoEntry: false });
+    const nativeFile = fs.statSync(sqlitePath, { throwIfNoEntry: false });
+    const sameFile =
+      derived === sqlitePath ||
+      (derivedFile && nativeFile?.dev === derivedFile.dev && nativeFile.ino === derivedFile.ino);
+    return derived === layoutDefault && !sameFile
+      ? [target, { agentId: target.agentId, storePath: sqlitePath, sqlitePath }]
       : [target];
   });
 }

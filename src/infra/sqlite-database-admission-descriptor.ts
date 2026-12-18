@@ -48,9 +48,19 @@ const prepared = resolveGlobalSingleton(
 
 export function createSqliteDatabaseDescriptorOwner() {
   function markPrepared(record: Admission): void {
-    if (threadId === 0) {
-      prepared.add(state.registry.getDescriptorCustody(record.identity) ?? record);
+    prepared.add(state.registry.getDescriptorCustody(record.identity) ?? record);
+  }
+
+  function loadPrepared(record: Admission): void {
+    if (threadId !== 0) {
+      return;
     }
+    const custody = state.registry.getDescriptorCustody(record.identity) ?? record;
+    if (prepared.has(custody)) {
+      return;
+    }
+    prepared.add(custody);
+    state.registry.publish(record);
   }
 
   function prepareOwnedSqliteDatabaseAdmission(params: {
@@ -207,8 +217,10 @@ export function createSqliteDatabaseDescriptorOwner() {
         const record = state.registry.retainDescriptor(physical.canonicalPath, descriptor, opened);
         rollbackDescriptor = undefined;
         state.registry.observeLocation(filename, record.identity);
-        markPrepared(record);
-        if (!exists) {
+        if (exists) {
+          loadPrepared(record);
+        } else {
+          markPrepared(record);
           creator?.created?.(physical);
         }
         return physical;
@@ -312,7 +324,7 @@ export function createSqliteDatabaseDescriptorOwner() {
         retained = state.registry.forLocation(location);
       }
       if (retained) {
-        markPrepared(retained);
+        loadPrepared(retained);
         return retained;
       }
       const observed = runWithMainThreadTask(
@@ -327,7 +339,7 @@ export function createSqliteDatabaseDescriptorOwner() {
       const previous = state.registry.records.get(key);
       if (previous && !isRetired(previous)) {
         state.registry.observeLocation(location, key);
-        markPrepared(previous);
+        loadPrepared(previous);
         return previous;
       }
       if (threadId !== 0) {
@@ -345,7 +357,7 @@ export function createSqliteDatabaseDescriptorOwner() {
         opened,
       );
       state.registry.observeLocation(location, record.identity);
-      markPrepared(record);
+      loadPrepared(record);
       return record;
     } catch (error) {
       if (hasErrnoCode(error, "ENOENT")) {
