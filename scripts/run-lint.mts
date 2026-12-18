@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { main as runControllerGuard } from "./check-control-ui-controllers.mts";
 import { main as runSettingIdCheck } from "./check-control-ui-setting-ids.mts";
+import { main as runTestSelectorCheck } from "./check-control-ui-test-selectors.mts";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { resolveRepoToolBinPath } from "./lib/local-check-runtime.mts";
@@ -39,6 +40,9 @@ await runWithFailedTrailer("lint", async () => {
     return;
   }
   if (collect(runSettingIdCheck(process.cwd(), []))) {
+    return;
+  }
+  if (collect(runTestSelectorCheck(process.cwd()))) {
     return;
   }
   const tsxPath = resolveRepoToolBinPath("tsx");

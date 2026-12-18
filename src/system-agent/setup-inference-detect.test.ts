@@ -332,12 +332,14 @@ describe("setup inference discovery concurrency", () => {
   });
 
   it("keeps recommending a provider whose service is not running", async () => {
+    const website = "https://ollama.com/";
     const detection = await detectWithProvider(async () => null, [], {
-      choices: [{ ...choice, providerId: "ollama", choiceLabel: "Ollama" }],
+      choices: [{ ...choice, providerId: "ollama", choiceLabel: "Ollama", website }],
       detectAvailability: async () => false,
       providerId: "ollama",
     });
 
+    expect(detection.prepareOptions).toMatchObject([{ id: choice.choiceId, website }]);
     expect(detection.unavailableCandidates).toEqual([]);
     expect(detection.recommendedInstalls.map(({ id }) => id)).toContain("ollama");
   });
@@ -434,7 +436,7 @@ describe("setup inference discovery deadline", () => {
   );
 
   it.each(["ready", "deadline"] as const)(
-    "waits for the worker's saved credentials before offering local candidates (%s)",
+    "waits for saved credentials before recommending a local candidate (%s)",
     async (outcome) => {
       const loaded = pendingProbe<AuthProfileStore>();
       fixture.loadAuthProfileStore.mockImplementationOnce(() => loaded.run());
@@ -458,7 +460,7 @@ describe("setup inference discovery deadline", () => {
       } else {
         await vi.advanceTimersByTimeAsync(30_000);
         const result = await detection;
-        expect(result.candidates).toEqual([]);
+        expect(result.candidates).toMatchObject([{ kind: "openai-api-key", recommended: false }]);
         const settledSnapshot = structuredClone(result);
         loaded.result.resolve(workerStore);
         await vi.advanceTimersByTimeAsync(0);
@@ -558,6 +560,225 @@ describe("setup inference discovery deadline", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(result.candidates).toHaveLength(2);
     expect(vi.getTimerCount(), describePendingFakeTimers()).toBe(0);
+  });
+
+  it.each(["codex-cli", "claude-cli", "openai-api-key"] as const)(
+    "keeps %s and Llama visible without defaulting ahead of a pending sign-in",
+    async (kind) => {
+      const saved = pendingProbe<AuthProfileStore>();
+      fixture.loadAuthProfileStore.mockImplementationOnce(() => saved.run());
+      const guided = pendingProbe<ProviderAppGuidedSetupCandidate | null>();
+      const native = pendingProbe<InferenceBackendCandidate[]>();
+      const pending = detectWithProvider(guided.run, () => native.run(), {
+        choices: [{ ...choice, providerId: "llama-app", choiceId: "llama-app" }],
+        providerId: "llama-app",
+      });
+      await Promise.all([saved.started, native.started, guided.started]);
+      native.result.resolve([
+        nativeCandidate(kind, "openai/model"),
+        nativeCandidate("gemini-cli", "google/model"),
+      ]);
+      guided.result.resolve({ modelRef: "llama-app/local" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = await pending;
+      expect(result.candidates.map((candidate) => candidate.kind)).toEqual([
+        kind,
+        "provider-auto:llama-app",
+      ]);
+      expect(result.candidates.some((candidate) => candidate.recommended)).toBe(false);
+      if (kind !== "openai-api-key") {
+        expect(result.recommendedInstalls.map(({ id }) => id)).not.toContain(
+          kind === "claude-cli" ? "claude-code" : kind,
+        );
+      }
+      const snapshot = structuredClone(result);
+      saved.result.resolve(savedStore(savedSetup()));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result).toEqual(snapshot);
+    },
+  );
+
+  it("keeps guided discovery without assuming missing CLIs when native detection stalls", async () => {
+    const native = pendingProbe<InferenceBackendCandidate[]>();
+    fixture.loadAuthProfileStore.mockReturnValueOnce({ version: 1, profiles: {} });
+    const guided = pendingProbe<ProviderAppGuidedSetupCandidate | null>();
+    const pending = detectWithProvider(guided.run, () => native.run(), {
+      choices: [{ ...choice, providerId: "llama-app", choiceId: "llama-app" }],
+      providerId: "llama-app",
+    });
+    await Promise.all([native.started, guided.started]);
+    guided.result.resolve({ modelRef: "llama-app/local" });
+    await vi.advanceTimersByTimeAsync(30_000);
+    const result = await pending;
+    expect(result.candidates).toMatchObject([
+      { kind: "provider-auto:llama-app", recommended: false },
+    ]);
+    expect(result.recommendedInstalls.map(({ id }) => id)).not.toContain("codex-cli");
+    expect(result.recommendedInstalls.map(({ id }) => id)).not.toContain("claude-code");
+    const snapshot = structuredClone(result);
+    native.result.resolve([nativeCandidate("codex-cli", "openai/model")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toEqual(snapshot);
+  });
+
+  it.each([false, true])(
+    "deduplicates a configured Codex route with a pending sign-in: %s",
+    async (stall) => {
+      const model = "openai/gpt-6-astra";
+      fixture.config = {
+        agents: {
+          entries: { main: {} },
+          defaults: { model, models: { [model]: { agentRuntime: { id: "codex" } } } },
+        },
+      };
+      const saved = pendingProbe<AuthProfileStore>();
+      fixture.loadAuthProfileStore.mockImplementationOnce(() => saved.run());
+      const native = pendingProbe<InferenceBackendCandidate[]>();
+      const pending = detectWithProvider(
+        async () => null,
+        () => native.run(),
+      );
+      await Promise.all([saved.started, native.started]);
+      native.result.resolve([
+        nativeCandidate("existing-model", model),
+        nativeCandidate("codex-cli", model),
+      ]);
+      if (stall) {
+        await vi.advanceTimersByTimeAsync(30_000);
+      } else {
+        saved.result.resolve({ version: 1, profiles: {} });
+      }
+      const result = await pending;
+      expect(result).toMatchObject({
+        configuredModel: model,
+        setupComplete: true,
+        candidates: [{ kind: "existing-model", recommended: true }],
+      });
+      if (stall) {
+        saved.result.resolve(savedStore(savedSetup()));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(result.candidates).toHaveLength(1);
+      }
+    },
+  );
+
+  it.each(["ready", "idle"] as const)(
+    "retains Llama discovery when saved sign-ins reach the deadline (%s)",
+    async (state) => {
+      const saved = pendingProbe<AuthProfileStore>();
+      fixture.loadAuthProfileStore.mockImplementationOnce(() => saved.run());
+      const probe = pendingProbe<ProviderAppGuidedSetupCandidate | null>();
+      const modelRef = "llama-app/ggml-org/gemma-4-E4B-it-GGUF:Q8_0";
+      const detection = detectWithProvider(probe.run, [], {
+        choices: [{ ...choice, providerId: "llama-app", choiceId: "llama-app" }],
+        providerId: "llama-app",
+        detectAvailability: async () => true,
+      });
+      const settled = vi.fn();
+      void detection.then(settled, settled);
+      const [signal] = await Promise.all([probe.started, saved.started]);
+      probe.result.resolve(state === "ready" ? { modelRef } : null);
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      const result = await detection;
+      expect(signal?.aborted).toBe(true);
+      expect(result.prepareOptions).toMatchObject([{ id: "llama-app" }]);
+      if (state === "ready") {
+        expect(result.candidates).toMatchObject([
+          { kind: "provider-auto:llama-app", modelRef, recommended: false },
+        ]);
+        expect(result.unavailableCandidates).toEqual([]);
+      } else {
+        expect(result.candidates).toEqual([]);
+        expect(result.unavailableCandidates).toMatchObject([{ id: "llama-app" }]);
+      }
+      const snapshot = structuredClone(result);
+      saved.result.resolve(savedStore(savedSetup()));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result).toEqual(snapshot);
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each([true, false])(
+    "respects pending detected-only saved routes before recommending Codex (gated: %s)",
+    async (gated) => {
+      const hook = pendingProbe<ProviderAppGuidedSetupCandidate | null>();
+      const native = pendingProbe<InferenceBackendCandidate[]>();
+      const saved = pendingProbe<AuthProfileStore>();
+      fixture.loadAuthProfileStore.mockImplementationOnce(() => saved.run());
+      const pending = detectWithProvider(hook.run, () => native.run(), {
+        choices: [gated ? { ...choice, assistantVisibility: "detected-only" } : choice],
+      });
+      await Promise.all([hook.started, native.started, saved.started]);
+      native.result.resolve([nativeCandidate("codex-cli", "openai/gpt-6-astra")]);
+      saved.result.resolve(
+        gated ? savedStore(savedSetup("Fixture/saved-model")) : { version: 1, profiles: {} },
+      );
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = await pending;
+      expect(result.candidates).toMatchObject([{ kind: "codex-cli", recommended: !gated }]);
+      expect(result).not.toHaveProperty("automaticLimit");
+      hook.result.resolve({ modelRef: "fixture/saved-model" });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(result.candidates).toHaveLength(1);
+    },
+  );
+
+  it("keeps a ready sibling and manual setup without offering an unresolved app download", async () => {
+    const late = pendingProbe<boolean>();
+    const llama = { ...choice, providerId: "llama-app", choiceId: "llama-app" };
+    const ollama = {
+      ...choice,
+      providerId: "ollama",
+      choiceId: "ollama",
+      website: "https://ollama.com/",
+    };
+    fixture.resolveManifestProviderAuthChoices.mockReturnValue([llama, ollama]);
+    fixture.resolvePluginProvidersCore.mockReturnValue(
+      [llama, ollama].map((app) => ({
+        pluginId: app.pluginId,
+        id: app.providerId,
+        label: app.choiceLabel,
+        auth: [
+          {
+            id: app.methodId,
+            label: app.choiceLabel,
+            kind: "custom" as const,
+            run: async () => ({ profiles: [] }),
+            appGuidedSetup: {
+              prepare: async () => null,
+              detect: async () => (app === llama ? { modelRef: "llama-app/local" } : null),
+              detectAvailability: late.run,
+            },
+          },
+        ],
+      })),
+    );
+    const pending = detectSetupInference("main");
+    const signal = await late.started;
+    await vi.advanceTimersByTimeAsync(30_000);
+    const result = await pending;
+    expect(signal?.aborted).toBe(true);
+    expect(result.candidates.map(({ modelRef }) => modelRef)).toEqual([
+      "fixture/saved-model",
+      "llama-app/local",
+    ]);
+    expect(result.candidates.filter(({ recommended }) => recommended)).toMatchObject([
+      { modelRef: "fixture/saved-model" },
+    ]);
+    expect(result.unavailableCandidates).toEqual([]);
+    const setup = result.prepareOptions?.find(({ id }) => id === "ollama");
+    expect(setup).toMatchObject({ id: "ollama", actionLabel: choice.choiceLabel });
+    expect(setup).not.toHaveProperty("website");
+    expect(result.recommendedInstalls.map(({ id }) => id)).not.toContain("ollama");
+    expect(result.recommendedInstalls.map(({ id }) => id)).toContain("lmstudio");
+    const snapshot = structuredClone(result);
+    late.result.resolve(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(result).toEqual(snapshot);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("keeps manual setup available when loading a saved sign-in stalls", async () => {

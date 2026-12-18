@@ -4009,6 +4009,28 @@ describe("gateway Gmail hot reload handlers", () => {
 });
 
 describe("gateway plugin hot reload handlers", () => {
+  it.each([false, true])(
+    "omits install re-stamps from plugin replacement paths (explicit: %s)",
+    async (explicit) => {
+      const reloadPlugins = vi.fn<ReloadHandlerParams["reloadPlugins"]>(async (params) => {
+        params
+          .prepareConfigEffects({ pluginIds: new Set(["notes"]), channels: new Set() })
+          .retire();
+        await params.commitRuntime();
+        return makePluginReloadResult();
+      });
+      const { applyHotReload } = createReloadHandlersForTest({ reloadPlugins });
+      const paths = explicit ? [] : ["plugins.entries.notes.enabled"];
+      const plan = buildGatewayReloadPlan([...paths, "plugins.installs.telemetry.installedAt"], {
+        pluginLifecycle: explicit
+          ? { pluginIds: ["notes"], reason: "reload", operationId: "refresh" }
+          : undefined,
+      });
+      await applyHotReload(plan, {});
+      expect(reloadPlugins.mock.calls[0]?.[0].changedPaths).toEqual(paths);
+    },
+  );
+
   it("skips channel work when the candidate env adds a skip flag", async () => {
     const envKey = "OPENCLAW_SKIP_PROVIDERS";
     const previousValue = process.env[envKey];

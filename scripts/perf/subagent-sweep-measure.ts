@@ -86,6 +86,7 @@ const sweeper = createSubagentRegistrySweeper({
   notifyContextEngineSubagentEnded: unexpected,
   retireSupersededRun: unexpected,
   retireObligations: unexpected,
+  detachRequester: unexpected,
   getRunsForChildSession: memory.getSubagentRunsForChildSession,
   getRunsForCollectorGroup: memory.getSubagentRunsForCollectorGroup,
   warn: unexpected,

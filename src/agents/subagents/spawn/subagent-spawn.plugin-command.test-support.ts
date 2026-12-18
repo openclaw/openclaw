@@ -1,10 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../../test/helpers/promise.js";
+import { withinTest } from "../../../../test/helpers/promise.js";
 import { tryFastAbortFromMessage } from "../../../auto-reply/reply/abort.js";
 import { handlePluginCommand } from "../../../auto-reply/reply/commands-plugin.js";
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
@@ -23,6 +19,7 @@ import type { PluginCommandContext } from "../../../plugins/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { sessionReader } from "./subagent-spawn.fixtures.test-support.js";
@@ -47,7 +44,7 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
       contracts: { commandRuntimeCapabilities: ["subagents"] },
     });
     const failures: unknown[] = [];
-    const collectStarted = createDeferred();
+    const collectStarted = createTestCheckpoint();
     let collectFailure: unknown;
     let collectSettled = false;
     const capacityStarted = holdSpawnCapacity(
@@ -224,12 +221,9 @@ export function registerNativePluginCommandCases(options: NativePluginSpawnTestO
         async () => {
           const command = invoke();
           if (stopTiming === "during collect") {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                collectStarted.promise,
-                command,
-                "command settled before reaching its in-flight collect",
-              ),
+            await collectStarted.waitBefore(
+              command,
+              "command settled before reaching its in-flight collect",
               signal,
             );
             expect(collectSettled).toBe(false);

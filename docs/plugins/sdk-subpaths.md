@@ -199,7 +199,7 @@ longer package exports: `agent-runtime-test-contracts`,
 `ssrf-runtime-internal` is a JavaScript-only host runtime reserved for exact
 trusted local-service plugins; it is not a public plugin authoring API.
 
-The private-local `session-key-runtime` provides pure cron/dreaming session-key
+The private-local `session-key-runtime` provides cron and historical session-key
 classification and usage-counted transcript filename parsing. Bundled memory
 readers use it without loading session storage, artifact cleanup, or archive
 compression. Filename parsing shares a pure grammar with the artifact helpers.
@@ -318,6 +318,16 @@ runtime splinters have been removed; bundled-only helpers are private-local.
     | `plugin-sdk/group-activation` | Private-local after July 2026; Narrow group activation mode and command parsing helpers |
   </Accordion>
 
+For official plugins already using the JavaScript-only provider helpers,
+move `generateOAuthState` from `openclaw/plugin-sdk/provider-auth-runtime` to
+`openclaw/plugin-sdk/provider-oauth-runtime`. The state stays opaque.
+
+Replace `parseOAuthCallbackInput` with `parseOAuthAuthorizationInput(input, { state })`
+from the same OAuth module. The new parser also accepts a bare code. If your flow
+requires the full redirect URL and a returned state, keep both checks. Handle a
+thrown parse error where the old helper returned `{ error }`. The deprecated
+one-argument parser can return `{}` and does not validate the expected state.
+
 `createBoundedProviderBinaryStream` requires a request `cleanup` callback.
 Stream cancellation and `release()` start source cancellation, unlock the reader,
 and run cleanup once, then wait for both operations. Cancellation propagates
@@ -427,7 +437,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/agent-harness-completion` | Private-local JavaScript-only host runtime for official harness plugins; registered native completion obligations, host-issued requester scope, retained completion custody, and a source-bound event sink; no generic Task lifecycle |
     | `plugin-sdk/agent-harness-session-runtime` | Private-local JavaScript-only host runtime for official harness plugins; binding leases, generation admission, initialization rollback, transactional deletion, and switch history selection with the record its replies carry; not a third-party plugin API |
     | `plugin-sdk/agent-harness-attempt-runtime` | Private-local JavaScript-only host runtime for official harness plugins; execution/settlement deadlines, cancellation, and lifecycle/event publication; not a third-party plugin API |
-    | `plugin-sdk/agent-harness-runtime` | Agent-harness runtime helpers, including the bounded `agentHarnessStructuredInput` form/URL compilation and execution surface. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated no-op compatibility exports scheduled for removal in the 2026.10 release train. They no longer block or create lock sidecars; harnesses should rely on OpenClaw's per-session lane plus the durable writer claim and in-transaction fence. |
+    | `plugin-sdk/agent-harness-runtime` | Agent-harness runtime helpers, including the bounded `agentHarnessStructuredInput` form/URL compilation and execution surface. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated. The timeout helpers return historical defaults. The handle provides no mutual exclusion and creates no lock file. Its `assertOwned()` and `release()` methods do nothing. Rely on OpenClaw's per-session lane, durable writer claim and in-transaction fence. |
     | `plugin-sdk/codex-mcp-projection` | Private-local after July 2026; Bundled Codex helper for projecting user MCP server config into Codex thread config; not for third-party plugins |
     | `plugin-sdk/native-hook-relay-runtime` | Private-local bundled runtime helper for retained native direct-child hook policy; not for third-party plugins |
     | `plugin-sdk/codex-session-transcript-runtime` | Private-local bundled Codex helper for transcript-mirror writes and owner-bound context reads, including the inactive incognito actor adapter; not for third-party plugins |
@@ -628,7 +638,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | Subpath | Key exports |
     | --- | --- |
     | `plugin-sdk/memory-core-host-embedding-registry` | Private-local after July 2026; Lightweight memory embedding provider registry helpers |
-    | `plugin-sdk/memory-core-host-engine-curated` | Private-local focused curated-memory annotation parsing for doctor and promotion paths |
+    | `plugin-sdk/memory-core-host-engine-curated` | Private-local helper for extracting project keys from curated memory entries |
     | `plugin-sdk/memory-core-host-engine-foundation` | Memory host foundation engine exports |
     | `plugin-sdk/memory-core-host-engine-fs` | Private-local filesystem, file classification, and extra-path selection helpers for memory workers and doctor migrations; excludes index, database, and embedding runtimes |
     | `plugin-sdk/memory-core-host-engine-embeddings` | Private-local after July 2026; Memory host embedding contracts and batch/remote helpers. Providers register through the generic embedding provider API. |

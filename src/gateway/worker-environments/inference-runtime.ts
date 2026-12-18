@@ -305,6 +305,11 @@ export const executePreparedWorkerInference = async (
         agentDir,
         undefined,
         {
+          cachePreference: promptCacheContext.resolveCachePreference?.({
+            provider: approved.provider,
+            modelId: approved.model,
+            model: providerModel,
+          }),
           nativeWebSearchPolicyContext: {
             sessionKey: target.sessionKey,
             webSearchEnabled: admittedWebSearch,

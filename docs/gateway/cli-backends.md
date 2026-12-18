@@ -235,8 +235,8 @@ environment needs a task admitted for that scope.
   servers are excluded, and scheduled wake-ups, cron creation, background shell
   commands, and monitors stay blocked.
 - Restricted senders, delegated execution, turns with an explicit tool cap,
-  guarded permissions, node-command routing, and `tools.fs.workspaceOnly` receive
-  no native execution tools. Optional sandboxed Claude turns can keep only the
+  guarded permissions, and node-command routing receive no native execution
+  tools. Workspace-only and optional sandboxed Claude turns can keep only the
   server-side `WebSearch`. Required sandboxes cannot launch a host CLI.
 - `WebSearch` is kept only while the agent's tool policy allows `web_search`
   (tool profiles, `tools.allow`/`tools.deny` including `group:web`, per-agent,
@@ -433,7 +433,7 @@ was not submitted; select a connected account or sign in again under **Models**,
 then retry. Explicit account selections and empty account orders remain
 authoritative. API keys saved for the `anthropic` provider require an explicit
 selection and do not replace native subscription login automatically. Fresh
-plugin completions, including Memory Dreaming, use the same account order.
+plugin completions use the same account order.
 
 Model catalog readiness honors the effective primary model's `@profile` pin,
 including inherited defaults and agent overrides. An explicit session account or
@@ -472,7 +472,8 @@ The handoff holds the newest eight user/assistant records, each capped at 2,000
 characters and labeled as quoted history. It applies only to an actual resume of
 the same native session, never to a fresh recovery. A Claude fork stays pinned to
 the parent's checkpoint and, when the account boundary permits replay, also
-receives stopped replies after that checkpoint.
+receives stopped replies after that checkpoint with their chat prompts and
+accepted corrections, each exchange kept together within the replay budget.
 
 ### History account boundaries
 

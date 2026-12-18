@@ -31,6 +31,7 @@ type AgentSessionCompactionOutcome =
       willRetry: boolean;
       qualityDegraded?: true;
       summaryRefused?: true;
+      historyDropped?: true;
     }
   | { status: "skipped"; reason: string }
   | { status: "failed"; reason: string }
@@ -40,7 +41,7 @@ type AgentSessionCompactionEndEvent = {
   type: "compaction_end";
   hooksHandled?: boolean;
   itemId?: string;
-  reason: "manual" | "threshold" | "overflow";
+  reason: "manual" | "threshold" | "overflow" | "history_guard";
   outcome: AgentSessionCompactionOutcome;
 };
 
@@ -57,7 +58,7 @@ export type AgentSessionEvent =
   | { type: "agent_handoff" }
   | {
       type: "compaction_start";
-      reason: "manual" | "threshold" | "overflow";
+      reason: "manual" | "threshold" | "overflow" | "history_guard";
       itemId?: string;
       hooksHandled?: boolean;
     }
