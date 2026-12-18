@@ -73,14 +73,11 @@ store, they can see memories copied into it.
 
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and any facts already imported stay in place.
-Retry the switch to pick up unfinished work after a confirmed failure. If the
-browser closes or loses its connection, return to **Settings → Memory** with
-the same account. The switch resumes automatically, observing accepted imports
-before starting the remaining agents. Stopped imports are not restarted.
-If settings or an import conversation change while you’re away, OpenClaw stops
-when it can’t safely confirm the saved switch.
-Run **Learn from Memory** under **Knowledge → Scribes** to include a historical
-`DREAMS.md` diary.
+Retry the switch to pick up unfinished work. If the browser closes or loses
+its connection, return to **Settings → Memory** with the same account. The
+switch resumes automatically without repeating accepted imports or restarting
+stopped imports. Run **Learn from Memory** under **Knowledge → Scribes** to
+include a historical `DREAMS.md` diary.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 

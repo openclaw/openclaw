@@ -2519,6 +2519,7 @@ const enSettings = {
       privateChats: "Past private chats aren’t searched automatically.",
       pending:
         "The switch is still in progress. If you close this page, the switch continues when you return.",
+      changed: "Memory settings changed while switching. Your newer settings were left unchanged.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
       paths:

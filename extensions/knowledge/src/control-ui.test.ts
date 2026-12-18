@@ -210,55 +210,29 @@ it.each([
   },
 );
 
-it("resumes accepted imports after reconnect without duplicating them and refuses partial success", async () => {
+it("resumes accepted imports without duplicates and refuses stopped or incomplete imports", async () => {
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
-  let intent = {
-    id: "switch-attempt",
-    agents: ["ember", "birch"],
-    completed: [] as string[],
-    plan: undefined as { text: string; displayName: string; sources: string[] } | undefined,
-  };
   const sessions = new Map<string, { key: string; sessionId: string }>();
   const sends: Record<string, unknown>[] = [];
+  let queued = true;
   let disconnected = false;
   let stopped = false;
-  let removed = false;
+  let terminalLost = false;
   const request = async (method: string, params: Record<string, unknown>) => {
     if (method === "memory.knowledgeImport.state") {
-      if (params.operation === "plan") {
-        intent = {
-          ...intent,
-          plan: intent.plan ?? {
-            text: String(params.text),
-            displayName: String(params.displayName),
-            sources: params.sources as string[],
-          },
-        };
-      }
-      if (params.operation === "advance") {
-        intent = { ...intent, completed: [...intent.completed, String(params.agentId)] };
-      }
-      return { intent: structuredClone(intent) };
+      return { intent: { id: "switch-attempt", agents: ["ember", "birch"] } };
     }
     if (method === "plugins.sessionAction") {
       return {
         ok: true,
         result:
           params.actionId === "stores_snapshot"
-            ? { agents: ["ember", "birch"].map((id) => ({ id, name: id, binding: `agent:${id}` })) }
+            ? { agents: ["ember", "birch"].map((id) => ({ id, binding: `agent:${id}` })) }
             : { missing: [] },
       };
     }
     if (method === "sessions.create") {
-      if (removed) {
-        throw Object.assign(
-          new Error("The original creation incarnation is no longer available."),
-          {
-            gatewayCode: "INVALID_REQUEST",
-          },
-        );
-      }
       const key = String(params.idempotencyKey);
       if (!sessions.has(key)) {
         sessions.set(key, {
@@ -268,18 +242,29 @@ it("resumes accepted imports after reconnect without duplicating them and refuse
       }
       return sessions.get(key);
     }
-    if (method === "sessions.describe") {
-      const session = [...sessions.values()].find((row) => row.key === params.key)!;
-      const run = sends.find((row) => row.sessionKey === session.key)?.idempotencyKey;
-      return {
-        session: { ...session, activeRunIds: run ? [run] : [], status: run ? "running" : "idle" },
-      };
-    }
     if (method === "chat.history") {
-      const run = sends.find((row) => row.sessionKey === params.sessionKey)?.idempotencyKey;
+      const runId = sends.find((send) => send.sessionKey === params.sessionKey)?.idempotencyKey;
       return {
-        messages: [],
-        inputReceipts: run ? [{ runId: run, state: "consumed", cancelled: stopped }] : [],
+        inputReceipts: runId ? [{ runId, cancelled: stopped && params.agentId === "birch" }] : [],
+        messages: runId
+          ? [
+              {
+                role: "assistant",
+                __openclaw: { runId },
+                content: [
+                  {
+                    type: "text",
+                    text: `Scribe status: ${params.agentId === "ember" ? "done" : "needs attention"} — Files checked.`,
+                  },
+                ],
+              },
+              {
+                role: "assistant",
+                __openclaw: { runId: "unrelated-run" },
+                content: [{ type: "text", text: "Scribe status: done — Unrelated work." }],
+              },
+            ]
+          : [],
       };
     }
     if (method === "chat.send") {
@@ -287,19 +272,23 @@ it("resumes accepted imports after reconnect without duplicating them and refuse
       return { runId: params.idempotencyKey };
     }
     if (method === "agent.wait") {
+      if (queued) {
+        queued = false;
+        return { status: "pending" };
+      }
       if (!disconnected) {
         disconnected = true;
         throw new Error("Connection closed");
       }
-      const state =
-        intent.id === "retry-attempt" || stopped || String(params.runId).includes("agent:ember:")
-          ? "done"
-          : "needs attention";
+      if (terminalLost) {
+        return { status: "ok" };
+      }
+      const state = String(params.runId).includes("agent:ember:") ? "done" : "needs attention";
       return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
     }
     throw new Error(method);
   };
-  const target = Object.assign({}, host, {
+  const target = Object.assign(Object.create(host), {
     request,
     connection: { ...host.connection, canWrite: true },
     agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
@@ -313,26 +302,18 @@ it("resumes accepted imports after reconnect without duplicating them and refuse
     ["ember", "birch"].map((agentId, index) => ({
       agentId,
       sessionKey: `agent:${agentId}:dock:${index}`,
+      expectedSessionId: `knowledge:memory-switch:switch-attempt:${agentId}`,
       toolBindings: {
         knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
       },
     })),
   );
-  expect(intent.completed).toEqual(["ember"]);
   stopped = true;
   await expect(invoke()).rejects.toThrow("Birch Grove couldn’t finish copying memories");
-  expect(sends).toHaveLength(2);
-  removed = true;
-  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
-  expect(sends).toHaveLength(2);
   stopped = false;
-  removed = false;
-  intent = { ...intent, id: "retry-attempt" };
-  await invoke();
-  expect(sends.map((send) => send.agentId)).toEqual(["ember", "birch", "birch"]);
-  expect(sends[2]?.idempotencyKey).not.toBe(sends[1]?.idempotencyKey);
-  expect(sessions.size).toBe(3);
-  expect(intent.completed).toEqual(["ember", "birch"]);
+  terminalLost = true;
+  await expect(invoke()).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  expect(sends).toHaveLength(2);
   expect(sends.every((send) => send.model === undefined)).toBe(true);
 });
 

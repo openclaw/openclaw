@@ -11,7 +11,6 @@ import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
   hostApi,
-  operatorContext,
   sessionActions,
   stopAtTestEnd,
   useTestTempDirs,
@@ -363,120 +362,88 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
-it.each(["private", "person"] as const)(
-  "publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion (%s)",
-  async (scope) => {
-    const f = await memoryFixture(tempDirs);
-    const workspace = tempDirs.make("knowledge-daily-notes-");
-    const text = "Orchidglass release notes require two signatures.";
-    const file = {
-      path: "memory/2026-12-07.md",
-      sha256: createHash("sha256").update(text).digest("hex"),
-    };
-    await mkdir(path.join(workspace, "memory"));
-    await writeFile(path.join(workspace, file.path), text);
-    await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
-    const checkpoints = new Map<string, unknown>();
-    Object.assign(f.api.runtime.state, {
-      openKeyedStoreV2: () => ({
-        lookup: checkpoints.get.bind(checkpoints),
-        lookupMany: async (keys: string[]) =>
-          keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
-        register: checkpoints.set.bind(checkpoints),
-        delete: checkpoints.delete.bind(checkpoints),
-      }),
-    });
-    Object.assign(f.tool.tool, {
-      workspaceDir: workspace,
-      toolBindings: {
-        knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
-        knowledge_memory_import_progress: ({
-          completion,
-        }: {
-          completion?: { readReceipt?: string };
-        }) => completion?.readReceipt === "read",
-      },
-    });
-    const check = { operation: "check" } as const;
-    if (scope === "person") {
-      f.setAudience(f.conversation);
-      await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow(
-        /private Knowledge/,
-      );
-      f.setAudience({ kind: "owner-private", agentId: "main", requesterProfileId: "person-a" });
-      await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow(
-        "explicit person/agent grant",
-      );
-      const admin = operatorContext(f.api, ["operator.admin"]);
-      const grant = async (access: "read" | "read-write") => {
-        const { revision } = await f.service.person_grants({}, admin);
-        await expect(
-          f.service.person_grant(
-            {
-              expectedRevision: revision,
-              profileId: "person-a",
-              agent: "main",
-              space: "personal",
-              access,
-            },
-            admin,
-          ),
-        ).resolves.toMatchObject({ outcome: "applied" });
-      };
-      await grant("read");
-      await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow(/read-only/);
-      await grant("read-write");
-    }
-    expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
-    await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-      files: [file],
-      completed: [],
-    });
-    await expect(
-      f.service.memory_import_progress(
-        { operation: "check", files: [{ path: "MEMORY.md" }] },
-        f.tool,
-      ),
-    ).rejects.toThrow(/not selected/);
-    const complete = { operation: "complete" as const, file };
-    const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
-    await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
-      /without a source outcome/,
-    );
-    await expect(
-      f.service.memory_import_progress(
-        { ...complete, result: { ...result, excerpt: "From a different file." } },
-        f.tool,
-      ),
-    ).rejects.toThrow(/does not occur/);
-    expect(checkpoints.size).toBe(0);
-    await expect(
-      f.service.memory_import_progress({ ...complete, result }, f.tool),
-    ).resolves.toMatchObject({ completed: [] });
-    const facts = async () =>
-      (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
-    expect(await facts()).toHaveLength(0);
-    await expect(
-      f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
-    ).resolves.toMatchObject({ completed: [], saved: 1 });
-    await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-      files: [file],
-      completed: [],
-    });
-    const verified = { ...complete, result, readReceipt: "read" };
-    await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
-      completed: [file.path],
-      saved: 0,
-      alreadyKnown: 1,
-    });
-    expect(await facts()).toHaveLength(1);
-    await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
-      completed: [file.path],
-      unchanged: true,
-    });
-    expect([...checkpoints.values()]).toEqual([file.sha256]);
-  },
-);
+it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
+  const f = await memoryFixture(tempDirs);
+  const workspace = tempDirs.make("knowledge-daily-notes-");
+  const text = "Orchidglass release notes require two signatures.";
+  const file = {
+    path: "memory/2026-12-07.md",
+    sha256: createHash("sha256").update(text).digest("hex"),
+  };
+  await mkdir(path.join(workspace, "memory"));
+  await writeFile(path.join(workspace, file.path), text);
+  await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
+  const checkpoints = new Map<string, unknown>();
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({
+      lookup: checkpoints.get.bind(checkpoints),
+      lookupMany: async (keys: string[]) =>
+        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+      register: checkpoints.set.bind(checkpoints),
+      delete: checkpoints.delete.bind(checkpoints),
+    }),
+  });
+  Object.assign(f.tool.tool, {
+    workspaceDir: workspace,
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+      knowledge_memory_import_progress: ({
+        completion,
+      }: {
+        completion?: { readReceipt?: string };
+      }) => completion?.readReceipt === "read",
+    },
+  });
+  const check = { operation: "check" } as const;
+  expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    files: [file],
+    completed: [],
+  });
+  await expect(
+    f.service.memory_import_progress(
+      { operation: "check", files: [{ path: "MEMORY.md" }] },
+      f.tool,
+    ),
+  ).rejects.toThrow(/not selected/);
+  const complete = { operation: "complete" as const, file };
+  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+    /without a source outcome/,
+  );
+  await expect(
+    f.service.memory_import_progress(
+      { ...complete, result: { ...result, excerpt: "From a different file." } },
+      f.tool,
+    ),
+  ).rejects.toThrow(/does not occur/);
+  expect(checkpoints.size).toBe(0);
+  await expect(
+    f.service.memory_import_progress({ ...complete, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [] });
+  const facts = async () =>
+    (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
+  expect(await facts()).toHaveLength(0);
+  await expect(
+    f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+  ).resolves.toMatchObject({ completed: [], saved: 1 });
+  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+    files: [file],
+    completed: [],
+  });
+  const verified = { ...complete, result, readReceipt: "read" };
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  expect(await facts()).toHaveLength(1);
+  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+    completed: [file.path],
+    unchanged: true,
+  });
+  expect([...checkpoints.values()]).toEqual([file.sha256]);
+});
 
 it("continues a selected directory after the last returned filename", async () => {
   const notes = Array.from(

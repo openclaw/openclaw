@@ -8,6 +8,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemorySearchManager } from "../../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
+import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -38,6 +39,8 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
+import { createControlUiRequestOptions } from "./control-ui-request.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const getActiveMemorySearchManagerCore = vi.hoisted(() => vi.fn());
@@ -181,6 +184,76 @@ describe("memory.search gateway method", () => {
       await owner.release();
     }
   }
+
+  it("keeps switch intent in core storage across Memory Core deactivation and scopes it to its requester", async () => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { main: {}, ember: {} } },
+      plugins: { allow: ["knowledge"] },
+    };
+    await withOwner(cfg, async () => {
+      const { snapshot } = await readConfigFileSnapshotForWrite();
+      const baseHash = `revision:${snapshot.hash}`;
+      const requestOptions = createControlUiRequestOptions(() => cfg);
+      const invoke = async (
+        params: Record<string, unknown>,
+        profileId = "requester-a",
+        signal?: AbortSignal,
+      ) => {
+        const respond = vi.fn();
+        const client = createOperatorClient({ profileId, scopes: ["operator.admin"] });
+        await memorySearchHandlers["memory.knowledgeImport.state"]!({
+          ...requestOptions(params, respond, {
+            client,
+            context: {
+              configRevisionProjector: { projectRawHash: (hash: string) => `revision:${hash}` },
+            },
+          }),
+          req: { id: "memory-switch", method: "memory.knowledgeImport.state", type: "req" },
+          signal,
+        });
+        const [ok, payload, error] = respond.mock.calls[0]!;
+        if (!ok) {
+          throw new Error(error.message);
+        }
+        return payload as {
+          intent: { id: string; agentId: string; agents: string[]; hash?: string } | null;
+        };
+      };
+      await expect(
+        invoke({ operation: "prepare", baseHash: "stale", agentId: "ember" }),
+      ).rejects.toThrow("Memory settings changed");
+      const { intent } = await invoke({ operation: "prepare", baseHash, agentId: "ember" });
+      expect(intent).toMatchObject({
+        agentId: "ember",
+        agents: ["main", "ember"],
+        baseHash,
+        restore: null,
+      });
+      expect(intent).not.toHaveProperty("requester");
+      expect((await invoke({ operation: "prepare", baseHash, agentId: "ember" })).intent?.id).toBe(
+        intent!.id,
+      );
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        plugins: { allow: ["knowledge"], slots: { memory: "knowledge" } },
+      });
+      expect((await invoke({ operation: "read" })).intent?.id).toBe(intent!.id);
+      expect((await invoke({ operation: "read" }, "requester-b")).intent).toBeNull();
+      await expect(invoke({ operation: "finish", id: intent!.id }, "requester-b")).rejects.toThrow(
+        "Another person",
+      );
+      const stopped = new AbortController();
+      stopped.abort(new Error("Request authority ended"));
+      await expect(
+        invoke({ operation: "finish", id: intent!.id }, "requester-a", stopped.signal),
+      ).rejects.toThrow("Request authority ended");
+      await invoke({ operation: "saved", id: intent!.id, hash: "switched" });
+      expect((await invoke({ operation: "read" })).intent?.hash).toBe("switched");
+      await invoke({ operation: "finish", id: intent!.id });
+      expect((await invoke({ operation: "read" })).intent).toBeNull();
+      expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
+    });
+  });
 
   it("keeps CLI result limits, session scope, and rebuild diagnostics when routed", async () => {
     const cfg = createConfig(testState.workspaceDir);

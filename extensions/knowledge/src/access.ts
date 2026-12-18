@@ -39,8 +39,6 @@ type MemoryAudience = NonNullable<
 >;
 export type GrantLookup = (sessionKey: string) => GrantAccess | undefined;
 export type PersonGrantLookup = (profileId: string, agent: string) => PersonGrant | undefined;
-export const isPrivateKnowledgeScope = (scope: Partition) =>
-  scope.visibility === "private" || scope.visibility === "space";
 export type MemoryPrincipal = Principal & { healthOnly: boolean; sessionPrivate: boolean };
 const OPERATOR_READ = new Set(["operator.read", "operator.write", "operator.admin"]),
   OPERATOR_WRITE = new Set(["operator.write", "operator.admin"]);
@@ -51,7 +49,7 @@ export function featurePrincipal(
   write: boolean,
   operatorAgent: string | undefined,
   grants: GrantLookup,
-  requirePrivateAccess?: boolean,
+  requiredVisibility?: "private",
   personGrants: PersonGrantLookup = () => undefined,
 ): (admitted?: Principal) => Principal {
   const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
@@ -98,7 +96,7 @@ export function featurePrincipal(
       throw denied();
     }
     const principal = audiencePrincipal(audience, grants, write, admitted, personGrants);
-    if (requirePrivateAccess && !isPrivateKnowledgeScope(principal.scope)) {
+    if (requiredVisibility && principal.scope.visibility !== requiredVisibility) {
       throw new Error(
         "This conversation needs permission to save to the agent's private Knowledge.",
       );
