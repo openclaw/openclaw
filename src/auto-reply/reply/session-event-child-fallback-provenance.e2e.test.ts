@@ -12,6 +12,7 @@ import {
 import {
   apiKey,
   model as modelDefinition,
+  provider as modelProvider,
 } from "../../agents/model-catalog-fixtures.test-support.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -53,6 +54,17 @@ await Promise.all([
 const provider = "fixture";
 const scope = { agentId: "main", sessionKey: "agent:main:subagent:lifecycle-child" };
 const models = ["primary", "child", "backup", "last", "strict"];
+const childEntry = {
+  sessionId: "lifecycle-child",
+  updatedAt: 1,
+  spawnDepth: 1,
+  spawnedBy: "agent:main:main",
+  providerOverride: provider,
+  modelOverride: "child",
+  modelOverrideSource: "user",
+  modelOverrideFallbackOriginProvider: provider,
+  modelOverrideFallbackOriginModel: "child",
+} as const;
 
 function config(workspace: string): Partial<OpenClawConfig> {
   return {
@@ -70,14 +82,11 @@ function config(workspace: string): Partial<OpenClawConfig> {
     },
     models: {
       providers: {
-        [provider]: {
-          api: "openai-completions",
-          baseUrl: "https://example.test/v1",
-          apiKey: "synthetic-key",
-          models: models.map((id) =>
-            modelDefinition(id, id, { contextWindow: 64000, maxTokens: 1000 }),
-          ),
-        },
+        [provider]: modelProvider(
+          "https://example.test/v1",
+          models.map((id) => modelDefinition(id, id, { contextWindow: 64000, maxTokens: 1000 })),
+          { apiKey: "synthetic-key" },
+        ),
       },
     },
   };
@@ -127,17 +136,7 @@ it.for([false, true])(
     runEventFixture("child-fallback-accounting", onTestFinished, async (state) => {
       const childScope = { ...scope, sessionKey: `${scope.sessionKey}-${assigned}` };
       const cfg = await configureEventState(state, config(state.workspaceDir));
-      await replaceSessionEntry(childScope, {
-        sessionId: "lifecycle-child",
-        updatedAt: 1,
-        spawnDepth: 1,
-        spawnedBy: "agent:main:main",
-        providerOverride: provider,
-        modelOverride: "child",
-        modelOverrideSource: "user",
-        modelOverrideFallbackOriginProvider: provider,
-        modelOverrideFallbackOriginModel: "child",
-      });
+      await replaceSessionEntry(childScope, { ...childEntry });
       const entered = createDeferred();
       const release = createDeferred();
       const bootEntered = createDeferred();
@@ -290,17 +289,7 @@ it.for(["strict", "backup", "backup@fixture:named"])(
           "fixture:named": apiKey(provider, "synthetic-named-backup"),
         },
       });
-      await replaceSessionEntry(childScope, {
-        sessionId: "lifecycle-child",
-        updatedAt: 1,
-        spawnDepth: 1,
-        spawnedBy: "agent:main:main",
-        providerOverride: provider,
-        modelOverride: "child",
-        modelOverrideSource: "user",
-        modelOverrideFallbackOriginProvider: provider,
-        modelOverrideFallbackOriginModel: "child",
-      });
+      await replaceSessionEntry(childScope, { ...childEntry });
       const entered = createDeferred();
       const release = createDeferred();
       const calls: string[] = [];

@@ -1,6 +1,5 @@
-import path from "node:path";
-import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getAcpSessionManager } from "../../acp/control-plane/manager.js";
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -12,8 +11,9 @@ import {
   createProviderRateLimitRequest,
   getProviderRateLimitState,
 } from "../../llm/provider-rate-limit.js";
-import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
+import { prepareStoredAgentCommand } from "../agent-command.prepared-config.test-support.js";
 import { setupRunEntryTestState } from "../embedded-agent-runner/run-entry.test-harness.js";
 import { makeResult } from "../embedded-agent-runner/run-entry.test-support.js";
 import { FailoverError } from "../failover/error.js";
@@ -24,7 +24,6 @@ import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-run
 import type { AgentAttemptParams } from "./attempt-execution.types.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
 import { runEmbeddedAgentAttempt } from "./run-embedded-attempt.js";
-import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
 
 const runAgentAttempt = vi.hoisted(() =>
   vi.fn<(params: AgentAttemptParams) => Promise<ReturnType<typeof makeResult>>>(),
@@ -38,7 +37,6 @@ vi.mock("./runtime-loaders.js", async (importOriginal) => ({
 }));
 
 const state = setupRunEntryTestState();
-const dirs = useSessionStoreTempDirs(afterAll, "command-live-fallback-");
 beforeEach(async () => {
   setRuntimeConfigSnapshot({});
   vi.stubEnv("OPENCLAW_TRAJECTORY", "0");
@@ -104,7 +102,11 @@ it.each([
 ])(
   "recomputes command backups for a $name live switch",
   async ({ target, switchAt, child, backups, expected, succeeds, sharedTokenDelay }) => {
-    const root = dirs.make();
+    const fixture = await createOpenClawTestState({
+      layout: "state-only",
+      prefix: "command-live-fallback-",
+    });
+    onTestFinished(() => fixture.cleanup());
     const provider = sharedTokenDelay ? "switch-rate-limit-fixture" : "switch-fixture";
     const baseUrl = "https://switch.example.test/v1";
     const apiKey = "synthetic-switch-account";
@@ -130,6 +132,7 @@ it.each([
         : {}),
       agents: {
         defaults: {
+          workspace: fixture.workspaceDir,
           model: { primary: ref("d"), fallbacks: backups.map(ref) },
           subagents: { model: { fallbacks: child.map(ref) } },
           models: Object.fromEntries(
@@ -142,10 +145,12 @@ it.each([
         },
       },
     };
+    await fixture.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
     const sessionKey = "agent:main:subagent:selection-policy";
-    const entry: SessionEntry = {
-      sessionId: path.basename(root),
-      updatedAt: 1,
+    const seed: SessionEntry = {
+      sessionId: "command-live-fallback",
+      updatedAt: Date.now(),
       spawnDepth: 1,
       providerOverride: provider,
       modelOverride: "a",
@@ -153,44 +158,16 @@ it.each([
       modelOverrideFallbackOriginProvider: provider,
       modelOverrideFallbackOriginModel: "a",
     };
-    const opts = { message: "finish the child task", suppressPromptPersistence: true };
-    const prepared: RunEmbeddedAgentAttemptParams["prepared"] = {
-      opts,
-      cfg,
-      body: opts.message,
-      transcriptBody: opts.message,
-      configuredThinkingCatalog: [],
-      normalizedSpawned: {},
-      agentCfg: undefined,
-      thinkOverride: undefined,
-      thinkOnce: undefined,
-      verboseOverride: undefined,
-      timeoutMs: 10_000,
-      runTimeoutOverrideMs: undefined,
-      sessionId: entry.sessionId,
+    await using prepared = await prepareStoredAgentCommand(cfg, seed, {
+      message: "finish the child task",
       sessionKey,
-      sessionEntry: entry,
-      sessionStore: { [sessionKey]: entry },
-      storePath: path.join(root, "sessions.json"),
-      isNewSession: false,
-      previousSessionId: undefined,
-      persistedThinking: undefined,
-      persistedVerbose: undefined,
-      sessionAgentId: "main",
-      outboundSession: undefined,
-      workspaceDir: root,
-      cwd: undefined,
-      agentDir: path.join(root, "agent"),
-      runId: entry.sessionId,
-      pluginsEnabled: false,
-      manifestMetadataSnapshot: undefined,
-      modelManifestContext: { manifestPlugins: [] },
-      isSubagentLane: true,
-      acpManager: getAcpSessionManager(),
-      acpResolution: null,
-      runLease: undefined,
-      releaseParticipation: undefined,
-    };
+      suppressPromptPersistence: true,
+      deferWorkspaceBootstrap: true,
+      lane: "subagent",
+      timeout: "10",
+    });
+    const { opts, sessionEntry: entry } = prepared;
+    assert(entry);
     const modelSelection = await resolveEmbeddedModelSelection({
       ...prepared,
       suppressVisibleSessionEffects: false,

@@ -48,6 +48,16 @@ export const model = (
   maxTokens: 1024,
   ...extra,
 });
+export const provider = (
+  baseUrl: string,
+  models: readonly (string | ModelDefinitionConfig)[],
+  extra: Partial<Omit<ModelProviderConfig, "models" | "baseUrl">> = {},
+): ModelProviderConfig => ({
+  api: "openai-completions",
+  baseUrl,
+  models: models.map((entry) => (typeof entry === "string" ? model(entry) : entry)),
+  ...extra,
+});
 export const providerConfig = (
   provider: string,
   declaration: ModelProviderConfig,

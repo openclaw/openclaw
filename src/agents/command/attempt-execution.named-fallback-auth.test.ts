@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { getAcpSessionManager } from "../../acp/control-plane/manager.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -16,6 +15,7 @@ import { setUserProfileAuthLink } from "../../state/user-model-accounts.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
+import { prepareStoredAgentCommand } from "../agent-command.prepared-config.test-support.js";
 import { ensureAuthProfileStoreAsync } from "../auth-profiles.runtime.js";
 import { resolveSessionAuthSelection } from "../auth-profiles/session-override.js";
 import * as authStoreRuntime from "../auth-profiles/store-runtime.js";
@@ -28,9 +28,12 @@ import { createRetryController } from "../embedded-agent-runner/run/failover-ret
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover/error.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
-import { apiKey, model as modelDefinition } from "../model-catalog-fixtures.test-support.js";
+import {
+  apiKey,
+  model as definition,
+  provider as modelProvider,
+} from "../model-catalog-fixtures.test-support.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
-import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
 import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
 import { prepareResolvedAuthPlanFixture } from "../runtime-plan/prepare-auth.test-support.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
@@ -42,7 +45,6 @@ import {
 import { runAgentAttempt } from "./attempt-execution.js";
 import { resolveEmbeddedModelSelection } from "./model-selection.js";
 import { runEmbeddedAgentAttempt } from "./run-embedded-attempt.js";
-import type { RunEmbeddedAgentAttemptParams } from "./run-embedded-attempt.types.js";
 
 const runEmbeddedAgent = vi.hoisted(() => vi.fn());
 vi.mock(import("../embedded-agent.js"), async (importOriginal) => ({
@@ -50,8 +52,6 @@ vi.mock(import("../embedded-agent.js"), async (importOriginal) => ({
   runEmbeddedAgent,
 }));
 
-const definition = (id: string) =>
-  modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 });
 beforeEach(() => {
   runEmbeddedAgent
     .mockReset()
@@ -163,15 +163,13 @@ it.each([
       const backup =
         scenario === "original-model-endpoint"
           ? "account-primary"
-          : embeddedAuth
+          : embeddedAuth || alias
             ? "account-routed"
-            : alias
-              ? "account-routed"
-              : primary;
+            : primary;
       const endpoint = "https://accounts.example.test/v1";
       const modelEndpoint =
         scenario === "different-endpoint" ? "https://unrelated.example.test/v1" : endpoint;
-      const selected = `${embeddedAuth ? "account-primary" : primary}:selected`;
+      const selected = "account-primary:selected";
       const named = `${backup}:named`;
       const cfg: OpenClawConfig = {
         agents: {
@@ -187,51 +185,34 @@ it.each([
         },
         models: {
           providers: {
-            [primary]: {
-              api: "openai-completions",
-              auth: "api-key",
-              baseUrl: endpoint,
-              models: [definition("primary"), definition("backup")],
-            },
-            ...(alias
+            "account-primary": modelProvider(endpoint, ["primary", "backup"], { auth: "api-key" }),
+            ...(embeddedAuth || alias
               ? {
-                  [backup]: {
-                    api: "openai-completions" as const,
-                    auth: "api-key" as const,
-                    baseUrl: "https://default.example.test/v1",
-                    models: [{ ...definition("backup"), baseUrl: modelEndpoint }],
-                  },
+                  "account-routed": modelProvider(
+                    embeddedAuth
+                      ? forecastEndpoint
+                        ? endpoint
+                        : "https://direct.example.test/v1"
+                      : "https://default.example.test/v1",
+                    [
+                      ...(embeddedAuth ? [{ ...definition("primary"), baseUrl: endpoint }] : []),
+                      {
+                        ...definition("backup"),
+                        baseUrl: embeddedAuth
+                          ? scenario === "embedded-auth-preparation"
+                            ? endpoint
+                            : "https://direct.example.test/v1"
+                          : modelEndpoint,
+                      },
+                    ],
+                    { auth: "api-key" },
+                  ),
                 }
               : {}),
           },
         },
       };
       if (embeddedAuth) {
-        cfg.models = {
-          providers: {
-            "account-primary": {
-              api: "openai-completions",
-              auth: "api-key",
-              baseUrl: endpoint,
-              models: [definition("primary"), definition("backup")],
-            },
-            "account-routed": {
-              api: "openai-completions",
-              auth: "api-key",
-              baseUrl: forecastEndpoint ? endpoint : "https://direct.example.test/v1",
-              models: [
-                { ...definition("primary"), baseUrl: endpoint },
-                {
-                  ...definition("backup"),
-                  baseUrl:
-                    scenario === "embedded-auth-preparation"
-                      ? endpoint
-                      : "https://direct.example.test/v1",
-                },
-              ],
-            },
-          },
-        };
         cfg.auth = {
           order: {
             "account-primary": [
@@ -255,7 +236,7 @@ it.each([
       await state.writeAuthProfiles({
         version: 1,
         profiles: {
-          [selected]: apiKey(embeddedAuth ? "account-primary" : primary, "synthetic-selected"),
+          [selected]: apiKey("account-primary", "synthetic-selected"),
           ...(embeddedAuth
             ? {
                 "account-primary:automatic": apiKey("account-primary", "synthetic-automatic-q"),
@@ -267,21 +248,19 @@ it.each([
                 "account-primary:third": apiKey("account-primary", "synthetic-third-primary"),
               }
             : {}),
-          [named]: embeddedAuth
-            ? {
-                type: "api_key",
-                provider:
-                  scenario === "original-model-endpoint" || scenario === "embedded-auth-preparation"
-                    ? "account-primary"
-                    : "account-routed",
-                key: "synthetic-named",
-              }
-            : alias
-              ? {
-                  type: "api_key",
-                  provider: scenario === "different-endpoint" ? backup : primary,
-                  key: "synthetic-named",
-                }
+          [named]:
+            embeddedAuth || alias
+              ? apiKey(
+                  embeddedAuth
+                    ? scenario === "original-model-endpoint" ||
+                      scenario === "embedded-auth-preparation"
+                      ? "account-primary"
+                      : "account-routed"
+                    : scenario === "different-endpoint"
+                      ? backup
+                      : primary,
+                  "synthetic-named",
+                )
               : {
                   type: "token",
                   provider: primary,
@@ -307,7 +286,7 @@ it.each([
       await withPluginRuntimeGenerationScope(
         { metadataSnapshot, pluginRegistry: createEmptyPluginRegistry() },
         async () => {
-          const entry = makeSessionEntry("command-account-entry", {
+          let entry = makeSessionEntry("command-account-entry", {
             providerOverride: primary,
             modelOverride: "primary",
             modelOverrideSource: "auto",
@@ -347,50 +326,21 @@ it.each([
             id: entry.authProfileOverride,
             source: entry.authProfileOverrideSource,
           };
-          const opts = {
-            message: "Finish using my selected account",
-            suppressPromptPersistence: true,
-          };
-          const prepared: RunEmbeddedAgentAttemptParams["prepared"] = {
-            opts,
+          await using prepared = await prepareStoredAgentCommand(
             cfg,
-            body: opts.message,
-            transcriptBody: opts.message,
-            configuredThinkingCatalog: buildConfiguredModelCatalog({
-              cfg,
-              manifestPlugins: metadataSnapshot,
-            }),
-            normalizedSpawned: {},
-            agentCfg: undefined,
-            thinkOverride: undefined,
-            thinkOnce: undefined,
-            verboseOverride: undefined,
-            timeoutMs: 10_000,
-            runTimeoutOverrideMs: undefined,
-            sessionId: entry.sessionId,
-            sessionKey,
-            sessionEntry: entry,
-            sessionStore,
-            storePath,
-            isNewSession: false,
-            previousSessionId: undefined,
-            persistedThinking: undefined,
-            persistedVerbose: undefined,
-            sessionAgentId: "main",
-            outboundSession: undefined,
-            workspaceDir: state.workspaceDir,
-            cwd: undefined,
-            agentDir: state.agentDir(),
-            runId: entry.sessionId,
-            pluginsEnabled: true,
-            manifestMetadataSnapshot: metadataSnapshot,
-            modelManifestContext: { manifestPlugins: metadataSnapshot },
-            isSubagentLane: false,
-            acpManager: getAcpSessionManager(),
-            acpResolution: null,
-            runLease: undefined,
-            releaseParticipation: undefined,
-          };
+            entry,
+            {
+              message: "Finish using my selected account",
+              sessionKey,
+              suppressPromptPersistence: true,
+              deferWorkspaceBootstrap: true,
+              timeout: "10",
+            },
+            metadataSnapshot,
+          );
+          assert(prepared.sessionEntry);
+          entry = prepared.sessionEntry;
+          const { opts } = prepared;
           const modelSelection = await resolveEmbeddedModelSelection({
             ...prepared,
             suppressVisibleSessionEffects: false,
@@ -407,7 +357,6 @@ it.each([
           const visits: string[] = [];
           const preparations: Array<{
             model: string;
-            dispatchProfile: string | undefined;
             profiles: Array<string | undefined>;
           }> = [];
           runEmbeddedAgent.mockImplementation(
@@ -427,7 +376,6 @@ it.each([
                 );
                 preparations.push({
                   model: attempt.model,
-                  dispatchProfile: attempt.authProfileId,
                   profiles: auth.preparedAuthAttempts.map((item) => item.profileId),
                 });
               }
@@ -602,19 +550,15 @@ it.each([false, true])(
           },
           models: {
             providers: {
-              [primary]: {
-                api: "openai-completions",
+              [primary]: modelProvider("https://primary.example.test/v1", ["primary"], {
                 auth: "api-key",
                 apiKey: "synthetic-primary",
-                baseUrl: "https://primary.example.test/v1",
-                models: [definition("primary")],
-              },
-              [backup]: {
-                api: "openai-completions",
-                auth: "api-key",
-                baseUrl: defaultEndpoint,
-                models: [{ ...definition("backup"), baseUrl: modelEndpoint }],
-              },
+              }),
+              [backup]: modelProvider(
+                defaultEndpoint,
+                [{ ...definition("backup"), baseUrl: modelEndpoint }],
+                { auth: "api-key" },
+              ),
             },
           },
         };

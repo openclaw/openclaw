@@ -3,7 +3,8 @@ import * as runEntryRuntime from "../../agents/embedded-agent-runner/run-entry-r
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import {
   apiKey,
-  model as modelDefinition,
+  model as definition,
+  provider as modelProvider,
 } from "../../agents/model-catalog-fixtures.test-support.js";
 import { prepareResolvedAuthPlanFixture } from "../../agents/runtime-plan/prepare-auth.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -31,8 +32,6 @@ const provider = "reply-account-fixture";
 const otherProvider = "reply-origin-fixture";
 const accountA = `${provider}:a`;
 const accountB = `${provider}:b`;
-const definition = (id: string) =>
-  modelDefinition(id, id, { contextWindow: 16000, maxTokens: 1000 });
 
 it.each([
   { source: "auto", primary: provider, selected: accountA, expected: accountB },
@@ -71,11 +70,7 @@ it.each([
         providers: Object.fromEntries(
           [provider, otherProvider].map((id) => [
             id,
-            {
-              api: "openai-completions",
-              baseUrl: "https://reply-account-fixture.invalid/v1",
-              models: ["primary", "backup"].map(definition),
-            },
+            modelProvider("https://reply-account-fixture.invalid/v1", ["primary", "backup"]),
           ]),
         ),
       },
@@ -157,21 +152,17 @@ it.each([
           },
           models: {
             providers: {
-              [primaryCredentialProvider]: {
-                api: "openai-completions",
+              [primaryCredentialProvider]: modelProvider(sharedEndpoint, ["primary"], {
                 auth: "api-key",
-                baseUrl: sharedEndpoint,
-                models: [definition("primary")],
-              },
-              [routed]: {
-                api: "openai-completions",
-                auth: "api-key",
-                baseUrl: sharedEndpoint,
-                models: [
+              }),
+              [routed]: modelProvider(
+                sharedEndpoint,
+                [
                   { ...definition("primary"), baseUrl: sharedEndpoint },
                   { ...definition("backup"), baseUrl: backupEndpoint },
                 ],
-              },
+                { auth: "api-key" },
+              ),
             },
           },
           auth: {

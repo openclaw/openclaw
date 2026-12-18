@@ -1,9 +1,13 @@
 import { expect, it, vi, type Mock } from "vitest";
+import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { resolveAgentRuntimeConfig } from "./agent-runtime-config.js";
 import * as agentScope from "./agent-scope.js";
 import type { prepareAgentCommandExecution } from "./command/prepare.js";
+import type { AgentCommandOpts } from "./command/types.js";
+import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 
 export function registerAgentCommandPreparedConfigCases(params: {
   prepare: typeof prepareAgentCommandExecution;
@@ -56,4 +60,43 @@ export function registerAgentCommandPreparedConfigCases(params: {
       expect(params.metadataLookups.resolution).not.toHaveBeenCalled();
     },
   );
+}
+
+export async function prepareStoredAgentCommand(
+  config: OpenClawConfig,
+  sessionEntry: SessionEntry,
+  opts: AgentCommandOpts & { sessionKey: string },
+  metadataSnapshot = createPluginMetadataSnapshotFixture(),
+) {
+  const [{ replaceSessionEntry }, { prepareAgentCommandExecution }, { createThrowingTestRuntime }] =
+    await Promise.all([
+      import("../config/sessions/session-accessor.js"),
+      import("./command/prepare.js"),
+      import("../commands/test-runtime-config-helpers.js"),
+    ]);
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: opts.sessionKey, storePath: config.session?.store },
+    sessionEntry,
+  );
+  const prepared = await prepareAgentCommandExecution(opts, createThrowingTestRuntime(), {
+    config,
+    pluginGeneration: {
+      pluginMetadataSnapshot: metadataSnapshot,
+      remoteCatalog: null,
+      inlineProviderModels: [],
+      configuredCatalogEntries: buildConfiguredModelCatalog({
+        cfg: config,
+        manifestPlugins: metadataSnapshot,
+      }),
+    },
+  });
+  return Object.assign(prepared, {
+    async [Symbol.asyncDispose]() {
+      try {
+        await prepared.runLease?.release();
+      } finally {
+        prepared.releaseParticipation?.();
+      }
+    },
+  });
 }
