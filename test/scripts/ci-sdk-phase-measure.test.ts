@@ -49,7 +49,14 @@ it.skipIf(process.platform === "win32")(
       writeFileSync(
         path.join(root, "scripts/lib/managed-child-process.mts"),
         `
-export async function runManagedCommand() {
+export async function runManagedCommand(options) {
+  if (process.env.SDK_FIXTURE_OUTCOME === 'boundary-timeout') {
+    if (options.timeoutMs !== 2400000 ||
+        JSON.stringify(options.args.slice(-3)) !== JSON.stringify(['pnpm', 'run', 'test:extensions:package-boundary:compile'])) {
+      throw new Error('incorrect native boundary invocation');
+    }
+    throw Object.assign(new Error('fixture watchdog'), { code: 'ETIMEDOUT' });
+  }
   if (process.env.SDK_FIXTURE_OUTCOME === 'timeout') {
     throw Object.assign(new Error('fixture watchdog'), { code: 'ETIMEDOUT' });
   }
@@ -86,6 +93,7 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
       const moduleUrl = pathToFileURL(path.resolve("scripts/perf/ci-sdk-phase-measure.mjs")).href;
       for (const [outcome, phase, status, nativeStatus] of [
         ["timeout", "key", 124, null],
+        ["boundary-timeout", "boundary-compile", 124, null],
         ["killed", "restore", 137, 137],
         ["diagnostic", "core", 125, 1],
       ] as const) {
@@ -191,11 +199,38 @@ it("keeps kernel maximum RSS separate from sampled family RSS", () => {
 });
 
 it("uses native SDK operations and disjoint lint stripes", () => {
-  expect(sdkPhaseCommand("core", 2)).toContain("--core-stripe=2/5");
-  expect(sdkPhaseCommand("extensions", 2)).toContain("--extension-stripe=2/6");
-  expect(sdkPhaseCommand("restore", 1)).toEqual(["scripts/ci-sdk-declarations.mts", "restore"]);
-  expect(() => sdkPhaseCommand("extensions", 6)).toThrow("1 through 5");
+  expect(sdkPhaseCommand("core", 2).args).toContain("--core-stripe=2/5");
+  expect(sdkPhaseCommand("extensions", 2).args).toContain("--extension-stripe=2/6");
+  expect(sdkPhaseCommand("restore", 1)).toEqual({
+    bin: process.execPath,
+    args: ["scripts/ci-sdk-declarations.mts", "restore"],
+    timeoutMs: 15 * 60_000,
+  });
+  expect(() => sdkPhaseCommand("core", 6)).toThrow("does not match");
   expect(() => sdkPhaseCommand("arbitrary-shell", 1)).toThrow("Unknown");
+});
+
+it("measures the remaining central and full boundary consumers through their native commands", () => {
+  expect(sdkPhaseCommand("extensions", 6).args).toContain("--extension-stripe=6/6");
+  expect(sdkPhaseCommand("key", 6).args).toEqual(["scripts/ci-sdk-declarations.mts", "key"]);
+  expect(sdkPhaseCommand("restore", 6).args).toEqual([
+    "scripts/ci-sdk-declarations.mts",
+    "restore",
+  ]);
+  expect(sdkPhaseCommand("scripts", 6)).toEqual({
+    bin: "pnpm",
+    args: ["lint", "--only=scripts", "--threads=1"],
+    timeoutMs: 15 * 60_000,
+  });
+  for (const mode of ["compile", "canary"]) {
+    expect(sdkPhaseCommand(`boundary-${mode}`, 1)).toEqual({
+      bin: "pnpm",
+      args: ["run", `test:extensions:package-boundary:${mode}`],
+      timeoutMs: 40 * 60_000,
+    });
+  }
+  expect(() => sdkPhaseCommand("scripts", 1)).toThrow("does not match");
+  expect(() => sdkPhaseCommand("boundary-compile", 2)).toThrow("does not match");
 });
 
 it("rejects an unsupported phase through the benchmark CLI before running work", () => {

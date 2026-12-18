@@ -15,17 +15,28 @@ export function sdkPhaseErrorStatus(error) {
 
 /** @param {string} phase @param {number} stripe */
 export function sdkPhaseCommand(phase, stripe) {
-  if (!Number.isInteger(stripe) || stripe < 1 || stripe > 5) {
-    throw new Error("SDK benchmark stripe must be an integer from 1 through 5");
+  const central = phase === "scripts";
+  const boundary = phase === "boundary-compile" || phase === "boundary-canary";
+  const maximumStripe =
+    central || ["key", "restore", "validate", "extensions"].includes(phase) ? 6 : 5;
+  if (
+    !Number.isInteger(stripe) ||
+    stripe < 1 ||
+    stripe > maximumStripe ||
+    (central && stripe !== 6) ||
+    (boundary && stripe !== 1)
+  ) {
+    throw new Error("SDK benchmark stripe does not match the native phase");
   }
+  let bin = process.execPath;
+  let args;
+  let timeoutMs = 15 * 60_000;
   if (["key", "restore", "pack", "validate"].includes(phase)) {
-    return ["scripts/ci-sdk-declarations.mts", phase];
-  }
-  if (phase === "prepare") {
-    return ["scripts/prepare-extension-package-boundary-artifacts.mts", "--mode=package-boundary"];
-  }
-  if (phase === "core" || phase === "extensions") {
-    return [
+    args = ["scripts/ci-sdk-declarations.mts", phase];
+  } else if (phase === "prepare") {
+    args = ["scripts/prepare-extension-package-boundary-artifacts.mts", "--mode=package-boundary"];
+  } else if (phase === "core" || phase === "extensions") {
+    args = [
       "--import",
       "tsx",
       "scripts/run-oxlint-shards.mts",
@@ -35,8 +46,17 @@ export function sdkPhaseCommand(phase, stripe) {
         : [`--extension-stripe=${stripe}/6`]),
       "--threads=1",
     ];
+  } else if (central) {
+    bin = "pnpm";
+    args = ["lint", "--only=scripts", "--threads=1"];
+  } else if (boundary) {
+    bin = "pnpm";
+    args = ["run", `test:extensions:package-boundary:${phase.slice("boundary-".length)}`];
+    timeoutMs = 40 * 60_000;
+  } else {
+    throw new Error(`Unknown SDK benchmark phase: ${phase}`);
   }
-  throw new Error(`Unknown SDK benchmark phase: ${phase}`);
+  return { bin, args, timeoutMs };
 }
 
 /** @param {string} text @param {{requireClean?:boolean}} [options] */
@@ -200,12 +220,12 @@ export async function measureSdkPhase(args) {
     fs.writeFileSync(timePath, "", { flag: "wx", mode: 0o600 });
     status = await runManagedCommand({
       bin: "/usr/bin/time",
-      args: ["-f", "%e %U %S %M", "-o", timePath, process.execPath, ...command],
+      args: ["-f", "%e %U %S %M", "-o", timePath, command.bin, ...command.args],
       cwd: root,
       env: { ...process.env, LC_ALL: "C" },
       stdio: ["ignore", "pipe", "pipe"],
       requireProcessTreeExit: true,
-      timeoutMs: 15 * 60_000,
+      timeoutMs: command.timeoutMs,
       signal: abort.signal,
       onReady(child) {
         const pid = child.pid;

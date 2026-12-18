@@ -18,9 +18,44 @@ import {
   requestSdkWindow,
   sdkBudgetRoot,
   sdkBudgetRestoreProperties,
+  sdkBudgetSampleMatchesJob,
   windowPaths,
 } from "../../scripts/perf/ci-sdk-window-measure.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+test("budget sample admission is limited to original stripes and named companion jobs", () => {
+  for (const cohort of ["absent", "exact"]) {
+    for (const consumer of ["central", "boundary"]) {
+      const env = {
+        GITHUB_JOB: "sdk-consumer",
+        SDK_CONSUMER: consumer,
+        SDK_COHORT: cohort,
+        SDK_STRIPE: consumer === "central" ? "6" : "1",
+      };
+      const sample = `sdk-consumer-${consumer}-${cohort}`;
+      assert.equal(sdkBudgetSampleMatchesJob(env, sample), true);
+      assert.equal(sdkBudgetSampleMatchesJob({ ...env, SDK_COHORT: "warm" }, sample), false);
+      assert.equal(sdkBudgetSampleMatchesJob({ ...env, SDK_STRIPE: "2" }, sample), false);
+      assert.equal(sdkBudgetSampleMatchesJob(env, `${sample}-foreign`), false);
+    }
+  }
+  assert.equal(
+    sdkBudgetSampleMatchesJob({ GITHUB_JOB: "sdk-producer", SDK_STRIPE: "1" }, "sdk-producer-1"),
+    true,
+  );
+  assert.equal(
+    sdkBudgetSampleMatchesJob({ GITHUB_JOB: "sdk-cold", SDK_STRIPE: "5" }, "sdk-cold-5"),
+    true,
+  );
+  assert.equal(
+    sdkBudgetSampleMatchesJob({ GITHUB_JOB: "sdk-warm", SDK_STRIPE: "6" }, "sdk-warm-6"),
+    false,
+  );
+  assert.equal(
+    sdkBudgetSampleMatchesJob({ GITHUB_JOB: "other", SDK_STRIPE: "1" }, "other-1"),
+    false,
+  );
+});
 
 function fixture() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sdkw-"));

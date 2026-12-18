@@ -170,6 +170,27 @@ export function sdkBudgetRestoreProperties(original, current, prepared = false) 
   return { MemoryMax: original.MemoryMax, MemorySwapMax: original.MemorySwapMax };
 }
 
+/** @param {NodeJS.ProcessEnv} env @param {string} sample */
+export function sdkBudgetSampleMatchesJob(env, sample) {
+  const job = env.GITHUB_JOB;
+  if (job === "sdk-cold" || job === "sdk-warm") {
+    return /^[1-5]$/u.test(env.SDK_STRIPE ?? "") && sample === `${job}-${env.SDK_STRIPE}`;
+  }
+  if (job === "sdk-producer") {
+    return env.SDK_STRIPE === "1" && sample === "sdk-producer-1";
+  }
+  if (job === "sdk-consumer") {
+    const consumer = env.SDK_CONSUMER;
+    return (
+      (consumer === "central" || consumer === "boundary") &&
+      (env.SDK_COHORT === "absent" || env.SDK_COHORT === "exact") &&
+      env.SDK_STRIPE === (consumer === "central" ? "6" : "1") &&
+      sample === `sdk-consumer-${consumer}-${env.SDK_COHORT}`
+    );
+  }
+  return false;
+}
+
 /** @param {string[]} args */
 export async function runSdkBudget(args) {
   const [command, sample] = args;
@@ -187,9 +208,7 @@ export async function runSdkBudget(args) {
     !process.env.GITHUB_WORKFLOW_REF?.startsWith(
       "openclaw/openclaw/.github/workflows/ci-planner-benchmark.yml@refs/heads/",
     ) ||
-    !["sdk-cold", "sdk-warm"].includes(process.env.GITHUB_JOB ?? "") ||
-    !/^[1-5]$/u.test(process.env.SDK_STRIPE ?? "") ||
-    sample !== `${process.env.GITHUB_JOB}-${process.env.SDK_STRIPE}`
+    !sdkBudgetSampleMatchesJob(process.env, sample)
   ) {
     throw new Error("SDK budget requires an original canonical GitHub-hosted benchmark job");
   }
