@@ -36,17 +36,7 @@ struct ChatContextUsageTests {
         OpenClawChatMessage(
             id: UUID(),
             role: role,
-            content: [OpenClawChatMessageContent(
-                type: "text",
-                text: "hi",
-                thinking: nil,
-                thinkingSignature: nil,
-                mimeType: nil,
-                fileName: nil,
-                content: nil,
-                id: nil,
-                name: nil,
-                arguments: nil)],
+            content: [OpenClawChatMessageContent(type: "text", text: "hi")],
             timestamp: nil,
             usage: usage)
     }
@@ -155,26 +145,7 @@ struct ChatContextUsageTests {
     }
 
     @Test func `falls back to session totals without message usage`() {
-        let entry = OpenClawChatSessionEntry(
-            key: "main",
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: 5000,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: 10000)
+        let entry = OpenClawChatSessionEntry(key: "main", totalTokens: 5000, contextTokens: 10000)
         let result = ChatContextUsageCalculator.usage(
             messages: [self.message()],
             sessionEntry: entry,
@@ -188,24 +159,8 @@ struct ChatContextUsageTests {
     @Test func `ignores stale session totals without message usage`() {
         let entry = OpenClawChatSessionEntry(
             key: "main",
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
             totalTokens: 5000,
             totalTokensFresh: false,
-            modelProvider: nil,
-            model: nil,
             contextTokens: 10000)
         let result = ChatContextUsageCalculator.usage(
             messages: [self.message()],
@@ -245,24 +200,8 @@ struct ChatContextUsageTests {
             sessionRoutingContract: "global|main|main")
         vm.sessions = [OpenClawChatSessionEntry(
             key: "global",
-            kind: nil,
-            displayName: nil,
             agentId: "ops",
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
             totalTokens: 5000,
-            modelProvider: nil,
-            model: nil,
             contextTokens: 10000)]
 
         #expect(vm.contextUsage?.usedTokens == 5000)
