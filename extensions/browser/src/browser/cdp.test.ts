@@ -1,3 +1,4 @@
+import type { AddressInfo } from "node:net";
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { SsrFBlockedError } from "openclaw/plugin-sdk/security-runtime";
@@ -388,16 +389,40 @@ it.each([
   [
     "ws://0.0.0.0:3000/devtools/browser/ABC?session=1&token=ws-token",
     "https://user:pass@example.com:9443?token=cdp-token&apiKey=abc",
-    "wss://user:pass@example.com:9443/devtools/browser/ABC?session=1&token=ws-token&apiKey=abc",
+    "wss://user:pass@example.com:9443/devtools/browser/ABC?session=1&token=ws-token",
   ],
   [
     "ws://[::]:3000/devtools/browser/ABC",
     "http://example.com",
     "ws://example.com/devtools/browser/ABC",
   ],
-  ["ws://remote.example", "https://remote.example?token=abc", "wss://remote.example/?token=abc"],
+  ["ws://remote.example", "https://remote.example?token=abc", "wss://remote.example/"],
 ])("normalizes %s against the configured authority", (reported, configured, expected) => {
   expect(normalizeCdpWsUrl(reported, configured)).toBe(expected);
+});
+
+it("does not forward the configured query onto the advertised browser websocket", async () => {
+  const upgradePaths: string[] = [];
+  const server = await listenHttp((_request, response) => response.writeHead(404).end());
+  server.on("upgrade", (request, socket) => {
+    upgradePaths.push(request.url ?? "");
+    socket.end("HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n");
+  });
+  const { port } = server.address() as AddressInfo;
+  try {
+    const normalized = normalizeCdpWsUrl(
+      `ws://127.0.0.1:${port}/devtools/browser/TEST`,
+      "http://127.0.0.1:18802/?lane=1",
+    );
+    await new Promise<void>((resolve) => {
+      const socket = new WebSocket(normalized);
+      socket.onclose = () => resolve();
+      socket.onerror = () => resolve();
+    });
+    expect(upgradePaths).toEqual(["/devtools/browser/TEST"]);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
 it("normalizes malformed URL fallbacks", () => {

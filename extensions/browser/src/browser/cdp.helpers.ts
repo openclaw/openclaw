@@ -159,11 +159,6 @@ export function normalizeCdpWsUrl(wsUrl: string, cdpUrl: string): string {
     ws.username = cdp.username;
     ws.password = cdp.password;
   }
-  for (const [key, value] of cdp.searchParams.entries()) {
-    if (!ws.searchParams.has(key)) {
-      ws.searchParams.append(key, value);
-    }
-  }
   return ws.toString();
 }
 
