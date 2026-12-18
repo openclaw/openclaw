@@ -1,5 +1,4 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-/** Reads official external plugin/channel/provider catalogs into manifest-like metadata. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -100,7 +99,6 @@ function prepareBundledOfficialExternalPluginCatalog() {
 let bundledCatalog: ReturnType<typeof prepareBundledOfficialExternalPluginCatalog> | undefined;
 
 function getBundledOfficialExternalPluginCatalog() {
-  // Shipped JSON has process lifetime; hosted catalogs and install provenance remain live.
   return (bundledCatalog ??= prepareBundledOfficialExternalPluginCatalog());
 }
 
@@ -172,7 +170,6 @@ function resolveFeedEntryInstallCandidate(params: {
     : null;
 }
 
-/** Source-specific catalog pins stay attached to the artifact they authenticate. */
 export function resolveOfficialExternalPluginInstallSources(
   entry: OfficialExternalPluginCatalogEntry,
   params?: { resolvedInstall?: PluginPackageInstall | null },
@@ -201,7 +198,6 @@ function normalizeNpmExpectedIntegrity(value: unknown): string | undefined {
   return integrity;
 }
 
-/** Returns legacy plugin ids used only for trusted update migrations. */
 export function resolveOfficialExternalPluginLegacyIds(
   entry: OfficialExternalPluginCatalogEntry,
 ): string[] {
@@ -210,7 +206,6 @@ export function resolveOfficialExternalPluginLegacyIds(
   );
 }
 
-/** Returns former npm package names accepted only for trusted update migrations. */
 export function resolveOfficialExternalPluginLegacyNpmPackageNames(
   entry: OfficialExternalPluginCatalogEntry,
 ): string[] {
@@ -219,7 +214,6 @@ export function resolveOfficialExternalPluginLegacyNpmPackageNames(
   );
 }
 
-/** Returns the host-owned setup migration selected for an external channel cutover. */
 export function resolveOfficialExternalChannelCompatibilityMigration(
   channelId: string,
 ): string | undefined {
@@ -262,8 +256,6 @@ export function resolveOfficialExternalPluginInstall(
 ): PluginPackageInstall | null {
   const state = normalizeOptionalString(entry.state);
   const publisherTrust = normalizeOptionalString(entry.publisher?.trust);
-  // Legacy schema-v1 entries inherit the feed's trust. Hosted schema-v2 parsing strips install
-  // authority from incomplete entries; also fail closed if an unversioned entry declares one field.
   if ((state || publisherTrust) && (state !== "available" || publisherTrust !== "official")) {
     return null;
   }
@@ -318,7 +310,6 @@ export function listOfficialExternalPluginCatalogEntries(): OfficialExternalPlug
   return [...getBundledOfficialExternalPluginCatalog().entries];
 }
 
-/** Returns whether an id is the canonical id of an official external plugin. */
 export function isOfficialExternalPluginId(pluginId: string): boolean {
   const normalized = normalizeOptionalString(pluginId)?.toLowerCase();
   if (!normalized) {
@@ -349,7 +340,6 @@ function normalizedProviderIdSet(providerIds: readonly string[]): Set<string> {
   );
 }
 
-/** Resolves official external plugin owners for configured capability provider ids. */
 export function resolveOfficialExternalProviderContractPluginIds(params: {
   contract: OfficialExternalProviderContract;
   providerIds: ReadonlySet<string>;
@@ -366,7 +356,6 @@ export function resolveOfficialExternalProviderContractPluginIds(params: {
   );
 }
 
-/** Resolves official web provider owners from matching documented environment credentials. */
 export function resolveOfficialExternalWebProviderContractPluginIdsForEnv(params: {
   env: NodeJS.ProcessEnv;
 }): string[] {
@@ -388,7 +377,6 @@ export function resolveOfficialExternalWebProviderContractPluginIdsForEnv(params
   });
 }
 
-/** Resolves official external plugin owners for configured model provider ids. */
 export function resolveOfficialExternalProviderPluginIds(params: {
   providerIds: ReadonlySet<string>;
 }): string[] {
@@ -406,7 +394,6 @@ export function resolveOfficialExternalProviderPluginIds(params: {
   );
 }
 
-/** Resolves official external provider owners with configured environment credentials. */
 export function resolveOfficialExternalProviderPluginIdsForEnv(env: NodeJS.ProcessEnv): string[] {
   return resolveOfficialExternalPluginOwners((manifest) =>
     manifest.providers?.some((provider) =>
@@ -450,7 +437,6 @@ function findOfficialExternalChannelManifest(channelId: string) {
   return getOfficialExternalPluginCatalogManifest(entry ?? {});
 }
 
-/** Returns a validated host fallback secret contract for one external channel. */
 export function getOfficialExternalChannelSecretContract(
   channelId: string,
 ): OfficialExternalChannelSecretContract | undefined {
@@ -487,7 +473,6 @@ export function getOfficialExternalChannelSecretContract(
     : undefined;
 }
 
-/** Returns trusted host validation clauses for one official external channel. */
 export function getOfficialExternalChannelHostSchemaAllOf(
   channelId: string,
 ): readonly Record<string, unknown>[] {
@@ -526,13 +511,11 @@ export function getOfficialExternalPluginCatalogEntryForPackage(
   return getBundledOfficialExternalPluginCatalog().byPackage.get(normalized);
 }
 
-/** Source discovery alone does not make an external package part of the core distribution. */
 export function isExternallyDistributedPlugin(plugin: {
   pluginId: string;
   packageName?: string;
   packageBuild?: { bundledDist?: boolean };
 }): boolean {
-  // Staged publication metadata must not transfer bundled repair ownership.
   if (plugin.packageBuild?.bundledDist === true) {
     return false;
   }

@@ -14,7 +14,7 @@ import { loadCodeLanguage } from "../../../components/code-language.ts";
 import { observeFileScroll } from "./chat-file-scroll.ts";
 import { detectLineSeparator } from "./file-line-separator.ts";
 
-export type FileEditorDecorations = {
+type FileEditorDecorations = {
   targetLine?: number | null;
   matches?: readonly number[];
   currentMatch?: number | null;
@@ -54,7 +54,6 @@ export async function createFileEditorView(params: {
   const wrapping = new Compartment();
   const highlighting = new Compartment();
   const language = await loadCodeLanguage(params.name, params.language);
-  // Language chunks may finish after selection changed; never clear a newer editor.
   if (params.isCurrent && !params.isCurrent()) {
     throw new DOMException("Editor selection changed", "AbortError");
   }
@@ -74,8 +73,6 @@ export async function createFileEditorView(params: {
     EditorState.create({
       doc: content,
       extensions: [
-        // Keep default newline parsing for typing and paste. The file's
-        // separator belongs to serialization, not incoming text interpretation.
         lineNumbers(),
         highlightSpecialChars(),
         history(),
@@ -113,10 +110,6 @@ export async function createFileEditorView(params: {
   params.parent.replaceChildren();
   const view = new EditorView({
     parent: params.parent,
-    // The app shell is slotted through the tooltip provider's shadow root, so
-    // CodeMirror's default root detection lands there and mounts its base
-    // theme where slotted light-DOM content can't see it. The panel lives in
-    // the document's light DOM, so the document is the correct style root.
     root: document,
     state: initialState,
   });
@@ -128,7 +121,6 @@ export async function createFileEditorView(params: {
     params.scrollFades === true,
   );
 
-  // The detail-panel owner derives a fresh match array for each synchronization.
   let previousDecorations:
     | (FileEditorDecorations & { document: EditorState["doc"]; matches: readonly number[] })
     | undefined;
@@ -160,13 +152,11 @@ export async function createFileEditorView(params: {
       }
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
     },
-    // Compare logical lines without treating a read-only mixed-ending preview as an edit.
     contentEquals: (content: string) => view.state.toText(content).eq(view.state.doc),
     setEditable: (nextEditable: boolean) => {
       if (destroyed || nextEditable === isEditable) {
         return;
       }
-      // Tracked so a setContent state rebuild keeps the current edit mode.
       isEditable = nextEditable;
       view.dispatch({
         effects: editable.reconfigure([
@@ -179,7 +169,6 @@ export async function createFileEditorView(params: {
       if (destroyed || wrap === isWrapped) {
         return;
       }
-      // Tracked so a setContent state rebuild keeps the current wrap mode.
       isWrapped = wrap;
       view.dispatch({ effects: wrapping.reconfigure(wrap ? EditorView.lineWrapping : []) });
     },
@@ -199,8 +188,6 @@ export async function createFileEditorView(params: {
       view.dispatch({
         effects: highlighting.reconfigure(highlight ? syntaxHighlighting(classHighlighter) : []),
       });
-      // Rewritten token spans can collapse the browser range while toolbar focus
-      // prevents CodeMirror from syncing it. Keep the reader selection and focus.
       if (restoreSelection && domSelection) {
         const { anchor, head } = view.state.selection.main;
         const anchorDOM = view.domAtPos(anchor);
@@ -217,8 +204,6 @@ export async function createFileEditorView(params: {
       if (destroyed) {
         return;
       }
-      // Panel chrome refreshes must not dispatch unchanged editor effects. A
-      // changed document still needs fresh line anchors even with equal inputs.
       const previous = previousDecorations;
       if (
         previous?.document === view.state.doc &&
@@ -266,8 +251,6 @@ export async function createFileEditorView(params: {
         }),
       });
     },
-    // Preserve exact source bytes before edits and after undo; changed text
-    // adopts the loaded file's separator, including pasted multiline input.
     getContent: () => readContent(view.state),
     onDocChanged: (callback: (content: string) => void) => {
       docChanged = callback;

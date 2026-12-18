@@ -1,4 +1,3 @@
-// Msteams tests cover canonical team identity resolution.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveTeamGroupId } from "./team-identity.js";
 

@@ -7,6 +7,20 @@ import { buildOpenAISpeechProvider } from "./speech-provider.js";
 
 const OPENAI_TTS_SNAPSHOT = "gpt-4o-mini-tts-2025-12-15";
 
+const profileFixture = vi.hoisted(() =>
+  vi.fn<() => { voice?: string; outputFormat?: "wav" | "opus" } | undefined>(),
+);
+
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get OPENAI_SPEECH_DEFAULTS() {
+      return { ...actual.OPENAI_SPEECH_DEFAULTS, ...profileFixture() };
+    },
+  };
+});
+
 // mock-isolation: keep speech request assertions off real network and SSRF state.
 vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/ssrf-runtime")>()),
@@ -68,6 +82,7 @@ function speechRequest(overrides: Partial<SpeechSynthesisRequest> = {}): SpeechS
 describe("buildOpenAISpeechProvider", () => {
   let provider: ReturnType<typeof buildOpenAISpeechProvider>;
   beforeEach(() => {
+    profileFixture.mockReset();
     provider = buildOpenAISpeechProvider();
   });
 
@@ -75,6 +90,118 @@ describe("buildOpenAISpeechProvider", () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["wav", "audio-file", {}, "wav"],
+    ["wav", "voice-note", {}, "opus"],
+    ["opus", "audio-file", { baseUrl: "https://api.groq.com/openai/v1" }, "wav"],
+    ["wav", "voice-note", { responseFormat: "mp3" }, "mp3"],
+    ["wav", "audio-file", { extraBody: { response_format: "mp3" } }, "mp3"],
+  ] as const)(
+    "selects the wire and file format for profile %s, %s with %j",
+    async (outputFormat, target, config, expected) => {
+      vi.stubEnv("OPENAI_TTS_BASE_URL", "");
+      profileFixture.mockReturnValue({ outputFormat });
+      const fetchMock = mockSpeechFetch({ response_format: expected });
+      const request = speechRequest({ target, providerConfig: { apiKey: "test-key", ...config } });
+      const metadata = { outputFormat: expected, fileExtension: `.${expected}` };
+      expect(await provider.synthesize(request)).toMatchObject(metadata);
+      const stream = await provider.streamSynthesize!(request);
+      try {
+        expect(stream).toMatchObject(metadata);
+        expect(new Uint8Array(await new Response(stream.audioStream).arrayBuffer())).toEqual(
+          new Uint8Array([1, 2, 3]),
+        );
+      } finally {
+        await stream.release?.();
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("defaults to coral for playback, streamed voice notes and telephony", async () => {
+    vi.stubEnv("OPENAI_TTS_BASE_URL", "");
+    const fetchMock = mockSpeechFetch();
+    const request = speechRequest({ providerConfig: { apiKey: "test-key" } });
+    const playback = await provider.synthesize(request);
+    expect(playback.outputFormat).toBe("mp3");
+    const stream = await provider.streamSynthesize!({ ...request, target: "voice-note" });
+    try {
+      expect(stream).toMatchObject({ outputFormat: "opus", voiceCompatible: true });
+      expect(new Uint8Array(await new Response(stream.audioStream).arrayBuffer())).toEqual(
+        new Uint8Array([1, 2, 3]),
+      );
+    } finally {
+      await stream.release?.();
+    }
+    const call = await provider.synthesizeTelephony!(request);
+    expect(call).toMatchObject({ outputFormat: "pcm", sampleRate: 24_000 });
+    const expected = { model: "gpt-4o-mini-tts", input: "hello", voice: "coral" };
+    expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual(
+      ["mp3", "opus", "pcm"].map((format) =>
+        JSON.stringify({ ...expected, response_format: format }),
+      ),
+    );
+  });
+
+  it.each([
+    { model: "tts-1", hints: {} },
+    { model: "tts-1-hd", hints: {} },
+    { model: OPENAI_TTS_SNAPSHOT, hints: { instructions: "Speak warmly" } },
+  ])("uses coral for a blank voice on $model", async ({ model, hints }) => {
+    vi.stubEnv("OPENAI_TTS_BASE_URL", "");
+    const fetchMock = mockSpeechFetch();
+    const providerConfig = {
+      apiKey: "test-key",
+      model,
+      voice: " ",
+      instructions: " Speak warmly ",
+      speed: 4.5,
+    };
+    await provider.synthesize(speechRequest({ providerConfig }));
+    expect(parseRequestBody(fetchMock.mock.calls[0]?.[1])).toStrictEqual({
+      model,
+      input: "hello",
+      voice: "coral",
+      response_format: "mp3",
+      ...hints,
+    });
+  });
+
+  it("uses the generated voice on custom endpoints until an explicit override wins", async () => {
+    profileFixture.mockReturnValueOnce({ voice: "nova" });
+    const openai = {
+      apiKey: "test-key",
+      baseUrl: "https://speech.example/v1/",
+      model: "custom-tts",
+      instructions: " Speak slowly ",
+      speed: 4.5,
+    };
+    const providerConfig = provider.resolveConfig!({
+      cfg: {},
+      rawConfig: { providers: { openai } },
+      timeoutMs: 1_000,
+    });
+    expect(providerConfig.voice).toBe("nova");
+    const fetchMock = mockSpeechFetch();
+    await provider.synthesize(speechRequest({ providerConfig }));
+    await provider.synthesize(
+      speechRequest({ providerConfig, providerOverrides: { voice: " House " } }),
+    );
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, parseRequestBody(init)])).toEqual(
+      ["nova", "House"].map((voice) => [
+        "https://speech.example/v1/audio/speech",
+        {
+          model: "custom-tts",
+          input: "hello",
+          voice,
+          response_format: "mp3",
+          speed: 4.5,
+          instructions: "Speak slowly",
+        },
+      ]),
+    );
   });
 
   it.each(["cancel", "release"] as const)(
@@ -405,11 +532,13 @@ describe("buildOpenAISpeechProvider", () => {
   });
 
   it("applies provider overrides to telephony synthesis", async () => {
+    profileFixture.mockReturnValue({ outputFormat: "wav" });
     const fetchMock = mockSpeechFetch({
       model: "tts-1",
       voice: "nova",
       speed: 1.25,
       response_format: "pcm",
+      lang: "en-US",
     });
 
     const result = await provider.synthesizeTelephony?.(
@@ -419,6 +548,7 @@ describe("buildOpenAISpeechProvider", () => {
           model: "gpt-4o-mini-tts",
           voice: "alloy",
           speed: 1,
+          extraBody: { response_format: "mp3", lang: "en-US" },
         },
         providerOverrides: { model: "tts-1", voice: "nova", speed: 1.25 },
       }),

@@ -1,6 +1,5 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { Type } from "typebox";
-// Keep Gateway wire schemas as the single owner so Code Mode never advertises a divergent shape.
 import {
   ConversationListResultSchema,
   ConversationSendResultSchema,
@@ -19,7 +18,6 @@ import {
   jsonResult,
   readPositiveIntegerParam,
   readToolStringParam,
-  ToolAuthorizationError,
   ToolInputError,
 } from "./common.js";
 import {
@@ -27,6 +25,7 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
+import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const CONVERSATION_REF_PATTERN = /^conv_[a-f0-9]{32}$/u;
 
@@ -60,17 +59,10 @@ type ConversationToolOptions = {
   agentSessionId?: string;
   agentSessionKey?: string;
   config?: OpenClawConfig;
-  senderIsOwner?: boolean;
 };
 
 function resolveToolAgentId(options: ConversationToolOptions): string {
   return options.agentId ?? resolveAgentIdFromSessionKey(options.agentSessionKey);
-}
-
-function requireOwner(options: ConversationToolOptions): void {
-  if (options.senderIsOwner === false) {
-    throw new ToolAuthorizationError("Conversation tools require owner access");
-  }
 }
 
 function conversationMessageExecutor(
@@ -78,7 +70,6 @@ function conversationMessageExecutor(
   options: ConversationToolOptions,
 ): AnyAgentTool["execute"] {
   return async (toolCallId, args, signal) => {
-    requireOwner(options);
     const params = args as Record<string, unknown>;
     const value = readToolStringParam(params, "conversationRef", { required: true });
     const conversationRef = value.toLowerCase();
@@ -147,7 +138,6 @@ export function createHostedConversationTools(
       parameters: ConversationsListSchema,
       outputSchema: ConversationListResultSchema,
       execute: async (_toolCallId, args) => {
-        requireOwner(conversationOptions);
         const params = args as Record<string, unknown>;
         const limit = Math.min(readPositiveIntegerParam(params, "limit") ?? 50, 100);
         const channel = readToolStringParam(params, "channel");
@@ -185,22 +175,29 @@ export function createHostedConversationTools(
       outputSchema: ConversationTurnResultSchema,
       execute: conversationMessageExecutor("turn", conversationOptions),
     },
-    // Keep the in-process caller so materialized agent roots retain their creation stamp.
-    createSessionsSendTool({
-      ...options,
-      requesterTurnRunId: options?.runId,
-      agentId: sessionAgentId,
-      // Match sessions_spawn: spawned children record the durable run
-      // session as spawnedBy, so the parent check must use the same key.
-      agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-      agentSessionId: options?.sessionId,
-      requesterOrigin: {
-        channel: options?.agentChannel,
-        accountId: options?.agentAccountId,
-        to: options?.currentMessagingTarget ?? options?.currentChannelId ?? options?.agentTo,
-        threadId: options ? resolveRequesterDeliveryThreadId(options) : undefined,
-      },
-      config: sessionConfig,
-    }),
+    createSessionsSendTool(
+      resolveHostedSessionsSendOptions(options, sessionAgentId, sessionConfig),
+    ),
   ];
+}
+
+export function resolveHostedSessionsSendOptions(
+  options: OpenClawToolsOptions | undefined,
+  sessionAgentId: string,
+  sessionConfig: OpenClawConfig | undefined,
+): SessionsSendToolOptions {
+  return {
+    ...options,
+    requesterTurnRunId: options?.runId,
+    agentId: sessionAgentId,
+    agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+    agentSessionId: options?.sessionId,
+    requesterOrigin: {
+      channel: options?.agentChannel,
+      accountId: options?.agentAccountId,
+      to: options?.currentMessagingTarget ?? options?.currentChannelId ?? options?.agentTo,
+      threadId: options ? resolveRequesterDeliveryThreadId(options) : undefined,
+    },
+    config: sessionConfig,
+  };
 }

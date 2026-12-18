@@ -113,7 +113,6 @@ async function runUsageCalls(
     },
     async (event) => {
       emit(event);
-      // AgentSession persists assistant messages after its listeners return.
       if (event.type === "message_end" && event.message.role === "assistant") {
         completed.push(structuredClone(event.message));
       }
@@ -181,8 +180,7 @@ async function runUsageCalls(
 
 it("does not count a provider refusal as recovered model progress", () => {
   const recovery = createEmbeddedRunContextRecoveryState();
-  recovery.overflowCompactionAttempts = 2;
-  recovery.toolResultTruncationAttempted = true;
+  recovery.overflowRecoveryAttempted = true;
   const { emit, subscription } = createSubscribedSessionHarness({
     runId: "run-progress",
     onContextAccountingEvent: (event) => recovery.observeContextAccounting(event),
@@ -203,12 +201,10 @@ it("does not count a provider refusal as recovered model progress", () => {
 
   emit({ type: "message_end", message });
   expect(subscription.hasSuccessfulModelResponse()).toBe(false);
-  expect(recovery.overflowCompactionAttempts).toBe(2);
-  expect(recovery.toolResultTruncationAttempted).toBe(true);
+  expect(recovery.overflowRecoveryAttempted).toBe(true);
   emit({ type: "turn_end", message, toolResults: [] });
   expect(subscription.hasSuccessfulModelResponse()).toBe(false);
-  expect(recovery.overflowCompactionAttempts).toBe(2);
-  expect(recovery.toolResultTruncationAttempted).toBe(true);
+  expect(recovery.overflowRecoveryAttempted).toBe(true);
 });
 
 it.each(["error", "stop"] as const)(
@@ -217,7 +213,7 @@ it.each(["error", "stop"] as const)(
     let nowMs = Date.now();
     const now = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
     const recovery = createEmbeddedRunContextRecoveryState();
-    recovery.overflowCompactionAttempts = 2;
+    recovery.overflowRecoveryAttempted = true;
     const harness = createSubscribedSessionHarness({
       runId: "async-progress",
       onContextAccountingEvent: (event) => recovery.observeContextAccounting(event),
@@ -263,12 +259,12 @@ it.each(["error", "stop"] as const)(
           if (event.type === "message_end" && event.message.role === "assistant") {
             messages.push(event.message.stopReason);
             expect(harness.subscription.hasSuccessfulModelResponse()).toBe(false);
-            expect(recovery.overflowCompactionAttempts).toBe(2);
+            expect(recovery.overflowRecoveryAttempted).toBe(true);
           }
         },
       );
       expect(messages).toEqual(["toolUse", stopReason]);
-      expect(recovery.overflowCompactionAttempts).toBe(stopReason === "stop" ? 0 : 2);
+      expect(recovery.overflowRecoveryAttempted).toBe(stopReason !== "stop");
       controller.observeAttempt({
         providerRetryMaxRetries: 1,
         hasSuccessfulModelResponse: harness.subscription.hasSuccessfulModelResponse(),
@@ -401,12 +397,45 @@ it.each([
     12,
   ],
   [
+    "an unmeasured streamed cache before an empty final result",
+    {
+      streamedUsage: makeUsage({ input: 7, output: 5, cacheTelemetry: { state: "unavailable" } }),
+      usage: makeUsage(),
+    },
+    { ...expectedUsage(7, 5), cacheTelemetry: { state: "unavailable" } },
+    12,
+  ],
+  [
+    "mixed streamed cache coverage before an empty final result",
+    {
+      streamedUsage: makeUsage({
+        input: 50,
+        output: 4,
+        cacheRead: 90,
+        cacheWrite: 60,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 100,
+      }),
+      usage: makeUsage(),
+    },
+    {
+      ...expectedUsage(50, 4),
+      total: 204,
+      cacheRead: 90,
+      cacheWrite: 60,
+      cacheTelemetry: { state: "unavailable" },
+      cacheUnmeasuredInput: 100,
+    },
+    204,
+  ],
+  [
     "streamed usage before a zero error result",
     {
       streamedUsage: makeUsage({
         input: 7,
         output: 5,
         cacheWrite: 4,
+        cacheTelemetry: { state: "available" },
         cacheWrite1h: 3,
         cacheWrite5m: 1,
         reasoningTokens: 2,
@@ -419,6 +448,7 @@ it.each([
     {
       ...expectedUsage(7, 5, 0.125, true),
       cacheWrite: 4,
+      cacheTelemetry: { state: "available" },
       cacheWrite1h: 3,
       cacheWrite5m: 1,
       reasoningTokens: 2,
@@ -519,7 +549,6 @@ it("keeps both detached snapshots isolated from transcript and terminal mutation
     "Source receipt",
   );
   expect(agentEvents.readAgentAssistantSource(terminal)).toBe(sourceReceipt);
-  // Transcript projection and a caller changing the terminal must not rewrite the kept answer.
   final.content[0] = { type: "thinking", thinking: "projected" };
   final.usage.input = 999;
   expectDefined(final.openclawDelivery?.mediaUrls, "Source media URLs")[0] =

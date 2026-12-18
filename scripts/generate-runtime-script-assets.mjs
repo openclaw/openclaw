@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
@@ -30,7 +31,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FORMAT_OPTIONS = JSON5.parse(
   fs.readFileSync(new URL("../.oxfmtrc.jsonc", import.meta.url), "utf8"),
 );
-/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url"} & ({program: true} | {program?: false, exportName: string}))[]} */
+/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url"} & ({program: true, exportName?: string} | {program?: false, exportName: string}))[]} */
 const ASSETS = [
   {
     entry: "src/shared/provider-rejection-text.ts",
@@ -47,6 +48,13 @@ const ASSETS = [
     platform: "browser",
   },
   {
+    entry: "src/agents/sandbox-relay-admission.ts",
+    exportName: "createRelayAdmission",
+    output: "src/agents/sandbox-relay-admission.generated.ts",
+    constant: "SANDBOX_RELAY_ADMISSION_SOURCE",
+    platform: "browser",
+  },
+  {
     entry: "src/gateway/mcp-app-standalone-host.ts",
     exportName: "runStandaloneMcpAppHost",
     output: "src/gateway/mcp-app-standalone-host.generated.ts",
@@ -59,6 +67,15 @@ const ASSETS = [
     output: "src/gateway/worker-environments/repository-node-requirement.generated.ts",
     constant: "REPOSITORY_NODE_REQUIREMENT_SOURCE",
     platform: "node",
+  },
+  {
+    entry: "src/update/launcher-config.ts",
+    output: "src/update/launcher-config.generated.ts",
+    constant: "LAUNCHER_CONFIG_URL",
+    platform: "node",
+    encoding: "data-url",
+    program: true,
+    exportName: "resolveLauncherConfig",
   },
   {
     entry: "src/cli/update-cli/update-command-native-gate.worker.ts",
@@ -84,7 +101,6 @@ for (const entry of Object.values(runtimeProcessScriptEntrypoints)) {
   }
 }
 
-/** Build complete, self-contained programs without reflecting on runtime functions. */
 async function generateRuntimeScriptAssets(rootDir = ROOT) {
   const programs = new Map();
   const assets = ASSETS.map((asset) => {
@@ -94,7 +110,9 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       absWorkingDir: rootDir,
       stdin: {
         contents: asset.program
-          ? `import ${sourcePath};`
+          ? asset.exportName
+            ? `export { ${asset.exportName} as run } from ${sourcePath};`
+            : `import ${sourcePath};`
           : browserScript
             ? `import { ${asset.exportName} } from ${sourcePath}; window.${asset.constant} = ${asset.exportName};`
             : `export { ${asset.exportName} as run } from ${sourcePath};`,
@@ -105,7 +123,6 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       format: asset.program ? "esm" : "iife",
       globalName: asset.program || browserScript ? undefined : "__openclawRuntimeScript",
       legalComments: "none",
-      // Drop esbuild's source-path comments so dependency store locations cannot enter assets.
       minifyWhitespace: true,
       logLevel: "silent",
       metafile: true,
@@ -159,6 +176,12 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
       return [[name, { fileName: entry.fileName, source }]];
     }),
   );
+  assets.push({
+    outputPath: "scripts/e2e/lib/upgrade-survivor/daemon-runtime-probe-digest.generated.json",
+    contents: JSON.stringify({
+      sha256: createHash("sha256").update(materialized.daemonRuntimeProbe.source).digest("hex"),
+    }),
+  });
   const materializer = buildSync({
     absWorkingDir: rootDir,
     stdin: {
@@ -292,6 +315,7 @@ export async function runWorkspaceManifestProgram(
   assertManifestCurrent,
   readManifestGit,
   MAX_WORKSPACE_HASH_MEMO_BYTES,
+  manifestFilesystem = require("node:fs"),
 ) {
 ${WORKSPACE_MANIFEST_PROGRAM}
   return main();

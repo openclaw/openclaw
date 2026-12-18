@@ -136,7 +136,6 @@ describe("chat pane read markers", () => {
       }),
     );
     await rejected.promise.catch(() => undefined);
-    // Drain the mutation, its rollback publications, and the pane's completion handler.
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
@@ -266,9 +265,6 @@ describe("chat pane read markers", () => {
   });
 
   it("retries the read patch after a null (unsent) resolution", async () => {
-    // sessions.patch resolves null without a request when the connection
-    // scope is lost; the guard must unlatch like a failure or the badge
-    // stays lit until navigation.
     const { pane, patch } = createReadMarkerPane();
     const row = unreadRow({ label: "Unread" });
 
@@ -336,8 +332,6 @@ describe("chat pane read markers", () => {
       pane.applySessionsState(pane.context.sessions.state);
     };
 
-    // Hidden retained panes keep the subscription alive but must not mark
-    // the session read — the user is not looking at it.
     sessionsState(false);
     expect(patch).not.toHaveBeenCalled();
 

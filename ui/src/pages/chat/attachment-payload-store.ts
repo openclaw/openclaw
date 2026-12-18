@@ -1,4 +1,3 @@
-import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
 import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
@@ -46,7 +45,6 @@ export function getChatAttachmentVideoPosterUrl(
   if (payload?.videoPoster) {
     return payload.videoPoster.promise;
   }
-  // Use retained Files; never reconstruct a data URL just for a poster.
   if (!(payload?.blob instanceof File) || payload.blob.size > 512 * 1024 * 1024) {
     return null;
   }
@@ -116,8 +114,6 @@ export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {
   return blob;
 }
 
-// Recovery prepares bytes without owning URLs. Allocate once when presented, so
-// stale reads cannot leak previews or replace a URL another pane still uses.
 export function getChatAttachmentPreviewUrl(attachment: ChatAttachment): string | null {
   const preview = attachment.previewUrl ?? payloads.get(attachment.id)?.previewUrl;
   if (preview) {
@@ -131,7 +127,6 @@ export function getChatAttachmentPreviewUrl(attachment: ChatAttachment): string 
   return objectUrl ?? getChatAttachmentDataUrl(attachment);
 }
 
-/** Gives another mounted composer payload ownership independent of the source. */
 export function cloneChatAttachmentsForIndependentOwner(
   attachments: readonly ChatAttachment[],
 ): ChatAttachment[] {
@@ -142,12 +137,6 @@ export function cloneChatAttachmentsForIndependentOwner(
   });
 }
 
-/**
- * Releases displaced attachments except ids still referenced by a retained
- * owner (live composer, surviving fallbacks). Attachments are backups of
- * composer state, so shared ids across owners are the norm — dropping one
- * owner must never revoke another owner's payload.
- */
 export function releaseDisplacedChatAttachmentPayloads(
   displaced: readonly ChatAttachment[],
   retained: ReadonlyArray<readonly ChatAttachment[]>,
@@ -158,34 +147,6 @@ export function releaseDisplacedChatAttachmentPayloads(
 
 export function generateAttachmentId(): string {
   return `att-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-}
-
-// Same admission contract as the Swift/Android restore paths: only well-formed,
-// size-bounded inline images come back; a corrupt transcript entry is skipped,
-// never fatal. 5 MiB decoded matches the gateway media cap (MEDIA_MAX_BYTES).
-const RESTORED_IMAGE_MIME = /^image\/[\w.+-]+$/u;
-const RESTORED_ATTACHMENT_MAX_BYTES = 5 * 1024 * 1024;
-const RESTORED_ATTACHMENT_MAX_BASE64_CHARS = Math.ceil(RESTORED_ATTACHMENT_MAX_BYTES / 3) * 4;
-
-export function replaceChatAttachmentsFromEditor(
-  current: readonly ChatAttachment[],
-  restored: readonly { mimeType: string; data: string }[] = [],
-): ChatAttachment[] {
-  releaseChatAttachmentPayloads(current);
-  return restored.flatMap(({ mimeType, data }) =>
-    RESTORED_IMAGE_MIME.test(mimeType) &&
-    data.length <= RESTORED_ATTACHMENT_MAX_BASE64_CHARS &&
-    isValidBase64(data) &&
-    estimateBase64DecodedBytes(data) <= RESTORED_ATTACHMENT_MAX_BYTES
-      ? [
-          {
-            id: generateAttachmentId(),
-            mimeType,
-            dataUrl: `data:${mimeType};base64,${data}`,
-          },
-        ]
-      : [],
-  );
 }
 
 export function discardChatAttachmentDataUrls(attachments: readonly ChatAttachment[] = []): void {

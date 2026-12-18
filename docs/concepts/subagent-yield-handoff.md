@@ -98,9 +98,10 @@ then receives its own execution fence, so completing it leaves later user input
 admissible without discarding pending child results.
 
 An explicit `waitFor: "message"` counts as continuation evidence after the
-registry accepts the wait. The attempt carries that fact into terminal reply
-presentation, so a registered message wait does not produce a missing-continuation
-warning. Refused or unregistered waits do not provide that evidence.
+registry accepts the wait. Refused or unregistered waits do not count. A yielded
+turn with no visible output does not generate a fallback chat reply. In an
+automation, the scheduler can deliver child output without resuming the session.
+If a recorded wait becomes unreachable, the Gateway records the failure on that run.
 
 `resolveYieldedRunContinuation` owns whether a paused run can still be continued.
 A collector without a recorded result never can, because an explicit wait reads a
@@ -118,7 +119,8 @@ later turn replaces the session row. Unrelated pause notices and tool-handoff
 turns do not abandon the waiting child. Missing or archived requester sessions
 close both claimed and unclaimed waits, including restored waits. The sweeper
 also reconciles claims whose requester finished before the child parked.
-Waiting for a live requester or owned descendants has no elapsed-time limit.
+Waiting for a live requester or owned descendants has no elapsed-time limit; a
+same-requester explicit followup ends a message wait (see Stable audience).
 The yielded batch retains the original requester run ID after releasing its
 execution binding. If completion delivery permanently fails without admitting a
 successor, settlement closes that exact parked lifecycle with a recorded error.
@@ -271,7 +273,10 @@ owner, so callbacks from the closed Gateway cannot settle the recovered wake.
   the existing task through the same exact-generation admission owner as explicit
   `mode: "resume"`. Task-owned completion remains the sole result delivery path.
   An explicit `mode: "followup"` keeps separate activity tracking and leaves the
-  child's original result or pending yield intact. Explicit plugin follow-ups
+  child's original result or pending yield intact, except a message wait: a
+  newer same-requester run that owes its own completion answers that wait, so
+  the registry detaches the paused row from its requester and settles it as
+  done with its acknowledgment, without an announcement or settle wake. Explicit plugin follow-ups
   naming a new requester continue to create their own delivery obligation.
   A default-delivery follow-up admitted before the pause publishes receives
   the paused row's requester, completion custody, and settlement obligation
@@ -377,9 +382,26 @@ Without an acknowledgment, or when the earlier children are paused or have no
 armed wake, `sessions_yield` reports the pending work and leaves the turn active.
 If that turn already delivered its reply through the message tool and at least
 one earlier child is active with an armed wake, the runtime ends the turn at the
-`already_pending` result instead, because that wake resumes the session. Paused
-or unarmed children resume nothing, so their result always leaves the turn
-active for the model to act on.
+`already_pending` result instead, because that wake resumes the session. The
+same applies to a top-level parent's settle wake whose reply is optional (other
+children are still working): it owes no reply, so the runtime ends it at that
+result without one, and text written before the call is not delivered. A
+message steered into that wake still gets its own answer, and a nested
+subagent's wake is not ended this way, because its reply is the result its own
+parent receives. Paused or unarmed children resume nothing, so
+their result always leaves the turn active for the model to act on.
+
+A user message steered into a running interactive turn always gets a visible
+answer before that turn ends waiting. If the model yields without replying to
+it, `sessions_yield` first returns `acknowledgment_required` and keeps the turn
+active; if the turn still ends waiting without a reply, OpenClaw sends one
+waiting status in its place.
+
+While a top-level parent waits after yielding, Telegram and Discord keep showing
+typing in the parent's chat until its last running child that owes a visible
+completion settles, so the chat does not look idle during a long wait. This also
+covers a worker the parent steered with `sessions_send`. See
+[Typing indicators](/concepts/typing-indicators) for the stop conditions.
 
 When settlement resumes a top-level parent with automatic channel delivery,
 OpenClaw keeps the channel's typing indicator active while that continuation

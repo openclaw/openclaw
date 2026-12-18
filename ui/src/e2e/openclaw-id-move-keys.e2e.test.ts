@@ -1,4 +1,4 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import {
@@ -11,6 +11,7 @@ import {
   ROOT_EPOCH,
 } from "../../../packages/openclaw-id-protocol/src/index.ts";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-bootstrap-contract.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   createControlUiMockBootstrapConfig,
   defaultControlUiFeatureMethods,
@@ -25,8 +26,6 @@ const suite = createControlUiE2eSuite({ name: "OpenClaw ID Move to new keys" });
 const hostname = "studio-e61zr.crabd.xyz";
 const evidence = process.env.OCID_MENU_EVIDENCE;
 
-// The fixture answers every openclawId.authority action with one object: the account's link
-// code, the re-bind preparation (whose root is the kit's) and the commit result.
 async function authorityFixture() {
   const secret = generateKitSecret();
   const root = await deriveRootSigner(secret);
@@ -226,8 +225,39 @@ suite.define(() => {
               },
             },
           });
+          if (entry === "account-menu") {
+            await gateway.setMethodResponse("openclawId.authority", {
+              ok: true,
+              moved: true,
+              bindingSeq: 2,
+              published: null,
+              followUpError: "Synthetic tunnel restart failure",
+              nextStep: "openclaw id status",
+            });
+          }
           await dialog.getByRole("button", { name: "Move to new keys", exact: true }).click();
           await dialog.waitFor({ state: "detached" });
+          if (entry === "account-menu") {
+            const toast = page.locator("openclaw-toast-host .app-toast--warning");
+            await toast.getByText(/openclaw id status/).waitFor();
+            const frame = await takeControlUiScreenshotFrame(
+              page,
+              page.locator(".shell"),
+              [toast],
+              {
+                animations: "disabled",
+                elements: [toast],
+              },
+            );
+            await writeFile(suite.artifactDir + "/openclaw-id-key-move-follow-up.png", frame.png);
+            await writeFile(
+              suite.artifactDir + "/openclaw-id-key-move-follow-up-crop.png",
+              frame.elements[0]!.png,
+            );
+            expect(await toast.locator("details, summary").count()).toBe(0);
+            expect(await toast.textContent()).not.toContain("Synthetic tunnel restart failure");
+            await toast.getByRole("button", { name: "Dismiss" }).click();
+          }
           await page.locator("openclaw-sidebar-attention:visible .sidebar-issues-button").click();
           await expect.poll(() => warning.textContent()).toContain("Newer keys are in use");
           await gateway.setMethodResponse("openclawId.people", {
@@ -250,7 +280,6 @@ suite.define(() => {
               request.method === "openclawId.authority" &&
               (request.params as { action: string }).action === "rebind_commit",
           );
-          // The browser signed the binding with the kit's root; the code came from the account.
           expect(commit?.params).toMatchObject({
             code: "SYNTHETIC-LINK-CODE",
             binding: {

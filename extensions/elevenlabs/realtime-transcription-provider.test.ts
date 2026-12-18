@@ -1,11 +1,16 @@
 import { createServer } from "node:http";
 import { promisify } from "node:util";
 import {
+  capturePluginRegistration,
+  requireRegisteredProvider,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
   createRealtimeTranscriptionWebSocketSession,
+  type RealtimeTranscriptionProviderPlugin,
   type RealtimeTranscriptionSessionCreateRequest,
 } from "openclaw/plugin-sdk/realtime-transcription-session";
 import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { listenOnLoopback } from "../test-support/hanging-loopback-server.js";
 
@@ -18,13 +23,44 @@ vi.mock("./config-api.js", () => ({
 
 import { buildElevenLabsRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 
-// The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildElevenLabsRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
   isProviderAuthProfileConfiguredAsync: async (lookup) => (await savedKey(lookup)) !== undefined,
   resolveProviderAuthProfileApiKey: savedKey,
 });
+
+async function registeredProvider(overrides?: {
+  segmentation?: { mode: "manual" };
+  inputAudio?: { encoding: "pcm16"; sampleRateHz: number; channels: 1 };
+}) {
+  if (overrides) {
+    vi.resetModules();
+    onTestFinished(() => {
+      vi.doUnmock("./model-profiles/realtime-transcription.generated.js");
+      vi.resetModules();
+    });
+    vi.doMock("./model-profiles/realtime-transcription.generated.js", async (importOriginal) => {
+      const actual =
+        await importOriginal<
+          typeof import("./model-profiles/realtime-transcription.generated.js")
+        >();
+      return {
+        ...actual,
+        ELEVENLABS_REALTIME_TRANSCRIPTION_DEFAULTS: {
+          ...actual.ELEVENLABS_REALTIME_TRANSCRIPTION_DEFAULTS,
+          ...overrides,
+        },
+      };
+    });
+  }
+  const { default: plugin } = await import("./index.js");
+  const { realtimeTranscriptionProviders } = capturePluginRegistration({
+    id: "elevenlabs",
+    register: plugin.register,
+  });
+  return requireRegisteredProvider(realtimeTranscriptionProviders, "elevenlabs");
+}
 
 const committed = { message_type: "committed_transcript", text: "yes" };
 const timestamped = { message_type: "committed_transcript_with_timestamps", text: "yes" };
@@ -39,6 +75,7 @@ async function createSession(
   eventsByConnection: Record<string, unknown>[][],
   sessionOptions: Partial<RealtimeTranscriptionSessionCreateRequest> = {},
   initialEvent = { message_type: "session_started" },
+  sessionProvider: RealtimeTranscriptionProviderPlugin = provider,
 ) {
   const server = createServer();
   const wss = new WebSocketServer({ server, maxPayload: 1024 * 1024 });
@@ -58,7 +95,7 @@ async function createSession(
     }
   });
   const port = await listenOnLoopback(server);
-  const session = provider.createSession({
+  const session = sessionProvider.createSession({
     ...sessionOptions,
     providerConfig: {
       ...sessionOptions.providerConfig,
@@ -86,6 +123,117 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     savedKey.mockReset();
   });
 
+  it.each([
+    ["authored default", undefined, {}, "vad"],
+    ["blank authored override", undefined, { commitStrategy: " " }, "vad"],
+    ["explicit manual override", undefined, { commitStrategy: " MANUAL " }, "manual"],
+    ["alternate default", "manual", {}, "manual"],
+    ["blank alternate override", "manual", { commit_strategy: " " }, "manual"],
+    ["explicit VAD override", "manual", { commit_strategy: " VAD " }, "vad"],
+    [
+      "camel-case override precedence",
+      "manual",
+      { commitStrategy: "vad", commit_strategy: "manual" },
+      "vad",
+    ],
+  ] as const)(
+    "uses the %s in the registered URL and audio commits",
+    async (_name, generatedMode, providerConfig, commitStrategy) => {
+      const registered = await registeredProvider(
+        generatedMode ? { segmentation: { mode: generatedMode } } : undefined,
+      );
+      expect(registered.aliases).toEqual(["elevenlabs-realtime", "scribe-v2-realtime"]);
+      const { session, requests, chunks, apiKeys } = await createSession(
+        [],
+        { providerConfig },
+        undefined,
+        registered,
+      );
+      await session.connect();
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.pathname).toBe("/v1/speech-to-text/realtime");
+      expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+        model_id: "scribe_v2_realtime",
+        audio_format: "ulaw_8000",
+        commit_strategy: commitStrategy,
+        include_timestamps: "false",
+        include_language_detection: "false",
+      });
+      expect(apiKeys).toEqual(["fixture-value"]);
+      const frames = [Buffer.alloc(800, 0x20), Buffer.alloc(6399, 0xff), Buffer.alloc(1, 0xff)];
+      for (const frame of frames) {
+        session.sendAudio(frame);
+      }
+      session.close();
+      await vi.waitFor(() => expect(chunks).toHaveLength(frames.length + 1));
+      expect(chunks).toEqual([
+        ...frames.map((frame, index) => ({
+          message_type: "input_audio_chunk",
+          audio_base_64: frame.toString("base64"),
+          sample_rate: 8000,
+          commit: commitStrategy === "manual" && index === 2,
+        })),
+        {
+          message_type: "input_audio_chunk",
+          audio_base_64: "",
+          sample_rate: 8000,
+          commit: true,
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    [{}, "pcm_16000", 16000, 2, 0],
+    [{ audioFormat: "ulaw_8000" }, "ulaw_8000", 16000, 1, 0xff],
+    [{ sampleRate: 8000 }, "pcm_16000", 8000, 2, 0],
+    [{ audio_format: "ulaw_8000", sample_rate: "8000" }, "ulaw_8000", 8000, 1, 0xff],
+    [{ audioFormat: "  ", sampleRate: 0 }, "pcm_16000", 16000, 2, 0],
+  ] as const)(
+    "keeps audio overrides independent at the manual pause boundary for %j",
+    async (overrides, format, rate, width, silence) => {
+      // A test-only carrier makes hardcoded values visible. The phone relay still requires PCMU.
+      const registered = await registeredProvider({
+        inputAudio: { encoding: "pcm16", sampleRateHz: 16000, channels: 1 },
+      });
+      const { session, requests, chunks } = await createSession(
+        [],
+        { providerConfig: { ...overrides, commitStrategy: "manual" } },
+        undefined,
+        registered,
+      );
+      await session.connect();
+      expect(requests[0]?.searchParams.get("audio_format")).toBe(format);
+      const pause = rate * width * 0.8;
+      const frames = [
+        Buffer.alloc(80 * width, 0x20),
+        Buffer.alloc(pause - width, silence),
+        Buffer.alloc(width, silence),
+        Buffer.alloc(pause, silence),
+      ];
+      for (const frame of frames) {
+        session.sendAudio(frame);
+      }
+      session.close();
+      await vi.waitFor(() => expect(chunks).toHaveLength(frames.length + 1));
+      expect(chunks).toEqual([
+        ...frames.map((frame, index) => ({
+          message_type: "input_audio_chunk",
+          audio_base_64: frame.toString("base64"),
+          sample_rate: rate,
+          commit: index === 2,
+        })),
+        { message_type: "input_audio_chunk", audio_base_64: "", sample_rate: rate, commit: true },
+      ]);
+    },
+  );
+
+  it.each(["server-vad", "auto"])("rejects unsupported configured commit strategy %s", (value) => {
+    expect(() =>
+      provider.resolveConfig?.({ cfg: {}, rawConfig: { commitStrategy: value } }),
+    ).toThrow(`Invalid ElevenLabs realtime transcription commit strategy: ${value}`);
+  });
+
   it("closes the socket after delivering the final commit on shutdown", async () => {
     const onTranscript = vi.fn();
     const onClose = vi.fn();
@@ -103,6 +251,67 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     expect(onClose).toHaveBeenCalledOnce();
   });
 
+  it("drains the manual pause commit and its timestamp echo before the stop commit", async () => {
+    const onTranscript = vi.fn();
+    const { session, chunks, wss } = await createSession([], {
+      providerConfig: { commitStrategy: "manual" },
+      onTranscript,
+    });
+    await session.connect();
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.sendAudio(Buffer.alloc(6400, 0xff));
+    session.sendAudio(Buffer.alloc(800, 0x20));
+    session.close();
+    await vi.waitFor(() => expect(chunks.filter((chunk) => chunk.commit)).toHaveLength(2));
+    for (const socket of wss.clients) {
+      for (const event of [committed, timestamped, committedNo]) {
+        socket.send(JSON.stringify(event));
+      }
+    }
+    await vi.waitFor(() => expect(wss.clients.size).toBe(0));
+    expect(onTranscript.mock.calls).toEqual([["yes"], ["no"]]);
+  });
+
+  it.each([
+    {
+      name: "saved ID",
+      rawConfig: { modelId: "scribe_v3_live", model: "scribe_v2_realtime" },
+      requestedModel: undefined,
+      expected: "scribe_v3_live",
+    },
+    {
+      name: "requested ID",
+      rawConfig: { modelId: "scribe_v2_realtime", model: "scribe_v3_live" },
+      requestedModel: "scribe_v3_live",
+      expected: "scribe_v3_live",
+    },
+    {
+      name: "nested settings",
+      rawConfig: {
+        providers: { elevenlabs: { modelId: "scribe_v3_live" } },
+        model: "scribe_v2_realtime",
+      },
+      requestedModel: "scribe_v2_realtime",
+      expected: "scribe_v2_realtime",
+    },
+  ])(
+    "uses the $name selection on both connections",
+    async ({ rawConfig, requestedModel, expected }) => {
+      const registered = await registeredProvider();
+      const providerConfig = registered.resolveConfig?.({ cfg: {}, rawConfig, requestedModel });
+      const { session, requests } = await createSession(
+        [[], []],
+        { providerConfig },
+        undefined,
+        registered,
+      );
+      await session.connect();
+      await session.connect();
+      expect(requests.map((url) => url.searchParams.get("model_id"))).toEqual([expected, expected]);
+      expect(providerConfig?.model).toBe(expected);
+    },
+  );
+
   it("normalizes nested config and connects with the configured URL params", async () => {
     const elevenlabs = {
       apiKey: "eleven-key",
@@ -111,6 +320,10 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
       sample_rate: "8000",
       commit_strategy: "vad",
       language: "en",
+      vad_silence_threshold_secs: "0.3",
+      vad_threshold: "0.9",
+      min_speech_duration_ms: "50",
+      min_silence_duration_ms: "2000",
     };
     const providerConfig = provider.resolveConfig?.({
       cfg: {},
@@ -118,11 +331,15 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     });
     expect(providerConfig).toMatchObject({
       apiKey: "eleven-key",
-      modelId: undefined,
+      model: undefined,
       audioFormat: "ulaw_8000",
       sampleRate: 8000,
       commitStrategy: "vad",
       languageCode: "en",
+      vadSilenceThresholdSecs: 0.3,
+      vadThreshold: 0.9,
+      minSpeechDurationMs: 50,
+      minSilenceDurationMs: 2000,
     });
     const { session, requests } = await createSession([[]], {
       providerConfig: { ...providerConfig, modelId: "scribe_v2_realtime" },
@@ -135,6 +352,10 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     expect(requests[0]?.searchParams.get("audio_format")).toBe("ulaw_8000");
     expect(requests[0]?.searchParams.get("commit_strategy")).toBe("vad");
     expect(requests[0]?.searchParams.get("language_code")).toBe("en");
+    expect(requests[0]?.searchParams.get("vad_silence_threshold_secs")).toBe("0.3");
+    expect(requests[0]?.searchParams.get("vad_threshold")).toBe("0.9");
+    expect(requests[0]?.searchParams.get("min_speech_duration_ms")).toBe("50");
+    expect(requests[0]?.searchParams.get("min_silence_duration_ms")).toBe("2000");
   });
 
   it.each([
@@ -236,7 +457,6 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     savedKey.mockResolvedValue("saved-key");
 
     const readiness = { cfg: {}, providerConfig: { apiKey } };
-    // Unnamed, as a candidate of automatic selection, the saved key does not count.
     expect(await provider.isConfiguredAsync?.(readiness)).toBe(expected !== "saved-key");
     expect(await provider.isConfiguredAsync?.({ ...readiness, selectedExplicitly: true })).toBe(
       true,
@@ -244,7 +464,6 @@ describe("buildElevenLabsRealtimeTranscriptionProvider", () => {
     const { session, apiKeys } = await createSession([], { cfg: {}, providerConfig: { apiKey } });
     await session.connect();
     expect(apiKeys).toEqual([expected]);
-    // Only a provider with no other key asks the store, and only for its own API key.
     const lookup = { provider: "elevenlabs", cfg: {}, profileTypes: ["api_key"] };
     expect(savedKey.mock.calls).toEqual(expected === "saved-key" ? [[lookup], [lookup]] : []);
   });

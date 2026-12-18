@@ -361,6 +361,11 @@ honors the relay's retry delay. Other rooms and channels continue delivering.
 After three retries, OpenClaw warns that the room's history recovery is incomplete
 and keeps the connection available for live messages.
 
+Live messages share a bounded queue per Buzz account. When a burst fills the
+queue, OpenClaw rereads the excess messages from room history as capacity frees
+up. Running turns and the connection continue. The history-recovery limits above
+still apply.
+
 Use `groupPolicy: "allowlist"` with `groupAllowFrom` in manual configuration
 when only specific room members should be able to activate the agent.
 Each room can override `groupPolicy`, `groupAllowFrom`, or both. An omitted room

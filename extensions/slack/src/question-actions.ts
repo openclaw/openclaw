@@ -1,4 +1,3 @@
-// Slack-private ask_user button envelope and resolution feedback.
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
 import { SLACK_BUTTON_VALUE_MAX } from "./presentation.js";
 
@@ -39,13 +38,16 @@ export async function resolveSlackQuestionAction(params: {
   userId: string;
   respond: (text: string) => Promise<void>;
 }): Promise<void> {
-  let result: Awaited<ReturnType<typeof questionGatewayRuntime.resolveOption>>;
+  let result:
+    | Awaited<ReturnType<typeof questionGatewayRuntime.resolveOption>>
+    | { status: "denied" };
   try {
     result = await questionGatewayRuntime.resolveOption({
       cfg: params.cfg,
       questionId: params.action.questionId,
       optionIndex: params.action.optionIndex,
-      senderId: params.userId,
+      version: 2,
+      caller: { channelId: "slack", accountId: params.accountId, senderId: params.userId },
       clientDisplayName: `Slack question (${params.accountId})`,
     });
   } catch {
@@ -54,7 +56,11 @@ export async function resolveSlackQuestionAction(params: {
   }
   await params
     .respond(
-      result.status === "answered" ? "Answer submitted." : "This question was already answered.",
+      result.status === "answered"
+        ? "Answer submitted."
+        : result.status === "denied"
+          ? "Only the person who started this turn can answer this question."
+          : "This question was already answered.",
     )
     .catch(() => {});
 }

@@ -142,7 +142,6 @@ it(
                 clients.push(client);
               }
               const key = "agent:main:dashboard:access-" + role;
-              // Match the New Session UI contract: an unselected draft submits Standard.
               const created = await client.request<{ key: string }>("sessions.create", {
                 key,
                 agentId: "main",
@@ -170,9 +169,7 @@ it(
                   expect(await selected()).toBe(program);
                 } else {
                   const before = await selected();
-                  await expect(patch()).rejects.toThrow(
-                    "operator role cannot use this Access level",
-                  );
+                  await expect(patch()).rejects.toThrow("Your role doesn’t allow Daybreak");
                   expect(await selected()).toBe(before);
                   await expect(
                     client.request("sessions.create", {
@@ -180,7 +177,7 @@ it(
                       agentId: "main",
                       cyberAccessProgram: program,
                     }),
-                  ).rejects.toThrow("operator role cannot use this Access level");
+                  ).rejects.toThrow("Your role doesn’t allow Daybreak");
                 }
               }
               await client.request("sessions.patch", { key, cyberAccessProgram: "standard" });

@@ -22,7 +22,7 @@ scenario:
     - Function-shaped `web_search` is rejected as native Responses proof.
   docsRefs:
     - docs/tools/web.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - scripts/e2e/lib/openai-web-search-minimal/assertions.mjs

@@ -1,4 +1,3 @@
-// Sms tests cover outbound MMS media hosting behavior.
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -362,6 +361,21 @@ describe("SMS outbound hosted media", () => {
       expect(fileName.length).toBeLessThanOrEqual(20);
     },
   );
+
+  it("rejects long interior slash runs before serving hosted media promptly", async () => {
+    const response = createMockResponse();
+    const started = performance.now();
+    const handled = await tryHandleHostedSmsMediaRequest(
+      {
+        method: "GET",
+        url: `/internal${"/".repeat(100_000)}sms?__openclaw_mms_token_${"a".repeat(24)}=wrong`,
+      } as never,
+      response.res as never,
+    );
+    expect(performance.now() - started).toBeLessThan(1_000);
+    expect(handled).toBe(true);
+    expect(response.res.statusCode).toBe(404);
+  });
 
   it("rejects hosted media requests with the wrong token", async () => {
     const hostedUrl = await preparePhotoUrl();
@@ -1015,7 +1029,6 @@ describe("SMS inbound MMS materialization", () => {
             saveRemoteMedia: async (options: Parameters<typeof saveRemoteMediaForTest>[0]) =>
               await saveRemoteMediaForTest({
                 ...options,
-                // The guard resolves each hop before the stubbed transport runs.
                 lookupFn: async () => [{ address: "93.184.216.34", family: 4 }],
                 fetchImpl: async (input: RequestInfo | URL, init?: RequestInit) => {
                   hops.push({

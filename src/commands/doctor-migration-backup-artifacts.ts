@@ -20,7 +20,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { VERSION } from "../version.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 
-/** Record the producer's verified originals in the existing recovery inventory. */
 export function recordDoctorMigrationBackups(
   env: NodeJS.ProcessEnv,
   backupId: string,
@@ -65,9 +64,6 @@ export function recordDoctorMigrationBackups(
       };
     },
   );
-  // Inside an update this links the backups to the run whose outcome releases them.
-  // UPDATE_RUN_ID_ENV; spelled out so Doctor does not load the update control plane. Only a
-  // run still in progress owns these backups; a stale variable leaves them untagged.
   const candidateRunId = env.OPENCLAW_UPDATE_RUN_ID?.trim();
   let updateRunId: string | undefined;
   if (candidateRunId && UPDATE_RUN_ID_PATTERN.test(candidateRunId)) {
@@ -93,7 +89,6 @@ export function recordDoctorMigrationBackups(
   });
 }
 
-/** Incomplete backup manifests whose every target is a verified, unchanged database. */
 function* listCompletableDoctorMigrationBackups(
   env: NodeJS.ProcessEnv,
   verifiedDatabasePaths: readonly string[],
@@ -133,10 +128,6 @@ function* listCompletableDoctorMigrationBackups(
   }
 }
 
-/**
- * Read-only: whether `completeDoctorMigrationBackups` would record a completion for these
- * databases. Callers pass every candidate path; refusals found later only narrow the set.
- */
 export function checkDoctorMigrationBackupsPending(
   env: NodeJS.ProcessEnv,
   databasePaths: readonly string[],
@@ -149,7 +140,6 @@ export function checkDoctorMigrationBackupsPending(
     : "work";
 }
 
-/** Complete a committed version phase, or the full Doctor phase for undeclared migrations. */
 export function completeDoctorMigrationBackups(
   env: NodeJS.ProcessEnv,
   verifiedDatabasePaths: readonly string[],

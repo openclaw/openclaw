@@ -41,6 +41,7 @@ function projectPendingApproval(
   const presentation = approval.presentation;
   const common = {
     id: approval.id,
+    urlPath: approval.urlPath,
     ...(approval.canDecide !== undefined ? { canDecide: approval.canDecide } : {}),
     request: {
       command: presentation.kind === "exec" ? presentation.commandText : presentation.title,
@@ -63,6 +64,7 @@ function projectPendingApproval(
         nodeId: presentation.nodeId ?? null,
         warningText: presentation.warningText ?? null,
         streamProposal: presentation.streamProposal,
+        scope: presentation.scope ?? null,
       },
     };
   }
@@ -70,9 +72,11 @@ function projectPendingApproval(
     return {
       ...common,
       kind: "plugin",
+      request: { ...common.request, scope: presentation.scope ?? null },
       pluginTitle: presentation.title,
       pluginDescription: presentation.description,
       pluginDetail: presentation.detail,
+      pluginHasReviewEvidence: presentation.hasReviewEvidence === true,
       pluginSeverity: presentation.severity,
       pluginId: presentation.pluginId ?? null,
     };
@@ -156,7 +160,6 @@ function currentSessionApprovalReplay(
     : undefined;
 }
 
-/** Complete replay owns absence; terminal events cannot reappear from the global queue. */
 export function currentInlineSessionApproval(
   state: ApprovalReplayHost & { chatSessionApprovalQueue?: ExecApprovalRequest[] },
   agentId: string,
@@ -165,18 +168,42 @@ export function currentInlineSessionApproval(
 ): ExecApprovalRequest | null {
   const pendingReplay = chatHistoryRequests(state).pendingApprovalReplay;
   const isPending = (id: string) => pendingReplay?.events.get(id)?.phase !== "terminal";
+  const session = state.chatSessionApprovalQueue?.find((approval) => isPending(approval.id));
+  if (session) {
+    if (session.kind !== "exec") {
+      return session;
+    }
+    const live = globalQueue?.find(
+      (entry) =>
+        entry.kind === "exec" &&
+        entry.id === session.id &&
+        entry.createdAtMs === session.createdAtMs &&
+        (session.sourceSessionKey
+          ? approvalStreamMatchesSession(
+              session.sourceSessionKey,
+              entry.request.sessionKey ?? "",
+              entry.request.agentId ?? undefined,
+            )
+          : matchesConversation(entry.request)),
+    )?.request;
+    if (!live?.envKeys?.length && !live?.acceptsNote) {
+      return session;
+    }
+    return {
+      ...session,
+      request: { ...session.request, envKeys: live.envKeys, acceptsNote: live.acceptsNote },
+    };
+  }
+  if (currentSessionApprovalReplay(state, agentId)?.complete) {
+    return null;
+  }
   return (
-    state.chatSessionApprovalQueue?.find((approval) => isPending(approval.id)) ??
-    (currentSessionApprovalReplay(state, agentId)?.complete
-      ? null
-      : globalQueue?.find(
-          (approval) => isPending(approval.id) && matchesConversation(approval.request),
-        )) ??
-    null
+    globalQueue?.find(
+      (approval) => isPending(approval.id) && matchesConversation(approval.request),
+    ) ?? null
   );
 }
 
-/** A complete pending snapshot supersedes the global queue only for this pane's owner. */
 export function recordSessionApprovalReplay(
   state: ApprovalReplayHost,
   value: unknown,
@@ -315,7 +342,6 @@ function applyParticipantApprovalEvent(
   return true;
 }
 
-/** Only the initiating participant sees their notice; no full approval is fetched. */
 export function currentParticipantSessionApproval(
   state: ApprovalReplayHost & { connected?: boolean },
   agentId: string,

@@ -116,7 +116,6 @@ export function resolveQualificationAdmissionDescriptor(params: {
   workflowSha: string;
   runGh?: QualificationAdmissionGh;
 }): QualificationAdmissionDescriptor;
-/** Revalidate live authority for an already authenticated immutable receipt. */
 export function revalidateQualificationAdmissionAuthority(params: {
   descriptor: unknown;
   admission: QualificationAdmission;
@@ -133,7 +132,10 @@ export function verifyQualificationAdmission(params: {
   downloadArchive?: (args: string[]) => Uint8Array;
 }): QualificationAdmission;
 
-/** Authenticate the admission receipt for evidence acquisition, not admission. */
+export function verifyQualificationAdmissionWithCapabilities(
+  params: Parameters<typeof verifyQualificationAdmission>[0],
+): { receipt: QualificationAdmission; packageOnlySupported: boolean };
+
 export function qualificationAdmissionSupportingEvidence(
   params: Parameters<typeof verifyQualificationAdmission>[0],
 ): NonNullable<QualificationCoverage["exemptions"]>[number]["supportingEvidence"][];

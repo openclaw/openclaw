@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { describe, expect, it } from "vitest";
 import {
+  canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
   MEMORY_INDEX_PROVENANCE_VERSION,
   resolveConfiguredScopeHash,
@@ -59,6 +60,30 @@ const scope = (
 ) => resolveConfiguredScopeHash({ workspaceDir: "/tmp/workspace", extraPaths, multimodal });
 
 describe("memory reindex state", () => {
+  it("rebuilds an index only for a changed or previously unknown weight digest in the same settings", () => {
+    const provider = { id: "local", model: "https://models.example/model.gguf" };
+    const key = (weightsSha256?: string, dimensions = 768) =>
+      resolveMemoryIndexProviderIdentities({
+        provider: { ...provider, weightsSha256 },
+        cacheKeyData: { dimensions },
+      })[0]!.providerKey;
+    const first = "a".repeat(64);
+    const second = "b".repeat(64);
+    const compare = (published: string, current = key(second)) =>
+      identity({
+        provider,
+        providerKey: current,
+        meta: createMeta({ provider: provider.id, model: provider.model, providerKey: published }),
+      });
+    for (const old of [key(), key(first)]) {
+      expect(compare(old)).toMatchObject({ status: "mismatched", code: "embedding_weights" });
+    }
+    expect(compare(key(second))).toEqual({ status: "valid" });
+    expect(compare(key(first), key())).toMatchObject({ code: "embedding_weights" });
+    expect(compare(`${key()}:other`, key())).toMatchObject({ code: "provider_settings" });
+    expect(compare(key(first, 256))).toMatchObject({ code: "provider_settings" });
+  });
+
   it.each<[string, Partial<MemoryIndexMeta>, boolean]>([
     ["valid", {}, true],
     ["older chunking", { chunkingVersion: MEMORY_CHUNKING_VERSION - 1 }, true],
@@ -355,6 +380,23 @@ describe("memory reindex state", () => {
     });
   });
 
+  it("repairs known vector width drift only for the selected provider identity", () => {
+    const provider = { id: "openai", model: "mock-embed-v1", dimensions: 256 };
+    const meta = createMeta({ vectorDims: 1024 });
+    const mismatch = identity({ provider, meta });
+    expect(mismatch).toMatchObject({ status: "mismatched", code: "vector_dims" });
+    expect(canRepairIndexConfiguration(mismatch, meta)).toBe(true);
+    expect(identity({ provider, meta, hasIndexedChunks: false })).toEqual({ status: "valid" });
+    expect(identity({ provider, meta, providerKeyKnown: false })).toEqual({ status: "valid" });
+    const changed = identity({ provider, meta, providerKey: "other" });
+    expect(changed).toMatchObject({ code: "provider_settings" });
+    expect(canRepairIndexConfiguration(changed, meta)).toBe(false);
+    const missing = createMeta();
+    const unknown = identity({ provider, meta: missing, vectorReady: true });
+    expect(unknown).toMatchObject({ code: "vector_dims" });
+    expect(canRepairIndexConfiguration(unknown, missing)).toBe(false);
+  });
+
   it("does not mark identity dirty for vector dimensions before chunks exist", () => {
     expect(
       identity({
@@ -374,6 +416,29 @@ describe("memory reindex state", () => {
         meta: createMeta({ scopeHash: firstScopeHash }),
         configuredScopeHash: secondScopeHash,
       }),
+    ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
+  });
+
+  it("keeps the default scope and invalidates it only for opted-in exclusions", () => {
+    const base = {
+      workspaceDir: "/tmp/workspace",
+      extraPaths: [] as string[],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 20 * 1024 * 1024 },
+    };
+    const original = resolveConfiguredScopeHash(base);
+    expect(resolveConfiguredScopeHash({ ...base, excludePaths: [] })).toBe(original);
+    const excluded = resolveConfiguredScopeHash({
+      ...base,
+      excludePaths: ["memory/dreaming/**"],
+    });
+    expect(excluded).not.toBe(original);
+    expect(
+      resolveMemoryIndexIdentityState(
+        createIdentityParams({
+          meta: createMeta({ scopeHash: original }),
+          configuredScopeHash: excluded,
+        }),
+      ),
     ).toMatchObject({ status: "mismatched", code: "scope", owner: "configuration" });
   });
 

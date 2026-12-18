@@ -6,6 +6,7 @@ import { createMockIncomingRequest, createMockServerResponse } from "openclaw/pl
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as linePublicApi from "../extensions/line/api.js";
 import lineEntry from "../extensions/line/index.js";
+import * as questionOwner from "../src/agents/harness/gateway-question.js";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
@@ -27,7 +28,11 @@ const boundary = vi.hoisted(() => ({
   upsertPairing: vi.fn(async () => ({ code: "CODE", created: true })),
 }));
 
-vi.mock("../src/gateway/call.js", () => ({ callGateway: boundary.callGateway }));
+vi.mock("../src/agents/tools/in-process-gateway.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/agents/tools/in-process-gateway.js")>()),
+  getInProcessGatewayToolContext: () => ({ localEmbedded: false }),
+  bindAgentToolGatewayRequest: () => boundary.callGateway,
+}));
 vi.mock("openclaw/plugin-sdk/conversation-runtime", async () => ({
   resolvePairingIdLabel: (await import("../src/pairing/pairing-labels.js")).resolvePairingIdLabel,
   readChannelAllowFromStore: async (
@@ -53,8 +58,6 @@ vi.mock("../src/plugins/http-registry.js", async (importOriginal) => ({
   },
 }));
 
-// Keep the public plugin in Vitest's graph to intercept Gateway/store IO;
-// seed its actual runtime store below rather than using the bootstrap sidecar.
 const createEntryLoader: typeof createJiti = (...loaderArgs) =>
   new Proxy(createJiti(...loaderArgs), {
     apply(target, thisArg, args) {
@@ -67,6 +70,7 @@ const createEntryLoader: typeof createJiti = (...loaderArgs) =>
 
 const userId = "U0123456789abcdef0123456789abcdef";
 const questionId = "ask_0123456789abcdef0123456789abcdef";
+const sessionKey = `agent:main:line:direct:${userId}`;
 const secret = "line-question-test-secret"; // pragma: allowlist secret
 const tempDirs = createTempDirTracker();
 const runtimeStore = createPluginRuntimeStore<PluginRuntime>({
@@ -83,6 +87,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   runtimeStore.clearRuntime();
   closeOpenClawStateDatabaseForTest();
@@ -144,6 +149,7 @@ it.each(scenarios)(
       }
     };
     boundary.paired = testCase.paired ? [userId] : [];
+    const authorizeAnswer = vi.spyOn(questionOwner, "authorizePendingAgentQuestionChannelAnswer");
     let questionStatus = testCase.lookup === "terminal" ? "answered" : "pending";
     boundary.callGateway.mockImplementation(async ({ method }) => {
       boundary.trace.push(method);
@@ -154,6 +160,7 @@ it.each(scenarios)(
         }
         return {
           question: {
+            sessionKey,
             status: questionStatus,
             questions: [
               {
@@ -340,6 +347,14 @@ it.each(scenarios)(
       expect([...new Set(pushKeys)]).toEqual(pushes ? [expect.any(String)] : []);
       expect(boundary.upsertPairing).toHaveBeenCalledTimes(pairings);
       expect(runTurn).not.toHaveBeenCalled();
+      if (testCase.paired && testCase.lookup === "pending") {
+        expect(authorizeAnswer).toHaveBeenCalledWith({
+          cfg,
+          questionId,
+          sessionKey,
+          caller: { channelId: "line", accountId: "default", senderId: userId },
+        });
+      }
       if (writes) {
         expect(questionStatus).toBe("answered");
         expect(calls.at(-1)?.params).toEqual({

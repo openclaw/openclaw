@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
+import { createRouter, definePage, type RouteLocation } from "@openclaw/uirouter";
 import { createComponent, createEffect, createSignal, Show } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
@@ -225,7 +226,20 @@ it("loads artwork for rendered category cards and expands without per-card metad
       ? { items, categories: [{ slug: "web", label: "Web", icon: "globe", order: 1 }] }
       : requestResult(method),
   );
-  const { page } = await mountIcons(gateway, createResult(), "/plugins");
+  const context = createContext(gateway);
+  const router = createRouter({
+    routes: [definePage({ id: "plugins", path: "/plugins", component: () => ({}) })],
+  });
+  Object.assign(context, {
+    router,
+    navigate: (routeId: "plugins", location: RouteLocation) =>
+      void router.navigate(routeId, context, {}, location),
+  });
+  await router.navigate("plugins", context);
+  const { page } = await mountPage(
+    context,
+    createPluginsRouteData(gateway, createResult(), createPluginsRouteLocation("/plugins")),
+  );
   const cards = () => page.querySelectorAll(".plugin-catalog-card");
   const images = () => page.querySelectorAll(".plugin-catalog-card img");
   await waitForSolid(() => expect(cards().length).toBeGreaterThan(0));
@@ -238,6 +252,7 @@ it("loads artwork for rendered category cards and expands without per-card metad
       '[data-catalog-section="web"] .plugin-catalog-section__view-all',
     )!
     .click();
+  expect(router.getState().location.search).toBe("?category=web");
   await waitForSolid(() => expect(cards()).toHaveLength(items.length));
   await waitForSolid(() => expect(images()).toHaveLength(items.length));
   expect(request.mock.calls.map(([method]) => method)).not.toContain("plugins.catalog.get");

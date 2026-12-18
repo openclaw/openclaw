@@ -28,7 +28,7 @@ vi.mock("../../flows/search-setup.js", () => ({ listSearchProviderOptions: mocks
 vi.mock("../../web-search/runtime.js", () => ({
   runWebSearch: mocks.search,
   isWebSearchProviderConfigured: mocks.configured,
-  listConfiguredWebSearchProviders: mocks.available,
+  listWebSearchProviders: mocks.available,
   resolveWebSearchProviderId: mocks.selection,
 }));
 // mock-isolation: Provider status uses fixed metadata without loading the discovery registry.

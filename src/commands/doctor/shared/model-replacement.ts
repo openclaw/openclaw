@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 
-/** Invocation-only choices, never inferred from retiring alias names. */
 export type DoctorModelReplacement = {
   from: string;
   to: string;

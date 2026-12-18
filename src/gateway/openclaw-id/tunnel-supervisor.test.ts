@@ -94,6 +94,18 @@ describe("tunnel child supervisor", () => {
     );
   });
 
+  it("updates the routing hint from a home-relay state message", async () => {
+    const { supervisor } = setup("home-change");
+    supervisor.start();
+    await vi.waitFor(() =>
+      expect(supervisor.status()).toMatchObject({
+        state: "running",
+        relayUrl: "https://relay2.example.test/",
+        relayOnline: true,
+      }),
+    );
+  });
+
   it("reports a relay admission denial as its own status", async () => {
     const { supervisor } = setup("denied");
     supervisor.start();
@@ -102,6 +114,18 @@ describe("tunnel child supervisor", () => {
         state: "running",
         relayOnline: false,
         relayDenied: "not authorized",
+      }),
+    );
+  });
+
+  it("preserves a relay connection diagnostic across child IPC", async () => {
+    const { supervisor } = setup("relay-error");
+    supervisor.start();
+    await vi.waitFor(() =>
+      expect(supervisor.status()).toMatchObject({
+        state: "running",
+        relayOnline: false,
+        relayError: expect.stringContaining("relay_urls"),
       }),
     );
   });
@@ -128,7 +152,6 @@ describe("tunnel child supervisor", () => {
   it("restarts a crashing child with growing backoff and reports crash looping", async () => {
     const { supervisor, statuses, starts } = setup("crash");
     supervisor.start();
-    // A child start marker precedes its exit; wait for the supervisor's completed backoff.
     await vi.waitFor(
       () =>
         expect(
@@ -157,7 +180,6 @@ describe("tunnel child supervisor", () => {
     const { supervisor, starts, statuses } = setup("rss", { maxRssBytes: 1024 * 1024 * 1024 });
     supervisor.start();
     await vi.waitFor(() => expect(starts()).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
-    // A recycle is planned: it restarts at once and never counts as a crash.
     expect(statuses.find((status) => status.state === "backoff")).toMatchObject({
       retryInMs: 0,
       crashLooping: false,
@@ -189,7 +211,6 @@ describe("tunnel child supervisor", () => {
     const { supervisor, starts } = setup("unavailable-until", { unavailableRetryMs: 100 });
     supervisor.start();
     await vi.waitFor(() => expect(supervisor.status().state).toBe("unavailable"));
-    // Observe the second probe's result, not just its process-start marker.
     await vi.waitFor(
       () => {
         expect(starts()).toBeGreaterThanOrEqual(2);

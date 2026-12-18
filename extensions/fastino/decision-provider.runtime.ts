@@ -66,7 +66,6 @@ export async function evaluateFastinoDecision(
     endpointPath: "systemone",
     body: JSON.stringify({
       model: context.model.id,
-      // A JSON string remains evidence, not native media instructions or remote image URLs.
       state: batch.state.type === "text" ? batch.state.text : JSON.stringify(batch.state.value),
       questions,
       store: false,
@@ -84,8 +83,6 @@ export async function evaluateFastinoDecision(
             : answer,
         ]),
       );
-      // GLiDE's score is argmax; expected_level is the fractional rubric position.
-      // Never derive it from rounded probabilities or silently substitute the integer.
       const result = decodeSystemOneResponse(batch, { ...payload, answers });
       return validateDecisionResultV2(batch, result) ? { status: "ok", result } : invalid;
     },

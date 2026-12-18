@@ -154,6 +154,16 @@ function submit() {
   document.querySelector<HTMLButtonElement>('openclaw-modal-dialog button[type="submit"]')!.click();
 }
 
+it("explains why moving a local session without a workspace is unavailable", async () => {
+  const { run, request, state } = fixture({ ...localRow(), worktree: undefined });
+  await run();
+  expect(state.lastError).toBe(
+    "To move to a device, this session needs its own Git worktree or a repository workspace.",
+  );
+  expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
 it.each(["dispatch", "move"] as const)(
   "permits %s to required profile defaults, not an override",
   async (mode) => {
@@ -166,8 +176,10 @@ it.each(["dispatch", "move"] as const)(
     expect(
       document.querySelector<HTMLButtonElement>('[data-value="device:runner"]')!.disabled,
     ).toBe(true);
-    expect(document.querySelector<HTMLButtonElement>('[data-value="cloud:other"]')!.disabled).toBe(
-      true,
+    const otherProfile = document.querySelector<HTMLButtonElement>('[data-value="cloud:other"]')!;
+    expect(otherProfile.disabled).toBe(true);
+    expect(otherProfile.textContent).toContain(
+      "This Gateway only allows the required cloud profile with its default device settings.",
     );
     const gateway = document.querySelector<HTMLButtonElement>('[data-value="gateway"]');
     if (mode === "move") {

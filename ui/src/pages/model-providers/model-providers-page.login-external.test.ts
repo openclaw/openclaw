@@ -3,11 +3,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway.ts";
-import { loginOption } from "../../test-helpers/model-providers.ts";
+import { click, loginOption, profile } from "../../test-helpers/model-providers.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   chooseLogin,
   loginHarness,
+  museCodeCapability,
   openPicker,
   selectProvider,
 } from "./model-providers-page.login.test-support.ts";
@@ -15,6 +16,8 @@ import {
   appendPage,
   clickLoginChoice,
   createAuthStatus,
+  expandProvider,
+  startSelectedLogin,
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
 
@@ -25,6 +28,80 @@ afterEach(() => {
 });
 
 describe("Models provider login", () => {
+  it("keeps account sign-in separate from replacing another account’s key", async () => {
+    const { context, request } = loginHarness({
+      providers: createAuthStatus([
+        {
+          provider: "example",
+          profiles: [
+            profile("example:key", {
+              type: "api_key",
+              status: "static",
+              source: "config",
+              configuredForProvider: true,
+              displayName: "Studio",
+            }),
+            profile("example:work", {
+              status: "expired",
+              reasonCode: "refresh_failed",
+              displayName: "Work",
+            }),
+          ],
+        },
+      ]).providers,
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const row = await expandProvider(page, "example");
+    click(row, "[data-models-sign-in-again]");
+    await page.updateComplete;
+    const picker = page.querySelector(".model-provider-login")!;
+    expect(
+      [...picker.querySelectorAll(".model-provider-login__methods strong")].map(
+        (item) => item.textContent,
+      ),
+    ).toEqual(["Example browser sign-in"]);
+    expect(picker.textContent).toContain("Sign in again as Work");
+    click(picker, ".oc-dialog__close");
+    await page.updateComplete;
+
+    click(row, "[data-models-connect-provider]");
+    await page.updateComplete;
+    click(page, "[data-models-login-api-key]");
+    await page.updateComplete;
+    expect(page.querySelector("[data-models-key-dialog]")?.textContent).toContain(
+      "Replace the API key for Studio",
+    );
+    page.view.props.onAddProviderKeyChange("synthetic-replacement");
+    await page.updateComplete;
+    click(page, "[data-models-key-dialog] button.primary");
+    await waitForSolid(() =>
+      expect(request).toHaveBeenCalledWith("models.authSetApiKey", {
+        provider: "example",
+        agentId: "writer",
+        apiKey: "synthetic-replacement",
+      }),
+    );
+  });
+
+  it("warns before replacing a provider settings key through Add account", async () => {
+    const { context } = loginHarness({
+      providers: createAuthStatus([
+        { provider: "example", apiKey: { source: "config" }, profiles: [] },
+      ]).providers,
+    });
+    const page = appendPage(context);
+    await openPicker(page);
+    const row = await expandProvider(page, "example");
+    click(row, "[data-models-connect-provider]");
+    await page.updateComplete;
+    click(page, "[data-models-login-api-key]");
+    await page.updateComplete;
+    expect(page.querySelector("[data-models-key-dialog] button.primary")?.textContent?.trim()).toBe(
+      "Replace API key",
+    );
+  });
+
   it("connects either member of a combined provider card through its own auth owner", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, cancel } = loginHarness({
@@ -120,7 +197,7 @@ describe("Models provider login", () => {
       ];
       await waitForSolid(() =>
         expect(keys().map((button) => button.querySelector("strong")?.textContent)).toEqual([
-          "OpenCode API key",
+          "OpenCode Zen API key",
           "OpenCode Go API key",
         ]),
       );
@@ -182,52 +259,106 @@ describe("Models provider login", () => {
     }
   });
 
-  it.each([true, false])(
-    "settles a sign-in the Gateway lost on a closed socket by its saved account (saved: %s)",
-    async (accountSaved) => {
-      vi.spyOn(window, "open").mockReturnValue(null);
-      const { context, request, cancel, publishPhase, snapshot } = loginHarness();
-      snapshot.hello!.auth!.recoveryScope = "provider-sign-in-recovery";
-      const originalRequest = request.getMockImplementation()!;
-      const page = appendPage(context);
-      try {
-        await chooseLogin(page, "Example browser sign-in");
-        await waitForSolid(() =>
-          expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
-        );
-        // The callback finished while the socket was down; its reply and session are gone.
-        request.mockImplementation(async (method, ...args) => {
-          if (method === "wizard.next") {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "wizard not found",
-              details: { code: "WIZARD_NOT_FOUND" },
-            });
-          }
-          return method === "models.authStatus" && accountSaved
-            ? createAuthStatus([
-                {
-                  provider: "example",
-                  profiles: [{ profileId: "example:default", type: "oauth", status: "ok" }],
-                },
-              ])
-            : originalRequest(method, ...args);
-        });
-        publishPhase("reconnecting");
-        publishPhase("connected");
-        await waitForSolid(() =>
-          expect(
-            accountSaved
-              ? page.querySelector(".model-setup-wizard--done")
-              : document.body.textContent?.includes("This sign-in session ended."),
-          ).toBeTruthy(),
-        );
-      } finally {
-        cancel.resolve({ status: "cancelled" });
-        unmountPage(page);
-      }
+  it("says the sign-in ended, not that it succeeded, when the Gateway no longer has the lost result", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { context, request, cancel, publishPhase, snapshot } = loginHarness();
+    snapshot.hello!.auth!.recoveryScope = "provider-sign-in-recovery";
+    const originalRequest = request.getMockImplementation()!;
+    const page = appendPage(context);
+    try {
+      await chooseLogin(page, "Example browser sign-in");
+      await waitForSolid(() =>
+        expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
+      );
+      request.mockImplementation(async (method, ...args) => {
+        if (method === "wizard.next") {
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "wizard not found",
+            details: { code: "WIZARD_NOT_FOUND" },
+          });
+        }
+        return method === "models.authStatus"
+          ? createAuthStatus([
+              {
+                provider: "example",
+                profiles: [{ profileId: "example:default", type: "oauth", status: "ok" }],
+              },
+            ])
+          : originalRequest(method, ...args);
+      });
+      publishPhase("reconnecting");
+      publishPhase("connected");
+      await waitForSolid(() =>
+        expect(document.body.textContent).toContain("This sign-in session ended."),
+      );
+      expect(page.querySelector(".model-setup-wizard--done")).toBeNull();
+    } finally {
+      cancel.resolve({ status: "cancelled" });
+      unmountPage(page);
+    }
+  });
+
+  it.each([
+    {
+      name: "a failure after the account was saved",
+      capability: undefined,
+      login: "Example browser sign-in",
+      reply: {
+        done: true,
+        status: "error",
+        error:
+          "Your sign-in was saved, but the connection update could not be confirmed. Close this dialog and reopen Models to check it.",
+      },
     },
-  );
+    {
+      name: "a setup sign-in that selected a model for an agent without one",
+      capability: museCodeCapability(),
+      login: "Muse Code",
+      reply: {
+        done: true,
+        status: "done",
+        modelActivation: { modelRef: "meta/muse-spark-1.3", modelName: "Muse Spark 1.3" },
+      },
+    },
+  ] as const)("shows the terminal result the Gateway kept for a lost reply: $name", async (row) => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    const { context, request, cancel, publishPhase, snapshot } = loginHarness(
+      row.capability ? { capabilities: [row.capability] } : {},
+    );
+    snapshot.hello!.auth!.recoveryScope = "provider-sign-in-recovery";
+    const originalRequest = request.getMockImplementation()!;
+    const page = appendPage(context);
+    const text = (selector: string) => page.querySelector(selector)?.textContent?.trim();
+    try {
+      if (row.capability) {
+        await openPicker(page);
+        await selectProvider(page, "meta");
+        await startSelectedLogin(page, row.login);
+      } else {
+        await chooseLogin(page, row.login);
+      }
+      await waitForSolid(() =>
+        expect(page.querySelector("input[name=wizard-text]")).not.toBeNull(),
+      );
+      request.mockImplementation(async (method, ...args) =>
+        method === "wizard.next" ? row.reply : originalRequest(method, ...args),
+      );
+      publishPhase("reconnecting");
+      publishPhase("connected");
+      if (row.reply.status === "error") {
+        await waitForSolid(() => expect(document.body.textContent).toContain(row.reply.error));
+        expect(page.querySelector(".model-setup-wizard--done")).toBeNull();
+      } else {
+        await waitForSolid(() =>
+          expect(text("[data-login-start-chat]")).toBe("Start a new chat with Muse Spark 1.3"),
+        );
+      }
+    } finally {
+      cancel.resolve({ status: "cancelled" });
+      unmountPage(page);
+    }
+  });
 
   it("keeps the browser sign-in link visible while its automatic callback read is held", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
@@ -326,9 +457,7 @@ describe("Models provider login", () => {
       await waitForSolid(
         () => {
           expect(page.querySelector(".wizard-sign-in--paste")).not.toBeNull();
-          // Nothing was pasted, so the second read is the automatic one that sees a callback.
           expect(request.mock.calls.filter(([method]) => method === "wizard.next")).toHaveLength(2);
-          // The runner reads once a second.
         },
         { timeout: 3000 },
       );
@@ -356,7 +485,6 @@ describe("Models provider login", () => {
             done: false,
             status: "running",
             step,
-            // The Gateway names the reason only in its reply to the rejected answer.
             ...((params as { answer?: unknown } | undefined)?.answer ? { error: reason } : {}),
           }
         : originalRequest(method),
@@ -374,7 +502,6 @@ describe("Models provider login", () => {
         expect(page.querySelector("[role=alert]")?.textContent, "answer reply").toBe(reason),
       );
       const afterAnswer = reads();
-      // The once-a-second callback read returns the same step without the reason.
       await waitForSolid(() => expect(reads()).toBeGreaterThan(afterAnswer), { timeout: 3000 });
       await waitForSolid(() =>
         expect(page.querySelector("[role=alert]")?.textContent, "after callback read").toBe(reason),

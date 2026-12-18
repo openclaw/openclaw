@@ -1,14 +1,3 @@
-/**
- * Actor creation/release over 10,000 synthetic session identities. No SQL or
- * workspace reads occur in this owner. Measure timing and allocation separately:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-actor-creation-measure.mjs \
- *   --kind file --mode timing [--owner src/config/sessions/session-actor-executor.baseline.ts]
- * Repeat five alternating baseline/candidate pairs plus identical-source controls.
- * Baseline modules may be preserved alongside originals to retain relative imports.
- * Acceptance: mutation isolation, lower CPU/allocation, no material latency loss
- * beyond identical-source spread. This measures the shared admission owner, not SQL,
- * transport, or whole-Gateway turn latency; use the census preload for flow counts.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -17,7 +6,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -74,12 +63,7 @@ global.gc?.();
 await setImmediate();
 const inspector = new Session();
 if (values.mode === "allocation") {
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 4096);
 }
 const pauses = [];
 const observer = new PerformanceObserver((list) => pauses.push(...list.getEntries()));

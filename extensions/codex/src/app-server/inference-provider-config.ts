@@ -1,3 +1,4 @@
+import { isRouteBaseUrl } from "./inference-cache-route.js";
 import type { CodexInferenceProxy } from "./inference-proxy.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
 
@@ -9,7 +10,6 @@ export type CodexThreadFingerprintInference = {
   inferenceProviderRoutes?: ReadonlyMap<string, InferenceRouteIdentity>;
 };
 
-/** Hash owned route configuration, not the process-local relay address and capability token. */
 export function resolveCodexThreadFingerprintConfig(
   config: JsonObject,
   inference?: CodexThreadFingerprintInference,
@@ -20,7 +20,7 @@ export function resolveCodexThreadFingerprintConfig(
   let normalized = config;
   for (const provider of configuredProviders(config)) {
     const route = inference.inferenceProviderRoutes?.get(provider) ?? inference.inferenceRoute;
-    if (route && readProviderBaseUrl(config, provider) === route.baseUrl) {
+    if (route && isRouteBaseUrl(readProviderBaseUrl(config, provider), route.baseUrl)) {
       normalized = withProviderBaseUrl(normalized, provider, route.configurationIdentity);
     }
   }
@@ -108,7 +108,6 @@ export function withProviderBaseUrl(
   const providerKey = `model_providers.${provider}`;
   const baseUrlKey = `${providerKey}.base_url`;
   const flat = config?.[providerKey];
-  // A sparse native table overlay changes only this URL; native still owns auth and headers.
   return {
     ...config,
     model_providers: {

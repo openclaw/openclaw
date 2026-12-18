@@ -42,6 +42,11 @@ function expectRequest(model: string, body: Record<string, unknown>) {
   expect(request.body).toEqual({ prompt, ...body });
 }
 
+it("advertises WAV output for MiniMax Music 2.6", () => {
+  const formats = buildFalMusicGenerationProvider().capabilities.generate?.supportedFormatsByModel;
+  expect(formats?.["fal-ai/minimax-music/v2.6"]).toContain("wav");
+});
+
 it("submits MiniMax music through fal and downloads the generated track", async () => {
   mockAudio(
     { audio: { url: audioUrl, content_type: "audio/mpeg", file_name: "out.mp3" } },

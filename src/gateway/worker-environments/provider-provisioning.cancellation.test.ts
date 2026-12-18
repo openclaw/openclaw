@@ -161,7 +161,6 @@ describe("worker provisioning cancellation ownership", () => {
       }
       expect(events).toEqual(["bootstrap", "child-closed", "destroy"]);
       expect(destroy).toHaveBeenCalledOnce();
-      // Explicit Stop owns the first durable intent; bootstrap failure cannot replace it.
       expect(support.testState.store.get(record.environmentId)).toMatchObject({
         state: "destroyed",
         leaseId: record.leaseId,

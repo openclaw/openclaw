@@ -314,7 +314,6 @@ describe("placement standing grants", () => {
   it("keeps the prepared grant across writes that leave its authority rows unchanged", async () => {
     const { binding, runtime, database, databaseOptions, updatePlacement, revokeApproval } =
       await createPlacementFixture();
-    // The cursor outlives both the schema commit and the following rollback.
     const rows = database.db.prepare("SELECT 1 UNION ALL SELECT 2").iterate();
     rows.next();
     try {
@@ -324,9 +323,10 @@ describe("placement standing grants", () => {
       rows.return?.();
     }
     expect((await runtime.consumeAsync(binding)).outcome).toBe("consumed");
-    await insertOperatorApproval({ approval: approval("approval-unrelated"), databaseOptions });
+    const otherApprovalId = "approval-2674";
+    await insertOperatorApproval({ approval: approval(otherApprovalId), databaseOptions });
     await resolveOperatorApproval({
-      id: "approval-unrelated",
+      id: otherApprovalId,
       decision: "deny",
       resolver: { kind: "device", id: "reviewer-1" },
       nowMs: NOW_MS + 1_000,
@@ -645,11 +645,9 @@ describe("placement standing grants", () => {
       await expect(movedLaunch).resolves.toMatchObject({ ok: false, code: "DENIED" });
       const { record: staleApproval, pending: staleLaunch } = await requestApproval();
       placementAuthorityActive = false;
-      // Resolution records the verdict without re-checking the requesting run.
       expect(await manager.resolve(staleApproval.id, "allow-always")).toBe(true);
       await expect(staleLaunch).resolves.toMatchObject({ ok: false, code: "DENIED" });
 
-      // A later request must not reuse the retained grant through a closed owner.
       const { record: closedApproval, pending: closedLaunch } = await requestApproval();
       expect(closedApproval.request.allowedDecisions).not.toContain("allow-always");
       expect(closedApproval.request.placementGrant).toBeNull();

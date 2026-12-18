@@ -55,7 +55,6 @@ vi.mock("../agents/embedded-agent.js", () => ({ runEmbeddedAgent: vi.fn() }));
 vi.mock("./system-agent.js", () => ({ runSystemAgent: vi.fn() }));
 vi.mock("../cli/one-shot-exit.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli/one-shot-exit.js")>()),
-  // A real one-shot exit would end the test worker.
   requestExitAfterOneShotOutput: vi.fn(() => true),
 }));
 vi.mock("./setup-apply.js", async (importOriginal) => ({
@@ -216,7 +215,6 @@ it.each(
     if (scenario === "utility-only") {
       delete defaults.model;
     }
-    // An existing agent's override must not qualify the candidate's inherited route.
     existingAgent.model = "fixture/existing-agent-model";
     await saveConfig(config);
     await activate();
@@ -330,7 +328,6 @@ it("keeps a staged replacement credential authoritative after provider normaliza
   await saveConfig(sourceConfig);
   await activate();
   const snapshot = await readSnapshot();
-  // Same-route credential repair: the unsaved candidate, not disk, owns the new key.
   const candidate = cloneConfigWithResolutionFacts(snapshot.runtimeConfig);
   const provider = candidate.models?.providers?.[providerKey];
   assert(provider);
@@ -376,7 +373,6 @@ it.each([
       });
     }
     const runEmbeddedAgent = vi.fn<typeof runEmbeddedAgentOwner>(async (params) => {
-      // Honor the probe's fallback policy at the real credential resolver boundary.
       const store = ensureAuthProfileStore(params.agentDir);
       expect(params.allowAuthProfileFallback).toBe(false);
       const auth = await directAuth(
@@ -501,7 +497,6 @@ it.each([
     if (field === "inactive runtime") {
       candidate = snapshot.runtimeConfig;
     }
-    // A fresh read not activated yet cannot reuse the old owner's credentials.
     const route = await configuredRoute(snapshot, candidate);
     expect(route.runConfig.agents?.defaults?.maxConcurrent).toBeGreaterThan(0);
     expect(
@@ -511,7 +506,6 @@ it.each([
   },
 );
 
-/** A probe that succeeds only when the route carries the provider's resolved SecretRef key. */
 const probeWithSecretRefKey: typeof runEmbeddedAgentOwner = async (params) => {
   const auth = await directAuth({ runConfig: params.config, agentDir: params.agentDir });
   expect(looksLikeSecretSentinel(auth.apiKey ?? "")).toBe(true);
@@ -533,7 +527,6 @@ it.each(["only the provider key", "an unrelated broken skill key"])(
       } as OpenClawConfig["skills"];
       await saveConfig(cfg);
     }
-    // A standalone command starts without any published runtime.
     clearSecretsRuntimeSnapshot();
     vi.mocked(runEmbeddedAgentOwner).mockImplementation(probeWithSecretRefKey);
     const runtime = createNonExitingRuntime();
@@ -578,14 +571,12 @@ it("approved setup's live check uses the published SecretRef key", async () => {
   ).rejects.toThrow("setup apply reached");
   const route = vi.mocked(applySystemAgentSetup).mock.calls[0]?.[0].expectedInferenceRoute;
   expect(route?.route?.modelLabel).toBe("fixture/test-model");
-  // The verified route projection keeps the reference, never resolved key bytes.
   expect(JSON.stringify(route)).not.toContain(key);
 });
 
 it("standalone setup keeps a plain provider key working beside a fail-closed Gateway ref", async () => {
   const cfg = (await readSnapshot()).sourceConfig;
   cfg.models!.providers!.fixture!.apiKey = key;
-  // Only the Gateway service environment resolves this token; preparing it fails closed here.
   cfg.gateway = {
     mode: "local",
     auth: { mode: "token", token: { source: "env", provider: "default", id: "ABSENT_GW_TOKEN" } },

@@ -1,4 +1,3 @@
-/** Playwright-backed browser helpers loaded as one optional runtime object. */
 import * as session from "./pw-session.js";
 import * as activity from "./pw-tools-core.activity.js";
 import * as downloads from "./pw-tools-core.downloads.js";
@@ -21,6 +20,7 @@ export const pwAi = {
   focusPageByTargetIdViaPlaywright: session.focusPageByTargetIdViaPlaywright,
   getObservedBrowserStateViaPlaywright: session.getObservedBrowserStateViaPlaywright,
   getDocumentIdentitiesViaPlaywright: session.getDocumentIdentitiesViaPlaywright,
+  getCurrentHistoryUrlViaPlaywright: session.getCurrentHistoryUrlViaPlaywright,
   getPageForTargetId: session.getPageForTargetId,
   hasCachedPlaywrightBrowserConnection: session.hasCachedPlaywrightBrowserConnection,
   listPagesViaPlaywright: session.listPagesViaPlaywright,

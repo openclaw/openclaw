@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, afterEach, assert, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { runWithAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { replaceSessionEntry } from "../../../config/sessions/session-accessor.entry.js";
 import { SessionWorkStartInvalidatedError } from "../../../config/sessions/work-start-error.js";
@@ -15,8 +16,14 @@ import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-ca
 import type { AnyAgentTool } from "../../agent-tools.types.js";
 import { markCodeModePermissionChangeResult } from "../../code-mode-permission-change.js";
 import { prepareCoreToolPolicy } from "../../prepared-tool-surface.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
+import {
+  createToolSearchCatalogRef,
+  registerHeadlessToolSearchCatalog,
+} from "../../tool-search-catalog.js";
+import { createToolSearchTools } from "../../tool-search.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { getHoisted, resetEmbeddedAttemptHarness } from "./attempt-spawn-workspace.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
@@ -130,7 +137,6 @@ it.each(["completion", "permission change"] as const)(
       await run.settle(fixture.result);
       return { signal, reasonAtAbort, run: new WeakRef(run) };
     })();
-    // Error matchers can materialize the lazy stack and hide the retained caller.
     await expectCollected(retained.run);
     expect(retained.signal.aborted).toBe(true);
     expect(retained.signal.reason).toBe(retained.reasonAtAbort);
@@ -177,7 +183,6 @@ it.each(
       execute,
     };
     let pending: ReturnType<AnyAgentTool["execute"]> | undefined;
-    // Built-ins must use the factory-forwarded callback, not the catalog hook path.
     codingTools.mockImplementation((options) =>
       surface === "built-in"
         ? [
@@ -268,7 +273,6 @@ it.each([
     options?.onWebSearchConfiguration?.(scenario.configured === true);
     return [];
   });
-  // Invoke the real callback after dashboard metadata preparation, without a Gateway projection.
   await using fixture = await createFixture({
     config,
     runId: "search-guidance",
@@ -307,7 +311,6 @@ it.each([
     expect(catalog.emptyExplicitToolAllowlistError).toBeNull();
     expect(catalog.toolSearchRunPlan.liveAllowedToolNames.has("web_search")).toBe(false);
   }
-  // A disabled factory never reports configuration, so rebuild must clear the old fact.
   codingTools.mockImplementation(() => []);
   attempt.toolOverrides = { webSearch: false };
   await result.refreshPermissionMode(null, () => {});
@@ -348,7 +351,6 @@ it.each(["full", null] as const)(
         participationCeiling,
       }),
     );
-    // An active explicit mode must not replace the saved default overrides on reset.
     fixture.attempt.execOverrides = { mode: "full" };
     await fixture.result.refreshPermissionMode(mode, () => {});
     const options = codingTools.mock.calls.at(-1)?.[0];
@@ -369,4 +371,50 @@ it("keeps owner default permission refresh unrestricted", async () => {
   assert(options);
   expect(options.sessionPermissionPolicy).toBeUndefined();
   expect(prepareCoreToolPolicy(options).readOnly).toBe(false);
+});
+
+it("preserves one logical Knowledge call across dispatch redelivery and reused provider IDs", async () => {
+  await using fixture = await createFixture();
+  const binding = codingTools.mock.calls[0]?.[0]?.toolBindings?.knowledge_remember;
+  const deliveries: Array<{ execution: string; key: unknown }> = [];
+  const catalogRef = createToolSearchCatalogRef();
+  const target = createStubTool("knowledge_remember");
+  target.execute = async (execution) => {
+    deliveries.push({
+      execution,
+      key: typeof binding === "function" ? binding(execution) : execution,
+    });
+    return { content: [], details: {} };
+  };
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [target] });
+  const dispatch = createToolSearchTools({
+    catalogRef,
+    config: { tools: { toolSearch: true } },
+  }).find((tool) => tool.name === "dispatch_action");
+  assert(dispatch);
+  const call = {
+    type: "toolCall" as const,
+    id: "reused_0",
+    name: dispatch.name,
+    arguments: { id: target.name, args: {} },
+  };
+  const deliver = (turnId: string) =>
+    runWithAgentToolExecutionContext(
+      {
+        assistantMessage: makeAgentAssistantMessage({
+          content: [call],
+          turnId,
+          stopReason: "toolUse",
+        }),
+        toolCall: call,
+      },
+      () => dispatch.execute(call.id, call.arguments),
+    );
+  await deliver(fixture.attempt.runId);
+  await deliver(fixture.attempt.runId);
+  await deliver("next");
+  expect(deliveries).toHaveLength(3);
+  expect(deliveries[1]!.execution).not.toBe(deliveries[0]!.execution);
+  expect(deliveries[1]!.key).toBe(deliveries[0]!.key);
+  expect(deliveries[2]!.key).not.toBe(deliveries[0]!.key);
 });

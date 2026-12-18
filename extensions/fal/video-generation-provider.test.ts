@@ -20,6 +20,8 @@ const queueSubmission = {
 const videoUrl = "https://fal.run/files/video.mp4";
 const rawVideoUrl = "https://fal.run/files/raw-output.mp4";
 const referenceModel = "bytedance/seedance-2.0/fast/reference-to-video";
+const heygenImageError =
+  "HeyGen Video Agent does not support reference images. Remove the image or choose a video model that supports images.";
 const mediaCap = { agents: { defaults: { mediaMaxMb: 0.000001 } } };
 const references = (kind: string, count: number) =>
   Array.from({ length: count }, (_, index) => ({ url: `https://example.com/${kind}-${index}` }));
@@ -44,7 +46,139 @@ async function expectRejected(request: Partial<VideoGenerationRequest>, message:
   await expect(generateVideo(request)).rejects.toThrow(message);
 }
 
+function runtimeWithProvider(provider: ReturnType<typeof buildFalVideoGenerationProvider>) {
+  return {
+    getProvider: (id: string | undefined) => (id === provider.id ? provider : undefined),
+    listProviders: () => [provider],
+    getProviderEnvVars: () => [],
+    log: { debug: vi.fn(), warn: vi.fn() },
+  };
+}
+
 describe("fal video generation provider", () => {
+  it.each(["fal-ai/minimax/video-01-live", "fal-ai/heygen/v2/video-agent"])(
+    "lists prompt controls and honors reference-image support for %s",
+    async (model) => {
+      const provider = buildFalVideoGenerationProvider();
+      expect(provider.catalogByModel?.[model]?.capabilities).toEqual({
+        generate: {
+          maxVideos: 1,
+          supportsResolution: false,
+          supportsAspectRatio: false,
+          supportsSize: false,
+          supportsAudio: false,
+        },
+      });
+
+      mockCompletedFalVideoJob();
+      const image = "https://example.com/frame.png";
+      const generation = generateRuntimeVideo(
+        {
+          cfg: { agents: { defaults: { mediaModels: { video: `fal/${model}` } } } },
+          modelOverride: `fal/${model}`,
+          prompt: "Animate this",
+          inputImages: [{ url: image }],
+        },
+        runtimeWithProvider(provider),
+      );
+      if (model === "fal-ai/heygen/v2/video-agent") {
+        await expect(generation).rejects.toMatchObject({ message: heygenImageError });
+        expect(fetchGuardMock).not.toHaveBeenCalled();
+        return;
+      }
+      await generation;
+      expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${model}`);
+      expect(getSubmitBody()).toEqual({ prompt: "Animate this", image_url: image });
+    },
+  );
+
+  it("keeps MiniMax Live untagged images distinct from explicit frame roles", async () => {
+    await expect(
+      generateRuntimeVideo(
+        {
+          cfg: {},
+          modelOverride: "fal/fal-ai/minimax/video-01-live",
+          prompt: "Animate this",
+          inputImages: [{ url: "https://example.com/frame.png", role: "first_frame" }],
+        },
+        runtimeWithProvider(buildFalVideoGenerationProvider()),
+      ),
+    ).rejects.toThrow(/does not support image role first_frame/u);
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "bytedance/seedance-2.0/fast/text-to-video",
+    "bytedance/seedance-2.0/text-to-video",
+    "fal-ai/kling-video/v2.1/master/text-to-video",
+    "fal-ai/wan/v2.2-a14b/text-to-video",
+  ])("lists only prompt generation and rejects both image forms on %s", async (model) => {
+    const provider = buildFalVideoGenerationProvider();
+    expect(provider.catalogByModel?.[model]?.modes).toEqual(["generate"]);
+    for (const role of [undefined, "first_frame"] as const) {
+      const inputImages = [{ url: "https://example.com/frame.png", role }];
+      await expect(
+        generateRuntimeVideo(
+          { cfg: {}, modelOverride: `fal/${model}`, prompt: "Animate this", inputImages },
+          runtimeWithProvider(provider),
+        ),
+      ).rejects.toThrow(/does not support image-to-video generation/u);
+      await expectRejected({ model, inputImages }, "does not support reference images");
+    }
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "bytedance/seedance-2.0/fast/image-to-video",
+    "bytedance/seedance-2.0/image-to-video",
+    "fal-ai/wan/v2.2-a14b/image-to-video",
+  ])("requires a starting image for %s and skips it for prompt-only fallback", async (model) => {
+    const provider = buildFalVideoGenerationProvider();
+    expect(provider.catalogByModel?.[model]?.modes).toEqual(["imageToVideo"]);
+    await expectRejected({ model }, "requires a starting image");
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+    const fallback = model.replace("/image-to-video", "/text-to-video");
+    const video = { primary: `fal/${model}`, fallbacks: [`fal/${fallback}`] };
+    mockCompletedFalVideoJob();
+    await generateRuntimeVideo(
+      {
+        cfg: { agents: { defaults: { mediaModels: { video } } } },
+        prompt: "Animate this",
+        autoProviderFallback: false,
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(requireFetchGuardCall(1).url).toBe(`https://queue.fal.run/${fallback}`);
+    expect(getSubmitBody()).toEqual({ prompt: "Animate this" });
+  });
+
+  it("preserves explicit first-frame forwarding for an unlisted endpoint", async () => {
+    const provider = buildFalVideoGenerationProvider();
+    const image = "https://example.com/frame.png";
+    mockCompletedFalVideoJob();
+    await generateRuntimeVideo(
+      {
+        cfg: {},
+        modelOverride: "fal/fal-ai/unlisted/text-to-video",
+        prompt: "Animate this",
+        inputImages: [{ url: image, role: "first_frame" }],
+      },
+      runtimeWithProvider(provider),
+    );
+    expect(getSubmitBody()).toMatchObject({ image_url: image });
+  });
+
+  it("rejects HeyGen reference images before direct provider submission", async () => {
+    mockCompletedFalVideoJob();
+    await expect(
+      generateVideo({
+        model: "fal-ai/heygen/v2/video-agent",
+        inputImages: [{ url: "https://example.com/frame.png" }],
+      }),
+    ).rejects.toMatchObject({ message: heygenImageError });
+    expect(fetchGuardMock).not.toHaveBeenCalled();
+  });
+
   it("rejects a duration that rounds to zero before submission", async () => {
     mockFalProviderRuntime();
     await expect(
@@ -70,12 +204,7 @@ describe("fal video generation provider", () => {
         resolution: "1080P",
         audio: true,
       },
-      {
-        getProvider: (id) => (id === provider.id ? provider : undefined),
-        listProviders: () => [provider],
-        getProviderEnvVars: () => [],
-        log: { debug: vi.fn(), warn: vi.fn() },
-      },
+      runtimeWithProvider(provider),
     );
     expect(result.ignoredOverrides.map((override) => override.key)).toEqual(ignored);
     const body = getSubmitBody();
@@ -184,7 +313,10 @@ describe("fal video generation provider", () => {
     mockQueueResult(payload);
     fetchGuardMock.mockResolvedValueOnce(releasedVideo());
 
-    const result = await generateVideo({ model: "fal-ai/wan/v2.2-a14b/image-to-video" });
+    const result = await generateVideo({
+      model: "fal-ai/wan/v2.2-a14b/image-to-video",
+      inputImages: references("image", 1),
+    });
 
     expect(result.videos[0]?.url).toBe(rawVideoUrl);
     expect(result.metadata).toEqual({

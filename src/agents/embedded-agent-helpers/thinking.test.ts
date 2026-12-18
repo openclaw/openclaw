@@ -1,10 +1,19 @@
-// Covers fallback thinking-level selection from provider error text.
 import { describe, expect, it } from "vitest";
 import { pickFallbackThinkingLevel } from "./thinking.js";
 
 describe("pickFallbackThinkingLevel", () => {
   it("returns undefined for undefined message", () => {
     expect(pickFallbackThinkingLevel({ message: undefined, attempted: new Set() })).toBeUndefined();
+  });
+
+  it("never opts into a turn mode from a provider's suggested alternatives", () => {
+    expect(
+      pickFallbackThinkingLevel({
+        message:
+          'Unsupported reasoning_effort. Supported values are: "persistent", "ultra", "medium"',
+        attempted: new Set(),
+      }),
+    ).toBe("medium");
   });
 
   it("skips already attempted values", () => {
@@ -24,7 +33,6 @@ describe("pickFallbackThinkingLevel", () => {
   });
 
   it('falls back to "minimal" when the endpoint requires reasoning', () => {
-    // Mandatory-reasoning endpoints need the smallest enabled level, not "off".
     const result = pickFallbackThinkingLevel({
       message: "400 Reasoning is mandatory for this endpoint and cannot be disabled.",
       attempted: new Set(["off"]),
