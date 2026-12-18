@@ -657,16 +657,19 @@ struct ChatProTab: View {
     private var mainChatIdentity: some View {
         let avatarSize: CGFloat = 50
         let dockOverlap: CGFloat = 5
+        let isVertical = self.usesVerticalToolbar
         return Text(verbatim: self.agentDisplayName)
             .font(OpenClawType.subheadSemiBold)
             .lineLimit(1)
-            .padding(.horizontal, 12)
+            .minimumScaleFactor(isVertical ? 0.6 : 1)
+            .padding(.horizontal, isVertical ? 8 : 12)
             .padding(.vertical, 4)
             .glassEffect(.regular, in: ChatAgentNameCapsule(avatarSize: avatarSize, overlap: dockOverlap))
             .padding(.top, avatarSize + 2 - dockOverlap)
             .overlay(alignment: .top) {
                 self.headerIdentityBadge(size: avatarSize)
             }
+            .frame(width: isVertical ? 72 : nil)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(Text(verbatim: self.headerAgentAccessibilityLabel))
             .accessibilityIdentifier("chat-agent-identity")
