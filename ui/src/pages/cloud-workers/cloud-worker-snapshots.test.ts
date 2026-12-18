@@ -511,6 +511,7 @@ describe("Cloud environments", () => {
         cloudWorkers: { projectProfiles: { "github.com/acme/app": next } },
       });
       expect(patch?.baseHash).toBe("snapshot-config");
+      await waitText(() => page, "Saved. Changes apply without restarting the Gateway.");
     },
   );
 
@@ -638,6 +639,7 @@ describe("Cloud environments", () => {
     expect(JSON.parse(String(patch?.raw))).toEqual({
       cloudWorkers: { preparedPool: { maxTotal: 6 } },
     });
+    await waitText(() => page, "Saved. Changes apply without restarting the Gateway.");
   });
 });
 

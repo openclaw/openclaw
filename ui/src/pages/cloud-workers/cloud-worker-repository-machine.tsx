@@ -106,6 +106,11 @@ function RepositoryMachine(props: RepositoryMachineProps) {
           {editor.state().error}
         </InlineAlert>
       </Show>
+      <Show when={editor.state().notice}>
+        <div class="callout" role="status">
+          {editor.state().notice}
+        </div>
+      </Show>
     </SettingsSection>
   );
 }

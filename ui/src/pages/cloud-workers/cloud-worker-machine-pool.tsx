@@ -61,6 +61,11 @@ export function CloudWorkerMachinePool(props: { inventory: EnvironmentsListResul
           {editor.state().error}
         </InlineAlert>
       </Show>
+      <Show when={editor.state().notice}>
+        <div class="callout" role="status">
+          {editor.state().notice}
+        </div>
+      </Show>
     </>
   );
 }
