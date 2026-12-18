@@ -40,15 +40,23 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
   protected abstract ensureProviderInitialized(options?: { signal?: AbortSignal }): Promise<void>;
   protected abstract retireProvider(provider: MemoryEmbeddingProvider | null): Promise<void>;
 
-  protected refusalCheckedProviderFactory(recheck?: boolean): MemoryManagerProviderFactory {
+  protected refusalCheckedProviderFactory(
+    recheck?: boolean,
+    signal?: AbortSignal,
+  ): MemoryManagerProviderFactory {
     return async (adapter, create) => {
       const result = await this.createProvider(adapter, create);
-      const refusal = await this.recordedEmbeddingRefusal(result.runtime, recheck);
-      if (refusal) {
+      try {
+        signal?.throwIfAborted();
+        const refusal = await this.recordedEmbeddingRefusal(result.runtime, recheck, signal);
+        if (refusal) {
+          throw new Error(formatMemoryEmbeddingRefusal(refusal));
+        }
+        return result;
+      } catch (err) {
         await this.retireProvider(result.provider);
-        throw new Error(formatMemoryEmbeddingRefusal(refusal));
+        throw err;
       }
-      return result;
     };
   }
 
@@ -60,14 +68,21 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
       : undefined;
   }
 
-  private writeEmbeddingRefusal(refusal: MemoryEmbeddingRefusal | null): Promise<unknown> {
+  private writeEmbeddingRefusal(
+    refusal: MemoryEmbeddingRefusal | null,
+    signal?: AbortSignal,
+  ): Promise<unknown> {
     const published = this.publishedDatabase;
     return published.settlePublication(() =>
-      published.executePublication({ type: "index.writeEmbeddingRefusal", input: refusal }, () => {
-        if (!published.isOpen) {
-          throw new Error("Memory database owner closed before writing the embedding refusal");
-        }
-      }),
+      published.executePublication(
+        { type: "index.writeEmbeddingRefusal", input: refusal },
+        () => {
+          if (!published.isOpen) {
+            throw new Error("Memory database owner closed before writing the embedding refusal");
+          }
+        },
+        { signal },
+      ),
     );
   }
 
@@ -104,6 +119,7 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
   private async recordedEmbeddingRefusal(
     runtime: MemoryEmbeddingProviderRuntime | undefined,
     recheck = false,
+    signal?: AbortSignal,
   ): Promise<MemoryEmbeddingRefusal | undefined> {
     this.checkedEndpoint = this.implicitEmbeddingEndpoint(runtime?.cacheKeyData);
     const endpoint = recheck ? undefined : this.checkedEndpoint;
@@ -111,13 +127,15 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
       return undefined;
     }
     const published = this.publishedDatabase;
+    signal?.throwIfAborted();
     await published.refreshFacts();
+    signal?.throwIfAborted();
     const refusal = published.facts.embeddingRefusal;
     if (refusal && isSameMemoryEmbeddingEndpoint(refusal, endpoint)) {
       return refusal;
     }
     if (refusal && !published.readOnly) {
-      await this.writeEmbeddingRefusal(null);
+      await this.writeEmbeddingRefusal(null, signal);
     }
     return undefined;
   }

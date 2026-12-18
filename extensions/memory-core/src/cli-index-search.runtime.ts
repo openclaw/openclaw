@@ -46,6 +46,9 @@ export async function runMemoryIndex(
   hostOptions?: MemoryCoreRuntimeHost,
   signal?: AbortSignal,
 ) {
+  if (signal?.aborted) {
+    return;
+  }
   setVerbose(Boolean(opts.verbose));
   await withMemoryCommand({
     commandName: "memory index",
@@ -93,11 +96,14 @@ export async function runMemoryIndex(
           return;
         }
         await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true, signal });
+        signal?.throwIfAborted();
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
+        signal?.throwIfAborted();
         if (postIndexStatus.lastSyncError) {
           throw new Error(postIndexStatus.lastSyncError);
         }
         const scan = await scanMemoryManagerSources(postIndexStatus);
+        signal?.throwIfAborted();
         const outcome = formatMemoryIndexOutcome(postIndexStatus, scan, agentId);
         let semanticVectorAvailable = postIndexStatus.vector?.semanticAvailable;
         const vectorStoreAvailable =
@@ -109,8 +115,10 @@ export async function runMemoryIndex(
           vectorStoreAvailable !== false &&
           typeof manager.probeVectorAvailability === "function"
         ) {
-          semanticVectorAvailable = await manager.probeVectorAvailability();
+          semanticVectorAvailable = await manager.probeVectorAvailability({ signal });
+          signal?.throwIfAborted();
           postIndexStatus = await readMemorySearchManagerStatus(manager);
+          signal?.throwIfAborted();
           semanticVectorAvailable =
             postIndexStatus.vector?.semanticAvailable ?? semanticVectorAvailable;
         }

@@ -108,8 +108,10 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
   ): Promise<void> {
     this.syncSignal?.throwIfAborted();
     if (this.publishedDatabase.admission?.engine === "postgres" && !postgresStage) {
-      return withPostgresMemoryReindex(this.publishedDatabase, (stage) =>
-        this.runInPlaceReindex(progress, stage),
+      return withPostgresMemoryReindex(
+        this.publishedDatabase,
+        (stage) => this.runInPlaceReindex(progress, stage),
+        this.syncSignal,
       );
     }
     const dbPath = resolveUserPath(this.settings.store.databasePath);
@@ -126,6 +128,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       if (!postgresStage && !resuming) {
         await cleanupAgedMemoryReindexTempFiles(dbPath);
       }
+      this.syncSignal?.throwIfAborted();
       const originalRevision = resuming?.originalRevision ?? this.database.facts.revision;
       const shadow =
         resuming?.shadow ??
@@ -156,13 +159,17 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         shadow.fts.enabled = this.fts.enabled;
       }
       const rebuilt = await this.withReindexDatabase(shadow, async () => {
+        this.syncSignal?.throwIfAborted();
         if (!resuming) {
-          await shadow.admitSchema({
-            cacheEnabled: this.cache.enabled,
-            ftsEnabled: shadow.fts.enabled,
-            ftsTokenizer: this.settings.store.fts.tokenizer,
-            fresh: postgresStage ? undefined : true,
-          });
+          await shadow.admitSchema(
+            {
+              cacheEnabled: this.cache.enabled,
+              ftsEnabled: shadow.fts.enabled,
+              ftsTokenizer: this.settings.store.fts.tokenizer,
+              fresh: postgresStage ? undefined : true,
+            },
+            this.syncSignal,
+          );
         }
         let memoryWatchGeneration: number;
         do {
@@ -230,8 +237,8 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
 
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
         await withMemoryIndexGeneration(dbPath, "write", async () => {
+          this.syncSignal?.throwIfAborted();
           const assertCurrent = () => {
-            this.syncSignal?.throwIfAborted();
             weightsChanged?.throwIfAborted();
             if (
               this.closed ||
@@ -252,6 +259,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               originalRevision,
               rebuilt.vectorIndexComplete,
               assertCurrent,
+              this.syncSignal,
             );
             return;
           }
@@ -266,6 +274,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               extensionPath: shadow.vector.extensionPath,
             },
             assertCurrent,
+            { signal: this.syncSignal },
           );
         });
       });

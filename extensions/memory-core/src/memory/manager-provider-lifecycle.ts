@@ -431,23 +431,30 @@ export abstract class MemoryProviderLifecycle extends MemoryEmbeddingRefusalOps 
         }
         const providerResult = await this.createConfiguredEmbeddingProvider(
           undefined,
-          this.refusalCheckedProviderFactory(options?.recheckRefusal),
+          this.refusalCheckedProviderFactory(options?.recheckRefusal, signal),
           signal,
         );
         this.applyProviderResult(providerResult);
-      })();
+      })().catch((err: unknown) => {
+        if (!signal?.aborted) {
+          throw err;
+        }
+      });
     }
+    const initialization = this.providerInitPromise;
     try {
-      await this.providerInitPromise;
+      await initialization;
       signal?.throwIfAborted();
     } catch (err) {
-      this.providerInitPromise = null;
       signal?.throwIfAborted();
       throw err;
     } finally {
-      if (this.providerInitialized) {
+      if (this.providerInitPromise === initialization) {
         this.providerInitPromise = null;
       }
+    }
+    if (!this.providerInitialized && !this.closed) {
+      await this.ensureProviderInitialized(options);
     }
   }
 

@@ -36,7 +36,9 @@ export async function initializePublishedMemory(
   options: Parameters<typeof openOpenClawAgentSqliteWorkerStoreV2>[0],
   schema: MemoryPublicationOperations["schema.admit"]["input"] | undefined,
   assertCurrent: () => void,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const worker = await openOpenClawAgentSqliteWorkerStoreV2<MemoryPublicationOperations>(
     options,
     { version: 2, assertCurrent },
@@ -46,10 +48,11 @@ export async function initializePublishedMemory(
     },
   );
   try {
-    await worker.prepare();
+    await worker.prepare({ signal });
     const admitted = schema
       ? await runMemoryPublication({
-          run: () => worker.execute({ type: "schema.admit", input: schema }, assertCurrent),
+          run: () =>
+            worker.execute({ type: "schema.admit", input: schema }, assertCurrent, { signal }),
           prepare: async () => true,
         })
       : undefined;

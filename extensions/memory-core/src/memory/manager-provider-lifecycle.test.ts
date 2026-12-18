@@ -18,7 +18,7 @@ type LifecycleFields = {
   provider: MemoryEmbeddingProvider | null;
   providerKey: string;
   computeProviderKey: () => string;
-  ensureProviderInitialized: () => Promise<void>;
+  ensureProviderInitialized: (options?: { signal?: AbortSignal }) => Promise<void>;
   resetProviderInitializationForRetry: () => void;
   markEmbeddingProviderFailure: (error: unknown) => void;
   activateFallbackProvider: (reason: string, signal?: AbortSignal) => Promise<boolean>;
@@ -261,12 +261,55 @@ describe("memory index", () => {
         expect(providersSince(callsBefore)).toEqual(
           cancel ? [] : [mode === "retry" ? "openai" : "fallback-provider"],
         );
+        if (cancel && mode === "degraded fallback") {
+          expect(manager.getCachedEmbeddingAvailability()).toBeNull();
+          await expect(manager.probeEmbeddingAvailability()).resolves.toEqual({ ok: true });
+        }
       } finally {
         releaseProviderClose();
         await Promise.allSettled([initialization]);
       }
     },
   );
+
+  it("reinitializes for an uncancelled sync sharing a cancelled probe's setup", async () => {
+    const { manager, fields } = await syncedManager({ provider: "openai" });
+    const releaseProviderClose = holdProviderClose();
+    fields.resetProviderInitializationForRetry();
+    const joined = createDeferred<void>();
+    const ensure = fields.ensureProviderInitialized.bind(fields);
+    vi.spyOn(fields, "ensureProviderInitialized").mockImplementation((options) => {
+      const pending = ensure(options);
+      if (!options?.signal) {
+        joined.resolve();
+      }
+      return pending;
+    });
+    const controller = new AbortController();
+    const cancelled = new Error("Probe cancelled during shared setup");
+    const probe = manager.probeEmbeddingAvailability({ signal: controller.signal });
+    const sync = manager.sync({ reason: "cli" });
+    void probe.catch(() => undefined);
+    void sync.catch(() => undefined);
+    try {
+      await joined.promise;
+      controller.abort(cancelled);
+      releaseProviderClose();
+      await expect(probe).rejects.toBe(cancelled);
+      await expect(sync).resolves.toBeUndefined();
+      expect(manager.getCachedEmbeddingAvailability()).toBeNull();
+      expect(await manager.statusAsync()).toMatchObject({
+        provider: "openai",
+        custom: { providerState: { mode: "active" } },
+      });
+      expect(await manager.search("zebra")).toEqual(
+        expect.arrayContaining([expect.objectContaining({ path: "memory/2026-01-12.md" })]),
+      );
+    } finally {
+      releaseProviderClose();
+      await Promise.allSettled([probe, sync]);
+    }
+  });
 
   it("retries failed provider retirement before fallback initialization", async () => {
     const { fields } = await syncedManager({ fallback: "fallback-provider" });

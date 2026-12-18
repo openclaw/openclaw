@@ -159,6 +159,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   readOnly: purpose === "status",
                   allowExtension: effectiveSettings.store.vector.enabled,
                   maintenanceSource: source?.publishedDatabase,
+                  signal: params.signal,
                   schema: {
                     cacheEnabled: effectiveSettings.cache.enabled,
                     ftsEnabled: effectiveSettings.query.hybrid.enabled,

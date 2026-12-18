@@ -12,6 +12,7 @@ import {
   resolveOpenClawAgentSqlitePath,
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-runtime";
+import * as sqliteRuntime from "openclaw/plugin-sdk/sqlite-runtime";
 import {
   requireNativeSqliteDatabase,
   observeHostDataSql,
@@ -91,6 +92,45 @@ describe("memory index schema admission", () => {
       const result = await pending.catch(() => undefined);
       await result?.manager?.close?.();
     }
+  });
+
+  it("stops schema admission after cancelled preparation and allows reacquisition", async () => {
+    const controller = new AbortController();
+    const admissions: string[] = [];
+    const open = sqliteRuntime.openOpenClawAgentSqliteWorkerStoreV2;
+    vi.spyOn(sqliteRuntime, "openOpenClawAgentSqliteWorkerStoreV2").mockImplementationOnce(
+      async (options, authority, input) => {
+        const worker = await open(options, authority, {
+          ...input,
+          onAdmitted(request) {
+            input.onAdmitted?.(request);
+            if (controller.signal.aborted) {
+              admissions.push(request.stage);
+            }
+          },
+        });
+        const prepare = worker.prepare.bind(worker);
+        vi.spyOn(worker, "prepare").mockImplementationOnce(async (...args) => {
+          await prepare(...args);
+          controller.abort(new Error("Prepared acquisition cancelled"));
+        });
+        return worker;
+      },
+    );
+    const cfg = fixture.createConfig({ provider: "none", sources: ["memory"] });
+    const result = await getMemorySearchManager({
+      runInBackgroundContext: runInMemoryTestBackgroundContext,
+      cfg,
+      ...main,
+      purpose: "cli",
+      signal: controller.signal,
+    });
+    expect(result.manager).toBeNull();
+    expect(result.error).toBeUndefined();
+    expect(admissions).not.toContain("transaction");
+    const retry = await fixture.getFreshManager(cfg, "cli");
+    await expect(retry.sync({ reason: "cli" })).resolves.toBeUndefined();
+    expect((await retry.statusAsync()).chunks).toBeGreaterThan(0);
   });
 
   it("does not read session source state after an interrupted corpus lookup", async () => {

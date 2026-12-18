@@ -121,8 +121,14 @@ export async function runMemoryStatus(
   hostOptions?: MemoryCoreRuntimeHost,
   signal = getAsyncWorkSignal(),
 ) {
+  if (signal?.aborted) {
+    return;
+  }
   setVerbose(Boolean(opts.verbose));
   const runtimeConfig = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
+  if (signal?.aborted) {
+    return;
+  }
   const slotOwner = resolveForeignMemorySlotOwner(runtimeConfig);
   if (slotOwner) {
     await runSelectedMemoryProviderStatus(opts, runtimeConfig, slotOwner);

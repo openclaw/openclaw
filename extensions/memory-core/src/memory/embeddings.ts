@@ -27,6 +27,7 @@ type CreateEmbeddingProviderOptions = Omit<MemoryEmbeddingProviderCreateOptions,
   fallback: string;
   outputDimensionality?: number;
   createProvider?: MemoryManagerProviderFactory;
+  signal?: AbortSignal;
 };
 
 const DEFAULT_MEMORY_EMBEDDING_PROVIDER = "openai";
@@ -53,7 +54,12 @@ function resolveAdapterCreateOptions(
   adapter: MemoryEmbeddingProviderAdapter,
   options: CreateEmbeddingProviderOptions,
 ): MemoryEmbeddingProviderCreateOptions {
-  const { outputDimensionality, createProvider: _createProvider, ...base } = options;
+  const {
+    outputDimensionality,
+    createProvider: _createProvider,
+    signal: _signal,
+    ...base
+  } = options;
   const createOptions = {
     ...base,
     fallback: "none",
@@ -125,6 +131,7 @@ async function createWithAdapter(
   adapter: MemoryEmbeddingProviderAdapter,
   options: CreateEmbeddingProviderOptions,
 ): Promise<EmbeddingProviderResult> {
+  options.signal?.throwIfAborted();
   const createOptions = resolveAdapterCreateOptions(adapter, options);
   const create = () => adapter.create(createOptions);
   const result = await (options.createProvider
@@ -140,6 +147,7 @@ async function createWithAdapter(
 export async function createEmbeddingProvider(
   options: CreateEmbeddingProviderOptions,
 ): Promise<EmbeddingProviderResult> {
+  options.signal?.throwIfAborted();
   const provider =
     options.provider.toLowerCase() === "auto"
       ? DEFAULT_MEMORY_EMBEDDING_PROVIDER
@@ -160,6 +168,7 @@ export async function createEmbeddingProvider(
       options.fallback.toLowerCase() !== "none" &&
       options.fallback !== provider
     ) {
+      options.signal?.throwIfAborted();
       const fallbackAdapter = getAdapter(options.fallback, options.config);
       try {
         const fallbackResult = await createWithAdapter(fallbackAdapter, {

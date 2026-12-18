@@ -98,6 +98,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   ) {
     signal?.throwIfAborted();
     return createEmbeddingProvider({
+      signal,
       createProvider: (adapter, create) => {
         signal?.throwIfAborted();
         return createProvider(adapter, create);
@@ -550,8 +551,15 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       providerId: currentProviderId,
       reason,
     };
-    await this.retireCurrentProvider();
-    signal?.throwIfAborted();
+    try {
+      await this.retireCurrentProvider();
+      signal?.throwIfAborted();
+    } catch (err) {
+      if (signal?.aborted) {
+        this.resetProviderInitializationForRetry();
+      }
+      throw err;
+    }
     if (this.closed) {
       return false;
     }
@@ -564,8 +572,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         signal,
       );
     } catch (err) {
-      signal?.throwIfAborted();
       this.resetProviderInitializationForRetry();
+      signal?.throwIfAborted();
       throw err;
     }
     if (!fallbackResult.provider) {

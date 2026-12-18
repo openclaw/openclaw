@@ -719,20 +719,39 @@ it.each(["missing-directory", "sessions", "unsupported"] as const)(
   },
 );
 
-it.each(["index", "status --index"])(
-  "stops interrupted %s without starting the next agent or reporting success",
-  async (command) => {
+it.each([
+  ["index", "rejected"],
+  ["index", "fulfilled"],
+  ["status --index", "rejected"],
+] as const)(
+  "stops interrupted %s after sync %s without starting the next agent or reporting success",
+  async (command, settlement) => {
     getRuntimeConfig.mockReturnValue(configuredAgents);
     const controller = new AbortController();
     const close = vi.fn(async () => {});
+    const postSyncWork: string[] = [];
+    const visit = (phase: string) => {
+      if (controller.signal.aborted) {
+        postSyncWork.push(phase);
+      }
+    };
     getMemorySearchManager.mockResolvedValue({
       manager: {
-        status: () => memoryStatus({ files: 1 }),
-        probeVectorAvailability: async () => true,
+        status: () => {
+          visit("status");
+          return memoryStatus({ files: 1 });
+        },
+        probeVectorAvailability: async () => {
+          visit("vector probe");
+          return true;
+        },
         probeEmbeddingAvailability: async () => ({ ok: true }),
         sync: async ({ signal }: { signal?: AbortSignal }) => {
           controller.abort();
-          signal?.throwIfAborted();
+          process.exitCode = 143;
+          if (settlement === "rejected") {
+            signal?.throwIfAborted();
+          }
         },
         close,
       },
@@ -747,6 +766,8 @@ it.each(["index", "status --index"])(
     }
     expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
     expect(close).toHaveBeenCalledOnce();
+    expect(postSyncWork).toEqual([]);
+    expect(process.exitCode).toBe(143);
     expectNotLogged(log, "Memory index updated");
     expectNotLogged(error, "Memory index failed");
   },
@@ -800,6 +821,22 @@ it.each(["status", "vector store", "embeddings"] as const)(
     expect(close).toHaveBeenCalledOnce();
     expectNotLogged(log, "Memory index updated");
     expectNotLogged(error, "Memory index failed");
+  },
+);
+
+it.each(["index", "status --index"])(
+  "does not start configuration preflight for an already-cancelled %s",
+  async (command) => {
+    const { runMemoryIndex, runMemoryStatus } = await import("./cli.runtime.js");
+    getRuntimeConfig.mockClear();
+    const signal = AbortSignal.abort(new Error("Command cancelled during runtime loading"));
+    if (command === "index") {
+      await runMemoryIndex({}, undefined, signal);
+    } else {
+      await runMemoryStatus({ index: true }, undefined, signal);
+    }
+    expect(getRuntimeConfig).not.toHaveBeenCalled();
+    expect(getMemorySearchManager).not.toHaveBeenCalled();
   },
 );
 

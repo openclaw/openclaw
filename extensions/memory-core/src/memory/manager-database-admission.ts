@@ -21,6 +21,7 @@ export type MemoryDatabaseOpenOptions = {
   writeOptions: Parameters<typeof openOpenClawAgentSqliteWorkerStoreV2>[0] & { path: string };
   readOnly: boolean;
   allowExtension: boolean;
+  signal?: AbortSignal;
   maintenanceSource?: import("./manager-database-context.js").MemoryIndexDatabase;
   schema: import("./manager-publication-task.js").MemoryPublicationOperations["schema.admit"]["input"];
 };

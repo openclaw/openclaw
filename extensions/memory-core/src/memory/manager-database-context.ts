@@ -90,6 +90,7 @@ export class MemoryIndexDatabase {
             throw new Error("Memory maintenance source connection changed");
           }
         },
+        params.signal,
       );
     }
     let database: MemoryIndexDatabase | undefined;
@@ -500,9 +501,11 @@ export class MemoryIndexDatabase {
   executePublication<Key extends keyof MemoryPublicationOperations>(
     command: { type: Key; input: MemoryPublicationOperations[Key]["input"] },
     assertCurrent: () => void,
+    options?: { signal?: AbortSignal },
   ): Promise<MemoryPublicationOperations[Key]["output"]> {
+    options?.signal?.throwIfAborted();
     return this.withPublicationWorker(
-      (store) => store.execute(command, assertCurrent),
+      (store) => store.execute(command, assertCurrent, options),
       assertCurrent,
     );
   }
@@ -534,13 +537,20 @@ export class MemoryIndexDatabase {
     return runMemoryIndexRead({ agentId: target.agentId, databasePath: target.path }, command);
   }
 
-  admitSchema(input: MemoryPublicationOperations["schema.admit"]["input"]): Promise<void> {
+  admitSchema(
+    input: MemoryPublicationOperations["schema.admit"]["input"],
+    signal?: AbortSignal,
+  ): Promise<void> {
     this.schemaAdmission ??= this.settlePublication(() =>
-      this.executePublication({ type: "schema.admit", input }, () => {
-        if (!this.isOpen) {
-          throw new Error("Memory database owner closed before schema admission");
-        }
-      }),
+      this.executePublication(
+        { type: "schema.admit", input },
+        () => {
+          if (!this.isOpen) {
+            throw new Error("Memory database owner closed before schema admission");
+          }
+        },
+        { signal },
+      ),
     ).then((result) => {
       if (!result) {
         throw new Error("Memory schema admission did not complete");
@@ -691,6 +701,7 @@ export class MemoryIndexDatabase {
       extensionPath?: string;
     },
     assertCurrent: () => void,
+    options?: { signal?: AbortSignal },
   ) {
     await this.settlePublication(() =>
       this.executePublication(
@@ -705,6 +716,7 @@ export class MemoryIndexDatabase {
           },
         },
         assertCurrent,
+        options,
       ),
     );
   }
