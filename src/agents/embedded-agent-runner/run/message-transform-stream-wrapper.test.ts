@@ -291,6 +291,41 @@ describe("direct provider context handoff", () => {
     },
   );
 
+  it("retains literal omission text with a recording when rebuilding provider input", async () => {
+    const literal = "(audio omitted: model does not support audio input)";
+    const wav = Buffer.from(
+      "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
+      "hex",
+    );
+    const settings = {
+      workspaceDir: "/workspace",
+      model: { input: ["text"] },
+      sandbox: { root: "/workspace", bridge: sandboxBridge(async () => wav) },
+    };
+    const message = {
+      role: "user" as const,
+      timestamp: 1,
+      content: literal,
+      __openclaw: {
+        media: [
+          { nativeAudio: true as const, contentType: "audio/wav", path: "/workspace/voice.wav" },
+        ],
+      },
+    };
+    const canonical = await hydratePromptMediaMessages([message], settings);
+    const replay = await hydratePromptMediaMessages(canonical, settings);
+    expect(replay).toEqual(canonical);
+    const { messages } = await materializeProviderContext({
+      ...settings,
+      supportsNativeAudio: true,
+      context: { messages: replay.filter((m) => m.role === "user") },
+    });
+    expect(messages[0]?.content).toEqual([
+      text(literal),
+      { type: "audio", mimeType: "audio/wav", data: wav.toString("base64") },
+    ]);
+  });
+
   it("skips unsupported video reads on audio-capable text follow-ups", async () => {
     const readFile = vi.fn(async () => MP4);
     const input = {

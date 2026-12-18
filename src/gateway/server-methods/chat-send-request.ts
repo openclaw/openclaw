@@ -354,7 +354,7 @@ export function normalizeChatSendRequest(params: {
           item.videoUploadId !== undefined),
     )
   ) {
-    return reject("A recording requires audio content.");
+    return reject("Remove the incomplete recording and record it again before sending.");
   }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {
