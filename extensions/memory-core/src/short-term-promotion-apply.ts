@@ -16,10 +16,7 @@ import {
   readMemoryPreimages,
   storeMemoryPreimage,
 } from "./dreaming-consolidation-artifacts.js";
-import {
-  isConsolidationCandidateEligible,
-  isPromotionOriginBlocked,
-} from "./dreaming-consolidation-candidates.js";
+import { isConsolidationCandidateEligible } from "./dreaming-consolidation-candidates.js";
 import { applyMemoryConsolidationPlan, consolidateMemory } from "./dreaming-consolidation.js";
 import { buildBudgetedMemoryAppend } from "./memory-budget-append.js";
 import { DEFAULT_MEMORY_FILE_MAX_CHARS } from "./memory-budget.js";
@@ -41,7 +38,6 @@ import {
   buildPromotionRecallAnnotations,
   groupPromotionCandidatesByProjectKey,
 } from "./short-term-promotion-metadata.js";
-import { resolveShortTermSourcePathCandidates } from "./short-term-promotion-record.js";
 import { rehydratePromotionCandidate } from "./short-term-promotion-rehydrate.js";
 import { readStore, writeStore } from "./short-term-promotion-store.js";
 import type {
@@ -54,7 +50,9 @@ import type {
 import {
   formatPromotedSnippetForMemory,
   isContaminatedDreamingSnippet,
+  isPromotionOriginBlocked,
   resolvePromotionThresholds,
+  resolveShortTermSourcePathCandidates,
 } from "./short-term-promotion-utils.js";
 import { resolveMemoryCoreNowMs, resolveMemoryCoreTimestamp } from "./time.js";
 import type { WorkspaceFileMode } from "./workspace-file-mode.js";

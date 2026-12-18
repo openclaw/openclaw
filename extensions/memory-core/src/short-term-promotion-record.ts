@@ -1,11 +1,9 @@
-import path from "node:path";
 import type {
   MemoryEntryProvenance,
   MemorySearchResult,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import { formatMemoryDreamingDay } from "openclaw/plugin-sdk/memory-core-host-status";
 import { appendMemoryHostEvent } from "openclaw/plugin-sdk/memory-host-events";
-import { uniqueStrings } from "openclaw/plugin-sdk/string-coerce-runtime";
 import pLimit from "p-limit";
 import { deriveConceptTags } from "./concept-vocabulary.js";
 import {
@@ -34,6 +32,7 @@ import {
   normalizeIsoDay,
   normalizeMemoryPath,
   normalizeSnippet,
+  resolveShortTermSourcePathCandidates,
   truncateShortTermSnippet,
 } from "./short-term-promotion-utils.js";
 import { resolveMemoryCoreNowMs, resolveMemoryCoreTimestamp } from "./time.js";
@@ -365,16 +364,4 @@ export async function readShortTermRecallEntries(params: {
   const nowIso = resolveMemoryCoreTimestamp(nowMs);
   const store = await readStore(workspaceDir, nowIso);
   return Object.values(store.entries).filter((entry) => isShortTermMemoryPath(entry.path));
-}
-
-export function resolveShortTermSourcePathCandidates(
-  workspaceDir: string,
-  candidatePath: string,
-): string[] {
-  const normalizedPath = normalizeMemoryPath(candidatePath);
-  const basenames = [normalizedPath];
-  if (!normalizedPath.startsWith("memory/")) {
-    basenames.push(path.posix.join("memory", path.posix.basename(normalizedPath)));
-  }
-  return uniqueStrings(basenames.map((relativePath) => path.resolve(workspaceDir, relativePath)));
 }

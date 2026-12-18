@@ -98,7 +98,7 @@ export async function readStore(
     await readShortTermStore(workspaceDir, "recall", nowIso),
     nowIso,
   );
-  enforceShortTermRecallStoreRetention(store);
+  await enforceShortTermRecallStoreRetention(workspaceDir, store);
   return store;
 }
 
@@ -155,6 +155,6 @@ export async function writePhaseSignalStore(
 
 export async function writeStore(workspaceDir: string, store: ShortTermRecallStore): Promise<void> {
   enforceShortTermRecallSnippetCap(store);
-  enforceShortTermRecallStoreRetention(store);
+  await enforceShortTermRecallStoreRetention(workspaceDir, store);
   await writeShortTermStore(workspaceDir, "recall", store);
 }

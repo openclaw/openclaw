@@ -14,9 +14,11 @@ import {
   normalizeOptionalString,
   normalizeUniqueTrimmedStringList,
   readStringValue,
+  uniqueStrings,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { deriveConceptTags, MAX_CONCEPT_TAGS } from "./concept-vocabulary.js";
+import { inspectWorkspaceFile } from "./memory-workspace-files.js";
 import {
   DEFAULT_PROMOTION_MIN_RECALL_COUNT,
   DEFAULT_PROMOTION_MIN_SCORE,
@@ -428,6 +430,27 @@ export function compareStoreTimestampDesc(
   return rightMs > leftMs ? 1 : -1;
 }
 
+export function isPromotionOriginBlocked(candidate: {
+  provenance?: MemoryEntryProvenance;
+}): boolean {
+  const originClass = candidate.provenance?.originClass;
+  return originClass === "untrusted" || originClass === "system";
+}
+
+const MAX_PROTECTED_RECALL_ENTRIES = Math.floor(SHORT_TERM_RECALL_MAX_ENTRIES / 4);
+
+function isProtectionEligible(entry: ShortTermRecallEntry): boolean {
+  if (entry.promotedAt || entry.recallCount <= 0 || !entry.userQueryHashes?.length) {
+    return false;
+  }
+  if (isPromotionOriginBlocked(entry) || !isShortTermMemoryPath(entry.path)) {
+    return false;
+  }
+  return !isContaminatedDreamingSnippet(entry.snippet, {
+    allowTranscriptTurnSnippet: isShortTermSessionCorpusPath(entry.path),
+  });
+}
+
 function compareShortTermRecallRetention(a: ShortTermRecallEntry, b: ShortTermRecallEntry): number {
   const lastDiff = compareStoreTimestampDesc(a.lastRecalledAt, b.lastRecalledAt);
   if (lastDiff !== 0) {
@@ -452,14 +475,72 @@ function compareShortTermRecallRetention(a: ShortTermRecallEntry, b: ShortTermRe
   return a.key.localeCompare(b.key);
 }
 
-export function enforceShortTermRecallStoreRetention(store: ShortTermRecallStore): number {
+export function resolveShortTermSourcePathCandidates(
+  workspaceDir: string,
+  candidatePath: string,
+): string[] {
+  const normalizedPath = normalizeMemoryPath(candidatePath);
+  const basenames = [normalizedPath];
+  if (!normalizedPath.startsWith("memory/")) {
+    basenames.push(path.posix.join("memory", path.posix.basename(normalizedPath)));
+  }
+  return uniqueStrings(basenames.map((relativePath) => path.resolve(workspaceDir, relativePath)));
+}
+
+const PROTECTED_SOURCE_CHECK_BATCH = 32;
+
+// An extra slot goes only to a row whose source is a file now. A missing source would hold a slot
+// a live row needs, and an unreadable one would reach the phases' fail-closed source check, so
+// both stay under main's recency rule instead.
+async function hasConfirmedSourceFile(workspaceDir: string, entryPath: string): Promise<boolean> {
+  for (const sourcePath of resolveShortTermSourcePathCandidates(workspaceDir, entryPath)) {
+    try {
+      if ((await inspectWorkspaceFile(workspaceDir, sourcePath)).isFile()) {
+        return true;
+      }
+    } catch {
+      // Not confirmed: try the next candidate path.
+    }
+  }
+  return false;
+}
+
+export async function enforceShortTermRecallStoreRetention(
+  workspaceDir: string,
+  store: ShortTermRecallStore,
+): Promise<number> {
   const entries = Object.entries(store.entries);
   if (entries.length <= SHORT_TERM_RECALL_MAX_ENTRIES) {
     return 0;
   }
-  const retained = entries
-    .toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b))
-    .slice(0, SHORT_TERM_RECALL_MAX_ENTRIES);
+  const ranked = entries.toSorted(([, a], [, b]) => compareShortTermRecallRetention(a, b));
+  const eligible = ranked
+    .slice(SHORT_TERM_RECALL_MAX_ENTRIES)
+    .filter(([, entry]) => isProtectionEligible(entry));
+  const sourceChecks = new Map<string, Promise<boolean>>();
+  const protectedEntries: typeof ranked = [];
+  for (
+    let start = 0;
+    start < eligible.length && protectedEntries.length < MAX_PROTECTED_RECALL_ENTRIES;
+    start += PROTECTED_SOURCE_CHECK_BATCH
+  ) {
+    const batch = eligible.slice(start, start + PROTECTED_SOURCE_CHECK_BATCH);
+    const confirmed = await Promise.all(
+      batch.map(([, entry]) => {
+        let check = sourceChecks.get(entry.path);
+        if (!check) {
+          check = hasConfirmedSourceFile(workspaceDir, entry.path);
+          sourceChecks.set(entry.path, check);
+        }
+        return check;
+      }),
+    );
+    protectedEntries.push(...batch.filter((_, index) => confirmed[index]));
+  }
+  const retained = [
+    ...ranked.slice(0, SHORT_TERM_RECALL_MAX_ENTRIES),
+    ...protectedEntries.slice(0, MAX_PROTECTED_RECALL_ENTRIES),
+  ];
   store.entries = Object.fromEntries(retained.toSorted(([a], [b]) => a.localeCompare(b)));
   return entries.length - retained.length;
 }
