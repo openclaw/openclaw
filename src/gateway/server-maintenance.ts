@@ -97,6 +97,7 @@ type PendingHostThawRestart = {
 
 export function startGatewayMaintenanceTimers(params: {
   scheduler: GatewayScheduler;
+  hasStartupSessionDatabases?: boolean;
   resolveGatewayContext?: GatewayContextResolver;
   clients: ReadonlySet<GatewayClient>;
   broadcast: (
@@ -710,6 +711,7 @@ export function startGatewayMaintenanceTimers(params: {
 
   const sessionColdStorageMaintenance = startSessionColdStorageMaintenance({
     scheduler: params.scheduler,
+    hasStartupSessionDatabases: params.hasStartupSessionDatabases,
     getRuntimeConfig: params.getRuntimeConfig,
     onError: (message) => params.logHealth.error(`transcript cold storage failed: ${message}`),
   });

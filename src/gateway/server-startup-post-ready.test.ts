@@ -126,6 +126,9 @@ it.each(["settles", "closes", "repair-closes"] as const)(
         repairWake = clock.advanceBy(1);
         await postReadyWork;
         await beforeReadyWake;
+        await clock.advanceBy(249);
+        expect(startMaintenance).not.toHaveBeenCalled();
+        await clock.advanceBy(1);
         expect(startMaintenance).toHaveBeenCalledOnce();
         await vi.waitFor(
           () => {

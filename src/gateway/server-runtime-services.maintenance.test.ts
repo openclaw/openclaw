@@ -77,6 +77,8 @@ describe("post-ready maintenance scheduling", () => {
       await clock.advanceBy(LEAN_POST_READY_FIRST_CHECK_MS);
       expect(release).toHaveBeenCalledOnce();
       await maintenanceWake;
+      expect(startMaintenance).not.toHaveBeenCalled();
+      await clock.advanceBy(1);
       await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
       expect(startMaintenance).toHaveBeenCalledOnce();
     } finally {
@@ -103,6 +105,8 @@ describe("post-ready maintenance scheduling", () => {
       expect(sweep).not.toHaveBeenCalled();
       ready.resolve();
       await pending;
+      await clock.advanceBy(1);
+      expect(sweep).not.toHaveBeenCalled();
       await clock.advanceBy(1_000);
       expect(sweep).toHaveBeenCalledOnce();
       await clock.advanceBy(1_000);
@@ -130,6 +134,7 @@ describe("post-ready maintenance scheduling", () => {
     vi.mocked(runGatewayPostReadyStartupMaintenance).mockClear();
     scheduleGatewayPostReadyMaintenance(createPostReadyMaintenanceScheduleParams({ scheduler }));
     try {
+      await Promise.resolve();
       await clock.advanceBy(1);
       await clock.advanceBy(1_000);
       await clock.advanceBy(1_000);
@@ -174,6 +179,7 @@ describe("post-ready maintenance scheduling", () => {
       }
       ready.resolve();
       await pending;
+      await clock.advanceBy(1);
       expect(runGatewayPostReadyStartupMaintenance).not.toHaveBeenCalled();
       expect(facts).toHaveBeenCalledOnce();
       expect(runtimeServiceMocks.warmGatewayDatabasePageCache).not.toHaveBeenCalled();
@@ -222,6 +228,7 @@ describe("post-ready maintenance scheduling", () => {
       expect(runtimeServiceMocks.warmGatewayDatabasePageCache).not.toHaveBeenCalled();
       ready.resolve();
       await pending;
+      await clock.advanceBy(1);
       await clock.advanceBy(1_000);
       await clock.advanceBy(1_000);
       expect(runtimeServiceMocks.warmGatewayDatabasePageCache).toHaveBeenCalledTimes(1);
@@ -252,6 +259,7 @@ describe("post-ready maintenance scheduling", () => {
         recordPostReadyMemory,
       }),
     );
+    await Promise.resolve();
     await clock.advanceBy(1);
 
     expect(log.warn).toHaveBeenCalledWith(
@@ -288,6 +296,7 @@ describe("post-ready maintenance scheduling", () => {
       }),
     );
 
+    await Promise.resolve();
     const pendingWake = clock.advanceBy(25);
     await started.promise;
     expect(startMaintenance).toHaveBeenCalledTimes(1);
@@ -332,6 +341,7 @@ describe("post-ready maintenance scheduling", () => {
         log,
       }),
     );
+    await Promise.resolve();
     const pendingWake = clock.advanceBy(1);
     try {
       expect(getActiveGatewayRootWorkCount()).toBe(0);

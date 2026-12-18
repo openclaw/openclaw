@@ -49,7 +49,7 @@ async function readSessionSharingFactsInWorker(
     pointRead: true as const,
   };
   let loaded = await readSessionEntriesFromStoreInWorker(request, captureSource);
-  if (loaded.entries.length === 0) {
+  if (loaded.entries.length === 0 && loaded.databaseIdentity) {
     loaded = await readSessionEntriesFromStoreInWorker(
       { ...request, projection: "sharing" },
       captureSource,
