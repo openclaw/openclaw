@@ -191,14 +191,76 @@ try:
     # Use the hosted image's packaged Chrome with its OS sandbox policy.
     # Do not change user namespace restrictions or install a fallback browser.
     chrome=Path("/opt/google/chrome/chrome")
-    info=chrome.stat()
-    need(chrome.resolve()==chrome and stat.S_ISREG(info.st_mode) and info.st_uid==0
-         and not info.st_mode & 0o022 and os.access(chrome,os.X_OK),"untrusted Chrome path")
-    version=output("dpkg-query","-W","-f=${Version}","google-chrome-stable")
+    phase("chrome-package")
+    pkg="google-chrome-stable"
+    need(output("dpkg-query","-W","-f=${Status}",pkg)=="install ok installed","Chrome not installed")
+    version=output("dpkg-query","-W","-f=${Version}",pkg)
     need(re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}-[0-9]+",version),"Chrome package version")
-    shell_digest=sha(chrome)
-    record("browser.json",dict(channel="chrome",package="google-chrome-stable",version=version,
-           sandbox=True,sha256=shell_digest))
+    need(str(chrome) in output("dpkg-query","-L",pkg).splitlines(),"unpackaged Chrome path")
+    # The trusted OS image supplies the package database. Use dpkg's checksum
+    # for installed-file consistency, not as a signature or a publisher identity.
+    sums=Path(output("dpkg-query","--control-path",pkg,"md5sums"))
+    need(sums.parent==Path("/var/lib/dpkg/info") and sums.resolve(strict=True)==sums
+         and stat.S_ISREG(sums.lstat().st_mode),"Chrome package metadata")
+    for item in (sums,*sums.parents):
+        meta=item.lstat()
+        need(meta.st_uid==0 and not meta.st_mode & 0o022,"writable package metadata")
+    expected=[line[:32] for line in sums.read_text().splitlines() if line[32:]=="  "+str(chrome)[1:]]
+    need(len(expected)==1 and re.fullmatch("[0-9a-f]{32}",expected[0]),"Chrome package checksum")
+    protected=(Path("/opt"),Path("/opt/google"),chrome.parent,chrome)
+    def inspect_chrome():
+        stats=[p.lstat() for p in protected]
+        need(all(stat.S_ISDIR(s.st_mode) for s in stats[:-1]) and
+             chrome.resolve(strict=True)==chrome and stat.S_ISREG(stats[-1].st_mode)
+             and stats[-1].st_nlink==1,"unexpected Chrome path")
+        need(all(s.st_uid==0 for s in stats),"Chrome path not root-owned")
+        need(os.access(chrome,os.X_OK),"Chrome not executable")
+        return [(s.st_dev,s.st_ino,stat.S_IMODE(s.st_mode)) for s in stats]
+    def checked_payload(identity):
+        with chrome.open("rb") as fd:
+            def stamp():
+                st=os.fstat(fd.fileno())
+                need((st.st_dev,st.st_ino,stat.S_IMODE(st.st_mode))==identity
+                     and st.st_uid==0 and stat.S_ISREG(st.st_mode) and st.st_nlink==1,"Chrome file changed")
+                return st.st_size,st.st_mtime_ns,st.st_ctime_ns
+            initial=stamp()
+            package_sum=hashlib.md5(usedforsecurity=False)
+            digest=hashlib.sha256()
+            while block:=fd.read(1048576):
+                package_sum.update(block)
+                digest.update(block)
+            need(stamp()==initial and package_sum.hexdigest()==expected[0],"Chrome package mismatch")
+            return digest.hexdigest()
+    before=inspect_chrome()
+    shell_digest=checked_payload(before[-1])
+    # The hosted image applies 0777 under /opt. Remove only group/other
+    # write, top-down on the exact root-owned objects checked above.
+    if any(mode & 0o022 for _,_,mode in before):
+        root("/usr/bin/python3","-I","-S","-c",r"""
+import os,stat,json,sys
+previous=json.loads(sys.argv[1])
+parent=os.open("/",os.O_RDONLY|os.O_DIRECTORY)
+for i,name in enumerate(("opt","google","chrome","chrome")):
+    fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK|(os.O_DIRECTORY if i<3 else 0),dir_fd=parent)
+    st=os.fstat(fd)
+    if st.st_uid!=0 or [st.st_dev,st.st_ino,stat.S_IMODE(st.st_mode)]!=previous[i]:
+        sys.exit("Chrome object changed")
+    if i==3 and (not stat.S_ISREG(st.st_mode) or st.st_nlink!=1):
+        sys.exit("Chrome file type changed")
+    if st.st_mode & 0o022:
+        os.fchmod(fd,stat.S_IMODE(st.st_mode) & ~0o022)
+    os.close(parent)
+    parent=fd
+os.close(parent)
+""",json.dumps(before))
+    after=[(dev,ino,mode & ~0o022) for dev,ino,mode in before]
+    def verify_chrome():
+        need(inspect_chrome()==after and checked_payload(after[-1])==shell_digest
+             and inspect_chrome()==after,"Chrome identity, mode or contents changed")
+    verify_chrome()
+    record("browser.json",dict(channel="chrome",package=pkg,version=version,sandbox=True,
+           sha256=shell_digest,packageMatched=True,originalModes=[s[2] for s in before],
+           protectedModes=[s[2] for s in after]))
     # Bootstrap the locked Playwright driver before the workspace install.
     smoke=home/"smoke"
     root("-u",user,"mkdir",smoke)
@@ -210,6 +272,7 @@ try:
       tar -xzf pw.tgz --strip-components=1 -C node_modules/playwright-core
     """],isolated=False,cwd=smoke)
     def browser_check(name,cwd,args):
+        verify_chrome()
         result=stage(name,35,args,cwd=cwd)
         label=(result.stdout or b"").strip()
         if result.returncode or label!=b"ok":
@@ -217,12 +280,12 @@ try:
                 phase(label.decode())
             raise SystemExit("browser unavailable")
     browser_check("smoke",smoke,[node,"smoke.mjs","core"])
-    need(sha(chrome)==shell_digest,"Chrome changed during smoke")
+    verify_chrome()
     success("dependencies",480,["/bin/bash","-ec",'mkdir -p "$HOME/bin"; corepack enable --install-directory "$HOME/bin"; export PATH="$HOME/bin:$PATH"; pnpm install --frozen-lockfile'],isolated=False)
     browser_check("load",repo,[node,"--import","./scripts/tsx.mjs",str(qa/"healthy-browser.mjs")])
     success("build",600,["/bin/bash","-ec",'export PATH="$HOME/bin:$PATH"; pnpm build qaRuntime; pnpm run ui:build'],isolated=False)
     verify()
-    need(shell_digest==sha(chrome),"browser drift")
+    verify_chrome()
     record("assets.json",{n:owned_digest(repo/n) for n in ["dist/index.js","dist/control-ui/index.html","dist/extensions/qa-lab/runtime-api.js","dist/extensions/qa-channel/runtime-api.js"]})
     need(not list(evidence.iterdir()),"reused evidence")
     trial_result=stage("chat",221,[node,"--import","./scripts/tsx.mjs",str(qa/"one-chat-baseline.mts")],

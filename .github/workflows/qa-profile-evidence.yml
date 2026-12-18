@@ -603,7 +603,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
           [[ "$GITHUB_SHA" == "$EXPECTED" && "$GITHUB_SHA" == "$REQUESTED" ]]
-          [[ "$PARENT" == ba671d3a7419583e16220a4050ffee42e930a44a ]]
+          [[ "$PARENT" == 0f66ba78d53ff23da8ae9063f075e8f93535ff72 ]]
           mkdir -m 0700 "$RUNNER_TEMP/cc-healthy"
           printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$RUNNER_TEMP/cc-healthy/job"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -618,7 +618,8 @@ jobs:
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
           out="$RUNNER_TEMP/cc-healthy"
-          [[ "$(git show -s --format=%P "$PARENT")" == abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 ]]
+          [[ "$(git show -s --format=%P "$PARENT")" == ba671d3a7419583e16220a4050ffee42e930a44a ]]
+          [[ "$(git show -s --format=%P ba671d3a7419583e16220a4050ffee42e930a44a)" == abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 ]]
           git diff --name-only abe3dc4a0662a70b75e5c5b48d25f20c3c1dbbe5 HEAD > "$out/changed"
           printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/healthy-browser.mjs scripts/qa/chaos-claw/healthy-guest.py scripts/qa/chaos-claw/healthy-readback.py scripts/qa/chaos-claw/one-chat-baseline.mts > "$out/expected"
           cmp "$out/changed" "$out/expected"
