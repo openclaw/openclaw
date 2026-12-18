@@ -222,14 +222,16 @@ describe("readRemoteMediaBuffer", () => {
     }
   });
 
-  it("applies the default total deadline to a body that trickles within the idle window", async () => {
+  it("applies the caller bodyTimeoutMs to a body that trickles within the idle window", async () => {
     vi.useFakeTimers();
     try {
       const fetchImpl = tricklingBodyFetch(5_000);
 
-      const result = readMedia({ fetchImpl, readIdleTimeoutMs: 10_000 }).catch(
-        (error: unknown) => error,
-      );
+      const result = readMedia({
+        fetchImpl,
+        readIdleTimeoutMs: 10_000,
+        bodyTimeoutMs: 15 * 60_000,
+      }).catch((error: unknown) => error);
 
       await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
 
@@ -248,7 +250,7 @@ describe("readRemoteMediaBuffer", () => {
     ["readRemoteMediaBuffer", readMedia],
     ["saveRemoteMedia", saveMedia],
   ] as const)(
-    "applies the default total deadline to trickled %s bodies and cancels the stream",
+    "applies the caller bodyTimeoutMs to trickled %s bodies and cancels the stream",
     async (_name, consume) => {
       vi.useFakeTimers();
       try {
@@ -261,9 +263,11 @@ describe("readRemoteMediaBuffer", () => {
           1_000,
         );
 
-        const result = consume({ fetchImpl, readIdleTimeoutMs: 10_000 }).catch(
-          (error: unknown) => error,
-        );
+        const result = consume({
+          fetchImpl,
+          readIdleTimeoutMs: 10_000,
+          bodyTimeoutMs: 15 * 60_000,
+        }).catch((error: unknown) => error);
 
         await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
 
@@ -278,6 +282,32 @@ describe("readRemoteMediaBuffer", () => {
       }
     },
   );
+
+  it("keeps an unbounded body read when no caller budget is set", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingBodyFetch(5_000, () => {
+        canceled = true;
+      });
+      const controller = new AbortController();
+
+      const result = readMedia({
+        fetchImpl,
+        readIdleTimeoutMs: 10_000,
+        requestInit: { signal: controller.signal },
+      }).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(canceled).toBe(false);
+      expect(await Promise.race([result, Promise.resolve("pending")])).toBe("pending");
+
+      controller.abort(new Error("caller stopped"));
+      await expect(result).resolves.toMatchObject({ name: "MediaFetchError" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("uses a caller timeoutMs as the body deadline instead of the default", async () => {
     vi.useFakeTimers();
@@ -304,15 +334,17 @@ describe("readRemoteMediaBuffer", () => {
     }
   });
 
-  it("applies the default total deadline while reading an error response body", async () => {
+  it("applies the caller bodyTimeoutMs while reading an error response body", async () => {
     vi.useFakeTimers();
     try {
       const { promise: bodyReady, resolve: bodyStarted } = createDeferred();
       const fetchImpl = tricklingBodyFetch(5_000, undefined, undefined, 500, bodyStarted);
 
-      const result = readMedia({ fetchImpl, readIdleTimeoutMs: 10_000 }).catch(
-        (error: unknown) => error,
-      );
+      const result = readMedia({
+        fetchImpl,
+        readIdleTimeoutMs: 10_000,
+        bodyTimeoutMs: 15 * 60_000,
+      }).catch((error: unknown) => error);
 
       await vi.advanceTimersByTimeAsync(5_000);
       await bodyReady;

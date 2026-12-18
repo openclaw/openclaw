@@ -25,7 +25,7 @@ import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worke
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { resolveUserPath } from "../utils.js";
 import { readOutboundMediaFile } from "./bounded-read-file.js";
-import { readRemoteMediaBuffer } from "./fetch.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS, readRemoteMediaBuffer } from "./fetch.js";
 import {
   pruneGeneratedHtmlProvenance,
   readGeneratedHtmlProvenance,
@@ -599,6 +599,9 @@ async function loadWebMediaInternal(
       fetchImpl,
       requestInit,
       readIdleTimeoutMs,
+      // Interactive tool loads (view_image, PDF) bound the whole download; channel
+      // monitors call the shared owner directly and keep idle-only semantics.
+      bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
       maxBytes: sourceReadCap,
       ssrfPolicy,
       dispatcherPolicy,

@@ -30,9 +30,9 @@ import { SaveMediaSourceError } from "./store.shared.js";
 
 const DEFAULT_MEDIA_RESPONSE_HEADER_TIMEOUT_MS = 15 * 60_000;
 // The header and idle budgets bound waiting, not total time: a host that trickles one
-// byte per interval resets the idle timer forever. Without a caller timeoutMs, cap the
-// whole download so slow-drip media cannot hold an inbound lane indefinitely.
-const DEFAULT_MEDIA_TOTAL_TIMEOUT_MS = 15 * 60_000;
+// byte per interval resets the idle timer forever. Callers that need a whole-download
+// bound without a request-wide timeoutMs pass this as bodyTimeoutMs.
+export const DEFAULT_MEDIA_TOTAL_TIMEOUT_MS = 15 * 60_000;
 
 type FetchMediaResult = {
   buffer: Buffer;
@@ -81,6 +81,8 @@ type FetchMediaOptions = {
   maxRedirects?: number;
   requireHttps?: boolean;
   timeoutMs?: number;
+  /** Whole-download budget used when no request-wide timeoutMs is set. */
+  bodyTimeoutMs?: number;
   responseHeaderTimeoutMs?: number;
   readIdleTimeoutMs?: number;
   ssrfPolicy?: SsrFPolicy;
@@ -619,25 +621,28 @@ export async function saveRemoteMedia(options: SaveRemoteMediaOptions): Promise<
   );
 }
 
-type MediaBodyDeadline = { signal: AbortSignal; cleanup: () => void };
+type MediaBodyDeadline = { signal: AbortSignal | undefined; cleanup: () => void };
 
 function startMediaBodyDeadline(options: FetchMediaOptions): MediaBodyDeadline {
-  // The header timer is released once headers arrive, so the body read needs its own
-  // budget. A caller timeoutMs already bounds the whole guarded fetch; otherwise the
-  // default total deadline applies.
-  const totalTimeoutMs = options.timeoutMs ?? DEFAULT_MEDIA_TOTAL_TIMEOUT_MS;
+  // The header timer is released once headers arrive, so a body read that needs a
+  // whole-download bound gets its own budget. A caller timeoutMs already bounds the
+  // guarded fetch; callers that keep idle-only semantics pass neither and stay unbounded.
+  const totalTimeoutMs = options.timeoutMs ?? options.bodyTimeoutMs;
+  if (totalTimeoutMs === undefined) {
+    return { signal: undefined, cleanup: () => {} };
+  }
   const deadline = buildTimeoutAbortSignal({
     timeoutMs: totalTimeoutMs,
     signal: options.requestInit?.signal ?? undefined,
     operation: "media download",
     url: options.url,
   });
-  return { signal: deadline.signal ?? new AbortController().signal, cleanup: deadline.cleanup };
+  return { signal: deadline.signal, cleanup: deadline.cleanup };
 }
 
 async function withGuardedMediaResponse<T>(
   options: FetchMediaOptions,
-  consume: (result: GuardedMediaResponse & { bodyDeadline: AbortSignal }) => Promise<T>,
+  consume: (result: GuardedMediaResponse & { bodyDeadline: AbortSignal | undefined }) => Promise<T>,
 ): Promise<T> {
   const routeCursor = { next: 0 };
   const run = async () => {
