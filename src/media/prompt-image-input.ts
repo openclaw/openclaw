@@ -8,12 +8,18 @@ import {
 } from "./media-facts.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
-export function hasPromptImageInput(input?: {
+type PromptInput = {
   images?: readonly unknown[];
   imageOrder?: readonly PromptImageOrderEntry[];
   media?: readonly MediaFact[];
   userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "message">;
-}): boolean {
+};
+
+export function hasPromptImageInput(input?: PromptInput): boolean {
+  return promptAnswerMediaKind(input) === "image";
+}
+
+export function promptAnswerMediaKind(input?: PromptInput): "image" | "audio" | undefined {
   const message = input?.userTurnTranscriptRecorder?.message;
   const suppressed = message
     ? readPersistedMediaImageLayout(message)?.suppressedFactIndexes
@@ -21,13 +27,22 @@ export function hasPromptImageInput(input?: {
   const recorded = message ? readPersistedMediaFacts(message) : undefined;
   const needsImageBytes = (fact: MediaFact) =>
     isImageMediaFact(fact) && fact.hydrationSuppressed !== true;
-  return Boolean(
+  if (
     input?.images?.length ||
     input?.imageOrder?.length ||
     input?.media?.some(needsImageBytes) ||
     (recorded &&
       applyRunHydrationSuppression(recorded, input?.media).some(
         (fact, index) => needsImageBytes(fact) && !suppressed?.includes(index),
-      )),
-  );
+      ))
+  ) {
+    return "image";
+  }
+  if (
+    input?.media?.some((fact) => fact.nativeAudio) ||
+    recorded?.some((fact) => fact.nativeAudio)
+  ) {
+    return "audio";
+  }
+  return undefined;
 }

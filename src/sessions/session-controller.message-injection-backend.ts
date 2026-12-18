@@ -5,7 +5,7 @@ import {
   createLegacyToolAuthorityQueuePreflight,
 } from "../agents/harness/tool-authority-preparation.js";
 import { createMessageInjectionAuthority } from "../auto-reply/reply/message-injection-authority.js";
-import { hasPromptImageInput } from "../media/prompt-image-input.js";
+import { promptAnswerMediaKind } from "../media/prompt-image-input.js";
 import {
   replyMessageInjectionTargetOwner,
   type ReplyMessageInjectionTarget,
@@ -156,7 +156,7 @@ export function resolveReplyBackendMessageInjectionRejection(params: {
     ((mismatch === "tool_authority_mismatch" && pendingInputAuthorityProven) ||
       hiddenPendingInputAuthorized) &&
     params.allowPendingUserInputAnswer !== false &&
-    !hasPromptImageInput(params.options) &&
+    !promptAnswerMediaKind(params.options) &&
     injection.claimPendingUserInputAnswer
   ) {
     return {
