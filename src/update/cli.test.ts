@@ -1055,6 +1055,17 @@ it("restarts the local Gateway after preparing an explicit package tag and follo
     warnings: [{ code: "configured-plugin-path-unavailable", message: "Plugin path is absent" }],
   } satisfies NonNullable<UpdateRunRecord["origin"]["releaseAdmission"]>;
   localRun.origin.releaseAdmission = releaseAdmission;
+  vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValue(
+    createUpdateRunRecordFixture(gatewayRunId, {
+      ...localRun,
+      configMigrations: [
+        {
+          kind: "migration",
+          message: "Renamed session.maintenance.pruneDays to session.maintenance.pruneAfter.",
+        },
+      ],
+    }),
+  );
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   runsGet.push(() => ({
     run: {
@@ -1086,6 +1097,7 @@ it("restarts the local Gateway after preparing an explicit package tag and follo
       origin: { releaseAdmission },
     }),
   );
+  expect(json.mock.calls[0]?.[0]).not.toHaveProperty("configMigrations");
 });
 
 it.each([
@@ -1351,13 +1363,22 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
   const json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   localRun.status = "running";
   localRun.phase = "activating";
-  vi.spyOn(updateRunReader, "getUpdateRunAsync").mockResolvedValueOnce(
-    createUpdateRunRecordFixture("run-cli", {
-      ...localRun,
-      steps: [{ step: "prepare:install", status: "completed" }],
-      after: { version: VERSION },
-    }),
-  );
+  const migration = "Renamed session.maintenance.pruneDays to session.maintenance.pruneAfter.";
+  const readRun = vi
+    .spyOn(updateRunReader, "getUpdateRunAsync")
+    .mockResolvedValueOnce(
+      createUpdateRunRecordFixture("run-cli", {
+        ...localRun,
+        steps: [{ step: "prepare:install", status: "completed" }],
+        after: { version: VERSION },
+      }),
+    )
+    .mockResolvedValueOnce(
+      createUpdateRunRecordFixture("run-cli", {
+        ...localRun,
+        configMigrations: [{ kind: "migration", message: migration }],
+      }),
+    );
   const loggedDuringPrepare: string[] = [];
   let observedRunId = "";
   prepareReply.mockImplementationOnce(async (params) => {
@@ -1406,7 +1427,12 @@ it("logs deduplicated preparation progress before a tagged update finishes prepa
   ]);
   const allLogged = log.mock.calls.map(([message]) => String(message));
   expect(allLogged.filter((line) => line === "activating: prepare:install")).toHaveLength(1);
+  expect(allLogged.at(-1)).toContain(migration);
+  expect(allLogged.at(-1)).toContain("Settings changed");
+  expect(readRun).toHaveBeenCalledTimes(2);
+  expect(readRun).toHaveBeenLastCalledWith("run-cli", {}, true);
   expect(json).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(0);
 });
 
 it("does not log preparation progress for --tag --json", async () => {

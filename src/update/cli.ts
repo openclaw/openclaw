@@ -33,11 +33,7 @@ import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveStartupInstallStatus } from "../infra/update-install-status.js";
 import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync } from "../infra/update-run-reader.js";
-import {
-  finishUpdateRunRecord,
-  toPublicUpdateRun,
-  type UpdateRunRecord,
-} from "../infra/update-run-record.js";
+import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -455,9 +451,12 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     throw error;
   }
   if (opts.json) {
-    defaultRuntime.writeJson(
-      record ? toPublicUpdateRun(record) : { status: "unknown", runId: request?.runId },
-    );
+    if (record) {
+      const { configMigrations: _configMigrations, ...output } = record;
+      defaultRuntime.writeJson(output);
+    } else {
+      defaultRuntime.writeJson({ status: "unknown", runId: request?.runId });
+    }
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||
@@ -715,7 +714,8 @@ async function followRun(
         logProgress(record);
         if (record.status !== "running") {
           try {
-            return (await getUpdateRunAsync(runId, {}, true)) ?? record;
+            const configMigrations = (await getUpdateRunAsync(runId, {}, true))?.configMigrations;
+            return configMigrations ? { ...record, configMigrations } : record;
           } catch (error) {
             if (hasCommandProcessCleanupError(error)) {
               throw error;
