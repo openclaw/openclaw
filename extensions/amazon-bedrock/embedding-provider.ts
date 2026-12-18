@@ -19,7 +19,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  bedrockCredentialDefaultProvider,
+  createBedrockEmbeddingCredentialDefaultProvider,
   probeBedrockAwsCredentials,
   type BedrockDefaultCredentialProviderLoader,
 } from "./aws-credential-refresh.js";
@@ -87,9 +87,11 @@ export async function createBedrockEmbeddingProvider(
     family,
   });
 
+  const credentialDefaultProvider = createBedrockEmbeddingCredentialDefaultProvider();
+
   const invoke = async (body: string, signal?: AbortSignal): Promise<Uint8Array | undefined> => {
     const sdk = new BedrockRuntimeClient({
-      credentialDefaultProvider: bedrockCredentialDefaultProvider,
+      credentialDefaultProvider,
       region: client.region,
       endpoint: client.endpoint,
       useFipsEndpoint: client.useFipsEndpoint,

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { BedrockRuntimeClientConfig } from "@aws-sdk/client-bedrock-runtime";
 import type { DefaultProviderInit, defaultProvider } from "@aws-sdk/credential-provider-node";
-import type { AwsCredentialIdentity } from "@smithy/types";
+import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from "@smithy/types";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export type BedrockDefaultCredentialProviderLoader = () => Promise<typeof defaultProvider | null>;
@@ -15,6 +15,11 @@ type BedrockRetryPolicy = {
   maxAttempts: number;
   maxWindowMs: number;
 };
+type BypassCredentialResolver = (
+  defaultProviderFn: typeof defaultProvider,
+  init: DefaultProviderInit,
+  options: BedrockCredentialProviderOptions | undefined,
+) => Promise<AwsCredentialIdentity>;
 type CachedCredentialEntry = {
   credentials?: AwsCredentialIdentity;
   inFlight: Map<string, Promise<AwsCredentialIdentity>>;
@@ -65,7 +70,6 @@ const CHAIN_LINK_BY_LOG: Record<string, ChainLink> = {
 };
 
 const sharedCredentialCache = new Map<string, CachedCredentialEntry>();
-const bypassInFlight = new Map<string, Promise<AwsCredentialIdentity>>();
 let defaultProviderModulePromise: Promise<typeof defaultProvider | null> | undefined;
 
 function loadDefaultProvider(): Promise<typeof defaultProvider | null> {
@@ -135,49 +139,6 @@ async function resolveRegionHint(
     process.env.AWS_DEFAULT_REGION ??
     ""
   );
-}
-
-async function resolveBypassInFlight(
-  defaultProviderFn: typeof defaultProvider,
-  init: DefaultProviderInit,
-  options: BedrockCredentialProviderOptions | undefined,
-  explicitProfile: string | undefined,
-): Promise<AwsCredentialIdentity> {
-  if (hasCustomProviderHooks(init)) {
-    return await defaultProviderFn({ ...init, ignoreCache: true })(options);
-  }
-  const region = await resolveRegionHint(init, options);
-  const bypassKey = JSON.stringify([
-    explicitProfile ?? "",
-    region,
-    init.filepath ?? process.env.AWS_SHARED_CREDENTIALS_FILE ?? "",
-    init.configFilepath ?? process.env.AWS_CONFIG_FILE ?? "",
-    process.env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ?? "",
-    process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI ?? "",
-    process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE ?? "",
-    process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN ?? "",
-    process.env.AWS_WEB_IDENTITY_TOKEN_FILE ?? "",
-    process.env.AWS_ROLE_ARN ?? "",
-    process.env.AWS_ACCESS_KEY_ID ?? "",
-    process.env.AWS_EC2_METADATA_DISABLED ?? "",
-    init.ssoStartUrl ?? "",
-    init.ssoAccountId ?? "",
-    init.ssoRegion ?? "",
-    init.ssoRoleName ?? "",
-    init.ssoSession ?? "",
-    options?.forceRefresh === true,
-  ]);
-  let pending = bypassInFlight.get(bypassKey);
-  if (pending === undefined) {
-    const active = defaultProviderFn({ ...init, ignoreCache: true })(options).finally(() => {
-      if (bypassInFlight.get(bypassKey) === active) {
-        bypassInFlight.delete(bypassKey);
-      }
-    });
-    bypassInFlight.set(bypassKey, active);
-    pending = active;
-  }
-  return await pending;
 }
 
 async function resolveImdsCacheKey(
@@ -437,24 +398,18 @@ async function resolveSharedBedrockCredentials(
   options: BedrockCredentialProviderOptions | undefined,
   policy: BedrockRetryPolicy,
   loadCredentialProvider?: BedrockDefaultCredentialProviderLoader,
+  resolveBypass?: BypassCredentialResolver,
 ): Promise<AwsCredentialIdentity | null> {
   const defaultProviderFn = await (loadCredentialProvider ?? loadDefaultProvider)();
   if (!defaultProviderFn) {
     return null;
   }
-  if (loadCredentialProvider) {
-    const { credentials } = await resolveDefaultProviderWithImdsRecovery(
-      defaultProviderFn,
-      init,
-      options,
-      policy,
-    );
-    return credentials;
-  }
   const explicitProfile =
     init.profile || options?.callerClientConfig?.profile || process.env.AWS_PROFILE || undefined;
   if (shouldBypassSharedImdsCache(init, explicitProfile)) {
-    return await resolveBypassInFlight(defaultProviderFn, init, options, explicitProfile);
+    return resolveBypass
+      ? await resolveBypass(defaultProviderFn, init, options)
+      : await defaultProviderFn({ ...init, ignoreCache: true })(options);
   }
   const key = await resolveImdsCacheKey(init, options, explicitProfile);
   const existing = sharedCredentialCache.get(key);
@@ -526,7 +481,10 @@ async function resolveSharedBedrockCredentials(
   }
 }
 
-export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
+function createClientCredentialDefaultProvider(
+  init: DefaultProviderInit,
+  resolveBypass?: BypassCredentialResolver,
+) {
   let clientCredentials: AwsCredentialIdentity | undefined;
   return async (options?: BedrockCredentialProviderOptions): Promise<AwsCredentialIdentity> => {
     if (
@@ -536,13 +494,35 @@ export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
     ) {
       return clientCredentials;
     }
-    const credentials = await resolveSharedBedrockCredentials(init, options, RUNTIME_RETRY_POLICY);
+    const credentials = await resolveSharedBedrockCredentials(
+      init,
+      options,
+      RUNTIME_RETRY_POLICY,
+      undefined,
+      resolveBypass,
+    );
     if (!credentials) {
       throw new Error("@aws-sdk/credential-provider-node is unavailable");
     }
     clientCredentials = credentials;
     return credentials;
   };
+}
+
+export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
+  return createClientCredentialDefaultProvider(init);
+}
+
+export function createBedrockEmbeddingCredentialDefaultProvider(): typeof bedrockCredentialDefaultProvider {
+  let sharedBypassProvider: AwsCredentialIdentityProvider | undefined;
+  return (init: DefaultProviderInit) =>
+    createClientCredentialDefaultProvider(init, (defaultProviderFn, bypassInit, bypassOptions) => {
+      const shared = (sharedBypassProvider ??= defaultProviderFn({
+        ...bypassInit,
+        ignoreCache: true,
+      }));
+      return shared({ ...bypassOptions, forceRefresh: true });
+    });
 }
 
 export function probeBedrockAwsCredentials(

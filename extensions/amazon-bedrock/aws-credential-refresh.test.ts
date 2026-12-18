@@ -1094,4 +1094,101 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
       expect(state.imdsV1RejectedRequests).toBe(0);
     });
   });
+
+  it("lets independent chat clients recover when an earlier credential_process helper stalls", async () => {
+    const dir = tempDirs.make("bedrock-stalled-proc-");
+    const credentialsFile = path.join(dir, "credentials");
+    const configFile = path.join(dir, "config");
+    const startedFile = path.join(dir, "started.txt");
+    const releaseFile = path.join(dir, "release.txt");
+    const helperScript = path.join(dir, "stalling-proc.cjs");
+    await Promise.all([
+      writeFile(credentialsFile, ""),
+      writeFile(
+        helperScript,
+        [
+          'const fs = require("node:fs");',
+          `const started = ${JSON.stringify(startedFile)};`,
+          `const release = ${JSON.stringify(releaseFile)};`,
+          "const emit = (key) => process.stdout.write(JSON.stringify({",
+          "  Version: 1,",
+          "  AccessKeyId: key,",
+          '  SecretAccessKey: "synthetic-secret",',
+          '  SessionToken: "synthetic-session",',
+          "  Expiration: new Date(Date.now() + 300_000).toISOString(),",
+          "}));",
+          "let isFirst = false;",
+          "try {",
+          '  fs.writeFileSync(started, "1", { flag: "wx" });',
+          "  isFirst = true;",
+          "} catch {}",
+          "if (!isFirst) {",
+          '  emit("TEST_RECOVERED");',
+          "  process.exit(0);",
+          "}",
+          "const timer = setInterval(() => {",
+          "  if (fs.existsSync(release)) {",
+          "    clearInterval(timer);",
+          '    emit("TEST_STALLED_RELEASED");',
+          "    process.exit(0);",
+          "  }",
+          "}, 25);",
+        ].join("\n"),
+      ),
+      writeFile(
+        configFile,
+        `[profile work]\ncredential_process = "${process.execPath.replaceAll("\\", "/")}" "${helperScript.replaceAll("\\", "/")}"\n`,
+      ),
+    ]);
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_PROFILE", "work");
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+
+    await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+      const stalledTurn = streamSimpleBedrock(
+        bedrockModel({ baseUrl, reasoning: false }),
+        userContext(),
+      ).result();
+
+      try {
+        await vi.waitFor(
+          async () => {
+            await expect(readFile(startedFile, "utf8")).resolves.toBe("1");
+          },
+          { timeout: 5_000, interval: 25 },
+        );
+
+        const freshTurn = await streamSimpleBedrock(
+          bedrockModel({ baseUrl, reasoning: false }),
+          userContext(),
+        ).result();
+        expect(freshTurn.stopReason).toBe("stop");
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_RECOVERED\//);
+      } finally {
+        await writeFile(releaseFile, "go");
+        await stalledTurn;
+      }
+    });
+  });
+
+  it("runs injected probe loaders through the same bypass policy as production probes", async () => {
+    await setupEmptyAwsEnv("bedrock-loader-policy-");
+    vi.stubEnv("AWS_CONTAINER_CREDENTIALS_FULL_URI", "http://127.0.0.1:1/creds");
+    const observedInits: Array<Record<string, unknown>> = [];
+    const loader = vi.fn(async () => {
+      return ((init?: Record<string, unknown>) => {
+        observedInits.push(init ?? {});
+        return async () => ({
+          accessKeyId: "TEST_CONTAINER_PROBE",
+          secretAccessKey: "synthetic-secret",
+        });
+      }) as unknown as typeof defaultProvider;
+    });
+
+    await expect(hasAwsCredentials({}, loader)).resolves.toBe(true);
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(observedInits).toEqual([{ ignoreCache: true }]);
+  });
 });
