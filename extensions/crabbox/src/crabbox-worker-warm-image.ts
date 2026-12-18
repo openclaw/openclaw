@@ -630,7 +630,7 @@ export function createCrabboxWarmImageManager(dependencies: {
       assertCurrent(context);
       await assertMigrationReady();
       await collectImages(
-        { ...context, binaries: [...new Set(context.binaries)].toSorted() },
+        { ...context, binaries: [...new Set(context.binaries)].toSorted(), periodic: true },
         "maintenance",
         await openStore().entries(),
       );
