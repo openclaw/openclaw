@@ -655,9 +655,9 @@ if (args[0] === 'pack') {
     ["package-lock-only"],
     ["pack-destination", "dry-run", "package-lock-only"],
   ])("stages packages despite user npmrc %s", async (...settings) => {
-    const [pkg, externalDest, staging] = ["pkg", "external-pack", "staging"].map((dir) =>
-      path.join(root, dir),
-    );
+    const pkg = path.join(root, "pkg");
+    const externalDest = path.join(root, "external-pack");
+    const staging = path.join(root, "staging");
     await Promise.all([pkg, externalDest, staging].map((dir) => fs.mkdir(dir)));
     const sentinel = path.join(externalDest, "openclaw-2026.11.21.tgz");
     const userconfig = path.join(root, ".npmrc");
