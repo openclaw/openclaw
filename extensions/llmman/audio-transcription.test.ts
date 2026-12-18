@@ -874,7 +874,7 @@ describe("llmman speech to text provider", () => {
           filePath,
           mime: "audio/wav",
         }),
-      ).rejects.toThrow(/llmman is not reachable at http:\/\/127\.0\.0\.1:1 .*llmman serve/);
+      ).rejects.toThrow(/llmman is not reachable at http:\/\/127\.0\.0\.1:1.*llmman serve/);
     });
   });
 
