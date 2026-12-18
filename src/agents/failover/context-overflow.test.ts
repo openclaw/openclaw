@@ -114,7 +114,7 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
   ])("does not treat a %s body-size rejection as context overflow", (_label, message) => {
     expect(isContextOverflowError(message)).toBe(false);
     expect(isLikelyContextOverflowError(message)).toBe(false);
-    expect(classifyFailoverReason(message)).not.toBe("context_overflow");
+    expect(classifyFailoverReason(message)).toBeNull();
     expect(matchesContextOverflowMessage(message, "request-body-too-large")).toBe(true);
   });
 

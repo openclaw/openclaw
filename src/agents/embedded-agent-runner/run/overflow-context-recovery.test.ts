@@ -505,6 +505,38 @@ describe("request body too large (#194854)", () => {
     },
   );
 
+  it.each([
+    ["prompt error", new Error("413 Request too large: daily rate limit reached"), null],
+    [
+      "classified assistant error",
+      null,
+      { kind: "reason", reason: "rate_limit", sameModelRetry: false },
+    ],
+  ] as const)(
+    "leaves a rate-limited 413 to the failover owner (%s)",
+    async (_label, promptError, classification) => {
+      const manager = SessionManager.inMemory("/tmp/workspace");
+      await seedViewImage(manager, 2);
+      await withRecovery(manager, "run-413-rate-limit", async (input) => {
+        const outcome = await recoverEmbeddedRunOverflow({
+          ...input,
+          promptError,
+          assistantOverflowCandidate: {
+            message: buildEmbeddedRunnerAssistant({
+              stopReason: "error",
+              errorMessage: "413 Request too large: daily rate limit reached",
+            }),
+            classification,
+          },
+          attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+          requestModel: visionModel,
+        });
+        expect(outcome).not.toEqual({ action: "retry" });
+        expect(JSON.stringify(sentToolResults(manager))).not.toContain("not sent");
+      });
+    },
+  );
+
   it("does not drop images a text-only model never received", async () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
     await seedViewImage(manager, 2);

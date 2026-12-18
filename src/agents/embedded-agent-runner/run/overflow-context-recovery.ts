@@ -24,6 +24,7 @@ import {
   extractObservedOverflowContextWindow,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { classifyFailoverReason } from "../../failover/classify.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { readProviderRequestSizeCeiling } from "../../failover/message-patterns.js";
 import type { FailoverClassification } from "../../failover/signal.js";
@@ -423,19 +424,16 @@ async function recoverRequestTooLarge(
     input.signalOwnedInterruption ||
     !errorText ||
     !matchesContextOverflowMessage(errorText, "request-body-too-large") ||
-    readProviderOverflowError(input) !== undefined
+    readProviderOverflowError(input) !== undefined ||
+    (input.promptError
+      ? classifyFailoverReason(errorText) !== null
+      : Boolean(input.assistantOverflowCandidate?.classification))
   ) {
     return undefined;
   }
-  const { provider, model } = input.modelSelection;
-  if (input.state.requestTooLargeRecoveryAttempted) {
-    log.warn(
-      `[request-too-large] ${provider}/${model} rejected the request body again; not retrying`,
-    );
-    return false;
-  }
+  const firstAttempt = !input.state.requestTooLargeRecoveryAttempted;
   input.state.requestTooLargeRecoveryAttempted = true;
-  if (!input.requestModel?.input.includes("image")) {
+  if (!firstAttempt || !input.requestModel?.input.includes("image")) {
     return false;
   }
   input.assertRecoveryActive();
@@ -486,6 +484,7 @@ async function recoverRequestTooLarge(
     );
   }
   input.assertRecoveryActive();
+  const { provider, model } = input.modelSelection;
   log.warn(
     `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); omitted ${images} tool-result image(s)`,
   );
