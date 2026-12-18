@@ -367,8 +367,10 @@ export async function runWithLocalStateOwner<T>(params: {
         allowInTests: true,
         databasePortRecovery,
         databaseAccess: params.databaseAccess,
+        assertCurrent: assertTargetCurrent,
       });
     } catch (error) {
+      controller.signal.throwIfAborted();
       if (!databasePortRecovery && isGatewayLifecycleContentionError(error)) {
         const winner = await discover();
         if (winner) {
@@ -431,6 +433,7 @@ export async function runWithLocalStateOwner<T>(params: {
     const runOwned = async () => {
       if (params.databaseAccess !== "none") {
         try {
+          assertTargetCurrent();
           await lock.acquireConfiguredPostgresOwner?.();
         } catch (error) {
           await lock.release();
