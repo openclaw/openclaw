@@ -202,7 +202,7 @@ If you save a plan instead of applying during `configure`, apply that saved plan
 ## One-way safety policy
 
 <Warning>
-Applying a secrets plan skips config backups and leaves existing copies unchanged. OpenClaw lists `.bak`, numbered `.bak`, and `.last-good` copies that still contain a migrated value. Restoring one can bring the old key back into use. Rotate the affected keys with your provider and update the referenced secrets.
+Before applying a secrets plan, OpenClaw warns that no config backup will be made and lists existing `.bak`, numbered `.bak`, and `.last-good` copies that still contain the keys being moved. It never prints key values and leaves existing copies unchanged. Restoring one can bring the old key back into use. Rotate the affected keys with your provider and update the referenced secrets.
 </Warning>
 
 Safety model:

@@ -266,7 +266,9 @@ Plan contract details (allowed target paths, validation rules, failure semantics
 
 `secrets apply` skips config backups so it doesn't save another copy of the old key. This also applies to files loaded with `$include`. OpenClaw checks the plan before writing and tries to restore changes if a write fails. If OpenClaw can't confirm that it restored the config, it keeps the account and `.env` changes that the new config may need.
 
-After applying the plan, OpenClaw lists existing `.bak`, numbered `.bak`, and `.last-good` files that still contain a migrated value. It leaves those files unchanged. Rotate the affected keys with your provider and update the secrets that your references use. Check manual copies and archives separately. `secrets audit` doesn't scan these backups.
+Before applying the plan, OpenClaw warns that no config backup will be made and lists existing `.bak`, numbered `.bak`, and `.last-good` files that still contain the keys being moved. It never prints the key values and leaves those files unchanged. Rotate the affected keys with your provider and update the secrets that your references use. Check manual copies and archives separately. `secrets audit` doesn't scan these backups.
+
+Dry runs include these warnings without writing. With `--json`, apply prints the advance warnings to stderr and keeps stdout as a single JSON result.
 
 <a id="example" />
 

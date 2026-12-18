@@ -38,6 +38,7 @@ import {
 import { visitConfigValueTree } from "../config/value-tree.js";
 import { pathMayExistSync } from "../infra/path-existence.js";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
+import { isSensitiveFieldKey } from "../logging/redact.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
 import {
   findPluginConfigEntry,
@@ -589,6 +590,23 @@ function ensureAuthProfileContainer(params: {
   });
 }
 
+function asSecretObject(value: unknown): Record<string, unknown> | undefined {
+  let object = value;
+  if (typeof value === "string") {
+    if (!value.trimStart().startsWith("{")) {
+      return undefined;
+    }
+    try {
+      object = JSON.parse(value.trim());
+    } catch {
+      return undefined;
+    }
+  }
+  return isRecord(object) && Object.keys(object).length > 0 && !coerceSecretRef(object)
+    ? object
+    : undefined;
+}
+
 function applySecretRefTargetMutation(
   root: Record<string, unknown>,
   target: SecretsPlanTarget,
@@ -599,8 +617,15 @@ function applySecretRefTargetMutation(
   const previous = getPath(root, resolved.pathSegments);
   if (isNonEmptyString(previous)) {
     scrubbedValues.add(previous.trim());
-  } else if (isRecord(previous) && Object.keys(previous).length > 0 && !coerceSecretRef(previous)) {
-    scrubbedObjects?.push(previous);
+  }
+  if (
+    scrubbedObjects &&
+    (isRecord(previous) || resolved.entry.expectedResolvedValue === "string-or-object")
+  ) {
+    const object = asSecretObject(previous);
+    if (object) {
+      scrubbedObjects.push(object);
+    }
   }
   if (resolved.entry.secretShape === "sibling_ref") {
     const refPathTokens = resolved.refPathTokens;
@@ -649,6 +674,20 @@ function warnAboutConfigCopies(projected: Awaited<ReturnType<typeof projectPlanS
   if (!scrubbedValues.size && !scrubbedObjects.length) {
     return;
   }
+  const warningValues = new Set(scrubbedValues);
+  for (const object of scrubbedObjects) {
+    visitConfigValueTree(object, (value, path) => {
+      if (isNonEmptyString(value) && isSensitiveFieldKey(path.at(-1) ?? "")) {
+        warningValues.add(value.trim());
+      }
+      return true;
+    });
+  }
+  const matchesString = (value: unknown) =>
+    typeof value === "string" &&
+    warningValues.has(value.trim()) &&
+    !coerceSecretRef(value) &&
+    !isNonSecretApiKeyMarker(value);
   const includes = Object.values(configWriteOptions.includeFileTargetsForWrite ?? {});
   const matches: string[] = [];
   const suffixes = Array.from({ length: CONFIG_BACKUP_COUNT }, (_, i) =>
@@ -665,12 +704,19 @@ function warnAboutConfigCopies(projected: Awaited<ReturnType<typeof projectPlanS
         const { buffer } = readRegularFileSync({ filePath, maxBytes: 16 * 1024 * 1024 });
         let found = false;
         visitConfigValueTree(parseJsonWithJson5Fallback(buffer.toString("utf8")), (value) => {
-          found ||=
-            typeof value === "string"
-              ? scrubbedValues.has(value.trim()) &&
-                !coerceSecretRef(value) &&
-                !isNonSecretApiKeyMarker(value)
-              : isRecord(value) && scrubbedObjects.some((old) => isDeepStrictEqual(old, value));
+          found ||= matchesString(value);
+          if (!found && scrubbedObjects.length > 0) {
+            const object = asSecretObject(value);
+            if (object) {
+              found = scrubbedObjects.some((old) => isDeepStrictEqual(old, object));
+              if (!found && typeof value === "string") {
+                visitConfigValueTree(object, (nested) => {
+                  found ||= matchesString(nested);
+                  return !found;
+                });
+              }
+            }
+          }
           return !found;
         });
         if (found) {
@@ -682,7 +728,9 @@ function warnAboutConfigCopies(projected: Awaited<ReturnType<typeof projectPlanS
     }
   }
   if (matches.length) {
-    warnings.push(`Old secrets remain in ${matches.join(", ")}. Rotate the affected keys.`);
+    warnings.push(
+      `Existing copies still contain these keys: ${matches.join(", ")}. OpenClaw will leave them unchanged, so rotate the affected keys with your provider.`,
+    );
   }
 }
 
@@ -691,6 +739,7 @@ export async function runSecretsApply(params: {
   env?: NodeJS.ProcessEnv;
   write?: boolean;
   allowExec?: boolean;
+  onWarnings?: (warnings: readonly string[]) => void | Promise<void>;
 }): Promise<SecretsApplyResult> {
   const env = params.env ?? process.env;
   const write = params.write === true;
@@ -706,6 +755,12 @@ export async function runSecretsApply(params: {
     allowExecInDryRun,
   });
   const changedFiles = [...projected.changedFiles].toSorted();
+  if (changedFiles.length > 0) {
+    projected.warnings.unshift(
+      "OpenClaw won’t back up your config files during this migration. This avoids copying plain-text keys.",
+    );
+    warnAboutConfigCopies(projected);
+  }
   const result: SecretsApplyResult = {
     mode: write ? "write" : "dry-run",
     changed: changedFiles.length > 0,
@@ -719,6 +774,9 @@ export async function runSecretsApply(params: {
     warningCount: projected.warnings.length,
     warnings: projected.warnings,
   };
+  if (write) {
+    await params.onWarnings?.(result.warnings);
+  }
   if (!write || changedFiles.length === 0) {
     return result;
   }
@@ -800,8 +858,6 @@ export async function runSecretsApply(params: {
     throw failure;
   }
 
-  warnAboutConfigCopies(projected);
-  result.warningCount = result.warnings.length;
   return result;
 }
 
