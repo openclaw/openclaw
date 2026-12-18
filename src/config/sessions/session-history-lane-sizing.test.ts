@@ -33,7 +33,7 @@ function selection(agent: "sqlite" | "postgres"): DatabaseEngineSelection {
 }
 
 it.each([
-  ["sqlite", 2],
+  ["sqlite", 1],
   ["postgres", 4],
 ] as const)(
   "sizes the history lane from the %s engine installed after import",
@@ -45,6 +45,6 @@ it.each([
     installDatabaseEngineSelection(selection(engine));
 
     expect(historyLane.pool.getSnapshot().maxWorkers).toBe(expected);
-    expect(transcriptSearchLane.pool.getSnapshot().maxWorkers).toBe(2);
+    expect(transcriptSearchLane.pool.getSnapshot().maxWorkers).toBe(1);
   },
 );

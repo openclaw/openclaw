@@ -99,7 +99,6 @@ export function createUsageCostPool(
         ? { workerClass: "writer" as const }
         : { maxWorkers: SESSION_TRANSCRIPT_FOREGROUND_WORKERS }),
       idleTimeoutMs: 0,
-      burstIdleTimeoutMs: 30_000,
       onRotationComplete,
       prepareWorker: () => {
         ensureSqliteLibrarySelected();
