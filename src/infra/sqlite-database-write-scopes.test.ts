@@ -135,6 +135,54 @@ describe("scoped SQLite write receipts", () => {
     expect(prepared.read()).toBeUndefined();
   });
 
+  it.each(["commit-and-begin", "autocommit-and-begin", "nested-control"])(
+    "preserves committed write receipts across %s batches before rollback",
+    (batch) => {
+      const database = openDatabase(
+        undefined,
+        true,
+        path.join(tempDirs.make("mixed-write-receipt-"), "state.sqlite"),
+      );
+      const before = readSqliteDatabaseScopedWriteToken(database, "entry");
+      if (batch !== "autocommit-and-begin") {
+        database.exec("BEGIN");
+        withSqliteDatabaseWriteScope(database, ["entry"], () => {
+          database.exec("INSERT INTO original VALUES (1)");
+        });
+        if (batch === "commit-and-begin") {
+          database.exec("COMMIT; BEGIN");
+        } else {
+          database.function("commit_and_begin", () => {
+            database.exec("COMMIT");
+            database.exec("BEGIN");
+            return 1;
+          });
+          database.prepare("SELECT commit_and_begin()").get();
+        }
+      } else {
+        withSqliteDatabaseWriteScope(database, ["entry"], () => {
+          database.exec("INSERT INTO original VALUES (1); BEGIN");
+        });
+      }
+      database.exec("ROLLBACK");
+      expect(database.prepare("SELECT id FROM original").all()).toEqual([{ id: 1 }]);
+      const committed = readSqliteDatabaseScopedWriteToken(database, "entry");
+      expect(committed, "Committed writes must survive receipt settlement after rollback").not.toBe(
+        before,
+      );
+      expect(() =>
+        runSqliteImmediateTransactionSync(database, () => {
+          withSqliteDatabaseWriteScope(database, ["entry"], () => {
+            database.exec("INSERT INTO original VALUES (2)");
+          });
+          throw new Error("later rollback");
+        }),
+      ).toThrow("later rollback");
+      expect(database.prepare("SELECT id FROM original").all()).toEqual([{ id: 1 }]);
+      expect(readSqliteDatabaseScopedWriteToken(database, "entry")).toBe(committed);
+    },
+  );
+
   it.each(["commit", "rollback", "savepoint rollback", "nested rollback", "temp"])(
     "predicts the committed data and schema generation after %s",
     (outcome) => {
