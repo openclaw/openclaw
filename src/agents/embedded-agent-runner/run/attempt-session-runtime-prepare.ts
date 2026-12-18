@@ -246,6 +246,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     () =>
       prepareEmbeddedAttemptSessionManager({
         ...sessionPreparation,
+        recordPrepWait: input.setup.recordPrepWait,
         transcriptPolicy,
         sessionTarget: sessionLock.ownedTranscriptWriteContext.sessionTarget,
         runAbortSignal,
@@ -268,7 +269,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     const promptStateLease = retainEmbeddedSessionPromptState(attempt.sessionId);
     resources.promptStateLease = promptStateLease;
     const sessionPromptState = promptStateLease.state;
+    const rankingStartedAt = Date.now();
     await prepareUsageRanking(prepared.sessionManager, sessionPromptState);
+    input.setup.recordPrepWait?.("history.usage-ranking", rankingStartedAt);
     return { prepared, sessionPromptState };
   });
   const [{ prepared: preparedSessionManager, sessionPromptState }, systemPrompt] =

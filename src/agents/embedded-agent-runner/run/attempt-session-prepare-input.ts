@@ -5,6 +5,7 @@ import type { guardSessionManager } from "../../session-tool-result-guard-wrappe
 import type { AgentSession } from "../../sessions/index.js";
 import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
+import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export type EmbeddedAttemptSessionPreparationInput = {
@@ -16,6 +17,7 @@ export type EmbeddedAttemptSessionPreparationInput = {
   effectiveCwd: string;
   effectiveWorkspace: string;
   onSessionManagerCreated: (sessionManager: ReturnType<typeof guardSessionManager>) => void;
+  recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
   resolveActiveContextEnginePluginId: () => string | undefined;
   runAbortSignal: AbortSignal;
   sessionAgentId: string;

@@ -258,7 +258,7 @@ The worker entrypoint exports the `EngineConnection`, `StoreSchema`, and
 `DatabaseEngineAdapter` types; it does not export a PostgreSQL connection
 constructor. Open physical connections through `openEngineStore`. A store
 without registered PostgreSQL DDL stays on SQLite; a selected PostgreSQL store that
-fails admission never falls back. See [Database engines](/reference/database-engines)
+fails admission never falls back. See [PostgreSQL operator guide](/gateway/postgresql)
 for configuration, supported stores, durability, anchors, and observation events.
 
 Experimental search capabilities use the same worker entrypoint. Call

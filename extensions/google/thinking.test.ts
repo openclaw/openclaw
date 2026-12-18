@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
+import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import {
   isGoogleGemini3ThinkingLevelModel,
   resolveGoogleGemini3ThinkingLevel,
   sanitizeGoogleThinkingPayload,
 } from "./thinking-api.js";
 import { buildGoogleGenerativeAiParams } from "./transport-stream.js";
+
+const heliumRow = buildGoogleStaticCatalogProvider().models.find(
+  (model) => model.id === "gemini-helium",
+);
 
 function buildGeminiUserParams(
   model: Partial<Parameters<typeof buildGoogleGenerativeAiParams>[0]> = {},
@@ -111,6 +116,30 @@ describe("Google transport thinking config", () => {
       expected: { includeThoughts: true, ...(thinkingLevel ? { thinkingLevel } : {}) },
     })),
     {
+      name: "catalogued Gemini Helium disabled thinking floor",
+      model: { id: "gemini-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
+      options: { maxTokens: 128 },
+      expected: { thinkingLevel: "MINIMAL" },
+    },
+    {
+      name: "aliased Gemini 4 Helium keeps minimal floor from its thinking map",
+      model: { id: "gemini-4-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
+      options: { reasoning: "minimal" },
+      expected: { includeThoughts: true, thinkingLevel: "MINIMAL" },
+    },
+    ...[
+      ["minimal", "MINIMAL"],
+      ["low", "LOW"],
+      ["medium", "MEDIUM"],
+      ["high", "HIGH"],
+      ["xhigh", "HIGH"],
+    ].map(([reasoning, thinkingLevel]) => ({
+      name: `catalogued Gemini Helium ${reasoning} thinking`,
+      model: { id: "gemini-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
+      options: { reasoning },
+      expected: { includeThoughts: true, thinkingLevel },
+    })),
+    {
       name: "fixture xhigh map stays HIGH on GenerateContent",
       model: { id: "gemini-4-fixture", thinkingLevelMap: { xhigh: "xhigh" } },
       options: { reasoning: "xhigh" },
@@ -122,6 +151,16 @@ describe("Google transport thinking config", () => {
       options: { reasoning: "adaptive" },
       expected: { includeThoughts: true, thinkingBudget: -1 },
     },
+    ...[
+      { reasoning: "low", expected: { includeThoughts: true, thinkingBudget: 2048 } },
+      { reasoning: "adaptive", expected: { includeThoughts: true, thinkingBudget: -1 } },
+      { reasoning: "xhigh", expected: { includeThoughts: true, thinkingBudget: 24576 } },
+    ].map(({ reasoning, expected }) => ({
+      name: `configured Gemini 2.5 level map keeps the ${reasoning} budget`,
+      model: { id: "gemini-2.5-flash", thinkingLevelMap: { low: "low", xhigh: "high" } },
+      options: { reasoning },
+      expected,
+    })),
     {
       name: "Gemini 3 Pro normalizes the explicit minimum level",
       model: { id: "gemini-3.1-pro-preview" },
@@ -251,6 +290,39 @@ describe("google thinking policy", () => {
     expect(payload.generationConfig.thinkingConfig).toEqual({
       includeThoughts: true,
       thinkingLevel: "MEDIUM",
+    });
+  });
+
+  it("strips thinkingBudget and maps levels for catalogued Gemini Helium", () => {
+    const budgetPayload = {
+      generationConfig: {
+        thinkingConfig: { thinkingBudget: 2048, includeThoughts: true },
+      },
+    };
+    sanitizeGoogleThinkingPayload({
+      payload: budgetPayload,
+      modelId: "gemini-helium",
+      thinkingLevel: "off",
+      thinkingLevelMap: heliumRow?.thinkingLevelMap,
+    });
+    expect(budgetPayload.generationConfig.thinkingConfig).toEqual({
+      includeThoughts: true,
+      thinkingLevel: "MINIMAL",
+    });
+
+    const adaptivePayload = {
+      generationConfig: {
+        thinkingConfig: { thinkingBudget: 8192, thinkingLevel: "HIGH", includeThoughts: true },
+      },
+    };
+    sanitizeGoogleThinkingPayload({
+      payload: adaptivePayload,
+      modelId: "gemini-helium",
+      thinkingLevel: "adaptive",
+      thinkingLevelMap: heliumRow?.thinkingLevelMap,
+    });
+    expect(adaptivePayload.generationConfig.thinkingConfig).toEqual({
+      includeThoughts: true,
     });
   });
 });

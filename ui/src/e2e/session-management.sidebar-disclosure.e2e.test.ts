@@ -95,6 +95,7 @@ suite.define(() => {
           methodResponses: {
             "sessions.list": {
               cases: [
+                { match: { spawnedBy: peerKey }, response: support.sessionsListResponse([]) },
                 { match: childScope, response: support.sessionsListResponse([child]) },
                 { response: support.sessionsListResponse([parent, peer]) },
               ],
@@ -153,7 +154,9 @@ suite.define(() => {
         await support.captureUiProof(suite, page, "child-disclosure-after-event.png");
         expect(await toggle.getAttribute("aria-expanded")).toBe("false");
         expect(await rows(firstKey).count()).toBe(0);
+        expect(failed).toBe(false);
         await toggle.click();
+        await rows(firstKey).waitFor({ state: "visible" });
         await rows(nextKey).waitFor({ state: "visible" });
         expect(failed).toBe(true);
         const pages = await gateway.getRequests("sessions.list", { ...childScope, offset: 1 });

@@ -21,6 +21,17 @@ while :; do
 done
 `;
 
+const SHARED_PACK_DEFAULTS = `
+        case $remote_settings in *'
+core.packedgitwindowsize '*) ;;
+          *) set -- -c core.packedGitWindowSize=32m "$@" ;;
+        esac
+        case $remote_settings in *'
+core.packedgitlimit '*) ;;
+          *) set -- -c core.packedGitLimit=256m "$@" ;;
+        esac
+`;
+
 export const AGENT_GIT_SHIM = `
 if [ ! -x "$git" ]; then
   wrapper_bin=\${0%/*}
@@ -38,6 +49,7 @@ is_probe() {
   filter_fetch=
   projection_fetch=
   fetch_stdin=
+  fetch_ref_update=
   ref_walk=
   multiple_fetch=
   explicit_filter=
@@ -66,10 +78,16 @@ is_probe() {
         while [ "$#" -gt 0 ]; do
           arg=$1; shift
           if [ "$skip_value" = 1 ]; then skip_value=; continue; fi
-          if [ -n "$fetch_separator" ]; then
-            [ -n "$fetch_remote" ] || fetch_remote=$arg
-            break
-          fi
+          case $fetch_separator:$arg in
+            :-?*) ;;
+            *)
+              if [ -z "$fetch_remote" ]; then
+                fetch_remote=$arg
+              else
+                case $arg in tag|*:?*) fetch_ref_update=1 ;; esac
+              fi
+              continue ;;
+          esac
           case $arg in
             --|--end-of-options)
               if [ "$command" = fetch ]; then fetch_separator=$((argument_count - $#)); fi
@@ -104,7 +122,6 @@ is_probe() {
               case $command:\${arg#"$flags"} in
                 fetch:[jo]|pull:[osX]) skip_value=1 ;;
               esac ;;
-            *) [ -n "$fetch_remote" ] || fetch_remote=$arg ;;
           esac
         done
         [ "$all_fetch" = 1 ] && multiple_fetch=1
@@ -232,7 +249,6 @@ query_repository() {
   shift "$tail_count"
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
-    object_dir) "$git" "$@" rev-parse --path-format=absolute --git-path objects 2>/dev/null ;;
     pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
@@ -247,19 +263,25 @@ $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
-    detached_move)
+    branch_destination)
+      destination=$("$git" "$@" check-ref-format --branch "$branch_name" 2>/dev/null) || return 1
+      ! "$git" "$@" show-ref --verify --quiet -- "refs/heads/$destination" 2>/dev/null ;;
+    branch_move|detached_move)
       # Leaving a detached HEAD can walk every ref to warn about unreachable commits.
       current=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-parse --revs-only HEAD --symbolic-full-name HEAD -- 2>/dev/null) || return 1
+      case $current in *'
+HEAD') ;; *) return 1 ;; esac
+      if [ "$query" = branch_move ]; then
+        [ "$current" != "$branch_tip
+HEAD" ] || return 1
+        "$git" "$@" check-ref-format --allow-onelevel "$branch_tip" >/dev/null 2>&1 || return 1
+        checkout_target=$(query_repository resolve "$@") || return 1
+      fi
       case $checkout_target in
         *[A-F]*) checkout_target=$(printf '%s' "$checkout_target" | command -p tr ABCDEF abcdef) || return 1 ;;
       esac
-      case $current in
-        "$checkout_target
-HEAD") return 1 ;;
-        *'
-HEAD') return 0 ;;
-        *) return 1 ;;
-      esac ;;
+      [ "$current" != "$checkout_target
+HEAD" ] ;;
     checkout_blobs)
       legacy_promisor=\${remote_settings##*'
 extensions.partialclone '}
@@ -361,6 +383,9 @@ EOF
         resolve_fetch_path "$@" || return 1
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
+          if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ]; then
+            ref_walk=bundle
+          fi
           continue
         fi
         case $remote in -*)
@@ -437,7 +462,11 @@ EOF
       # A have commit implies its blobs exist. For known missing blobs that can
       # suppress explicit wants; blob-only roots need no history negotiation.
       case $query in
-        fetch) set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
+        fetch)
+          if [ "$log_repository" != shared ]; then
+            ${SHARED_PACK_DEFAULTS}
+          fi
+          set -- "$@" -c fetch.negotiationAlgorithm=consecutive fetch --filter=blob:none ;;
         fetch_blobs) set -- "$@" -c fetch.negotiationAlgorithm=noop fetch --filter=blob:none ;;
         fetch_checkout_blobs) set -- "$@" fetch --refetch --no-prune --no-prune-tags --no-write-commit-graph --refmap= ;;
       esac
@@ -845,10 +874,10 @@ filter_local_prefetch() {
   '
 }
 handle_prefetch_git() {
-  objects=$GIT_EXEC_PATH/.objects-$PPID
+  common=$GIT_EXEC_PATH/.common-$PPID
   PATH=\${PATH#"$GIT_EXEC_PATH":}
   unset GIT_EXEC_PATH
-  if is_lazy_blob_fetch "$@" && [ -L "$objects" ]; then
+  if is_lazy_blob_fetch "$@" && [ -L "$common" ]; then
     chunk=$(
       count=0
       while [ "$count" -le 2048 ] && IFS= read -r oid; do
@@ -860,7 +889,12 @@ handle_prefetch_git() {
     chunk=\${chunk%.}
     if missing=$(filter_local_prefetch); then
       [ -n "$missing" ] || exit 0
-      printf '%s\\n' "$missing" | "$git" "$@"
+      # Git can walk every ref to check connectivity. Only wait after consuming the batch.
+      printf '%s\\n' "$missing" | {
+        command=fetch
+        pace_shared_walk "$@"
+        exec "$git" "$@"
+      }
       exit $?
     fi
     { printf '%s' "$chunk"; command -p cat; } | "$git" "$@"
@@ -1052,12 +1086,43 @@ EOF
 $expressions
 EOF
 }
+zero_context_show() {
+  [ "$command" = show ] || return 1
+  shift "$global_count"
+  shift
+  # Only opt in a single full object ID with an explicit zero-context patch.
+  # Unknown options may consume the next argument or suppress the patch.
+  show_zero=
+  show_oid=
+  for arg do
+    case $arg in
+      -U0|--unified=0) show_zero=1 ;;
+      --format=*|--pretty=*|--no-color|-p|--patch) ;;
+      *[!0-9a-fA-F]*) return 1 ;;
+      *)
+        [ -z "$show_oid" ] || return 1
+        case \${#arg} in 40|64) show_oid=1 ;; *) return 1 ;; esac ;;
+    esac
+  done
+  [ "$show_zero$show_oid" = 11 ]
+}
 detached_target() {
   shift "$global_count"
   [ "$#" = 3 ] || return 1
   case $1:$2 in (checkout:--detach|switch:--detach|switch:-d) ;; (*) return 1 ;; esac
   case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
   case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
+}
+branch_start() {
+  shift "$global_count"
+  [ "$#" = 4 ] || return 1
+  case $1:$2 in
+    switch:-c|switch:--create|checkout:-b) ;;
+    *) return 1 ;;
+  esac
+  case $3 in ''|-*) return 1 ;; esac
+  case $4 in ''|-*|HEAD|@) return 1 ;; esac
+  branch_name=$3 branch_tip=$4 revision=$4^{commit}
 }
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
@@ -1082,8 +1147,9 @@ fetch_defaults() {
       return 1
     fi
     query_repository register_remotes "$@" || return 1
-    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ "$explicit_filter" = 1 ] &&
-        [ -z "$fetch_stdin$bundle_fetch" ]; then
+    # Git can inherit the promisor filter when a refspec updates a local ref.
+    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -n "$explicit_filter$fetch_ref_update" ] &&
+        [ -z "$fetch_stdin$ref_walk" ]; then
       ref_walk=1
     fi
   elif [ "$command" = pull ]; then
@@ -1122,14 +1188,13 @@ check_local_prefetch() {
   if [ "$command" = commit ]; then
     hook=$(query_repository pre_commit_hook "$@") && [ -f "$hook" ] && [ -x "$hook" ] || return 0
   fi
-  objects=$(query_repository object_dir "$@") || return 0
   if prepare_prefetch_helpers; then
     GIT_EXEC_PATH=$helper_dir PATH=$native_exec_path:$PATH \\
       /bin/sh -c '
-        command -p ln -s "$1" "$GIT_EXEC_PATH/.objects-$$" 2>/dev/null || :
+        command -p ln -s "$1" "$GIT_EXEC_PATH/.common-$$" 2>/dev/null || :
         shift
         exec "$@"
-      ' sh "$objects" "$git" "$@"
+      ' sh "$common" "$git" "$@"
   else
     "$git" "$@"
   fi
@@ -1150,17 +1215,12 @@ if ! is_probe "$@"; then
     log_max_parents=
     log_tips=
     if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
-    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ]; then
+    if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || zero_context_show "$@"; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
-        case $remote_settings in *'
-core.packedgitwindowsize '*) ;;
-          *) set -- -c core.packedGitWindowSize=32m "$@"; global_count=$((global_count + 2)) ;;
-        esac
-        case $remote_settings in *'
-core.packedgitlimit '*) ;;
-          *) set -- -c core.packedGitLimit=256m "$@"; global_count=$((global_count + 2)) ;;
-        esac
+        before_pack_defaults=$#
+        ${SHARED_PACK_DEFAULTS}
+        global_count=$((global_count + $# - before_pack_defaults))
       else
         log_repository=other
       fi
@@ -1171,6 +1231,12 @@ core.packedgitlimit '*) ;;
     else
       prepare_commits "$@" || exit 2
     fi
+    # Preparation may have fetched the start commit. Leave unknown names to Git without waiting.
+    if branch_start "$@" && query_repository branch_move "$@" &&
+        shared_blobless_repository "$@" && query_repository branch_destination "$@"; then
+      ${SHARED_PACK_DEFAULTS}
+      pace_shared_walk "$@"
+    fi
     if [ -n "$log_limit" ] && [ "$log_limit" -ge 0 ] 2>/dev/null; then
       if [ -z "$log_filtered$log_min_parents$log_max_parents" ] || [ "$log_limit" -eq 0 ]; then log_direct=1; fi
     fi
@@ -1180,7 +1246,7 @@ core.packedgitlimit '*) ;;
     fi
     case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
-  case $command in commit|rebase) check_local_prefetch "$@" ;; esac
+  case $command in commit|rebase|merge) check_local_prefetch "$@" ;; esac
   if [ "$projection_fetch" = 1 ]; then fetch_defaults "$@" || exit 2; fi
   if [ "$shallow_change" = 1 ] || [ -n "$fetch_depth" ]; then
     check_shared_shallow "$@" || exit 2
@@ -1201,9 +1267,11 @@ core.packedgitlimit '*) ;;
     while [ "$tail_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
-    exec "$git" "$@"
   fi
-  if [ "$ref_walk" = 1 ]; then
+  if [ "$ref_walk" = bundle ]; then
+    ${SHARED_PACK_DEFAULTS}
+    pace_shared_walk "$@"
+  elif [ "$ref_walk" = 1 ]; then
     if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
       pace_shared_walk "$@"
     fi
