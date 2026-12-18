@@ -2,7 +2,11 @@ import { formatByteSize } from "@openclaw/normalization-core";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import type { AgentConfig } from "../../../../src/config/types.agents.js";
-import type { GitHubToolIdentityConfig, ToolsConfig } from "../../../../src/config/types.tools.js";
+import type {
+  AgentToolsConfig,
+  GitHubToolIdentityConfig,
+  ToolsConfig,
+} from "../../../../src/config/types.tools.js";
 import { formatAgentRuntimeLabel } from "../../../../src/shared/agent-runtime-display.js";
 import type {
   AgentIdentityResult,
@@ -57,7 +61,7 @@ type AgentConfigEntry = Pick<
 > & {
   model?: unknown;
   models?: Record<string, { alias?: unknown }>;
-  tools?: AgentDisplayTools;
+  tools?: AgentDisplayTools & Pick<AgentToolsConfig, "exec">;
 };
 
 type ConfigSnapshot = {
@@ -75,7 +79,7 @@ type ConfigSnapshot = {
     >;
     entries?: Record<string, AgentConfigEntry>;
   };
-  tools?: AgentDisplayTools;
+  tools?: AgentDisplayTools & Pick<ToolsConfig, "exec">;
 };
 
 export function normalizeAgentLabel(

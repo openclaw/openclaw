@@ -70,7 +70,9 @@ It does not copy your workspace or keep a shell open between calls.
 
 The corresponding `exec` call is `{ "machine": "Lab", "command": "df -h" }`. Use automatic routing without a sandbox or a device binding. An unknown name never falls back to local execution. When saved machines are available, a command without a machine or node runs locally. Check the command row for **Local** or **SSH** and the selected name. Omit environment overrides, elevation, terminal, and background options.
 
-By default, eligible agents can use every saved machine. To limit an agent, set `tools.exec.allowMachines` in its existing agent entry. For example, if you saved `Lab` and `Office` in Devices, this agent can list and use only `Lab`.
+In **Settings → Agents**, choose the agent and open **Tools → SSH machines**. **All saved machines** includes machines you add later. Choose **Selected only** and turn on the machines the agent can use. Leave all switches off to allow none. Command and approval rules still apply.
+
+For example, selecting only `Lab` saves this list in the agent’s existing exec settings:
 
 ```json5
 {

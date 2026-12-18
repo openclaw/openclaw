@@ -9,6 +9,8 @@ agent.subagents.model
 agent.thinkingDefault
 agent.tools.access.*
 agent.tools.profile
+agent.tools.ssh
+agent.tools.ssh.*
 agent.utilityModel.fallbacks
 agent.utilityModel.primary
 agents.defaults.decisionModel
