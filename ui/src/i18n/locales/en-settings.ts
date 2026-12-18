@@ -2530,8 +2530,7 @@ const enSettings = {
       deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
       incomplete: "The import couldn’t finish. Try again when your agents are available.",
       restored: "Memory Core is back on. {reason} Your originals are safe.",
-      restorePending:
-        "Memory Core is saved. Check your memory settings after OpenClaw restarts. {reason}",
+      restorePending: "{reason} Your original memories are safe.",
       switch: "Switch to Knowledge",
       switching: "Switching to Knowledge…",
       failed:
