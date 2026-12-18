@@ -318,18 +318,20 @@ describe("command explainer tree-sitter runtime", () => {
   });
 
   it.each([
-    ["env -S 'TAG=ok\\c sh -c ignored' sh -c 'true'", ["sh", "-c", "true"]],
-    ["env -S 'TAG=ok\\c sh -c ignored' true", ["true"]],
-    ["env -S 'sh -c true\\_demo'", ["sh", "-c", "true", "demo"]],
+    [
+      "env -S 'TAG=ok\\c sh -c ignored' sh -c 'true'",
+      ["sh", "-c", "true"],
+      ["sh", "-c", "ignored", "sh", "-c", "true"],
+    ],
+    ["env -S 'TAG=ok\\c sh -c ignored' true", ["true"], ["sh", "-c", "ignored", "true"]],
+    ["env -S 'sh -c true\\_demo'", ["sh", "-c", "true", "demo"], ["sh", "-c", "true_demo"]],
   ] as const)(
-    "keeps split carrier inspection and warnings aligned in %s",
-    async (source, expected) => {
+    "aligns split carrier warnings with inspection and preserves transport in %s",
+    async (source, expected, transport) => {
       const explanation = await explainShellCommand(source);
       const argv = explanation.topLevelCommands[0]?.argv ?? [];
       const script = expected[2] ?? null;
-      expect(resolveShellWrapperTransportArgv(argv)).toEqual(
-        parseEnvInvocationPrelude(argv)?.splitArgv,
-      );
+      expect(resolveShellWrapperTransportArgv(argv)).toEqual(transport);
       expect(resolveCarrierCommandArgv(argv)).toEqual(expected);
       expect(extractShellWrapperInlineCommand(argv)).toBe(script);
       expect(resolveShellWrapperSource(argv)?.payload ?? null).toBe(script);
@@ -370,9 +372,19 @@ describe("command explainer tree-sitter runtime", () => {
   it.each([
     "env -S 'TAG=one\\ntwo sh -c true'",
     "env --split-string='TAG=\"one\\ntwo\" sh -c true'",
+    "env -S 'env TAG=one\\ntwo sh -c true'",
+    "env --split-string='env TAG=\"one\\ntwo\" sh -c true'",
   ])("keeps the shell after a decoded assignment newline in %s", async (source) => {
     const explanation = await explainShellCommand(source);
     expectCommand(explanation.nestedCommands, ["true"]);
+    const argv = explanation.topLevelCommands[0]?.argv ?? [];
+    expect(resolveShellWrapperTransportArgv(argv)).toEqual(["sh", "-c", "true"]);
+    expect(extractShellWrapperInlineCommand(argv)).toBe("true");
+    const startIndex = source.indexOf("true");
+    expect(formatCommandSpans(explanation)).toContainEqual({
+      startIndex,
+      endIndex: startIndex + 4,
+    });
     const summary = await resolveCommandAnalysisSummaryForDisplay({
       host: "gateway",
       commandText: source,

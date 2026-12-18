@@ -1,5 +1,9 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { inspectEnvInvocation, type EnvSplitToken } from "./command-carriers.js";
+import {
+  inspectEnvInvocation,
+  type EnvSplitInspection,
+  type EnvSplitToken,
+} from "./command-carriers.js";
 import {
   MAX_DISPATCH_WRAPPER_DEPTH,
   hasDispatchEnvManipulation,
@@ -109,7 +113,7 @@ function resolveShellWrapperCandidate(
 } | null {
   let argv = inputArgv;
   let hasEnvManipulation = false;
-  let sourcesByTrailingCount: EnvSplitToken[] | undefined;
+  let envInspection: EnvSplitInspection | undefined;
   for (let depth = 0; depth <= MAX_DISPATCH_WRAPPER_DEPTH; depth++) {
     const token0 = argv[0]?.trim();
     if (!token0) {
@@ -119,10 +123,8 @@ function resolveShellWrapperCandidate(
       (inspection === "source" || inspection === "inline") &&
       normalizeExecutableToken(token0) === "env"
     ) {
-      if (inspection === "source") {
-        sourcesByTrailingCount ??= [];
-      }
-      const carried = inspectEnvInvocation(argv, sourcesByTrailingCount);
+      envInspection ??= { sourcesByTrailingCount: inspection === "source" ? [] : undefined };
+      const carried = inspectEnvInvocation(argv, envInspection);
       if (!carried) {
         return null;
       }
@@ -142,7 +144,12 @@ function resolveShellWrapperCandidate(
       argv = wrapper.argv;
       continue;
     }
-    return { argv, token0, hasEnvManipulation, sourcesByTrailingCount };
+    return {
+      argv,
+      token0,
+      hasEnvManipulation,
+      sourcesByTrailingCount: envInspection?.sourcesByTrailingCount,
+    };
   }
   return null;
 }

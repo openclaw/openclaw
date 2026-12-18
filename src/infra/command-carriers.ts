@@ -173,7 +173,10 @@ function envSplitSource(payload: string): string {
   return source.join("");
 }
 
-type EnvSplitInspection = { sourcesByTrailingCount?: EnvSplitToken[] };
+export type EnvSplitInspection = {
+  sourcesByTrailingCount?: EnvSplitToken[];
+  unsplitTrailingCount?: number;
+};
 
 function resolveEnvSplitPayload(
   payload: string,
@@ -241,6 +244,12 @@ function resolveEnvSplitPayload(
     innerArgv[index] = value;
   });
   const carriedArgv = [...innerArgv, ...trailingArgv];
+  if (inspection) {
+    inspection.unsplitTrailingCount = Math.min(
+      inspection.unsplitTrailingCount ?? trailingArgv.length,
+      trailingArgv.length,
+    );
+  }
   if (sourcesByTrailingCount) {
     sourcesByTrailingCount.length = trailingArgv.length;
     tokens.forEach((token, index) => {
@@ -283,13 +292,15 @@ export function parseEnvInvocationPrelude(
   let usesModifiers = false;
   let optionsAllowed = true;
   const assignmentKeys: string[] = [];
+  const splitEnd = argv.length - (inspection?.unsplitTrailingCount ?? argv.length);
   for (let index = 1; index < argv.length; index += 1) {
     const token = argv[index] ?? "";
     if (!token) {
       return null;
     }
     const equals = token.indexOf("=");
-    const assignment = inspection && depth > 0 ? token.slice(0, equals + 1) : token;
+    const assignment =
+      inspection && (depth > 0 || index < splitEnd) ? token.slice(0, equals + 1) : token;
     if (isEnvAssignmentToken(assignment)) {
       usesModifiers = true;
       assignmentKeys.push(token.slice(0, equals));
@@ -357,8 +368,8 @@ function resolveEnvCarriedArgv(argv: string[], inspection?: EnvSplitInspection):
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;
 }
 
-export function inspectEnvInvocation(argv: string[], sourcesByTrailingCount?: EnvSplitToken[]) {
-  return resolveEnvCarriedArgv(argv, { sourcesByTrailingCount });
+export function inspectEnvInvocation(argv: string[], inspection: EnvSplitInspection = {}) {
+  return resolveEnvCarriedArgv(argv, inspection);
 }
 
 function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
