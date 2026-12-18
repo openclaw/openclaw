@@ -342,18 +342,15 @@ export async function readBranchName(
   return result?.code === 0 ? result.stdout.trim() || null : null;
 }
 
-async function resolveChannelTag(
+export async function resolveChannelTag(
   runCommand: CommandRunner,
   root: string,
   timeoutMs: number,
   channel: Exclude<UpdateChannel, "dev">,
 ): Promise<string | null> {
-  const result = await runCommand(
-    ["git", "-C", root, "tag", "--list", "--no-column", "v*", "--sort=-v:refname"],
-    {
-      timeoutMs,
-    },
-  ).catch(() => null);
+  const result = await runCommand(["git", "-C", root, "tag", "--list", "--no-column", "v*"], {
+    timeoutMs,
+  }).catch(() => null);
   const tags = result?.code === 0 ? result.stdout.split("\n") : [];
   return selectChannelTag(tags, channel);
 }
@@ -626,7 +623,7 @@ export async function fetchGitUpdateTarget(params: {
   let tagArgs = [tagRemote, "+refs/tags/*:refs/tags/*"];
   if (params.releaseTag) {
     const ref = `refs/tags/${params.releaseTag}`;
-    const localTag = await readGit("tag", "--list", "--no-column", params.releaseTag);
+    const localTag = await readGit("tag", "--list", params.releaseTag);
     if (localTag === null) {
       return result(false);
     }
