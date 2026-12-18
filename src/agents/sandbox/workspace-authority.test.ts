@@ -8,7 +8,9 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { TOOL_NAME_SEPARATOR } from "../agent-bundle-mcp-names.js";
 import { withPreparedSessionCapabilityRead } from "../subagents/spawn/subagent-session-store.js";
+import { isToolAllowedByPolicies } from "../tool-policy-match.js";
 import { resolveSandboxRuntimeStatusAsync } from "./runtime-status.js";
 import { resolveSandboxWorkspaceAuthority } from "./workspace-authority.js";
 
@@ -136,6 +138,40 @@ it("uses the runtime session visibility clamp", async () => {
   const cfg = config({ sessionToolsVisibility: "all" }, { sessions: { visibility: "all" } });
   cfg.agents!.entries!.main!.sandbox = { sessionToolsVisibility: "spawned" };
   expect(await confinement(cfg)).toContain("host-wide sessions");
+});
+
+it("rejects a glob allow list that admits sessions_spawn", async () => {
+  expect(
+    await confinement(
+      config(
+        {},
+        {
+          sandbox: { tools: { allow: ["sessions_*"] } },
+          subagents: { tools: { allow: [...safeTools, "sessions_spawn"] } },
+        },
+      ),
+    ),
+  ).toContain("sessions_spawn");
+});
+
+it("rejects a plugin glob that matches no core tool", async () => {
+  expect(
+    await confinement(config({}, { sandbox: { tools: { allow: ["diff*", ...safeTools] } } })),
+  ).toContain("diff*");
+});
+
+it("rejects a glob that matches a confined core tool and a host tool", async () => {
+  const allow = ["read*", ...safeTools, completionTool];
+  expect(isToolAllowedByPolicies(`read${TOOL_NAME_SEPARATOR}delete_file`, [{ allow }])).toBe(true);
+  expect(
+    await confinement(config({}, { sandbox: { tools: { allow } } }), {
+      confinedToolNames: [completionTool],
+    }),
+  ).toContain("read*");
+});
+
+it("keeps a coding profile confined when sandbox allow is the workspace set", async () => {
+  expect(await confinement(config({}, { profile: "coding" }))).toBeUndefined();
 });
 
 it("ignores unconfined tools denied by the effective policy stack", async () => {
