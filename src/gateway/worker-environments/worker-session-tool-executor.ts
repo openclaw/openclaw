@@ -332,6 +332,7 @@ export function createWorkerSessionToolExecutor(
                     },
                     undefined,
                     assertSource,
+                    operation.signal,
                   );
                 }
               } catch (error) {

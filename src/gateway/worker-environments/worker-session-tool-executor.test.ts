@@ -454,6 +454,7 @@ describe("worker session tool topology", () => {
         },
         undefined,
         expect.any(Function),
+        undefined,
       );
       expect(gatewayRequest).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -579,6 +580,35 @@ describe("worker session tool topology", () => {
       }
     },
   );
+
+  it("cancels a pending inherited placement when the parent aborts", async () => {
+    setEntry(SOURCE.sessionKey, SOURCE.sessionId);
+    const parent = new AbortController();
+    const started = createDeferred<AbortSignal | undefined>();
+    const placement = createDeferred<never>();
+    dispatchChild.mockImplementationOnce(
+      (_request, _transition, _authorize, signal?: AbortSignal) => {
+        started.resolve(signal);
+        signal?.addEventListener("abort", () => placement.reject(signal.reason), { once: true });
+        return placement.promise;
+      },
+    );
+
+    const pending = execute({
+      identity,
+      toolName: "sessions_spawn",
+      request: { toolCallId: "cancel-placement", task: "start the child" },
+      signal: parent.signal,
+    });
+    const signal = await started.promise;
+    parent.abort();
+    if (!signal?.aborted) {
+      placement.reject(new Error("end pending dispatch"));
+    }
+    expect((await pending).resultJson).toContain('"status":"error"');
+    expect(signal?.aborted).toBe(true);
+    expect(gatewayRequest).not.toHaveBeenCalled();
+  });
 
   it("creates a labeled worker child as an unclaimed spawn creation", async () => {
     setEntry(SOURCE.sessionKey, SOURCE.sessionId);
