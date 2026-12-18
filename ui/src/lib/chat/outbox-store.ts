@@ -16,6 +16,7 @@ import {
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
+  hasValidQueuedRoutingSessionKey,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
   type StoredComposerRecovery,
@@ -233,22 +234,26 @@ export function resolvePendingComposerSessions(
     }
     const resolved = resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId);
     const nextKey = storedChatOutboxScopeKey(resolved);
+    // Defaults may move a bucket, but cannot repair conflicting recorded provenance.
+    // Preserve invalid rows for review and explicit discard.
     const bindItem = (item: ChatQueueItem) =>
-      applyStoredChatOutboxScope(
-        {
-          ...item,
-          ...(item.routingSessionKey !== undefined
-            ? {
-                routingSessionKey: resolveUiConversationIdentity(
-                  state,
-                  item.routingSessionKey,
-                  resolved.agentId,
-                ).sessionKey,
-              }
-            : {}),
-        },
-        resolved,
-      );
+      !hasValidQueuedRoutingSessionKey(item, source)
+        ? item
+        : applyStoredChatOutboxScope(
+            {
+              ...item,
+              ...(item.routingSessionKey !== undefined
+                ? {
+                    routingSessionKey: resolveUiConversationIdentity(
+                      state,
+                      item.routingSessionKey,
+                      resolved.agentId,
+                    ).sessionKey,
+                  }
+                : {}),
+            },
+            resolved,
+          );
     const { awaitingDefaults: _, ...session } = pending;
     const destination = store.sessions[nextKey];
     if (nextKey !== key && destination) {
