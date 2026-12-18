@@ -134,7 +134,7 @@ Discord attachment and sticker downloads do not inherit `browser.ssrfPolicy.allo
 ### Voice STT drops with DecryptionFailed(...)
 
 - Confirm `channels.discord.voice.daveEncryption=true` (default).
-- Start from `channels.discord.voice.decryptionFailureTolerance=24` (upstream default) and tune only if needed.
+- Start from `channels.discord.voice.decryptionFailureTolerance=36` (upstream default) and tune only if needed.
 - Watch logs for `discord voice: DAVE decrypt failures detected` and `discord voice: repeated decrypt failures; attempting rejoin`.
 - If failures continue after automatic rejoin, collect logs and compare against [discord.js #11419](https://github.com/discordjs/discord.js/issues/11419) and [discord.js #11449](https://github.com/discordjs/discord.js/pull/11449).
 
