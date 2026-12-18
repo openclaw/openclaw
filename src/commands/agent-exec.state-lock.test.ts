@@ -125,11 +125,22 @@ describe("agent exec retained-state ownership", () => {
     { retained: false, late: true },
     { retained: true, late: true },
     { retained: false, late: false, thrown: cleanupError },
+    { retained: true, late: false, thrown: cleanupError },
     { retained: false, late: false, thrown: new AggregateError([cleanupError], "run failed") },
+    { retained: true, late: false, thrown: new AggregateError([cleanupError], "run failed") },
     { retained: false, late: false, thrown: unrelatedError },
+    { retained: true, late: false, thrown: unrelatedError },
+    { retained: false, late: false, thrown: cleanupError, interrupt: true },
   ])(
-    "preserves state only for uncertain cleanup (retained: $retained, late: $late, thrown: $thrown)",
-    async ({ retained, late, thrown }) => {
+    "preserves state only for uncertain cleanup (retained: $retained, late: $late, thrown: $thrown, interrupt: $interrupt)",
+    async ({ retained, late, thrown, interrupt }) => {
+      const signals = interrupt ? captureNativeSignalBridge(createSignalBridge) : undefined;
+      if (signals) {
+        signalCaptures.push(signals);
+        vi.spyOn(processSignalBridge, "createProcessSignalBridge").mockImplementationOnce(
+          signals.create,
+        );
+      }
       const uncertain = thrown !== unrelatedError;
       const runtime = createTestRuntime();
       const fixture = retained ? stateFixture() : undefined;
@@ -137,38 +148,19 @@ describe("agent exec retained-state ownership", () => {
       const cleanupScope = createAgentCleanupScope();
       let custody: AgentHarnessCompletionCustody | undefined;
       let resume: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
-      const duringWait = retained || late || !uncertain;
       let reportFailure: (() => void) | undefined;
       let stateDir = "";
-      const check = vi.fn(() => {
-        expect.soft(custody?.isCurrent()).toBe(true);
-        const siblingRoots = duringWait ? 1 : 0;
-        expect.soft(resume?.()).toBe(!uncertain);
-        expect
-          .soft(admission.getActiveGatewayRootWorkCount())
-          .toBe(uncertain ? siblingRoots : siblingRoots + 1);
-      });
+      const waiting = createDeferred<void>();
       const waitForIdle = admission.waitForGatewayRootWorkIdle;
-      const idle = vi
-        .spyOn(admission, "waitForGatewayRootWorkIdle")
-        .mockImplementationOnce((params) => {
-          const sibling = admission.tryBeginGatewayRootWorkAdmission("test:exec-sibling");
-          assert.ok(sibling);
-          const drain = waitForIdle(params);
-          try {
-            if (late) {
-              assert.ok(reportFailure);
-              reportFailure();
-            }
-            check();
-          } finally {
-            custody?.release();
-            sibling.release();
-          }
-          return drain;
-        });
+      vi.spyOn(admission, "waitForGatewayRootWorkIdle").mockImplementationOnce((params) => {
+        const drain = waitForIdle(params);
+        waiting.resolve();
+        return drain;
+      });
+      const sibling = admission.tryBeginGatewayRootWorkAdmission("test:exec-sibling");
+      assert.ok(sibling);
       try {
-        const result = await cleanupScope.run(() =>
+        const command = cleanupScope.run(() =>
           runExec("inspect", fixture ? { stateDir: fixture.stateDir } : {}, runtime, async () => {
             stateDir = process.env.OPENCLAW_STATE_DIR!;
             await fs.writeFile(path.join(stateDir, "owned-work"), "still owned");
@@ -198,12 +190,29 @@ describe("agent exec retained-state ownership", () => {
             return success();
           }),
         );
-        expect.soft(idle).toHaveBeenCalledTimes(duringWait ? 1 : 0);
-        if (idle.mock.calls.length === 0) {
-          check();
-          custody?.release();
+        const first = await Promise.race([
+          waiting.promise.then(() => "waiting"),
+          command.then(() => "returned"),
+        ]);
+        const reportedEarly = !retained && !late && !thrown;
+        expect.soft(first).toBe(reportedEarly ? "returned" : "waiting");
+        expect(process.env.OPENCLAW_STATE_DIR).toBe(reportedEarly ? previousStateDir : stateDir);
+        if (late) {
+          assert.ok(reportFailure);
+          reportFailure();
         }
-        expect.soft(check).toHaveBeenCalledOnce();
+        expect.soft(custody?.isCurrent()).toBe(true);
+        expect.soft(resume?.()).toBe(!uncertain);
+        expect.soft(admission.getActiveGatewayRootWorkCount()).toBe(uncertain ? 1 : 2);
+        custody?.release();
+        if (signals) {
+          signals.emit("SIGINT");
+          await command;
+          expect(runtime.exit).toHaveBeenCalledWith(130, { resetStream: process.stderr });
+          expect(admission.getActiveGatewayRootWorkCount()).toBe(1);
+        }
+        sibling.release();
+        const result = await command;
         expect.soft(admission.getActiveGatewayRootWorkCount()).toBe(0);
         expect(result.exitCode).toBe(1);
         expect(result.envelope).toMatchObject({ ok: false, status: "error" });
@@ -218,15 +227,17 @@ describe("agent exec retained-state ownership", () => {
             kind: "exception",
             message: expect.stringContaining(thrown.message),
           });
-          expect(runtime.error).toHaveBeenLastCalledWith(result.envelope.error?.message);
-          expect(runtime.error).toHaveBeenCalledTimes(uncertain ? 2 : 1);
+          if (!signals) {
+            expect(runtime.error).toHaveBeenLastCalledWith(result.envelope.error?.message);
+          }
+          expect(runtime.error).toHaveBeenCalledTimes(signals || !uncertain ? 1 : 2);
         }
         expect(cleanupScope.outcome).toBe(uncertain ? "uncertain" : "closed");
         expect(process.env.OPENCLAW_STATE_DIR).toBe(previousStateDir);
         if (fixture) {
-          await expectOwner(fixture.stateDir, true);
+          await expectOwner(fixture.stateDir, uncertain);
         }
-        if (!uncertain) {
+        if (!uncertain && !fixture) {
           await expect(fs.stat(stateDir)).rejects.toMatchObject({ code: "ENOENT" });
         } else {
           await expect(fs.readFile(path.join(stateDir, "owned-work"), "utf8")).resolves.toBe(
@@ -234,6 +245,7 @@ describe("agent exec retained-state ownership", () => {
           );
         }
       } finally {
+        sibling.release();
         custody?.release();
         if (stateDir) {
           await fs.rm(stateDir, { recursive: true, force: true });

@@ -446,7 +446,8 @@ export async function runWithLocalStateOwner<T>(params: {
               assertOwnerCurrent: () => lock.assertCurrent(),
               assertDatabaseAccess: lock.assertDatabaseAccess,
             });
-      const { createAgentCleanupScope } = await import("../agents/run-cleanup-timeout.js");
+      const { createAgentCleanupScope, recordAgentCleanupFailure } =
+        await import("../agents/run-cleanup-timeout.js");
       const cleanup = createAgentCleanupScope({ ownsOfflineState: Boolean(resources) });
       try {
         return await (resources ?? lock).run(() =>
@@ -455,6 +456,11 @@ export async function runWithLocalStateOwner<T>(params: {
       } catch (error) {
         if (hasCommandProcessCleanupError(error)) {
           cleanup.recordFailure();
+          if (resources) {
+            // cleanup.run has unwound. Notify the enclosing command as well as
+            // the offline owner so both retain state after a process failure.
+            recordAgentCleanupFailure();
+          }
         }
         throw error;
       } finally {
