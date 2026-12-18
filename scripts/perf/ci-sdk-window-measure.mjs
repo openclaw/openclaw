@@ -13,11 +13,16 @@ export const SDK_MEMORY_BYTES = 15 * 1024 ** 3;
 const SDK_RUNNER_UNIT = "hosted-compute-agent.service";
 export const SDK_RUNNER_GROUP = `/system.slice/${SDK_RUNNER_UNIT}`;
 
-/** @param {string} root @param {string} sample */
-export function sdkWorkDeadline(root, sample) {
-  if (!/^sdk-(?:producer-1|consumer-(?:central|boundary)-(?:absent|exact))$/u.test(sample)) {
+/** @param {string} root @param {string} sample @param {NodeJS.ProcessEnv} [env] */
+export function sdkWorkDeadline(root, sample, env = process.env) {
+  if (
+    env.GITHUB_REPOSITORY !== "openclaw/openclaw" ||
+    env.GITHUB_WORKFLOW !== "CI Planner Benchmark" ||
+    !["sdk-producer", "sdk-consumer"].includes(env.GITHUB_JOB ?? "")
+  ) {
     return undefined;
   }
+  if (!sdkBudgetSampleMatchesJob(env, sample)) throw new Error("Invalid companion deadline sample");
   const file = path.join(root, ".artifacts/ci-sdk-benchmark", sample, "deadline.txt");
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32) {

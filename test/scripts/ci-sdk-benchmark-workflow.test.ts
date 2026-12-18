@@ -55,10 +55,17 @@ describe("SDK companion consumers", () => {
       workflow.jobs["sdk-producer"].steps,
       "Publish exact consumer SDK archive",
     );
-    expect(restore.if).toBe("env.SDK_COHORT == 'exact'");
+    expect(restore.if).toBe("env.SDK_COHORT == 'exact' && steps.cache_budget.outcome == 'success'");
     expect(restore.with?.["restore-keys"]).toBeUndefined();
     expect(restore.with?.path).toBe("workload/.artifacts/ci-sdk-declarations/sdk.json.gz");
-    expect(publish.if).toBe("env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success'");
+    expect(publish.if).toBe(
+      "env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success' && steps.cache_budget.outcome == 'success'",
+    );
+    for (const transfer of [restore, publish]) {
+      expect(transfer["timeout-minutes"]).toBe(
+        "${{ fromJSON(steps.cache_budget.outputs.minutes) }}",
+      );
+    }
     expect(steps.some((step: WorkflowStep) => step.uses?.startsWith("actions/cache/save@"))).toBe(
       false,
     );
@@ -80,6 +87,36 @@ describe("SDK companion consumers", () => {
       expect(requiredWorkflowStep(steps, name).if).toContain("always()");
     }
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses late transfers and caps admitted transfers at the remaining whole minutes",
+    () => {
+      const step = requiredWorkflowStep(
+        workflow.jobs["sdk-consumer"].steps,
+        "Require remaining cache transfer budget",
+      );
+      const root = mkdtempSync(path.join(tmpdir(), "sdk-transfer-budget-"));
+      try {
+        const sample = "sdk-consumer-central-exact";
+        const output = path.join(root, ".artifacts/ci-sdk-benchmark", sample);
+        mkdirSync(output, { recursive: true });
+        for (const remaining of [30_000, 125_000]) {
+          const resultFile = path.join(root, String(remaining));
+          writeFileSync(path.join(output, "deadline.txt"), String(Date.now() + remaining));
+          const result = runWorkflowShellScript(step.run!, {
+            cwd: root,
+            env: { SDK_SAMPLE: sample, GITHUB_OUTPUT: resultFile },
+          });
+          expect(result.status).toBe(remaining < 60_000 ? 1 : 0);
+          const minutes = readWorkflowOutputs(resultFile).minutes;
+          if (remaining < 60_000) expect(minutes).toBeUndefined();
+          else expect(Number(minutes)).toBe(2);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "keeps sibling measurements after diagnostics and stops on recorder failures",

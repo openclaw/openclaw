@@ -3624,7 +3624,7 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
             expect(producer.env.SDK_STRIPE).toBe("1");
             expect(step.name).toBe("Publish exact consumer SDK archive");
             expect(step.if).toBe(
-              "env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success'",
+              "env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success' && steps.cache_budget.outcome == 'success'",
             );
             expect(step.with).toEqual({
               path: "workload/.artifacts/ci-sdk-declarations/sdk.json.gz",

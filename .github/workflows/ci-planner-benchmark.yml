@@ -826,9 +826,23 @@ jobs:
         if: env.SDK_CONSUMER == 'producer'
         run: node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-phase pack 1 "$SDK_SAMPLE"
 
+      - &sdkc_transfer_budget
+        name: Require remaining cache transfer budget
+        id: cache_budget
+        if: env.SDK_CONSUMER == 'producer' || env.SDK_COHORT == 'exact'
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from 'node:fs';
+          const deadline = Number(readFileSync(`.artifacts/ci-sdk-benchmark/${process.env.SDK_SAMPLE}/deadline.txt`, 'utf8').trim());
+          const minutes = Math.floor((deadline - Date.now()) / 60_000);
+          if (!Number.isSafeInteger(deadline) || minutes < 1) throw new Error('SDK transfer deadline exhausted');
+          appendFileSync(process.env.GITHUB_OUTPUT, `minutes=${minutes}\n`);
+          NODE
+
       - &sdkc_14
         name: Publish exact consumer SDK archive
-        if: env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success'
+        if: env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success' && steps.cache_budget.outcome == 'success'
+        timeout-minutes: ${{ fromJSON(steps.cache_budget.outputs.minutes) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: workload/.artifacts/ci-sdk-declarations/sdk.json.gz
@@ -837,7 +851,8 @@ jobs:
       - &sdkc_15
         name: Restore exact consumer SDK archive
         id: restore_cache
-        if: env.SDK_COHORT == 'exact'
+        if: env.SDK_COHORT == 'exact' && steps.cache_budget.outcome == 'success'
+        timeout-minutes: ${{ fromJSON(steps.cache_budget.outputs.minutes) }}
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: workload/.artifacts/ci-sdk-declarations/sdk.json.gz
@@ -1015,6 +1030,7 @@ jobs:
       - *sdkc_9
       - *sdkc_10
       - *sdkc_11
+      - *sdkc_transfer_budget
       - *sdkc_15
       - *sdkc_16
       - *sdkc_17

@@ -116,14 +116,27 @@ export function readProcessMemoryCapacity() { return { unresolved: true }; }
             `
 Object.defineProperty(process, 'platform', { value: 'linux' });
 const { measureSdkPhase } = await import(${JSON.stringify(moduleUrl)});
-process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '1', ${JSON.stringify(sample)}]);
+process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '${outcome === "expired-consumer" ? "6" : "1"}', ${JSON.stringify(sample)}]);
 `,
           ],
           {
             cwd: root,
             encoding: "utf8",
             timeout: 10_000,
-            env: { ...process.env, SDK_FIXTURE_OUTCOME: outcome },
+            env: {
+              ...process.env,
+              SDK_FIXTURE_OUTCOME: outcome,
+              ...(outcome === "expired-consumer"
+                ? {
+                    GITHUB_REPOSITORY: "openclaw/openclaw",
+                    GITHUB_WORKFLOW: "CI Planner Benchmark",
+                    GITHUB_JOB: "sdk-consumer",
+                    SDK_CONSUMER: "central",
+                    SDK_COHORT: "exact",
+                    SDK_STRIPE: "6",
+                  }
+                : {}),
+            },
           },
         );
         expect(result.error).toBeUndefined();
