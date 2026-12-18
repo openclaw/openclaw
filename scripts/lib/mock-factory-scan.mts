@@ -420,6 +420,22 @@ function preservesRealModule(
   if (!ts.isBlock(fn.body)) {
     return complete(fn.body);
   }
+  const exits = (statement: ts.Statement): boolean => {
+    if (ts.isBlock(statement)) {
+      return statement.statements.some(exits);
+    }
+    if (ts.isIfStatement(statement)) {
+      return (
+        !!statement.elseStatement &&
+        exits(statement.thenStatement) &&
+        exits(statement.elseStatement)
+      );
+    }
+    return ts.isReturnStatement(statement) || ts.isThrowStatement(statement);
+  };
+  if (!exits(fn.body)) {
+    return false;
+  }
   const returns: Array<ts.Expression | undefined> = [];
   const visit = (node: ts.Node) => {
     if (ts.isFunctionLikeDeclaration(node)) {
@@ -468,6 +484,7 @@ export function scanClosedMockFactories(
       ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) &&
       viNames.has(node.expression.expression.text) &&
+      !binding(node.expression.expression.text, node.expression.expression) &&
       ["mock", "doMock"].includes(node.expression.name.text)
     ) {
       const specifier = moduleSpecifier(node.arguments[0]);

@@ -26,6 +26,7 @@ describe("first-party mock export ratchet", () => {
   it("distinguishes real module pass-through, isolation, and closed or unproven factories", () => {
     const cases: [string, number][] = [
       ...[
+        'vi.mock("./value.js", async original => { if (enabled) return await original(); });',
         'vi.mock("./value.js", async original => ({...original()}));',
         'vi.mock("./value.js", async original => {let result = {...await original()}; result = {}; return result;});',
         'let factory = async original => ({...await original()}); factory = () => ({}); vi.doMock("./value.js", factory);',
@@ -40,6 +41,8 @@ describe("first-party mock export ratchet", () => {
         'import { vi as mocker } from "vitest"; mocker.mock("./value.js", () => ({}));',
       ].map((source): [string, number] => [source, 1]),
       ...[
+        'function local(vi) { vi.mock("./value.js", () => ({})); }',
+        'vi.mock("./value.js", async original => { if (enabled) return await original(); else return await original(); });',
         'vi.mock("./value.js", async original => ({...await original(), read: vi.fn()}));',
         'vi.mock("./value.js", original => original());',
         'vi.doMock("./value.js", async original => { for (let original of [fake]) {} return await original(); });',

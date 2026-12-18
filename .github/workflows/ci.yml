@@ -2512,17 +2512,22 @@ jobs:
       - name: Check Control UI performance
         env:
           OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE: "0"
+          FROZEN_TARGET: *frozen_target
         shell: bash
         run: |
           set -euo pipefail
+          prepare_ui_distributions() {
+            export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
+            node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
+          }
           if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
-            OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
+            prepare_ui_distributions
+            OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS=1 pnpm ui:build
           elif node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance:base"] ? 0 : 1)'; then
             pnpm ui:check-performance:base "$CHECKOUT_BASE_SHA"
-          elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
+          elif [[ "$COMPATIBILITY_TARGET" == "true" || "$FROZEN_TARGET" == "true" ]]; then
             if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance"] ? 0 : 1)'; then
-              export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
-              node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
+              prepare_ui_distributions
               pnpm ui:build
               pnpm ui:check-performance
             else

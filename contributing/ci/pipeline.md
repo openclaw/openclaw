@@ -1312,22 +1312,17 @@ them explicitly, and `pnpm ui:validators:check` verifies that the generated file
 are current. The browser still receives standalone validators, not the compiler
 or schema builders.
 
-Startup CSS has a 45 KiB advisory target and a 50 KiB hard ceiling. Growth below
-1 KiB passes; an increase of 1 KiB or more in either startup CSS or the largest
-CSS file fails the comparison. The existing largest-file, JavaScript, request-count,
-and isolated-renderer ceilings still apply independently. Reports include exact
-bytes, base deltas, and remaining headroom, with an early warning when the largest
-CSS file has less than 1 KiB of headroom.
+The Control UI comparison flags startup CSS growth of 1.5 KiB or more.
+It also checks individual files, total CSS, JavaScript and request counts.
+See `scripts/check-control-ui-performance.mts` for the current ceilings and
+the report for exact bytes, base deltas and remaining headroom.
 
 JavaScript accounting separates ordinary chunks, deferred special-purpose
-chunks, startup assets, and the full bundle total. The 215 KiB ordinary-chunk
-ceiling excludes the isolated Mermaid renderer and configured locale catalogs.
-A locale catalog must match `assets/<locale>-<nonempty-suffix>.js`; each
-configured locale may produce one deferred chunk, with at most 20 locale chunks
-overall and a 300 KiB ceiling per chunk. Locale chunks remain forbidden in the
-startup asset set. Total JavaScript accounting includes ordinary, deferred, and
-startup assets for reporting while enforcement stays on the category-specific
-limits.
+chunks, startup assets and the full bundle total. Each configured locale can
+have one base asset and one config-hint asset. The checker measures their
+combined gzip size per locale. Locale catalogs and the isolated Mermaid
+renderer must stay out of startup and route boot assets even when the base
+already preloads them.
 
 Hourly main CI builds the scheduled revision and enforces its absolute budgets.
 For differential checks, CI builds the selected checkout and the exact preflight

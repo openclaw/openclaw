@@ -345,18 +345,28 @@ branches keyed on a provider id, model id, API name or URL in `src/agents`,
 behavior as model compat in the owning plugin instead. Its per-file allowlist
 may only shrink; after removing branches, run the checker with `--prune`.
 
+On pull requests to `main`, pushes to `main`, and scheduled runs on `main`,
+CI reports new and existing findings as warnings in the job summary. This
+applies to the per-file limits for assertions, session identity, provider
+branches, UI calls, docs and timeouts, as well as mock factories, SQLite
+inventory growth, config entry counts, environment names and updater size.
+Local checks, including staged checks and pruning, keep their usual enforcement.
+The local config check warns about an existing count mismatch when both the
+config hash and the budget file match `HEAD`. Changing either file makes the
+count check strict again.
+Missing inputs, invalid budgets, config hash drift, SQL portability errors
+and scanner failures still fail the job.
+
 The environment-variable budget counts distinct `OPENCLAW_*` names in authored
 production source under `src/`, `packages/`, and `extensions/`, excluding tests
-and QA Lab. If the count differs from `config/env-var-count-budget.txt`, the
-check fails both locally and in GitHub Actions. Update the budget in the same
-change that adds or removes a name. A repository maintainer can approve an
-increase; growth relative to the comparison base follows the severity policy above.
+and QA Lab. Compare the count with `config/env-var-count-budget.txt`. Review
+any increase with a repository maintainer before changing the budget.
 
 `pnpm check:updater-size` counts physical production lines under
 `src/update`, including the generated launcher config and excluding tests, test
-support, fixtures and docs. It fails locally and in GitHub Actions when the
-count exceeds `config/updater-size-budget.txt`, when that budget exceeds 6000,
-or when it rises above the comparison base. Reductions pass without editing the
+support, fixtures and docs. The limit is in `config/updater-size-budget.txt`.
+The budget itself may never exceed 6,000 or rise above the comparison base.
+Reductions pass without editing the
 budget. The output lists per-file changes, headroom and the overall production
 source delta, and flags correlated growth elsewhere when `src/update` shrinks.
 When it prints a recommended budget, lower the file in a follow-up once the
