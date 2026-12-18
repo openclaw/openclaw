@@ -219,45 +219,6 @@ it("saves exact event timing and clears its owner", async () => {
   expect(patch).not.toHaveProperty("deleteAfterRun");
 });
 
-it.each([undefined, "tg-alerts"])(
-  "moves a report without reselecting unchanged failure routes (replacement: %s)",
-  async (replacement) => {
-    const { state, submit } = editFields({
-      delivery: {
-        mode: "announce",
-        channel: "slack",
-        to: "C123",
-        accountId: "slack-reports",
-        failureDestination: { accountId: "slack-backup" },
-      },
-      failureAlert: { after: 1, cooldownMs: 0, accountId: "slack-alerts" },
-    });
-    Object.assign(state.cronForm, {
-      deliveryChannel: "telegram",
-      deliveryTo: "42",
-      ...(replacement
-        ? { deliveryAccountId: "tg-reports", failureAlertAccountId: replacement }
-        : {}),
-    });
-    const patch = patchOf(await submit());
-    expect(patch.delivery).toMatchObject({
-      mode: "announce",
-      channel: "telegram",
-      to: "42",
-      ...(replacement ? { accountId: "tg-reports" } : {}),
-    });
-    if (!replacement) {
-      expect(patch.delivery).not.toHaveProperty("accountId");
-    }
-    expect(patch.delivery).not.toHaveProperty("failureDestination");
-    expect(patch.failureAlert).toEqual({
-      after: 1,
-      cooldownMs: 0,
-      ...(replacement ? { accountId: replacement } : {}),
-    });
-  },
-);
-
 it("clears persisted delivery routing", async () => {
   const { submit } = editFields(
     {

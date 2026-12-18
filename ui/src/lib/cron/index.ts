@@ -152,7 +152,7 @@ function clearCronEditState(state: CronState) {
   state.cronNotice = null;
   state.cronEditingJob = null;
   state.cronCloningJob = null;
-  state.cronFormEdited = false;
+  state.cronFormEditedFields = new Set();
 }
 
 function resetCronFormToDefaults(state: CronState, agentId: string | null) {
@@ -174,6 +174,7 @@ function normalizePersistedDeliveryChannel(
 
 function buildFailureAlert(
   form: CronFormState,
+  editedFields: ReadonlySet<string>,
   source?: CronJob["failureAlert"],
   isUpdate = false,
 ) {
@@ -204,7 +205,10 @@ function buildFailureAlert(
   };
   if (existingConfig) {
     for (const field of FAILURE_ROUTE_FIELDS) {
-      if (alert[field] === existingConfig[field]) {
+      if (
+        alert[field] === existingConfig[field] &&
+        !(field === "accountId" && editedFields.has("failureAlertAccountId"))
+      ) {
         delete alert[field];
       }
     }
@@ -265,7 +269,8 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const normalizedDeliveryAccountId = form.deliveryAccountId.trim();
     const deliveryAccountId =
       selectedDeliveryMode === "announce" &&
-      normalizedDeliveryAccountId !== editingJob?.delivery?.accountId
+      (state.cronFormEditedFields.has("deliveryAccountId") ||
+        normalizedDeliveryAccountId !== editingJob?.delivery?.accountId)
         ? normalizedDeliveryAccountId || (editingJob?.delivery?.accountId ? null : undefined)
         : undefined;
     let failureDestination = form.deliveryFailureDestination;
@@ -337,7 +342,12 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           ...(failureDestination ? { failureDestination } : {}),
         }
       : undefined;
-    const failureAlert = buildFailureAlert(form, sourceJob?.failureAlert, Boolean(editingJob));
+    const failureAlert = buildFailureAlert(
+      form,
+      state.cronFormEditedFields,
+      sourceJob?.failureAlert,
+      Boolean(editingJob),
+    );
     const triggerScript = form.triggerScript.trim();
     const trigger = form.triggerEnabled
       ? editingJob?.trigger?.script === triggerScript &&
@@ -477,7 +487,7 @@ async function updateCronJobDefinition(
           state,
           updatedJob,
           { ...form, enabled: updatedJob.enabled },
-          state.cronFormEdited,
+          state.cronFormEditedFields,
         );
       } else {
         startCronEdit(state, updatedJob);
@@ -666,7 +676,12 @@ export function invalidateCronMutation(state: CronState) {
   state.cronActionFeedback.clear();
 }
 
-function setCronEditState(state: CronState, job: CronJob, form: CronFormState, edited = false) {
+function setCronEditState(
+  state: CronState,
+  job: CronJob,
+  form: CronFormState,
+  editedFields = new Set<string>(),
+) {
   retireCronSelectedJobRead(state);
   if (!state.cronMutations.size && state.cronEditingJob?.id !== job.id) {
     state.cronActionFeedback.clear();
@@ -677,7 +692,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState, e
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;
-  state.cronFormEdited = edited;
+  state.cronFormEditedFields = editedFields;
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 

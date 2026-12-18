@@ -188,7 +188,7 @@ export function createCronPresentation(deps: CronPresentationDeps) {
           onDefinitionChanged(job) {
             if (
               deps.readingJob() &&
-              !current.cronFormEdited &&
+              !current.cronFormEditedFields.size &&
               !isCronMutationBlocked(current, job.id)
             ) {
               startCronEdit(current, job);

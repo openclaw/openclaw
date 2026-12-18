@@ -503,7 +503,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     );
     cron.cronForm = next;
     if (cron.cronEditingJob) {
-      cron.cronFormEdited = true;
+      for (const field of Object.keys(patch)) {
+        cron.cronFormEditedFields.add(field);
+      }
     }
     cron.cronFieldErrors = validateCronForm(cron.cronForm, cron.cronEditingJob);
     if (requiresDirectoryReload(current, next)) {
