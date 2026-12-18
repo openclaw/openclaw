@@ -478,6 +478,8 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
   padding-top: var(--space-3);
   border-top: 1px solid var(--border);
 }
+#revision-history { overflow: auto; max-height: 24vh; overflow-wrap: anywhere; }
+#revision-history pre { white-space: pre-wrap; }
 .actions-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .export { display: flex; align-items: center; gap: var(--space-1); margin-left: auto; }
 .export-label { font-size: var(--text-xs); color: var(--muted); }
@@ -825,7 +827,10 @@ export function renderReviewBody(): string {
         </div>
         <footer class="doc-actions">
           <div class="actions-row">
-            <button type="button" id="writeback" class="btn-primary">Write back revision</button>
+            <button type="button" id="revise" class="btn-primary" aria-describedby="agent-note">Einarbeiten</button>
+            <button type="button" id="refresh-review" data-action="refresh-review">Refresh</button>
+            <button type="button" id="stop-waiting" data-action="stop-waiting" hidden>Stop auto-refresh</button>
+            <button type="button" id="writeback">Write back revision</button>
             <button type="button" class="icon-btn" aria-label="About write-back" data-info="writeback">${icon("i-info")}</button>
             <div class="export" role="group" aria-label="Export review">
               <span class="export-label">Export</span>
@@ -833,7 +838,11 @@ export function renderReviewBody(): string {
               <button type="button" data-export="json">JSON</button>
             </div>
           </div>
-          <p class="action-note" data-slot="revision-note"></p>
+          <p class="action-note" id="agent-note" data-slot="agent-note" aria-live="polite"></p>
+          <details id="revision-history" class="action-note">
+            <summary data-slot="revision-note"></summary>
+            <div data-slot="history"></div>
+          </details>
           <p class="action-note action-error" data-slot="writeback-error" aria-live="assertive"></p>
         </footer>
       </div>

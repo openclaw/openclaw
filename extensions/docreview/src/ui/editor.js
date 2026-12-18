@@ -3,15 +3,17 @@
 // live speech exists only where the transport provides a recorder.
 export function mountReviewEditor(
   root,
-  { client, signal, href, navigate, canWrite, speech: createSpeech },
+  { client, signal, href, navigate, canWrite: initialWrite, speech: createSpeech },
 ) {
   const document = root.ownerDocument;
   const window = document.defaultView;
   const listeners = new window.AbortController();
   const on = (node, type, listener) =>
     node.addEventListener(type, listener, { signal: listeners.signal });
+  let canWrite = initialWrite;
   let selection = null;
   let generation = 0;
+  let waiting = null;
   let reviewRequest = 0;
   let loadingList = false;
   let refreshList = false;
@@ -138,7 +140,9 @@ export function mountReviewEditor(
       window.clearTimeout(state.statusTimer);
     }
     state.statusTimer = window.setTimeout(function () {
-      if (active()) node.textContent = "";
+      if (active()) {
+        node.textContent = "";
+      }
     }, 6000);
   }
 
@@ -230,12 +234,14 @@ export function mountReviewEditor(
       : 0;
   }
 
-  function message(error) {
+  function errorMessage(error) {
     return error?.message || "OpenReview request failed.";
   }
 
   async function loadDocuments() {
-    if (!active()) return;
+    if (!active()) {
+      return;
+    }
     if (loadingList) {
       refreshList = true;
       return;
@@ -245,12 +251,16 @@ export function mountReviewEditor(
     el("documents-refresh").disabled = true;
     try {
       const rows = await client.list();
-      if (!active()) return;
+      if (!active()) {
+        return;
+      }
       state.documents = rows;
       renderDocumentList();
       setRegion("documents", rows.length ? "ready" : "empty");
     } catch (error) {
-      if (active()) setRegion("documents", "error", message(error));
+      if (active()) {
+        setRegion("documents", "error", errorMessage(error));
+      }
     } finally {
       if (active()) {
         loadingList = false;
@@ -265,15 +275,21 @@ export function mountReviewEditor(
 
   // A completion belongs to this selection, even if the user goes A -> B -> A.
   async function write(run, success, failure) {
-    if (!canWrite || writing || !active()) return;
+    if (!canWrite || writing || !active()) {
+      return;
+    }
     const owner = generation;
     writing = true;
     updateControls();
     try {
       const result = await run();
-      if (active() && generation === owner) success(result);
+      if (active() && generation === owner) {
+        success(result);
+      }
     } catch (error) {
-      if (active() && generation === owner) failure(message(error));
+      if (active() && generation === owner) {
+        failure(errorMessage(error));
+      }
     } finally {
       if (active() && generation === owner) {
         writing = false;
@@ -283,7 +299,9 @@ export function mountReviewEditor(
   }
 
   function ingest() {
-    if (!canWrite || writing || !active()) return;
+    if (!canWrite || writing || !active()) {
+      return;
+    }
     const input = el("ingest-path");
     const error = slot("ingest-error");
     error.textContent = "";
@@ -338,10 +356,13 @@ export function mountReviewEditor(
       button.appendChild(name);
       button.appendChild(meta);
       button.addEventListener("click", (event) => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button)
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button) {
           return;
+        }
         event.preventDefault();
-        if (active()) navigate(entry.id);
+        if (active()) {
+          navigate(entry.id);
+        }
       });
       item.appendChild(button);
       host.appendChild(item);
@@ -361,8 +382,11 @@ export function mountReviewEditor(
 
   function select(documentId) {
     const id = documentId || null;
-    if (!active() || state.documentId === id) return;
+    if (!active() || state.documentId === id) {
+      return;
+    }
     generation++;
+    stopWaiting();
     writing = false;
     stopSpeech();
     state.documentId = id;
@@ -374,11 +398,14 @@ export function mountReviewEditor(
     state.editingId = null;
     selection = null;
     closeInfo();
-    for (const field of ["remark", "replacement", "verdict-note"]) el(field).value = "";
+    for (const field of ["remark", "replacement", "verdict-note"]) {
+      el(field).value = "";
+    }
     el("verdict-ack").checked = false;
     el("ingest-submit").textContent = "Ingest";
     el("annotate").textContent = "Add remark";
     el("writeback").textContent = "Write back revision";
+    el("revision-history").open = false;
     el("annotations").replaceChildren();
     el("doc").replaceChildren();
     el("app-status").textContent = "";
@@ -399,7 +426,9 @@ export function mountReviewEditor(
   // A refresh after a write keeps the page in place; remarks saved while it
   // loaded (speech) are kept, since remarks are never removed.
   async function loadReview(id, after, refresh) {
-    if (!active()) return;
+    if (!active()) {
+      return;
+    }
     const request = ++reviewRequest;
     const previous = refresh && state.review ? state.review.annotations || [] : [];
     if (!refresh) {
@@ -412,7 +441,9 @@ export function mountReviewEditor(
     }
     try {
       const review = await client.review(id);
-      if (!active() || reviewRequest !== request) return;
+      if (!active() || reviewRequest !== request) {
+        return;
+      }
       const fresh = new Map((review.annotations || []).map((entry) => [entry.id, entry]));
       for (const entry of previous) {
         const known = fresh.get(entry.id);
@@ -422,8 +453,22 @@ export function mountReviewEditor(
       }
       review.annotations = [...fresh.values()];
       // A refresh after another remark's write keeps an open edit and its unsaved text.
-      if (!refresh || !fresh.has(state.editingId)) {
+      if (
+        !refresh ||
+        !fresh.has(state.editingId) ||
+        fresh.get(state.editingId).resolution === "done"
+      ) {
         state.editingId = null;
+      }
+      if (state.review && state.review.revisionId !== review.revisionId) {
+        selection = null;
+        stopSpeech();
+        stopWaiting();
+        state.verdictChoice = null;
+        el("verdict-ack").checked = false;
+        status("New revision loaded. Review the diff before continuing.");
+        el("revision-history").open = true;
+        void loadDocuments();
       }
       state.review = review;
       renderReview();
@@ -433,7 +478,9 @@ export function mountReviewEditor(
         after();
       }
     } catch (error) {
-      if (active() && reviewRequest === request) setReviewFailure(message(error));
+      if (active() && reviewRequest === request) {
+        setReviewFailure(errorMessage(error));
+      }
     }
   }
 
@@ -600,7 +647,7 @@ export function mountReviewEditor(
         return;
       }
       figure.dataset.state = "error";
-      note.textContent = "Page " + page + " couldn't be shown: " + message(error);
+      note.textContent = "Page " + page + " couldn't be shown: " + errorMessage(error);
       const retry = document.createElement("button");
       retry.type = "button";
       retry.dataset.pageRetry = "";
@@ -669,6 +716,9 @@ export function mountReviewEditor(
   function buildTextNodes(text, annotations) {
     const ranges = [];
     annotations.forEach(function (annotation) {
+      if (annotation.revisionId !== state.review.revisionId) {
+        return;
+      }
       const range = spanOf(annotation.anchor);
       if (!range || typeof range.start !== "number" || typeof range.end !== "number") {
         return;
@@ -678,7 +728,7 @@ export function mountReviewEditor(
       if (end <= start) {
         return;
       }
-      ranges.push({ start: start, end: end, annotation: annotation });
+      ranges.push({ start, end, annotation });
     });
     ranges.sort(function (left, right) {
       return left.start - right.start || right.end - left.end;
@@ -777,7 +827,9 @@ export function mountReviewEditor(
       line.textContent = "\u201c" + clip(quote.replace(/\s+/gu, " ").trim(), 140) + "\u201d";
       line.title = quote;
       // A repeated passage names which occurrence the remark belongs to.
-      const occurrence = occurrenceOf(quote, spanOf(annotation.anchor));
+      const occurrence =
+        annotation.revisionId === state.review.revisionId &&
+        occurrenceOf(quote, spanOf(annotation.anchor));
       if (occurrence) {
         line.textContent += " (" + occurrence.index + " of " + occurrence.count + ")";
       }
@@ -815,6 +867,22 @@ export function mountReviewEditor(
       card.appendChild(proposal);
     }
 
+    const result = document.createElement("p");
+    result.className = "action-note";
+    const skipped = state.review.currentRevision?.skipped?.find(
+      (entry) => entry.annotationId === annotation.id,
+    );
+    result.textContent = [
+      annotation.revisionId,
+      annotation.resolution === "done" ? "Applied" : annotation.triage,
+      skipped && "Skipped: " + skipped.reason,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    card.appendChild(result);
+    if (annotation.resolution === "done") {
+      return card;
+    }
     card.appendChild(buildTriageRow(annotation));
 
     const form = buildEditForm(annotation);
@@ -903,9 +971,9 @@ export function mountReviewEditor(
 
   function findCard(annotationId) {
     const cards = root.querySelectorAll(".remark");
-    for (let index = 0; index < cards.length; index += 1) {
-      if (cards[index].dataset.annotationId === annotationId) {
-        return cards[index];
+    for (const card of cards) {
+      if (card.dataset.annotationId === annotationId) {
+        return card;
       }
     }
     return null;
@@ -950,7 +1018,9 @@ export function mountReviewEditor(
 
   function triage(annotationId, target, body, baseBody) {
     const card = findCard(annotationId);
-    if (!card || !state.review || !canWrite || writing) return;
+    if (!card || !state.review || !canWrite || writing) {
+      return;
+    }
     const input = { annotationId, state: target, origin: "human" };
     if (target === "edited") {
       Object.assign(input, { body, baseBody });
@@ -1056,7 +1126,7 @@ export function mountReviewEditor(
       return;
     }
 
-    const payload = { documentId: state.documentId, decision: decision };
+    const payload = { documentId: state.documentId, decision };
     const note = el("verdict-note").value.trim();
     if (note.length > 0) {
       payload.note = note;
@@ -1081,7 +1151,9 @@ export function mountReviewEditor(
   }
 
   function writeBack() {
-    if (!state.review || !canWrite || writing) return;
+    if (!state.review || !canWrite || writing) {
+      return;
+    }
     const button = el("writeback");
     const error = slot("writeback-error");
     error.textContent = "";
@@ -1120,24 +1192,160 @@ export function mountReviewEditor(
     );
   }
 
-  function renderRevisionNote(review) {
-    const note = slot("revision-note");
-    const revisions = review.revisions || [];
-    const latest = revisions.length ? revisions[revisions.length - 1] : null;
-    if (!latest) {
-      note.textContent = "No revision yet.";
-      note.title = "";
+  function updateRevisionControls() {
+    const review = state.review;
+    const origin = review?.origin;
+    let reason = "";
+    if (!canWrite) {
+      reason = "Requires write access.";
+    } else if (!client.dockAvailable) {
+      reason = "Open in the Control UI to use the agent dock.";
+    } else if (!origin || !review.reviewToken) {
+      reason = "Review context unavailable.";
+    } else if (!["text", "markdown", "latex"].includes(review.document.format)) {
+      reason = "Word and PDF: use Write back revision for an annotated copy.";
+    } else if (waiting) {
+      reason = "Waiting for a revision. See the dock for progress.";
+    } else if (live.mode !== "manual" || live.phase !== "idle" || live.open.size) {
+      reason = "Stop speech and finish saving remarks first.";
+    } else if (
+      !review.annotations.some(
+        (entry) => isOpen(entry) && ["accepted", "edited"].includes(entry.triage),
+      )
+    ) {
+      reason = "No open accepted or edited remarks.";
+    }
+    const button = el("revise");
+    button.disabled = Boolean(reason) || writing;
+    button.title = reason || "Apply remarks in a new revision with " + origin.agentId;
+    slot("agent-note").textContent = [
+      origin && "Agent: " + origin.agentId + (origin.fallback ? " (fallback)" : ""),
+      reason,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    el("refresh-review").disabled = writing || !review;
+    show(el("stop-waiting"), Boolean(waiting));
+  }
+
+  function stopWaiting() {
+    if (waiting) {
+      window.clearTimeout(waiting.timer);
+    }
+    waiting = null;
+  }
+
+  // Check only the revision pointer while the agent works. Never replay a send.
+  function watchRevision(review) {
+    const job = { deadline: Date.now() + 15 * 60_000 };
+    waiting = job;
+    const current = () => active() && waiting === job;
+    async function check() {
+      if (!current()) {
+        return;
+      }
+      try {
+        const id = await client.revisionId(review.document.id);
+        if (!current()) {
+          return;
+        }
+        if (id !== review.revisionId) {
+          await loadReview(review.document.id, null, true);
+          if (!current()) {
+            return;
+          }
+        }
+      } catch {
+        // A temporary disconnect need not interrupt the agent.
+      }
+      if (!current()) {
+        return;
+      }
+      if (Date.now() >= job.deadline) {
+        stopWaiting();
+        updateControls();
+        slot("writeback-error").textContent =
+          "No new revision detected. Check the dock and refresh before retrying.";
+        return;
+      }
+      job.timer = window.setTimeout(check, 4000);
+    }
+    job.timer = window.setTimeout(check, 1500);
+  }
+
+  function startRevision() {
+    if (el("revise").disabled) {
       return;
     }
-    const applied = Array.isArray(latest.appliedAnnotationIds)
-      ? latest.appliedAnnotationIds.length
-      : 0;
-    note.textContent = "Revision " + shortId(latest.id) + " \u00b7 " + applied + " applied";
-    note.title = "Revision " + latest.id + " created " + (latest.createdAt || "");
+    const review = state.review;
+    const current = () => active() && state.review === review;
+    const error = slot("writeback-error");
+    error.textContent = "";
+    void write(
+      async () => {
+        // Speech saves update cards in place. Fetch their new review token before dispatch.
+        const snapshot = review.speechChanged ? await client.review(review.document.id) : review;
+        if (!current()) {
+          return;
+        }
+        if (
+          snapshot.revisionId !== review.revisionId ||
+          snapshot.origin.agentId !== review.origin.agentId ||
+          snapshot.origin.sessionKey !== review.origin.sessionKey
+        ) {
+          throw new Error("Review changed. Refresh before starting.");
+        }
+        return client.startRevision(snapshot, current);
+      },
+      (started) => {
+        if (started && current()) {
+          watchRevision(review);
+        }
+      },
+      (reason) => {
+        error.textContent = reason + " Check the dock before retrying.";
+      },
+    );
+  }
+
+  function renderRevisionNote(review) {
+    const history = slot("history");
+    history.replaceChildren();
+    const revisions = new Map((review.revisions || []).map((entry) => [entry.id, entry]));
+    if (review.currentRevision) {
+      revisions.set(review.revisionId, review.currentRevision);
+    }
+    const latest = revisions.get(review.revisionId);
+    slot("revision-note").textContent =
+      "History & diff · " +
+      (latest?.appliedAnnotationIds?.length || 0) +
+      " applied · " +
+      (latest?.skipped?.length || 0) +
+      " skipped";
+    for (const entry of [...revisions.values()].toReversed()) {
+      const row = document.createElement("p");
+      row.textContent = [
+        entry.id === review.revisionId && "Current",
+        entry.id,
+        entry.createdAt,
+        ...(entry.appliedAnnotationIds || []).map((id) => "Applied: " + id),
+        ...(entry.skipped || []).map((item) => item.annotationId + ": " + item.reason),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      history.appendChild(row);
+      if (entry.diff?.patch) {
+        const patch = document.createElement("pre");
+        patch.textContent = entry.diff.patch;
+        history.appendChild(patch);
+      }
+    }
   }
 
   function exportReview(format) {
-    if (!state.review) return;
+    if (!state.review) {
+      return;
+    }
     const error = slot("writeback-error");
     error.textContent = "";
     void write(
@@ -1210,13 +1418,17 @@ export function mountReviewEditor(
   }
 
   function annotate() {
-    if (!canWrite || writing) return;
+    if (!canWrite || writing) {
+      return;
+    }
     const error = slot("annotate-error");
     error.textContent = "";
     if (!state.documentId || !state.review) {
       return;
     }
-    if (!selection) captureSelection();
+    if (!selection) {
+      captureSelection();
+    }
     const anchor = selection;
     if (!anchor) {
       const paged = !el("pages").hidden;
@@ -1243,7 +1455,7 @@ export function mountReviewEditor(
     };
     const replacement = el("replacement").value;
     if (replacement.length > 0) {
-      payload.proposal = { replacement: replacement };
+      payload.proposal = { replacement };
     }
     const button = el("annotate");
 
@@ -1271,7 +1483,11 @@ export function mountReviewEditor(
 
   function passageTarget(anchor) {
     const known = (state.review.annotations || []).find((entry) => {
-      const span = isSpoken(entry) && spanOf(entry.anchor);
+      const span =
+        entry.revisionId === state.review.revisionId &&
+        isOpen(entry) &&
+        isSpoken(entry) &&
+        spanOf(entry.anchor);
       return span && span.start === anchor.start && span.end === anchor.end;
     });
     const target = {
@@ -1303,7 +1519,7 @@ export function mountReviewEditor(
           })
           .catch((error) => {
             if (active()) {
-              live.error = "Couldn't mark the passage: " + message(error);
+              live.error = "Couldn't mark the passage: " + errorMessage(error);
               renderLive();
             }
             return null;
@@ -1379,7 +1595,7 @@ export function mountReviewEditor(
         applyAnnotation(annotation);
       } catch (error) {
         live.blocked.add(target);
-        live.error = "Couldn't save what you said: " + message(error);
+        live.error = "Couldn't save what you said: " + errorMessage(error);
       }
     }
     if (!target.queue.length) {
@@ -1407,6 +1623,7 @@ export function mountReviewEditor(
     if (!active() || !state.review || annotation.documentId !== state.documentId) {
       return;
     }
+    state.review.speechChanged = true;
     const list = state.review.annotations || (state.review.annotations = []);
     const index = list.findIndex((entry) => entry.id === annotation.id);
     const previous = index < 0 ? null : list[index];
@@ -1490,7 +1707,8 @@ export function mountReviewEditor(
     if (!bar || !active()) {
       return;
     }
-    const usable = Boolean(speech) && canWrite && Boolean(state.review);
+    updateRevisionControls();
+    const usable = Boolean(speech) && canWrite && Boolean(state.review) && !waiting && !writing;
     const hasText = Boolean(
       state.review && typeof state.review.text === "string" && state.review.text,
     );
@@ -1638,6 +1856,7 @@ export function mountReviewEditor(
     )) {
       control.disabled =
         disabled ||
+        Boolean(waiting) ||
         !state.review ||
         (control.dataset.triage &&
           control.dataset.triage !== "edited" &&
@@ -1756,6 +1975,13 @@ export function mountReviewEditor(
     on(el("live-retry"), "click", () => void retryUnsaved());
     on(el("annotate"), "click", annotate);
     on(el("writeback"), "click", writeBack);
+    on(el("revise"), "click", startRevision);
+    on(el("stop-waiting"), "click", () => {
+      stopWaiting();
+      updateControls();
+      status("Auto-refresh stopped. The agent may still be working in the dock.");
+    });
+    on(el("refresh-review"), "click", () => refreshReview());
     on(el("documents-refresh"), "click", loadDocuments);
     on(el("ingest-form"), "submit", function (event) {
       event.preventDefault();
@@ -1819,6 +2045,7 @@ export function mountReviewEditor(
       }
     },
     dispose() {
+      stopWaiting();
       speech?.dispose();
       disposePages();
       listeners.abort();

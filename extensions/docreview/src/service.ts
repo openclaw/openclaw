@@ -1,3 +1,4 @@
+import { validateOutcomes, type AgentRevision } from "./agent-revision.js";
 import { DEFAULT_AUTHOR, type DocReviewConfig } from "./config.js";
 import {
   countByTriage,
@@ -48,10 +49,12 @@ import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from
 import { asNonEmptyString } from "./json.js";
 import {
   DocReviewStore,
+  reviewOrigin,
   type DocumentRecord,
   type RevisionRecord,
   type SpeechSessionRecord,
   type DocumentSourceKind,
+  type IngestOrigin,
 } from "./store.js";
 
 const TEXT_FORMATS = new Set<DocumentFormat>(["text", "markdown", "latex"]);
@@ -165,6 +168,7 @@ export class DocReviewService {
   }
 
   async ingestFromPath(input: {
+    origin?: IngestOrigin;
     path: string;
     kind?: DocumentSourceKind;
     reference?: string;
@@ -174,6 +178,7 @@ export class DocReviewService {
     const { readFile } = await import("node:fs/promises");
     const bytes = new Uint8Array(await readFile(resolved));
     return this.ingestBytes({
+      origin: input.origin,
       name: resolved.split("/").pop() ?? "document",
       bytes,
       ...(input.declaredMime === undefined ? {} : { declaredMime: input.declaredMime }),
@@ -183,6 +188,7 @@ export class DocReviewService {
   }
 
   async ingestBytes(input: {
+    origin?: IngestOrigin;
     name: string;
     bytes: Uint8Array;
     declaredMime?: string;
@@ -205,6 +211,7 @@ export class DocReviewService {
       bytes: input.bytes,
       at,
       source: {
+        ...input.origin,
         kind: input.kind ?? "upload",
         reference: input.reference ?? name,
         sha256: sha256Hex(input.bytes),
@@ -226,6 +233,7 @@ export class DocReviewService {
    * interactive paths) keep the plain `ingestBytes`, which always creates.
    */
   private async ingestIdempotent(input: {
+    origin?: IngestOrigin;
     name: string;
     bytes: Uint8Array;
     format: DocumentFormat;
@@ -242,17 +250,16 @@ export class DocReviewService {
           format: input.format,
           bytes: input.bytes,
           at,
-          source: { kind: input.kind, reference: input.reference, sha256, at },
+          source: { ...input.origin, kind: input.kind, reference: input.reference, sha256, at },
         });
         return { document, revision, link: this.reviewLink(document.id) };
       }
-      const revisions = await this.store.listRevisions(existing.id);
       const current = await this.currentRevision(existing);
-      if (current.sha256 === sha256) {
-        // Identical content already stands as the current revision: return it unchanged.
+      // A retry of the latest attachment must not roll back a reviewed draft.
+      if (current.sha256 === sha256 || existing.sources.at(-1)?.sha256 === sha256) {
         return { document: existing, revision: current, link: this.reviewLink(existing.id) };
       }
-      const base = revisions[revisions.length - 1] ?? current;
+      const base = current;
       const revision: RevisionRecord = {
         id: `rev_${sha256.slice(0, 12)}_${newId("r").slice(2, 10)}`,
         documentId: existing.id,
@@ -269,6 +276,7 @@ export class DocReviewService {
       await this.store.saveRevision(existing.id, revision, input.bytes);
       await this.store.setCurrentRevision(existing.id, revision.id);
       const document = await this.store.appendDocumentSource(existing.id, {
+        ...input.origin,
         kind: input.kind,
         reference: input.reference,
         sha256,
@@ -292,6 +300,7 @@ export class DocReviewService {
    * revision, no matter how often the caller retries.
    */
   async ingestBytesIdempotent(input: {
+    origin?: IngestOrigin;
     name: string;
     bytes: Uint8Array;
     declaredMime?: string;
@@ -312,6 +321,7 @@ export class DocReviewService {
     const reference =
       asNonEmptyString(input.reference) ?? asNonEmptyString(input.idempotencyKey) ?? name;
     return this.ingestIdempotent({
+      origin: input.origin,
       name,
       bytes: input.bytes,
       format,
@@ -322,6 +332,7 @@ export class DocReviewService {
 
   /** Path route for idempotent consumers (the Workboard backfill); see `ingestIdempotent`. */
   async ingestFromPathIdempotent(input: {
+    origin?: IngestOrigin;
     path: string;
     reference?: string;
     idempotencyKey?: string;
@@ -333,11 +344,22 @@ export class DocReviewService {
     const format = sniffFormat({ name, bytes });
     const reference =
       asNonEmptyString(input.reference) ?? asNonEmptyString(input.idempotencyKey) ?? resolved;
-    return this.ingestIdempotent({ name, bytes, format, kind: "path", reference });
+    return this.ingestIdempotent({
+      origin: input.origin,
+      name,
+      bytes,
+      format,
+      kind: "path",
+      reference,
+    });
   }
 
   async readDocument(documentId: string): Promise<{
     document: DocumentRecord;
+    origin: ReturnType<typeof reviewOrigin>;
+    currentRevision: RevisionRecord;
+    reviewToken: string;
+    remarks: Annotation[];
     sha256: string;
     text?: string;
     bytes: number;
@@ -347,8 +369,34 @@ export class DocReviewService {
     previewError?: string;
   }> {
     const document = await this.store.getDocument(documentId);
-    const bytes = await this.store.readOriginalBytes(document, document.originSha256);
-    const read = { document, sha256: document.originSha256, bytes: bytes.byteLength };
+    const currentRevision = await this.currentRevision(document);
+    const bytes = TEXT_FORMATS.has(document.format)
+      ? await this.store.readRevisionPayload(document.id, currentRevision)
+      : await this.store.readOriginalBytes(document, document.originSha256);
+    const sha256 = sha256Hex(bytes);
+    if (
+      sha256 !==
+      (TEXT_FORMATS.has(document.format) ? currentRevision.sha256 : document.originSha256)
+    ) {
+      throw new DocReviewError(
+        "invalid-input",
+        "Review payload no longer matches its recorded hash",
+      );
+    }
+    const remarks = (await this.listAnnotations(document.id)).filter(contributesToRevision);
+    const origin = reviewOrigin(document);
+    const reviewToken = sha256Hex(
+      JSON.stringify([document.id, currentRevision.id, sha256, origin, remarks]),
+    );
+    const read = {
+      document,
+      origin,
+      currentRevision,
+      remarks,
+      reviewToken,
+      sha256,
+      bytes: bytes.byteLength,
+    };
     if (document.format === "pdf") {
       try {
         return { ...read, ...(await readPdf(bytes, document.originSha256)) };
@@ -360,6 +408,86 @@ export class DocReviewService {
       ? decodeText(bytes)
       : (await extractDocxText(bytes)).text;
     return { ...read, text };
+  }
+
+  async revise(input: AgentRevision, actor?: string): Promise<RevisionRecord> {
+    return this.serialize(async () => {
+      const {
+        document,
+        currentRevision: base,
+        text,
+        reviewToken,
+        remarks,
+        origin,
+      } = await this.readDocument(input.documentId);
+      if (!TEXT_FORMATS.has(document.format) || text === undefined) {
+        throw new DocReviewError(
+          "unsupported-format",
+          "Use mechanical write-back for PDF and DOCX",
+        );
+      }
+      if (actor && actor !== origin.agentId) {
+        throw new DocReviewError(
+          "invalid-input",
+          "Only the named review agent can revise this document",
+        );
+      }
+      if (base.id !== input.revisionId || reviewToken !== input.reviewToken) {
+        throw new DocReviewError(
+          "invalid-input",
+          "Review changed; read the current revision and remarks again",
+        );
+      }
+      const { applied, skipped } = validateOutcomes(input, remarks, text);
+      const bytes = new TextEncoder().encode(input.text);
+      const sha256 = sha256Hex(bytes);
+      const at = this.timestamp();
+      const revision: RevisionRecord = {
+        id: `rev_${sha256.slice(0, 12)}_${newId("r").slice(2, 10)}`,
+        documentId: document.id,
+        kind: "revision",
+        createdAt: at,
+        author: actor ?? "agent",
+        baseSha256: base.sha256,
+        sha256,
+        format: document.format,
+        payloadName: document.name,
+        appliedAnnotationIds: applied,
+        skipped,
+        diff: unifiedDiff(text, input.text, { fromFile: base.id, toFile: document.name }),
+      };
+      const snapshot = await this.store.readSnapshot(document.id, at);
+      const done = new Set(applied);
+      const annotations = snapshot.annotations.map((annotation) =>
+        done.has(annotation.id)
+          ? setResolution(annotation, {
+              resolution: "done",
+              origin: "agent",
+              by: revision.author,
+              at,
+              note: revision.id,
+            })
+          : annotation,
+      );
+      await this.store.saveRevision(document.id, revision, bytes);
+      await this.store.setCurrentRevision(document.id, revision.id);
+      try {
+        await this.store.writeSnapshot(document.id, { ...snapshot, annotations, updatedAt: at });
+      } catch (error) {
+        await this.store.setCurrentRevision(document.id, base.id);
+        throw error;
+      }
+      await this.store.appendEvent(document.id, {
+        type: "revision.created",
+        at,
+        revisionId: revision.id,
+        baseRevisionId: base.id,
+        sha256,
+        applied: applied.length,
+        skipped: skipped.length,
+      });
+      return revision;
+    });
   }
 
   /** One page of a stored PDF original as a PNG for the rendered view. */
@@ -693,7 +821,7 @@ export class DocReviewService {
       const document = await this.store.getDocument(input.documentId);
       const annotations = await this.listAnnotations(document.id);
       const revisions = await this.store.listRevisions(document.id);
-      const current = revisions[revisions.length - 1];
+      const current = revisions.find((r) => r.id === document.currentRevisionId);
       const hashes: Record<string, string> = { [document.name]: document.originSha256 };
       if (current) {
         hashes[`${document.name}#${current.id}`] = current.sha256;
@@ -736,7 +864,7 @@ export class DocReviewService {
         );
       }
       const revisions = await this.store.listRevisions(document.id);
-      const base = revisions[revisions.length - 1];
+      const base = revisions.find((r) => r.id === document.currentRevisionId);
       if (!base) {
         throw new DocReviewError("not-found", `${document.id} has no base revision`);
       }
@@ -763,6 +891,13 @@ export class DocReviewService {
           continue;
         }
         if (anchor.kind === "text-quote") {
+          if (anchor.fileSha256 !== base.sha256) {
+            skipped.push({
+              annotationId: annotation.id,
+              reason: "the text anchor belongs to an earlier revision",
+            });
+            continue;
+          }
           edits.push({
             id: annotation.id,
             replacement,
@@ -865,7 +1000,7 @@ export class DocReviewService {
     input: { documentId: string; author?: string; note?: string },
   ): Promise<RevisionRecord> {
     const revisions = await this.store.listRevisions(document.id);
-    const base = revisions[revisions.length - 1];
+    const base = revisions.find((r) => r.id === document.currentRevisionId);
     if (!base) {
       throw new DocReviewError("not-found", `${document.id} has no base revision`);
     }
@@ -978,8 +1113,30 @@ export class DocReviewService {
     });
   }
 
+  /** A Workboard request can follow an earlier chat ingest. Keep the original author. */
+  async linkIngestCard(documentId: string, origin: IngestOrigin): Promise<void> {
+    await this.serialize(async () => {
+      const document = await this.store.getDocument(documentId);
+      const source = document.sources.at(-1);
+      if (!source || source.cardId || !origin.cardId) {
+        return;
+      }
+      await this.store.appendDocumentSource(documentId, {
+        ...source,
+        ...(!source.agentId ? origin : {}),
+        cardId: origin.cardId,
+        kind: "card",
+        at: this.timestamp(),
+      });
+    });
+  }
+
   /** Chat ingress: a file handed over in a conversation becomes a review with a link. */
-  async ingestFromChat(input: { path: string; reference?: string }): Promise<{
+  async ingestFromChat(input: {
+    origin?: IngestOrigin;
+    path: string;
+    reference?: string;
+  }): Promise<{
     document: DocumentRecord;
     revision: RevisionRecord;
     link: string;
@@ -987,6 +1144,7 @@ export class DocReviewService {
     const { document, revision } = await this.ingestFromPath({
       path: input.path,
       kind: "chat",
+      origin: input.origin,
       ...(input.reference === undefined ? {} : { reference: input.reference }),
     });
     return {
@@ -1007,7 +1165,10 @@ export class DocReviewService {
         id: document.id,
         name: document.name,
         format: document.format,
-        sha256: document.originSha256,
+        sha256: TEXT_FORMATS.has(document.format)
+          ? (revisions.find((r) => r.id === document.currentRevisionId)?.sha256 ??
+            document.originSha256)
+          : document.originSha256,
       },
       revisionId: document.currentRevisionId,
       annotations: stored.annotations,
@@ -1027,6 +1188,7 @@ export class DocReviewService {
         sha256: revision.sha256,
         createdAt: revision.createdAt,
         appliedAnnotationIds: revision.appliedAnnotationIds,
+        skipped: revision.skipped,
       })),
     };
   }
@@ -1101,6 +1263,8 @@ export class DocReviewService {
   }
 
   async status(documentId: string): Promise<ReviewStatus> {
+    // Do not announce a revision while its applied remarks are still being saved.
+    await this.writeQueue;
     const document = await this.store.getDocument(documentId);
     const stored = await this.store.readSnapshot(documentId, this.timestamp());
     const preAnnotated = stored.annotations.some((annotation) => annotation.origin === "agent");

@@ -16,6 +16,7 @@ import type { WorkboardMover } from "./move-wake.js";
 import {
   backfillWorkboardReviewLinks,
   linkAddedAttachmentToOpenReview,
+  linkReviewRequestOrigin,
   type OpenReviewGateway,
 } from "./openreview-sync.js";
 import {
@@ -831,6 +832,12 @@ export function createWorkboardTools(params: {
           record,
           scope,
           config?.gateway?.controlUi?.basePath,
+        );
+        await linkReviewRequestOrigin(
+          params.openReviewGateway,
+          result.card,
+          result.entry?.documentId,
+          scope,
         );
         return jsonResult({
           card: redactClaimToken(result.card),

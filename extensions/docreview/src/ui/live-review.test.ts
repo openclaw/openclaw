@@ -739,7 +739,7 @@ it("keeps a spoken remark on the second of two identical Word sentences through 
   expect(ui.markOffset(remark!.id)).toBe(second);
   expect(ui.quotes()).toEqual(["“The term ends.” (2 of 2)"]);
 
-  await ui.service.triage({ annotationId: remark!.id, state: "accepted" });
+  expect(remark!.triage).toBe("accepted");
   const revision = await ui.service.prepareRevision({ documentId: ui.documentId });
   expect(revision.appliedAnnotationIds).toEqual([remark!.id]);
   const written = await fs.readFile(
@@ -775,6 +775,7 @@ it("keeps an open edit and its unsaved text when another remark is triaged", asy
       documentId: ui.documentId,
       tool: "comment",
       body,
+      origin: "agent",
       quote: "The term ends.",
       range,
     });

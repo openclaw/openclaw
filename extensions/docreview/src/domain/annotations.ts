@@ -176,7 +176,7 @@ export function createAnnotation(input: CreateAnnotationInput): Annotation {
     createdAt,
     offsetMs,
     via,
-    triage: "pending",
+    triage: origin === "human" ? "accepted" : "pending",
     resolution: "open",
     replies: [],
     history: [],

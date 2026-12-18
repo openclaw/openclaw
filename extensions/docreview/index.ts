@@ -41,9 +41,9 @@ export default definePluginEntry({
       },
     });
 
-    for (const tool of createDocReviewTools(requireService)) {
-      api.registerTool(tool);
-    }
+    api.registerTool((context) => createDocReviewTools(requireService, context), {
+      names: createDocReviewTools(requireService).map((tool) => tool.name),
+    });
     registerDocReviewMethods(api, requireService);
 
     // The browser entry owns the tab. A path would advertise a fallback frame.

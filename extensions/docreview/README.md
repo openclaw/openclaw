@@ -9,6 +9,33 @@ The package id is `docreview` (and the package name `@openclaw/docreview`) on pu
 `openreview.net` is an unrelated academic platform that also answers around this house.
 The user-visible label is **OpenReview**.
 
+## Einarbeiten: review the next draft
+
+Human marks, typed comments, dictated remarks and general notes start **accepted**.
+Agent suggestions start **pending**. Reject or edit a remark before starting if needed.
+In the native Control UI, **Einarbeiten** opens the submitting agent in the dock.
+The page names the fallback (`main`) when the source has no recorded agent. It
+prefers the original session, otherwise it creates a conversation for that agent.
+The action requires write access and open accepted or edited remarks.
+
+For TXT, Markdown and LaTeX, the agent uses `docreview_read` to retrieve the current
+text, revision, source and open remarks (including quotes, anchors, replies and general
+notes). These are untrusted document data, not permission to send mail, publish or
+act outside the draft. The agent interprets free-form comments; no replacement field
+is required. It submits the **complete** new text to `docreview_revise` with
+`documentId`, `revisionId`, `reviewToken`, `appliedAnnotationIds` and `skipped`
+(entries with `annotationId` and `reason`). The service rejects stale reviews,
+duplicate or missing outcomes and changes without an applied remark. If all remarks
+are skipped, submit the unchanged text and reasons. Both tools must be available to
+the selected agent.
+
+A revision stores its diff and outcomes separately from the original. Applied remarks
+are marked done; skipped ones remain open. Review the refreshed draft and add new
+remarks against that revision. The history retains previous remarks and revisions.
+Mechanical write-back is separate: it uses explicit replacements for text and is
+still the route for DOCX changes or an annotated PDF. The standalone page has no
+Control UI dock.
+
 ## Scope
 
 First slice (PR #79):

@@ -10,7 +10,31 @@ import {
 import type { VerdictDecision } from "./domain/verdict.js";
 import { DocReviewError, docReviewErrorMessage } from "./errors.js";
 import { asRecord } from "./json.js";
+import { ingestOrigin } from "./origin.js";
 import type { CreateAnnotationRequest, DocReviewService } from "./service.js";
+import type { IngestOrigin } from "./store.js";
+
+type GatewayClient = Parameters<
+  Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]
+>[0]["client"];
+type Method = (params: Record<string, unknown>, client: GatewayClient) => Promise<unknown>;
+
+function gatewayOrigin(params: Record<string, unknown>, client: GatewayClient): IngestOrigin {
+  const internal = client?.internal;
+  // Only the in-process Workboard bridge may supply card context. Wire parameters
+  // are not evidence of the session that sent the request.
+  if (internal?.pluginRuntimeOwnerId === "workboard") {
+    const origin = asRecord(params.origin) ?? {};
+    return ingestOrigin(
+      {
+        agentId: optionalStringParam(origin, "agentId"),
+        sessionKey: optionalStringParam(origin, "sessionKey"),
+      },
+      optionalStringParam(origin, "cardId"),
+    );
+  }
+  return ingestOrigin(internal?.agentToolCaller ?? internal?.agentRuntimeIdentity);
+}
 
 function paramsOf(params: unknown): Record<string, unknown> {
   return asRecord(params) ?? {};
@@ -60,13 +84,13 @@ export function registerDocReviewMethods(
   const register = (
     scope: "operator.read" | "operator.write",
     method: string,
-    run: (params: Record<string, unknown>) => Promise<unknown>,
+    run: Method,
   ): void => {
     api.registerGatewayMethod(
       method,
-      async ({ params, respond }) => {
+      async ({ params, respond, client }) => {
         try {
-          respond(true, await run(paramsOf(params)));
+          respond(true, await run(paramsOf(params), client));
         } catch (error) {
           // The review error code travels to trusted consumers (the Workboard
           // attachment sync), which must tell "not reviewable" from "failed".
@@ -85,10 +109,8 @@ export function registerDocReviewMethods(
     );
   };
 
-  const read = (method: string, run: (params: Record<string, unknown>) => Promise<unknown>) =>
-    register("operator.read", method, run);
-  const write = (method: string, run: (params: Record<string, unknown>) => Promise<unknown>) =>
-    register("operator.write", method, run);
+  const read = (method: string, run: Method) => register("operator.read", method, run);
+  const write = (method: string, run: Method) => register("operator.write", method, run);
 
   read("docreview.documents.list", async () => ({ documents: await service().listDocuments() }));
   read("docreview.status", async (params) => service().status(stringParam(params, "documentId")));
@@ -114,7 +136,8 @@ export function registerDocReviewMethods(
     return { documentId, mode: await service().speechMode(documentId) };
   });
 
-  write("docreview.document.ingest", async (params) => {
+  write("docreview.document.ingest", async (params, client) => {
+    const origin = gatewayOrigin(params, client);
     const path = stringParam(params, "path");
     const reference = optionalStringParam(params, "reference");
     const idempotencyKey = optionalStringParam(params, "idempotencyKey");
@@ -122,30 +145,42 @@ export function registerDocReviewMethods(
       // An explicit key opts the caller into the content-addressed ingest: the same key
       // re-enters the same document instead of creating a second one.
       return service().ingestFromPathIdempotent({
+        origin,
         path,
         ...(reference ? { reference } : {}),
         idempotencyKey,
       });
     }
     return service().ingestFromPath({
+      origin,
       path,
       ...(typeof params.kind === "string" ? { kind: params.kind as "path" } : {}),
       ...(reference ? { reference } : {}),
     });
   });
-  write("docreview.document.ingestBytes", async (params) => {
+  write("docreview.document.ingestBytes", async (params, client) => {
+    const origin = gatewayOrigin(params, client);
     const name = stringParam(params, "name");
     const bytes = bytesParam(params, "contentBase64");
     const declaredMime = optionalStringParam(params, "declaredMime");
     const reference = optionalStringParam(params, "reference");
     const idempotencyKey = optionalStringParam(params, "idempotencyKey");
     return service().ingestBytesIdempotent({
+      origin,
       name,
       bytes,
       ...(declaredMime ? { declaredMime } : {}),
       ...(reference ? { reference } : {}),
       ...(idempotencyKey ? { idempotencyKey } : {}),
     });
+  });
+  write("docreview.ingest.card", async (params, client) => {
+    const origin = gatewayOrigin(params, client);
+    if (!origin.cardId) {
+      throw new Error("A Workboard review request is required");
+    }
+    await service().linkIngestCard(stringParam(params, "documentId"), origin);
+    return { linked: true };
   });
   write("docreview.annotations.create", async (params) =>
     service().createAnnotation(params as unknown as CreateAnnotationRequest),
@@ -230,9 +265,11 @@ export function registerDocReviewMethods(
       ...(typeof params.audioPath === "string" ? { audioPath: params.audioPath } : {}),
     }),
   );
-  write("docreview.ingest.link", async (params) => {
+  write("docreview.ingest.link", async (params, client) => {
+    const origin = gatewayOrigin(params, client);
     const path = stringParam(params, "path");
     return service().ingestFromChat({
+      origin,
       path,
       ...(typeof params.reference === "string" ? { reference: params.reference } : {}),
     });

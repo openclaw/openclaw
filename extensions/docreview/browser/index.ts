@@ -12,7 +12,9 @@ const mount: ControlUiView = (container, context) => {
   const { host } = context;
   const lifetime = new AbortController();
   const signal = AbortSignal.any([context.signal, lifetime.signal]);
-  if (signal.aborted) return;
+  if (signal.aborted) {
+    return;
+  }
   const wrapper = container.ownerDocument.createElement("div");
   const root = wrapper.attachShadow({ mode: "open" });
   root.innerHTML = `<style>${REVIEW_STYLES}</style><div class="openreview">${renderReviewBody()}</div>`;
@@ -26,13 +28,17 @@ const mount: ControlUiView = (container, context) => {
     speech: (callbacks) => createLiveSpeech(host, container.ownerDocument, callbacks),
   });
   const syncAccess = () => {
-    if (!signal.aborted) editor.setWritable(host.connection.canWrite);
+    if (!signal.aborted) {
+      editor.setWritable(host.connection.canWrite);
+    }
   };
   const unsubscribe = host.subscribe(syncAccess);
   editor.select(context.props.documentId);
   return {
     update(next) {
-      if (signal.aborted || next.signal.aborted) return;
+      if (signal.aborted || next.signal.aborted) {
+        return;
+      }
       syncAccess();
       editor.select(next.props.documentId);
     },

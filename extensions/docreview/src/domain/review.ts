@@ -19,6 +19,7 @@ export type ReviewSnapshot = {
     sha256: string;
     createdAt: string;
     appliedAnnotationIds: readonly string[];
+    skipped?: readonly { annotationId: string; reason: string }[];
   }[];
 };
 
