@@ -1,10 +1,9 @@
+import { EventEmitter } from "node:events";
 import http, { type IncomingMessage } from "node:http";
 import { vi } from "vitest";
 import { markGatewayIngressTransport } from "./ingress-attribution.js";
 
 export function observeOpenClawIdPeers(peers: ReadonlyMap<string, string>) {
-  // oxlint-disable-next-line typescript/unbound-method -- The observer supplies the original server receiver.
-  const emit = http.Server.prototype.emit;
   return vi.spyOn(http.Server.prototype, "emit").mockImplementation(function (
     this: http.Server,
     event,
@@ -21,6 +20,6 @@ export function observeOpenClawIdPeers(peers: ReadonlyMap<string, string>) {
         });
       }
     }
-    return emit.call(this, event, ...args);
+    return EventEmitter.prototype.emit.call(this, event, ...args);
   });
 }
