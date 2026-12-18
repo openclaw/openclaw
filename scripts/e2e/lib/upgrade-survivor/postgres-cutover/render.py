@@ -317,6 +317,7 @@ def public_receipts(raw, mode, builds):
             same(anchor(pre["anchor"]), restored)
             floor, logical = floors(active, new, present)
             require(floor > old)
+            same(logical, None if prior_floors[1] is None else new)
             same(floors(pre, old, present), prior_floors)
             same(pre["run"]["run_id"], run_id)
             same(pre["run"]["prepared"], True)
@@ -373,7 +374,15 @@ def public_receipts(raw, mode, builds):
             "migrations": migrations}
 
 
-if sys.argv[1] == "public-receipts":
+if sys.argv[1] == "producer-source-sha":
+    try:
+        data = bounded_file(sys.argv[2], 16384)
+        if hashlib.sha256(data).hexdigest() != sys.argv[3]:
+            sys.exit("cutover manifest digest mismatch")
+        print(matching(json.loads(data)["sourceArchiveSha256"], SHA))
+    except (KeyError, ValueError, TypeError, OSError, RecursionError):
+        sys.exit("invalid or oversized cutover producer manifest")
+elif sys.argv[1] == "public-receipts":
     try:
         raw, mode, builds, output, cidfile = sys.argv[2:]
         cid = bounded_file(cidfile, 65)

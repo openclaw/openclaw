@@ -30,11 +30,13 @@ import {
   OPENCLAW_STATE_SCHEMA_VERSION,
   parsePackageOpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import * as maintenance from "../state/openclaw-state-maintenance-context.js";
 import { VERSION } from "../version.js";
 import { runReleaseUpdateCli } from "./cli.js";
 import * as serviceConversion from "./convert-service.js";
@@ -944,6 +946,23 @@ describe("package release conversion", () => {
           }),
         ).toMatchObject({ status: "pending" });
         expect(await readTrial()).toMatchObject({ phase: "pending", runId: after.runId });
+        const published = await createUpdateRunAsync({ trigger: "cli" });
+        const lost = new Error("Prior trial cleanup lost custody after publication");
+        vi.spyOn(postgresRecovery, "discardUpdatePostgresRecovery").mockRejectedValueOnce(lost);
+        await expect(
+          prepareUpdate({
+            runId: published.runId,
+            runningRoot: target.checkout,
+            runningVersion: "2026.11.6",
+            channel: "dev",
+            node,
+          }),
+        ).rejects.toBe(lost);
+        expect(await readTrial()).toMatchObject({ phase: "pending", runId: published.runId });
+        expect(await getUpdateRunAsync(published.runId)).toMatchObject({
+          phase: "activating",
+          status: "running",
+        });
       } else {
         expect(outcome).toMatchObject(
           releaseAware === "unreadable"
@@ -1604,6 +1623,23 @@ it.each([
     cleanupFails: false,
     priorStatus: "rolled-back" as const,
   },
+  ...(
+    [
+      "custody",
+      "cancellation",
+      "unexpected",
+      "retained",
+      "already cancelled",
+      "owner lost on return",
+      "cancelled on retention",
+    ] as const
+  ).map((priorCleanup) => ({
+    name: "completed-trial cleanup authority: " + priorCleanup,
+    captureFails: false,
+    cleanupFails: false,
+    priorStatus: "rolled-back" as const,
+    priorCleanup,
+  })),
   ...(["expired", "in-flight", "between retirements"] as const).map((cleanupDeadline) => ({
     name: `completed-trial cleanup deadline: ${cleanupDeadline}`,
     captureFails: false,
@@ -1615,6 +1651,10 @@ it.each([
   "online PostgreSQL preparation keeps trial publication ordered: $name",
   async (scenario) => {
     const { captureFails, cleanupFails, priorStatus } = scenario;
+    const priorCleanup = "priorCleanup" in scenario ? scenario.priorCleanup : undefined;
+    const cancelled = new AbortController();
+    const lost = new Error("Maintenance custody lost during cleanup");
+    let revoked = false;
     const failedDeadline = "failedDeadline" in scenario ? scenario.failedDeadline : undefined;
     const wrongInstallation = "wrongInstallation" in scenario && scenario.wrongInstallation;
     const cleanupDeadline = "cleanupDeadline" in scenario ? scenario.cleanupDeadline : undefined;
@@ -1658,9 +1698,12 @@ it.each([
             runId: priorRunId,
             outcome: { status: priorStatus },
           });
-          await expect(
-            fs.stat(path.join(path.dirname(priorRelease), ".postgres-recovery")),
-          ).rejects.toMatchObject({ code: "ENOENT" });
+          const priorImages = fs.stat(path.join(path.dirname(priorRelease), ".postgres-recovery"));
+          if (priorCleanup) {
+            expect((await priorImages).isDirectory()).toBe(true);
+          } else {
+            await expect(priorImages).rejects.toMatchObject({ code: "ENOENT" });
+          }
         } else {
           expect(await readTrial()).toBeNull();
         }
@@ -1688,6 +1731,29 @@ it.each([
     const discard = vi
       .spyOn(postgresRecovery, "discardUpdatePostgresRecovery")
       .mockImplementation(async (params) => {
+        if (priorCleanup) {
+          switch (priorCleanup) {
+            case "custody":
+              throw lost;
+            case "cancellation":
+              throw new DOMException("Cleanup cancelled", "AbortError");
+            case "unexpected":
+              throw new Error("Retirement accounting failed");
+            case "owner lost on return":
+              revoked = true;
+              return;
+            case "already cancelled":
+              throw new Error("Cleanup started after cancellation");
+            case "cancelled on retention":
+              cancelled.abort(lost);
+              break;
+            case "retained":
+              break;
+          }
+          throw new postgresRecovery.PreparedPostgresRecoveryRetainedError(
+            "Images kept for inspection",
+          );
+        }
         if (cleanupDeadline || failedDeadline) {
           now = deadline;
           if (cleanupDeadline === "between retirements") {
@@ -1741,6 +1807,28 @@ it.each([
         );
         await fs.writeFile(path.join(runningRoot, "openclaw.mjs"), "console.log('other');");
       }
+      if (
+        priorCleanup === "already cancelled" ||
+        priorCleanup === "owner lost on return" ||
+        priorCleanup === "cancelled on retention"
+      ) {
+        const scope = createOpenClawDatabaseMaintenanceScope({
+          signal: cancelled.signal,
+          assertOwnerCurrent() {
+            if (revoked) {
+              throw lost;
+            }
+          },
+        });
+        const assertOwner = updateCli.assertGlobalUpdateOwner;
+        vi.spyOn(updateCli, "assertGlobalUpdateOwner").mockImplementationOnce(async (params) => {
+          await assertOwner(params);
+          if (priorCleanup === "already cancelled") {
+            cancelled.abort(lost);
+          }
+          vi.spyOn(maintenance, "getOpenClawDatabaseMaintenanceScope").mockReturnValueOnce(scope);
+        });
+      }
       if (failedDeadline) {
         vi.spyOn(Date, "now").mockImplementation(() => now);
       }
@@ -1760,6 +1848,14 @@ it.each([
         ...(cleanupDeadline || failedDeadline ? { timeoutMs } : {}),
         node,
       });
+      if (priorCleanup && priorCleanup !== "retained") {
+        expect(capture).not.toHaveBeenCalled();
+        expect(discard).toHaveBeenCalledTimes(priorCleanup === "already cancelled" ? 0 : 1);
+        expect(outcome).toMatchObject({ status: "failed", reason: "update-failed" });
+        expect(await readTrial()).toMatchObject({ runId: priorRunId, phase: "rolled-back" });
+        expect(await readUpdateLock()).toBeNull();
+        return;
+      }
       if (cleanupDeadline) {
         expect(outcome).toMatchObject({ status: "failed", reason: "timeout" });
         expect(await getUpdateRunAsync(run.runId)).toMatchObject({

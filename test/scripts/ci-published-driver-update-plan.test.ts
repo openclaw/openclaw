@@ -489,7 +489,7 @@ function runFakeCutover(
   f.file(wrapper, readFileSync(wrapper, "utf8"));
   f.executable("git", [
     "#!/bin/sh",
-    'case "$3" in rev-parse) echo "$CUTOVER_HARNESS_SHA";; status) :;; show) [ "$4" = "$CUTOVER_T_COMMIT:src/state/postgres-schema.generated/state.postgres.sql" ] && cat "$2/src/state/postgres-schema.generated/state.postgres.sql";; *) exit 2;; esac',
+    'case "$3" in rev-parse) echo "$CUTOVER_HARNESS_SHA";; status) :;; ls-tree) printf "100644 %s\\n" "$(stat -c %s -- "$2/package.json")";; cat-file) cat "$2/package.json";; show) [ "$4" = "$CUTOVER_T_COMMIT:src/state/postgres-schema.generated/state.postgres.sql" ] && cat "$2/src/state/postgres-schema.generated/state.postgres.sql";; *) exit 2;; esac',
   ]);
   f.executable("docker", ["#!/bin/sh", "exit 99"]);
   f.file(
@@ -653,6 +653,12 @@ it.each([
   "metadataAtLimits",
   "oversizedBuildMetadata",
   "oversizedPackageMetadata",
+  "oversizedSourcePackage",
+  "symlinkSourcePackage",
+  "oversizedProducerManifest",
+  "nonScalarSourceDigest",
+  "nonHexSourceDigest",
+  "shortSourceDigest",
   "invalidBuildMetadata",
   "targetSha",
   "runId",
@@ -684,11 +690,17 @@ it.each([
   });
   f.file("repo/scripts/install.sh", "#!/bin/sh\ntrue\n");
   f.file("repo/scripts/install-cli.sh", "#!/bin/sh\ntrue\n");
-  f.file("src/package.json", pkg);
   const atLimits = variant === "metadataAtLimits";
   const admitted = variant === "valid" || atLimits;
   const boundary = (metadata: string, limit: number, overflow: boolean) =>
     atLimits || overflow ? metadata.padEnd(limit + Number(overflow), "\n") : metadata;
+  f.file("src/package.json", boundary(pkg, 1024 * 1024, variant === "oversizedSourcePackage"));
+  if (variant === "symlinkSourcePackage") {
+    expect(
+      f.run("cd src && mv package.json metadata.json && ln -s metadata.json package.json", {})
+        .status,
+    ).toBe(0);
+  }
   const build = JSON.stringify({
     buildId: variant === "buildId" ? "" : buildId,
     version,
@@ -730,6 +742,22 @@ it.each([
     }
     f.file("payload/install-smoke-candidate-payload.json", JSON.stringify(manifest));
   }
+  const manifestPath = "payload/install-smoke-candidate-payload.json";
+  if (atLimits || variant === "oversizedProducerManifest") {
+    f.file(manifestPath, boundary(JSON.stringify(manifest), 16 * 1024, !atLimits));
+  } else if (
+    variant === "nonScalarSourceDigest" ||
+    variant === "nonHexSourceDigest" ||
+    variant === "shortSourceDigest"
+  ) {
+    const value =
+      variant === "nonScalarSourceDigest"
+        ? [manifest.sourceArchiveSha256]
+        : variant === "nonHexSourceDigest"
+          ? "x".repeat(64)
+          : "a".repeat(63);
+    f.file(manifestPath, JSON.stringify({ ...manifest, sourceArchiveSha256: value }));
+  }
   const sha = (file: string) =>
     createHash("sha256")
       .update(readFileSync(f.file(file)))
@@ -738,7 +766,7 @@ it.each([
     manifestSha = sha("payload/install-smoke-candidate-payload.json");
   f.executable("git", [
     "#!/bin/sh",
-    'case "$3" in rev-parse) if [ "$2" = "$SOURCE_DIR" ]; then echo "$CHECKOUT"; else echo "$CUTOVER_HARNESS_SHA"; fi;; status) if [ "$DIRTY" = 1 ]; then echo " M package.json"; fi;; *) exit 2;; esac',
+    'case "$3" in rev-parse) if [ "$2" = "$SOURCE_DIR" ]; then echo "$CHECKOUT"; else echo "$CUTOVER_HARNESS_SHA"; fi;; status) if [ "$DIRTY" = 1 ]; then echo " M package.json"; fi;; ls-tree) printf "100644 %s\\n" "$(stat -c %s -- "$2/package.json")";; cat-file) cat "$2/package.json";; *) exit 2;; esac',
   ]);
   f.executable("docker", ["#!/bin/sh", "touch reached-docker; exit 42"]);
   if (variant === "filename") {
@@ -805,6 +833,12 @@ it.each([
     const expected = {
       oversizedBuildMetadata: "invalid or oversized cutover build metadata",
       oversizedPackageMetadata: "invalid or oversized cutover package metadata",
+      oversizedSourcePackage: "invalid or oversized cutover source package metadata",
+      symlinkSourcePackage: "invalid cutover source package metadata",
+      oversizedProducerManifest: "invalid or oversized cutover producer manifest",
+      nonScalarSourceDigest: "invalid or oversized cutover producer manifest",
+      nonHexSourceDigest: "invalid or oversized cutover producer manifest",
+      shortSourceDigest: "invalid or oversized cutover producer manifest",
       invalidBuildMetadata: "invalid or oversized cutover build metadata",
       targetSha: "targetSha",
       runId: "runId",
@@ -1230,10 +1264,10 @@ db.exec(\`CREATE TABLE openclaw_engine_anchor(store_id, engine, schema);
   INSERT INTO schema_meta VALUES ('primary',42);
   CREATE TABLE config_machine_state(state_key, value_json);\`);
 const observations = [];
-async function observe(label, mutation, expectedPresence = true) {
+async function observe(label, mutation, expectedPresence = true, expectedLogicalMinReader) {
   db.exec(mutation);
   try {
-    const { minReader, logicalMinReader, hasLogicalMinReader } = await inspect("rows.sqlite", process.cwd(), "rows.sqlite", undefined, expectedPresence);
+    const { minReader, logicalMinReader, hasLogicalMinReader } = await inspect("rows.sqlite", process.cwd(), "rows.sqlite", undefined, expectedPresence, expectedLogicalMinReader);
     observations.push([label, minReader, logicalMinReader, hasLogicalMinReader]);
   } catch (error) {
     observations.push([label, error.message]);
@@ -1244,6 +1278,8 @@ await observe("stale migrated floor", \`ALTER TABLE schema_meta ADD COLUMN min_r
   UPDATE openclaw_schema_meta SET version=43,min_reader=NULL;
   UPDATE schema_meta SET schema_version=43,min_reader=40;\`);
 await observe("raised", "UPDATE schema_meta SET min_reader=NULL");
+await observe("cleared populated floor", "SELECT 1", true, 43);
+await observe("advanced populated floor", "UPDATE schema_meta SET min_reader=43", true, 43);
 await observe("missing migrated column", "ALTER TABLE schema_meta DROP COLUMN min_reader");
 db.exec("ALTER TABLE schema_meta ADD COLUMN min_reader");
 await observe("changed rollback floor", \`UPDATE openclaw_schema_meta SET version=42,min_reader=40;
@@ -1262,6 +1298,8 @@ console.log(JSON.stringify(observations));`,
     ["prior", 40, null, false],
     ["stale migrated floor", expect.stringContaining("reader floor mismatch")],
     ["raised", 43, null, true],
+    ["cleared populated floor", expect.stringContaining("raw logical reader floor")],
+    ["advanced populated floor", 43, 43, true],
     ["missing migrated column", expect.stringContaining("logical reader-floor column")],
     ["changed rollback floor", expect.stringContaining("reader floor mismatch")],
     ["restored", 40, 40, true],
@@ -1301,7 +1339,8 @@ function cutoverDriverReceipts(mode: "reuse" | "recapture", hasLogicalMinReader 
     anchor,
     version,
     minReader: version === 42 ? 40 : 43,
-    logicalMinReader: hasLogicalMinReader && mode === "recapture" && version === 42 ? 40 : null,
+    logicalMinReader:
+      hasLogicalMinReader && mode === "recapture" ? (version === 42 ? 40 : 43) : null,
     hasLogicalMinReader,
     vals: {
       "voicewake.triggers": [marker],
@@ -1467,6 +1506,7 @@ it.each([true, false])(
           preimage: product.restoredAnchor,
           hasLogicalMinReader: present,
           preHasLogicalMinReader: present,
+          logicalMinReader: sample["migration-11"].active.logicalMinReader,
         },
       ]);
       for (const receipt of readdirSync(f.file(dir))) {
@@ -1535,6 +1575,18 @@ it.each(["reuse", "recapture"] as const)("rejects an extra recovery namespace af
   expect(result.status, result.stderr).not.toBe(0);
   expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
   expect(readdirSync(f.file("proof/public/" + mode))).toEqual([]);
+});
+
+it("withholds a migrated receipt that cleared a populated logical floor", () => {
+  const { f, run } = nestedReceiptFixture();
+  const file = "recapture/migration-11.json";
+  const witness = JSON.parse(f.read(file));
+  witness.active.logicalMinReader = null;
+  f.file(file, JSON.stringify(witness));
+  const result = run();
+  expect(result.status).not.toBe(0);
+  expect(JSON.parse(f.read("proof/public/failure.json")).stage).toBe("verify-receipts");
+  expect(readdirSync(f.file("proof/public/recapture"))).toEqual([]);
 });
 
 it("withholds consistently absent receipt columns when the sealed schema defines min_reader", () => {

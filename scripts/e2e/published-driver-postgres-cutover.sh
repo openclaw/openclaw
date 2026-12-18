@@ -4,6 +4,7 @@ set -euo pipefail
 die() { printf '%s\n' "$*" >&2; exit 1; }
 [[ $# == 5 ]] || die 'usage: published-driver-postgres-cutover.sh SOURCE_DIR T.tgz SHA256 SOURCE_COMMIT NEW_EVIDENCE_DIR'
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+kit="$ROOT_DIR/scripts/e2e/lib/upgrade-survivor/postgres-cutover"
 source_dir=$(realpath "$1")
 [[ -f "$2" && ! -L "$2" ]] || die 'invalid cutover archive'
 archive=$(realpath "$2")
@@ -46,8 +47,7 @@ source_archive_sha=""
 if [[ -n "$manifest_sha" || -e "$manifest" || -L "$manifest" ]]; then
   [[ "$manifest_sha" =~ ^[0-9a-f]{64}$ ]] || die 'producer manifest digest required'
   [[ -f "$manifest" && ! -L "$manifest" && "${archive##*/}" == candidate.tgz ]] || die 'invalid install-smoke payload'
-  digest=$(sha256sum "$manifest")
-  [[ "${digest%% *}" == "$manifest_sha" ]] || die 'cutover manifest digest mismatch'
+  source_archive_sha=$(python3 -B "$kit/render.py" producer-source-sha "$manifest" "$manifest_sha")
   binding=${CUTOVER_PRODUCER_BINDING:-}
   [[ -n "$binding" && ${#binding} -le 1024 ]] || die 'missing authenticated Install Smoke producer'
   fields=$(jq -ser --arg repo "${CUTOVER_REPOSITORY:?missing repository}" --arg source "$CUTOVER_T_COMMIT" \
@@ -58,7 +58,6 @@ if [[ -n "$manifest_sha" || -e "$manifest" || -L "$manifest" ]]; then
       (.harnessSha | test("\\A[0-9a-f]{40}\\z")) and (.artifactDigest | test("\\Asha256:[0-9a-f]{64}\\z"))) |
     [.harnessSha,.attempt,.jobId,.artifactDigest] | @tsv' <<<"$binding" 2>/dev/null) || die 'invalid authenticated Install Smoke producer'
   IFS=$'\t' read -r producer_harness producer_attempt producer_job producer_digest <<<"$fields"
-  source_archive_sha=$(jq -er '.sourceArchiveSha256' "$manifest")
   version=$(jq -er '.version' <<<"$build")
   node "$ROOT_DIR/scripts/install-smoke-candidate-payload.mts" verify \
     --payload-dir "$(dirname "$archive")" --repository "${CUTOVER_REPOSITORY:?missing repository}" \
@@ -72,14 +71,19 @@ jq -e '.buildId | type == "string" and test("\\A[A-Za-z0-9._-]{1,96}\\z")' <<<"$
 [[ $(git -C "$source_dir" rev-parse HEAD) == "$4" ]] || die 'cutover checkout source mismatch'
 source_status=$(git -C "$source_dir" status --porcelain --untracked-files=normal)
 [[ -z "$source_status" ]] || die 'cutover source is not clean'
-version=$(jq -er '.version | select(type == "string" and length <= 96 and test("\\A[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9_.-]+)?\\z"))' "$source_dir/package.json")
+[[ -f "$source_dir/package.json" && ! -L "$source_dir/package.json" ]] || die 'invalid cutover source package metadata'
+read -r source_mode source_bytes < <(git -C "$source_dir" ls-tree --format='%(objectmode) %(objectsize)' "$4" -- package.json) ||
+  die 'missing cutover source package metadata'
+[[ "$source_mode" =~ ^100(644|755)$ && "$source_bytes" =~ ^[1-9][0-9]{0,6}$ ]] && (( source_bytes <= 1048576 )) ||
+  die 'invalid or oversized cutover source package metadata'
+version=$(git -C "$source_dir" cat-file blob "$4:package.json" |
+  jq -ser 'select(length == 1) | .[0].version | select(type == "string" and length <= 96 and test("\\A[0-9]+[.][0-9]+[.][0-9]+(-[A-Za-z0-9_.-]+)?\\z"))') || die 'invalid cutover source package version'
 schemas=$(read_package_metadata package/package.json 1048576 "$version") || die 'invalid or oversized cutover package metadata, or package/source version mismatch'
 jq -e --arg version "$version" '.version==$version' <<<"$build" >/dev/null || die 'cutover build/source version mismatch'
 [[ $(uname -s) == Linux ]] || die 'Linux Docker runner required'
 
 harness=$(git -C "$ROOT_DIR" rev-parse HEAD)
 [[ "${CUTOVER_HARNESS_SHA:?missing harness commit}" == "$harness" ]] || die 'cutover harness revision mismatch'
-kit="$ROOT_DIR/scripts/e2e/lib/upgrade-survivor/postgres-cutover"
 mkdir -m 700 "$5"
 out=$(realpath "$5")
 work="$out/private"

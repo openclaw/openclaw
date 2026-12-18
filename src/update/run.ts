@@ -46,6 +46,7 @@ import {
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
 import {
@@ -59,6 +60,7 @@ import {
 import { canWriteUpdatePackage } from "./package-write-access.js";
 import {
   discardUpdatePostgresRecovery,
+  PreparedPostgresRecoveryRetainedError,
   prepareUpdatePostgresRecovery,
 } from "./postgres-recovery.js";
 import { checkGatewayReleasePin, checkNodeNpm, preflight } from "./preflight.js";
@@ -143,29 +145,37 @@ export async function prepareUpdate(params: {
   let serving: ServingRelease;
   let undoPinChannel = false;
   let supersededTrial: Trial | undefined;
+  const cleanupDeadlineExpired = new DOMException(
+    "Recovery cleanup deadline expired",
+    "TimeoutError",
+  );
   const discardRecovery = async (
     options: Pick<
       Parameters<typeof discardUpdatePostgresRecovery>[0],
       "releaseRoot" | "runId" | "requireRestoreManifest"
     >,
   ) => {
+    const scope = getOpenClawDatabaseMaintenanceScope();
     const controller = new AbortController();
-    const cancelDeadline = scheduleAbsoluteDeadline(deadline, () => controller.abort());
+    const expire = () => controller.abort(cleanupDeadlineExpired);
+    const cancelDeadline = scheduleAbsoluteDeadline(deadline, expire);
+    const signal = scope?.signal
+      ? AbortSignal.any([scope.signal, controller.signal])
+      : controller.signal;
     const assertCurrent = () => {
+      scope?.assertOwnerCurrent();
       if (Date.now() >= deadline) {
-        controller.abort();
+        expire();
       }
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
     };
     try {
       assertCurrent();
-      await discardUpdatePostgresRecovery({
-        ...options,
-        env,
-        assertCurrent,
-        signal: controller.signal,
-      });
-      assertCurrent();
+      try {
+        await discardUpdatePostgresRecovery({ ...options, env, assertCurrent, signal });
+      } finally {
+        assertCurrent();
+      }
     } finally {
       cancelDeadline();
     }
@@ -177,7 +187,13 @@ export async function prepareUpdate(params: {
         runId: trial.runId,
         requireRestoreManifest: trial.phase !== "pending",
       });
-    } catch {
+    } catch (error) {
+      if (error === cleanupDeadlineExpired) {
+        return false;
+      }
+      if (!(error instanceof PreparedPostgresRecoveryRetainedError)) {
+        throw error;
+      }
       createSubsystemLogger("update").warn(
         "Prior-trial PostgreSQL recovery images were retained for inspection.",
       );
@@ -258,6 +274,7 @@ export async function prepareUpdate(params: {
   let staging: Awaited<ReturnType<typeof allocateStaging>> | undefined;
   let releaseRoot: string | undefined;
   let preparedRecovery = false;
+  let trialPublished = false;
   let gitCheckout: string | undefined;
   try {
     const lock = await acquireUpdateLock({ runId: params.runId, deadlineMs: timeoutMs }, prefix);
@@ -744,6 +761,7 @@ export async function prepareUpdate(params: {
           throw error;
         }
       }
+      trialPublished = true;
       undoPinChannel = false;
       if (supersededTrial) {
         await interruptSuperseded(supersededTrial.runId);
@@ -755,7 +773,7 @@ export async function prepareUpdate(params: {
       }
       return { status: "pending", record };
     } catch (error) {
-      if (error instanceof UpdatePreMutationError) {
+      if (!trialPublished && error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
       }
       throw error;
@@ -797,6 +815,9 @@ export async function prepareUpdate(params: {
       }
     }
   } catch (error) {
+    if (trialPublished) {
+      throw error;
+    }
     return await fail(
       "update-failed",
       "The update failed before anything changed. The current version is still running.",

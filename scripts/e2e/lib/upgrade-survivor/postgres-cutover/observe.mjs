@@ -20,7 +20,7 @@ export const launcher = path.join(prefix, "openclaw-launcher.mjs");
 export const armFile = path.join(state, "cutover-arm.json");
 export const tag = "fixture: verified committed PostgreSQL migration before listen";
 
-export async function inspect(file, root, dsn, runId, expectedPresence) {
+export async function inspect(file, root, dsn, runId, expectedPresence, expectedLogicalMinReader) {
   const anchors = sqlFile(file, "SELECT store_id, engine, schema FROM openclaw_engine_anchor");
   assert.equal(anchors.length, 1);
   const [{ store_id, engine, schema }] = anchors;
@@ -71,6 +71,13 @@ export async function inspect(file, root, dsn, runId, expectedPresence) {
     );
     const logicalMinReader =
       hasLogicalMinReader && logical.min_reader !== null ? uint(logical.min_reader) : null;
+    if (expectedLogicalMinReader !== undefined) {
+      assert.equal(
+        logicalMinReader,
+        expectedLogicalMinReader,
+        "unexpected raw logical reader floor",
+      );
+    }
     const minReader = logicalMinReader ?? engineMinReader;
     assert.equal(minReader, engineMinReader, "PostgreSQL state reader floor mismatch");
     const vals = Object.fromEntries(
@@ -130,10 +137,17 @@ if (import.meta.main && process.argv[2] === "witness") {
   for (const suffix of ["-wal", "-shm", "-journal", ".seal"]) {
     assert(manifest.files.some((entry) => entry.live === live + suffix && entry.preimage === null));
   }
-  const inspectHere = (file) =>
-    inspect(file, root, process.env.OPENCLAW_DATABASE_DSN, trial.runId, arm.hasLogicalMinReader);
-  const active = await inspectHere(live);
-  const pre = await inspectHere(image);
+  const inspectHere = (file, expectedLogicalMinReader) =>
+    inspect(
+      file,
+      root,
+      process.env.OPENCLAW_DATABASE_DSN,
+      trial.runId,
+      arm.hasLogicalMinReader,
+      expectedLogicalMinReader,
+    );
+  const active = await inspectHere(live, arm.migratedLogicalMinReader);
+  const pre = await inspectHere(image, arm.logicalMinReader);
   assert.equal(active.anchor.schema, arm.sourceSchema);
   assert.equal(active.anchor.store_id, arm.storeId);
   assert.equal(active.version, arm.next.schema);

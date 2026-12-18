@@ -283,6 +283,8 @@ export async function publishStateUpgradeRestore(
               releaseRoot,
               runId: restore.runId,
               anchorPath: preimage,
+              sourcePath: live,
+              config: plan.config,
             });
           }
           assertCurrent(live);

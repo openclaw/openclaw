@@ -287,6 +287,7 @@ export async function qualify({
       storeId: before.anchor.store_id,
       floor: before.minReader,
       logicalMinReader: before.logicalMinReader,
+      migratedLogicalMinReader: before.logicalMinReader === null ? null : next.schema,
       hasLogicalMinReader: before.hasLogicalMinReader,
       artifacts,
       runId,
