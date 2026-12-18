@@ -59,7 +59,12 @@ describe("vLLM provider thinking policy", () => {
     ).toEqual(binaryProfile);
   });
 
-  it.each(["nemotron-3-super", "yk_nemotron-3-super"])("uses binary thinking for %s", (modelId) => {
+  it.each([
+    "nemotron-3-super",
+    "yk_nemotron-3-super",
+    "nemotron-3_super_fp8",
+    "nvidia/Nemotron-3_Nano_FP4",
+  ])("uses binary thinking for %s", (modelId) => {
     expect(profile({ modelId, reasoning: true })).toEqual(binaryProfile);
   });
 

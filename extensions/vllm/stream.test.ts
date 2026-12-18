@@ -188,3 +188,19 @@ it("ignores request params when Qwen thinking format compat is not configured", 
     false,
   );
 });
+
+it.each(["nemotron-3_super_fp8", "nemotron-3_super-fp8", "nvidia/Nemotron-3_Nano_FP4"])(
+  "applies binary thinking to %s",
+  (id) => {
+    expectPayload(
+      { model: { id }, thinkingLevel: "off" },
+      { enable_thinking: false, force_nonempty_content: true },
+    );
+    expectPayload({ model: { id }, thinkingLevel: "low" }, {}, false);
+  },
+);
+
+it.each(["nemotron-30_super_fp8", "nemotron-3_superficial_fp4", "nemotron-3_super_fp82"])(
+  "ignores partial Nemotron names: %s",
+  (id) => expectPayload({ model: { id }, thinkingLevel: "off" }, {}, false),
+);
