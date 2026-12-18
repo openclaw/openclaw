@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createSessionRowProvenance } from "./session-row-provenance.ts";
 
@@ -8,6 +8,18 @@ function row(fields: Partial<GatewaySessionRow>): GatewaySessionRow {
 }
 
 describe("session row provenance", () => {
+  it("checks only available values when filling a compact row", () => {
+    const provenance = createSessionRowProvenance();
+    const held = row({ snapshotAt: 10, derivedTitle: "Earlier", lastMessagePreview: "Preview" });
+    const fresh = row({ snapshotAt: 20, rowMode: "compact", derivedTitle: "Current" });
+    using hasOwn = vi.spyOn(Object, "hasOwn");
+    const merged = provenance.mergeRow(held, fresh);
+    const checks = hasOwn.mock.calls.filter(([target]) => target === merged);
+
+    expect(merged).toEqual({ ...fresh, lastMessagePreview: "Preview" });
+    expect(checks).toHaveLength(2);
+  });
+
   it("retains omitted assistant enrichment but respects explicit clearing receipts", () => {
     const provenance = createSessionRowProvenance();
     const initial = row({

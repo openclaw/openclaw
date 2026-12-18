@@ -1,5 +1,16 @@
 import type { EventLoopUtilization } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  areDiagnosticsEnabledForProcess,
+  onTrustedInternalDiagnosticEvent,
+  setDiagnosticsEnabledForProcess,
+  waitForDiagnosticEventsDrained,
+  type DiagnosticEventPayload,
+} from "./diagnostic-events.js";
+import {
+  createDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "./diagnostic-trace-context.js";
 import { onWorkerRequestMetrics, trackWorkerRequest } from "./worker-request-diagnostics.js";
 
 const { report } = vi.hoisted(() => ({ report: vi.fn() }));
@@ -70,3 +81,31 @@ it.each([
     }
   },
 );
+
+it("reports worker request completion under the trace that tracked the request", async () => {
+  const previous = areDiagnosticsEnabledForProcess();
+  setDiagnosticsEnabledForProcess(true);
+  const events: DiagnosticEventPayload[] = [];
+  const stop = onTrustedInternalDiagnosticEvent((event) => events.push(event), {
+    include: ["worker.request"],
+  });
+  try {
+    const trace = createDiagnosticTraceContext();
+    const observation = runWithDiagnosticTraceContext(trace, () =>
+      trackWorkerRequest("sqlite_writer", "session.actor.appendTranscriptEvent"),
+    );
+    observation.started();
+    runWithDiagnosticTraceContext(createDiagnosticTraceContext(), observation.completed);
+    await waitForDiagnosticEventsDrained();
+    expect(
+      events.map((event) => [event.type === "worker.request" && event.phase, event.trace]),
+    ).toEqual([
+      ["queued", trace],
+      ["started", trace],
+      ["completed", trace],
+    ]);
+  } finally {
+    stop();
+    setDiagnosticsEnabledForProcess(previous);
+  }
+});

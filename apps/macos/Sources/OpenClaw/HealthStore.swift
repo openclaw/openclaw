@@ -338,7 +338,11 @@ final class HealthStore {
         if let error = self.lastError, !error.isEmpty {
             return (.degraded(error), "Health check failed: \(error)")
         }
-        guard let snap = self.snapshot, let link = self.resolveHealthChannel(snap) else {
+        let snapshot = self.snapshot
+        if let snap = snapshot, snap.ok == true, snap.ts > 0, snap.channels.isEmpty {
+            return (.ok, "No channels configured")
+        }
+        guard let snap = snapshot, let link = self.resolveHealthChannel(snap) else {
             return (.unknown, "Health check pending")
         }
         let label = snap.channelLabels?[link.id] ?? link.id.capitalized

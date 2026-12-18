@@ -222,9 +222,7 @@
         {
           "group": "浏览器",
           "pages": [
-            "zh-CN/tools/browser",
-            "zh-CN/tools/browser-login",
-            "zh-CN/tools/browser-linux-troubleshooting"
+            "zh-CN/tools/browser"
           ]
         },
         {
@@ -591,7 +589,6 @@
         {
           "group": "测试与 CI",
           "pages": [
-            "zh-CN/ci",
             "zh-CN/help/scripts"
           ]
         }
