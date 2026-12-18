@@ -34,6 +34,7 @@ import {
   INTERNAL_RUNTIME_CONTEXT_END,
 } from "../internal-runtime-context.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -666,8 +667,7 @@ it("withdraws a cancelled steer while its live edit lookup is pending", async ()
   const held = holdInitialRequest("Unexpected reply");
   const source = new AbortController();
   const accepted = createDeferredCore<boolean>();
-  const reading = createDeferredCore();
-  const release = createDeferredCore();
+  const readingGate = createTestGate();
   let sent = false;
   await withHeldPrompt(session, held, async () => {
     const options = streamMocks.streamSimple.mock.calls[0]?.[2];
@@ -683,15 +683,14 @@ it("withdraws a cancelled steer while its live edit lookup is pending", async ()
       onQueueAccepted: accepted.resolve,
       waitForTranscriptCommit: true,
       userTurnTranscriptRecorder: editableSteer("Withdraw this", async () => {
-        reading.resolve();
-        await release.promise;
+        await readingGate.hold();
         return undefined;
       }),
     });
     expect(await accepted.promise).toBe(true);
-    await reading.promise;
+    await readingGate.entered;
     source.abort();
-    release.resolve();
+    readingGate.release();
     await expect(delivery).rejects.toThrow("cancelled before delivery");
   });
   expect(sent).toBe(false);

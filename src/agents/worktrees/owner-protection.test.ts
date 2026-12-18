@@ -1,6 +1,6 @@
-import "../../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import "../../test-utils/prepare-compiled-subprocesses.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -22,6 +22,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { createTestGate } from "../test-helpers/async-gate.js";
 import { createManagedWorktreeOwnerPolicy } from "./owner-protection.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService } from "./service.js";
@@ -338,23 +339,19 @@ it("cancels queued cleanup before the preceding session mutation finishes", asyn
   const sessionId = "queued-cleanup-session";
   ownerEntry({ sessionId, updatedAt: 1, archivedAt: 1 });
   const cfg = { session: { store: "/worktree-cleanup-policy/sessions.json" } };
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createTestGate();
   const blocker = lifecycle.runSessionMutation({
     policy: "wait",
     scope: resolveSessionStorePathCore(cfg.session.store, { agentId: "main" }),
     identities: [key, sessionId],
-    run: async () => {
-      entered.resolve();
-      await release.promise;
-    },
+    run: gate.handler,
   });
   const remove = vi.fn(async () => {});
   const abort = new AbortController();
   const reason = new Error("worktree maintenance stopped");
   let pending: Promise<void> | undefined;
   try {
-    await withinTest(entered.promise, signal);
+    await withinTest(gate.entered, signal);
     pending = createManagedWorktreeOwnerPolicy(cfg).withOwnerCleanup(
       cleanupRecord,
       (withOwnerMutation) => withOwnerMutation(remove),
@@ -364,7 +361,7 @@ it("cancels queued cleanup before the preceding session mutation finishes", asyn
     await expect(withinTest(pending, signal)).rejects.toBe(reason);
     expect(remove).not.toHaveBeenCalled();
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([blocker, pending]);
   }
 });
