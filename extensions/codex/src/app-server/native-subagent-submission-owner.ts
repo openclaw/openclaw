@@ -1048,6 +1048,10 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   private async reconcile(state: ParentState, custody: SubmissionCustody): Promise<void> {
+    if (custody.deferred?.completion) {
+      this.scheduleRetry(state, custody);
+      return;
+    }
     if (this.beginObservation(state, custody) !== true) {
       return;
     }
@@ -1062,7 +1066,9 @@ export class CodexNativeSubagentSubmissionOwner {
           previous.nativeTurnId !== submissionId &&
           this.isObserving(state, custody)
         ) {
-          await this.dependencies.recovery.reconcileRegisteredChild(previous);
+          await this.dependencies.recovery
+            .reconcileRegisteredChild(previous)
+            .catch((error: unknown) => logRecoveryFailure(childThreadId, error));
         }
         if (custody.phase === "promoting") {
           await this.completePromotedTurn(state, custody, observed.turn);
@@ -1148,19 +1154,19 @@ export class CodexNativeSubagentSubmissionOwner {
     if (known?.parent !== state) {
       return false;
     }
+    const currentChild = this.dependencies.currentChild(receipt.childThreadId);
+    let queuedOnly = false;
     if (history) {
       const current = history.findIndex(
         (entry) => readString(entry, "id") === known.assignment.nativeTurnId,
       );
-      if (
-        current < 0 ||
-        current > history.indexOf(turn) ||
-        history
-          .slice(current + 1, history.indexOf(turn))
-          .some((entry) => this.hasSubmission(receipt.childThreadId, readString(entry, "id")))
-      ) {
+      const target = history.indexOf(turn);
+      if (current < 0 || current > target) {
         return false;
       }
+      queuedOnly = history
+        .slice(current + 1, target)
+        .some((entry) => this.hasSubmission(receipt.childThreadId, readString(entry, "id")));
     }
     const status = readString(turn, "status");
     const nativeState = status === "inProgress" ? "active" : readNativeTurnEnd(turn);
@@ -1188,15 +1194,23 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       const distance = history.indexOf(turn) - history.indexOf(prior);
       const end = readNativeTurnEnd(prior);
-      const current = this.dependencies.currentChild(receipt.childThreadId);
       if (
         distance < 1 ||
         !end ||
-        current?.cancellationRequested ||
-        (end === "interrupted"
-          ? distance !== 1 || current?.nativeTurnState !== "interrupted"
-          : !known.assignment.terminal)
+        currentChild?.cancellationRequested ||
+        (!queuedOnly &&
+          end === "interrupted" &&
+          (distance !== 1 || currentChild?.nativeTurnState !== "interrupted"))
       ) {
+        return false;
+      }
+      if (end !== "interrupted" && !known.assignment.terminal) {
+        queuedOnly = true;
+      }
+    }
+    if (queuedOnly) {
+      const completion = hasTerminalPayload && readTurnCompletion(turn, receipt.childThreadId);
+      if (!completion || isNoFinalCompletion(completion) || currentChild?.cancellationRequested) {
         return false;
       }
     }
@@ -1210,13 +1224,13 @@ export class CodexNativeSubagentSubmissionOwner {
       !history &&
       nativeState === "active" &&
       known.assignment.runId !== runId &&
-      this.dependencies.currentChild(receipt.childThreadId)?.nativeTurnState === "interrupted"
+      currentChild?.nativeTurnState === "interrupted"
     ) {
       return false;
     }
     if (known.assignment.runId === runId) {
       const child =
-        this.dependencies.currentChild(receipt.childThreadId) ??
+        currentChild ??
         this.dependencies.registerChild(
           state,
           { runId, childThreadId: receipt.childThreadId, nativeTurnId: receipt.submissionId },
@@ -1232,7 +1246,7 @@ export class CodexNativeSubagentSubmissionOwner {
         (candidate) => candidate.turnId === receipt.submissionId,
       );
       const index = pending ? known.pendingTurns.indexOf(pending) : known.pendingTurns.length;
-      if (history && index > 0) {
+      if (history && !queuedOnly && index > 0) {
         const later = new Set(
           history.slice(history.indexOf(turn) + 1).map((entry) => readString(entry, "id")),
         );
@@ -1240,7 +1254,8 @@ export class CodexNativeSubagentSubmissionOwner {
           return false;
         }
       }
-      const position = history ? 0 : this.pendingStartIndex(known, receipt.submissionId, index);
+      const position =
+        history && !queuedOnly ? 0 : this.pendingStartIndex(known, receipt.submissionId, index);
       if (!pending) {
         pending = { turnId: receipt.submissionId, state: nativeState };
         known.pendingTurns.splice(position, 0, pending);
@@ -1269,6 +1284,9 @@ export class CodexNativeSubagentSubmissionOwner {
       ) {
         pending.admittedOwner = owner;
         owner.onDirectChildAccepted?.();
+      }
+      if (queuedOnly) {
+        return false;
       }
       this.dependencies.admitFollowup(known, history ? receipt.submissionId : undefined);
     }

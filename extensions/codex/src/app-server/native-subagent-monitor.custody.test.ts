@@ -1848,6 +1848,123 @@ it.each(["late", "deferred", "both"] as const)(
   },
 );
 
+it("keeps the deferred final when polling resumes before the waiter resumes", async () => {
+  vi.useFakeTimers();
+  const open = createDeferred<void>();
+  let closed = false;
+  const held = vi.fn(() => open.promise);
+  const custody = createCustody(() => (closed ? held : true));
+  const { client, submit, runtime, consume, submissionStore } = await createSubmissionFixture(
+    true,
+    custody.root,
+    true,
+  );
+  await submit("turn-b");
+  const active = threadRead({ turnId: "turn-a", result: "result A", threadStatus: "active" });
+  active.thread.turns?.push(
+    ...(threadRead({ turnId: "turn-b", status: "inProgress" }).thread.turns ?? []),
+  );
+  client.setThreadRead("child-thread", active);
+  closed = true;
+  await completeTurn(client, "turn-b", "result B");
+  expect(held).toHaveBeenCalled();
+  closed = false;
+  try {
+    await vi.advanceTimersByTimeAsync(4_000);
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+  } finally {
+    open.resolve();
+  }
+  await vi.advanceTimersByTimeAsync(7_000);
+
+  expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ result: "result B", childSessionKey: followupRunId }),
+  );
+  expect(consume).toHaveBeenCalledOnce();
+  expect(await submissionStore.read()).toEqual([]);
+  expect(custody.live()).toEqual([]);
+});
+
+it.each(["unloaded", "handoff", "missed", "missed handoff"] as const)(
+  "preserves a reply across predecessor read failure (%s)",
+  async (when) => {
+    const { client, history, custody, expectBothDelivered } = await startQueuedWorker();
+    if (!when.startsWith("missed")) {
+      await startTurn(client, "turn-c");
+    }
+    const release = createDeferred<void>();
+    const metadata = vi.fn();
+    const reads = vi
+      .fn(async ({ includeTurns }: { includeTurns?: boolean }): Promise<typeof history> => {
+        await release.promise;
+        if (!includeTurns) {
+          metadata();
+        }
+        throw new Error("Worker unloaded");
+      })
+      .mockResolvedValueOnce(completedFollowupHistory("B", "C"));
+    client.setThreadReadFactory("child-thread", reads);
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(reads.mock.calls.length).toBeGreaterThan(1);
+      if (when.endsWith("handoff")) {
+        await completeTurn(client, "turn-b", "result B");
+      }
+    } finally {
+      release.resolve();
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(metadata).toHaveBeenCalled();
+    if (!when.endsWith("handoff")) {
+      await completeTurn(client, "turn-b", "result B");
+    }
+    await vi.advanceTimersByTimeAsync(7_000);
+
+    await expectBothDelivered();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each([3, 2, 1, 0])(
+  "holds the only later answer behind an intervening receipt (%i starts)",
+  async (count) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const { client, runtime, consume, submissionStore } = await queueFollowups(custody.root, "d");
+    for (const id of ["turn-b", "turn-c", "turn-d"].slice(0, count)) {
+      await startTurn(client, id);
+    }
+    const older = completedFollowupHistory();
+    const read = vi.fn(() => older).mockReturnValueOnce(older);
+    if (count === 0) {
+      read.mockReturnValueOnce(older);
+    }
+    read.mockReturnValueOnce(completedFollowupHistory("B", "C", "D"));
+    client.setThreadReadFactory("child-thread", read);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    const results = () => runtime.deliverAgentHarnessCompletion.mock.calls.map(([e]) => e.result);
+
+    expect(results()).toEqual([]);
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results()).not.toContain("result D");
+    await completeTurn(client, "turn-c", "result C");
+    await vi.advanceTimersByTimeAsync(7_000);
+
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([e]) => [e.childSessionKey, e.result]),
+    ).toEqual([
+      [followupRunId, "result B"],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+      ["codex-thread:child-thread:turn:turn-d", "result D"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(3);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
 it.each(["unavailable", "duplicate"] as const)(
   "retains the only queued answer after an older predecessor read (%s)",
   async (later) => {
