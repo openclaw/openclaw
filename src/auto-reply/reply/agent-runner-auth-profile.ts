@@ -1,3 +1,4 @@
+import { resolveModelProviderAuthConfig } from "../../agents/model-auth-provider-route.js";
 import {
   providersShareAuthScope,
   type ProviderAuthAliasLookupParams,
@@ -7,14 +8,22 @@ import type { FollowupRun } from "./queue.js";
 export function resolveRunAuthProfile(
   run: FollowupRun["run"],
   provider: string,
-  params?: { config?: ProviderAuthAliasLookupParams["config"] },
+  params?: { config?: ProviderAuthAliasLookupParams["config"]; model?: string },
 ): { authProfileId?: string; authProfileIdSource?: "auto" | "user" } {
   const {
     provider: primaryProvider,
     authProfileId: requestedAuthProfileId,
     authProfileIdSource,
   } = run;
-  const aliasParams = { config: params?.config ?? run.config, workspaceDir: run.workspaceDir };
+  const aliasParams = {
+    config: resolveModelProviderAuthConfig({
+      config: params?.config ?? run.config,
+      provider,
+      modelId: params?.model ?? run.model,
+      workspaceDir: run.workspaceDir,
+    }),
+    workspaceDir: run.workspaceDir,
+  };
   const sharesAuthScope = providersShareAuthScope(provider, primaryProvider, aliasParams);
   const authProfileId = sharesAuthScope ? requestedAuthProfileId : undefined;
   return {
@@ -56,7 +65,8 @@ export function resolveFallbackCandidateRun(
   const configuredAuthProfileId = params?.configuredAuthProfileId?.trim();
   if (
     !configuredAuthProfileId ||
-    resolveRunAuthProfile(candidateRun, provider, params).authProfileIdSource === "user"
+    resolveRunAuthProfile(candidateRun, provider, { ...params, model }).authProfileIdSource ===
+      "user"
   ) {
     return candidateRun;
   }
