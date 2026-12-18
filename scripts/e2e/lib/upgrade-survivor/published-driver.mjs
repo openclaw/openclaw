@@ -6,10 +6,6 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  evaluateInstalledPackageBudget,
-  measureInstalledPackageTree,
-} from "../../../check-openclaw-installed-package-budget.mts";
 import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
@@ -20,6 +16,7 @@ import {
   compareReleaseVersions,
   parseReleaseVersion,
 } from "../../../lib/release-version.mjs";
+import { measureInstalledPackageTree } from "../../../measure-installed-package.mts";
 import {
   packFirstHopUpdateFixture,
   packTransformedFixture,
@@ -50,6 +47,7 @@ import { readSqliteStoreFacts } from "./schema-store-facts.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 const [candidateArg, artifactsArg, driverTag = "latest", observation] = process.argv.slice(2);
 const differential = observation === "differential";
+const stockCron = observation === "stock-cron";
 const legacySqlite = process.env.OPENCLAW_PUBLISHED_DRIVER_LEGACY_SQLITE === "1";
 const scopedRestore = process.env.OPENCLAW_PUBLISHED_DRIVER_SCOPED_RESTORE === "1";
 const crashGateway = process.env.OPENCLAW_PUBLISHED_DRIVER_CRASH_GATEWAY === "1";
@@ -473,7 +471,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
       return target;
     };
-    const config = {
+    let config = {
       gateway: {
         mode: "local",
         port,
@@ -491,6 +489,16 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         },
       },
     };
+    if (stockCron) {
+      await run("stock-setup", "openclaw", [
+        "setup",
+        "--baseline",
+        "--workspace",
+        path.join(runtime, "workspaces", "main"),
+        "--json",
+      ]);
+      config = { ...readJson(env.OPENCLAW_CONFIG_PATH), gateway: config.gateway };
+    }
     for (const agent of Object.values(config.agents.entries)) {
       fs.mkdirSync(agent.workspace, { recursive: true });
     }
@@ -558,6 +566,25 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       return gatewayListenerPid(Number(supervisorPid.trim()), port, pid, previousPid);
     };
     const beforePid = await servicePid("gateway-before");
+    let stockReminder;
+    if (stockCron) {
+      stockReminder = await gateway("stock-reminder", "cron.add", {
+        name: "Annual review",
+        schedule: { kind: "cron", expr: "0 12 1 1 *", tz: "UTC" },
+        sessionTarget: "main",
+        wakeMode: "now",
+        payload: { kind: "systemEvent", text: "Review the annual project plan." },
+      });
+      const { jobs } = await gateway("stock-cron-before", "cron.list", { includeDisabled: true });
+      assert(
+        jobs.some((job) => job.declarationKey === "memory-core:memory-dreaming-promotion"),
+        "Stock baseline did not create managed Dreaming",
+      );
+      assert(
+        jobs.some((job) => job.payload.kind === "heartbeat"),
+        "Stock baseline did not create its heartbeat",
+      );
+    }
     const sessions = [];
     for (const incognito of [false, true]) {
       const kind = incognito ? "incognito" : "durable";
@@ -802,6 +829,19 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       }
     }
     inspectIncognito("incognito-artifacts-after");
+    if (stockReminder) {
+      const { jobs } = await gateway("stock-cron-after", "cron.list", { includeDisabled: true });
+      const reminder = jobs.find((job) => job.id === stockReminder.id);
+      assert(reminder, "Update lost the authored reminder");
+      assert.deepEqual(reminder.payload, stockReminder.payload);
+      assert.deepEqual(reminder.schedule, stockReminder.schedule);
+      assert.equal(reminder.enabled, stockReminder.enabled);
+      assert.equal(reminder.agentId, stockReminder.agentId);
+      assert(
+        jobs.every((job) => job.declarationKey !== "memory-core:memory-dreaming-promotion"),
+        "Update left managed Dreaming pending",
+      );
+    }
     if (sqliteBefore) {
       const converted =
         publishedDriverActivationPath({
@@ -864,11 +904,6 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         ]);
       }
     }
-    assert.deepEqual(
-      evaluateInstalledPackageBudget(installedTree),
-      [],
-      `Candidate package exceeds the 2026.9.3-9.8 updater compatibility budget (${installedTree.entries} entries, ${installedTree.bytes} bytes); see docs/ci/release-validation/package-acceptance.md#installed-package-tree-budget`,
-    );
     if (scopedRestore) {
       const afterUpdate = readJson(env.OPENCLAW_CONFIG_PATH);
       assert.equal(

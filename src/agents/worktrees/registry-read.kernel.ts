@@ -32,7 +32,14 @@ export const WORKTREE_RECORD_COLUMNS = [
   "gc_protection_json",
 ] as const satisfies readonly (keyof WorktreeRow)[];
 export type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
-export type WorktreeRegistryListOptions = { liveOnly?: boolean; unordered?: boolean };
+export type WorktreeRegistryListOptions = {
+  liveOnly?: boolean;
+  unordered?: boolean;
+  reservationCandidatesFor?: Pick<
+    ManagedWorktreeRecord,
+    "id" | "path" | "name" | "repoFingerprint" | "ownerId"
+  >;
+};
 
 function parseRunEndCleanup(
   raw: string | null | undefined,
@@ -189,6 +196,22 @@ export function listRegistryWorktreesInDatabase(
     .select(WORKTREE_RECORD_COLUMNS);
   if (options.liveOnly) {
     query = query.where("removed_at", "is", null);
+  }
+  const record = options.reservationCandidatesFor;
+  if (record) {
+    // A name is the last component of the stored path. The suffix narrows candidates,
+    // then rowToRecord and the exact comparisons below handle casing and both separators.
+    query = query.where((eb) =>
+      eb.or([
+        eb("id", "=", record.id),
+        eb("path", "=", record.path),
+        eb.and([
+          eb("repo_fingerprint", "=", record.repoFingerprint),
+          eb("path", "like", `%${record.name}`),
+        ]),
+        ...(record.ownerId === undefined ? [] : [eb("owner_id", "=", record.ownerId)]),
+      ]),
+    );
   }
   if (!options.unordered) {
     query = query.orderBy("created_at", "desc").orderBy("id", "asc");
