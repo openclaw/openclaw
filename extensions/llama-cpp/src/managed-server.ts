@@ -20,6 +20,7 @@ import {
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SHA256,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_SIZE_BYTES,
   LLAMA_CPP_DEFAULT_PORT,
+  LLAMA_CPP_HF_PREFIX,
   resolveCachedLlamaCppModelPath,
   resolveHomePath,
   resolveLlamaCppModelCacheDir,
@@ -83,7 +84,7 @@ function readUniqueArgument(argv: readonly string[], name: string): string | und
 }
 
 function parseHuggingFaceSource(source: string) {
-  const content = source.replace(/^(?:hf|huggingface):(?:\/\/)?/iu, "");
+  const content = source.replace(LLAMA_CPP_HF_PREFIX, "");
   const [pathPart, revisionPart] = content.split("#", 2);
   const [user, repositoryWithTag, ...fileParts] = (pathPart ?? "").split("/");
   const [repository, ...tagParts] = (repositoryWithTag ?? "").split(":");
@@ -231,7 +232,7 @@ async function resolveModelArtifact(source: string, signal?: AbortSignal): Promi
   if (known) {
     return known;
   }
-  if (/^(?:hf|huggingface):/iu.test(source)) {
+  if (LLAMA_CPP_HF_PREFIX.test(source)) {
     return await resolveHuggingFaceArtifact(source, signal);
   }
   if (/^https:\/\//iu.test(source)) {
@@ -298,7 +299,7 @@ export async function ensureLlamaCppModel(params: {
 }): Promise<string> {
   params.signal?.throwIfAborted();
   const localSource = resolveHomePath(params.source);
-  if (!/^(?:hf|huggingface|https):/iu.test(localSource)) {
+  if (!LLAMA_CPP_HF_PREFIX.test(localSource) && !/^https:/iu.test(localSource)) {
     const localPath = path.isAbsolute(localSource)
       ? localSource
       : path.resolve(params.cacheDir, localSource);
