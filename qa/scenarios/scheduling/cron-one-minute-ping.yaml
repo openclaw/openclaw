@@ -17,7 +17,7 @@ scenario:
     - The isolated agent turn returns the reminder marker through qa-channel.
   docsRefs:
     - contributing/help/testing.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - extensions/qa-lab/src/bus-server.ts
     - extensions/qa-lab/src/self-check.ts
