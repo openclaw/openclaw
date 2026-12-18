@@ -554,7 +554,7 @@ export function resolveModelRefWithConfiguredAliases(
   return resolveModelRefWithAliasIndex(params, () => buildModelAliasIndex(params));
 }
 
-function resolveModelRefWithAliasIndex(
+export function resolveModelRefWithAliasIndex(
   params: ParseModelRefParams & { aliasIndex?: ModelAliasIndex },
   buildAliasIndex?: () => ModelAliasIndex,
 ): { ref: ModelRef; alias?: string } | null {
