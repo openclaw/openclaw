@@ -1110,6 +1110,7 @@ branch_start() {
   esac
   case $3 in ''|-*) return 1 ;; esac
   case $4 in ''|-*|HEAD|@) return 1 ;; esac
+  "$git" check-ref-format --branch "$3" >/dev/null 2>&1 || return 1
   "$git" check-ref-format --allow-onelevel "$4" >/dev/null 2>&1 || return 1
   revision=$4^{commit}
 }
