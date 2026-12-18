@@ -131,7 +131,6 @@ export function createAdmittedRunOperatorAuthority(
       : source.recoverySnapshot;
   const authority = Object.freeze({
     profileId: source.profileId,
-    requesterBound: source.requesterBound,
     canonicalIdentity:
       source.canonicalIdentity &&
       Object.freeze({

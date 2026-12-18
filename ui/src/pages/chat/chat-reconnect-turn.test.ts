@@ -1,8 +1,9 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { admitAndSubscribe } from "./chat-outbox-subscription.test-support.ts";
 import { setChatQueuePaused } from "./chat-queue-pause.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
@@ -16,6 +17,54 @@ useChatSendBrowserFixture();
 const pending = () =>
   queued("next", "Next message", 2, "waiting-reconnect", { sendRunId: "run-next" });
 
+const first = "agent:main:main:thread:$Ab";
+const second = "agent:main:main:thread:$ab";
+
+it("resumes only the foreground route past a held sibling in the same stored bucket", async () => {
+  const host = makeChatHost({
+    sessionKey: first,
+    connected: false,
+    chatQueue: [
+      queued("held", "Not ready", 1, "held", { routingSessionKey: second }),
+      queued("later", "Behind held", 2, "waiting-reconnect", {
+        routingSessionKey: second,
+        sendRunId: "blocked",
+      }),
+      { ...pending(), createdAt: 3, routingSessionKey: first },
+    ],
+    requestHandlers: {
+      "chat.history": idleChatHistory(first),
+      "chat.send": { runId: "run-next", status: "started" },
+    },
+  });
+  const owner = admitAndSubscribe(host);
+  expect(listStoredChatOutboxes(host)).toHaveLength(1);
+  expect(reconnectChatRunId(host)).toBe("run-next");
+  host.sessionKey = second;
+  owner.syncHost(host);
+  expect(reconnectChatRunId(host)).toBeUndefined();
+  host.sessionKey = first;
+  owner.syncHost(host);
+  host.connected = true;
+  host.connectionEpoch += 1;
+  await resumeStoredChatOutboxes(host);
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { sessionKey: first, idempotencyKey: "run-next" },
+  ]);
+  expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.id)).toEqual(["held", "later"]);
+});
+
+it("does not prioritize a sibling or an invalid destination while the pane changes", () => {
+  const sibling = { ...pending(), sessionKey: second, routingSessionKey: first };
+  const host = makeChatHost({ sessionKey: second, chatQueue: [sibling] });
+  expect(reconnectChatRunId(host)).toBeUndefined();
+  host.chatQueue = [
+    { ...sibling, id: "invalid", routingSessionKey: "agent:other:main", sendState: "held" },
+    { ...pending(), sessionKey: second, routingSessionKey: second },
+  ];
+  expect(reconnectChatRunId(host)).toBe("run-next");
+});
+
 it("keeps background reads behind an acknowledged outbox send without blocking Stop", async () => {
   const host = makeChatHost({
     connected: false,
@@ -26,8 +75,7 @@ it("keeps background reads behind an acknowledged outbox send without blocking S
       "sessions.abort": { status: "aborted" },
     },
   });
-  admitHostQueueItems(host);
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  admitAndSubscribe(host);
   const coordinator = createConnectionBootstrapCoordinator();
   onTestFinished(() => coordinator.reset());
   const client = host.client!;

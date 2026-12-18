@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -10,10 +10,9 @@ import { createChatThreadHarness } from "./chat-message-native.test-support.tsx"
 import { toggleTranscriptSearch } from "./chat-thread-interactions.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement as required,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 function pendingSend(id: string): ChatQueueItem {
@@ -99,8 +98,7 @@ function bubbles(container: HTMLElement) {
 }
 
 describe("chat transcript entry lifecycle", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it.each(["animationend", "animationcancel", "disconnect"])(
     "retires a new prompt on %s without disturbing existing bubbles",

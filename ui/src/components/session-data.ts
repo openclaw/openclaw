@@ -16,7 +16,7 @@ import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionArchiveFilter,
   childSessionListQuery,
-} from "../lib/sessions/child-session-query.ts";
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import type { SessionListScope } from "../lib/sessions/session-types.ts";
