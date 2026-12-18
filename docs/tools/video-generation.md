@@ -38,14 +38,17 @@ active mode before submission and reports supported modes in `action=list`.
 
 <Steps>
   <Step title="Configure auth">
-    Set an API key for any supported provider:
+    For Google's Gemini Omni, set a Gemini API key:
 
     ```bash
     export GEMINI_API_KEY="your-key"
     ```
 
   </Step>
-  <Step title="Pick a default model (optional)">
+  <Step title="Select Gemini Omni">
+    Google requires explicit selection. Set the default below or name
+    `google/gemini-omni-1.2-flash` in each request.
+
     ```bash
     openclaw config set agents.defaults.mediaModels.video.primary "google/gemini-omni-1.2-flash"
     ```

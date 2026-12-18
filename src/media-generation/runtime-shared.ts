@@ -325,6 +325,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     }
     return resolveCapabilityModelRefForProviders({
       raw: trimmed,
+      requireUniqueProvider: params.autoProviderFallback === "when-unconfigured",
       providers: getProviders(),
       parseModelRef: params.parseModelRef,
     });

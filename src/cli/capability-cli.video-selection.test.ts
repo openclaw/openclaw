@@ -122,6 +122,15 @@ describe("capability cli video model selection", () => {
     expect(submissions).toEqual([{ provider: "acme", model: "acme-video" }]);
   });
 
+  it("requires a provider for a shared saved model name before submission", async () => {
+    mocks.providers.push(videoProvider("other", submissions, { models: ["acme-video"] }));
+    await expect(
+      generate({ agents: { defaults: { mediaModels: { video: "acme-video" } } } }),
+    ).rejects.toThrow("exit 1");
+    expect(errors()).toContain("acme/acme-video or other/acme-video");
+    expect(submissions).toEqual([]);
+  });
+
   it("does not replace an unknown saved model with a credentialed provider", async () => {
     await expect(
       generate({ agents: { defaults: { mediaModels: { video: "missing-model" } } } }),
