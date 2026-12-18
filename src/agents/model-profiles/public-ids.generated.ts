@@ -2,6 +2,7 @@
 export const BUILT_IN_MODEL_PROFILE_IDS = [
   "openclaw/base",
   "openclaw/gpt-5",
+  "openclaw/small",
   "openclaw/openai-gpt-5",
   "openclaw/openai",
   "openclaw/google-gemini-3-5-flash",

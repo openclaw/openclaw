@@ -76,6 +76,26 @@ it("keeps only the resolved person across superseded period reads", async () => 
   expect(controller.resolvedPersonId).toBeUndefined();
 });
 
+it("reads the time filter once per load while the same route is pending or settled", async () => {
+  let reads = 0;
+  const filters = () => ({
+    personId: null,
+    query: "",
+    get time() {
+      reads += 1;
+      return "7d" as const;
+    },
+  });
+  const route = filters();
+  const pending = controller.load(client, route);
+  expect(controller.load(client, route)).toBe(pending);
+  await pending;
+  await controller.load(client, filters());
+
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(reads).toBe(3);
+});
+
 it("retains same-query rows across conditional refreshes and clears changed people", async () => {
   const filters = { personId: "former", time: "7d" as const, query: "" };
   const initial = sessionActivityListing([active], {
