@@ -145,8 +145,10 @@ sandbox backend (SSH backend for SSH environments). The device needs a current
 OpenClaw, `/bin/sh`, and `python3`; Windows can't host them. Commands are
 reviewed like `exec host=node` on that device: the allowlist is checked against
 the device, and Ask mode prompts for a one-time decision before the command
-runs. On an SSH worker, a command needing review is refused, so use Full access.
-The node's `tools.exec.security: "deny"` still refuses commands. An older node
+runs. The device's own exec approvals also apply, including in Full access, so a
+device set to `ask: "always"` still prompts. On an SSH worker, a command needing
+review is refused, so use Full access. A device with `tools.exec.security:
+"deny"` refuses commands and file tools in device sessions. An older node
 updates on reconnect; if that fails, tool calls say it needs an update.
 
 Repository checkpoint and transfer checks require the node's negotiated Git
@@ -209,21 +211,10 @@ installed supervisor recognizing their tool names. Updated nodes continue
 advertising the Gateway tools expected by older Gateways, preserving those
 tools when the node is updated first.
 
-Hosted sessions offer `exec` and `process` when the effective exec host is
-`gateway`. Commands run on the device hosting the session. `auto` resolves to
-`gateway` without sandboxing, or `sandbox` when sandboxing is active.
-
-If the effective host is `node` or `sandbox`, hosted turns keep their allowed
-file and computer tools without `exec` or `process`. The Gateway logs one
-`Worker exec/process withheld:` warning per turn, naming the effective host,
-its configuration source, and recovery options.
-
-For sessions that don't require sandboxing, set
-`agents.entries.<id>.tools.exec.host` to `gateway`, or `auto` without sandboxing.
-You can instead send `/exec host=gateway` in the hosted session to run commands
-on its device. This session override takes precedence over agent and global
-`tools.exec.host` settings. Keep sessions that need sandboxed commands on the
-Gateway, or move the session back there to retain its configured exec host.
+In an OpenClaw device session, `exec` and `process` run on the hosting device
+when the effective exec host is `auto`, `gateway` or `sandbox`. `exec host=node`
+with another `node=` runs on that node under the normal `host=node` policy, as
+in a Gateway-local chat. Codex sessions keep their own exec routing.
 
 This setting enables supervised session turns on the paired device, including
 Gateway-owned workspace transfer and result reconciliation. The Gateway prepares

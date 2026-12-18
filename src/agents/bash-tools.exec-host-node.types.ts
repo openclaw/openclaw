@@ -17,6 +17,11 @@ export type ExecuteNodeHostCommandParams = ExecHostCommandParams & {
 };
 
 export type PlacementNodeDispatch = {
+  /**
+   * The Gateway needs no review: only the device's own approval policy applies,
+   * and a device that offers no command review runs it without one.
+   */
+  deviceOnly?: boolean;
   /** Runs an approval resolved after the tool returned; resolves with the finished command. */
   deferred(): Promise<{
     stdout?: string;

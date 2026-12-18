@@ -706,6 +706,42 @@ describe("placed device sessions", () => {
     expect(node.runs).toEqual([]);
   });
 
+  it.each([
+    ["off", 0],
+    ["always", 1],
+  ] as const)(
+    "applies the device's own ask=%s policy to a Full-access placed command",
+    async (deviceAsk, prompts) => {
+      const node = nodeFixture();
+      const calls = mockApproval("deny", {
+        "node.invoke": (params: unknown) => {
+          const result = node.handle(params);
+          return requireRecord(params, "node invoke").command === "system.run.prepare"
+            ? {
+                ...result,
+                payload: {
+                  ...requireRecord(requireRecord(result, "prepare").payload, "payload"),
+                  execPolicy: { security: "full", ask: deviceAsk },
+                },
+              }
+            : result;
+        },
+      });
+      const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+      const execution = tool.execute("placed-full", { command: "echo ok" });
+      if (prompts) {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+        expectDeviceReview();
+      } else {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      }
+      expect(calls.filter((method) => method === requestApproval)).toHaveLength(prompts);
+      expect(node.runs).toEqual([]);
+    },
+  );
+
   it("runs a device command approved after the tool returned in the placement", async () => {
     const node = nodeFixture();
     const followup = mockFollowup("allow-once", { "node.invoke": node.handle });

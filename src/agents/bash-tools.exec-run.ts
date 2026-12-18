@@ -335,12 +335,13 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       if (placed && approvalPolicy?.security === "deny") {
         throw execDeniedError("exec denied: host=gateway security=deny");
       }
-      // A device command is reviewed like host=node on that device; an SSH
-      // worker has no node to resolve the command against the allowlist.
-      const placedReview =
+      // A device command is reviewed like host=node on that device, which also
+      // applies the device's own approval policy; an SSH worker has no node to
+      // resolve the command against the allowlist.
+      const gatewayReview =
         placed && !bypassApprovals && (ask !== "off" || security === "allowlist");
       const placementNodeId = defaults?.sandbox?.placementNodeId;
-      if (placedReview && !placementNodeId) {
+      if (gatewayReview && !placementNodeId) {
         throw execDeniedError(
           "exec needs command review, which commands on an SSH worker can't request yet. Switch this session to Full access, or run it on the Gateway.",
         );
@@ -605,7 +606,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             : gatewayApproval.execCommandOverride;
         }
 
-        if (placedReview && placementNodeId && sandbox) {
+        if (placed && placementNodeId && sandbox) {
           const reviewed = await reviewPlacedNodeCommand({
             ...hostApprovalParams(),
             workdir: containerWorkdir,
@@ -615,6 +616,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             processContinuationAvailable: false,
             notifyOnExit: false,
             placementDispatch: {
+              deviceOnly: !gatewayReview,
               deferred: async () => {
                 const deferredRun = await runExecProcess({
                   command: params.command,
