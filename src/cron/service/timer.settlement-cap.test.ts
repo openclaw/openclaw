@@ -156,6 +156,34 @@ it.each([
   },
 );
 
+it("releases the receipt after grace when a timed-out run already reported changes", async () => {
+  const f = await fixture();
+  const timer = onTimer(f.state);
+  try {
+    await f.started.promise;
+    f.runner.mock.calls[0]![0].onPotentialSideEffects?.();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await timer;
+    expect(f.finished()).toHaveLength(1);
+    expect(f.sendCronFailureAlert.mock.calls[0]?.[0].payload.text).toContain(
+      "may have made changes",
+    );
+    await vi.advanceTimersByTimeAsync(SETTLEMENT_GRACE_MS - 1);
+    expect(f.receipt()).toBeDefined();
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(() => expect(f.receipt()).toBeUndefined());
+    expect(f.current().state.nextRunAtMs).toBe(SCHEDULED_AT + 300_000);
+    await vi.advanceTimersByTimeAsync(SCHEDULED_AT + 300_000 - Date.now());
+    await onTimer(f.state);
+    expect(f.runner).toHaveBeenCalledTimes(2);
+    expect(f.current().state.lastStatus).toBe("ok");
+    expect(f.sendCronFailureAlert).toHaveBeenCalledOnce();
+  } finally {
+    await f.cleanup();
+    await timer;
+  }
+});
+
 it.each([false, true])(
   "resolves manual Run now at the settlement cap (cancel: %s)",
   async (cancel) => {
