@@ -205,6 +205,26 @@ it("uses system trust for local HTTPS discovery and inference without disabling 
       error: { cause: { code: "ERR_TLS_CERT_ALTNAME_INVALID" } },
     });
 
+    for (const options of [
+      "--use_bundled_ca",
+      "--no_use_system_ca",
+      '--trace-warnings "--use_bundled-ca"',
+      "--no-use_system-ca=true",
+    ]) {
+      vi.stubEnv("NODE_OPTIONS", options);
+      await expect(send(baseUrl + "/chat/completions"), options).rejects.toMatchObject(untrusted);
+    }
+
+    vi.stubEnv("NODE_OPTIONS", "--trace-warnings");
+    const originalArgs = process.execArgv;
+    try {
+      process.execArgv = [...originalArgs, "--no_use-system_ca"];
+      expect(await list()).toMatchObject({ kind: "unreachable", error: untrusted });
+    } finally {
+      process.execArgv = originalArgs;
+    }
+    expect(await list()).toMatchObject({ kind: "success" });
+
     vi.stubEnv("NODE_USE_SYSTEM_CA", "0");
     await expect(send(baseUrl + "/chat/completions")).rejects.toMatchObject(untrusted);
   } finally {

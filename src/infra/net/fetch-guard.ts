@@ -2,6 +2,7 @@ import tls from "node:tls";
 import { isPrivateOrLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import type { Dispatcher } from "undici";
+import { parseNodeOptionsEnvVar } from "../../../node-runtime-env.mjs";
 import { logWarn } from "../../logger.js";
 import { captureEffectAuthority } from "../../shared/effect-authority.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
@@ -134,7 +135,7 @@ type GuardedFetchPresetOptions = Omit<
 >;
 
 const DEFAULT_MAX_REDIRECTS = 3;
-const NODE_CA_FLAG = /(?:^|\s)--(?:no-)?use-(?:system|bundled|openssl)-ca(?:\s|$)/u;
+const NODE_CA_FLAG = /^--(?:no-)?use-(?:system|bundled|openssl)-ca(?:=|$)/u;
 const OPENCLAW_DEBUG_PROXY_ENABLED = "OPENCLAW_DEBUG_PROXY_ENABLED";
 
 function getRedirectVisitKey(url: string, init: RequestInit | undefined): string {
@@ -226,6 +227,10 @@ async function assertExplicitProxyAllowed(
   });
 }
 
+function isNodeCaFlag(arg: string): boolean {
+  return NODE_CA_FLAG.test(arg.replaceAll("_", "-"));
+}
+
 function shouldUseSystemCa(
   url: URL,
   addresses: readonly string[],
@@ -238,8 +243,8 @@ function shouldUseSystemCa(
     process.env.NODE_USE_SYSTEM_CA === undefined &&
     !process.env.NODE_EXTRA_CA_CERTS?.trim() &&
     typeof tls.getCACertificates === "function" &&
-    !process.execArgv.some((arg) => NODE_CA_FLAG.test(arg)) &&
-    !NODE_CA_FLAG.test(process.env.NODE_OPTIONS ?? "")
+    !process.execArgv.some(isNodeCaFlag) &&
+    parseNodeOptionsEnvVar(process.env.NODE_OPTIONS)?.some(isNodeCaFlag) === false
   );
 }
 
