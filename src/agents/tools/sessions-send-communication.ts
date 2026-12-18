@@ -299,6 +299,7 @@ export async function prepareSessionsSendCommunication(params: {
       readSessionCommunicationLineage(endpoint, read, assertSource, {
         config: currentConfig,
         includeScheduled,
+        cron: context?.cron,
       });
     let source = await readLineage(params.source);
     let target = await readLineage(params.target);

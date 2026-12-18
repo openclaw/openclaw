@@ -2,13 +2,13 @@ import { resolveSessionFullAccessConsent } from "../config/sessions/permission-s
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionCommunicationPolicy } from "./communication-policy.js";
-import { parseCronRunScopeSuffix } from "./session-key-utils.js";
 
 export type CommunicationEndpoint = {
   agentId: string;
   sessionKey: string;
   storePath: string;
   entry: SessionEntry | undefined;
+  policyParent?: CommunicationEndpoint;
 };
 
 export type CommunicationApproval = {
@@ -36,25 +36,6 @@ export function isSessionCommunicationExempt(params: {
   );
 }
 
-export function sessionCommunicationParent(
-  entry: SessionEntry | undefined,
-  includeScheduled = true,
-) {
-  if (entry?.spawnedBy) {
-    return { sessionKey: entry.spawnedBy, sessionId: entry.parentSessionId };
-  }
-  if (!includeScheduled) {
-    return undefined;
-  }
-  const policy = entry?.cronRunContinuation?.scheduledToolPolicy;
-  return (
-    entry?.scheduledMemoryParent ??
-    (policy?.mode === "account"
-      ? { sessionKey: policy.ownerSessionKey, sessionId: undefined }
-      : undefined)
-  );
-}
-
 export function planSessionCommunication(params: {
   config: OpenClawConfig;
   source: readonly CommunicationEndpoint[];
@@ -76,31 +57,11 @@ export function planSessionCommunication(params: {
     ["send", params.source],
     ["receive", params.target],
   ] as const) {
-    const inheritedDefaults = new Set<CommunicationEndpoint>();
-    for (const endpoint of endpoints) {
-      const parent = sessionCommunicationParent(endpoint.entry);
-      const scope = parseCronRunScopeSuffix(endpoint.sessionKey);
-      if (scope.runId) {
-        inheritedDefaults.add(endpoint);
-        if (parent && parent.sessionKey !== scope.baseSessionKey) {
-          const base = endpoints.find(
-            (candidate) =>
-              candidate.agentId === endpoint.agentId &&
-              candidate.sessionKey === scope.baseSessionKey,
-          );
-          if (base) {
-            inheritedDefaults.add(base);
-          }
-        }
-      } else if (parent && !endpoint.entry?.spawnedBy) {
-        inheritedDefaults.add(endpoint);
-      }
-    }
     for (const endpoint of endpoints) {
       const entry = endpoint.entry;
       const mode =
         entry?.communication?.[direction] ??
-        (inheritedDefaults.has(endpoint)
+        (endpoint.policyParent
           ? "always"
           : resolveSessionCommunicationPolicy({ config: params.config, entry })[direction]);
       if (mode === "never") {
