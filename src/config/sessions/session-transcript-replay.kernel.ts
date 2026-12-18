@@ -3,6 +3,7 @@ import { sql } from "kysely";
 import { projectSessionEntryMessage } from "../../../packages/agent-core/src/harness/session/session.js";
 import {
   isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
 } from "../../../packages/agent-core/src/operator-messages.js";
 import { jsonPathValue } from "../../infra/database-engine/json-values.js";
@@ -173,7 +174,11 @@ export function readSessionTranscriptReplayGroupsCore(
           ) {
             continue;
           }
-          const carrier = hydrate(next);
+          const hydrated = hydrate(next);
+          const carrier =
+            hydrated?.role === "custom" && next.active_position < operatorBoundary()
+              ? retireRuntimeContextPromptUpdate(hydrated)
+              : hydrated;
           if (carrier) {
             group.carriers.push(carrier);
           }

@@ -17,15 +17,13 @@ import {
 } from "../../../agents/agent-scope.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
-import { createMemoryWriteProvenanceObserver } from "../../../agents/memory-write-provenance.js";
 import { SessionManager } from "../../../agents/sessions/index.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../../../infra/env.js";
-import { withFileLock } from "../../../infra/file-lock.js";
-import { root } from "../../../infra/fs-safe.js";
+import { publishSessionMemoryNote } from "../../../infra/fs-safe-filesystem-worker.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { runWithGatewayIndependentRootWorkContinuation } from "../../../process/gateway-work-admission.js";
 import {
@@ -112,28 +110,6 @@ function formatLocalSessionTimestamp(
     time: `${hour}:${minute}:${second}`,
     timeSlug: `${hour}${minute}`,
   };
-}
-
-async function resolveAvailableMemoryFilename(params: {
-  memoryDir: string;
-  dateStr: string;
-  slug: string;
-}): Promise<string> {
-  const basename = `${params.dateStr}-${params.slug}`;
-  let suffix = 1;
-
-  while (true) {
-    const filename = suffix === 1 ? `${basename}.md` : `${basename}-${suffix}.md`;
-    try {
-      await fs.access(path.join(params.memoryDir, filename));
-      suffix += 1;
-    } catch (err) {
-      if ((err as { code?: string }).code === "ENOENT") {
-        return filename;
-      }
-      throw err;
-    }
-  }
 }
 
 function resolveDisplaySessionKey(params: {
@@ -311,37 +287,11 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
       );
     }
 
-    const entry = entryParts.join("\n");
-
-    const memoryRoot = await root(memoryDir);
-    const provenanceObserver = createMemoryWriteProvenanceObserver({
-      mutationRoot: workspaceDir,
-      workspaceDir,
-      resolveOriginClass: () =>
-        transcript.status === "available" ? transcript.originClass : "agent",
-      sessionId: currentSessionId,
-      sessionKey: event.sessionKey,
-      now: () => now.getTime(),
+    const memoryFilePath = await publishSessionMemoryNote({
+      memoryDir,
+      basename: `${dateStr}-${slug}`,
+      content: entryParts.join("\n"),
     });
-    const memoryFilePath = await withFileLock(
-      path.join(memoryDir, ".session-memory"),
-      {
-        retries: { retries: 1_200, factor: 1, minTimeout: 25, maxTimeout: 25 },
-        stale: 30_000,
-        staleRecovery: "remove-if-definitely-stale",
-      },
-      async () => {
-        const filename = await resolveAvailableMemoryFilename({ memoryDir, dateStr, slug });
-        const allocatedPath = path.join(memoryDir, filename);
-        await provenanceObserver.write({
-          absolutePath: allocatedPath,
-          contentBefore: "",
-          contentAfter: entry,
-          commit: () => memoryRoot.create(filename, entry, { encoding: "utf-8", atomic: true }),
-        });
-        return allocatedPath;
-      },
-    );
 
     const relPath = shortenHomePath(memoryFilePath);
     log.info(`Session context saved to ${relPath}`);

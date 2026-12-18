@@ -596,6 +596,8 @@ async function runIsolatedCompletionOwned(
                   harness.runIsolatedCompletionV2!({
                     ...commonParams,
                     ...execution,
+                    purpose: request.purpose,
+                    allowProcessReuse: request.operatorAuthority === undefined,
                     onResult,
                     assertCurrent: execution.assertCurrent,
                     timeoutMs: remainingTimeoutMs(),

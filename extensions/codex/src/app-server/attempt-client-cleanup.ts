@@ -10,10 +10,14 @@ import {
   CodexAppServerRpcError,
   isCodexAppServerBrokenPipeError,
   isCodexAppServerOverloadError,
+  isCodexAppServerPrewriteRequestCancellationError,
   isCodexAppServerRequestTimeoutError,
   type CodexAppServerClient,
 } from "./client.js";
-import { codexPrewriteRejectionCause } from "./rpc-error.js";
+import {
+  CodexAppServerScopedRequestRejectedError,
+  codexPrewriteRejectionCause,
+} from "./rpc-error.js";
 import { retireSharedCodexAppServerClientIfCurrent } from "./shared-client.js";
 import { getCodexAppServerTurnRouter } from "./turn-router.js";
 
@@ -96,16 +100,51 @@ export async function interruptCodexTurnAndWaitBestEffort(
       ? params.timeoutMs
       : CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS;
   const requestParams = { threadId: params.threadId, turnId: params.turnId };
-  let cancelWatch: (() => void) | undefined;
-  try {
+  let request: "not-sent" | "unconfirmed" | "acknowledged" | "rejected" = "not-sent";
+  const unconfirmed = (stage: "interrupt-request" | "terminal-notification") => {
+    try {
+      const reason = client.getCloseError()
+        ? "client-closed"
+        : stage === "interrupt-request"
+          ? "request-failed"
+          : "not-observed";
+      embeddedAgentLog.debug("codex app-server turn interruption unconfirmed", {
+        stage,
+        reason,
+        request,
+      });
+    } catch {}
+    return false;
+  };
+  const sendInterrupt = async (options: { timeoutMs: number; signal?: AbortSignal }) => {
+    request = "not-sent";
     params.assertCurrent?.();
-    if (!params.turnId) {
+    request = client.getCloseError() ? "not-sent" : "unconfirmed";
+    try {
       await client.request("turn/interrupt", requestParams, {
-        timeoutMs,
+        ...options,
         assertCurrent: params.assertCurrent,
       });
+      request = "acknowledged";
+    } catch (error) {
+      if (
+        isCodexAppServerPrewriteRequestCancellationError(error) ||
+        error instanceof CodexAppServerScopedRequestRejectedError
+      ) {
+        request = "not-sent";
+      } else if (error instanceof CodexAppServerRpcError) {
+        request = "rejected";
+      }
+      throw error;
+    }
+  };
+  let cancelWatch: (() => void) | undefined;
+  try {
+    if (!params.turnId) {
+      await sendInterrupt({ timeoutMs });
       return true;
     }
+    params.assertCurrent?.();
     const deadline = performance.now() + timeoutMs;
     const started = createDeferred<boolean>();
     const completion = getCodexAppServerTurnRouter(client).watchNativeTurnCompletion({
@@ -120,9 +159,7 @@ export async function interruptCodexTurnAndWaitBestEffort(
     }
     const requestInterrupt = async () => {
       try {
-        params.assertCurrent?.();
-        await client.request("turn/interrupt", requestParams, {
-          assertCurrent: params.assertCurrent,
+        await sendInterrupt({
           timeoutMs: Math.max(1, deadline - performance.now()),
           signal: completion.settledSignal,
         });
@@ -146,10 +183,9 @@ export async function interruptCodexTurnAndWaitBestEffort(
         await requestInterrupt();
       }
     }
-    return await completion.completion;
-  } catch (error) {
-    embeddedAgentLog.debug("codex app-server turn interrupt failed during abort", { error });
-    return false;
+    return (await completion.completion) || unconfirmed("terminal-notification");
+  } catch {
+    return unconfirmed("interrupt-request");
   } finally {
     cancelWatch?.();
   }

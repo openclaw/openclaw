@@ -4,8 +4,9 @@ import type { IsolatedAgentSetupTimeoutSignal } from "./timer-execution-timeout.
 import type { executeJobCore } from "./timer-execution.js";
 
 export type CronCoreRunOutcome = Awaited<ReturnType<typeof executeJobCore>> & {
+  remainingTimeoutMs?: number;
   isolatedAgentSetupTimeout?: IsolatedAgentSetupTimeoutSignal;
-  executionSettlement?: Promise<unknown>;
+  executionSettlement?: Promise<{ hadPotentialSideEffects?: boolean } | void>;
 };
 export type CronRunProgress = {
   completedCoreResult?: CronCoreRunOutcome;

@@ -204,6 +204,7 @@ export type SessionListView = {
   bytes: number;
   historyRefs: number;
   encodedBytes?: number;
+  sharedEncodingBytes?: number;
   rows?: GatewaySessionRow[];
   rowHistory?: SessionRowGeneration[];
   conditional?: boolean;
@@ -309,6 +310,7 @@ export class SessionListViewCache {
     }
     view.rows = undefined;
     view.encodedBytes = 0;
+    view.sharedEncodingBytes = undefined;
     this.update(view);
   }
 
@@ -329,6 +331,7 @@ export class SessionListViewCache {
       this.retainRows(view, view.rows);
     }
     view.rows = rows;
+    view.sharedEncodingBytes = sharedBytes;
     view.rowKeys = retained ? new Set() : undefined;
     view.encodedBytes =
       (retained ? this.retainRowEncodings(rows, view.rowKeys!, extraRowEncodingBytes) : 0) +
@@ -341,6 +344,26 @@ export class SessionListViewCache {
       }
       views.add(view);
     }
+    this.update(view);
+  }
+
+  accountSharedRows(
+    view: SessionListView,
+    rows: readonly GatewaySessionRow[],
+    extraBytes: (row: GatewaySessionRow) => number,
+    sharedBytes: number,
+  ) {
+    if (this.lists.get(view.key) !== view) {
+      return;
+    }
+    for (const row of rows) {
+      const encoding = this.rowEncodings.get(row);
+      if (encoding) {
+        this.updateRowEncoding(row, encoding, extraBytes);
+      }
+    }
+    view.encodedBytes = (view.encodedBytes ?? 0) + sharedBytes - (view.sharedEncodingBytes ?? 0);
+    view.sharedEncodingBytes = sharedBytes;
     this.update(view);
   }
 
@@ -372,15 +395,23 @@ export class SessionListViewCache {
         encoding = { refs: 1, bytes: sessionRowEncodingBytes(row), extraBytes: 0, factBytes: 0 };
         this.rowEncodings.set(row, encoding);
       }
-      encoding.factBytes = extraBytes?.(row) ?? encoding.factBytes;
-      const extra = encoding.factBytes + sessionRowEncodingBytes(row) - encoding.bytes;
-      const added = extra - encoding.extraBytes;
-      this.bytes += added;
-      retainedBytes += added;
-      encoding.extraBytes = extra;
+      this.updateRowEncoding(row, encoding, extraBytes);
       bytes += encoding.bytes;
     }
     return bytes;
+  }
+
+  private updateRowEncoding(
+    row: GatewaySessionRow,
+    encoding: { bytes: number; factBytes: number; extraBytes: number },
+    extraBytes?: (row: GatewaySessionRow) => number,
+  ) {
+    encoding.factBytes = extraBytes?.(row) ?? encoding.factBytes;
+    const extra = encoding.factBytes + sessionRowEncodingBytes(row) - encoding.bytes;
+    const added = extra - encoding.extraBytes;
+    this.bytes += added;
+    retainedBytes += added;
+    encoding.extraBytes = extra;
   }
 
   private releaseRowEncodings(rows: GatewaySessionRow[]) {

@@ -56,7 +56,7 @@ const secretStore = {
   allowedHosts: ["api.example.test"],
 } satisfies NonNullable<Question["secretStore"]>;
 
-function textQuestion(overrides: Partial<Question> = {}): QuestionRecord {
+function textQuestion(overrides: Partial<Question>): QuestionRecord {
   return questionRecord({
     questions: [question({ questionId: "value", options: [], ...overrides })],
   });

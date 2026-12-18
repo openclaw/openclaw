@@ -208,6 +208,7 @@ export async function prepareEmbeddedAttemptHistory(
     const prior = await sanitizeSessionHistory({
       ...replayContext(),
       messages: replayBound,
+      currentTurn: input.prepared.sessionRuntime.preparedUserTurnMessage,
       allowedToolNames: replayAllowedToolNames,
       sessionManager,
     });

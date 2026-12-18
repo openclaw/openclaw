@@ -772,7 +772,9 @@ async function summarizeIdleSession(params: {
         manager.startsAfterOmittedHistory() &&
         !pathEntries.some((entry) => entry.type === "compaction"),
     },
-    toolNames: new Set(pin.tools.map((tool) => tool.name)),
+    // Pinned schemas preserve the cache prefix. Only the turn that uses this
+    // checkpoint knows which tools are callable, including deferred tools.
+    toolNames: new Set(),
     additionalInstructions: buildCoreCompactionInstructions(
       undefined,
       preparation.latestUnresolvedUserRequest,

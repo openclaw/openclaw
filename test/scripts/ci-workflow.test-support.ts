@@ -291,8 +291,8 @@ export function evaluateWorkflowExpression(
         result: context.jobResults?.resolve_target,
         outputs: context.resolveTargetOutputs ?? {},
       },
-      "checks-baseline-ratchets": {
-        result: context.jobResults?.["checks-baseline-ratchets"] ?? "success",
+      "checks-repository-checks": {
+        result: context.jobResults?.["checks-repository-checks"] ?? "success",
       },
       preflight: {
         result: context.preflightResult ?? context.jobResults?.preflight ?? "success",

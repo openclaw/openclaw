@@ -525,11 +525,11 @@ Insert `/focus` immediately after the configured Control UI base path. Removing
 it returns the corresponding normal route when one exists:
 
 ```text
-/dashboard/roboclaw/the-daily-claw-6d7c9ccb
-/focus/dashboard/roboclaw/the-daily-claw-6d7c9ccb
+/dashboard/demo/daily-summary-4d5e6f70
+/focus/dashboard/demo/daily-summary-4d5e6f70
 
-/openclaw/dashboard/roboclaw/the-daily-claw-6d7c9ccb
-/openclaw/focus/dashboard/roboclaw/the-daily-claw-6d7c9ccb
+/openclaw/dashboard/demo/daily-summary-4d5e6f70
+/openclaw/focus/dashboard/demo/daily-summary-4d5e6f70
 ```
 
 Dashboard focus routes use the complete standard `/dashboard` format above:
@@ -644,7 +644,7 @@ no route-specific URL parameters.
 | Approvals           | `/settings/approvals`                          | -                         | Shared settings parameters below                                                                    |
 | Automation settings | `/settings/automation`                         | `/automation`             | Shared settings parameters below                                                                    |
 | MCP                 | `/settings/mcp`                                | `/mcp`                    | Shared settings parameters below                                                                    |
-| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|dreams\|settings`                                                       |
+| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|settings`                                                               |
 | Infrastructure      | `/settings/infrastructure`                     | `/infrastructure`         | Shared settings parameters below                                                                    |
 | Labs                | `/settings/labs`                               | -                         | Shared settings parameters below                                                                    |
 | About               | `/settings/about`                              | -                         | Shared settings parameters below                                                                    |
@@ -710,8 +710,7 @@ agent's fallbacks.
 Settings that plugins draw use the IDs their manifests declare.
 `/settings/channels?channel=<channel-id>` opens that channel's detail, so
 `/settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone` opens WhatsApp and
-marks the linked phone, and `/settings/memory#plugin.memory-core.dreamingPhase.deep`
-marks the deep dreaming phase.
+marks the linked phone.
 
 Links to Settings sections that moved to another page replace the old URL with
 the current destination while keeping the setting anchor. Back returns to the
@@ -728,7 +727,7 @@ The retired General route and its `/config` alias are replaced once with
 `#settings-general-model` target instead lands on the Models behavior section.
 
 Memory tabs use the paths in the table instead of `?tab=`. Older Memory links
-with `?tab=memories|dreams|settings`, `?tab=dreaming`, `?tab=search`, or
+with `?tab=memories|settings`, `?tab=search`, or
 `?section=memory` are replaced once with the corresponding path while keeping
 any setting anchor and other query parameters. Memory settings search adds
 `?advanced=1` when a matching field is advanced, opening the advanced group without changing

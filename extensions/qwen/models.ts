@@ -3,6 +3,7 @@ import {
   supportsNativeStreamingUsageCompat,
 } from "openclaw/plugin-sdk/provider-catalog-shared";
 import type { ModelDefinitionConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { QWEN_4_MAX_DEFAULT_THINKING_LEVELS } from "./model-profiles/qwen-4-max.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const QWEN_BASE_URL = manifest.modelCatalog.providers.qwen.baseUrl;
@@ -27,6 +28,10 @@ const QWEN_38_MODEL_IDS = new Set(["qwen3.8-max", "qwen3.8-flash"]);
 
 export function isQwen38ModelId(modelId: string): boolean {
   return QWEN_38_MODEL_IDS.has(modelId.trim().toLowerCase());
+}
+
+export function resolveQwen4MaxDefault(provider: string, modelId: string) {
+  return provider === "qwen" ? QWEN_4_MAX_DEFAULT_THINKING_LEVELS.get(modelId) : undefined;
 }
 
 export function isQwen4MaxModelId(modelId: string): boolean {

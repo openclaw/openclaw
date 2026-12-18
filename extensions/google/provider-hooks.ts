@@ -52,6 +52,7 @@ export const GOOGLE_GEMINI_PROVIDER_HOOKS = {
       case "UNAVAILABLE":
         return "overloaded" as const;
       case "DEADLINE_EXCEEDED":
+      case "MALFORMED_RESPONSE":
         return "timeout" as const;
       case "INTERNAL":
         return "server_error" as const;
