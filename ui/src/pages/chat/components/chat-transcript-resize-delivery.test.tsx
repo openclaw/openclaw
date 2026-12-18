@@ -1,21 +1,19 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { mountTestTranscript } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
 import { contentRows, emitTranscriptResize } from "./chat-transcript-fixture.test-support.tsx";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement,
-  resetTranscriptTestDom,
   transcriptSize,
   transcriptRows,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each([false, true])(
   "defers row resizes without reflecting live geometry (streaming=%s)",

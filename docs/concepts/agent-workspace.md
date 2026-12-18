@@ -66,33 +66,11 @@ If you already manage the workspace files yourself, disable bootstrap file creat
 
 ## Sharing generated memory files
 
-For a workspace shared with trusted local users, set
-`agents.defaults.workspaceFileMode` or override it with
-`agents.entries.<agentId>.workspaceFileMode`:
-
-```json5
-{
-  agents: {
-    defaults: { workspaceFileMode: "0660" },
-    entries: { main: { workspace: "/srv/shared/openclaw" } },
-  },
-}
-```
-
-Accepted values are the octal strings `"0600"`, `"0620"`, `"0640"`, and `"0660"`.
-The setting applies only when memory-core creates `DREAMS.md`, `MEMORY.md`, or
-reports under `memory/dreaming/`. Existing files keep their permissions. Daily
-memory files and the session corpus under `memory/.dreams/` keep their private
-creation mode, as do configuration, credentials, logs, and other state.
-
-When configured, the host writing the file applies its own umask. For example,
-`"0660"` with umask `022` creates mode `0640`; a remote workspace uses the remote
-host's umask. When unset, new files retain the exact private mode `0600`.
-
-Provision directory traversal permissions and default ACLs separately. This
-setting does not repair directory access or grant access to a user absent from
-the directory's group or ACL. Generated memory can contain sensitive information;
-share it only with users who should read it.
+The bundled Dreaming writer that used `agents.defaults.workspaceFileMode` and
+`agents.entries.<agentId>.workspaceFileMode` was retired. OpenClaw still accepts
+these settings but bundled memory no longer uses them. Existing files keep their
+permissions. New session imports are private (`0600`), even in a workspace that
+previously used `0660` for shared reports. Review excerpts before sharing them.
 
 ## Extra workspace folders
 
@@ -110,7 +88,7 @@ Standard files OpenClaw expects inside the workspace:
 
 <AccordionGroup>
   <Accordion title="AGENTS.md - operating instructions">
-    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness-reference/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
+    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
   </Accordion>
   <Accordion title="SOUL.md - persona and tone">
     Persona, tone, and boundaries. Loaded every session. Guide: [SOUL.md personality guide](/concepts/soul).

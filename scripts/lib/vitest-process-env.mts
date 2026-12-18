@@ -1,7 +1,7 @@
 import path from "node:path";
 import { embeddedAgentVitestProjectOwners } from "../../test/vitest/vitest.agents-paths.mjs";
 import { parsePermissiveBooleanToken } from "./arg-utils.mts";
-import { resolveExplicitVitestMode } from "./vitest-cli-mode.mts";
+import { resolveExplicitVitestMode, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
 import { resolveLocalVitestEnv } from "./vitest-local-scheduling.mts";
 
 const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
@@ -15,31 +15,110 @@ function parsePositiveInt(value: string | undefined): number | null {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
-function resolveNativeWorkerCount(env: NodeJS.ProcessEnv): string | null {
-  if (env.RAYON_NUM_THREADS?.trim() && env.TOKIO_WORKER_THREADS?.trim()) {
-    return null;
+export type VitestEntry = "projects" | "extensions" | "vitest" | "profile";
+
+function cliWorkerBudget(args: string[], mode: VitestEntry): number | null {
+  let extensionSeparator = false;
+  let value: string | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!;
+    if (arg === "--") {
+      if (mode === "vitest" || mode === "profile" || extensionSeparator) {
+        break;
+      }
+      if (mode === "extensions" && index > 0) {
+        extensionSeparator = true;
+      }
+      continue;
+    }
+    const workerFlag = /^--(?:maxWorkers|max-workers)(?:=(.*))?$/u.exec(arg);
+    if (workerFlag) {
+      if (value !== undefined) {
+        return null;
+      }
+      value = workerFlag[1] ?? args[++index];
+    } else if (vitestOptionConsumesNextArg(arg, args[index + 1])) {
+      index++;
+    }
   }
-  const budget = parsePositiveInt(env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS);
-  return env.OPENCLAW_TEST_PROJECTS_SERIAL === "1" || budget !== null
-    ? String(Math.min(budget ?? 1, 4))
-    : null;
+  return parsePositiveInt(value);
+}
+
+// Shards can receive a smaller budget after the CLI has loaded the compiler.
+const cliDefaults = new Map<string, string>();
+
+export async function withVitestNativeWorkers(
+  args: string[],
+  mode: VitestEntry,
+  run: () => Promise<void>,
+) {
+  // A focused run can forward options after "--" to the project router.
+  const delegated =
+    mode === "vitest" && args.includes("--")
+      ? (await import("../run-vitest.mts")).resolveTestProjectsDelegationArgs(args)
+      : null;
+  const settings = resolveVitestNativeWorkerEnv(
+    process.env,
+    delegated ?? args,
+    delegated ? "projects" : mode,
+  );
+  const previous = new Map<string, string | undefined>();
+  try {
+    for (const [key, value] of Object.entries(settings)) {
+      if (value && !process.env[key]?.trim()) {
+        previous.set(key, process.env[key]);
+        cliDefaults.set(key, value);
+        process.env[key] = value;
+      }
+    }
+    await run();
+  } finally {
+    for (const [key, value] of previous) {
+      cliDefaults.delete(key);
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+export function resolveVitestNativeWorkerEnv(
+  env: NodeJS.ProcessEnv,
+  args: string[] = [],
+  mode: VitestEntry = "vitest",
+): NodeJS.ProcessEnv {
+  if (!cliDefaults.size && env.RAYON_NUM_THREADS?.trim() && env.TOKIO_WORKER_THREADS?.trim()) {
+    return {};
+  }
+  const configured =
+    parsePositiveInt(env.OPENCLAW_VITEST_MAX_WORKERS ?? env.OPENCLAW_TEST_WORKERS) ??
+    (env.OPENCLAW_TEST_PROJECTS_SERIAL === "1" ? 1 : null);
+  const requested = cliWorkerBudget(args, mode);
+  if (requested === null && configured === null) {
+    return {};
+  }
+  const count = Math.min(requested ?? 4, configured ?? 4, 4);
+  const limit = (key: string) => {
+    const current = env[key]?.trim();
+    if (current && current !== cliDefaults.get(key)) {
+      return current;
+    }
+    return String(Math.min(count, Number(current || count)));
+  };
+  return {
+    RAYON_NUM_THREADS: limit("RAYON_NUM_THREADS"),
+    TOKIO_WORKER_THREADS: limit("TOKIO_WORKER_THREADS"),
+  };
 }
 
 export function resolveVitestProcessEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  const baseEnv: NodeJS.ProcessEnv = {
+  return {
     ...resolveLocalVitestEnv(env),
     LANG: "C.UTF-8",
     LC_ALL: "C.UTF-8",
-  };
-  const nativeWorkerCount = resolveNativeWorkerCount(baseEnv);
-  if (nativeWorkerCount === null) {
-    return baseEnv;
-  }
-
-  return {
-    ...baseEnv,
-    RAYON_NUM_THREADS: baseEnv.RAYON_NUM_THREADS?.trim() || nativeWorkerCount,
-    TOKIO_WORKER_THREADS: baseEnv.TOKIO_WORKER_THREADS?.trim() || nativeWorkerCount,
+    ...resolveVitestNativeWorkerEnv(env),
   };
 }
 

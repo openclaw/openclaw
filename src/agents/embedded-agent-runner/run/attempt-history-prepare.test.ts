@@ -172,7 +172,8 @@ function createFixture() {
       entry: {
         sessionId: "child-session",
         updatedAt: 1,
-        spawnedBy: entry.sessionId,
+        spawnedBy: input.attempt.sessionKey,
+        spawnedBySessionId: entry.sessionId,
         subagentRole: "orchestrator" as const,
         status: "done" as const,
       },
@@ -940,12 +941,20 @@ INSTRUCTIONS:
           ...fixture.summaries,
           {
             sessionKey: "agent:main:subagent:worker-2",
-            entry: { sessionId: "worker-2", updatedAt: 1, spawnedBy: fixture.entry.sessionId },
+            entry: {
+              sessionId: "worker-2",
+              updatedAt: 1,
+              spawnedBy: fixture.input.attempt.sessionKey,
+              spawnedBySessionId: fixture.entry.sessionId,
+            },
           },
         ]
       : [],
   );
   await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(mocks.readSummaries).toHaveBeenCalledWith(
+    expect.objectContaining({ spawnedBy: fixture.input.attempt.sessionKey }),
+  );
   expect(fixture.agent.state.messages.at(-1)).toMatchObject({
     role: "user",
     content: expected,
@@ -1211,7 +1220,7 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     fixture.messages.push({ role: "user", content: "continue", timestamp: 20 });
     Object.assign(fixture.input.attempt, {
       replayCurrentTranscript: true,
-      contextTokenBudget: 1_000_000,
+      contextTokenBudget: 200_000,
       config: {
         ...fixture.input.attempt.config,
         ...(contextHandoff ? { agents: { defaults: { contextHandoff } } } : {}),

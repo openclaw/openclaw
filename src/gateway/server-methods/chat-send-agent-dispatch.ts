@@ -31,6 +31,7 @@ import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { resolveActiveReplyRunOwnerForSignal } from "../../sessions/session-controller.barriers.js";
+import { hasEarlierWaitingInput } from "../../sessions/session-controller.mailbox-source.js";
 import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import {
   getRpcSourceForGateway,
@@ -138,10 +139,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
+  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
+    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
+    : ctx;
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
-    requesterContext: ctx,
+    requesterContext: mediaRequester,
     accountId,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     isAgentRunStarted: () => agentRunStarted,
@@ -172,7 +176,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     userTurnRecorder,
   });
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
-    requesterContext: ctx,
+    requesterContext: mediaRequester,
     accountId,
     sourceRef: admission.sourceRef,
     context,
@@ -467,6 +471,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           };
           const dispatchInbound = () => {
             assertWorkspaceRunOwnership?.();
+            const input = admission.sourceRef.input;
+            const orderedSend =
+              !p.queueMode &&
+              input.steer?.timing === "after-tool" &&
+              input.policy.mode === "steer" &&
+              hasEarlierWaitingInput(input);
             return dispatchInboundMessageWithProjectedDispatcher({
               ctx,
               cfg,
@@ -527,9 +537,10 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                   thinkingLevelOverride: p.thinking,
                   normalizeThinkingLevelOverride: request.normalizeThinkingLevelOverride,
                   fastModeOverride: p.fastMode,
-                  queueModeOverride: admission.operatorAuthority?.participationCeiling
-                    ? "followup"
-                    : p.queueMode,
+                  queueModeOverride:
+                    admission.operatorAuthority?.participationCeiling || orderedSend
+                      ? "followup"
+                      : p.queueMode,
                   userTurnTranscriptRecorder: userTurnRecorder,
                   ...injectionDisposition.replyOptions(Boolean(messageInjectionTarget)),
                   fastModeAutoOnSecondsOverride: p.fastAutoOnSeconds,
@@ -673,7 +684,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           }
           const replyFinalization = {
             terminalEntry: admission.sourceRef,
-            requesterContext: ctx,
+            requesterContext: mediaRequester,
             abortSignal: activeRunAbort.controller.signal,
             accountId,
             context,

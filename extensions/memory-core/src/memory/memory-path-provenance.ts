@@ -5,7 +5,6 @@ import type {
   MemoryEntryProvenance,
   MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 
 type MemoryPathClassification = {
   curatedRoot: boolean;
@@ -68,15 +67,5 @@ export async function resolveMemoryPathClassification(params: {
     curatedRoot ||
     /^users\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}\/USER\.md$/.test(relativePath) ||
     (segments[0] === "memory" && segments.at(-1)?.endsWith(".md") === true);
-  const recorded = isWorkspaceMemory
-    ? await readMemoryArtifactProvenance({
-        workspaceDir: params.workspaceDir,
-        relativePath,
-        ...(params.readSource === undefined ? { resourceId: null } : {}),
-      })
-    : undefined;
-  if (recorded) {
-    return { curatedRoot, originClass: recorded.originClass };
-  }
   return { curatedRoot, originClass: isWorkspaceMemory ? "agent" : "untrusted" };
 }

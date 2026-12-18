@@ -90,4 +90,6 @@ export type ControlUiBootstrapConfig = {
   pluginAssetsRequireAuth?: boolean;
   pluginFrameGrants?: ControlUiPluginFrameGrantAck[];
   pluginControlUiModules?: PluginControlUiModule[];
+  /** Present only when `diagnostics.otel.controlUi` is effective; absent means no browser telemetry. */
+  browserTelemetry?: { sampleRate: number };
 };

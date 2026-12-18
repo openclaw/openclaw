@@ -119,6 +119,7 @@ export async function handleEmbeddedPromptFailure(input: {
         ? {
             timeoutPhase: terminalOutcome.timeoutPhase,
             providerStarted: terminalOutcome.providerStarted,
+            retryCount: input.failover.transientRetryCount,
           }
         : undefined,
   };
