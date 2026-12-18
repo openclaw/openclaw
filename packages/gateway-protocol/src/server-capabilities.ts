@@ -2,6 +2,7 @@ export const BOARD_WIDGET_PUT_CANVAS_DOC = "board-widget-put-canvas-doc";
 export const GATEWAY_HTTP_AUTHORIZATION = "gateway-http-authorization-v1";
 export const SESSION_ABORT_KEEPS_QUEUE = "session-abort-keeps-queue";
 export const SESSION_APPROVAL_RECIPIENTS = "session-approval-recipients-v1";
+export const SESSION_LIST_EXCLUDE_SUBAGENT_KEYS = "session-list-exclude-subagent-keys";
 export const SYSTEM_AGENT_WIZARD_CANCEL = "openclaw-chat-wizard-cancel";
 
 export const GATEWAY_SERVER_CAPS = {
@@ -56,6 +57,7 @@ export const GATEWAY_SERVER_CAPS = {
   PROGRESS_CARD_AGENT_SCOPE: "progress-card-agent-scope-v1",
   SESSION_ABORT_KEEPS_QUEUE,
   SESSION_APPROVAL_RECIPIENTS,
+  SESSION_LIST_EXCLUDE_SUBAGENT_KEYS,
   SESSION_SCOPED_CHAT_METADATA: "session-scoped-chat-metadata",
   SESSION_SCOPED_MODEL_CATALOG: "session-scoped-model-catalog",
   PERSONAL_SESSION_PINS: "personal-session-pins",

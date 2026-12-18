@@ -117,10 +117,7 @@ owner's time zone).
 
 ### Learn from Memory
 
-The prompt names the Memory files to read: `MEMORY.md`, daily notes
-(`memory/YYYY-MM-DD.md`), and the Dreaming diary (`DREAMS.md`), all in the
-agent workspace. Daily notes also include `memory/YYYY-MM-DD-slug.md` files
-saved by `/new` or `/reset`.
+The tool lists the selected Memory files from the agent’s configured memory folders, including daily and reset notes. Search can be off. Use the returned paths rather than assuming a filename or folder. Historical DREAMS.md files remain a separate selection.
 
 Start from the selected sources on every run, including after a restart. A
 completed path with the same hash is already covered. Leave all originals intact.
@@ -131,10 +128,29 @@ completed path with the same hash is already covered. Leave all originals intact
    If the workspace cannot be listed here, use `ls` and supply the selected
    paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
 2. Read each pending file through its final page with `read`, following each
-   continuation. A daily note’s filename dates the note only.
-   Keep dates stated in the text at their original precision. When a date
-   matches the filename, quote it with the claim it describes. Omit unstated
-   dates. If a date is unresolved, reread the file before completing it.
+   continuation. A daily note’s filename dates the note and anchors relative
+   expressions in its text, not undated facts. Resolve relative dates against
+   that source date, never the import date, and preserve their precision.
+   For each resolved field, include `sourceRelativeDates` on its item, keyed
+   by that field (`occurred_at`, `due_at`, `valid_from`, or `expires_at`), with
+   the verbatim supporting phrase as `quote` and its exact relative
+   `expression`. Quote only the relevant event, not surrounding calendar dates
+   or other events. This applies in any source language. Only `occurred_at`
+   supports year/month precision. A commitment’s `due_at` needs a calendar day
+   or offset timestamp. Put resolved month/year-only deadlines in the claim
+   text and retain the original excerpt. Omit `due_at` and
+   `sourceRelativeDates.due_at`; do not invent a day or move the deadline to
+   `occurred_at`. Do not invent a time or time zone. `valid_from` and
+   `expires_at` still require source-supported UTC timestamps; omit them if
+   only a day is known.
+   Explicit event dates take precedence:
+   remembering an older event today does not date that event today.
+   When an explicit date matches the filename, quote it with the claim it
+   describes. Omit unstated dates, not supported relative dates. If a date is
+   unresolved, reread the file before completing it and retain the original
+   claim wording and supporting passage when correcting its date evidence.
+   Invalid relative evidence saves nothing from that call. Correct it and
+   resubmit the whole batch, not only the affected claim.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
    `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
    `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from

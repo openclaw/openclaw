@@ -1,3 +1,4 @@
+import dns from "node:dns/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -377,6 +378,25 @@ describe("msteams messenger", () => {
       conversation: { id: "conv123", conversationType: "personal" },
     });
 
+    it.each([
+      "https://127.0.0.1/file",
+      "https://[::1]/file",
+      "https://localhost/file",
+      "https://10.0.0.1/file",
+      "https://user:pass@8.8.8.8/file",
+      "ftp://8.8.8.8/file",
+      "https://",
+    ])("rejects unsafe attachment %s before dispatch", async (mediaUrl) => {
+      const sendActivity = vi.fn(async () => ({ id: "unexpected" }));
+      const delivery = send({ context: { sendActivity }, messages: [{ mediaUrl }] });
+      await expect(delivery).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+      await expect(delivery).rejects.toMatchObject({
+        message:
+          "Teams attachment rejected. Use a public HTTP or HTTPS URL and remove any embedded username or password.",
+      });
+      expect(sendActivity).not.toHaveBeenCalled();
+    });
+
     it("sends decoded attachment filenames over the Bot Framework HTTP transport", async () => {
       const receivedAttachments: Array<{ name: string; contentUrl: string }> = [];
 
@@ -406,6 +426,7 @@ describe("msteams messenger", () => {
               return await response.json();
             },
           });
+          using lookup = vi.spyOn(dns, "lookup").mockRejectedValue(new Error("DNS unavailable"));
           const encodedNames = ["My%20report.pdf", "r%C3%A9sum%C3%A9.pdf", "100%25.png"];
 
           await send({
@@ -413,14 +434,21 @@ describe("msteams messenger", () => {
             app,
             conversationRef: personalRef,
             messages: encodedNames.map((name) => ({
-              mediaUrl: `${baseUrl}/files/${name}`,
+              mediaUrl: `https://media.example.com/files/${name}?v=a%2Bb`,
             })),
           });
 
+          expect(lookup).not.toHaveBeenCalled();
           expect(receivedAttachments).toEqual([
-            { name: "My report.pdf", contentUrl: `${baseUrl}/files/My%20report.pdf` },
-            { name: "résumé.pdf", contentUrl: `${baseUrl}/files/r%C3%A9sum%C3%A9.pdf` },
-            { name: "100%.png", contentUrl: `${baseUrl}/files/100%25.png` },
+            {
+              name: "My report.pdf",
+              contentUrl: `https://media.example.com/files/My%20report.pdf?v=a%2Bb`,
+            },
+            {
+              name: "résumé.pdf",
+              contentUrl: `https://media.example.com/files/r%C3%A9sum%C3%A9.pdf?v=a%2Bb`,
+            },
+            { name: "100%.png", contentUrl: `https://media.example.com/files/100%25.png?v=a%2Bb` },
           ]);
         },
       );

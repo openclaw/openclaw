@@ -12,11 +12,14 @@ import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/co
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
 import { trimHumanMentions } from "../../lib/chat/human-mentions.ts";
-import { outboxStorageScope } from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { captureMcpAppContext } from "../../lib/mcp-app-context.ts";
 import { scopedAgentIdForSession, visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
@@ -62,7 +65,6 @@ import {
   chatSendHoldReason,
   formatChatQueueAdmissionError,
   isChatResetCommand,
-  chatOfflineQueueStorageError,
   prependReplyQuote,
   annotationMessageContext,
 } from "./chat-send-support.ts";
@@ -150,6 +152,7 @@ export async function handleSendChat(
   const submittedOwnerIsCurrent = captureOutboxPayloadOwner(host);
   const scopeIsCurrent = () => submittedOwnerIsCurrent() && host.sessionKey === submittedSessionKey;
   let expectedLeafEntryId = resolveDisplayedLeafEntryId(host);
+  const submittedStoredScope = resolveStoredUiConversationIdentity(host, submittedSessionKey);
   const submitGuardOptions = {
     attachments: fromComposer ? attachmentsToSend : [],
     scope: resolveUiConversationIdentity(host, submittedSessionKey),
@@ -358,7 +361,7 @@ export async function handleSendChat(
         }
         const cleared = clearComposer("annotations");
         recordHistory();
-        const recoveryScope = resolveUiConversationIdentity(host, submittedSessionKey);
+        const recoveryScope = submittedStoredScope;
         scheduleChatScroll(host, true, false, { source: "manual" });
         await sendDetachedCommandMessage(host, message, {
           attachments,
@@ -397,16 +400,19 @@ export async function handleSendChat(
           }
           queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);
-          if (chatOutboxOwner(host).admit(host, admission, queued) !== "admitted") {
-            chatOutboxOwner(host).remove(host, queued.id);
-            if (fromComposer) {
+          const result = chatOutboxOwner(host).admit(host, admission, queued);
+          if (result !== "admitted") {
+            if (result !== "unverified") {
+              chatOutboxOwner(host).remove(host, queued.id);
+            }
+            if (fromComposer && result !== "unverified") {
               host.chatMessage = previousDraft;
               host.chatMentions = previousMentions ?? [];
               host.chatReplyTarget = previousReplyTarget;
               host.chatAttachments = attachmentsToSend;
               host.composerDraftChanged?.();
             }
-            setChatError(host, chatOfflineQueueStorageError());
+            setChatError(host, formatChatQueueAdmissionError(result, false));
             return;
           }
           retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
@@ -435,9 +441,7 @@ export async function handleSendChat(
         ) {
           return;
         }
-        const recoveryScope = isRunCommand
-          ? submitGuardOptions.scope
-          : resolveUiConversationIdentity(host, submittedSessionKey);
+        const recoveryScope = submittedStoredScope;
         recordHistory();
         const recoveryComposer = exportsSession
           ? undefined
@@ -567,7 +571,12 @@ export async function handleSendChat(
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
     const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
-    const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
+    const inheritedSteer =
+      followUpMode === "steer" &&
+      !opts.followUpMode &&
+      !host.settings?.chatFollowUpMode &&
+      !inlineEdit;
+    const activeRunQueueMode = allowActiveRunSend && !inheritedSteer ? followUpMode : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;
@@ -597,6 +606,11 @@ export async function handleSendChat(
       ...(intent && expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
       sendSubmittedAtMs: submittedAtMs,
       ...admission.scope,
+      // Editing preserves the source destination, including absent provenance on released records.
+      routingSessionKey: inlineEdit
+        ? inlineEdit.source.routingSessionKey
+        : resolveUiConversationIdentity(host, submittedSessionKey, admission.scope.agentId)
+            .sessionKey,
       ...(sender ? { sender } : {}),
       ...(replyToId ? { replyToId } : {}),
       asyncQuestionItemId: inlineEdit?.source.asyncQuestionItemId ?? opts.asyncQuestionItemId,
@@ -631,7 +645,7 @@ export async function handleSendChat(
     };
     recordHistory();
 
-    queued = chatOutboxOwner(host).keep(host, admission.scope, queued);
+    queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
     if (!inlineEdit) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
@@ -655,19 +669,22 @@ export async function handleSendChat(
         }
       }
     }
-    if (inlineEdit) {
+    if (inlineEdit && admissionResult !== "unverified") {
       retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
     }
     if (
       !admittedDurably &&
-      (queued.attachments?.length ||
+      (admissionResult === "unverified" ||
+        queued.attachments?.length ||
         inlineEdit?.sourceWasDurable ||
         activeQueuedMessageEdit(host) ||
         pendingSettings ||
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
-      retireOutboxPayload(queued);
-      cancelChatDelivery(host, queued, recovery);
+      if (admissionResult !== "unverified") {
+        retireOutboxPayload(queued);
+        cancelChatDelivery(host, queued, recovery);
+      }
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
       return false;
     }
@@ -703,7 +720,7 @@ export async function handleSendChat(
           storageMode: admittedDurably ? "durable" : "memory",
         }),
     );
-    return sendResult !== "failed";
+    return sendResult !== "failed" && sendResult !== "storage-failed";
   };
   const accepted = await withChatSubmitGuard(
     host,

@@ -234,10 +234,13 @@ export type ManagedWorktreeGcResult = {
   eligibleCount: number;
   deferredCount: number;
   failedCount: number;
+  failuresByStage?: Partial<Record<ManagedWorktreeGcResult["issues"][number]["stage"], number>>;
   protectedCount: number;
   protectionReasons: Record<string, number>;
   limitsSatisfied: boolean | null;
   evictions?: Partial<Record<"merged" | "squashed" | "idle-age" | "dirty-purged", number>>;
+  idleSkips?: { notIdle: number; ownerKind: number };
+  removalPressure?: { waits: number; waitedMs: number; waitingSince: number | null };
 };
 
 export type ManagedWorktreeGcReceipt = ManagedWorktreeGcResult & {

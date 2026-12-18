@@ -675,7 +675,7 @@ plugin. Legacy policy environment variables apply only inside that trusted
 adapter.
 
 For every supervision config field, see
-[Codex harness reference](/plugins/codex-harness-reference#supervision).
+[Codex session catalog and supervision](/plugins/codex-harness/supervision#supervision).
 
 ## Troubleshooting
 
@@ -724,8 +724,8 @@ settings.
 ## Related
 
 - [Codex harness](/plugins/codex-harness)
-- [Codex harness reference](/plugins/codex-harness-reference)
-- [Codex harness runtime](/plugins/codex-harness-runtime)
-- [Codex supervision architecture](/specs/codex-supervision)
+- [Codex plugin config fields](/plugins/codex-harness/config-fields)
+- [Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
+- [Codex supervision architecture](https://github.com/openclaw/openclaw/blob/main/contributing/specs/codex-supervision.md)
 - [Nodes](/nodes)
 - [Gateway security](/gateway/security)

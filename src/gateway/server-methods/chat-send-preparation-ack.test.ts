@@ -1,12 +1,9 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, onTestFinished, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { buildAgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import {
   listSessionPendingInputs,
@@ -170,23 +167,17 @@ it.each(["selected profile", "session access"] as const)(
       modelCatalog: [],
     });
     bindSessionRowProjection(fixture.context, () => projection);
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const persist = transcriptPersistence.persistUserTurnTranscript;
     const pausedCommit = vi
       .spyOn(transcriptPersistence, "persistUserTurnTranscript")
       .mockImplementation(async (params) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return persist(params);
       });
     const sending = fixture.send(undefined, { expectedProfileId: source.id });
     try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        sending,
-        "Idle send settled before reaching its transcript owner",
-      );
+      await gate.waitForEntry(sending, "Idle send settled before reaching its transcript owner");
       expect(fixture.beforeApprove).not.toHaveBeenCalled();
       expect(await listSessionPendingInputs(fixture.scope)).toEqual({ items: [], total: 0 });
       expect(loadTranscriptEventsSync(fixture.scope)).toEqual(fixture.activeTranscript);
@@ -196,7 +187,7 @@ it.each(["selected profile", "session access"] as const)(
       } else if (change === "session access") {
         await patchSessionEntryCore(fixture.scope, () => ({ visibility: "draft" }));
       }
-      release.resolve();
+      gate.release();
       const respond = await sending;
       expect(respond).toHaveBeenCalledOnce();
       expect(respond.mock.calls[0]?.[0]).toBe(false);
@@ -205,7 +196,7 @@ it.each(["selected profile", "session access"] as const)(
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
       expect(await listSessionPendingInputs(fixture.scope)).toEqual({ items: [], total: 0 });
     } finally {
-      release.resolve();
+      gate.release();
       await sending;
       pausedCommit.mockRestore();
       await fixture.cleanup();
@@ -223,14 +214,12 @@ it.for(["failure", "cancel"] as const)(
     const profile = ensureProfileForEmail("preparation-ack@example.test");
     onTestFinished((await prepareUserProfileCatalog()).release);
     setClientProfile(fixture.client, profile, "Preparation fixture");
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     const prepare = skillSelection.prepareSkillLibrarySession;
     using _ = vi
       .spyOn(skillSelection, "prepareSkillLibrarySession")
       .mockImplementation(async (...args) => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         if (outcome === "failure") {
           throw new Error("Skill authoring preparation failed");
         }
@@ -264,7 +253,7 @@ it.for(["failure", "cancel"] as const)(
     const acceptedAfter = Date.now();
     const sending = fixture.send(respond);
     try {
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       expectStarted(fixture, respond);
       expect(acknowledged).toEqual({
         claim: {
@@ -305,7 +294,7 @@ it.for(["failure", "cancel"] as const)(
         });
       }
 
-      release.resolve();
+      gate.release();
       await sending;
       await fixture.finishDispatch();
       expect(respond).toHaveBeenCalledOnce();
@@ -325,7 +314,7 @@ it.for(["failure", "cancel"] as const)(
         );
       }
     } finally {
-      release.resolve();
+      gate.release();
       await sending;
     }
   },

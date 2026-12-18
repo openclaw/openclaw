@@ -573,7 +573,13 @@ async function detectLegacyStateMigrationsInReadSnapshot(
       ? []
       : (
           await collectPluginDoctorStateMigrationPlans(
-            { config: pluginConfig, env, stateDir, oauthDir },
+            {
+              config: pluginConfig,
+              env,
+              stateDir,
+              oauthDir,
+              invocationPurpose: params.invocationPurpose,
+            },
             {
               includeDoctorOnly: params.doctorOnlyStateMigrations === true,
               warnings: pluginPlanWarnings,
@@ -694,6 +700,7 @@ async function detectLegacyStateMigrationsInReadSnapshot(
 
   return {
     doctorOnlyStateMigrations: params.doctorOnlyStateMigrations === true,
+    invocationPurpose: params.invocationPurpose,
     targetAgentId,
     targetMainKey,
     targetScope,

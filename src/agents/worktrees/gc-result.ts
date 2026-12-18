@@ -11,6 +11,7 @@ export function formatWorktreeGcResult(
     .join("; ");
   const omitted = result.issueCount - result.issues.length;
   const backlog = result.retiredCheckoutBacklog;
+  const pressure = result.removalPressure;
   return (
     [
       `Managed worktree cleanup ${outcome}: removed ${result.removed.length}`,
@@ -23,7 +24,8 @@ export function formatWorktreeGcResult(
       result.scratch &&
         `scratch (24 h): removed ${result.scratch.entriesRemoved} entries / ${result.scratch.bytesRemoved} bytes, skipped-live ${result.scratch.skippedLive}, deferred ${result.scratch.deferred}`,
       ...(result.scratch?.errors ?? []).map((error) => `scratch cleanup deferred: ${error}`),
-      result.scratchDeferred === "io-pressure" && "scratch cleanup deferred: host IO pressure",
+      result.scratchDeferred === "io-pressure" &&
+        "scratch cleanup deferred: host IO pressure or Btrfs metadata reservations",
       result.gitMaintenance &&
         `Git ${result.gitMaintenance.stage}: ${result.gitMaintenance.repoRoot}`,
       result.gitMaintenance?.packsBefore !== undefined &&
@@ -32,8 +34,16 @@ export function formatWorktreeGcResult(
       result.eligibleCount !== undefined && `eligible ${result.eligibleCount}`,
       result.deferredCount !== undefined && `deferred ${result.deferredCount}`,
       result.failedCount !== undefined && `failed ${result.failedCount}`,
+      ...Object.entries(result.failuresByStage ?? {}).map(
+        ([stage, count]) => `${stage} (${count} failed)`,
+      ),
       `protected ${result.protectedCount}`,
       ...Object.entries(result.protectionReasons).map(([reason, count]) => `${reason}: ${count}`),
+      result.idleSkips &&
+        `not yet idle ${result.idleSkips.notIdle}; not idle-collected by owner kind ${result.idleSkips.ownerKind}`,
+      pressure &&
+        pressure.waits > 0 &&
+        `removal waited ${Math.round(pressure.waitedMs / 1000)} s across ${pressure.waits} host IO pressure backoffs${pressure.waitingSince === null ? "" : ", waiting now"}`,
       `limits ${limits}`,
       ...Object.entries(result.evictions ?? {}).map(([reason, count]) => `${reason}: ${count}`),
       shown && `${shown}${omitted > 0 ? `; plus ${omitted} more` : ""}`,
