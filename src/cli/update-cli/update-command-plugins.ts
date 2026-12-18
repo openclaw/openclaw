@@ -117,6 +117,7 @@ export async function updatePluginsAfterCoreUpdate(params: {
   runtime?: RuntimeEnv;
   cohort?: { runId: string; env: NodeJS.ProcessEnv; fence: UpdateRecoveryFence };
   beforeRecordPublication?: () => Promise<void>;
+  onConfigChanges?: (changes: NonNullable<PostCorePluginUpdateResult["configChanges"]>) => void;
 }): Promise<PostCorePluginUpdateResult> {
   if (!params.configSnapshot.valid) {
     params.assertCurrent?.();
@@ -220,22 +221,27 @@ export async function updatePluginsAfterCoreUpdate(params: {
           ? undefined
           : (params.cohort?.runId ?? env[UPDATE_RUN_ID_ENV]?.trim());
         let recorded = false;
-        if (runId && !pluginConvergenceFailureBlocksUpdate(failure)) {
+        if ((params.onConfigChanges || runId) && !pluginConvergenceFailureBlocksUpdate(failure)) {
           try {
             assertCurrent();
-            const saved = await recordUpdateRunStepAsync(
-              runId,
-              {
-                step: "plugins:config",
-                status: "completed",
-                configChanges,
-              },
-              { env, context: captureOpenClawStateWorkerContext({ env }) },
-            );
-            recorded =
-              saved?.steps.some(
-                (step) => step.step === "plugins:config" && step.status === "completed",
-              ) === true;
+            if (params.onConfigChanges) {
+              params.onConfigChanges(configChanges);
+              recorded = true;
+            } else if (runId) {
+              const saved = await recordUpdateRunStepAsync(
+                runId,
+                {
+                  step: "plugins:config",
+                  status: "completed",
+                  configChanges,
+                },
+                { env, context: captureOpenClawStateWorkerContext({ env }) },
+              );
+              recorded =
+                saved?.steps.some(
+                  (step) => step.step === "plugins:config" && step.status === "completed",
+                ) === true;
+            }
           } catch (error) {
             if (pluginConvergenceFailureBlocksUpdate(error)) {
               throw !("error" in outcome)

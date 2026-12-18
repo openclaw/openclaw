@@ -462,6 +462,7 @@ async function updateFinalizeCommandInternal(
                 pluginInstallRecords,
                 assertCurrent: phase.assertCurrent,
                 runtime: createNonExitingRuntime(),
+                onConfigChanges: (changes) => lifecycle.recordPluginConfigChanges(changes),
               });
             }),
           ),

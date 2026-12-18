@@ -23,6 +23,7 @@ import {
   createUpdateRun,
   finishUpdateRun,
   getUpdateRunAsync,
+  listUpdateRuns,
 } from "../../infra/update-run-ledger.js";
 import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { getUpdateRunHistoryStatusAsync } from "../../infra/update-run-reader.js";
@@ -46,6 +47,12 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { maintainPlugins } from "../../update/plugins.js";
 import { CliPluginInvocationResources } from "../plugin-invocation-resources.js";
+import * as shared from "./shared.js";
+import * as failureRecovery from "./update-command-failure-recovery.js";
+import { updateFinalizeCommand } from "./update-command-finalize.js";
+import * as freshDoctor from "./update-command-fresh-doctor.js";
+import { prepareFinalizationPackage } from "./update-command-lifecycle.test-support.js";
+import * as triage from "./update-command-triage.js";
 
 const mocks = vi.hoisted(() => ({ convergence: vi.fn() }));
 vi.mock("../../commands/doctor/shared/post-core-plugin-convergence.js", () => ({
@@ -762,16 +769,24 @@ it.each([
   "unchanged",
   "completed history",
   "later failure",
+  "standalone refresh failure",
+  "standalone convergence failure",
 ] as const)(
   "runs the original-state copy before plugin records publish, never without a change (%s)",
   async (shape) => {
+    const standalone = shape.startsWith("standalone");
     const history = shape === "completed history" || shape === "later failure";
-    const changesConfig = shape === "records and config" || history;
+    const changesConfig = shape === "records and config" || history || standalone;
     const runId = "00000000-0000-4000-8000-000000000091";
     await withOpenClawTestState(
       {
         label: "updater-plugin-copy-first",
-        env: { OPENCLAW_UPDATE_RUN_ID: history ? runId : undefined },
+        env: {
+          OPENCLAW_UPDATE_RUN_ID: history ? runId : undefined,
+          ...(standalone
+            ? { OPENCLAW_SERVICE_REPAIR_POLICY: "external", OPENCLAW_UPDATE_POST_CORE: undefined }
+            : {}),
+        },
       },
       async (state) => {
         const config: OpenClawConfig = { plugins: { enabled: false } };
@@ -812,11 +827,54 @@ it.each([
             ).lastRun,
           ).toBeUndefined();
         }
-        if (shape === "later failure") {
+        const failure = new Error(
+          shape === "standalone convergence failure"
+            ? "target config convergence failed"
+            : "registry refresh failed",
+        );
+        if (shape === "later failure" || shape === "standalone refresh failure") {
           vi.spyOn(
             registryRefresh,
             "refreshPluginRegistryAfterConfigMutation",
-          ).mockRejectedValueOnce(new Error("registry refresh failed"));
+          ).mockRejectedValueOnce(failure);
+        }
+        if (standalone) {
+          await prepareFinalizationPackage(state.root);
+          vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(state.root);
+          vi.spyOn(freshDoctor, "runUpdateFinalizationDoctorInFreshProcess").mockResolvedValue(
+            undefined,
+          );
+          vi.spyOn(freshDoctor, "completePostCorePluginUpdate").mockRejectedValueOnce(failure);
+          vi.spyOn(failureRecovery, "verifyUpdateFailureRecovery").mockImplementation(
+            async ({ result }) => result,
+          );
+          vi.spyOn(triage, "withUpdateFailureTriage").mockImplementation(
+            async (_opts, _target, run) => run(),
+          );
+          expect(process.env.OPENCLAW_UPDATE_RUN_ID).toBeUndefined();
+          expect(listUpdateRuns({}, { env: state.env })).toEqual([]);
+          await expect(
+            updateFinalizeCommand({ json: true, yes: true, deferCompletionCache: true }),
+          ).rejects.toBe(failure);
+          expect(process.env.OPENCLAW_UPDATE_RUN_ID).toBeUndefined();
+          const runs = listUpdateRuns({}, { env: state.env });
+          expect(runs).toHaveLength(1);
+          const retained = await getUpdateRunAsync(runs[0]!.runId, { env: state.env }, true);
+          expect(
+            await readPersistedInstalledPluginIndexInstallRecordsAsync({ env: state.env }),
+          ).toEqual(records);
+          expect(JSON.parse(await fs.readFile(state.configPath, "utf8"))).toMatchObject({
+            plugins: { entries: { next: { enabled: true } } },
+          });
+          expect(freshDoctor.completePostCorePluginUpdate).toHaveBeenCalledTimes(
+            shape === "standalone convergence failure" ? 1 : 0,
+          );
+          expect(retained).toMatchObject({
+            status: "failed",
+            phase: "finished",
+            configMigrations: [{ kind: "migration", message: "Enabled fixture next." }],
+          });
+          return;
         }
         const indexAtCopy: unknown[] = [];
         const pending = updatePluginsAfterCoreUpdate({
