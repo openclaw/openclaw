@@ -59,7 +59,7 @@ describe("update conversation notices", () => {
         origin: { nextAction: action },
       };
       const text = renderUpdateRunSummary(record);
-      expect(text).toBe(`${expectedHeadline}\nFailed step: plugins.\nNext: ${action}`);
+      expect(text).toBe(`${expectedHeadline}\nPlugin maintenance didn’t finish.\nNext: ${action}`);
       const core =
         status === "succeeded"
           ? "OpenClaw updated to 2026.9.2"
@@ -214,9 +214,33 @@ describe("update conversation notices", () => {
       ],
     });
     expect(text).toBe(
-      "⚠️ OpenClaw updated.\nFailed step: plugins.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+      "⚠️ OpenClaw updated.\nPlugin maintenance didn’t finish.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("recognizes archived summaries and plain failures without accepting arbitrary notices", () => {
+    const advice =
+      "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
+    for (const body of [
+      "⚠️ OpenClaw updated.\nFailed step: plugins.",
+      "⚠️ OpenClaw repair failed: repair-failed.\nRepair failed while repairing the installation (repair-failed). Failed step: repairing.",
+      "⚠️ OpenClaw couldn't finish updating.\nUpdate failed before completion (update-failed). Failed step: outcome.",
+    ]) {
+      expect(isUpdateRunTerminalNoticeText(`${body}\n${advice}`)).toBe(true);
+    }
+    const text = renderUpdateRunSummary({ status: "failed", reason: null, steps: [] });
+    expect(text).toContain("Update failed before completion.");
+    expect(text).toContain("openclaw triage");
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    expect(
+      isUpdateRunTerminalNoticeText(
+        text.replace("Update failed before completion.", "Unrelated failure."),
+      ),
+    ).toBe(false);
+    expect(
+      isUpdateRunTerminalNoticeText(`⚠️ OpenClaw updated.\nUnrelated failure.\n${advice}`),
+    ).toBe(false);
   });
 
   it("uses whole fallback commands for unsafe and oversized plugin selectors", () => {
@@ -269,7 +293,9 @@ describe("update conversation notices", () => {
       steps: [{ step: "build", status: "failed" as const, detail: "Disk is full\nFree space" }],
     };
     const text = renderUpdateRunSummary(run);
-    expect(text).toContain("(build-failed). Disk is full Free space");
+    expect(text).toContain("Update failed before completion. Disk is full Free space");
+    expect(text).not.toContain("build-failed");
+    expect(run.reason).toBe("build-failed");
     expect(renderUpdateRunNotice(run, "finished", { settingsAvailable: true })).toBe(
       "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
     );
@@ -301,14 +327,28 @@ describe("update conversation notices", () => {
           status: "failed" as const,
           detail: diagnostic,
           stderrTail: diagnostic,
-          failureFacts: [{ check: "service", code: "update-failed", message: diagnostic }],
+          failureFacts: [
+            {
+              check: "service",
+              code: "update-failed",
+              message: diagnostic,
+              errorName: "Error",
+              location: "src/infra/gateway-supervision.ts:1:2",
+            },
+          ],
         },
       ],
     };
     const before = JSON.stringify(run);
     const text = renderUpdateRunSummary(run);
-    expect(text).toContain(failure!.message);
+    expect(text.split(failure!.message)).toHaveLength(2);
+    expect(text).not.toMatch(
+      /update-failed|Failing check|Failed step:|\b\w*Error(?: \[[^\]]+\])?:/u,
+    );
+    expect(text).toContain("Run `openclaw triage` to diagnose and repair the failed update.");
+    expect(text).toContain("openclaw update status");
     expect(text).not.toContain("at assertGatewayServiceMutationAllowed");
+    expect(text).not.toContain("src/infra/gateway-supervision.ts:1:2");
     expect(text).not.toMatch(/\bat .*:\d+:\d+/u);
     expect(JSON.stringify(run)).toBe(before);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
@@ -335,7 +375,8 @@ describe("update conversation notices", () => {
         },
       ],
     });
-    expect(text).toContain(`(${reason}).`);
+    expect(text).not.toContain(reason);
+    expect(text).toContain("Publication was refused.");
     expect(text).toContain(detail);
     expect(text).toContain(`Next: ${action}`);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
@@ -367,7 +408,7 @@ describe("update conversation notices", () => {
     expect(text.split("\n")[0]).toBe(
       status === "succeeded"
         ? "✅ OpenClaw repair completed for 2.0.0."
-        : "⚠️ OpenClaw repair failed: repair-failed.",
+        : "⚠️ OpenClaw couldn’t finish the repair.",
     );
     expect(text).not.toContain("OpenClaw updated");
     if (status === "succeeded") {
@@ -396,7 +437,7 @@ describe("update conversation notices", () => {
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 
-  it("preserves named facts, full tails and the compensation refusal", () => {
+  it("preserves causes, full tails and the compensation refusal", () => {
     const message = "Gateway did not settle; startup phase: waiting for managed service";
     const compensation = "restoring the backup would discard later writes";
     const text = renderUpdateRunSummary({
@@ -413,8 +454,9 @@ describe("update conversation notices", () => {
       ],
       verification: { rollbackOutcome: { status: "not-attempted", reason: compensation } },
     });
+    expect(text).not.toMatch(/gateway verification|post-update-failed|Failing check|Failed step:/u);
     for (const fact of [
-      "gateway verification",
+      "Permission denied.",
       message,
       "EACCES",
       compensation,

@@ -906,7 +906,9 @@ it.each([
     expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
     expect(stripAnsi(result.stderrTail).length).toBeGreaterThan(1024);
     const summary = renderUpdateRunSummary(record);
-    expect.soft(summary).toContain(cause);
+    const plainCause = cause.replace(/^\w*Error: /u, "");
+    expect.soft(summary).toContain(plainCause);
+    expect.soft(summary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
     expect.soft(summary).not.toContain("node install.cjs");
     expect.soft(summary).not.toMatch(/path .*openclaw/u);
     expect.soft(summary).not.toContain(source);
@@ -950,7 +952,8 @@ it.each([
       expect.soft(detail).toMatch(/npm (?:error|ERR!) +at /u);
       expect.soft(detail?.length).toBeLessThanOrEqual(1024);
       const preparedSummary = renderUpdateRunSummary(saved!);
-      expect.soft(preparedSummary).toContain(cause);
+      expect.soft(preparedSummary).toContain(plainCause);
+      expect.soft(preparedSummary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
       expect.soft(preparedSummary).not.toContain("node install.cjs");
       expect.soft(preparedSummary).not.toMatch(/path .*openclaw/u);
       expect.soft(preparedSummary).not.toContain(source);

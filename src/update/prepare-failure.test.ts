@@ -191,7 +191,7 @@ it.each([
         .soft(summary)
         .toContain(
           failure === "syntax"
-            ? "SyntaxError"
+            ? "Unexpected token"
             : phase === "build"
               ? "ENOENT: no such file or directory"
               : "Cannot find module",
@@ -199,6 +199,7 @@ it.each([
       if (failure !== "syntax") {
         expect.soft(summary).toContain(filename);
       }
+      expect.soft(summary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
       expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
       expect.soft(summary).not.toMatch(/still running|keeps running/u);
       expect.soft(summary).toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");

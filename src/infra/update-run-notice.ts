@@ -2,7 +2,7 @@ import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-ru
 import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   formatSharedInstallGatewayFailure,
-  formatUpdateFailureFact,
+  UPDATE_DESTINATION_RECOVERY,
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
 import {
@@ -108,7 +108,11 @@ function formatUpdateRunDiagnostic(value: string): string {
   if (frame !== -1) {
     lines.splice(frame);
   }
-  return lines.join(" ").replace(/\s+/gu, " ").trim();
+  return lines
+    .join(" ")
+    .replace(/^\w*Error(?: \[[^\]]+\])?:\s*/u, "")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 export function renderUpdateRunSummary(
@@ -136,7 +140,7 @@ export function renderUpdateRunSummary(
   const headline = success
     ? `✅ ${success}.`
     : repairRun && run.status === "failed"
-      ? `⚠️ OpenClaw repair failed: ${run.reason ?? "unknown reason"}.`
+      ? "⚠️ OpenClaw couldn’t finish the repair."
       : run.status === "running" && run.phase
         ? `⬆️ OpenClaw update in progress: ${run.phase}.`
         : run.status !== "skipped"
@@ -161,7 +165,9 @@ export function renderUpdateRunSummary(
       step.detail,
       observed.reasonDetails,
       ...observed.tails,
-      ...(step.failureFacts?.map(formatUpdateFailureFact) ?? []),
+      ...(step.failureFacts?.map(
+        (fact) => fact.message ?? (fact.destination ? UPDATE_DESTINATION_RECOVERY : undefined),
+      ) ?? []),
     ]) {
       const text = value ? formatUpdateRunDiagnostic(value) : undefined;
       if (text) {
@@ -181,7 +187,7 @@ export function renderUpdateRunSummary(
         : undefined;
     return [
       success ? `⚠️ ${success}.` : headline,
-      `Failed step: ${failedStep.step}.${detail ? ` ${detail}` : ""}`,
+      `${failedStep.step === "plugins" ? "Plugin maintenance didn’t finish." : "Some update work didn’t finish."}${detail ? ` ${detail}` : ""}`,
       run.origin?.nextAction
         ? `Next: ${run.origin.nextAction}`
         : pluginRetry && !options.manualCommand
@@ -191,9 +197,7 @@ export function renderUpdateRunSummary(
   }
   if ((run.status === "failed" || run.status === "rolled-back") && run.steps) {
     const { phase, keptServing, serving } = updateRunFailureObservation(run);
-    const reason = run.reason ?? (repairRun ? "repair-failed" : "update-failed");
     const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
-    const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
       headline,
       ...(serving && serving === run.before?.version
@@ -205,7 +209,7 @@ export function renderUpdateRunSummary(
         : []),
       sharedGatewayBlocker
         ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${sharedGatewayBlocker}`
-        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE} (${reason}).${detail ? ` ${detail}` : ""}${stepName}`,
+        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}.${detail ? ` ${detail}` : ""}`,
       sharedGatewayBlocker && !options.manualCommand
         ? UPDATE_RUN_DETAILS
         : run.origin?.nextAction && !options.manualCommand
