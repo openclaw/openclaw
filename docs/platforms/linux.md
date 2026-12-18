@@ -780,6 +780,12 @@ and watch overflow. Each pass considers at most 256 leaves and rotates through
 larger inventories. Active Gateway work can defer an idle pass. No process is
 killed or moved to make a leaf empty.
 
+If the state directory's filesystem has no block device (for example ZFS,
+tmpfs, overlayfs, or NFS, including default Proxmox LXC containers), or its
+backing devices cannot be identified, startup skips only `io.max`. Agent
+commands keep CPU weight `10` and `memory.high`, and the Gateway logs an
+`IO ceiling skipped` warning with the reason; agent disk IO is not capped.
+
 The `agent exec cgroup cleanup: source=...` log reports `reclaimed`, `removed`,
 `skippedPopulated`, `errors`, and current `watching` counts. `reclaimed` counts
 leaves with a successful reclaim request, not bytes reclaimed; `removed` confirms
