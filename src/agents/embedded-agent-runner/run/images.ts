@@ -584,31 +584,45 @@ const VIDEO_OMISSION = {
 async function materializeAudioFact(
   fact: MediaFact,
   options: PromptMediaOptions,
+  budget: { remaining: number },
   current: boolean,
-): Promise<ModelInputContent | undefined> {
+): Promise<ModelInputContent> {
   if (!options.supportsNativeAudio) {
     if (current) {
       throw new Error("Choose a model that accepts audio input to send this recording.");
     }
-    return undefined;
+    return { type: "text", text: "(audio omitted: model does not support audio input)" };
+  }
+  if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
+    if (current) {
+      throw new Error(
+        "The recordings exceed the audio input limit. Send fewer recordings together.",
+      );
+    }
+    return { type: "text", text: "(audio omitted: recording history limit reached)" };
   }
   const ref = resolveMediaFactLocalRef(fact);
   const loaded =
     ref &&
     (await loadMediaFromRef(
       { ...ref, workspaceDir: fact.workspaceDir },
-      { ...options, maxBytes: MAX_AUDIO_BYTES },
+      { ...options, maxBytes: budget.remaining },
       "Native audio",
       true,
     ));
   options.signal?.throwIfAborted();
   const mimeType = normalizeMimeType(loaded?.contentType);
-  if (loaded?.kind !== "audio" || (mimeType !== "audio/wav" && mimeType !== "audio/mpeg")) {
+  if (
+    loaded?.kind !== "audio" ||
+    loaded.buffer.length > budget.remaining ||
+    (mimeType !== "audio/wav" && mimeType !== "audio/mpeg")
+  ) {
     if (current) {
       throw new Error("Unable to load the recording. Attach a WAV or MP3 file and try again.");
     }
-    return undefined;
+    return { type: "text", text: "(audio omitted: recording unavailable)" };
   }
+  budget.remaining -= loaded.buffer.length;
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
 }
 
@@ -649,9 +663,19 @@ async function materializePromptMediaMessages(
 ): Promise<AgentMessage[]> {
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
-  const activeUserIndex = messages.findLastIndex((message) => message.role === "user");
-  for (const [index, message] of messages.entries()) {
-    if (message.role !== "user") {
+  const audioBudget = { remaining: MAX_AUDIO_BYTES };
+  const activeUserIndex = messages.findLastIndex(
+    (message) =>
+      message.role === "user" &&
+      !message.runtimeContextCarrier &&
+      !message.runtimeContext &&
+      !message.operatorMessage,
+  );
+  const newestFirst = options.provider && options.supportsNativeAudio;
+  for (let offset = 0; offset < messages.length; offset++) {
+    const index = newestFirst ? messages.length - 1 - offset : offset;
+    const message = messages[index];
+    if (message?.role !== "user") {
       continue;
     }
     const runtimeMedia = readRuntimePromptMediaFacts(message);
@@ -711,10 +735,9 @@ async function materializePromptMediaMessages(
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
         } else if (nativeAudio && fact.nativeAudio) {
-          const audio = await materializeAudioFact(fact, options, index === activeUserIndex);
-          if (audio) {
-            projected.push(audio);
-          }
+          projected.push(
+            await materializeAudioFact(fact, options, audioBudget, index === activeUserIndex),
+          );
         } else if (isVideoMediaFact(fact)) {
           projected.push(
             options.provider

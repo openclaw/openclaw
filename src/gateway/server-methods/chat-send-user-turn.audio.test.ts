@@ -9,6 +9,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import * as attachmentRunner from "../../media-understanding/runner.attachment.js";
 import {
   createSqliteTranscriptTarget,
   persistUserTurnTranscript,
@@ -98,6 +99,7 @@ describe("prepareChatSendUserTurn audio", () => {
       text,
       assertInputCurrent,
       cfg: {
+        plugins: { enabled: false },
         tools: {
           media: {
             models: [{ provider: "fixture", model: "stt", capabilities: ["audio"] }],
@@ -126,21 +128,32 @@ describe("prepareChatSendUserTurn audio", () => {
     "persists only the selected clip's display caption with echo %s",
     async (echoTranscript) => {
       const canary = "/reset caption-only-canary";
-      mockTranscript(canary);
+      const transcribe = vi
+        .spyOn(attachmentRunner, "runAttachmentEntries")
+        .mockImplementation(async ({ attachment }) => ({
+          attempts: [],
+          processing: "completed",
+          output: {
+            kind: "audio.transcription",
+            attachmentIndex: attachment.index,
+            text: canary,
+            provider: "fixture",
+          },
+        }));
       setRuntimeConfigSnapshot({});
       const prepared = prepareNativeVoice({ echoTranscript, text: echoTranscript ? "typed" : "" });
       const input = await prepared.readInput();
-      expect(transcribeAudioAttachments).toHaveBeenCalledOnce();
-      const preflight = transcribeAudioAttachments.mock.calls[0]?.[0];
-      expect(preflight.cfg.tools.media.audio.echoTranscript).toBe(false);
-      expect(preflight.ctx.media).toEqual([
-        {
+      expect(transcribe).toHaveBeenCalledOnce();
+      expect(transcribe.mock.calls[0]?.[0]).toMatchObject({
+        cfg: { tools: { media: { audio: { echoTranscript: false } } } },
+        attachment: {
+          index: 1,
           path: "/state/media/inbound/second.mp3",
           url: "media://inbound/second.mp3",
-          contentType: "audio/mpeg",
-          transcribed: true,
+          mime: "audio/mpeg",
+          alreadyTranscribed: false,
         },
-      ]);
+      });
       expect(input.media?.map((fact) => fact.audioCaption)).toEqual([undefined, canary]);
       expect(prepared.replyOptionMedia).toEqual([
         {
@@ -186,8 +199,10 @@ describe("prepareChatSendUserTurn audio", () => {
   it.each([{ preferredModel: "" }, { preferredModel: "unknown/stt" }, { enabled: false }])(
     "never auto-transcribes native audio: %j",
     async (options) => {
+      const transcribe = vi.spyOn(attachmentRunner, "runAttachmentEntries");
       const prepared = prepareNativeVoice(options);
       expect((await prepared.readInput()).text).toBe("typed");
+      expect(transcribe).not.toHaveBeenCalled();
       expect(transcribeAudioAttachments).not.toHaveBeenCalled();
     },
   );
@@ -223,6 +238,7 @@ describe("prepareChatSendUserTurn audio", () => {
   });
 
   it("strips stored captions when a queued clip re-enters the agent context", async () => {
+    const transcribe = vi.spyOn(attachmentRunner, "runAttachmentEntries");
     const prepared = prepareVoice({
       cfg: {
         tools: {
@@ -245,6 +261,7 @@ describe("prepareChatSendUserTurn audio", () => {
     });
     await prepared.readInput();
     expect(transcribeAudioAttachments).not.toHaveBeenCalled();
+    expect(transcribe).not.toHaveBeenCalled();
     expect(prepared.ctx.media).toEqual([
       { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true },
     ]);
@@ -253,19 +270,21 @@ describe("prepareChatSendUserTurn audio", () => {
   });
 
   it("continues without a native caption on transcription failure but stops on revoked admission", async () => {
-    transcribeAudioAttachments.mockRejectedValueOnce(new Error("offline"));
+    const transcribe = vi
+      .spyOn(attachmentRunner, "runAttachmentEntries")
+      .mockRejectedValueOnce(new Error("offline"));
     const prepared = prepareNativeVoice();
     const input = await prepared.readInput();
     expect(input.text).toBe("typed");
     expect(input.media?.some((fact) => fact.audioCaption)).toBe(false);
-    expect(transcribeAudioAttachments).toHaveBeenCalledOnce();
+    expect(transcribe).toHaveBeenCalledOnce();
     const revoked = prepareNativeVoice({
       assertInputCurrent: () => {
         throw new Error("admission expired");
       },
     });
     await expect(revoked.readInput()).rejects.toThrow("admission expired");
-    expect(transcribeAudioAttachments).toHaveBeenCalledOnce();
+    expect(transcribe).toHaveBeenCalledOnce();
   });
 
   it.each([

@@ -7,13 +7,10 @@ import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-sc
 import { bindRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../../auto-reply/templating.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAttachments } from "../../media-understanding/attachments.normalize.js";
-import { selectAttachments } from "../../media-understanding/attachments.select.js";
 import {
   DEFAULT_ECHO_TRANSCRIPT_FORMAT,
   formatAudioTranscriptForAgent,
 } from "../../media-understanding/echo-transcript.js";
-import { preferredMediaModelRank } from "../../media-understanding/entry-capabilities.js";
 import {
   readPersistedMediaFacts,
   resolveMediaFactKind,
@@ -56,19 +53,51 @@ const audioPreflightLoader = createLazyImportLoader(
   () => import("../../media-understanding/audio-preflight.js"),
 );
 
-type ChatUiAudioParams = {
+async function prepareChatUiAudio(params: {
   agentId: string;
   cfg: OpenClawConfig | undefined;
   ctx: MsgContext;
   assertCurrent: () => void;
-};
-
-async function transcribeChatUiAudio(params: ChatUiAudioParams): Promise<string | undefined> {
+  clientInfo: NormalizedChatSendRequest["clientInfo"];
+  entries: Awaited<ReturnType<typeof persistInboundImagesForTranscript>>["entries"];
+  media: MediaFact[];
+}): Promise<string | undefined> {
+  const audio = params.cfg?.tools?.media?.audio;
+  const transcriptEchoClient =
+    isWebchatClient(params.clientInfo) ||
+    isOperatorUiClient(params.clientInfo) ||
+    params.clientInfo?.id === GATEWAY_CLIENT_IDS.MACOS_APP ||
+    params.clientInfo?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
+    params.clientInfo?.id === GATEWAY_CLIENT_IDS.ANDROID_APP;
+  const echoFormat = audio?.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT;
+  const echo = Boolean(
+    transcriptEchoClient && audio?.echoTranscript && echoFormat.includes("{transcript}"),
+  );
+  const sources = params.ctx.media;
+  if (!sources?.length || audio?.enabled === false) {
+    return undefined;
+  }
+  const captionTargets = new Map<number, number>();
+  if (audio?.preferredModel?.trim()) {
+    for (const [factIndex, entry] of params.entries.entries()) {
+      if (entry.fact.nativeAudio && !entry.fact.audioCaption) {
+        const index = sources.findIndex((fact) => fact.nativeAudio && fact.path === entry.path);
+        if (index >= 0) {
+          captionTargets.set(index, factIndex);
+        }
+      }
+    }
+  }
+  const echoOrdinary =
+    echo && sources.some((fact) => !fact.nativeAudio && resolveMediaFactKind(fact) === "audio");
+  if (!captionTargets.size && !echoOrdinary) {
+    return undefined;
+  }
   params.assertCurrent();
   const transcript = await audioPreflightLoader
     .load()
-    .then(({ transcribeAudioAttachments }) =>
-      transcribeAudioAttachments({
+    .then(async (preflight) => {
+      const request = {
         ctx: params.ctx,
         ...(params.cfg
           ? {
@@ -82,94 +111,33 @@ async function transcribeChatUiAudio(params: ChatUiAudioParams): Promise<string 
             ...params.cfg?.tools,
             media: {
               ...params.cfg?.tools?.media,
-              audio: { ...params.cfg?.tools?.media?.audio, echoTranscript: false },
+              audio: { ...audio, echoTranscript: false },
             },
           },
         },
         assertCurrent: params.assertCurrent,
-      }),
-    )
+      };
+      if (!captionTargets.size) {
+        return preflight.transcribeAudioAttachments(request);
+      }
+      const result = await preflight.transcribeAudioWithCaptions({
+        ...request,
+        captionIndexes: new Set(captionTargets.keys()),
+        includeOrdinaryAudio: echo,
+      });
+      for (const [index, audioCaption] of result.captions) {
+        const factIndex = captionTargets.get(index);
+        if (factIndex !== undefined) {
+          params.media[factIndex] = { ...params.media[factIndex], audioCaption };
+        }
+      }
+      return result.transcript;
+    })
     .catch(() => undefined);
   params.assertCurrent();
-  return transcript;
-}
-
-async function captionNativeAudio(
-  params: ChatUiAudioParams,
-  entries: Awaited<ReturnType<typeof persistInboundImagesForTranscript>>["entries"],
-  media: MediaFact[],
-): Promise<void> {
-  const config = params.cfg?.tools?.media;
-  const preferred = config?.audio?.preferredModel?.trim();
-  if (
-    !preferred ||
-    config?.audio?.enabled === false ||
-    !config?.models?.some(
-      (entry) =>
-        entry.capabilities?.includes("audio") && preferredMediaModelRank(entry, preferred) > 0,
-    )
-  ) {
-    return;
-  }
-  const candidates = entries.flatMap((entry, factIndex) => {
-    if (!entry.fact.nativeAudio || entry.fact.audioCaption) {
-      return [];
-    }
-    const source = params.ctx.media?.find((fact) => fact.nativeAudio && fact.path === entry.path);
-    if (!source) {
-      return [];
-    }
-    const { nativeAudio: _nativeAudio, audioCaption: _audioCaption, ...fact } = source;
-    return [{ factIndex, fact }];
-  });
-  const { selected } = selectAttachments({
-    capability: "audio",
-    attachments: normalizeAttachments(candidates.map(({ fact }) => fact)),
-    policy: config.audio?.attachments,
-  });
-  for (const { index } of selected) {
-    const candidate = candidates[index];
-    if (!candidate) {
-      continue;
-    }
-    const { factIndex, fact } = candidate;
-    const audioCaption = await transcribeChatUiAudio({
-      ...params,
-      ctx: { ...params.ctx, media: [fact] },
-    });
-    if (audioCaption) {
-      media[factIndex] = { ...media[factIndex], audioCaption };
-    }
-  }
-}
-
-async function resolveChatUiTranscriptEcho(
-  params: ChatUiAudioParams & {
-    clientInfo: NormalizedChatSendRequest["clientInfo"];
-  },
-): Promise<string | undefined> {
-  const audio = params.cfg?.tools?.media?.audio;
-  const transcriptEchoClient =
-    isWebchatClient(params.clientInfo) ||
-    isOperatorUiClient(params.clientInfo) ||
-    params.clientInfo?.id === GATEWAY_CLIENT_IDS.MACOS_APP ||
-    params.clientInfo?.id === GATEWAY_CLIENT_IDS.IOS_APP ||
-    params.clientInfo?.id === GATEWAY_CLIENT_IDS.ANDROID_APP;
-  const echoFormat = audio?.echoFormat ?? DEFAULT_ECHO_TRANSCRIPT_FORMAT;
-  if (
-    !transcriptEchoClient ||
-    !audio?.echoTranscript ||
-    !echoFormat.includes("{transcript}") ||
-    !params.ctx.media?.length
-  ) {
+  if (!echoOrdinary || !transcript) {
     return undefined;
   }
-
-  const transcript = await transcribeChatUiAudio(params);
-  if (!transcript) {
-    return undefined;
-  }
-
   params.ctx.Transcript = transcript;
   return echoFormat.replace("{transcript}", () => transcript);
 }
@@ -439,21 +407,15 @@ export function prepareChatSendUserTurn(params: {
           admission.assertWorkAdmissionCurrent?.();
           admission.assertClientUploadAllowed?.();
         });
-      const audioParams = {
+      const transcriptEcho = await prepareChatUiAudio({
         agentId: session.agentId,
         cfg: session.cfg,
         ctx,
         assertCurrent: assertTranscriptCurrent,
-      };
-      const nativeAudio = ctx.media?.some((fact) => fact.nativeAudio);
-      if (nativeAudio) {
-        await captionNativeAudio(audioParams, result.entries, media);
-      }
-      const transcriptEcho =
-        !nativeAudio ||
-        ctx.media?.some((fact) => !fact.nativeAudio && resolveMediaFactKind(fact) === "audio")
-          ? await resolveChatUiTranscriptEcho({ ...audioParams, clientInfo: request.clientInfo })
-          : undefined;
+        clientInfo: request.clientInfo,
+        entries: result.entries,
+        media,
+      });
       if (transcriptEcho !== undefined && ctx.Transcript) {
         transcriptEchoForAgent = transcriptEcho;
         machineTranscriptForAgent = formatAudioTranscriptForAgent(ctx.Transcript);

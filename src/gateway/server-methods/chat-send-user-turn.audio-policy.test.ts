@@ -7,10 +7,14 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/types.js";
-import type { MediaUnderstandingScopeConfig } from "../../config/types.tools.js";
+import type {
+  MediaUnderstandingAttachmentsConfig,
+  MediaUnderstandingScopeConfig,
+} from "../../config/types.tools.js";
 import { applyMediaUnderstanding } from "../../media-understanding/apply.js";
 import { transcribeAudioAttachments } from "../../media-understanding/audio-preflight.js";
 import { createSafeAudioFixtureBuffer } from "../../media-understanding/runner.test-utils.js";
+import * as capabilityProviders from "../../plugins/capability-provider-runtime.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import * as chatAttachments from "../chat-attachments.js";
 import { prepareVoice, requireInputText } from "./chat-send-user-turn-family.test-support.js";
@@ -31,11 +35,19 @@ describe("chat.send voice transcription policy boundary", () => {
     scope: MediaUnderstandingScopeConfig,
     {
       native,
+      attachments,
+      echoTranscript = true,
+      preferredModel = "cli:fixture-transcribe",
+      registeredProvider = false,
       assertClientUploadAllowed,
       echoFormat,
       assertInputCurrent,
     }: {
-      native?: "only" | "mixed";
+      native?: "only" | "mixed" | "ordinary-first";
+      attachments?: MediaUnderstandingAttachmentsConfig;
+      echoTranscript?: boolean;
+      preferredModel?: string;
+      registeredProvider?: boolean;
       assertClientUploadAllowed?: () => void;
       echoFormat?: string;
       assertInputCurrent?: () => void;
@@ -43,19 +55,23 @@ describe("chat.send voice transcription policy boundary", () => {
   ) {
     const dir = tempDirs.make("chat-audio-policy-");
     const fixture = createSafeAudioFixtureBuffer();
-    const refs = (native === "mixed" ? ["voice.wav", "file.wav"] : ["voice.wav"]).map(
-      (id, sourceIndex) => ({
-        mediaRef: `media://inbound/${id}`,
-        id,
-        path: path.join(dir, id),
-        kind: "audio" as const,
-        mimeType: "audio/wav",
-        label: id,
-        sizeBytes: fixture.length,
-        sourceIndex,
-        nativeAudio: native && sourceIndex === 0 ? (true as const) : undefined,
-      }),
-    );
+    const names =
+      native === "ordinary-first"
+        ? ["file.wav", "voice.wav"]
+        : native === "mixed"
+          ? ["voice.wav", "file.wav"]
+          : ["voice.wav"];
+    const refs = names.map((id, sourceIndex) => ({
+      mediaRef: `media://inbound/${id}`,
+      id,
+      path: path.join(dir, id),
+      kind: "audio" as const,
+      mimeType: "audio/wav",
+      label: id,
+      sizeBytes: fixture.length,
+      sourceIndex,
+      nativeAudio: native && id === "voice.wav" ? (true as const) : undefined,
+    }));
     for (const ref of refs) {
       await fs.writeFile(ref.path, fixture);
     }
@@ -77,13 +93,15 @@ describe("chat.send voice transcription policy boundary", () => {
               args: ["{{MediaPath}}"],
               capabilities: ["audio"],
             },
+            ...(registeredProvider ? [{ provider: "fixture", model: "stt" }] : []),
           ],
           audio: {
             enabled: true,
-            echoTranscript: true,
+            echoTranscript,
+            attachments,
             scope,
             echoFormat,
-            preferredModel: "cli:fixture-transcribe",
+            preferredModel: preferredModel || undefined,
           },
         },
       },
@@ -131,20 +149,104 @@ describe("chat.send voice transcription policy boundary", () => {
     },
   );
 
-  it("echoes only the regular file in a mixed audio turn and never repeats either transcription", async () => {
-    await withEnvAsync({ PATH: "" }, async () => {
-      runExec.mockResolvedValueOnce({ stdout: "native caption" });
-      const { prepared, input, cfg } = await prepare({ default: "allow" }, { native: "mixed" });
-      expect(input.media?.map((fact) => fact.audioCaption)).toEqual(["native caption", undefined]);
-      expect(input.text).toContain("policy-approved voice");
-      expect(input.text).not.toContain("native caption");
-      prepared.applyApprovedText(requireInputText(input));
-      await applyMediaUnderstanding({ ctx: prepared.ctx, cfg, processingMode: "audio-only" });
-      expect(runExec).toHaveBeenCalledTimes(2);
-      expect(prepared.ctx.Transcript).toBe("policy-approved voice");
-      expect(prepared.ctx.media?.map((fact) => fact.transcribed)).toEqual([false, true]);
-      expect(JSON.stringify(prepared.ctx)).not.toContain("native caption");
-    });
+  it.each([true, false])(
+    "transcribes both files once with explicit all and echoes only ordinary audio (echo %s)",
+    async (echoTranscript) => {
+      await withEnvAsync({ PATH: "" }, async () => {
+        runExec.mockResolvedValueOnce({ stdout: "native caption" });
+        const { prepared, input, cfg } = await prepare(
+          { default: "allow" },
+          { native: "mixed", echoTranscript, attachments: { mode: "all", maxAttachments: 2 } },
+        );
+        expect(input.media?.map((fact) => fact.audioCaption)).toEqual([
+          "native caption",
+          undefined,
+        ]);
+        if (echoTranscript) {
+          expect(input.text).toContain("policy-approved voice");
+        } else {
+          expect(input.text).toBe("caption");
+          expect(runExec).toHaveBeenCalledOnce();
+        }
+        expect(input.text).not.toContain("native caption");
+        prepared.applyApprovedText(requireInputText(input));
+        await applyMediaUnderstanding({ ctx: prepared.ctx, cfg, processingMode: "audio-only" });
+        expect(runExec).toHaveBeenCalledTimes(2);
+        expect(prepared.ctx.Transcript).toBe("policy-approved voice");
+        expect(prepared.ctx.BodyForAgent).toContain("policy-approved voice");
+        expect(prepared.ctx.media?.map((fact) => fact.transcribed)).toEqual([false, true]);
+        expect(JSON.stringify(prepared.ctx)).not.toContain("native caption");
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "selects once across mixed uploads with echo %s",
+    async (echoTranscript) => {
+      await withEnvAsync({ PATH: "" }, async () => {
+        const { prepared, input, cfg } = await prepare(
+          { default: "allow" },
+          { native: "mixed", echoTranscript },
+        );
+        prepared.applyApprovedText(requireInputText(input));
+        await applyMediaUnderstanding({ ctx: prepared.ctx, cfg, processingMode: "audio-only" });
+        expect(runExec).toHaveBeenCalledOnce();
+        expect(runExec.mock.calls[0]?.[1]).toEqual([expect.stringMatching(/voice\.wav$/u)]);
+        expect(input.media?.map((fact) => fact.audioCaption)).toEqual([
+          "policy-approved voice",
+          undefined,
+        ]);
+        expect(input.text).toBe("caption");
+        expect(prepared.ctx.Transcript).toBeUndefined();
+        expect(JSON.stringify(prepared.ctx)).not.toContain("policy-approved voice");
+        expect(prepared.ctx.MediaUnderstandingDecisions?.[0]?.attachmentDispositions).toMatchObject(
+          { 0: { kind: "handled" }, 1: { kind: "not-selected" } },
+        );
+      });
+    },
+  );
+
+  it.each([
+    ["mixed", "last", true],
+    ["mixed", "last", false],
+    ["ordinary-first", "first", true],
+    ["ordinary-first", "first", false],
+  ] as const)(
+    "preserves a selected ordinary file: %s, %s, echo %s",
+    async (native, prefer, echoTranscript) => {
+      await withEnvAsync({ PATH: "" }, async () => {
+        const { prepared, input, cfg } = await prepare(
+          { default: "allow" },
+          { native, attachments: { prefer }, echoTranscript },
+        );
+        prepared.applyApprovedText(requireInputText(input));
+        await applyMediaUnderstanding({ ctx: prepared.ctx, cfg, processingMode: "audio-only" });
+        expect(runExec).toHaveBeenCalledOnce();
+        expect(runExec.mock.calls[0]?.[1]).toEqual([expect.stringMatching(/file\.wav$/u)]);
+        expect(input.media?.some((fact) => fact.audioCaption)).toBe(false);
+        expect(input.text?.includes("policy-approved voice")).toBe(echoTranscript);
+        expect(prepared.ctx.BodyForAgent).toContain("policy-approved voice");
+        expect(prepared.ctx.Transcript).toBe("policy-approved voice");
+      });
+    },
+  );
+
+  it("uses a registered audio capability when the preferred model omits capabilities", async () => {
+    const transcribeAudioWithContext = vi.fn(async () => ({
+      ok: true as const,
+      value: { text: "registered caption" },
+    }));
+    vi.spyOn(capabilityProviders, "resolvePluginCapabilityProviders").mockReturnValue([
+      { id: "fixture", capabilities: ["audio"], transcribeAudioWithContext },
+    ]);
+    const { prepared, input } = await prepare(
+      { default: "allow" },
+      { native: "only", registeredProvider: true, preferredModel: "fixture/stt" },
+    );
+    expect(input.media?.[0]?.audioCaption).toBe("registered caption");
+    expect(transcribeAudioWithContext).toHaveBeenCalledOnce();
+    expect(runExec).not.toHaveBeenCalled();
+    expect(JSON.stringify(prepared.ctx)).not.toContain("registered caption");
   });
 
   it.each([
