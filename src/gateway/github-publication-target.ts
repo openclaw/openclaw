@@ -66,6 +66,7 @@ export async function prepareGitHubPublicationTarget(params: {
   let branch = worktree.branch;
   const readable = readableFirstPublicationBranch(worktree, params.entry);
   if (
+    params.updateTargetDigest === undefined &&
     readable &&
     (await gitHubBranchPresence({
       repository: pushRepository,

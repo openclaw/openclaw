@@ -18,6 +18,7 @@ import {
   commandResult,
   githubPublicationTestMocks,
   installGitHubPublicationTestHarness,
+  overrideCommands,
 } from "./github-publication.test-support.js";
 
 const mocks = githubPublicationTestMocks();
@@ -378,6 +379,46 @@ describe("shared publication to a prepared original PR", () => {
       expect(await f.local.git("merge-base", f.originalHead, f.pr.head.sha)).toBe(f.originalHead);
     },
   );
+
+  it("updates a named publisher-fork PR on its recorded fallback branch despite a readable title", async () => {
+    const id = "8a82bd5e-7c41-4f0e-9d2a-3b6f1c0e9a11";
+    const branch = "openclaw/crisp-shrimp-8a82bd";
+    const findWorktree = mocks.findWorktree.getMockImplementation()!;
+    mocks.findWorktree.mockImplementation((ownerKind, ownerId) => ({
+      ...findWorktree(ownerKind, ownerId),
+      id,
+      branch,
+    }));
+    const loadSession = mocks.loadSession.getMockImplementation()!;
+    mocks.loadSession.mockImplementation((key, options) => {
+      const loaded = loadSession(key, options);
+      return {
+        ...loaded,
+        entry: {
+          ...loaded.entry,
+          displayName: "Fix the Publish button for renamed branches",
+          worktree: { ...loaded.entry.worktree, id, branch },
+        },
+      };
+    });
+    const f = await unboundPublisherFork(true);
+    await f.local.git("branch", "-m", branch);
+    overrideCommands((argv) =>
+      argv.includes(`repos/openclaw/openclaw/git/ref/heads/${branch}`)
+        ? { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)") }
+        : undefined,
+    );
+
+    const updated = await f.publish("named-fallback-fork", f.pr.html_url);
+
+    f.expectPublished(updated);
+    expect(updated).toMatchObject({ branch });
+    expect(f.readReceipt(updated.requestId)).toMatchObject({ branch });
+    expect(await f.local.git("symbolic-ref", "--short", "HEAD")).toBe(branch);
+    expect(f.pr.head.ref).toBe(branch);
+    expect(f.openPullRequests).toHaveLength(1);
+    f.expectWrites(1);
+  });
 
   it.each([1, 100])(
     "updates its creator's native fork publication after %s other open PRs and records the selected base",
