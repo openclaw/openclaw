@@ -124,7 +124,7 @@ describe("scoped SQLite write receipts", () => {
           throw new Error("rollback");
         }),
       ).toThrow("rollback");
-      expect(prepared.read()).toBeDefined();
+      expect(prepared.read(), "Rollback must preserve the settled write receipt").toBe(changed);
       expect(database.prepare("SELECT id FROM original ORDER BY id").all()).toEqual([
         { id: 1 },
         { id: 2 },
@@ -143,7 +143,7 @@ describe("scoped SQLite write receipts", () => {
         true,
         path.join(tempDirs.make("write-receipt-"), "state.sqlite"),
       );
-      readSqliteDatabaseScopedWriteToken(database, "entry");
+      const before = readSqliteDatabaseScopedWriteToken(database, "entry");
       let pending: string | undefined;
       const transact = () =>
         runSqliteImmediateTransactionSync(database, () => {
@@ -180,6 +180,9 @@ describe("scoped SQLite write receipts", () => {
       expect(readSqliteDatabaseScopedWriteToken(database, "entry") === pending).toBe(
         outcome !== "rollback",
       );
+      if (outcome === "rollback") {
+        expect(readSqliteDatabaseScopedWriteToken(database, "entry")).toBe(before);
+      }
       if (outcome !== "rollback") {
         using sibling = openDatabase("", true, database.location()!);
         withSqliteDatabaseWriteScope(sibling, ["entry"], () => {

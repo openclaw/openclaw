@@ -410,7 +410,7 @@ function trackSchemaChanges(
           openingMutationRevision,
         );
         if (owner.mutationDepth === 0 && !database.isTransaction) {
-          finishSqliteDatabaseWrite(database, noEffect);
+          finishSqliteDatabaseWrite(database, noEffect || rolledBack);
         }
         owner.transactionRead ||= database.isTransaction && Boolean(control && !control.single);
       },
