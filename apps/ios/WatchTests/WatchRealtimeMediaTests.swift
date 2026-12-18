@@ -311,3 +311,323 @@ struct WatchRealtimeMediaTests {
         }
     }
 }
+
+extension WatchRealtimeMediaTests {
+    @Test func `media session defaults to direct and only relay has PCM input`() async {
+        let direct = WatchRealtimeMediaSession { _ in }
+        let relay = WatchRealtimeMediaSession(useGatewayAudio: true) { _ in }
+        #expect(direct.relayInput == nil)
+        #expect(relay.relayInput != nil)
+        await #expect(throws: WatchRealtimeMediaError.self) {
+            try await relay.applyAnswer("")
+        }
+    }
+
+    @Test func `relay PCM capture is 100 milliseconds of signed little-endian mono`() throws {
+        let codec = try WatchRelayPCMCodec()
+        var samples = [Float](repeating: 0, count: Int(WatchRelayPCMCodec.frameCount))
+        samples.replaceSubrange(0..<6, with: [-2, -0.5, 0, 0.5, 2, .nan])
+        let packet = samples.withUnsafeBufferPointer { codec.encode($0) }
+        #expect(codec.pcmFormat.sampleRate == 24000)
+        #expect(codec.pcmFormat.channelCount == 1)
+        #expect(packet.count == 4800)
+        #expect(Array(packet.prefix(12)) == [0, 128, 0, 192, 0, 0, 0, 64, 255, 127, 0, 0])
+    }
+
+    @Test func `relay PCM rejects a packet larger than playback capacity`() throws {
+        let codec = try WatchRelayPCMCodec()
+        let packet = Data(count: Int(WatchRelayPlayback.frameLimit) * 2 + 1)
+        #expect(throws: WatchRealtimeMediaError.self) { try codec.decode(packet) }
+    }
+
+    @Test func `relay PCM joins split samples and clears partial bytes`() throws {
+        let codec = try WatchRelayPCMCodec()
+        #expect(try codec.decode(Data()) == nil)
+        #expect(try codec.decode(Data([255])) == nil)
+        let bytes = Data([99, 127, 0, 128, 0])
+        let first = try #require(try codec.decode(bytes.dropFirst()))
+        try #require(first.frameLength == 2)
+        let firstSamples = try #require(first.floatChannelData)[0]
+        #expect(firstSamples[0] == Float(32767) / 32768)
+        #expect(firstSamples[1] == -1)
+        let second = try #require(try codec.decode(Data([64])))
+        try #require(second.frameLength == 1)
+        #expect(second.floatChannelData?[0][0] == 0.5)
+        #expect(try codec.decode(Data([255])) == nil)
+        codec.clear()
+        let afterClear = try #require(try codec.decode(Data([0, 192])))
+        #expect(afterClear.floatChannelData?[0][0] == -0.5)
+    }
+
+    @Test func `relay playback preserves queued audio and settles marks on clear but not stop`() throws {
+        let queue = DispatchQueue(label: "ai.openclaw.watch.test.relay-playback")
+        let playback = WatchRelayPlayback(queue: queue)
+        let engine = AVAudioEngine()
+        let format = try WatchRelayPCMCodec().pcmFormat
+        let capacity = WatchRelayPlayback.frameLimit
+        let full = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity))
+        full.frameLength = capacity
+        let samples = try #require(full.floatChannelData)[0]
+        samples.update(repeating: 0.25, count: Int(capacity))
+        let short = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1))
+        short.frameLength = 1
+        let shortSample = try #require(short.floatChannelData)[0]
+        shortSample[0] = 0
+
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 480)
+        engine.attach(playback.player)
+        engine.connect(playback.player, to: engine.mainMixerNode, format: format)
+        try engine.start()
+        defer {
+            queue.sync { playback.stop() }
+            engine.stop()
+        }
+
+        let marks = Mutex<[Int]>([])
+        try #require(queue.sync { playback.schedule(full) })
+        #expect(!queue.sync { playback.schedule(short) })
+        #expect(queue.sync { playback.player.isPlaying })
+        let rendered = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 480))
+        try #require(engine.renderOffline(480, to: rendered) == .success)
+        #expect(rendered.floatChannelData?[0][240] == 0.25)
+        try #require(queue.sync { playback.mark { marks.withLock { $0.append(1) } } })
+        #expect(marks.withLock { $0 }.isEmpty)
+        queue.sync { playback.clear() }
+        #expect(marks.withLock { $0 } == [1])
+        try #require(queue.sync { playback.schedule(short) })
+        try #require(queue.sync { playback.mark { marks.withLock { $0.append(2) } } })
+        queue.sync { playback.stop() }
+        try #require(queue.sync { playback.mark { marks.withLock { $0.append(3) } } })
+        #expect(marks.withLock { $0 } == [1, 3])
+    }
+
+    @Test func `relay rejects early muted and stale microphone audio`() throws {
+        let capture = WatchRelayInput()
+        let mic = Data(repeating: 21, count: 4800)
+        capture.setMuted(false)
+        capture.append(mic, samples: 0)
+        #expect(try capture.take(sessionID: "r") == nil)
+        capture.activate()
+        capture.append(mic, samples: 2400)
+        capture.setMuted(true)
+        capture.append(mic, samples: 4800)
+        let muted = try #require(try capture.take(sessionID: "r"))
+        #expect(muted.timestamp == 200)
+        #expect(Data(base64Encoded: muted.audioBase64) == Data(count: mic.count))
+        capture.setMuted(false)
+        capture.append(mic, samples: 7200)
+        capture.append(mic, samples: 9600)
+        let batch = try #require(try capture.take(sessionID: "r"))
+        #expect(batch.timestamp == 300)
+        #expect(Data(base64Encoded: batch.audioBase64) == mic + mic)
+        capture.append(mic, samples: 12000)
+        capture.finish()
+        capture.append(mic, samples: 14400)
+        #expect(try capture.take(sessionID: "r") == nil)
+    }
+
+    @Test func `relay upload recovers after 1.2 seconds and rejects more than two seconds`() throws {
+        let input = WatchRelayInput()
+        let packet = Data([0, 0x40]) + Data(count: 4798)
+        input.activate()
+        input.setMuted(false)
+
+        for index in 0..<12 {
+            input.append(packet, samples: UInt64(index * 2400))
+        }
+        let recovered = try #require(try input.take(sessionID: "r"))
+        #expect(recovered.timestamp == 0)
+        let expected = (0..<12).reduce(into: Data()) { data, _ in data.append(packet) }
+        #expect(Data(base64Encoded: recovered.audioBase64) == expected)
+
+        for index in 12..<32 {
+            input.append(packet, samples: UInt64(index * 2400))
+        }
+        let atLimit = try #require(try input.take(sessionID: "r"))
+        #expect(atLimit.timestamp == 1200)
+        #expect(Data(base64Encoded: atLimit.audioBase64)?.count == 96000)
+
+        for index in 32..<52 {
+            input.append(packet, samples: UInt64(index * 2400))
+        }
+        input.append(Data([0, 0x40]), samples: 52 * 2400)
+        #expect(throws: WatchRealtimeMediaFailure.self) { try input.take(sessionID: "r") }
+        input.finish()
+    }
+
+    @Test func `relay prefill plays jittered 20 millisecond packets without gaps`() throws {
+        try Self.withRelayBufferPlayback { fixture in
+            let arrivals = [0, 0, 20, 20, 160, 160, 160, 160, 180, 180, 180, 180, 320, 320, 320, 320]
+            let leadPacket = 11
+            let start = arrivals[leadPacket]
+            var nextPacket = 0
+
+            for time in stride(from: 0, through: start + arrivals.count * 20, by: 20) {
+                while nextPacket < arrivals.count, arrivals[nextPacket] == time {
+                    try fixture.schedule(Float(nextPacket + 1) / 32)
+                    if nextPacket < leadPacket {
+                        #expect(!fixture.playback.player.isPlaying)
+                    } else if nextPacket == leadPacket {
+                        #expect(fixture.playback.player.isPlaying)
+                    }
+                    nextPacket += 1
+                }
+                let index = (time - start) / 20
+                try fixture.expectRendered(index >= 0 && index < arrivals.count ? Float(index + 1) / 32 : 0)
+            }
+        }
+    }
+
+    @Test func `relay audio done immediately plays a short reply`() throws {
+        let queue = DispatchQueue(label: "ai.openclaw.watch.test.relay-two-replies")
+        let fixture = try RelayBufferPlayback(queue: queue)
+        defer {
+            queue.sync { fixture.playback.stop() }
+            fixture.engine.stop()
+        }
+        let played = DispatchSemaphore(value: 0)
+        try queue.sync {
+            try fixture.schedule(0.25)
+            try fixture.schedule(-0.25)
+            try #require(fixture.playback.mark { played.signal() })
+            #expect(!fixture.playback.player.isPlaying)
+            try fixture.expectRendered(0)
+
+            fixture.playback.finishOutput()
+            #expect(fixture.playback.player.isPlaying)
+            try fixture.expectRendered(0.25)
+            try fixture.expectRendered(-0.25)
+            try fixture.expectRendered(0)
+        }
+        try #require(played.wait(timeout: .now() + .seconds(2)) == .success)
+        try queue.sync {
+            try fixture.schedule(0.5)
+            fixture.playback.finishOutput()
+            try fixture.expectRendered(0.5)
+            try fixture.expectRendered(0)
+        }
+    }
+
+    @Test func `relay starts a short reply even without audio done`() async throws {
+        let queue = DispatchQueue(label: "ai.openclaw.watch.test.relay-timeout")
+        let fixture = try RelayBufferPlayback(queue: queue)
+        defer { queue.sync { fixture.playback.stop() }
+            fixture.engine.stop()
+        }
+        try queue.sync {
+            try fixture.schedule(0.25)
+            #expect(!fixture.playback.player.isPlaying)
+        }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(2)
+        while !queue.sync(execute: { fixture.playback.player.isPlaying }) {
+            try #require(clock.now < deadline)
+            try await clock.sleep(for: .milliseconds(10))
+        }
+        try queue.sync { try fixture.expectRendered(0.25) }
+    }
+
+    @Test func `relay overflow drains admitted PCM and clear cancels a stale failure`() throws {
+        let queue = DispatchQueue(label: "ai.openclaw.watch.test.relay-drain")
+        let fixture = try RelayBufferPlayback(queue: queue)
+        defer { queue.sync { fixture.playback.stop() }
+            fixture.engine.stop()
+        }
+        let drained = DispatchSemaphore(value: 0)
+        try queue.sync {
+            try fixture.schedule(0.25)
+            fixture.playback.drain { drained.signal() }
+            #expect(fixture.playback.player.isPlaying)
+            #expect(drained.wait(timeout: .now()) == .timedOut)
+            try fixture.expectRendered(0.25)
+            try fixture.expectRendered(0)
+        }
+        try #require(drained.wait(timeout: .now() + .seconds(2)) == .success)
+
+        try queue.sync {
+            try fixture.schedule(-0.25)
+            fixture.playback.drain { drained.signal() }
+            fixture.playback.clear()
+            try fixture.expectRendered(0)
+        }
+        #expect(queue.sync { drained.wait(timeout: .now()) } == .timedOut)
+    }
+
+    @Test func `relay clear during prefill drops stale audio and acknowledges its mark once`() throws {
+        try Self.withRelayBufferPlayback { fixture in
+            let acknowledgments = Mutex(0)
+            try fixture.schedule(0.25)
+            try #require(fixture.playback.mark { acknowledgments.withLock { $0 += 1 } })
+            #expect(!fixture.playback.player.isPlaying)
+            #expect(acknowledgments.withLock { $0 } == 0)
+
+            fixture.playback.clear()
+            fixture.playback.finishOutput()
+            #expect(!fixture.playback.player.isPlaying)
+            #expect(acknowledgments.withLock { $0 } == 1)
+            try fixture.expectRendered(0)
+
+            try fixture.schedule(-0.25)
+            #expect(!fixture.playback.player.isPlaying)
+            fixture.playback.finishOutput()
+            try fixture.expectRendered(-0.25)
+            try fixture.expectRendered(0)
+            #expect(acknowledgments.withLock { $0 } == 1)
+        }
+    }
+
+    private nonisolated static func withRelayBufferPlayback(
+        _ exercise: @Sendable (RelayBufferPlayback) throws -> Void) throws
+    {
+        let queue = DispatchQueue(label: "ai.openclaw.watch.test.relay-buffer")
+        try queue.sync {
+            let fixture = try RelayBufferPlayback(queue: queue)
+            defer {
+                fixture.playback.stop()
+                fixture.engine.stop()
+            }
+            try exercise(fixture)
+        }
+    }
+
+    private struct RelayBufferPlayback {
+        private static let packetFrames: AVAudioFrameCount = 480
+        let playback: WatchRelayPlayback
+        let engine = AVAudioEngine()
+        private let format: AVAudioFormat
+        private let rendered: AVAudioPCMBuffer
+
+        init(queue: DispatchQueue) throws {
+            self.playback = WatchRelayPlayback(queue: queue)
+            self.format = try WatchRelayPCMCodec().pcmFormat
+            self.rendered = try #require(AVAudioPCMBuffer(pcmFormat: self.format, frameCapacity: Self.packetFrames))
+            try self.engine.enableManualRenderingMode(
+                .offline,
+                format: self.format,
+                maximumFrameCount: Self.packetFrames)
+            self.engine.attach(self.playback.player)
+            self.engine.connect(self.playback.player, to: self.engine.mainMixerNode, format: self.format)
+            try self.engine.start()
+        }
+
+        func schedule(_ value: Float) throws {
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: Self.packetFrames))
+            buffer.frameLength = Self.packetFrames
+            let samples = try #require(buffer.floatChannelData)[0]
+            samples.update(repeating: value, count: Int(Self.packetFrames))
+            try #require(self.playback.schedule(buffer))
+        }
+
+        func expectRendered(_ value: Float, sourceLocation: SourceLocation = #_sourceLocation) throws {
+            try #require(self.engine.renderOffline(Self.packetFrames, to: self.rendered) == .success)
+            try #require(self.rendered.frameLength == Self.packetFrames)
+            let samples = try #require(rendered.floatChannelData)[0]
+            let frames = UnsafeBufferPointer(start: samples, count: Int(Self.packetFrames))
+            #expect(
+                frames.allSatisfy { abs($0 - value) < 0.0001 },
+                "Expected packet sample \(value)",
+                sourceLocation: sourceLocation)
+        }
+    }
+}

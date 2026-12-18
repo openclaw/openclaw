@@ -3,6 +3,8 @@ import SwiftUI
 struct WatchRealtimeCallView: View {
     @Environment(\.scenePhase) private var scenePhase
 
+    @State private var audioSettingFailed = false
+
     let directNode: WatchDirectNode
 
     private var controller: WatchRealtimeCallController {
@@ -57,12 +59,15 @@ struct WatchRealtimeCallView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     // Setup must remain visible above disabled Start on compact Watch displays.
-                    if self.directNode.voiceConnection != nil {
+                    if let connection = self.directNode.voiceConnection {
                         self.header
-
-                        TalkWaveformView(phase: self.waveformPhase)
-                            .frame(height: 40)
-                            .accessibilityHidden(true)
+                        if self.controller.hasCall {
+                            TalkWaveformView(phase: self.waveformPhase)
+                                .frame(height: 40)
+                                .accessibilityHidden(true)
+                        } else {
+                            self.audioSetting(for: connection)
+                        }
                     }
 
                     Text(self.statusText)
@@ -73,6 +78,10 @@ struct WatchRealtimeCallView: View {
                     if self.directNode.voiceConnection == nil {
                         self.setupGuidance
                     } else if self.controller.state == .idle {
+                        Text("Send call audio through your paired Gateway instead of directly to the voice provider.")
+                            .font(WatchClawType.body(size: 12))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Text("Keep OpenClaw on screen until connected. Tap End to finish.")
                             .font(WatchClawType.body(size: 12))
                             .foregroundStyle(.secondary)
@@ -114,6 +123,25 @@ struct WatchRealtimeCallView: View {
         .background(WatchClawStyle.background.ignoresSafeArea())
         .navigationTitle("Voice")
         .toolbar(.visible, for: .navigationBar)
+        .alert("Could not save audio setting", isPresented: self.$audioSettingFailed) {
+            Button("OK") {}
+        } message: {
+            Text("Check your Watch connection and try again. The previous setting is still in use.")
+        }
+    }
+
+    private func audioSetting(for connection: WatchVoiceConnection) -> some View {
+        Toggle(isOn: Binding(
+            get: { connection.useGatewayAudio },
+            set: { enabled in
+                self.audioSettingFailed = !self.directNode.setGatewayAudio(enabled, for: connection)
+            })) {
+                Text("Gateway audio")
+                    .font(WatchClawType.body(size: 13, weight: .semibold))
+            }
+            .accessibilityIdentifier("watch-voice-gateway-audio")
+                .accessibilityHint(
+                    "Send call audio through your paired Gateway instead of directly to the voice provider.")
     }
 
     private var header: some View {
@@ -121,6 +149,11 @@ struct WatchRealtimeCallView: View {
             Text("Talk on Watch")
                 .font(WatchClawType.title(size: 19))
                 .fixedSize(horizontal: false, vertical: true)
+            if self.controller.hasCall, self.directNode.voiceConnection?.useGatewayAudio == true {
+                Text("Audio via Gateway")
+                    .font(WatchClawType.captionSemiBold)
+                    .foregroundStyle(WatchClawStyle.accent)
+            }
             if let endpoint = self.directNode.endpointText {
                 Text(verbatim: endpoint)
                     .font(WatchClawType.caption2)

@@ -235,17 +235,20 @@ If delivery stalls, open **Settings → Accessories → Apple Watch → Message 
 
 ### Standalone voice
 
-Standalone voice requires Gateway-controlled WebRTC Talk, `operator.admin` on iPhone for setup, and a [secure Gateway URL reachable directly from the Watch](#optional-direct-apple-watch-node).
+Standalone voice requires realtime [Talk mode](/nodes/talk), `operator.admin` on iPhone for setup, and a [secure Gateway URL reachable directly from the Watch](#optional-direct-apple-watch-node).
 
-1. Configure realtime [Talk mode](/nodes/talk) with `webrtc` transport and a provider/authentication combination that supports `gateway-control-v1` and returns an ICE-lite answer with UDP candidates.
+1. Configure a realtime voice provider. For the default direct path, use WebRTC with `gateway-control-v1` and an ICE-lite answer with UDP candidates. For **Gateway audio**, use a provider that supports `gateway-relay` with 24 kHz mono PCM16 input and output.
 2. On iPhone, open **Settings → Accessories → Apple Watch → Connect Apple Watch**.
 3. Before the code expires, open **Talk on Watch** in OpenClaw and wait for **Ready to talk**.
-4. Tap **Start**. Choose an agent if prompted, allow microphone access, and keep OpenClaw onscreen until **Connected**.
-5. Use **Mute**, **Unmute**, or **End**.
+4. If you want your paired Gateway to handle microphone and reply audio, turn on **Gateway audio** before starting the call. Leave it off to exchange audio directly with the voice provider.
+5. Tap **Start**. Allow microphone access, choose an agent if prompted, and keep OpenClaw onscreen until **Connected**.
+6. Use **Mute**, **Unmute**, or **End**.
 
 After setup, choose **OpenClaw → Lobster** for a circular complication slot. Tap the complication to start **Talk on Watch** without tapping **Start** again.
 
-The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. WebRTC sends Opus directly between Watch and provider over UDP, without TURN or TCP fallback. OpenAI calls show **Call unavailable** at the 30-minute limit; tap **Try Again** for a new call.
+The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. By default, WebRTC sends Opus directly between Watch and provider over UDP, without TURN or TCP fallback. If UDP is unavailable, you can choose **Gateway audio** to send audio through the secure WebSocket connection to your Gateway instead. Only enable it for a Gateway you trust with call audio.
+
+The setting applies to **Start** and **Lobster** for this pairing. You can change it between calls. The Watch never switches paths automatically, and pairing again restores direct audio. OpenAI calls show **Call unavailable** at the 30-minute limit; tap **Try Again** for a new call.
 
 ## Optional direct Apple Watch node
 

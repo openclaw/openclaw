@@ -255,9 +255,14 @@ final class WatchRealtimeCallController {
         guard let sessionKey = attempt.call.sessionKey else { throw CancellationError() }
         self.state = .connectingVoice
         let voiceID = attempt.voiceSessionID
-        let subscription = await attempt.gateway.makeServerEventSubscription(bufferingNewest: 64) { event in
-            event.event == "talk.event" && event.payload?.dictionaryValue?["voiceSessionId"]?.stringValue == voiceID
-        }
+        let viaGateway = attempt.call.connection.useGatewayAudio
+        let subscription = await attempt.gateway
+            .makeServerEventSubscription(bufferingNewest: viaGateway ? 200 : 64) { event in
+                guard event.event == "talk.event", let data = event.payload?.dictionaryValue else { return false }
+                return viaGateway
+                    ? data["relaySessionId"]?.stringValue != nil
+                    : data["voiceSessionId"]?.stringValue == voiceID
+            }
         do {
             try self.checkCurrent(attempt)
         } catch {
@@ -265,12 +270,40 @@ final class WatchRealtimeCallController {
             throw error
         }
         attempt.subscription = subscription
+        if viaGateway {
+            let response = try await self.request(
+                "talk.session.create",
+                paramsJSON: Self.encode(WatchVoiceRelay.Create(sessionKey: sessionKey)),
+                attempt: attempt)
+            attempt.relay = try WatchVoiceRelay(response: response)
+        }
         attempt.talkTask = Task { [weak self, weak attempt] in
             for await frame in subscription.events {
                 guard let self, let attempt, self.attempt === attempt else { return }
                 self.handleTalkEvent(frame, attempt: attempt)
             }
+            guard let self, let attempt, self.attempt === attempt, !Task.isCancelled else { return }
+            self.fail(
+                WatchRealtimeMediaFailure(kind: .network, message: String(localized: "Gateway connection lost.")),
+                attempt: attempt)
         }
+        if !viaGateway {
+            try await self.connectWebRTC(attempt, sessionKey: sessionKey, voiceID: voiceID)
+        }
+        if self.state != .active {
+            attempt.deadlineTask = Task { [weak self, weak attempt] in
+                do { try await Task.sleep(for: .seconds(20)) } catch { return }
+                guard let self, let attempt, self.attempt === attempt, self.state != .active else { return }
+                self.fail(
+                    WatchRealtimeMediaFailure(
+                        kind: .network,
+                        message: String(localized: "Voice did not connect. Check your network and try again.")),
+                    attempt: attempt)
+            }
+        }
+    }
+
+    private func connectWebRTC(_ attempt: Attempt, sessionKey: String, voiceID: String) async throws {
         let params = TalkRealtimeClientCreateParams(
             sessionKey: sessionKey, voiceSessionId: voiceID, capabilities: ["gateway-control-v1"])
         let data = try await self.request("talk.client.create", paramsJSON: Self.encode(params), attempt: attempt)
@@ -296,15 +329,72 @@ final class WatchRealtimeCallController {
         try self.checkCurrent(attempt)
         attempt.answerApplied = true
         self.becomeActiveIfReady(attempt)
-        if self.state != .active {
-            attempt.deadlineTask = Task { [weak self, weak attempt] in
-                do { try await Task.sleep(for: .seconds(20)) } catch { return }
-                guard let self, let attempt, self.attempt === attempt, self.state != .active else { return }
-                self.fail(
-                    WatchRealtimeMediaFailure(
-                        kind: .network,
-                        message: String(localized: "Voice did not connect. Check your network and try again.")),
-                    attempt: attempt)
+    }
+
+    private func transmitInput(_ input: WatchRelayInput, sessionID: String, attempt: Attempt) {
+        input.activate()
+        attempt.uploadTask = Task { [weak self, weak attempt] in
+            do {
+                for await _ in input.signals {
+                    guard let self, let attempt, self.state == .active else { return }
+                    try self.checkCurrent(attempt)
+                    guard let frame = try input.take(sessionID: sessionID) else { continue }
+                    let data = try await self.request(
+                        "talk.session.appendAudio",
+                        paramsJSON: Self.encode(frame),
+                        attempt: attempt)
+                    guard try JSONDecoder().decode(TalkSessionOkResult.self, from: data).ok else {
+                        throw Self.unavailable(String(localized: "The Gateway rejected microphone audio."))
+                    }
+                }
+            } catch {
+                guard let self, let attempt, !Task.isCancelled else { return }
+                self.fail(error, attempt: attempt)
+            }
+        }
+    }
+
+    private func handleRelayTool(_ frame: EventFrame, sessionID: String, attempt: Attempt) {
+        guard let payload = frame.payload?.dictionaryValue, let key = attempt.call.sessionKey,
+              let route = attempt.route,
+              let call = RealtimeTalkRelayToolCall(payload: payload, sessionKey: key, relaySessionID: sessionID),
+              attempt.toolTasks[call.callID] == nil else { return }
+        attempt.toolTasks[call.callID] = Task { [weak self, weak attempt] in
+            guard let self, let attempt else { return }
+            defer { attempt.toolTasks[call.callID] = nil }
+            do {
+                try self.checkCurrent(attempt)
+                try await call.respond(subscribe: {
+                    let subscription = await attempt.gateway.makeServerEventSubscription {
+                        GatewayPush.event($0).isTerminalChatEvent
+                    }
+                    return (subscription.events, subscription)
+                }, request: { method, params in
+                    try self.checkCurrent(attempt)
+                    let data = try await attempt.gateway.request(
+                        method: method, params: params, timeoutMs: 30000, ifCurrentRoute: route)
+                    try self.checkCurrent(attempt)
+                    return data
+                })
+            } catch {
+                guard !Task.isCancelled, self.attempt === attempt else { return }
+                self.errorText = String(localized: "Voice encountered an error. Try speaking again.")
+            }
+        }
+    }
+
+    private func acknowledge(_ name: String, sessionID: String, attempt: Attempt) {
+        attempt.media.markRelayAudio { [weak self, weak attempt] in
+            Task { @MainActor in
+                guard let self, let attempt, self.attempt === attempt, self.state == .active else { return }
+                do {
+                    _ = try await self.request(
+                        "talk.session.acknowledgeMark",
+                        paramsJSON: Self.encode(["sessionId": sessionID, "markName": name]),
+                        attempt: attempt)
+                } catch {
+                    self.fail(error, attempt: attempt)
+                }
             }
         }
     }
@@ -360,6 +450,31 @@ final class WatchRealtimeCallController {
     private func handleTalkEvent(_ frame: EventFrame, attempt: Attempt) {
         do {
             try self.checkCurrent(attempt)
+            if let sessionID = attempt.relay?.sessionID {
+                guard let event = try attempt.relay?.accept(frame) else { return }
+                switch event {
+                case .ready: return self.becomeActiveIfReady(attempt)
+                case let .audio(bytes): return attempt.media.acceptRelayAudio(bytes)
+                case .audioDone: return attempt.media.finishRelayOutput()
+                case .clear: return attempt.media.clearRelayAudio()
+                case let .mark(name): return self.acknowledge(name, sessionID: sessionID, attempt: attempt)
+                case .toolCall: return self.handleRelayTool(frame, sessionID: sessionID, attempt: attempt)
+                case let .toolCallCancelled(id):
+                    attempt.toolTasks[id]?.cancel()
+                    return
+                case .transcript: break
+                case .error:
+                    guard self.state == .active else {
+                        throw Self.unavailable(String(localized: "Could not start Gateway audio."))
+                    }
+                    self.errorText = String(localized: "Voice encountered an error. Try speaking again.")
+                    return
+                case .close:
+                    throw WatchRealtimeMediaFailure(
+                        kind: .sessionEnded,
+                        message: String(localized: "The voice call ended. Start a new call to continue."))
+                }
+            }
             guard try attempt.talkEvents.accept(frame) else { return }
             self.errorText = attempt.talkEvents.errorText
             self.latestUserTranscript = attempt.talkEvents.latestUserTranscript
@@ -371,15 +486,21 @@ final class WatchRealtimeCallController {
     }
 
     private func becomeActiveIfReady(_ attempt: Attempt) {
-        guard self.attempt === attempt, attempt.answerApplied, attempt.mediaConnected,
-              attempt.talkEvents.controlReady else { return }
+        guard self.attempt === attempt, self.state == .connectingVoice else { return }
+        if attempt.call.connection.useGatewayAudio {
+            guard attempt.relay?.ready == true else { return }
+        } else {
+            guard attempt.answerApplied, attempt.mediaConnected, attempt.talkEvents.controlReady else { return }
+        }
         do { try self.checkCurrent(attempt) } catch { self.fail(error, attempt: attempt)
             return
         }
-        guard self.state != .active else { return }
         attempt.deadlineTask?.cancel()
         attempt.call.wasActive = true
         self.state = .active
+        if let relay = attempt.relay, let input = attempt.media.relayInput {
+            self.transmitInput(input, sessionID: relay.sessionID, attempt: attempt)
+        }
         attempt.media.setMuted(self.isMuted)
         attempt.meterTask = Task { [weak self, weak attempt] in
             while !Task.isCancelled {
@@ -423,6 +544,10 @@ final class WatchRealtimeCallController {
         old.startupTask?.cancel()
         old.eventTask?.cancel()
         old.talkTask?.cancel()
+        old.uploadTask?.cancel()
+        for task in old.toolTasks.values {
+            task.cancel()
+        }
         old.deadlineTask?.cancel()
         old.meterTask?.cancel()
         old.continuation.finish()
@@ -432,10 +557,18 @@ final class WatchRealtimeCallController {
         self.cleanupTask = Task {
             await previous?.value
             async let audioStopped: Void = old.media.stop()
-            if old.created, let sessionKey = old.call.sessionKey, let route = old.route,
-               let params = try? Self.encode(TalkClientCloseParams(
-                   sessionkey: sessionKey,
-                   voicesessionid: old.voiceSessionID))
+            if let relay = old.relay, let route = old.route,
+               let params = try? Self.encode(["sessionId": relay.sessionID, "disposition": "detach"])
+            {
+                _ = try? await old.gateway.request(
+                    method: "talk.session.close",
+                    paramsJSON: params,
+                    timeoutSeconds: 5,
+                    ifCurrentRoute: route)
+            } else if old.created, let sessionKey = old.call.sessionKey, let route = old.route,
+                      let params = try? Self.encode(TalkClientCloseParams(
+                          sessionkey: sessionKey,
+                          voicesessionid: old.voiceSessionID))
             {
                 _ = try? await old.gateway.request(
                     method: "talk.client.close",
@@ -450,6 +583,7 @@ final class WatchRealtimeCallController {
             await old.startupTask?.value
             await old.eventTask?.value
             await old.talkTask?.value
+            await old.uploadTask?.value
             await old.deadlineTask?.value
             await old.meterTask?.value
         }
@@ -533,6 +667,9 @@ extension WatchRealtimeCallController {
         var startupTask: Task<Void, Never>?
         var eventTask: Task<Void, Never>?
         var talkTask: Task<Void, Never>?
+        var uploadTask: Task<Void, Never>?
+        var relay: WatchVoiceRelay?
+        var toolTasks: [String: Task<Void, Never>] = [:]
         var deadlineTask: Task<Void, Never>?
         var meterTask: Task<Void, Never>?
         var created = false
@@ -545,13 +682,16 @@ extension WatchRealtimeCallController {
             let (events, continuation) = AsyncStream<Event>.makeStream(bufferingPolicy: .bufferingNewest(8))
             self.events = events
             self.continuation = continuation
-            self.media = WatchRealtimeMediaSession { [level = self.level] event in
-                switch event {
-                case .connected: continuation.yield(.mediaConnected)
-                case let .ended(error): continuation.yield(.ended(error))
-                case let .inputLevel(value): level.value.withLock { $0 = value }
+            self
+                .media = WatchRealtimeMediaSession(useGatewayAudio: call.connection
+                    .useGatewayAudio)
+                { [level = self.level] event in
+                    switch event {
+                    case .connected: continuation.yield(.mediaConnected)
+                    case let .ended(error): continuation.yield(.ended(error))
+                    case let .inputLevel(value): level.value.withLock { $0 = value }
+                    }
                 }
-            }
         }
     }
 

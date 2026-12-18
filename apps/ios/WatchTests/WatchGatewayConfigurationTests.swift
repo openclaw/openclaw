@@ -57,6 +57,27 @@ struct WatchGatewayConfigurationTests {
             == ["wss://watch.example.invalid:8443/team-a", "wss://backup.example.invalid/team-b"])
     }
 
+    @Test func `gateway audio is opt-in for one pairing, not for a host`() throws {
+        let link = try #require(GatewayConnectDeepLink.fromSetupCode(
+            #"{"url":"wss://watch.example.invalid","bootstrapToken":"one-time-setup"}"#))
+        let setup = try #require(WatchGatewayConfiguration(setupLink: link, sentAtMs: 1))
+        let legacy = try JSONEncoder().encode(setup.withoutBootstrapToken())
+        #expect(!String(decoding: legacy, as: UTF8.self).contains("useGatewayAudio"))
+        var paired = try JSONDecoder().decode(WatchGatewayConfiguration.self, from: legacy)
+        let direct = paired.voiceConnection
+        #expect(!direct.useGatewayAudio)
+        paired.useGatewayAudio = true
+        let restored = try JSONDecoder().decode(WatchGatewayConfiguration.self, from: JSONEncoder().encode(paired))
+        #expect(restored.voiceConnection.useGatewayAudio)
+        #expect(restored.voiceConnection != direct)
+        #expect(restored.link.bootstrapToken == nil)
+        #expect(restored.voiceConnection.websocketURLs == direct.websocketURLs)
+        let replacement = try #require(WatchGatewayConfiguration(setupLink: link, sentAtMs: 2))
+        #expect(!replacement.withoutBootstrapToken().voiceConnection.useGatewayAudio)
+        paired.useGatewayAudio = false
+        #expect(paired.voiceConnection == direct)
+    }
+
     @Test func `voice connection ownership keeps exact gateway bytes and pairing generation`() {
         let owner = WatchVoiceConnection(gatewayID: "gateway-e\u{301}", websocketURLs: [], setupSentAtMs: 1)
         #expect(owner != WatchVoiceConnection(gatewayID: "gateway-\u{E9}", websocketURLs: [], setupSentAtMs: 1))

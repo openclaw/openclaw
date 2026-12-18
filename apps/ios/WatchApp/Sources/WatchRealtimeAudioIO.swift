@@ -10,24 +10,32 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
         var muted = false
         var pending = 0
         var pendingPlayback = 0
+        var pendingPlaybackBytes = 0
+        var outputOverloaded = false
+        var muteGeneration: UInt64 = 0
     }
 
     private struct CapturedAudio: Sendable {
         let format: AudioStreamBasicDescription
         let frames: AVAudioFrameCount
         let buffers: [Data]
+        let muteGeneration: UInt64
     }
 
     private static let lease = Mutex<UUID?>(nil)
     private let id = UUID()
-    private let queue = DispatchQueue(label: "ai.openclaw.watch.realtime.audio", qos: .userInitiated)
-    private let gate = Mutex(AudioGate())
+    private let queue: DispatchQueue
+    private let relayPlayback: WatchRelayPlayback?
+    private let markQueue = DispatchQueue(label: "ai.openclaw.watch.realtime.audio.marks")
+    private let gate: Mutex<AudioGate>
     private var onPacket: (@Sendable (Data, UInt64) -> Void)?
     private let onLevel: @Sendable (Float) -> Void
     private var onFailure: (@Sendable (String) -> Void)?
     private let engine = AVAudioEngine()
-    private let player = AVAudioPlayerNode()
+    private let player: AVAudioPlayerNode
     private var codec: WatchOpusCodec?
+    private var relayCodec: WatchRelayPCMCodec?
+    private var outputOverflowPending = false
     private var resampler: AVAudioConverter?
     private var frame: AVAudioPCMBuffer?
     private var frameOffset = 0
@@ -42,7 +50,13 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     private var running = false
     private var hasTap = false
 
-    init(onLevel: @escaping @Sendable (Float) -> Void) {
+    init(useGatewayAudio: Bool = false, onLevel: @escaping @Sendable (Float) -> Void) {
+        let queue = DispatchQueue(label: "ai.openclaw.watch.realtime.audio", qos: .userInitiated)
+        let player = AVAudioPlayerNode()
+        self.queue = queue
+        self.player = player
+        self.relayPlayback = useGatewayAudio ? WatchRelayPlayback(queue: queue, player: player) : nil
+        self.gate = Mutex(AudioGate(muted: useGatewayAudio))
         self.onLevel = onLevel
     }
 
@@ -72,9 +86,17 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     }
 
     func setMuted(_ muted: Bool) {
-        self.gate.withLock { $0.muted = muted }
-        self.queue.async {
-            if self.running { self.engine.inputNode.isVoiceProcessingInputMuted = muted }
+        self.gate.withLock { state in
+            let changed = state.muted != muted
+            state.muted = muted
+            if changed { state.muteGeneration &+= 1 }
+            self.queue.async {
+                if changed, self.relayPlayback != nil {
+                    self.frameOffset = 0
+                    self.resampler?.reset()
+                }
+                if self.running { self.engine.inputNode.isVoiceProcessingInputMuted = muted }
+            }
         }
     }
 
@@ -110,6 +132,88 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
                     if !self.player.isPlaying { self.player.play() }
                 }
             } catch { self.fail(error.localizedDescription) }
+        }
+    }
+
+    func playRelay(_ packet: Data) {
+        guard let playback = self.relayPlayback, !packet.isEmpty else { return }
+        self.gate.withLock { state in
+            guard !state.stopped else { return }
+            let byteLimit = Int(WatchRelayPlayback.frameLimit) * 2
+            guard packet.count <= byteLimit - state.pendingPlaybackBytes,
+                  state.pendingPlayback < WatchRelayPlayback.bufferLimit
+            else {
+                if !state.outputOverloaded {
+                    state.outputOverloaded = true
+                    self.queue.async { self.drainOutputAfterOverflow() }
+                }
+                return
+            }
+            state.pendingPlayback += 1
+            state.pendingPlaybackBytes += packet.count
+            self.queue.async {
+                defer {
+                    self.gate.withLock {
+                        $0.pendingPlayback -= 1
+                        $0.pendingPlaybackBytes -= packet.count
+                    }
+                }
+                guard self.running, !self.outputOverflowPending, !self.gate.withLock({ $0.stopped }),
+                      let codec = self.relayCodec else { return }
+                do {
+                    guard let pcm = try codec.decode(packet) else { return }
+                    let admitted = self.gate.withLock { $0.stopped || playback.schedule(pcm) }
+                    if !admitted { self.drainOutputAfterOverflow() }
+                } catch { self.fail(error.localizedDescription) }
+            }
+        }
+    }
+
+    func finishOutput() {
+        self.queue.async {
+            guard self.running, !self.gate.withLock({ $0.stopped }) else { return }
+            self.relayCodec?.clear()
+            self.relayPlayback?.finishOutput()
+        }
+    }
+
+    func clearOutput() {
+        self.queue.async {
+            guard self.running, !self.gate.withLock({ $0.stopped }) else { return }
+            self.resetRelayOutput()
+        }
+    }
+
+    private func resetRelayOutput() {
+        self.relayCodec?.clear()
+        self.relayPlayback?.clear()
+        self.gate.withLock { $0.outputOverloaded = false }
+        self.outputOverflowPending = false
+    }
+
+    func markOutput(_ acknowledge: @escaping @Sendable () -> Void) {
+        self.queue.async { [self] in
+            guard self.running, !self.outputOverflowPending, !self.gate.withLock({ $0.stopped }) else { return }
+            guard let playback = self.relayPlayback else { return }
+            if !playback.mark({ [weak self] in
+                guard let self else { return }
+                self.markQueue.async { [weak self] in
+                    guard let self, !self.gate.withLock({ $0.stopped }) else { return }
+                    acknowledge()
+                }
+            }) {
+                self.drainOutputAfterOverflow()
+            }
+        }
+    }
+
+    private func drainOutputAfterOverflow() {
+        guard self.running, !self.gate.withLock({ $0.stopped }), !self.outputOverflowPending,
+              let playback = self.relayPlayback else { return }
+        self.outputOverflowPending = true
+        playback.drain { [weak self] in
+            guard let self, self.running, !self.gate.withLock({ $0.stopped }) else { return }
+            self.onFailure?(String(localized: "Realtime audio playback fell behind."))
         }
     }
 
@@ -152,7 +256,11 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
         self.onFailure = onFailure
         self.startContinuation = continuation
         do {
-            self.codec = try WatchOpusCodec()
+            if self.relayPlayback != nil {
+                self.relayCodec = try WatchRelayPCMCodec()
+            } else {
+                self.codec = try WatchOpusCodec()
+            }
             self.engine.attach(self.player)
             #if os(watchOS)
             let session = AVAudioSession.sharedInstance()
@@ -160,7 +268,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
             // async activation must finish before any low-level Watch networking begins.
             try session.setCategory(.playAndRecord, mode: .voiceChat, policy: .default, options: [])
             self.activating = true
-            session.activate(options: []) { activated, error in
+            session.activate(options: []) { @Sendable activated, error in
                 self.queue.async {
                     self.activating = false
                     if self.gate.withLock({ $0.stopped }) { self.finishStopIfPossible()
@@ -193,15 +301,15 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
     }
 
     private func configureGraph() throws {
-        self.stopGraph()
-        guard let codec = self.codec
+        self.stopGraph(clearingOutput: self.running)
+        guard let pcmFormat = self.relayCodec?.pcmFormat ?? self.codec?.pcmFormat
         else { throw WatchRealtimeMediaError.unavailable(String(localized: "Voice audio is not ready.")) }
         let input = self.engine.inputNode
         try input.setVoiceProcessingEnabled(true)
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
-              let resampler = AVAudioConverter(from: format, to: codec.pcmFormat),
-              let frame = AVAudioPCMBuffer(pcmFormat: codec.pcmFormat, frameCapacity: WatchOpusCodec.frameCount)
+              let resampler = AVAudioConverter(from: format, to: pcmFormat),
+              let frame = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: self.captureFrameCount)
         else {
             throw WatchRealtimeMediaError.unavailable(String(localized: "The current audio route has no microphone."))
         }
@@ -210,7 +318,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
         self.frame = frame
         self.frameOffset = 0
         self.engine.disconnectNodeOutput(self.player)
-        self.engine.connect(self.player, to: self.engine.mainMixerNode, format: codec.pcmFormat)
+        self.engine.connect(self.player, to: self.engine.mainMixerNode, format: pcmFormat)
         input.isVoiceProcessingInputMuted = self.gate.withLock { $0.muted }
         // AVAudioNode supports 100–400 ms tap buffers, independent of the 20 ms wire frames.
         input
@@ -218,7 +326,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
                 onBus: 0,
                 bufferSize: AVAudioFrameCount(format.sampleRate / 10),
                 format: format)
-            { [weak self] buffer, _ in
+            { @Sendable [weak self] buffer, _ in
                 self?.capture(buffer)
             }
         self.hasTap = true
@@ -227,28 +335,39 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
         self.running = true
     }
 
-    private func stopGraph() {
+    private func stopGraph(clearingOutput: Bool = false) {
         self.running = false
         if self.hasTap { self.engine.inputNode.removeTap(onBus: 0)
             self.hasTap = false
         }
-        self.clearPlayback()
+        if let playback = self.relayPlayback {
+            if clearingOutput {
+                self.resetRelayOutput()
+            } else {
+                self.relayCodec?.clear()
+                playback.stop()
+            }
+        } else {
+            self.clearPlayback()
+        }
         self.engine.stop()
     }
 
     private func capture(_ buffer: AVAudioPCMBuffer) {
-        guard self.gate.withLock({ state in
-            guard !state.stopped, state.pending < 3 else { return false }
+        guard let captureState = self.gate.withLock({ state -> (generation: UInt64, silenced: Bool)? in
+            guard !state.stopped, state.pending < 3 else { return nil }
             state.pending += 1
-            return true
+            return (state.muteGeneration, self.relayPlayback != nil && state.muted)
         }) else { return }
         let source = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: buffer.audioBufferList))
         let copy = CapturedAudio(
             format: buffer.format.streamDescription.pointee,
             frames: buffer.frameLength,
             buffers: source.map { chunk in
-                chunk.mData.map { Data(bytes: $0, count: Int(chunk.mDataByteSize)) } ?? Data()
-            })
+                if captureState.silenced { return Data(count: Int(chunk.mDataByteSize)) }
+                return chunk.mData.map { Data(bytes: $0, count: Int(chunk.mDataByteSize)) } ?? Data()
+            },
+            muteGeneration: captureState.generation)
         self.queue.async {
             defer { self.gate.withLock { $0.pending -= 1 } }
             guard self.running, !self.gate.withLock({ $0.stopped }) else { return }
@@ -260,7 +379,13 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
         }
     }
 
+    private var captureFrameCount: AVAudioFrameCount {
+        self.relayPlayback == nil ? WatchOpusCodec.frameCount : WatchRelayPCMCodec.frameCount
+    }
+
     private func encode(_ captured: CapturedAudio) throws {
+        if self.relayPlayback != nil,
+           !self.gate.withLock({ $0.muteGeneration == captured.muteGeneration }) { return }
         var description = captured.format
         guard let format = AVAudioFormat(streamDescription: &description),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: captured.frames)
@@ -275,31 +400,45 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
                 to: bytes.assumingMemoryBound(to: UInt8.self),
                 count: captured.buffers[index].count)
         }
-        guard let resampler = self.resampler, let codec = self.codec, let frame = self.frame,
-              buffer.format == resampler.inputFormat else { return }
-        let capacity =
-            AVAudioFrameCount(ceil(Double(buffer.frameLength) * WatchOpusCodec.sampleRate / buffer.format.sampleRate)) +
-            960
-        guard let output = AVAudioPCMBuffer(pcmFormat: codec.pcmFormat, frameCapacity: capacity) else { return }
-        _ = try resampler.convert(buffer, to: output)
+        guard let resampler = self.resampler, let frame = self.frame, buffer.format == resampler.inputFormat
+        else { return }
+        let frameCount = self.captureFrameCount
+        let capacity = AVAudioFrameCount(ceil(
+            Double(buffer.frameLength) * frame.format.sampleRate / buffer.format.sampleRate)) + frameCount
+        guard let output = AVAudioPCMBuffer(pcmFormat: frame.format, frameCapacity: capacity),
+              try resampler.convert(buffer, to: output) != .error,
+              let source = output.floatChannelData?[0], let target = frame.floatChannelData?[0]
+        else { return }
         for index in 0..<Int(output.frameLength) {
-            frame.floatChannelData![0][self.frameOffset] = output.floatChannelData![0][index]
+            target[self.frameOffset] = source[index]
             self.frameOffset += 1
-            guard self.frameOffset == Int(WatchOpusCodec.frameCount) else { continue }
-            frame.frameLength = WatchOpusCodec.frameCount
-            if self.gate.withLock({ $0.muted }) {
-                frame.floatChannelData![0].initialize(repeating: 0, count: self.frameOffset)
+            guard self.frameOffset == Int(frameCount) else { continue }
+            frame.frameLength = frameCount
+            if let relayCodec = self.relayCodec {
+                let sent = self.gate.withLock { state in
+                    guard !state.stopped, state.muteGeneration == captured.muteGeneration else { return false }
+                    if state.muted { target.update(repeating: 0, count: Int(frameCount)) }
+                    let packet = relayCodec.encode(UnsafeBufferPointer(start: target, count: Int(frameCount)))
+                    self.onPacket?(packet, self.timestamp)
+                    return true
+                }
+                guard sent else {
+                    self.frameOffset = 0
+                    return
+                }
+            } else if let codec = self.codec {
+                if self.gate.withLock({ $0.muted }) { target.update(repeating: 0, count: Int(frameCount)) }
+                if let packet = try codec.encode(frame) { self.onPacket?(packet, self.timestamp) }
             }
-            if let packet = try codec.encode(frame) { self.onPacket?(packet, self.timestamp) }
-            if self.timestamp % 4800 == 0 {
+            if self.relayCodec != nil || self.timestamp % 4800 == 0 {
                 var energy: Float = 0
                 for sample in 0..<self.frameOffset {
-                    let value = frame.floatChannelData![0][sample]
+                    let value = target[sample]
                     energy += value * value
                 }
                 self.onLevel(min(1, sqrt(energy / Float(self.frameOffset)) * 4))
             }
-            self.timestamp += UInt64(WatchOpusCodec.frameCount)
+            self.timestamp += UInt64(frameCount)
             self.frameOffset = 0
         }
     }
@@ -374,6 +513,7 @@ final class WatchRealtimeAudioIO: @unchecked Sendable {
             self.ownsLease = false
         }
         self.codec = nil
+        self.relayCodec = nil
         self.resampler = nil
         self.frame = nil
         self.onPacket = nil

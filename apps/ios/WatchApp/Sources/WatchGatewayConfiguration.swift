@@ -6,10 +6,13 @@ struct WatchVoiceConnection: Sendable, Equatable {
     let websocketURLs: [URL]
     let setupSentAtMs: Int64?
 
+    var useGatewayAudio = false
+
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.gatewayID.utf8.elementsEqual(rhs.gatewayID.utf8)
             && lhs.websocketURLs == rhs.websocketURLs
             && lhs.setupSentAtMs == rhs.setupSentAtMs
+            && lhs.useGatewayAudio == rhs.useGatewayAudio
     }
 }
 
@@ -17,6 +20,8 @@ struct WatchGatewayConfiguration: Codable {
     var link: GatewayConnectDeepLink
     let gatewayID: String
     let setupSentAtMs: Int64?
+
+    var useGatewayAudio: Bool?
 
     init?(setupLink: GatewayConnectDeepLink, sentAtMs: Int64) {
         guard setupLink.isValidEndpoint,
@@ -49,7 +54,8 @@ struct WatchGatewayConfiguration: Codable {
         WatchVoiceConnection(
             gatewayID: self.gatewayID,
             websocketURLs: self.link.connectionEndpoints.filter(\.tls).compactMap(\.websocketURL),
-            setupSentAtMs: self.setupSentAtMs)
+            setupSentAtMs: self.setupSentAtMs,
+            useGatewayAudio: self.useGatewayAudio == true)
     }
 
     func withoutBootstrapToken() -> Self {
