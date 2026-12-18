@@ -50,7 +50,7 @@ it("keeps roots, options, and input inventories separate across a config-reading
   }
 });
 
-it("keeps test-only ambient augmentation out of declaration roots but in test graphs", () => {
+it("keeps test-only inputs out of declaration roots but in test graphs", () => {
   const root = fs.realpathSync.native(roots.make("native-declaration-production-roots-"));
   const testConfigs = [
     "test/tsconfig/tsconfig.test.json",
@@ -76,6 +76,10 @@ it("keeps test-only ambient augmentation out of declaration roots but in test gr
   const productionAmbient = "src/types/production.d.ts";
   const testAmbient = "src/config/sessions/session-entry.test-compat.d.ts";
   const packageAmbient = "packages/example/src/ambient.d.ts";
+  const transportTestSupport =
+    "packages/ai/src/transports/openai-completions-suite.test-support.ts";
+  const transportSource = "packages/ai/src/transports/openai-completions-stream.ts";
+  const sdkTestHelpers = "src/plugin-sdk/test-helpers.ts";
   const unrelatedAmbient = [
     "src/types/agent-sessions.d.ts",
     "ui/src/types/solid-elements.d.ts",
@@ -95,6 +99,9 @@ it("keeps test-only ambient augmentation out of declaration roots but in test gr
     "packages/example/src/index.ts",
     "src/plugin-sdk/index.ts",
     "extensions/browser/src/index.ts",
+    transportTestSupport,
+    transportSource,
+    sdkTestHelpers,
   ]) {
     writeNativeFixtureFile(root, file, "export const value = 1;");
   }
@@ -106,8 +113,16 @@ it("keeps test-only ambient augmentation out of declaration roots but in test gr
   expect(production).toContain(productionAmbient);
   expect(production).toEqual(expect.arrayContaining(unrelatedAmbient));
   expect(configuredRoots("tsconfig.packages.json").toSorted()).toEqual(
-    [packageAmbient, "packages/example/src/index.ts"].toSorted(),
+    [
+      packageAmbient,
+      "packages/example/src/index.ts",
+      transportTestSupport,
+      transportSource,
+    ].toSorted(),
   );
+  const sdkRoots = configuredRoots("packages/plugin-sdk/tsconfig.json");
+  expect(sdkRoots).not.toContain(transportTestSupport);
+  expect(sdkRoots).toEqual(expect.arrayContaining([transportSource, sdkTestHelpers]));
   for (const config of productionConfigs) {
     expect(configuredRoots(config), config).not.toContain(testAmbient);
   }

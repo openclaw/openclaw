@@ -34,6 +34,7 @@
     "node_modules",
     "dist",
     "../../packages/**/*.test.ts",
+    "../../packages/ai/src/transports/openai-completions-suite.test-support.ts",
     "../../src/**/*.test.ts",
     "../../src/plugin-sdk/AGENTS.md",
     "../../src/plugin-sdk/CLAUDE.md"
