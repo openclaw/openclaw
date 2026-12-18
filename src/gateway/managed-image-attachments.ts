@@ -31,7 +31,11 @@ import {
 } from "../media/playback-transcode.js";
 import { MEDIA_MAX_BYTES, saveMediaBuffer } from "../media/store.js";
 import { unlinkIfExists } from "../media/temp-files.js";
-import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import {
+  isIncognitoSessionKey,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
 import { readAssistantDisplayContent } from "../shared/assistant-display-content.js";
 import {
   captureChannelReadScope,
@@ -628,7 +632,11 @@ async function readManagedOutgoingAttachmentIndex(
     }
   };
   try {
-    if (scheduled && requestedIds.length <= SOURCE_PAGE_MAX_MESSAGES) {
+    if (
+      scheduled &&
+      requestedIds.length <= SOURCE_PAGE_MAX_MESSAGES &&
+      !isIncognitoSessionKey(scope.sessionKey)
+    ) {
       const candidates = await readSessionMessagesWithSourceAsync(scope, {
         mode: "probe-active-ids",
         messageIds: requestedIds,
