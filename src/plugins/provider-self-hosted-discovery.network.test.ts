@@ -1,4 +1,5 @@
 import type { LookupAddress } from "node:dns";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:https";
 import tls from "node:tls";
 import { Agent, EnvHttpProxyAgent, ProxyAgent } from "undici";
@@ -131,27 +132,40 @@ function infer(allowPrivateNetwork?: boolean) {
 }
 
 it("checks IPv4 when a single-label server resolves only to unscoped link-local IPv6", async () => {
-  const baseUrl = "https://inference/v1";
-  const fetch = stubFetch();
-  const linkLocal = [{ address: "fe80::1", family: 6 }];
-  lookupMock
-    .mockResolvedValueOnce(linkLocal)
-    .mockResolvedValueOnce([{ address: "10.0.0.2", family: 4 }]);
-  expect(await discover({ baseUrl, discoverRuntimeContext: false })).toMatchObject({
-    kind: "success",
-    modelIds: ["local-model"],
+  vi.stubEnv("NO_PROXY", "*");
+  vi.stubEnv("no_proxy", "*");
+  const requests: string[] = [];
+  const server = createHttpServer((request, response) => {
+    requests.push(request.url ?? "");
+    respondJson(response, { data: [{ id: "local-model" }] });
   });
-  expect(lookupMock).toHaveBeenLastCalledWith("inference", { all: true, family: 4 });
+  const origin = await listenLoopback(server);
+  const baseUrl = origin.replace("127.0.0.1", "inference") + "/v1";
+  try {
+    const linkLocal = [{ address: "fe80::1", family: 6 }];
+    lookupMock
+      .mockResolvedValueOnce(linkLocal)
+      .mockResolvedValueOnce([{ address: "127.0.0.1", family: 4 }]);
+    expect(
+      await discover({ baseUrl, allowPrivateNetwork: true, discoverRuntimeContext: false }),
+    ).toMatchObject({
+      kind: "success",
+      modelIds: ["local-model"],
+    });
+    expect(lookupMock).toHaveBeenLastCalledWith("inference", { all: true, family: 4 });
 
-  lookupMock
-    .mockResolvedValueOnce(linkLocal)
-    .mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
-  const send = buildGuardedModelFetch({ ...model, baseUrl });
-  await expect(send(baseUrl + "/chat/completions")).rejects.toThrow(
-    /private\/internal\/special-use/,
-  );
-  expect(lookupMock).toHaveBeenCalledTimes(4);
-  expect(fetch).toHaveBeenCalledOnce();
+    lookupMock
+      .mockResolvedValueOnce(linkLocal)
+      .mockResolvedValueOnce([{ address: "169.254.169.254", family: 4 }]);
+    const send = buildGuardedModelFetch({ ...model, baseUrl });
+    await expect(send(baseUrl + "/chat/completions")).rejects.toThrow(
+      /private\/internal\/special-use/,
+    );
+    expect(lookupMock).toHaveBeenCalledTimes(4);
+    expect(requests).toEqual(["/v1/models"]);
+  } finally {
+    await closeHttpServer(server);
+  }
 });
 
 it("keeps the default trust store when a provider also resolves to a public address", async () => {
