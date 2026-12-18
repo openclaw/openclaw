@@ -8,6 +8,7 @@ import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveGitHubPublicationFailure } from "./github-publication-failure.js";
 import { captureGitHubPublicationWorkspaceSnapshot } from "./github-publication-git-transport.js";
+import type { GitHubPublicationTarget } from "./github-publication-publish.js";
 
 const github = vi.hoisted(() => ({
   bare: "",
@@ -140,7 +141,7 @@ async function withPublication(
       updateTargetDigest?: string,
     ) => ReturnType<typeof publishGitHubWorktree>;
     remoteHead: () => string;
-    assertPullRequestReuse: ReturnType<typeof vi.fn>;
+    target: GitHubPublicationTarget;
   }) => Promise<void>,
   fork = false,
 ) {
@@ -175,7 +176,14 @@ async function withPublication(
         headRepository: "publisher/openclaw",
       });
     }
-    const assertPullRequestReuse = vi.fn(async () => {});
+    const target: GitHubPublicationTarget = {
+      pushRepository: fork ? "publisher/openclaw" : "openclaw/openclaw",
+      repository: "openclaw/openclaw",
+      branch: BRANCH,
+      baseBranch: "main",
+      pushOwner: fork ? "publisher" : "openclaw",
+      githubHost: "github.com",
+    };
     const publish = (
       lastPublishedHead?: string | null,
       confirmed?: { sourceHeadCommit: string; workspaceTree: string },
@@ -202,22 +210,14 @@ async function withPublication(
           account: { accountId: 42, login: "publisher", avatarUrl: null },
           env: { GH_TOKEN: "synthetic-publication-token" },
         },
-        target: {
-          pushRepository: "openclaw/openclaw",
-          repository: "openclaw/openclaw",
-          branch: BRANCH,
-          baseBranch: "main",
-          pushOwner: "openclaw",
-          githubHost: "github.com",
-        },
+        target,
         lastPublishedHead,
         confirmed,
         updateTargetDigest,
         assertWorkflowChangesAllowed: () => {},
-        assertPullRequestReuse,
       });
     const remoteHead = () => git(github.fork || github.bare, "rev-parse", `refs/heads/${BRANCH}`);
-    await run({ cwd, publish, remoteHead, assertPullRequestReuse });
+    await run({ cwd, publish, remoteHead, target });
   });
 }
 
@@ -238,7 +238,7 @@ it("commits the remaining change, pushes HEAD to the session branch and opens on
 });
 
 it.each([false, true])(
-  "keeps a named update local when the PR is no longer open (fork=%s)",
+  "keeps a named update local without a resolved PR (fork=%s)",
   async (fork) => {
     await withPublication(async ({ cwd, publish, remoteHead }) => {
       const initial = fork
@@ -258,9 +258,10 @@ it.each([false, true])(
 );
 
 it("updates the named publisher fork despite conflicting base history, without touching upstream", async () => {
-  await withPublication(async ({ cwd, publish, remoteHead, assertPullRequestReuse }) => {
+  await withPublication(async ({ cwd, publish, remoteHead, target }) => {
     const forkHead = remoteHead();
     const url = github.pulls[0]!.html_url;
+    target.pullRequestUrl = url;
     git(cwd, "branch", "-m", BRANCH);
     git(cwd, "switch", "-q", "main");
     await fs.writeFile(path.join(cwd, "file.txt"), "upstream change\n");
@@ -290,7 +291,6 @@ it("updates the named publisher fork despite conflicting base history, without t
       `refs/heads/main:${baseHead}`,
     );
     expect(git(github.fork, "show", `${BRANCH}:file.txt`)).toBe("fork follow-up");
-    expect(assertPullRequestReuse).toHaveBeenCalledWith(url);
     expect(await publish(published.headCommit, undefined, sha256Hex(url))).toEqual(published);
     expect(github.pulls).toHaveLength(1);
     expect(github.posts).toBe(0);
@@ -305,29 +305,15 @@ it("updates the named publisher fork despite conflicting base history, without t
   }, true);
 });
 
-it("refuses mismatched fork targets and denied PR reuse before changing either repository", async () => {
-  await withPublication(async ({ cwd, publish, remoteHead, assertPullRequestReuse }) => {
+it("refuses a resolved fork target that does not match the named PR before changing either repository", async () => {
+  await withPublication(async ({ cwd, publish, remoteHead, target }) => {
     const forkHead = remoteHead();
     const upstreamRefs = git(github.bare, "for-each-ref", "--format=%(refname):%(objectname)");
     const pull = github.pulls[0]!;
+    target.pullRequestUrl = "https://github.com/openclaw/openclaw/pull/8";
     await fs.writeFile(path.join(cwd, "file.txt"), "pending follow-up\n");
-    for (const changes of [
-      { html_url: "https://github.com/openclaw/openclaw/pull/8" },
-      { baseRepository: "other/repository" },
-      { headOwnerId: 99 },
-      { headRepository: "other/openclaw" },
-      { headBranch: "other-branch" },
-    ]) {
-      github.pulls = [{ ...pull, ...changes }];
-      await expect(publish(forkHead, undefined, sha256Hex(pull.html_url))).rejects.toThrow(
-        "The requested PR is not open on this publishing branch",
-      );
-    }
-    expect(assertPullRequestReuse).not.toHaveBeenCalled();
-    github.pulls = [pull];
-    assertPullRequestReuse.mockRejectedValueOnce(new Error("PR reuse denied"));
     await expect(publish(forkHead, undefined, sha256Hex(pull.html_url))).rejects.toThrow(
-      "PR reuse denied",
+      "The requested PR is not open on this publishing branch",
     );
     expect(remoteHead()).toBe(forkHead);
     expect(git(github.bare, "for-each-ref", "--format=%(refname):%(objectname)")).toBe(
@@ -398,10 +384,13 @@ it("refuses contents or history other than what a personal confirmation approved
 it.each([false, true])(
   "refuses to overwrite a branch someone else pushed, with a one-line error (fork=%s)",
   async (fork) => {
-    await withPublication(async ({ cwd, publish, remoteHead }) => {
+    await withPublication(async ({ cwd, publish, remoteHead, target }) => {
       const first = fork
         ? { url: github.pulls[0]!.html_url, headCommit: remoteHead() }
         : await publish();
+      if (fork) {
+        target.pullRequestUrl = first.url;
+      }
       const remote = github.fork || github.bare;
       const foreign = path.join(path.dirname(cwd), "foreign");
       git(path.dirname(cwd), "clone", "-q", "-b", BRANCH, remote, foreign);

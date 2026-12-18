@@ -12,6 +12,7 @@ import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
+  readPublicationWorktreeState,
 } from "./github-publication-requester.test-support.js";
 import {
   commandResult,
@@ -36,7 +37,22 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   await local.git("add", "original.txt");
   await local.git("commit", "-m", "Original contributor work");
   const originalHead = await local.git("rev-parse", "HEAD");
-  const { baseRepo, headRepo } = createPublicationRepositories(fork);
+  const repositories = createPublicationRepositories(fork);
+  const baseRepo = {
+    ...repositories.baseRepo,
+    fork: false,
+    default_branch: "main",
+    owner: { ...repositories.baseRepo.owner, id: 10, login: "openclaw" },
+  };
+  const headRepo = fork
+    ? {
+        ...repositories.headRepo,
+        fork: true,
+        default_branch: "main",
+        parent: { name: "openclaw", default_branch: "main", owner: { login: "openclaw" } },
+        owner: { ...repositories.headRepo.owner, id: 101, login: "contributor" },
+      }
+    : baseRepo;
   const pr = {
     number: 7,
     html_url: "https://github.com/openclaw/openclaw/pull/7",
@@ -81,6 +97,8 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     preparedHeadCommit: originalHead,
   });
   await fs.writeFile(path.join(local.cwd, "continued.txt"), "Guest continuation\n");
+  const openPullRequests = [pr];
+  const baseReads: string[] = [];
   const transport = mocks.runCommand.getMockImplementation()!;
   const pushes: string[][] = [];
   const mutations: string[][] = [];
@@ -135,12 +153,46 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
           }),
         );
       }
+      const endpoint = argv.find((arg) => arg.startsWith("repos/")) ?? "";
       if (argv.includes("POST") || argv.includes("PATCH") || argv.includes("DELETE")) {
         mutations.push(argv);
+        if (
+          argv.includes("POST") &&
+          endpoint === `repos/${baseRepo.full_name}/pulls` &&
+          openPullRequests.length === 0
+        ) {
+          openPullRequests.push(pr);
+          return commandResult(JSON.stringify(pr));
+        }
         throw new Error("An imported publication must not create or edit a PR");
       }
-      const endpoint = argv[argv.indexOf("GET") + 1]!;
       await beforeRead?.(endpoint);
+      if (endpoint.startsWith(`repos/${baseRepo.full_name}/pulls?`)) {
+        const query = new URLSearchParams(endpoint.split("?")[1]);
+        const perPage = Number(query.get("per_page") ?? 30);
+        const start = (Number(query.get("page") ?? 1) - 1) * perPage;
+        return commandResult(
+          JSON.stringify(
+            openPullRequests
+              .filter(
+                (pull) =>
+                  pull.state === "open" &&
+                  `${pull.head.repo.owner.login}:${pull.head.ref}` === query.get("head"),
+              )
+              .slice(start, start + perPage),
+          ),
+        );
+      }
+      if (endpoint.startsWith(`repos/${baseRepo.full_name}/git/ref/heads/`)) {
+        baseReads.push(endpoint);
+        const branch = endpoint.slice(endpoint.indexOf("/heads/") + 7);
+        return commandResult(
+          JSON.stringify({
+            ref: `refs/heads/${branch}`,
+            sha: branch === pr.base.ref ? pr.base.sha : baseHead,
+          }),
+        );
+      }
       const value =
         endpoint === `repos/${baseRepo.full_name}`
           ? baseRepo
@@ -201,13 +253,27 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     ...f,
     local,
     pr,
+    baseRepo,
+    headRepo,
+    openPullRequests,
+    baseReads,
     originalHead,
     pushes,
     mutations,
     entry,
     publicationSession,
-    publish: (key: string) =>
-      f.coordinator.requestForSessionV2(f.request(key, maintainer ? f.maintainer : f.guest)),
+    publish: (key: string, pullRequestUrl?: string) =>
+      f.coordinator.requestForSessionV2({
+        ...f.request(key, maintainer ? f.maintainer : f.guest),
+        pullRequestUrl,
+      }),
+    async clearBinding() {
+      const current = loadSessionEntryReadOnly(scope)!;
+      await upsertSessionEntryCore(scope, {
+        ...current,
+        worktree: { ...current.worktree!, githubPullRequest: undefined },
+      });
+    },
     expectWrites(count: number) {
       expect(pushes).toHaveLength(count);
       expect(mutations).toEqual([]);
@@ -250,12 +316,179 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   };
 }
 
+async function unboundPublisherFork(linked = false, maintainer = false) {
+  const f = await fixture(true, linked, maintainer, true);
+  f.pr.user = { id: 42, login: "roboclaw-bot" };
+  f.headRepo.full_name = "roboclaw-bot/openclaw";
+  f.headRepo.owner = { type: "User", id: 42, login: "roboclaw-bot" };
+  f.headRepo.permissions.push = true;
+  await f.clearBinding();
+  return f;
+}
+
 describe("shared publication to a prepared original PR", () => {
   installGitHubPublicationTestHarness({
     creatorEmail: "publication-guest@example.test",
     sandbox: "required",
     realWorktree: true,
   });
+
+  it("refuses another person's matching publisher-fork PR for an ordinary unlinked creator before writes", async () => {
+    const f = await unboundPublisherFork();
+    const before = await readPublicationWorktreeState(f.local);
+    expect(f.guest.snapshot.participation).toBeUndefined();
+
+    const result = await f.publish("foreign-named-fork", f.pr.html_url);
+
+    expect(result).toMatchObject({ status: "failed", code: "identity_changed" });
+    f.expectWrites(0);
+    expect(f.pr.head.sha).toBe(f.originalHead);
+    expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+  });
+
+  it.each([false, true])(
+    "preserves linked-contributor and full-write access to named fork updates (maintainer=%s)",
+    async (maintainer) => {
+      const f = await unboundPublisherFork(!maintainer, maintainer);
+      f.pr.base = {
+        ...f.pr.base,
+        ref: "release",
+        sha: await f.local.git(
+          "commit-tree",
+          "main^{tree}",
+          "-p",
+          f.pr.base.sha,
+          "-m",
+          "Release base",
+        ),
+      };
+      if (maintainer) {
+        f.openPullRequests.unshift({
+          ...f.pr,
+          number: 8,
+          html_url: "https://github.com/openclaw/openclaw/pull/8",
+          base: { ...f.pr.base, ref: "main" },
+        });
+      }
+      const updated = await f.publish("eligible-named-fork", f.pr.html_url);
+      f.expectPublished(updated);
+      expect(f.readReceipt(updated.requestId)).toMatchObject({ base_branch: "release" });
+      expect(f.baseReads).toContain("repos/openclaw/openclaw/git/ref/heads/release");
+      f.expectWrites(1);
+      expect(await f.local.git("merge-base", f.originalHead, f.pr.head.sha)).toBe(f.originalHead);
+    },
+  );
+
+  it.each([1, 100])(
+    "updates its creator's native fork publication after %s other open PRs and records the selected base",
+    async (otherCount) => {
+      const f = await unboundPublisherFork();
+      const repository = await mocks.resolveRepository(f.local.cwd);
+      mocks.resolveRepository.mockResolvedValue({
+        ...repository,
+        originUrl: "https://github.com/roboclaw-bot/openclaw.git",
+      });
+      f.openPullRequests.length = 0;
+      const original = await f.publish("native-fork");
+      f.expectPublished(original);
+      expect(f.readReceipt(original.requestId)).toMatchObject({
+        status: "published",
+        pull_request_url: f.pr.html_url,
+      });
+      expect(f.readRequester(original.requestId)).toMatchObject({
+        actor: { kind: "operator", profileId: f.guestProfile },
+      });
+      f.pr.base = {
+        ...f.pr.base,
+        ref: "release",
+        sha: await f.local.git(
+          "commit-tree",
+          "main^{tree}",
+          "-p",
+          f.pr.base.sha,
+          "-m",
+          "Release base",
+        ),
+      };
+      f.openPullRequests.unshift(
+        ...Array.from({ length: otherCount }, (_, index) => ({
+          ...f.pr,
+          number: 1000 + index,
+          html_url: `https://github.com/openclaw/openclaw/pull/${1000 + index}`,
+          base: { ...f.pr.base, ref: index === 0 ? "main" : `other-base-${index}` },
+        })),
+      );
+      await fs.writeFile(path.join(f.local.cwd, "continued.txt"), "Named fork follow-up\n");
+      const previousHead = f.pr.head.sha;
+
+      const updated = await f.publish("native-fork-update", f.pr.html_url);
+
+      f.expectPublished(updated);
+      expect(f.readReceipt(updated.requestId)).toMatchObject({
+        status: "published",
+        base_branch: "release",
+        branch: f.entry.worktree!.branch,
+        pull_request_url: f.pr.html_url,
+        head_commit: f.pr.head.sha,
+      });
+      expect(f.baseReads).toContain("repos/openclaw/openclaw/git/ref/heads/release");
+      expect(f.pushes).toHaveLength(2);
+      expect(f.mutations).toHaveLength(1);
+      expect(f.openPullRequests).toHaveLength(otherCount + 1);
+      expect(await f.local.git("merge-base", previousHead, f.pr.head.sha)).toBe(previousHead);
+      expect(await f.local.git("show", f.pr.head.sha + ":continued.txt")).toBe(
+        "Named fork follow-up",
+      );
+    },
+  );
+
+  it.each([
+    "missing",
+    "closed",
+    "head branch",
+    "base repository",
+    "head repository",
+    "write access",
+  ])(
+    "refuses a named fork with %s eligibility before local or remote changes",
+    async (scenario) => {
+      const f = await unboundPublisherFork(false, true);
+      const before = await readPublicationWorktreeState(f.local);
+      if (scenario === "missing") {
+        f.openPullRequests.splice(0, 1, {
+          ...f.pr,
+          number: 8,
+          html_url: "https://github.com/openclaw/openclaw/pull/8",
+          base: { ...f.pr.base, ref: "release" },
+        });
+      } else if (scenario === "closed") {
+        f.pr.state = "closed";
+      } else if (scenario === "head branch") {
+        f.openPullRequests[0] = { ...f.pr, head: { ...f.pr.head } };
+        f.pr.head.ref = "another-branch";
+      } else if (scenario === "base repository") {
+        f.pr.base.repo = { ...f.baseRepo, full_name: "other/repository" };
+      } else if (scenario === "head repository") {
+        f.pr.head.repo = { ...f.headRepo, id: 99 };
+      } else {
+        f.headRepo.permissions.push = false;
+        f.baseRepo.permissions.push = false;
+        f.pr.maintainer_can_modify = false;
+      }
+
+      const result = await f.publish(`invalid-named-fork-${scenario}`, f.pr.html_url);
+
+      expect(result).toMatchObject({ status: "failed" });
+      if (scenario === "missing" || scenario === "closed" || scenario === "head branch") {
+        expect(result).toMatchObject({
+          code: "github_rejected",
+          nextAction: expect.stringContaining("No replacement PR was created."),
+        });
+      }
+      f.expectWrites(0);
+      expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+    },
+  );
 
   it("lets a linked coauthor continue a publisher-authored PR from another session", async () => {
     const f = await fixture();

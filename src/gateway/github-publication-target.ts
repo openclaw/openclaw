@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGitHubHost } from "../agents/github-host-runtime.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.js";
 import type { SessionEntry, SessionGitHubPullRequestBinding } from "../config/sessions/types.js";
@@ -10,7 +11,9 @@ import {
   GitHubPublicationWorkspaceChangedError,
 } from "./github-publication-failure.js";
 import { requirePublicationCommand } from "./github-publication-git-transport.js";
+import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
 import type { GitHubPublicationTarget } from "./github-publication-publish.js";
+import { gitHubPublicationUpdateTargetMatches } from "./github-publication-receipt.js";
 import {
   gitHubBranchPresence,
   resolveRecordedPublicationBaseBranch,
@@ -24,6 +27,7 @@ export async function prepareGitHubPublicationTarget(params: {
   identity: PreparedGitHubPublicationIdentity;
   pullRequest?: SessionGitHubPullRequestBinding;
   entry?: SessionEntry;
+  updateTargetDigest?: string;
   assertCurrent?: () => void;
 }): Promise<GitHubPublicationTarget> {
   const { worktree } = params;
@@ -89,6 +93,57 @@ export async function prepareGitHubPublicationTarget(params: {
     throw new Error("GitHub repository response omitted its publication target.");
   }
   const repository = `${target.pullRequest.owner}/${target.pullRequest.repo}`;
+  const updateTargetDigest = params.updateTargetDigest;
+  if (updateTargetDigest !== undefined) {
+    const unavailable = () =>
+      new GitHubPublicationKnownFailure(
+        "The requested PR is not open on this publishing branch. No replacement PR was created.",
+        {
+          code: "github_rejected",
+          nextAction:
+            "Check that the PR is open, then use its publishing workspace or continue_pr where available to associate your earlier publication with this session. No replacement PR was created.",
+        },
+      );
+    const read = createGitHubPublicationJsonReader({
+      host: githubHost,
+      env: params.identity.env,
+      assertCurrent: params.assertCurrent ?? (() => {}),
+      unavailable,
+      requireSuccess: true,
+    });
+    for (const owner of new Set([target.push.owner, params.identity.account.login])) {
+      const head = encodeURIComponent(`${owner}:${branch}`);
+      for (let page = 1; ; page += 1) {
+        const pulls = await read(
+          `repos/${repository}/pulls?head=${head}&state=open&per_page=100&page=${page}`,
+        );
+        if (!Array.isArray(pulls)) {
+          throw unavailable();
+        }
+        for (const pull of pulls) {
+          if (
+            isRecord(pull) &&
+            typeof pull.html_url === "string" &&
+            gitHubPublicationUpdateTargetMatches(updateTargetDigest, pull.html_url)
+          ) {
+            return {
+              pushRepository,
+              repository,
+              branch,
+              baseBranch: target.pullRequest.defaultBranch,
+              pushOwner: target.push.owner,
+              githubHost,
+              pullRequestUrl: pull.html_url,
+            };
+          }
+        }
+        if (pulls.length < 100) {
+          break;
+        }
+      }
+    }
+    throw unavailable();
+  }
   let baseBranch = target.fork
     ? target.pullRequest.defaultBranch
     : await resolveRecordedPublicationBaseBranch({
@@ -118,11 +173,8 @@ export async function prepareGitHubPublicationTarget(params: {
       { env: params.identity.env },
     ),
   );
-  // SAFETY: optional chaining plus the typeof check below tolerate any GitHub response shape.
-  const openPull = (Array.isArray(open) ? open[0] : undefined) as
-    | { base?: { ref?: unknown } }
-    | undefined;
-  const openBase = openPull?.base?.ref;
+  const openPull: unknown = Array.isArray(open) ? open[0] : undefined;
+  const openBase = isRecord(openPull) && isRecord(openPull.base) ? openPull.base.ref : undefined;
   if (typeof openBase === "string" && openBase) {
     baseBranch = openBase;
   }

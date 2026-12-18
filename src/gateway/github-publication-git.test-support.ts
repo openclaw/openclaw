@@ -295,6 +295,14 @@ export async function createRealPublicationWorkspace(params: {
   let remoteBranch = branch;
   const remoteHeads = new Map<string, string>([["refs/heads/main", baseHead]]);
   let publishedPullRequest: PublicationPullRequestFixture | undefined;
+  const repository = {
+    id: 10,
+    full_name: "openclaw/openclaw",
+    private: false,
+    archived: false,
+    owner: { type: "Organization", id: 10, login: "openclaw" },
+    permissions: { push: true },
+  };
   const remoteCommits = new Set([baseHead]);
   const effects: string[] = [];
   function interrupt(at: typeof interruptAt, message: string, ready = true) {
@@ -311,13 +319,30 @@ export async function createRealPublicationWorkspace(params: {
         argv.includes("GET") &&
         argv.some((arg) => arg === `repos/openclaw/openclaw/pulls/${pr.url.split("/").at(-1)}`)
       ) {
-        return json(
-          publicationPullRequestResponse({
-            ...pr,
-            headSha: remoteHead,
-            headRef: remoteBranch,
-          }),
-        );
+        const response = publicationPullRequestResponse({
+          ...pr,
+          headSha: remoteHead,
+          headRef: remoteBranch,
+        });
+        return json({
+          ...response,
+          user: { ...response.user, login: "roboclaw-bot" },
+          draft: false,
+          merged: false,
+          maintainer_can_modify: true,
+          base: { ...response.base, sha: baseHead, repo: repository },
+          head: { ...response.head, repo: repository },
+        });
+      }
+      if (argv.includes("GET") && argv.includes("repos/openclaw/openclaw")) {
+        return json(repository);
+      }
+      if (
+        pr &&
+        argv.includes("GET") &&
+        argv.includes(`repos/openclaw/openclaw/branches/${encodeURIComponent(remoteBranch)}`)
+      ) {
+        return json({ name: remoteBranch, commit: { sha: remoteHead }, protected: false });
       }
       const commitPath = "repos/openclaw/openclaw/git/commits/";
       const commit = argv.find((arg) => arg.startsWith(commitPath))?.slice(commitPath.length);
