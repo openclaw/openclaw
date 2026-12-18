@@ -118,9 +118,17 @@ try {
   const child = spawn(process.execPath, ['--input-type=module','-e', ${JSON.stringify(`import {once} from 'node:events';
 import {Worker} from 'node:worker_threads';
 import {pathToFileURL} from 'node:url';
-const response = once(process, 'message');
-process.send({type:'openclaw:prepare-test-subprocesses',sourceDependencies:true});
-const [reply] = await response;
+import {VITEST_WORKER_PREPARE_REQUEST,VITEST_WORKER_PREPARE_REPLY} from './scripts/lib/vitest-worker-artifacts.mts';
+const response = new Promise(resolve=>{
+  const onMessage = message=>{
+    if (message?.type !== VITEST_WORKER_PREPARE_REPLY) return;
+    process.off('message',onMessage);
+    resolve(message);
+  };
+  process.on('message',onMessage);
+});
+process.send({type:VITEST_WORKER_PREPARE_REQUEST,sourceDependencies:true});
+const reply = await response;
 if (reply.error) throw new Error(reply.error);
 const worker = new Worker(pathToFileURL(process.argv[1]));
 try {
