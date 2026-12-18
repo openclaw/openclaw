@@ -22,11 +22,7 @@ import {
   type captureChatComposerOwner,
 } from "./composer-persistence-state.ts";
 import { connectCreatedComposerQueue } from "./creation-composer-recovery.ts";
-import {
-  activeChatInputRecall,
-  chatDraftForPersistence,
-  setChatInputDraft,
-} from "./input-history.ts";
+import { activeChatInputRecall, chatDraftForPersistence } from "./input-history.ts";
 import { publishQueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ChatSplitLayout } from "./split-layout-types.ts";
 import { visiblePanesOf } from "./split-layout.ts";
@@ -127,7 +123,8 @@ export class ChatPaneComposerHandoff {
     }
     this.createdTransfer = transfer;
     if (transfer.claimDraft()) {
-      setChatInputDraft(state, transfer.draft, transfer.mentions);
+      state.chatMessage = transfer.draft;
+      state.chatMentions = transfer.mentions;
       state.chatAttachments = transfer.attachments;
       this.host.adoptAttachmentReads(transfer.reads);
     }
@@ -252,20 +249,22 @@ export class ChatPaneComposerHandoff {
       ].flat(),
       [attachments, ...Object.values(fallbacks).map((fallback) => fallback.attachments)],
     );
-    setChatInputDraft(targetState, sourceState.chatMessage, sourceState.chatMentions);
+    targetState.chatMessage = sourceState.chatMessage;
     const recall = activeChatInputRecall(sourceState);
     targetState.chatInputRecall = recall && {
       ...recall,
       sessionKey: targetState.sessionKey,
       pending: undefined,
     };
+    targetState.chatMentions = sourceState.chatMentions;
     targetState.chatGoalDraftMode = sourceState.chatGoalDraftMode;
     targetState.chatReplyTarget = sourceState.chatReplyTarget;
     targetState.chatQueuedEdit = sourceState.chatQueuedEdit;
     targetState.chatAttachments = attachments;
     targetState.chatComposerFallbackByScope = fallbacks;
-    setChatInputDraft(sourceState, "", []);
+    sourceState.chatMessage = "";
     sourceState.chatInputRecall = undefined;
+    sourceState.chatMentions = [];
     sourceState.chatGoalDraftMode = null;
     sourceState.chatReplyTarget = null;
     sourceState.chatQueuedEdit = null;
@@ -307,7 +306,8 @@ export function restorePaneStagedAttachments(
     restored.draftRevision >=
       loadChatComposerState(state, state.sessionKey).revisions.latestAttempt;
   if (current && restored.draftRevision !== undefined) {
-    setChatInputDraft(state, restored.message ?? "", restored.mentions);
+    state.chatMessage = restored.message ?? "";
+    state.chatMentions = restored.mentions;
     state.chatGoalDraftMode = restored.goalMode ?? null;
     state.chatReplyTarget = restored.replyTarget ?? null;
   }

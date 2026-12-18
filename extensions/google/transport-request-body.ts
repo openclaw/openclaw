@@ -1,11 +1,11 @@
 import { GOOGLE_VIDEO_SLOT_OMISSION } from "openclaw/plugin-sdk/provider-transport-runtime";
-import { GOOGLE_REQUEST_BYTES_EXCLUSIVE } from "./provider-policy.js";
+
+const GOOGLE_REQUEST_BYTES_EXCLUSIVE = 20_000_000;
 
 export function assertGoogleRequestSize(bytes: number): void {
   if (bytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
-    throw Object.assign(
-      new Error(`Google request body must be smaller than ${GOOGLE_REQUEST_BYTES_EXCLUSIVE} bytes`),
-      { code: "model_request_body_too_large" },
+    throw new Error(
+      `Google request body must be smaller than ${GOOGLE_REQUEST_BYTES_EXCLUSIVE} bytes`,
     );
   }
 }

@@ -228,9 +228,8 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     pendingInput: getUserTurnTranscriptAdmissionOwner(userTurnRecorder)?.pendingInput(),
     isReplyDispatchRun: () => replyDispatchRun !== undefined,
   });
-  let dictationConfirmed = false;
   const retryDispatch = createAcceptedChatSendRetry({
-    classify: request.hasDictationAudio ? () => "terminal" : dispatchErrorLifecycle.classifyFailure,
+    classify: dispatchErrorLifecycle.classifyFailure,
     waitForRetry: (error) =>
       waitForAcceptedChatSendRetry(
         { agentId, sessionKey, storePath },
@@ -580,30 +579,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
                 },
                 abortSignal: activeRunAbort.controller.signal,
               },
-              async () => {
-                const run = () =>
+              () =>
+                retryDispatch(() =>
                   withDiagnosticsTimelineObserver(diagnostics.observeSpan, () =>
                     withCurrentUserTurnInput(userTurnRecorder, dispatchInbound),
-                  );
-                if (!request.hasDictationAudio) {
-                  return retryDispatch(run);
-                }
-                const { wavBase64 } = params;
-                delete params.wavBase64;
-                if (!wavBase64 || !session.resolvedSessionModel) {
-                  throw new Error("Dictation audio is unavailable. Send again as text.");
-                }
-                const { withDictationAudio } = await import("../../agents/dictation-audio.js");
-                admission.assertClientUploadAllowed?.();
-                return withDictationAudio(
-                  { runId: clientRunId, sessionKey, wavBase64, ...session.resolvedSessionModel },
-                  async (state) => {
-                    const result = await run();
-                    dictationConfirmed = state.confirmed;
-                    return result;
-                  },
-                );
-              },
+                  ),
+                ),
             );
           const runDispatch = async () => {
             using handoff = diagnostics.scope("detail.dispatch.external_handoff");
@@ -744,28 +725,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           const hasTerminalAgentError = agentFailed || completionError !== undefined;
           const terminalErrorMessage = returnedAgentErrorMessage ?? completionError;
           if (!context.chatRunState.hasAbortMarker(clientRunId)) {
-            if (
-              dictationConfirmed &&
-              !hasTerminalAgentError &&
-              !runtimeCancelled &&
-              !runtimeFailed &&
-              !hasReturnedAgentError &&
-              !activeRunAbort.controller.signal.aborted &&
-              !queuedFollowup.isSteered() &&
-              !dispatchResult.deferredToActiveRun &&
-              !dispatchResult.beforeAgentRunBlocked
-            ) {
-              const { confirmDictationReceipt } = await import("../dictation-receipt.js");
-              await confirmDictationReceipt({
-                sessionKey,
-                runId: clientRunId,
-                sessionId: admittedSessionId,
-                agentId,
-                storePath,
-              }).catch(() => {
-                context.logGateway.warn("Failed to save the dictation receipt.");
-              });
-            }
             if (hasTerminalAgentError && !dispatchResult.collaborativeSteeringRefused) {
               await dispatchErrorLifecycle.recordUnstartedFailure({
                 error: terminalErrorMessage ?? "agent returned an error payload",

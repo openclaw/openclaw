@@ -511,25 +511,6 @@ function BubbleContents(props: ContentProps) {
           <SubmittedAppContext message={props.state().message} />
           <div class="chat-message-avatar-anchor">
             <MessageText {...props} />
-            <Show
-              when={
-                asNullableRecord(asNullableRecord(props.state().message)?.["__openclaw"])
-                  ?.dictationAudioSent === true
-              }
-            >
-              <openclaw-tooltip
-                prop:content={t("chat.messages.dictationAudioSent")}
-                prop:openOnClick={true}
-              >
-                <button
-                  class="chat-dictation-receipt"
-                  type="button"
-                  aria-label={t("chat.messages.dictationAudioSent")}
-                >
-                  <Icon name="audioLines" />
-                </button>
-              </openclaw-tooltip>
-            </Show>
             <MessageAvatar render={props.options.avatar} />
           </div>
         </Show>
