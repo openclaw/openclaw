@@ -627,7 +627,6 @@ it(
     const spy = mockLifecycleReply("expired-main", "fresh pong", true);
     spy.mockClear();
 
-    // In-process, like a peer agent turn on a running Gateway.
     const result = await withPluginRuntimeGatewayContextResolver(resolveGatewayContext, () =>
       send({ sessionKey: "main" }, "ping after idle", { config }),
     );
