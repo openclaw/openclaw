@@ -9,6 +9,7 @@ import {
   buildGoogleStaticCatalogProvider,
   buildGoogleVertexStaticCatalogProvider,
 } from "./provider-catalog.js";
+import { resolveGoogleThinkingProfile } from "./provider-policy.js";
 
 const geminiFields = {
   reasoning: true,
@@ -92,6 +93,23 @@ it("lists catalogued Gemini models under their catalog names whatever their id s
     }),
   ]);
   expect(provider.models[1]?.cost).toMatchObject({ input: 1.5, output: 7.5, cacheRead: 0.075 });
+});
+
+it("keeps catalog thinking support when models.list omits the thinking field", async () => {
+  const provider = await discover(
+    inventory({ models: [liveRow("gemini-helium", "Gemini Helium", { thinking: undefined })] }),
+  );
+  const helium = provider.models[0];
+
+  expect(helium?.reasoning).toBe(true);
+  expect(
+    resolveGoogleThinkingProfile({
+      provider: "google",
+      modelId: "gemini-helium",
+      reasoning: helium?.reasoning,
+      thinkingLevelMap: helium?.thinkingLevelMap,
+    })?.levels.map((level) => level.id),
+  ).toEqual(["off", "minimal", "low", "medium", "adaptive", "high", "xhigh"]);
 });
 
 it("builds the authenticated text catalog from Google models.list metadata", async () => {

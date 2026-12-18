@@ -62,7 +62,8 @@ function buildGoogleLiveModel(row: unknown): ModelDefinitionConfig | undefined {
       (staticId === id ? staticModel?.name : undefined) ??
       normalizeOptionalString(record.displayName) ??
       id,
-    reasoning: record.thinking === true,
+    reasoning:
+      typeof record.thinking === "boolean" ? record.thinking : (staticModel?.reasoning ?? false),
     input: googleLiveModelInput(id),
     cost: staticModel?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow,
