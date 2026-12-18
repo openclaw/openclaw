@@ -1,4 +1,6 @@
+import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { FunctionTool } from "openai/resources/responses/responses.js";
+import { detectOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import type { Model, Tool } from "../types.js";
 import { sortPromptCacheToolsByName } from "../utils/prompt-cache-stability.js";
 import { extractToolSchemaModelCompat } from "./agent-tools-parameter-schema.js";
@@ -69,8 +71,18 @@ function resolveResponsesStrictToolSetting(
   if (options?.strict !== undefined) {
     return options.strict;
   }
-  const compat = options?.model?.compat;
-  return compat && "supportsStrictMode" in compat && compat.supportsStrictMode === false
-    ? undefined
-    : false;
+  const model = options?.model;
+  if (!model) {
+    return false;
+  }
+  const compat = model.compat;
+  if (compat && "supportsStrictMode" in compat && compat.supportsStrictMode !== undefined) {
+    return compat.supportsStrictMode ? false : undefined;
+  }
+  const { defaults, capabilities } = detectOpenAICompletionsCompat(model);
+  return defaults.supportsStrictMode ||
+    (resolveOpenAIThinkingApi(model.api) === "openai-responses" &&
+      capabilities.endpointClass === "custom")
+    ? false
+    : undefined;
 }

@@ -54,24 +54,36 @@ function completedResponseEvents() {
   ];
 }
 
-it.each(
-  (["provider", "transport"] as const).flatMap((entrypoint) =>
+it.each([
+  ...(["provider", "transport"] as const).flatMap((entrypoint) =>
     [
       { endpointClass: "custom", supportsStrictMode: undefined, strict: false },
       { endpointClass: "custom", supportsStrictMode: false, strict: undefined },
       { endpointClass: "custom", supportsStrictMode: true, strict: false },
       { endpointClass: "openai-public", supportsStrictMode: undefined, strict: false },
-    ].map((settings) => Object.assign({ entrypoint }, settings)),
+      { endpointClass: "xai-native", supportsStrictMode: undefined, strict: undefined },
+    ].map((settings) => Object.assign({ entrypoint, api: "openai-responses" }, settings)),
   ),
-)(
-  "serializes $entrypoint Responses tools for $endpointClass with strict=$strict",
+  {
+    entrypoint: "transport",
+    api: "openclaw-openai-chatgpt-responses-transport",
+    endpointClass: "custom",
+    supportsStrictMode: undefined,
+    strict: undefined,
+  },
+])(
+  "serializes $entrypoint Responses tools for $endpointClass with api=$api and strict=$strict",
   async (scenario) => {
     const { entrypoint, endpointClass, supportsStrictMode, strict } = scenario;
     const capabilities = getAiTransportHost().resolveProviderRequestCapabilities({});
     configureAiTransportHost({
       resolveProviderRequestCapabilities: () => ({ ...capabilities, endpointClass }),
     });
-    const model = { ...responsesLoopbackModel, compat: { supportsStrictMode } };
+    const model = {
+      ...responsesLoopbackModel,
+      api: scenario.api,
+      compat: { supportsStrictMode },
+    };
     const parameters = Object.freeze({
       ...schema(Object.freeze({ prompt: string, note: string })),
       required: Object.freeze(["prompt"]),
