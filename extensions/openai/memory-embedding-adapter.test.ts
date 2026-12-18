@@ -175,6 +175,44 @@ it.each([
     expected: "text-embedding-3-small",
   },
   {
+    name: "chat-only subscription route with query preserves openai/ prefix",
+    options: {
+      config: {
+        models: {
+          providers: {
+            openai: {
+              api: "openai-chatgpt-responses" as const,
+              baseUrl: "https://chatgpt.com/backend-api/codex?tenant=a",
+              models: [],
+            },
+          },
+        },
+      },
+      model: "openai/text-embedding-3-small",
+      fallback: "none" as const,
+    },
+    expected: "openai/text-embedding-3-small",
+  },
+  {
+    name: "chat-only subscription route with trailing-dot host preserves openai/ prefix",
+    options: {
+      config: {
+        models: {
+          providers: {
+            openai: {
+              api: "openai-chatgpt-responses" as const,
+              baseUrl: "https://chatgpt.com./backend-api/codex",
+              models: [],
+            },
+          },
+        },
+      },
+      model: "openai/text-embedding-3-small",
+      fallback: "none" as const,
+    },
+    expected: "openai/text-embedding-3-small",
+  },
+  {
     name: "non-native remote proxy preserves openai/ prefix",
     options: {
       config: {},
