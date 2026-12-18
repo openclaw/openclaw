@@ -589,9 +589,10 @@ export async function prepareEmbeddedAttemptSessionManager(
     agentId: input.sessionAgentId,
     provider: attempt.provider,
     modelId: attempt.modelId,
+    wireModelId: attempt.model.id,
     baseUrl: attempt.model.baseUrl,
     authProfileId: attempt.authProfileId,
-    promptCacheKey: attempt.promptCacheKey,
+    promptCacheKey: attempt.promptCacheKey ?? attempt.sessionForkRequest?.livePromptCacheKey,
   });
 
   await input.withOwnedTranscriptWrite(async () => {
