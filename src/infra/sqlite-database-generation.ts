@@ -7,8 +7,7 @@ export const SqliteDatabaseGenerationSlot = {
   hostRevision: 5,
   unscopedWriteRevision: 6,
   writeScopeRevision: 7,
-  sealPresent: 8,
-  unknownRowRevision: 9,
+  unknownRowRevision: 8,
 } as const;
 export const SQLITE_DATABASE_GENERATION_LENGTH = Object.keys(SqliteDatabaseGenerationSlot).length;
 
