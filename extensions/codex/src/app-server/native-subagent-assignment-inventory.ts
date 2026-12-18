@@ -297,7 +297,7 @@ export class CodexNativeSubagentAssignmentInventory {
     ChildState | CodexNativeSubagentSubmission,
     { key: string; assignment: Pending }
   >();
-  private readonly savedAdmissions = new WeakSet<CodexNativeSubagentSubmission>();
+  private readonly savedAdmissions = new WeakMap<CodexNativeSubagentSubmission, Pending>();
   private readonly acknowledged = new WeakSet<ChildState>();
 
   constructor(
@@ -405,12 +405,13 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!state.historyOwner || !state.assignmentStore || answer?.custody?.isCurrent() === false) {
       return undefined;
     }
+    const admitted = answer && this.savedAdmissions.get(submission);
     const assignment: CodexNativeSubagentPendingAssignment = {
       runId: codexNativeSubagentRunId(submission.childThreadId, submission.submissionId),
       childThreadId: submission.childThreadId,
       nativeTurnId: submission.submissionId,
-      nativeParentThreadId,
-      owner: state.historyOwner,
+      nativeParentThreadId: admitted?.nativeParentThreadId ?? nativeParentThreadId,
+      owner: admitted?.owner ?? state.historyOwner,
       submission,
       ...(answer && {
         recordedCompletion: {
@@ -443,7 +444,7 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!saved) {
           throw new Error("Native submission inventory binding changed before persistence.");
         }
-        this.savedAdmissions.add(submission);
+        this.savedAdmissions.set(submission, assignment);
       } catch (error) {
         if (this.snapshots.get(submission)?.assignment === assignment) {
           this.snapshots.delete(submission);
@@ -1099,7 +1100,7 @@ export class CodexNativeSubagentAssignmentInventory {
           }
           if (surviving) {
             if (surviving.submission) {
-              this.savedAdmissions.add(surviving.submission);
+              this.savedAdmissions.set(surviving.submission, surviving);
             }
             const agentPath = batch.workerPaths
               .get(surviving.nativeParentThreadId)

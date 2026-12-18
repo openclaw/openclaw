@@ -3586,6 +3586,8 @@ describe("native pending assignment inventory through registered monitor admissi
   it.each([
     ["embedded", false],
     ["pending", false],
+    ["rotated", false],
+    ["rotated", true],
     ["embedded", true],
     ["pending", true],
   ] as const)(
@@ -3594,9 +3596,12 @@ describe("native pending assignment inventory through registered monitor admissi
       const f = await fixture({ sqlite: true });
       const { second, submission, save } = submittedReply(f);
       const pending = receipt === "pending";
+      const rotated = receipt === "rotated";
+      const owner = rotated ? f.historyOwner("rotated-parent") : f.historyOwner();
+      const committed = createDeferred<boolean>();
       let writes = 0;
       interceptMutation(f, async (mut, commit) => {
-        if (!pending && mut.kind === "record-native-subagent-submission") {
+        if (receipt === "embedded" && mut.kind === "record-native-subagent-submission") {
           return false;
         }
         if (mut.kind === "record-native-subagent-assignment" && mut.assignment.recordedCompletion) {
@@ -3604,11 +3609,19 @@ describe("native pending assignment inventory through registered monitor admissi
           if (retry && writes === 1) {
             return false;
           }
+          const applied = await commit();
+
+          committed.resolve(applied);
+          return applied;
         }
         return commit();
       });
-      expect(await save()).toBe(pending);
+      expect(await save()).toBe(pending || rotated);
       expect(await f.record({ ...second, submission })).toBe(true);
+      if (rotated) {
+        expect(await f.rotate(owner.parentThreadId)).toBe(true);
+        expect(await f.assignments(owner)).toEqual([{ ...second, submission }]);
+      }
       expect(storedReceipts(f)).toHaveLength(pending ? 1 : 0);
       const client = createClient();
       const history = createDeferred<History>();
@@ -3626,7 +3639,7 @@ describe("native pending assignment inventory through registered monitor admissi
         }
         return active;
       });
-      const parent = await f.register(client);
+      const parent = await f.register(client, owner);
       onTestFinished(async () => {
         release.resolve();
         history.resolve(active);
@@ -3655,18 +3668,19 @@ describe("native pending assignment inventory through registered monitor admissi
           expect(writes).toBe(1);
           await vi.advanceTimersByTimeAsync(5000);
         }
-        const store = f.newBindingStore();
-        expect(
-          await store.readNativeSubagentAssignments?.(f.identity, f.historyOwner()),
-        ).toMatchObject([{ ...second, submission, recordedCompletion: { result: "Only reply" } }]);
         expect(writes).toBe(retry ? 2 : 1);
+        expect(await committed.promise).toBe(true);
+        const store = f.newBindingStore();
+        expect(await store.readNativeSubagentAssignments?.(f.identity, owner)).toMatchObject([
+          { ...second, submission, recordedCompletion: { result: "Only reply" } },
+        ]);
       } finally {
         release.resolve();
         history.resolve(active);
         await completed;
       }
       await vi.waitFor(async () => {
-        expect(await f.assignments()).toEqual([]);
+        expect(await f.assignments(owner)).toEqual([]);
         expect(storedReceipts(f)).toEqual([]);
       });
       expect(f.deliver).toHaveBeenCalledTimes(1);
