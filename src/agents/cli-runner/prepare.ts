@@ -183,6 +183,7 @@ import {
   loadCliSessionPromptContext,
   resolveAutoCliSessionReseedHistoryChars,
 } from "./session-history.js";
+import { resolveCliInstalledSkills, resolveCliSkillsSource } from "./skills-prompt.js";
 import { captureCliRunToolAuthority } from "./tool-authority.js";
 import { isCliNativeToolCallable, normalizeCliToolName } from "./tool-policy.js";
 import {
@@ -803,9 +804,38 @@ async function prepareCliRunContextWithinReadFence(
           runtimeToolsAllow: runtimeToolsAllowPolicy,
         })
       : undefined;
+  const materializeToolAvailability =
+    (promptBuildRestrictsTools &&
+      params.cliToolAvailability === undefined &&
+      backendResolved.nativeToolMode === "selectable") ||
+    shouldMaterializeRuntimePolicy;
+  // Exact tool availability (supplied, or materialized below) lists skills in OpenClaw's
+  // prompt instead of Claude's native skill plugin. Claude then loads them with
+  // `skills_read` and `skills_search`, as embedded turns do, and the prompt reuses this source.
+  const cliSkillsSource =
+    bundleMcpEnabled &&
+    isClaudeCli &&
+    (params.cliToolAvailability !== undefined || materializeToolAvailability)
+      ? await resolveCliSkillsSource({
+          run: params,
+          workspaceDir,
+          executionWorkspaceDir: cwd,
+          config: params.config,
+          agentId: sessionAgentId,
+          sessionKey: params.sessionKey?.trim() || params.sessionId,
+        })
+      : undefined;
+  const cliSkills = cliSkillsSource
+    ? await resolveCliInstalledSkills(
+        { config: params.config, agentId: sessionAgentId },
+        cliSkillsSource,
+      )
+    : undefined;
+  const installedSkills = cliSkills?.installedSkills ?? [];
   params.assertCurrent?.();
   const scopedMcpTools = {
     ...(skillLibraryAuthoring ? { skillLibraryAuthoring } : {}),
+    ...(installedSkills.length > 0 ? { installedSkills } : {}),
     ...(loopbackBundleMcp ? { bundledTools: loopbackBundleMcp.tools } : {}),
   };
   const mcpProjection = mcpContextBase
@@ -848,12 +878,7 @@ async function prepareCliRunContextWithinReadFence(
       `CLI backend "${backendResolved.id}" cannot enforce before_prompt_build tool restrictions. Use a backend with exact tool availability or remove the hook restriction. OpenClaw did not start the run.`,
     );
   }
-  if (
-    (promptBuildRestrictsTools &&
-      params.cliToolAvailability === undefined &&
-      backendResolved.nativeToolMode === "selectable") ||
-    shouldMaterializeRuntimePolicy
-  ) {
+  if (materializeToolAvailability) {
     params = {
       ...params,
       cliToolAvailability: {
@@ -1464,6 +1489,7 @@ async function prepareCliRunContextWithinReadFence(
       agentId: sessionAgentId,
       skipTurnPreparation: skipsTurnPrefix,
       skipSkills: nodeClaudePlacement || claudeSkillsPlugin.args.length > 0,
+      ...(cliSkillsSource ? { skillsSource: cliSkillsSource } : {}),
       moduleUrl: import.meta.url,
     });
     const promptRoute = resolveSessionPromptRoute(params.sessionEntry?.delivery, {
@@ -1809,9 +1835,15 @@ async function prepareCliRunContextWithinReadFence(
       hostOwnedTools,
       hasNativeWorktreeCreationAuthority,
       prepareNativeWorktreeWorkspaceBinding,
+      // Materialized reads use the sandbox path map to credit the original installation.
+      // `skills_read` credits come from the snapshot behind its catalog, so prompt-omitted
+      // skills count too.
       mcpSkillReadContext: preparedSkills.usagePaths
         ? { skillUsagePaths: preparedSkills.usagePaths }
-        : { skillsSnapshot: preparedSkills.skillsSnapshot ?? params.skillsSnapshot },
+        : {
+            skillsSnapshot:
+              cliSkills?.snapshot ?? preparedSkills.skillsSnapshot ?? params.skillsSnapshot,
+          },
       ...(turnAudience.memoryAudience ? { memoryAudience: turnAudience.memoryAudience } : {}),
       preparedBackend: preparedBackendFinal,
       ...((mintProcessGrant && preparedBackend.renderRecoveryOverlay) || nativeSkills.claim

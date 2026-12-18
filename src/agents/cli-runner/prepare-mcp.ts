@@ -85,6 +85,7 @@ export async function prepareCliMcpToolProjection(
       McpScope,
       | "cfg"
       | "skillLibraryAuthoring"
+      | "installedSkills"
       | "bundledTools"
       | "authProfileStore"
       | "authProfileStoreAgentDir"

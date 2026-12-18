@@ -43,7 +43,7 @@ import {
 import { buildProactiveSubagentOrchestrationSection } from "../ultra-orchestration.js";
 import { canTransportSystemPrompt } from "./bootstrap-transport.js";
 import { cliBackendLog } from "./log.js";
-import { resolveCliSkillsPrompt } from "./skills-prompt.js";
+import { resolveCliSkillsPrompt, type CliSkillsSource } from "./skills-prompt.js";
 import type { CliReusableSession, RunCliAgentParams } from "./types.js";
 
 export function resolveCliModelProfilePrompt(
@@ -404,6 +404,8 @@ export async function prepareCliPromptSources(params: {
   agentId: string;
   skipTurnPreparation: boolean;
   skipSkills: boolean;
+  /** Already resolved for this turn's skill tools; the prompt lists the same skills. */
+  skillsSource?: CliSkillsSource;
   moduleUrl: string;
 }): Promise<{
   openClawReferences: Awaited<
@@ -425,14 +427,17 @@ export async function prepareCliPromptSources(params: {
         ),
     params.skipTurnPreparation || params.skipSkills
       ? { prompt: "" }
-      : resolveCliSkillsPrompt({
-          run,
-          workspaceDir,
-          executionWorkspaceDir: cwd,
-          config: run.config,
-          agentId,
-          sessionKey: run.sessionKey?.trim() || run.sessionId,
-        }),
+      : resolveCliSkillsPrompt(
+          {
+            run,
+            workspaceDir,
+            executionWorkspaceDir: cwd,
+            config: run.config,
+            agentId,
+            sessionKey: run.sessionKey?.trim() || run.sessionId,
+          },
+          params.skillsSource,
+        ),
   ] as const);
   return { openClawReferences, preparedSkills };
 }
