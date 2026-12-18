@@ -231,6 +231,51 @@ describe("telegram thread bindings", () => {
     expect(original.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
   });
 
+  it.each(["session-reset", "session-delete"] as const)(
+    "retires active and inactive bot bindings for the same target on %s",
+    async (reason) => {
+      const accountId = "default";
+      const targetSessionKey = "agent:main:shared";
+      const other = "agent:main:other";
+      const open = (botToken: string) =>
+        createManager({ accountId, cfg: { channels: { telegram: { botToken } } } });
+      const bindTopic = (topic: number, key: string) =>
+        bind(accountId, key, {
+          conversation: conversationFor(accountId, `456:topic:${topic}`),
+          placement: "current",
+          targetKind: "session",
+        });
+      const service = getSessionBindingService();
+      const original = await open("123456:fixture");
+      const hidden = await bindTopic(77, targetSessionKey);
+      await bindTopic(78, other);
+      await original.stop();
+
+      const replacement = await open("654321:replacement");
+      expect(replacement.listBySessionKey(targetSessionKey)).toEqual([]);
+      expect(await service.unbind({ bindingId: hidden.bindingId, reason: "manual" })).toEqual([]);
+      expect(await setIdleTimeout({ accountId, targetSessionKey, idleTimeoutMs: 42 })).toEqual([]);
+      const active = await bindTopic(79, targetSessionKey);
+      await bindTopic(80, other);
+      expect(await storedBindings()).toHaveLength(4);
+
+      const removed = await service.unbind({ targetSessionKey, reason });
+      expect(removed.map((record) => record.bindingId).sort()).toEqual(
+        [hidden.bindingId, active.bindingId].sort(),
+      );
+      expect(await service.unbind({ targetSessionKey, reason })).toEqual([]);
+      expect((await storedBindings()).map((row) => row.conversationId).sort()).toEqual([
+        "456:topic:78",
+        "456:topic:80",
+      ]);
+      await replacement.stop();
+
+      const restored = await open("123456:renewed");
+      expect(restored.getByConversationId("456:topic:77")).toBeUndefined();
+      expect(restored.getByConversationId("456:topic:78")?.targetSessionKey).toBe(other);
+    },
+  );
+
   it("drains accepted mutations in order before restart and rejects retired writes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-03-06T10:00:00.000Z"));
