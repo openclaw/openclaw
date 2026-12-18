@@ -1,3 +1,4 @@
+import { sql } from "kysely";
 import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import type { SqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { listTranscriptArchiveIdentitiesFromDatabase } from "../config/sessions/session-accessor.sqlite-archive-metadata.js";
@@ -17,7 +18,6 @@ import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
   prepareSqliteQueryTakeFirstSync,
-  prepareSqliteQueryIterator,
 } from "./kysely-sync.js";
 import { LruCache } from "./lru-cache.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
@@ -51,6 +51,17 @@ type RollupInput = {
   };
 };
 
+type CachedTranscriptStats = {
+  eventCount: number;
+  maxSeq: number;
+  sizeBytes: number;
+  mtimeMs: number;
+  generation: string | null;
+  cold: boolean;
+};
+
+const STATS_PAGE_SEQ_SPAN = 128;
+
 const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
   maxBytes: 8 * 1024 * 1024,
   sizeOf: ({ value }) =>
@@ -61,6 +72,7 @@ const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
       0,
     ) ?? 0),
 });
+const transcriptStatsCache = new LruCache<CachedTranscriptStats>(2_048);
 
 const transcriptStatsQueries = createSqliteQueryCache((database) => ({
   header: prepareSqliteQueryTakeFirstSync<
@@ -102,13 +114,18 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
       )
       .where("window.session_id", "=", sessionId);
   }),
-  page: prepareSqliteQueryIterator<
+  pageSummary: prepareSqliteQueryTakeFirstSync<
     { sessionId: string; afterSeq: number; maxSeq: number },
-    { seq: number; bytes: number }
+    { count: number; bytes: number; lastSeq: number | null }
   >(database, (parameter) =>
     getSessionKysely(database)
       .selectFrom("transcript_events")
-      .select(["seq", transcriptEventReadBytesSql().as("bytes")])
+      .select((eb) => [
+        eb.fn.countAll<number>().as("count"),
+        // kysely-allow-raw: cast SUM to BIGINT so PostgreSQL returns an integer rather than numeric string.
+        sql<number>`CAST(COALESCE(SUM(${transcriptEventReadBytesSql()}), 0) AS BIGINT)`.as("bytes"),
+        eb.fn.max<number>("seq").as("lastSeq"),
+      ])
       .where(
         "session_id",
         "=",
@@ -123,9 +140,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
         "seq",
         "<=",
         parameter((input) => input.maxSeq),
-      )
-      .orderBy("seq", "asc")
-      .limit(128),
+      ),
   ),
 }));
 
@@ -248,13 +263,21 @@ export function createUsageCostCollectionAccess(params: {
           checkpoints.push(...(await params.readCheckpoints(batch)));
         }
       }
-      const mutations = checkpoints.some(Boolean) ? await readFreshness(markers) : [];
+      const cachedEntries = markers.map((marker) =>
+        transcriptStatsCache.get(transcriptKey(marker)),
+      );
+      const mutations =
+        checkpoints.some(Boolean) || cachedEntries.some(Boolean)
+          ? await readFreshness(markers)
+          : [];
       const scanned = new Map<string, TranscriptStats>();
       for (const [index, marker] of markers.entries()) {
         const checkpoint = checkpoints[index];
+        const cached = cachedEntries[index];
         const mutation = mutations[index];
+        const key = transcriptKey(marker);
         if (checkpoint && mutation && matchesUsageCostSqliteMutation(checkpoint, mutation)) {
-          result[index] = {
+          const facts: TranscriptStats = {
             eventCount: checkpoint.eventCount,
             maxSeq: checkpoint.maxSeq,
             sizeBytes: checkpoint.size,
@@ -262,9 +285,39 @@ export function createUsageCostCollectionAccess(params: {
             generation: mutation.generation,
             cold: mutation.cold,
           };
+          if (mutation.mtimeMs > 0) {
+            transcriptStatsCache.set(key, {
+              eventCount: facts.eventCount,
+              maxSeq: facts.maxSeq,
+              sizeBytes: facts.sizeBytes,
+              mtimeMs: mutation.mtimeMs,
+              generation: facts.generation,
+              cold: facts.cold,
+            });
+          }
+          result[index] = facts;
           continue;
         }
-        const key = transcriptKey(marker);
+        if (
+          cached &&
+          mutation &&
+          mutation.mtimeMs > 0 &&
+          cached.cold === mutation.cold &&
+          matchesUsageCostSqliteMutation(cached, mutation)
+        ) {
+          const facts: TranscriptStats = {
+            eventCount: cached.eventCount,
+            maxSeq: cached.maxSeq,
+            sizeBytes: cached.sizeBytes,
+            lastMutationAtMs: mutation.mtimeMs,
+            generation: mutation.generation,
+            cold: mutation.cold,
+          };
+          scanned.set(key, facts);
+          transcriptFacts.set(key, facts);
+          result[index] = facts;
+          continue;
+        }
         const previous = scanned.get(key);
         if (previous) {
           result[index] = previous;
@@ -286,7 +339,11 @@ export function createUsageCostCollectionAccess(params: {
           }
           const cold = header.coldCount !== null;
           const prefix =
-            !cold && checkpoint?.eventCount && (checkpoint.generation ?? null) === header.generation
+            !cold &&
+            checkpoint?.eventCount &&
+            (checkpoint.generation ?? null) === header.generation &&
+            header.maxSeq !== null &&
+            checkpoint.maxSeq < header.maxSeq
               ? checkpoint
               : undefined;
           let eventCount = cold ? header.coldCount! : (prefix?.eventCount ?? 0);
@@ -296,26 +353,30 @@ export function createUsageCostCollectionAccess(params: {
           if (!cold && header.maxSeq !== null) {
             while (afterSeq < maxSeq) {
               const startedAt = performance.now();
-              const page = await read((queries) => {
-                let count = 0;
-                let bytes = 0;
-                let lastSeq = afterSeq;
-                for (const row of queries.page({ sessionId: marker.sessionId, afterSeq, maxSeq })) {
-                  count++;
-                  bytes += row.bytes + 1;
-                  lastSeq = row.seq;
-                  if (bytes >= 8 * 1024 * 1024) {
-                    break;
-                  }
-                }
-                return { count, bytes, lastSeq };
-              });
-              if (!page || page.lastSeq <= afterSeq) {
+              const windowEnd = Math.min(maxSeq, afterSeq + STATS_PAGE_SEQ_SPAN);
+              const page = await read((queries) =>
+                queries.pageSummary({
+                  sessionId: marker.sessionId,
+                  afterSeq,
+                  maxSeq: windowEnd,
+                }),
+              );
+              if (!page) {
                 throw new Error("Chat history changed while reading usage statistics");
               }
-              sizeBytes += page.bytes - (eventCount === 0 ? 1 : 0);
+              if (page.count === 0) {
+                if (windowEnd >= maxSeq) {
+                  throw new Error("Chat history changed while reading usage statistics");
+                }
+                afterSeq = windowEnd;
+                continue;
+              }
+              if (page.lastSeq === null || page.lastSeq <= afterSeq) {
+                throw new Error("Chat history changed while reading usage statistics");
+              }
+              sizeBytes += page.bytes + page.count - (eventCount === 0 ? 1 : 0);
               eventCount += page.count;
-              afterSeq = page.lastSeq;
+              afterSeq = windowEnd;
               await params.yieldRead(page.count * 4096, startedAt, "stats");
             }
           }
@@ -335,6 +396,16 @@ export function createUsageCostCollectionAccess(params: {
           };
           scanned.set(key, facts);
           transcriptFacts.set(key, facts);
+          if (header.mtimeMs !== null && header.mtimeMs > 0) {
+            transcriptStatsCache.set(key, {
+              eventCount,
+              maxSeq,
+              sizeBytes,
+              mtimeMs: header.mtimeMs,
+              generation: header.generation,
+              cold,
+            });
+          }
           result[index] = facts;
         } catch (error) {
           if (operation.kind === "refresh" || !(error instanceof SessionMetadataUnavailableError)) {

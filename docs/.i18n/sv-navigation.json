@@ -516,12 +516,6 @@
           "group": "macOS-kompanjonapp",
           "pages": [
             {
-              "group": "Konfiguration",
-              "pages": [
-                "sv/platforms/mac/dev-setup"
-              ]
-            },
-            {
               "group": "Körmiljö",
               "pages": [
                 "sv/platforms/mac/bundled-gateway"
@@ -926,7 +920,6 @@
         {
           "group": "Teknisk referens",
           "pages": [
-            "sv/agent-runtime-architecture",
             {
               "group": "Fördjupning i sessionshantering",
               "pages": [
@@ -962,18 +955,6 @@
           "group": "Versionsinformation",
           "pages": [
             "sv/releases/index"
-          ]
-        },
-        {
-          "group": "Utgivningsprocess",
-          "pages": [
-            "sv/reference/RELEASING",
-            {
-              "group": "Fullständig utgåvevalidering",
-              "pages": [
-                "sv/reference/full-release-validation/dispatch"
-              ]
-            }
           ]
         }
       ]

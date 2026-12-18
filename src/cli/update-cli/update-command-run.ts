@@ -19,6 +19,7 @@ import {
 import { readInstallOwner } from "../../infra/install-owner.js";
 import { resolveOpenClawPackageRootSync } from "../../infra/openclaw-root.js";
 import { settlePendingPackageActivation } from "../../infra/package-update-activation.js";
+import { withUpdateStateCorruptionContext } from "../../infra/state-repair-message.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
 import {
   readControlPlaneUpdateSentinelMeta,
@@ -196,11 +197,7 @@ export async function admitUpdateCommandRun(params: {
     serviceRoot: params.serviceRoot,
     dryRun: params.opts.dryRun,
   });
-  await assertOpenClawStateWriteAllowedAtPath({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    env,
-    recoverOrphanedSidecars: false,
-  });
+  await assertUpdateStateWritable(env);
   const meta = await readControlPlaneUpdateSentinelMeta(env);
   await resolveForegroundUpdateAdmission({
     root: params.root,
@@ -501,6 +498,13 @@ export function completeUpdateCommandRun(
   return { ...result, runId: run.runId };
 }
 
+function assertUpdateStateWritable(env: NodeJS.ProcessEnv): Promise<void> {
+  const databasePath = resolveOpenClawStateSqlitePath(env);
+  return withUpdateStateCorruptionContext(databasePath, () =>
+    assertOpenClawStateWriteAllowedAtPath({ databasePath, env, recoverOrphanedSidecars: false }),
+  );
+}
+
 export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   const runtimeFailure = process.versions.bun
     ? null
@@ -638,10 +642,7 @@ export async function prepareUpdateCommand(opts: UpdateCommandOptions) {
   }
   opts.run?.executorFence?.assertCurrent();
   if (opts.dryRun !== true) {
-    await assertOpenClawStateWriteAllowedAtPath({
-      databasePath: resolveOpenClawStateSqlitePath(process.env),
-      recoverOrphanedSidecars: false,
-    });
+    await assertUpdateStateWritable(process.env);
   }
   opts.run?.executorFence?.assertCurrent();
   const handoffRoot = controlPlaneUpdateSentinelMeta?.root;

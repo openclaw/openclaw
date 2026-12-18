@@ -46,7 +46,7 @@ class CodexAttemptState {
   shouldDelayNativeHookRelayUnregister = false;
   lifecycleStarted = false;
   lifecycleTerminalEmitted = false;
-  nativeHookRelayLastRenewedAt = 0;
+  nativeHookRelayLastRenewedAt?: number;
   activeAppServerTurnRequests = 0;
   activeLocalProjections = 0;
   projectionClosed = false;
@@ -117,23 +117,20 @@ export function createCodexAttemptTurnState(resources: StartedCodexAttemptResour
     ) {
       return;
     }
+    const relay = resourceState.nativeHookRelay;
+    const ttlMs = resolveCodexNativeHookRelayTtlMs({
+      explicitTtlMs: undefined,
+      attemptTimeoutMs: params.timeoutMs,
+      startupTimeoutMs,
+      turnStartTimeoutMs: params.timeoutMs,
+    });
     const now = Date.now();
-    const renewsRecently =
-      now - state.nativeHookRelayLastRenewedAt < CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS;
-    const expiresSoon =
-      now >= resourceState.nativeHookRelay.expiresAtMs - CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS;
-    if (renewsRecently && !expiresSoon) {
+    const lastRefresh = state.nativeHookRelayLastRenewedAt ?? relay.expiresAtMs - ttlMs;
+    const expiresSoon = now >= relay.expiresAtMs - CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS;
+    if (now - lastRefresh < CODEX_NATIVE_HOOK_RELAY_RENEW_INTERVAL_MS && !expiresSoon) {
       return;
     }
-    const relay = resourceState.nativeHookRelay;
-    relay.renew(
-      resolveCodexNativeHookRelayTtlMs({
-        explicitTtlMs: undefined,
-        attemptTimeoutMs: params.timeoutMs,
-        startupTimeoutMs,
-        turnStartTimeoutMs: params.timeoutMs,
-      }),
-    );
+    relay.renew(ttlMs);
     pendingNativeHookRenewal = relay.drain();
     void pendingNativeHookRenewal.then(
       () => {

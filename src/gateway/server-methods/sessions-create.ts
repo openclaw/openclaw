@@ -42,6 +42,7 @@ import {
   validateAgentToolSessionCreation,
 } from "../session-creation-provenance.js";
 import { prepareSessionDeviceFolder } from "../session-device-folder.js";
+import { notifyPublicSessionPublished } from "../session-publication-grant.js";
 import { prepareSessionRepositoryWorkspace } from "../session-repository-preparation.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -501,7 +502,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         return prepared;
       };
     }
-    let publicRead = false;
+    let committedPublicShare: ReturnType<typeof resolveSessionPublicShare>;
     let runPayload: Record<string, unknown> | undefined;
     let sessionSourceAccepted = false;
     let runError: ErrorShape | undefined;
@@ -612,7 +613,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           committed,
           hasInitialTurn ? initialTitleSource : (!committed.entry.incognito && p.titleSource) || "",
         );
-        publicRead = Boolean(resolveSessionPublicShare(committed.entry));
+        committedPublicShare = resolveSessionPublicShare(committed.entry);
         committedChild = {
           chat: chatRef({
             agentId: committed.agentId,
@@ -656,7 +657,20 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               : undefined,
           signal,
         });
-        await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
+        if (committedPublicShare && sessionCreation.childSessionPublication) {
+          // The reporter can expose this link to a crawler before the initial turn starts.
+          await notifyPublicSessionPublished(
+            session.agentId,
+            committedPublicShare.id,
+            session.entry,
+          );
+        }
+        await reportCreatedVisibleSpawn(
+          cfg,
+          sessionCreation,
+          session,
+          Boolean(committedPublicShare),
+        );
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
@@ -749,7 +763,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       sessionId: created.entry.sessionId,
       entry: responseEntry,
       runStarted,
-      publicRead,
+      publicRead: Boolean(committedPublicShare),
       ...(freshSession && runPayload ? runPayload : {}),
       ...(freshSession && runError ? { runError } : {}),
       resolved: created.resolved,

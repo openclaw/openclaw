@@ -5,12 +5,14 @@ import { isSessionRouteId } from "../app-route-paths.ts";
 import { finishBootFrame } from "../app/boot-composer.ts";
 import type { NativeGatewaysSnapshot } from "../app/native-gateways.runtime.ts";
 import { beginNativeWindowDragFromTopInset } from "../app/native-window-drag.ts";
+import { t } from "../lib/reactive/i18n.ts";
 import {
   buildCatalogSessionKey,
   catalogSessionKeyFromSearch,
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
+import { showToast } from "../lib/toast.ts";
 import { createSidebarNarrationLoader } from "./app-sidebar-narration-loader.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
 import { SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
@@ -30,12 +32,12 @@ import { AppSidebarSessionNavigationElement } from "./app-sidebar-session-naviga
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import {
   loadStoredSidebarCatalogGrouping,
-  SIDEBAR_SESSION_PAGE_SIZE,
   sidebarSessionPagination,
   storeSidebarCatalogGrouping,
   type SidebarRecentSession,
   type SidebarToolActivity,
 } from "./app-sidebar-session-types.ts";
+import { loadSidebarPagination } from "./session-data-events.ts";
 import { SessionOrganizer } from "./session-organizer.ts";
 import { SidebarScrollContext, type createSidebarScroll } from "./sidebar-context-controller.ts";
 import { createSidebarMenus } from "./sidebar-menus.tsx";
@@ -365,6 +367,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       ) ?? initialLimit;
     if (limit < previousLimit) {
       this.sessionProjection.resetMembership(sectionId);
+    } else if (
+      !grouped &&
+      this.sessionData.sessionsResult?.hasMore &&
+      !loadSidebarPagination.peek()
+    ) {
+      void loadSidebarPagination().catch(() => undefined);
     }
     if (grouped) {
       this.rosterVisibleSessionLimits = new Map(this.rosterVisibleSessionLimits).set(key, limit);
@@ -382,57 +390,36 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   async loadMoreSidebarSessions(): Promise<void> {
-    if (this.sessionData.sessionsLoading) {
-      return;
-    }
     const sessions = this.context.sessions;
     const scope = sessions.captureConnectionScope();
-    if (!scope) {
+    if (!scope || this.sessionData.sessionsLoading) {
       return;
     }
-    const query = () => JSON.stringify(this.sessionData.sessionListQuery(this.expandedAgentId()));
-    const initialQuery = query();
-    const mode = this.sidebarAgentsMode;
-    const grouping = this.effectiveSessionsGrouping();
-    const readRows = () => this.selectedAgentSessionRows(this.getSessionNavigationState());
-    const initialRows = readRows();
-    const previousKeys = new Set(initialRows.map((row) => row.key));
-    const previousGroups = new Map(
-      this.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
-    );
-    for (;;) {
-      const previous = this.sessionData.sessionsResult;
-      const offset = previous?.nextOffset ?? previous?.sessions.length;
-      await this.sessionData.loadMoreSidebarSessions();
-      if (
-        this.context.sessions !== sessions ||
-        this.sidebarAgentsMode !== mode ||
-        this.effectiveSessionsGrouping() !== grouping ||
-        !sessions.isConnectionScopeCurrent(scope) ||
-        query() !== initialQuery ||
-        this.sessionData.sessionListError
-      ) {
-        return;
-      }
-      const result = this.sessionData.sessionsResult;
-      const more =
-        result?.hasMore &&
-        result.nextOffset !== null &&
-        (result.nextOffset ?? result.sessions.length) !== offset;
-      if (!more || readRows().some((row) => !previousKeys.has(row.key))) {
-        break;
-      }
-    }
-    for (const group of this.zonedVisibleSections(readRows()).sections) {
-      const previousGroup = previousGroups.get(group.id);
-      if (
-        group.visibleRowCount > 0 &&
-        group.visibleRowCount < group.totalRowCount &&
-        group.totalRowCount > (previousGroup?.totalRowCount ?? 0) &&
-        (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
-      ) {
-        this.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
-      }
+    const selection = () =>
+      JSON.stringify([
+        this.sessionData.sessionListQuery(this.expandedAgentId()),
+        this.sidebarAgentsMode,
+        this.effectiveSessionsGrouping(),
+        this.sessionsShowCron,
+      ]);
+    const initial = selection();
+    const isCurrent = () =>
+      this.isConnected &&
+      this.context.sessions === sessions &&
+      sessions.isConnectionScopeCurrent(scope) &&
+      selection() === initial;
+    const paging =
+      loadSidebarPagination.peek() ??
+      (await loadSidebarPagination().catch(() => {
+        if (isCurrent()) {
+          showToast({
+            message: `${t("lazyView.errorTitle")} ${t("lazyView.genericSubtitle")}`,
+            severity: "error",
+          });
+        }
+      }));
+    if (paging && isCurrent() && !this.sessionData.sessionsLoading) {
+      return paging.loadMoreSidebarSessions(this, isCurrent);
     }
   }
 

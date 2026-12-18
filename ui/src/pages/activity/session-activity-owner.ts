@@ -175,7 +175,7 @@ export function createSessionActivity(notify: () => void) {
     void ensureSummaries();
   }
 
-  function needsSummary(row: GatewaySessionRow): boolean {
+  function needsSummary(row: GatewaySessionRow, knownKey?: string): boolean {
     if (row.activitySummary?.canEnsure !== true) {
       return false;
     }
@@ -186,8 +186,12 @@ export function createSessionActivity(notify: () => void) {
     if (stale && !summaryAttempts.size) {
       return true;
     }
-    const key = summaryRowKey(row);
-    return (stale || summaryRetries.has(key)) && summaryAttempts.get(key) !== summaryRevision(row);
+    const key = knownKey ?? summaryRowKey(row);
+    if (!stale && !summaryRetries.has(key)) {
+      return false;
+    }
+    const attempted = summaryAttempts.get(key);
+    return attempted === undefined || attempted !== summaryRevision(row);
   }
 
   async function ensureSummaries(): Promise<void> {
@@ -216,7 +220,7 @@ export function createSessionActivity(notify: () => void) {
         summaryRetries.delete(key);
       }
     }
-    const candidates = currentResult.sessions.filter(needsSummary);
+    const candidates = currentResult.sessions.filter((row) => needsSummary(row));
     if (candidates.length === 0) {
       return;
     }
@@ -243,7 +247,7 @@ export function createSessionActivity(notify: () => void) {
         for (const candidate of batch) {
           const key = summaryRowKey(candidate);
           const row = latestRows.get(key);
-          if (row && row.sessionId === candidate.sessionId && needsSummary(row)) {
+          if (row && row.sessionId === candidate.sessionId && needsSummary(row, key)) {
             sessions.push({ key: row.key, ...(row.agentId ? { agentId: row.agentId } : {}) });
             requestedKeys.set(row, key);
           }
@@ -499,30 +503,18 @@ export function createSessionActivity(notify: () => void) {
     if (currentClient !== client || currentFilters?.personId !== filters.personId) {
       resolvedPersonId = undefined;
     }
-    const request = {
-      source: "activity",
-      excludeDock: true,
-      rowMode: "compact",
-      archived: "all",
-      includeGlobal: true,
-      includeUnknown: true,
-      includeDerivedTitles: true,
-      includeLastMessage: true,
-      limit: 100,
-      includePeople: true,
-      excludeSubagents: true,
-      excludeCron: true,
-      excludeSystem: true,
-      includeActivitySummary: true,
-      sortBy: "activity",
+    const query = {
       ...(filters.personId ? { involvingProfileId: filters.personId } : {}),
       ...(filters.query ? { search: filters.query } : {}),
       activeMinutes: timeFilterDays(filters.time) * 1440,
-    } as const;
-    const queryKey = JSON.stringify(request);
+    };
+    const queryKey = JSON.stringify(query);
     const sameQuery = currentClient === client && currentQueryKey === queryKey;
+    const needsFilterComparison = !available || !pageActive || forbidden || !sameQuery;
     const sameFilters =
-      currentClient === client && JSON.stringify(currentFilters) === JSON.stringify(filters);
+      needsFilterComparison &&
+      currentClient === client &&
+      JSON.stringify(currentFilters) === JSON.stringify(filters);
     const deferRead =
       available &&
       !pageActive &&
@@ -593,6 +585,24 @@ export function createSessionActivity(notify: () => void) {
     const readRevision = ++historyRevision;
     notify();
     const current = () => pendingRequest === pending && !forbidden;
+    const request = {
+      source: "activity",
+      excludeDock: true,
+      rowMode: "compact",
+      archived: "all",
+      includeGlobal: true,
+      includeUnknown: true,
+      includeDerivedTitles: true,
+      includeLastMessage: true,
+      limit: 100,
+      includePeople: true,
+      excludeSubagents: true,
+      excludeCron: true,
+      excludeSystem: true,
+      includeActivitySummary: true,
+      sortBy: "activity",
+      ...query,
+    } as const;
     const { includePeople: _people, activeMinutes: _window, ...activeRequest } = request;
     activeParams = { ...activeRequest, activeOnly: true };
     const activeQuery = activeParams;

@@ -23,6 +23,7 @@ import {
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { readPreferredGitChannelTarget } from "../infra/update-runner-git-target.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
@@ -171,6 +172,40 @@ describe("release preparation", () => {
 
     await expect(pin(sha)).resolves.toMatchObject({ sha });
     expect(await git(checkout, "rev-list", sha)).toBe(sha);
+  });
+
+  it("ignores Git column formatting when selecting release tags", async () => {
+    const { source, checkout } = await repository();
+    const git = async (cwd: string, ...args: string[]) =>
+      (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+    await git(source, "tag", "v2026.11.20");
+    await git(source, "commit", "--allow-empty", "-m", "next");
+    const sha = await git(source, "rev-parse", "HEAD");
+    await git(source, "tag", "v2026.11.21");
+    const head = await git(checkout, "rev-parse", "HEAD");
+    await git(checkout, "remote", "set-url", "origin", source);
+    await git(checkout, "config", "column.tag", "always");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'column.tag=always'");
+    vi.stubEnv("COLUMNS", "80");
+    try {
+      await expect(
+        resolveTarget({ kind: "git", channel: "stable", checkout }),
+      ).resolves.toMatchObject({ sha });
+      await expect(
+        readPreferredGitChannelTarget({
+          root: checkout,
+          channel: "stable",
+          sha: head,
+          timeoutMs: 15_000,
+        }),
+      ).resolves.toMatchObject({ tag: "v2026.11.21", sha });
+      await git(checkout, "config", "tag.sort", "openclaw-unknown-sort");
+      await expect(resolveTarget({ kind: "git", channel: "stable", checkout })).rejects.toThrow(
+        /git tag failed: .*openclaw-unknown-sort/su,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
