@@ -3,7 +3,7 @@ import type { RouteId } from "../app-routes.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { isNativeEmbedHost, isNativeWebChromeHost } from "./native-web-chrome.ts";
 
-const MOBILE_NAV_MAX_WIDTH = 900;
+const PORTRAIT_NAV_MAX_WIDTH = 900;
 const NATIVE_WEB_CHROME_MOBILE_NAV_MAX_WIDTH = 600;
 const FLOATING_HEADER_MEDIA_QUERY =
   "(max-width: 640px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)";
@@ -28,7 +28,7 @@ export function mobileNavLayoutMediaQuery(): string {
   if (isNativeWebChromeHost()) {
     return `(max-width: ${NATIVE_WEB_CHROME_MOBILE_NAV_MAX_WIDTH}px)`;
   }
-  return `(max-width: ${MOBILE_NAV_MAX_WIDTH}px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)`;
+  return `(max-width: 768px), (max-width: ${PORTRAIT_NAV_MAX_WIDTH}px) and (orientation: portrait), (max-width: 932px) and (max-height: 500px) and (orientation: landscape)`;
 }
 
 export function isMobileNavLayout(): boolean {
