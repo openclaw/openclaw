@@ -63,6 +63,32 @@ it("rejects malformed and non-model rows", () => {
   expect(mapLlamaServerModel({ id: "model", object: "collection" })).toBeNull();
 });
 
+it.each([
+  ["https://models.example/proxy/v1/", true],
+  ["https://MODELS.example:443/proxy/v1", true],
+  ["https://models.example/proxy", false],
+  ["https://models.example/proxy/v1?pool=other", false],
+  ["https://models.example/proxy/V1", false],
+])("keeps discovered facts on the model transport at %s", (baseUrl, matches) => {
+  const discovered = mapLlamaServerModel(row("local"), {
+    chat_template_caps: { supports_tool_calls: true },
+  });
+  if (!discovered) {
+    throw new Error("expected a discovered model");
+  }
+  const { compat: _compat, ...configured } = discovered.config;
+  const { models } = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: "https://models.example/proxy",
+      models: [{ ...configured, baseUrl }],
+    },
+    discoveredModels: [discovered],
+  });
+  expect(models).toHaveLength(1);
+  expect(models[0]?.baseUrl).toBe(baseUrl);
+  expect(models[0]?.compat?.supportsTools).toBe(matches ? true : undefined);
+});
+
 it("keeps explicit model rows ahead of discovered rows", () => {
   const explicit = {
     id: "model",

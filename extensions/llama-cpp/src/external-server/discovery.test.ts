@@ -188,6 +188,8 @@ it("persists verified router facts and refreshes unknown fields without replacin
 
       const savedModels = provider.models;
       for (const route of [
+        { baseUrl },
+        { baseUrl: `${baseUrl}/v1?pool=other` },
         { baseUrl: `${baseUrl}/other/v1` },
         { api: "openai-responses" as const },
       ]) {
@@ -203,7 +205,7 @@ it("persists verified router facts and refreshes unknown fields without replacin
       );
       expect(await refreshModel()).toMatchObject(facts(24000, false, 16000));
       expect(propsRequests).toEqual(
-        ["a", "a", "b", "b", "b", "b"].map((id) => `?model=model-${id}&autoload=false`),
+        ["a", "a", "b", "b", "b", "b", "b", "b"].map((id) => `?model=model-${id}&autoload=false`),
       );
     },
   );
