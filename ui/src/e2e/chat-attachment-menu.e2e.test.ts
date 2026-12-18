@@ -146,11 +146,20 @@ async function expectPickerAtPlusButton(chooser: FileChooser) {
 }
 
 suite.define(() => {
+  it.each(["chat", "new"])("keeps Record audio out of %s until enabled in Labs", async (route) => {
+    await suite.withPage({ viewport: { width: 820, height: 860 } }, async ({ page }) => {
+      await installMockGateway(page);
+      await page.goto(suite.server.baseUrl + route);
+      await page.getByRole("button", { name: "Add attachment", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Media", exact: true }).waitFor();
+      expect(await page.getByRole("menuitem", { name: "Record audio" }).count()).toBe(0);
+    });
+  });
   it("records a playable WAV attachment without dictating or sending on stop", async () => {
     await suite.withPage(
       { viewport: { width: 400, height: 860 }, permissions: ["microphone"] },
       async ({ page }) => {
-        const gateway = await installMockGateway(page);
+        const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
         await page.goto(suite.server.baseUrl + "chat");
         const draft = page.locator(".agent-chat__composer-shell textarea").first();
         const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
@@ -221,7 +230,10 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 820, height: 860 }, permissions: ["microphone"] },
       async ({ page }) => {
-        const gateway = await installMockGateway(page, { attachmentMaxBytes: 12_289 });
+        const gateway = await installMockGateway(page, {
+          attachmentMaxBytes: 12_289,
+          audioRecordingsEnabled: true,
+        });
         await page.goto(suite.server.baseUrl + "new");
         await page.getByRole("button", { name: "Add attachment", exact: true }).click();
         await page.getByRole("menuitem", { name: "Record audio" }).click();

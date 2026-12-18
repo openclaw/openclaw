@@ -13,6 +13,7 @@ import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
 import type { MicrophonePickerProps } from "../composer-microphone-picker.ts";
 import "./chat-camera-capture.tsx";
+import { createAudioRecordingEnabled } from "./chat-attachment-inputs.ts";
 import {
   composerAttachmentMenuItems,
   handleComposerAttachmentSelection,
@@ -328,6 +329,7 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
         previous.values.every((value, index) => Object.is(value, next.values[index])),
     },
   );
+  const audioEnabled = createAudioRecordingEnabled(() => props.menu.attachments);
   const audioDisabled = createMemo(() => props.menu.inputHandle.audioDisabled());
   const attachmentMode = createMemo(() => {
     const { attachments } = props.menu;
@@ -360,7 +362,7 @@ export function ChatComposerPlusMenuBody(props: ChatComposerPlusMenuResolvedProp
     rootItems(
       rootInputs().menu,
       plugins(),
-      composerAttachmentMenuItems(attachmentMode(), audioDisabled()),
+      composerAttachmentMenuItems(attachmentMode(), audioEnabled(), audioDisabled()),
     );
   const items = createMemo(
     (): MenuEntry[] => {

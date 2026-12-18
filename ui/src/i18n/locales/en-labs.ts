@@ -3,6 +3,11 @@ import { en } from "./en.ts";
 
 const enLabs = {
   labsPage: {
+    audioRecordings: {
+      title: "Audio recordings",
+      description:
+        "Add Record audio to the attachment menu in Chat and New Session. Send a playable clip to an audio-capable model. Dictation still inserts text.",
+    },
     decisionAssistance: {
       title: "Decision assistance",
       description: "Enable experimental assistance from your configured Decision model.",

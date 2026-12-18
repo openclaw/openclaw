@@ -56,6 +56,7 @@ import {
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
+import { recordingAdmissionError } from "./attachment-normalize.js";
 import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
@@ -279,6 +280,11 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
+    const recordingError = recordingAdmissionError(cfg, attachments);
+    if (recordingError) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
+      return;
+    }
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
       attachments,

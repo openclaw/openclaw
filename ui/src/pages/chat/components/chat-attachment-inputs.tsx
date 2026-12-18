@@ -1,7 +1,11 @@
 import { createMemo, createSignal, For, lazy, onSettled, Show } from "solid-js";
 import { uploadsEnabled } from "../../../lib/uploads.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
-import type { AttachmentInputKind, ChatAttachmentInputHandle } from "./chat-attachment-inputs.ts";
+import {
+  createAudioRecordingEnabled,
+  type AttachmentInputKind,
+  type ChatAttachmentInputHandle,
+} from "./chat-attachment-inputs.ts";
 import { appendChatAttachmentFiles } from "./chat-attachments.ts";
 import type { OpenClawChatCameraCapture } from "./chat-camera-capture.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
@@ -11,6 +15,7 @@ const AudioRecorder = lazy(() => import("./chat-audio-recorder.tsx"), { export: 
 export function ChatAttachmentInputs(
   props: ChatAttachmentControlsProps & { inputHandle: ChatAttachmentInputHandle },
 ) {
+  const audioEnabled = createAudioRecordingEnabled(() => props);
   const openInput = (kind: "camera" | "photo") => () => {
     if (!props.disabled) {
       props.inputHandle.openNative(kind);
@@ -24,7 +29,7 @@ export function ChatAttachmentInputs(
         const scope = () => props.readSignal ?? props.attachmentReads?.readSignal;
         const audioScope = createMemo(() =>
           props.disabled ||
-          props.imagesOnly ||
+          !audioEnabled() ||
           props.inputHandle.audioDisabled() ||
           props.cameraActive === false
             ? false

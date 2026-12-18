@@ -20,6 +20,7 @@ import {
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveGatewayModelSupportsImages } from "../session-utils.js";
+import { recordingAdmissionError } from "./attachment-normalize.js";
 import { resolveExplicitOriginBindingTargets } from "./chat-origin-routing.js";
 import type { AdmittedChatSend } from "./chat-send-admission.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
@@ -67,6 +68,10 @@ export async function prepareChatSendAttachments(params: {
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
+    const recordingError = recordingAdmissionError(cfg, normalizedAttachments);
+    if (recordingError) {
+      throw new Error(recordingError);
+    }
     const recordings = normalizedAttachments.flatMap((item, index) =>
       item.type === "native-audio" ? [index] : [],
     );

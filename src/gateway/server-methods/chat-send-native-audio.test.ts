@@ -42,10 +42,40 @@ it.each([false, true])(
   },
 );
 
+function enabledConfig(...args: Parameters<typeof attachmentConfig>) {
+  const cfg = attachmentConfig(...args);
+  return {
+    ...cfg,
+    gateway: { ...cfg.gateway, controlUi: { experimental: { audioRecordings: true } } },
+  };
+}
+
 const wav = Buffer.from(
   "524946462800000057415645666d74201000000001000100803e0000007d000002001000646174610400000001000200",
   "hex",
 );
+
+it("rejects a new recording before offload when Labs is off", async () => {
+  await withOpenClawTestState({ label: "recording-disabled" }, async (state) => {
+    const params = attachmentParams("disabled-recording", "clip.wav", wav);
+    assert(params.attachments[0]);
+    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+    const loadGatewayModelCatalog = vi.fn(async () => []);
+    const { result, respond } = await prepareAttachmentFixture({
+      params,
+      session: { cfg: attachmentConfig(state) },
+      abortCleanup: () => {},
+      context: { logGateway: createSubsystemLogger("test/native-audio"), loadGatewayModelCatalog },
+    });
+    expect(result.ok).toBe(false);
+    expect(loadGatewayModelCatalog).not.toHaveBeenCalled();
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ message: expect.stringContaining("Settings → Labs") }),
+    );
+  });
+});
 
 it.each(["native-audio", "audio", "file"])(
   "routes a %s WAV to native input or ordinary file understanding, never both",
@@ -66,7 +96,7 @@ it.each(["native-audio", "audio", "file"])(
       ]);
       const { result } = await prepareAttachmentFixture({
         params,
-        session: { cfg: attachmentConfig(state, { mode: "off" }) },
+        session: { cfg: enabledConfig(state, { mode: "off" }) },
         context: { logGateway, loadGatewayModelCatalog },
       });
       if (!result.ok) {
@@ -143,7 +173,7 @@ it.each([
       Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
       const { result, respond } = await prepareAttachmentFixture({
         params,
-        session: { cfg: attachmentConfig(state) },
+        session: { cfg: enabledConfig(state) },
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),
@@ -175,7 +205,7 @@ it.each([true, false])(
       const params = attachmentParams("discovery", "clip.wav", wav);
       assert(params.attachments[0]);
       Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
-      const cfg = attachmentConfig(state, { mode: "off" });
+      const cfg = enabledConfig(state, { mode: "off" });
       const route = { api: "openai-responses" as const, baseUrl: "https://fixture.invalid/v1" };
       const row = {
         ...route,
@@ -246,7 +276,7 @@ it("rejects a recording identified only by its filename and MIME hint", async ()
     Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
     const { result, respond } = await prepareAttachmentFixture({
       params,
-      session: { cfg: attachmentConfig(state) },
+      session: { cfg: enabledConfig(state) },
       abortCleanup: () => {},
       context: {
         logGateway: createSubsystemLogger("test/native-audio"),
@@ -293,7 +323,7 @@ it.each([[17], [9, 8]])(
       Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
       const { result, respond } = await prepareAttachmentFixture({
         params,
-        session: { cfg: attachmentConfig(state, { mode: "off" }) },
+        session: { cfg: enabledConfig(state, { mode: "off" }) },
         abortCleanup: () => {},
         context: {
           logGateway: createSubsystemLogger("test/native-audio"),

@@ -142,7 +142,7 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Choose **+ → Record audio**. Select **Stop recording** to attach the clip to your draft. Play it back, remove it, or select **Send**. **Cancel** discards the recording. Recordings in one message share a 16 MiB limit. Recording stops sooner if you reach the attachment limit.
+Turn on **Settings → Labs → Audio recordings** (off by default). In Chat or New Session, choose **+ → Record audio**. Select **Stop recording** to attach the clip to your draft. Play it back, remove it, or select **Send**. **Cancel** discards the recording. Recordings in one message share a 16 MiB limit. Recording stops sooner if you reach the attachment limit.
 
 Use the Gateway’s built-in runtime with a model whose Responses endpoint accepts audio input. Remote workers, CLI backends and plugin runtimes cannot forward recordings. The model receives the WAV file and any text you type, not a transcript. If you select a voice note transcriber, the chat can show a caption with the clip. You can send a recording without a transcriber. When OpenClaw resends conversation history, it includes the newest recordings that fit in 16 MiB, starting with the current message. It marks older clips that do not fit as omitted rather than sending their captions.
 

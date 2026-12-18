@@ -7,6 +7,7 @@ import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu
 
 export function composerAttachmentMenuItems(
   mode: "off" | "images" | "all",
+  audioEnabled: boolean,
   audioDisabled: boolean,
 ): MenuEntry[] {
   if (mode === "off") {
@@ -37,7 +38,7 @@ export function composerAttachmentMenuItems(
     });
   }
   const items: MenuEntry[] = [];
-  if (mode === "all") {
+  if (mode === "all" && audioEnabled) {
     items.push({
       id: "audio",
       disabled: audioDisabled,

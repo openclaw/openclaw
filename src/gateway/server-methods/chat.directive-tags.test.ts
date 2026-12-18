@@ -1601,6 +1601,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     "routes native recording steering by actual backend support (image: $mixed, capable: $capable)",
     async ({ mixed, capable }) => {
       const { send, respond } = await createSqliteChatRequest("openclaw-audio-cli-steer-");
+      mockState.config.gateway = { controlUi: { experimental: { audioRecordings: true } } };
       mockState.finalText = "accepted";
       mockState.modelCatalog = [
         {

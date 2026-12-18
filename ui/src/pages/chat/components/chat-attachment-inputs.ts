@@ -1,4 +1,15 @@
+import { createMemo } from "solid-js";
 import { bindOverlayAnchor } from "../../../components/overlay-anchor.ts";
+import { projectApplicationConfig } from "../../../lib/reactive/application.ts";
+import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
+
+export function createAudioRecordingEnabled(read: () => ChatAttachmentControlsProps) {
+  const config = createMemo(() => {
+    const source = read().uploadConfig;
+    return source && projectApplicationConfig(source);
+  });
+  return () => !read().imagesOnly && config()?.read().audioRecordingsEnabled === true;
+}
 
 export type AttachmentInputKind = "file" | "photo" | "camera" | "media";
 type AttachmentInputBindings = {

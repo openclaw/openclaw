@@ -1,7 +1,18 @@
 import { asNonNegativeFiniteNumber as normalizeAttachmentNumber } from "@openclaw/normalization-core/number-coercion";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ChatAttachment } from "../chat-attachments.js";
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
+
+export function recordingAdmissionError(
+  cfg: OpenClawConfig,
+  attachments: readonly ChatAttachment[] | undefined,
+): string | undefined {
+  return cfg.gateway?.controlUi?.experimental?.audioRecordings !== true &&
+    attachments?.some((item) => item.type === "native-audio")
+    ? "Enable Audio recordings in Settings → Labs before sending a recording."
+    : undefined;
+}
 
 export function hasIncompleteRecording(normalizedAttachments: readonly ChatAttachment[]): boolean {
   return normalizedAttachments.some(
