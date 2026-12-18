@@ -288,7 +288,9 @@ export async function handleBrowserGatewayRequest({
       );
       return {
         ...responseRecord,
-        ...(responseRecord.running === false && login && { loginPending: true }),
+        ...(login &&
+          (responseRecord.running === false ||
+            !tabs.some((tab) => tab.targetId === login.tab.targetId)) && { loginPending: true }),
         tabs: tabs
           .filter(
             (tab) =>
@@ -362,40 +364,7 @@ export async function handleBrowserGatewayRequest({
     reject(ErrorCodes.INVALID_REQUEST, "method must be GET, POST, or DELETE");
     return;
   }
-  if (path === "/login/form") {
-    const login = panelSessionKey && browserLoginForSession(panelSessionKey);
-    if (
-      !login ||
-      explicitNode ||
-      requestedNode ||
-      methodRaw !== "POST" ||
-      !body ||
-      login.id !== asNullableRecord(body)?.id
-    ) {
-      reject(ErrorCodes.INVALID_REQUEST, "This sign-in request has ended.");
-      return;
-    }
-    try {
-      assertRequesterCurrent();
-      const result = await browserLoginForm(
-        login.sessionKey,
-        "submit",
-        body,
-        assertRequesterCurrent,
-        requestSignal,
-      );
-      if (
-        result?.submitted &&
-        (await finishBrowserLogin(login.sessionKey, login.id, false, assertRequesterCurrent))
-      ) {
-        respond(true, { ok: true });
-        return;
-      }
-    } catch {}
-    reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
-    return;
-  }
-  if (path === "/login/view") {
+  if (path === "/login/form" || path === "/login/view") {
     const runtime = getOptionalBrowserStateRuntime();
     const login = panelSessionKey && browserLoginForSession(panelSessionKey, runtime);
     if (
@@ -403,6 +372,7 @@ export async function handleBrowserGatewayRequest({
       !login ||
       !connectionSignal ||
       explicitNode ||
+      requestedNode ||
       methodRaw !== "POST" ||
       login.closed ||
       login.sending ||
@@ -412,6 +382,20 @@ export async function handleBrowserGatewayRequest({
       return;
     }
     try {
+      assertRequesterCurrent();
+      if (path === "/login/form") {
+        const result = await browserLoginForm(
+          login.sessionKey,
+          "submit",
+          body,
+          assertRequesterCurrent,
+          requestSignal,
+        );
+        if (!result?.submitted) {
+          reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
+          return;
+        }
+      }
       await browserLoginForm(
         login.sessionKey,
         "view",
@@ -470,7 +454,12 @@ export async function handleBrowserGatewayRequest({
       return;
     }
     const id = normalizeOptionalString(asNullableRecord(body)?.id);
-    if (!panelSessionKey || !id || (methodRaw !== "POST" && methodRaw !== "DELETE")) {
+    if (
+      !panelSessionKey ||
+      !id ||
+      (methodRaw !== "POST" && methodRaw !== "DELETE") ||
+      (methodRaw === "POST" && browserLoginForSession(panelSessionKey)?.viewer !== connectionSignal)
+    ) {
       reject(ErrorCodes.INVALID_REQUEST, "Use the sign-in request in the Browser panel.");
       return;
     }

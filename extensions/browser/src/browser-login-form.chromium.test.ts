@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import { useAutoCleanupTempDirTracker } from "../test-support.js";
 import * as control from "./browser-control-state.js";
-import { browserLoginForm, clearBrowserLoginInputs } from "./browser-login-form.js";
+import { browserLoginForm } from "./browser-login-form.js";
 import * as state from "./browser-runtime-state.js";
 import { resolveBrowserConfig } from "./browser/config.js";
 import { withChromiumPage } from "./browser/pw-chromium.test-support.js";
@@ -15,15 +15,15 @@ afterEach(() => {
 });
 
 it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
-  "binds the card to a single document and returns the tab only after sign-in",
+  "binds the card to a single document and clears only edited sign-in controls",
   async () => {
     let posts = 0;
     const form =
-      '<iframe></iframe><form method="post"><input name="user"><input hidden name="extra"><input type="password" name="pass"><button name="action" value="login">Sign in</button></form>';
+      '<iframe></iframe><form method="post"><input name="user"><input hidden name="extra"><input type="password" autocomplete="current-password" name="pass"><button name="action" value="login">Sign in</button></form>';
     const server = createServer((request, response) => {
       response.setHeader("Content-Type", "text/html");
       if (request.method !== "POST") {
-        response.end(form);
+        response.end(request.url === "/account" ? "<h1>Account</h1>" : form);
         return;
       }
       posts++;
@@ -35,13 +35,15 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
         })
         .on("end", () => {
           const fields = new URLSearchParams(data);
-          response.end(
+          if (
             fields.get("user") === "member" &&
-              fields.get("pass") === "test-only" &&
-              fields.get("action") === "login"
-              ? '<a href="/logout">Sign out</a>'
-              : form,
-          );
+            fields.get("pass") === "test-only" &&
+            fields.get("action") === "login"
+          ) {
+            response.writeHead(303, { Location: "/account" }).end();
+          } else {
+            response.end('<p>Could not sign in</p><a href="/logout/help">Help</a>');
+          }
         });
     });
     const port = await listenOnLoopback(server);
@@ -99,6 +101,9 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             );
             return { id, answers };
           };
+          await page
+            .locator("[name=pass]")
+            .evaluate((el) => el.setAttribute("autocomplete", "new-password"));
           await page.locator("button").evaluate((el) => {
             el.textContent = "Create account";
           });
@@ -113,30 +118,37 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect(posts).toBe(0);
           await page.reload();
           const wrong = await prepare("incorrect");
-          expect(await request(wrong)).toBeNull();
+          expect(await request(wrong)).toEqual({ submitted: true });
+          expect(await page.getByText("Could not sign in").isVisible()).toBe(true);
           expect(await request(wrong)).toBeNull();
           expect(posts).toBe(1);
-          await page.locator("[name=user]").fill("unfinished");
-          await page.locator("[name=pass]").fill("test-only");
-          const pending = state.browserLoginForSession(sessionKey);
-          if (!pending) {
-            throw new Error("Expected pending sign-in");
-          }
+          await page.goto(`http://127.0.0.1:${port}/`);
+          await browserLoginForm(sessionKey, "view", undefined, () => {});
           await page.evaluate(() => {
             document.body.insertAdjacentHTML(
               "beforeend",
-              '<form><input name="username"></form><input type="email"><form><input type="email" name="contact" value="billing@example.test"></form>',
+              '<input name="username"><input type="tel" name="code"><input name="username" value="member"><input type="email" name="contact"><input type="email" name="delivery">',
             );
           });
-          await page.locator("[name=username]").fill("unfinished");
-          await page.locator("[type=email]").first().fill("unused@example.test");
-          await clearBrowserLoginInputs(pending);
-          expect.soft(await page.locator("[name=username]").inputValue()).toBe("");
+          await page.locator("[name=contact]").evaluate((input) => {
+            if (input instanceof HTMLInputElement) {
+              input.value = "billing@example.test";
+            }
+          });
+          await page.locator("[name=username]").first().fill("unfinished");
+          await page.locator("[name=delivery]").fill("delivery@example.test");
+          await page.locator("[name=code]").fill("123456");
+          await page.locator("[name=pass]").fill("test-only");
+          await state.browserLoginForSession(sessionKey)?.clearInputs?.();
+          expect.soft(await page.locator("[name=username]").last().inputValue()).toBe("member");
           expect
             .soft(await page.locator("[name=contact]").inputValue())
             .toBe("billing@example.test");
-          expect(await page.locator("[type=email]").first().inputValue()).toBe("");
-          expect(await page.locator("[name=user]").inputValue()).toBe("");
+          expect
+            .soft(await page.locator("[name=delivery]").inputValue())
+            .toBe("delivery@example.test");
+          expect.soft(await page.locator("[name=code]").inputValue()).toBe("");
+          expect(await page.locator("[name=username]").first().inputValue()).toBe("");
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
           expect(await request(await prepare())).toEqual({ submitted: true });
           expect(posts).toBe(2);

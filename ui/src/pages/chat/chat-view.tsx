@@ -8,6 +8,7 @@ import { createSkillFileHovercard } from "../../components/skill-file-hovercard.
 import { Icon } from "../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -135,7 +136,12 @@ function ChatFooterContent(
       <Show when={signInScope()} keyed>
         {(scope) => (
           <ChatLazyBoundary>
-            <BrowserSignIn {...scope} />
+            <BrowserSignIn
+              {...scope}
+              recover={
+                latestBrowserTabCards(input.props.messages, input.props.toolMessages).size > 0
+              }
+            />
           </ChatLazyBoundary>
         )}
       </Show>

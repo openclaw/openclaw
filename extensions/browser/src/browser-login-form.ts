@@ -58,14 +58,6 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
   if (!button || buttons.length !== 1) {
     return null;
   }
-  const signInAction = () => {
-    const label = (button instanceof HTMLButtonElement ? button.textContent : button.value).trim();
-    return (
-      /^(?:sign|log)[ -]?in$/i.test(label) ||
-      (inputs[1]?.autocomplete === "current-password" &&
-        !/register|create|sign[ -]?up|reset|change/i.test(label))
-    );
-  };
   const destination = () => new URL(form.getAttribute("action") || location.href, document.baseURI);
   const action = destination().href;
   const allowed = () =>
@@ -76,7 +68,7 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
     button.type === "submit" &&
     !button.disabled &&
     visible(button) &&
-    signInAction() &&
+    inputs[1]?.autocomplete === "current-password" &&
     form.method === "post" &&
     destination().href === action &&
     (!form.target || form.target === "_self") &&
@@ -178,34 +170,34 @@ async function loginPage(tab: BrowserLoginRequest["tab"]) {
   return { page, state, profile };
 }
 
-export async function clearBrowserLoginInputs(login: BrowserLoginRequest) {
-  const { page } = await loginPage(login.tab);
-  if (login.closed || browserLoginForSession(login.sessionKey) !== login) {
-    return;
-  }
-  await Promise.all(
-    page.frames().map(async (frame) => {
-      await frame
-        .locator(
-          'input[type="password"],input[type="email"],input[name="username" i],input[autocomplete~="email"],input[autocomplete~="username"],input[autocomplete~="one-time-code"],form:has(input[type="password"]) input:is([type="text"],:not([type]))',
-        )
-        .evaluateAll((inputs) => {
-          for (const input of inputs) {
-            if (!(input instanceof HTMLInputElement)) {
-              continue;
-            }
-            if (
-              input.matches('[type="email"],[autocomplete~="email"]') &&
-              !input.form?.querySelector('input[type="password"]') &&
-              input.value === input.defaultValue
-            ) {
-              continue;
-            }
-            input.value = "";
-            input.removeAttribute("value");
-          }
-        });
-    }),
+function trackManualEntry(id: string) {
+  const edited = new Set<HTMLInputElement>();
+  const record = (event: Event) => {
+    const input = event.composedPath()[0];
+    if (!event.isTrusted || !(input instanceof HTMLInputElement)) {
+      return;
+    }
+    if (
+      input.matches(
+        'input[type=password], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="code" i][type=tel]',
+      ) ||
+      (["email", "text"].includes(input.type) && input.form?.querySelector("input[type=password]"))
+    ) {
+      edited.add(input);
+    }
+  };
+  document.addEventListener("input", record, true);
+  document.addEventListener(
+    id,
+    () => {
+      document.removeEventListener("input", record, true);
+      for (const input of edited) {
+        if (input.isConnected) {
+          input.value = "";
+        }
+      }
+    },
+    { once: true },
   );
 }
 
@@ -231,7 +223,6 @@ export async function browserLoginForm(
   const { id, tab, origin } = login;
   if (submit) {
     login.submitting = true;
-    login.entered = true;
   }
   try {
     const { page, profile, state } = await loginPage(tab);
@@ -252,7 +243,35 @@ export async function browserLoginForm(
     check();
     await stopTraceForPrivateEntry(page.context());
     check();
-    if (operation === "view" || !isLocalManagedProfile(profile)) {
+    if (operation === "view") {
+      if (!login.clearInputs) {
+        const script = await page.addInitScript(trackManualEntry, id);
+        const clear = async () => {
+          await script.dispose();
+          await Promise.all(
+            page.frames().map((frame) =>
+              frame.evaluate((key) => {
+                document.dispatchEvent(new Event(key));
+              }, id),
+            ),
+          );
+        };
+        try {
+          await Promise.all(page.frames().map((frame) => frame.evaluate(trackManualEntry, id)));
+          check();
+          if (login.clearInputs) {
+            await script.dispose();
+          } else {
+            login.clearInputs = clear;
+          }
+        } catch (error) {
+          await clear();
+          throw error;
+        }
+      }
+      return null;
+    }
+    if (!isLocalManagedProfile(profile)) {
       return null;
     }
     const url = page.url();
@@ -301,7 +320,7 @@ export async function browserLoginForm(
       check();
       return typeof key === "string" ? { publicKey: key } : null;
     }
-    const accepted = await withPageNavigationRequestGuard({
+    const submitted = await withPageNavigationRequestGuard({
       page,
       signal,
       ...policy,
@@ -309,30 +328,15 @@ export async function browserLoginForm(
         const navigation = page
           .waitForNavigation({ waitUntil: "load", timeout: 12000 })
           .catch(() => null);
-        return (await interact(submit.answers)) === true && (await navigation)?.ok() === true;
+        if ((await interact(submit.answers)) !== true) {
+          return false;
+        }
+        await navigation;
+        return true;
       },
     });
     check();
-    if (
-      !accepted ||
-      new URL(page.url()).origin !== origin ||
-      (await page
-        .locator(
-          'input[type=password]:visible, input[autocomplete~="one-time-code"]:visible, [role=alert]:visible',
-        )
-        .count())
-    ) {
-      return null;
-    }
-    const signedIn = await page
-      .locator(
-        'a[href*="logout" i]:visible, a[href*="signout" i]:visible, form[action*="logout" i]:visible',
-      )
-      .or(page.getByRole("button", { name: /^(log out|sign out)$/i }))
-      .first()
-      .isVisible();
-    check();
-    return signedIn && new URL(page.url()).origin === origin ? { submitted: true } : null;
+    return submitted ? { submitted: true } : null;
   } finally {
     if (submit) {
       login.submitting = false;

@@ -42,6 +42,7 @@ export function BrowserSignIn(props: {
   client: GatewayBrowserClient;
   source: ApplicationGateway;
   sessionKey: string;
+  recover: boolean;
 }) {
   const { client, source, sessionKey } = untrack(() => ({
     client: props.client,
@@ -53,7 +54,7 @@ export function BrowserSignIn(props: {
   const [error, setError] = createSignal("");
   const [sending, setSending] = createSignal(false);
   let revision = 0;
-  const request = (method: "GET" | "POST" | "DELETE", id?: string) =>
+  const request = (method: "GET" | "POST" | "DELETE", id?: string, answers?: string[]) =>
     client.request<{
       login?: { id: string } | null;
       site?: string;
@@ -62,10 +63,10 @@ export function BrowserSignIn(props: {
       pendingCancellationId?: string;
     }>("browser.request", {
       method,
-      path: method === "POST" ? "/login/view" : "/login",
+      path: answers ? "/login/form" : method === "POST" ? "/login/view" : "/login",
       tabScope: { sessionKey },
       ...(method === "GET" && { query: { card: true } }),
-      ...(id && { body: { id } }),
+      ...(id && { body: { id, ...(answers && { answers }) } }),
     });
 
   const current = (version: number) =>
@@ -151,30 +152,36 @@ export function BrowserSignIn(props: {
         }
       }
     });
-    void read();
+    if (props.recover && !untrack(pending)) {
+      void read();
+    }
     return () => {
       revision++;
       stop();
     };
   });
 
-  async function act(cancel: boolean) {
+  async function act(cancel: boolean, form?: HTMLFormElement) {
     const login = pending();
-    if (!login || busy()) {
+    const version = revision;
+    if (!login || busy() || !current(version) || (form && !login.publicKey)) {
       return;
     }
-    const version = revision;
     setBusy(true);
+    setSending(Boolean(form));
+    setError("");
     try {
-      if (!current(version)) {
+      const answers =
+        form && login.publicKey ? await encryptFields(form, login.id, login.publicKey) : undefined;
+      form?.reset();
+      if (!current(version) || login !== pending()) {
         return;
       }
-      await request(cancel ? "DELETE" : "POST", login.id);
+      await request(cancel ? "DELETE" : "POST", login.id, answers);
       if (current(version)) {
         if (cancel) {
           display(null);
         } else {
-          setError("");
           window.dispatchEvent(
             new CustomEvent(BROWSER_PANEL_TOGGLE_EVENT, { detail: { open: true, sessionKey } }),
           );
@@ -182,45 +189,21 @@ export function BrowserSignIn(props: {
       }
     } catch {
       if (current(version)) {
-        setError(t(cancel ? "browser.signInNotifyFailed" : "browser.signInViewFailed"));
+        if (form) {
+          setPending({ ...login, publicKey: undefined });
+        }
+        setError(
+          t(
+            form
+              ? "browser.signInCheck"
+              : cancel
+                ? "browser.signInNotifyFailed"
+                : "browser.signInViewFailed",
+          ),
+        );
       }
     } finally {
-      if (current(version)) {
-        setBusy(false);
-      }
-    }
-  }
-
-  async function submit(form: HTMLFormElement, login: SignIn) {
-    const version = revision;
-    if (!current(version) || busy() || !login.publicKey || login !== pending()) {
-      return;
-    }
-    setBusy(true);
-    setSending(true);
-    setError("");
-    try {
-      const answers = await encryptFields(form, login.id, login.publicKey);
-      form.reset();
-      if (!current(version) || login !== pending()) {
-        return;
-      }
-      await client.request("browser.request", {
-        method: "POST",
-        path: "/login/form",
-        tabScope: { sessionKey },
-        body: { id: login.id, answers },
-      });
-      if (current(version)) {
-        display(null);
-      }
-    } catch {
-      if (current(version)) {
-        setPending({ ...login, publicKey: undefined });
-        setError(t("browser.signInCheck"));
-      }
-    } finally {
-      form.reset();
+      form?.reset();
       if (current(version)) {
         setBusy(false);
         setSending(false);
@@ -247,7 +230,7 @@ export function BrowserSignIn(props: {
             autocomplete="off"
             onSubmit={(event) => {
               event.preventDefault();
-              void submit(event.currentTarget, login);
+              void act(false, event.currentTarget);
             }}
           >
             <Show when={login.publicKey}>

@@ -304,7 +304,7 @@ export function createBrowserPanelPresentation(
       shouldRefresh = !dockLayout.open;
       dockLayout.setOpen(true);
     }
-    if (detail?.open && !detail.newTab && !normalizedRequestedUrl) {
+    if (detail?.open && browser.login && !detail.newTab && !normalizedRequestedUrl) {
       browser.checkLogin(true);
     }
     if (normalizedRequestedUrl) {

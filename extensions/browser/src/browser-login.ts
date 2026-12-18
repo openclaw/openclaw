@@ -131,7 +131,7 @@ export async function requestBrowserLogin(params: {
     label: tab.label,
     profile,
     message:
-      "Direct the user to the sign-in card in this chat. The card also lets them open the page or skip. End your turn and wait for the browser to notify you.",
+      "The sign-in card is in this conversation. Reply only with “Please use the sign-in card here, then choose I’m done.” Then end your turn and wait for the browser to notify you.",
   };
 }
 
@@ -154,10 +154,10 @@ export async function finishBrowserLogin(
   }
   login.sending = true;
   try {
-    if (!login.closed && (login.manual || (cancelled && login.entered))) {
-      const { clearBrowserLoginInputs } = await import("./browser-login-form.js");
+    if (!login.closed && login.clearInputs) {
       assertCurrent?.();
-      await clearBrowserLoginInputs(login);
+      await login.clearInputs();
+      login.clearInputs = undefined;
     }
     if (!cancelled) {
       await touchSessionBrowserTab({

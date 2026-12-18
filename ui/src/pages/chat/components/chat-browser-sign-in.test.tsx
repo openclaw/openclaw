@@ -17,7 +17,7 @@ function mount(request: Parameters<typeof createTestGatewayClient>[0]) {
     createApplicationGatewaySnapshot({ client, phase: "connected" }),
   );
   const view = mountSolid(() => (
-    <BrowserSignIn client={client} source={gateway} sessionKey={sessionKey} />
+    <BrowserSignIn client={client} source={gateway} sessionKey={sessionKey} recover />
   ));
   return { view, publishEvent, sessionKey };
 }
@@ -60,7 +60,9 @@ it("keeps a failed cancellation available to retry when chat reopens", async () 
 
 it("skips the request without sending anything typed into the card", async ({ onTestFinished }) => {
   vi.stubGlobal("crypto", webcrypto);
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   const request = vi
     .fn()
     .mockResolvedValueOnce({ pendingLoginId: "pending", site: "example.test", publicKey: "unused" })

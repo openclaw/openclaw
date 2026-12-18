@@ -18,7 +18,7 @@ export type BrowserLoginRequest = {
   origin: string;
   submitting?: boolean;
   manual?: boolean;
-  entered?: boolean;
+  clearInputs?: () => Promise<void>;
   viewer?: AbortSignal;
   closed?: true;
 };

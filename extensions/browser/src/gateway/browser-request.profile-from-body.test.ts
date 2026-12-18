@@ -1,6 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as forms from "../browser-login-form.js";
+import * as signIn from "../browser-login.js";
 import { createBrowserNodeSessionTabRoute } from "../browser-node-proxy.js";
 import * as browserState from "../browser-runtime-state.js";
 import { resolveBrowserConfig, resolveProfile } from "../browser/config.js";
@@ -509,6 +511,33 @@ describe("session tab scope", () => {
     const peer = { ...client, connectionSignal: new AbortController().signal };
     const pending = await runRequest("/login", { tabScope }, undefined, [], { client: peer });
     expect(reply(pending.respond)).toEqual([true, { login: null, pendingLoginId: login.id }]);
+    m.runtime.mockReturnValueOnce({ loginRequests: new Map([[targetId, login]]) });
+    vi.spyOn(forms, "browserLoginForm").mockResolvedValue({ submitted: true });
+    const finish = vi.spyOn(signIn, "finishBrowserLogin").mockResolvedValue(true);
+    const submit = await runRequest(
+      "/login/form",
+      { method: "POST", tabScope, body: { id: login.id } },
+      undefined,
+      [],
+      { client: peer },
+    );
+    expect(reply(submit.respond)).toEqual([true, { ok: true }]);
+    expect(finish).not.toHaveBeenCalled();
+    expect(login.viewer).toBe(peer.connectionSignal);
+    const done = await runRequest(
+      "/login",
+      { method: "POST", tabScope, body: { id: login.id } },
+      undefined,
+      [],
+      { client: peer },
+    );
+    expect(reply(done.respond)).toEqual([true, { ok: true }]);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      sessionKey,
+      login.id,
+      false,
+      expect.any(Function),
+    );
   });
 
   it.each(["host", "node"] as const)(

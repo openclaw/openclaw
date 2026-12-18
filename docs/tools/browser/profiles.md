@@ -176,8 +176,9 @@ The card encrypts both fields for the browser. Never send passwords or codes as
 chat messages.
 
 Choose **Sign in on the page instead** or **Open in browser** for other sign-in
-methods or extra verification. Check the address, sign in, then choose **I’m done**.
-If you took control, choose **Release control** first.
+methods. Either way, check the page in the Browser panel. Finish any extra
+verification, then choose **I’m done** to let the agent continue. If you took
+control, choose **Release control** first.
 
 Choose **Skip** to continue without signing in. Closing the tab also cancels
 the request. If you close it outside OpenClaw, the panel detects that change

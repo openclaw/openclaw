@@ -296,7 +296,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         panel.setState("running", snapshot.running);
         panel.setState("canAutoResizeViewport", snapshot.canAutoResizeViewport);
-        if (active || host.sessionKey) {
+        if (active || snapshot.loginPending || panel.login) {
           control.probe(
             client,
             snapshot.loginPending ? "login" : panel.login ? "refresh" : "cached",
