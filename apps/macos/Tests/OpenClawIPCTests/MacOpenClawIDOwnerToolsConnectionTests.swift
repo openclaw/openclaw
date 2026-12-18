@@ -179,7 +179,8 @@ private actor OwnerToolsWire: OpenClawIDNodeEndpoint, OpenClawIDNodeConnection, 
 
     func openBi() throws -> any OpenClawIDNodeStream {
         self.streamCount += 1
-        #expect(self.admitted)
+        let channelAdmitted = self.admitted
+        #expect(channelAdmitted)
         guard self.streamCount == 1 else { throw OpenClawIDNodeTransportError.closed }
         return self
     }
