@@ -4,6 +4,7 @@ import {
   formatErrorMessage,
 } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
 import { SELECTED_AUTH_PROFILE_UNAVAILABLE_PRESENTATION } from "../agents/failover/selected-auth-profile-copy.js";
 import { readTemporaryAuthorizationPresentation } from "../agents/failover/temporary-authorization-copy.js";
 import { operatorRefusalGuidance } from "../gateway/operator-refusal.js";
@@ -12,7 +13,10 @@ import {
   OVERSIZED_WORKSPACE_FILE_ERROR_PREFIX,
   RECOVERABLE_WORKSPACE_FILE_SUFFIX,
 } from "../gateway/worker-environments/workspace-inventory-limits.js";
-import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteLockError,
+} from "../infra/sqlite-error-diagnostics.js";
 import { DEGENERATE_OUTPUT_ERROR_CODE } from "../llm/types.js";
 import {
   formatProviderCyberPolicyText,
@@ -205,6 +209,18 @@ export function projectSessionRunFailurePresentation(params: {
       formatRunFailurePresentationText(stored) === formatRunFailurePresentationText(hostRecovery)
       ? hostRecovery
       : stored;
+  }
+  const storageFailure = classifyGatewayStorageFailure(params.error);
+  if (
+    storageFailure === "SQLITE_FULL" ||
+    storageFailure === "SQLITE_READONLY" ||
+    storageFailure === "SQLITE_IOERR" ||
+    storageFailure === "storage-worker-memory"
+  ) {
+    const title = renderStorageFailureSummary(storageFailure);
+    if (title) {
+      return { title, requiresUserAction: true };
+    }
   }
   const workspaceRecovery = recoverableWorkspaceFilePresentation(params.error);
   if (workspaceRecovery) {

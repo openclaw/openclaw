@@ -295,8 +295,10 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     observed?: "answer" | "progress";
     prior?: "delivered" | "silent" | "blocked";
     pending?: "answer" | "notice";
+    suppressed?: boolean;
   }>([
     { name: "failure notice only", outcome: "missing" },
+    { name: "suppressed failure notice", outcome: "missing", suppressed: true },
     { name: "failure notice transport pending", outcome: "missing", pending: "notice" },
     {
       name: "owner confirmed answer",
@@ -304,16 +306,18 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       observed: "answer",
       prior: "delivered",
     },
-    { name: "observed progress only", outcome: "pending", observed: "progress" },
+    { name: "observed progress only", outcome: "missing", observed: "progress" },
     { name: "answer transport pending", outcome: "pending", pending: "answer" },
     { name: "authored silence", outcome: "silent", prior: "silent" },
     { name: "blocked", outcome: "blocked", prior: "blocked" },
   ])(
     "settles a failed source with $name as $outcome",
-    async ({ outcome, observed, prior, pending }) => {
+    async ({ outcome, observed, prior, pending, suppressed }) => {
       const runState: ReplyOperationRunState = {};
       const failure = new Error("fixture provider failure");
-      const notice = markAgentRunFailureReplyPayload({ text: "The provider could not finish." });
+      const notice = markAgentRunFailureReplyPayload({
+        text: suppressed ? "" : "The provider could not finish.",
+      });
       const answer = { text: "The requested answer." };
       const progress = { text: "Still working.", isStatusNotice: true };
       const observedPayload =
@@ -382,7 +386,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       expect(result.observedReplyDelivery).toBe(observed ? true : undefined);
       expect(attempts).toEqual([
         ...(observedPayload ? [observedPayload.text] : []),
-        ...replies.map(({ text }) => text),
+        ...(!suppressed ? replies.map(({ text }) => text) : []),
       ]);
     },
   );

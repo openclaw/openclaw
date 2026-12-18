@@ -1,4 +1,6 @@
 import { expect, it, vi } from "vitest";
+import { FailoverError } from "../agents/failover-error.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
 import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import {
@@ -179,6 +181,12 @@ it.each([
     true,
   ],
   [
+    Object.assign(new Error("Synthetic full-disk diagnostic"), { code: "SQLITE_FULL" }),
+    "Synthetic full-disk diagnostic",
+    "OpenClaw couldn't save your conversation because the disk is full. Free up space on the computer running OpenClaw before continuing.",
+    true,
+  ],
+  [
     Object.assign(new Error("EACCES: permission denied, scandir '/synthetic/workspace-main'"), {
       code: "EACCES",
     }),
@@ -296,6 +304,68 @@ it.each([
     notice,
   });
 });
+
+it.each(["direct", "nested", "requested-route"] as const)(
+  "keeps typed model policy denial actionable without sign-in recovery (%s)",
+  async (kind) => {
+    const policy = new AgentHarnessModelRequestPolicyError();
+    const error =
+      kind === "direct"
+        ? policy
+        : kind === "nested"
+          ? Object.assign(new Error("Synthetic policy wrapper", { cause: policy }), {
+              status: 401,
+            })
+          : new FailoverError("Synthetic final auth failure", {
+              reason: "auth",
+              status: 401,
+              code: "invalid_api_key",
+              requested: { provider: "fixture", model: "requested-model" },
+              attempts: [
+                {
+                  provider: "fixture",
+                  model: "requested-model",
+                  reason: "auth",
+                  status: 403,
+                  code: policy.code,
+                  error: "Incorrect API key provided.",
+                  errorIsProviderDiagnostic: true,
+                },
+              ],
+            });
+    expect.hasAssertions();
+    vi.mocked(appendSessionTranscriptReport).mockImplementation(async (_target, report) => {
+      if (report.kind !== "custom") {
+        throw new Error("Expected a custom run-failure notice");
+      }
+      const saved = report.selectReport(undefined);
+      expect(saved).toMatchObject({
+        display: true,
+        excludeFromContext: true,
+        details: {
+          presentation: {
+            title: "This model request was not allowed.",
+            requiresUserAction: true,
+          },
+        },
+      });
+      expect(saved?.content).toContain("administrator");
+      expect(saved?.content).not.toMatch(/sign.in|API key/i);
+      return { ok: true, value: undefined };
+    });
+
+    await recordGatewaySessionRunFailure({
+      target: {
+        agentId: "main",
+        storePath: "/synthetic/sessions.json",
+        sessionKey: "agent:main:model-policy",
+        sessionId: "model-policy",
+      },
+      runId: "failed-run",
+      error,
+    });
+  },
+);
 
 it.each([
   [

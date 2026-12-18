@@ -206,7 +206,11 @@ export function prepareAgentWirePayload(
     const notice = resolvePublicLifecycleErrorNotice(event.data);
     if (notice || event.data.suppressErrorNotice === true) {
       const facts = projectChatErrorDetail(observation) ?? {};
-      if (notice?.source !== "provider" || !includeProviderDetails) {
+      if (
+        event.data.suppressErrorNotice === true ||
+        notice?.source !== "provider" ||
+        !includeProviderDetails
+      ) {
         delete facts.providerErrorMessagePreview;
       }
       const {

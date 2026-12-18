@@ -60,7 +60,7 @@ type AssistantRequestFailureCopyFacts = {
 
 const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
   "storage-worker-memory":
-    "OpenClaw's storage worker ran out of memory. Ask the Gateway operator to check the logs and address memory or resource pressure before trying again. Restarting this session alone will not fix the underlying problem.",
+    "OpenClaw ran out of memory while accessing saved conversations. Ask an administrator to check available memory and memory limits.",
   unavailable:
     "The database connection was lost. This operation was rolled back; nothing from it was saved. Please retry.",
   SQLITE_BUSY:

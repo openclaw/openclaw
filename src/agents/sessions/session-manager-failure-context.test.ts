@@ -41,14 +41,14 @@ it("persists storage worker memory guidance for a native worker OOM", async () =
         customType: "run-failed-before-reply",
         display: true,
         content:
-          "⚠️ OpenClaw's storage worker ran out of memory. Ask the Gateway operator to check the logs and address memory or resource pressure before trying again. Restarting this session alone will not fix the underlying problem. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.",
+          "OpenClaw ran out of memory while accessing saved conversations. Ask an administrator to check available memory and memory limits.",
       }),
     );
   });
 });
 
 it.each([{ generation: "new" }, { generation: "existing" }])(
-  "keeps a $generation run failure visible without replaying it as user context",
+  "retains a $generation run failure without replaying it as user context",
   async ({ generation }) => {
     await withOpenClawTestState({ label: "failure-notice-context" }, async (state) => {
       const scope = {
@@ -80,7 +80,7 @@ it.each([{ generation: "new" }, { generation: "existing" }])(
         expect.objectContaining({
           type: "custom_message",
           customType: "run-failed-before-reply",
-          display: true,
+          display: generation === "existing",
           content:
             generation === "new"
               ? "Your request couldn't be completed."

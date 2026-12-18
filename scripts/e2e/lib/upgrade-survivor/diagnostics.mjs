@@ -127,6 +127,8 @@ const logNames = [
   ),
   "pending-activation-launcher.log",
   "pending-activation.json",
+  "first-hop-plugin-status.json",
+  "first-hop-plugin-status.err",
   ...savedNoticeLogs,
   "update-noop.json",
   "update-noop.err",

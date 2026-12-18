@@ -43,7 +43,9 @@ export function resolveLiveRunFailureObservation(error: unknown, observation?: u
   const facts = resolveReplyFailoverFacts(error, formatErrorMessage(error), undefined, {
     providerPlugin: null,
   });
-  if (!facts.reason && !facts.specificProviderAccessFailure) {
+  const providerErrorCode =
+    facts.code === "model_request_policy_denied" ? facts.code : facts.specificProviderAccessFailure;
+  if (!facts.reason && !providerErrorCode) {
     return undefined;
   }
   return projectChatErrorDetail(
@@ -53,7 +55,7 @@ export function resolveLiveRunFailureObservation(error: unknown, observation?: u
       failoverReason: facts.reason,
       httpStatus: facts.status,
       rateLimitResetAt: facts.rateLimitResetAt,
-      providerErrorCode: facts.specificProviderAccessFailure,
+      providerErrorCode,
     },
   );
 }
@@ -139,7 +141,9 @@ export function resolveReplyFailoverFacts(
       httpStatus: providerStatus,
       rateLimitResetAt,
       providerErrorCode:
-        route.code === "item_conflict" || route.code === "cyber_policy"
+        route.code === "item_conflict" ||
+        route.code === "cyber_policy" ||
+        route.code === "model_request_policy_denied"
           ? route.code
           : specificProviderAccessFailure,
     },

@@ -1901,25 +1901,52 @@ describe("runAcpHarnessAttempt native permission requests", () => {
     expect(decision).toEqual({ outcome: "selected", optionId: "allow" });
   });
 
-  it("fails the turn when a denied request leaves no answer", async () => {
-    streamMock.consume.mockImplementation(
-      async (params: {
-        turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
-      }) => {
-        await params.turn.onPermissionRequest(permissionRequest, {
-          signal: new AbortController().signal,
+  it.each([
+    { approval: "unavailable", terminalStatus: "completed" },
+    { approval: "denied", terminalStatus: "completed" },
+    { approval: "denied", terminalStatus: "cancelled" },
+  ] as const)(
+    "keeps permission refusal quiet without completing or retrying the turn ($approval, $terminalStatus)",
+    async ({ approval, terminalStatus }) => {
+      const input = makeInput();
+      const requestApproval = vi.fn(async () => ({ id: "approval-1" }));
+      const waitForApproval = vi.fn(async () =>
+        approval === "denied"
+          ? { decision: "deny" as const, terminalReason: "user" as const }
+          : { decision: null, terminalReason: "no-route" as const },
+      );
+      input.hostCapabilities = { ...input.hostCapabilities, requestApproval, waitForApproval };
+      let decision: unknown;
+      streamMock.consume.mockImplementation(
+        async (params: {
+          turn: { onPermissionRequest: (request: unknown, context: unknown) => Promise<unknown> };
+        }) => {
+          decision = await params.turn.onPermissionRequest(permissionRequest, {
+            signal: new AbortController().signal,
+          });
+          return { sawOutput: false, terminalStatus };
+        },
+      );
+      const result = await runAttempt(input);
+      expect(decision).toEqual({ outcome: "selected", optionId: "reject" });
+      expect(requestApproval).toHaveBeenCalledOnce();
+      expect(waitForApproval).toHaveBeenCalledOnce();
+      expect(streamMock.consume).toHaveBeenCalledOnce();
+      if (terminalStatus === "cancelled") {
+        expect(result.terminal.kind).toBe("aborted");
+      } else {
+        assert.ok(result.terminal.kind === "failed");
+        expect(result.terminal.error).toMatchObject({
+          message: "Fixture ACP could not complete this turn because permission was not granted.",
+          userMessage: undefined,
+          failurePresentation: undefined,
         });
-        return { sawOutput: false, terminalStatus: "completed" };
-      },
-    );
-    const result = await runAttempt(makeInput());
-    assert.ok(result.terminal.kind === "failed");
-    expect(result.terminal.error).toMatchObject({
-      userMessage: "Fixture ACP could not complete this turn because permission was not granted.",
-    });
-    expect(result.assistantTexts).toEqual([]);
-    expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
-  });
+      }
+      expect(result.assistantTexts).toEqual([]);
+      expect(result.replayMetadata?.replaySafe).toBe(false);
+      expect(transcriptMock.appendStrict).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("runAcpHarnessAttempt native elicitation", () => {
