@@ -8,7 +8,10 @@ import {
   codexNativeSubagentHistoryOwnerSchema,
   type CodexNativeSubagentHistoryOwner,
 } from "./native-subagent-history-owner.js";
-import { submissionSchema } from "./native-subagent-submission.js";
+import {
+  submissionSchema,
+  type CodexNativeSubagentSubmission,
+} from "./native-subagent-submission.js";
 
 const identifier = z.string().trim().min(1);
 const assignmentSchema = z
@@ -60,17 +63,40 @@ export type CodexNativeSubagentPendingAssignment = z.infer<typeof assignmentSche
 export type CodexNativeSubagentAssignmentStore = {
   assertCurrent(): void;
   assertCurrentAsync(): Promise<void>;
-  read(): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
+  read(
+    childThreadId?: string,
+    onAcknowledged?: (entry: CodexNativeSubagentPendingAssignment) => void,
+  ): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
   record(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
+    condition?: { firstTurn: CodexNativeSubagentPendingAssignment },
   ): Promise<boolean>;
   consume(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
-    undelivered?: { status: "succeeded" | "failed" | "cancelled" },
+    reason?:
+      | { status: "succeeded" | "failed" | "cancelled" }
+      | { acknowledge: true }
+      | {
+          supersededBy: CodexNativeSubagentPendingAssignment;
+          retiredTurnId: string;
+          consumedSuccessor?: true;
+        },
   ): Promise<boolean>;
 };
+
+// A continuation keeps its original run ID even when its active turn changes.
+export function matchesNativeAssignmentReceipt(
+  assignment: CodexNativeSubagentPendingAssignment,
+  receipt: CodexNativeSubagentSubmission,
+): boolean {
+  return (
+    assignment.childThreadId === receipt.childThreadId &&
+    (assignment.nativeTurnId === receipt.submissionId ||
+      assignment.runId === codexNativeSubagentRunId(receipt.childThreadId, receipt.submissionId))
+  );
+}
 
 export function matchesNativeAssignmentLifecycle(
   saved: CodexNativeSubagentHistoryOwner,
@@ -83,19 +109,114 @@ export function matchesNativeAssignmentLifecycle(
   );
 }
 
-export function readNativePendingAssignments(value: unknown) {
-  if (value === undefined) {
-    return undefined;
-  }
-  const parsed = inventorySchema.safeParse(value);
+const receiptInventory = inventorySchema.extend({ assignments: z.array(z.unknown()) });
+
+// A damaged row must neither hide another worker's receipt nor make a
+// separately validated cancellation observable again.
+export function recordedNativeAssignments(value: unknown, owner: CodexNativeSubagentHistoryOwner) {
+  const rows = receiptInventory.safeParse(value).data?.assignments ?? [];
+  return rows.flatMap((raw) => {
+    const entry = assignmentSchema.safeParse(raw).data;
+    return entry?.recordedCompletion && matchesNativeAssignmentLifecycle(entry.owner, owner)
+      ? [entry]
+      : [];
+  });
+}
+
+// An interrupted worker cannot claim a missing successor until every row
+// for that worker is readable. Preserve damaged siblings exactly when their
+// stored run and child identifiers independently agree.
+const nestedWorker = z.object({ childThreadId: identifier.optional() }).optional();
+const workerIdentity = z.object({
+  childThreadId: identifier,
+  runId: identifier,
+  submission: nestedWorker,
+  recordedCompletion: nestedWorker,
+});
+
+function damagedAssignmentIdentity(raw: unknown) {
+  const key = workerIdentity.safeParse(raw).data;
+  const run = key && readCodexNativeSubagentRunId(key.runId);
   if (
-    !parsed.success ||
-    new Set(parsed.data.assignments.map((entry) => entry.runId)).size !==
-      parsed.data.assignments.length
+    !key ||
+    !run ||
+    run.threadId !== key.childThreadId ||
+    codexNativeSubagentRunId(run.threadId, run.turnId) !== key.runId ||
+    (key.recordedCompletion?.childThreadId &&
+      key.recordedCompletion.childThreadId !== key.childThreadId) ||
+    (key.submission?.childThreadId && key.submission.childThreadId !== key.childThreadId)
   ) {
     throw new Error("Invalid Codex native pending assignment metadata.");
   }
-  return parsed.data;
+  return key;
+}
+
+function assignmentInventory(value: unknown, recovery?: { childThreadId?: string }) {
+  const rows = receiptInventory.safeParse(value).data?.assignments;
+  if (!rows) {
+    throw new Error("Invalid Codex native pending assignment metadata.");
+  }
+  // Duplicate run IDs also require Doctor. Never merge another worker's
+  // rows while recording or consuming a reply for this one.
+  const runs = new Map<string, string>();
+  const blocked = new Set<string>();
+  const entries = rows.map((raw) => {
+    const row = assignmentSchema.safeParse(raw).data;
+    const key = row ?? damagedAssignmentIdentity(raw);
+    const previous = runs.get(key.runId);
+    if (!row || previous) {
+      if (
+        !recovery ||
+        key.childThreadId === recovery.childThreadId ||
+        (previous && previous !== key.childThreadId)
+      ) {
+        throw new Error("Invalid Codex native pending assignment metadata.");
+      }
+      blocked.add(key.childThreadId);
+    }
+    runs.set(key.runId, key.childThreadId);
+    return row;
+  });
+  const kept = new Map<number, unknown>();
+  const assignments: CodexNativeSubagentPendingAssignment[] = [];
+  entries.forEach((row, index) => {
+    if (
+      row &&
+      !blocked.has(row.childThreadId) &&
+      (!recovery?.childThreadId || row.childThreadId === recovery.childThreadId)
+    ) {
+      assignments.push(row);
+    } else {
+      kept.set(index, rows[index]);
+    }
+  });
+  return { inventory: { version: 1 as const, assignments }, kept, blocked };
+}
+
+export function readNativePendingAssignments(
+  value: unknown,
+  recovery?: {
+    childThreadId?: string;
+    acknowledgements?: unknown;
+    onAcknowledged?: (row: CodexNativeSubagentPendingAssignment) => void;
+  },
+) {
+  if (value === undefined) {
+    return undefined;
+  }
+  const { inventory } = assignmentInventory(value, recovery);
+  if (recovery?.acknowledgements !== undefined) {
+    const saved = assignmentInventory(recovery.acknowledgements, recovery);
+    // A damaged acknowledgement makes just this worker ambiguous. Do not
+    // replay a successor because the record of its delivery is unreadable.
+    inventory.assignments = inventory.assignments.filter(
+      (row) => !saved.blocked.has(row.childThreadId),
+    );
+    for (const entry of saved.inventory.assignments) {
+      recovery.onAcknowledged?.(entry);
+    }
+  }
+  return inventory;
 }
 
 function mergeNativeAssignmentMetadata(
@@ -162,18 +283,38 @@ function mergeNativePendingAssignments(entries: CodexNativeSubagentPendingAssign
   return assignments;
 }
 
+function storedInventory(
+  next: CodexNativeSubagentPendingAssignment[],
+  kept?: Map<number, unknown>,
+) {
+  const updated: unknown[] = [...next];
+  for (const [index, raw] of kept ?? []) {
+    updated.splice(index, 0, raw);
+  }
+  return updated.length ? { version: 1 as const, assignments: updated } : undefined;
+}
+
 export function mutateNativePendingAssignments(params: {
+  acknowledgements?: unknown;
+  acknowledge?: true;
   current: unknown;
   owner: CodexNativeSubagentHistoryOwner;
   assignment: CodexNativeSubagentPendingAssignment;
   consume: boolean;
+  firstTurn?: CodexNativeSubagentPendingAssignment;
+  supersededBy?: CodexNativeSubagentPendingAssignment;
+  retiredTurnId?: string;
+  consumedSuccessor?: true;
 }) {
-  const current = normalizeNativePendingAssignments(params.current);
+  const current =
+    params.current === undefined
+      ? undefined
+      : assignmentInventory(params.current, { childThreadId: params.assignment.childThreadId });
   let { assignment } = params;
   if (!matchesNativeAssignmentLifecycle(assignment.owner, params.owner)) {
     return { applied: false };
   }
-  const assignments = current?.assignments ?? [];
+  const assignments = mergeNativePendingAssignments(current?.inventory.assignments ?? []);
   const existing =
     assignments.find((entry) => entry.runId === assignment.runId) ??
     assignments.find(
@@ -194,23 +335,98 @@ export function mutateNativePendingAssignments(params: {
   ) {
     return { applied: false };
   }
-  const remaining = assignments.filter((entry) => entry !== existing);
-  if (!params.consume) {
-    if (existing && existing.nativeTurnId === assignment.nativeTurnId) {
-      mergeNativeAssignmentMetadata(existing, assignment);
-      assignment = existing;
-    } else if (existing?.recordedCompletion && !assignment.recordedCompletion) {
+  // A writer may bind either row while we check history. Require both
+  // original identities before the normal merge preserves the named result.
+  const first = params.firstTurn;
+  if (first) {
+    if (
+      params.consume ||
+      assignment.nativeTurnId ||
+      assignment.recordedCompletion ||
+      !first.nativeTurnId ||
+      first.submission ||
+      first.childThreadId !== assignment.childThreadId ||
+      first.runId !== codexNativeSubagentRunId(first.childThreadId, first.nativeTurnId) ||
+      !isDeepStrictEqual(existing, assignment) ||
+      !assignments.some((row) => isDeepStrictEqual(row, first))
+    ) {
+      return { applied: false };
+    }
+    assignment = { ...assignment, nativeTurnId: first.nativeTurnId };
+  }
+  const saved =
+    params.acknowledgements === undefined
+      ? undefined
+      : assignmentInventory(params.acknowledgements, { childThreadId: assignment.childThreadId });
+  const acknowledgements = saved?.inventory.assignments ?? [];
+  const successor = params.supersededBy;
+  if (
+    successor &&
+    (!params.consume ||
+      !params.retiredTurnId ||
+      (assignment.nativeTurnId !== undefined && assignment.nativeTurnId !== params.retiredTurnId) ||
+      !successor.nativeTurnId ||
+      assignment.runId === successor.runId ||
+      assignment.childThreadId !== successor.childThreadId ||
+      assignment.nativeParentThreadId !== successor.nativeParentThreadId ||
+      !isDeepStrictEqual(assignment.owner, successor.owner) ||
+      assignment.recordedCompletion ||
+      !isDeepStrictEqual(existing, assignment) ||
+      (params.consumedSuccessor
+        ? !acknowledgements.some((entry) => isDeepStrictEqual(entry, successor)) ||
+          assignments.some(
+            (entry) =>
+              entry.runId === successor.runId ||
+              (entry.childThreadId === successor.childThreadId &&
+                entry.nativeTurnId === successor.nativeTurnId),
+          )
+        : !assignments.some((entry) => isDeepStrictEqual(entry, successor))) ||
+      assignments.some(
+        (entry) =>
+          entry !== existing &&
+          entry.childThreadId === assignment.childThreadId &&
+          (entry.nativeTurnId === params.retiredTurnId ||
+            (!entry.nativeTurnId && !entry.recordedCompletion)),
+      ))
+  ) {
+    return { applied: false };
+  }
+  let next = assignments;
+  if (params.consume) {
+    next = assignments.filter((entry) => entry !== existing);
+  } else if (!existing) {
+    next.push(assignment);
+  } else if (existing.nativeTurnId === assignment.nativeTurnId) {
+    mergeNativeAssignmentMetadata(existing, assignment);
+  } else {
+    if (existing.recordedCompletion && !assignment.recordedCompletion) {
       assignment = { ...assignment, recordedCompletion: existing.recordedCompletion };
     }
-    remaining.push(assignment);
+    next = mergeNativePendingAssignments(
+      assignments.map((entry) => (entry === existing ? assignment : entry)),
+    );
   }
-  const next =
-    !params.consume && existing && existing.nativeTurnId !== assignment.nativeTurnId
-      ? mergeNativePendingAssignments(remaining)
-      : remaining;
+  // A recorded reply can be delivered before the interrupted peer's
+  // history is readable. Keep only the delivered identity, in the same
+  // binding write, until the last unresolved peer leaves this worker.
+  if (params.acknowledge && params.consume && existing?.nativeTurnId) {
+    const { runId, childThreadId, nativeTurnId, nativeParentThreadId, owner } = existing;
+    acknowledgements.push({ runId, childThreadId, nativeTurnId, nativeParentThreadId, owner });
+  }
+  const retained = acknowledgements.filter(
+    (ack) =>
+      !next.some((row) => row.runId === ack.runId || row.nativeTurnId === ack.nativeTurnId) &&
+      next.some(
+        (row) =>
+          !row.recordedCompletion &&
+          row.nativeParentThreadId === ack.nativeParentThreadId &&
+          isDeepStrictEqual(row.owner, ack.owner),
+      ),
+  );
   return {
     applied: true,
-    next: next.length ? { version: 1 as const, assignments: next } : undefined,
+    next: storedInventory(next, current?.kept),
+    acknowledgements: storedInventory(retained, saved?.kept),
     consumed: params.consume ? existing : undefined,
   };
 }

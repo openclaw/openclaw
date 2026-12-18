@@ -23,7 +23,10 @@
         },
         {
           "group": "初次使用",
-          "pages": ["zh-TW/start/getting-started", "zh-TW/start/onboarding"]
+          "pages": [
+            "zh-TW/start/getting-started",
+            "zh-TW/start/onboarding"
+          ]
         },
         {
           "group": "設定指南與參考",
@@ -228,11 +231,7 @@
                 "zh-TW/channels/slack/enterprise-grid",
                 "zh-TW/channels/slack/manifest-and-scopes",
                 "zh-TW/channels/slack/access-control",
-                "zh-TW/channels/slack/threads-and-sessions",
-                "zh-TW/channels/slack/messaging",
-                "zh-TW/channels/slack/media",
-                "zh-TW/channels/slack/rich-messages",
-                "zh-TW/channels/slack/events"
+                "zh-TW/channels/slack/messaging"
               ]
             },
             "zh-TW/channels/sms",
@@ -648,7 +647,6 @@
                 "zh-TW/tools/elevated",
                 "zh-TW/tools/exec",
                 "zh-TW/tools/exec-approvals",
-                "zh-TW/tools/exec-approvals-advanced",
                 "zh-TW/tools/permission-modes",
                 "zh-TW/tools/secrets"
               ]
@@ -690,8 +688,7 @@
                     "zh-TW/tools/code-mode/guest-api",
                     "zh-TW/tools/code-mode/output",
                     "zh-TW/tools/code-mode/internals",
-                    "zh-TW/tools/code-mode/troubleshooting",
-                    "zh-TW/tools/code-mode/maintainers"
+                    "zh-TW/tools/code-mode/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/autoreview",
@@ -735,16 +732,11 @@
                     "zh-TW/tools/browser/configuration",
                     "zh-TW/tools/browser/remote",
                     "zh-TW/tools/browser/lightweight",
-                    "zh-TW/tools/browser/security",
-                    "zh-TW/tools/browser/isolation",
                     "zh-TW/tools/browser/agent-tools",
                     "zh-TW/tools/browser/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/browser-control",
-                "zh-TW/tools/browser-linux-troubleshooting",
-                "zh-TW/tools/browser-login",
-                "zh-TW/tools/browser-wsl2-windows-remote-cdp-troubleshooting",
                 "zh-TW/tools/chrome-extension",
                 "zh-TW/tools/firecrawl",
                 "zh-TW/tools/web-fetch"
@@ -1609,41 +1601,6 @@
           ]
         },
         {
-          "group": "Codex 執行環境參考",
-          "pages": [
-            "zh-TW/plugins/codex-harness-reference",
-            {
-              "group": "Codex 控制框架參考",
-              "pages": [
-                "zh-TW/plugins/codex-harness-reference/supervision",
-                "zh-TW/plugins/codex-harness-reference/app-server-transport",
-                "zh-TW/plugins/codex-harness-reference/approval-and-sandbox",
-                "zh-TW/plugins/codex-harness-reference/auth",
-                "zh-TW/plugins/codex-harness-reference/dynamic-tools",
-                "zh-TW/plugins/codex-harness-reference/timeouts",
-                "zh-TW/plugins/codex-harness-reference/model-discovery",
-                "zh-TW/plugins/codex-harness-reference/restricted-turns",
-                "zh-TW/plugins/codex-harness-reference/workspace-bootstrap-files"
-              ]
-            },
-            "zh-TW/plugins/codex-harness-runtime",
-            {
-              "group": "Codex 控制框架執行環境",
-              "pages": [
-                "zh-TW/plugins/codex-harness-runtime/recovery",
-                "zh-TW/plugins/codex-harness-runtime/threads",
-                "zh-TW/plugins/codex-harness-runtime/replies",
-                "zh-TW/plugins/codex-harness-runtime/hooks",
-                "zh-TW/plugins/codex-harness-runtime/sandbox-streaming",
-                "zh-TW/plugins/codex-harness-runtime/v1-support-contract",
-                "zh-TW/plugins/codex-harness-runtime/permissions",
-                "zh-TW/plugins/codex-harness-runtime/queue-and-feedback",
-                "zh-TW/plugins/codex-harness-runtime/compaction"
-              ]
-            }
-          ]
-        },
-        {
           "group": "外掛參考",
           "pages": [
             "zh-TW/plugins/plugin-inventory",
@@ -1913,40 +1870,6 @@
         {
           "group": "測試與 CI",
           "pages": [
-            "zh-TW/ci",
-            {
-              "group": "CI",
-              "pages": [
-                "zh-TW/ci/pipeline",
-                "zh-TW/ci/watching-runs",
-                "zh-TW/ci/checkout",
-                "zh-TW/ci/scope-and-routing",
-                {
-                  "group": "範圍與路由",
-                  "pages": [
-                    "zh-TW/ci/scope-and-routing/selection",
-                    "zh-TW/ci/scope-and-routing/node-test-lanes",
-                    "zh-TW/ci/scope-and-routing/job-budgets",
-                    "zh-TW/ci/scope-and-routing/manual-dispatches"
-                  ]
-                },
-                "zh-TW/ci/runners",
-                "zh-TW/ci/capacity",
-                "zh-TW/ci/release-validation",
-                {
-                  "group": "版本驗證",
-                  "pages": [
-                    "zh-TW/ci/release-validation/full-release-validation",
-                    "zh-TW/ci/release-validation/live-and-e2e-shards",
-                    "zh-TW/ci/release-validation/package-acceptance",
-                    "zh-TW/ci/release-validation/install-smoke-and-docker-e2e",
-                    "zh-TW/ci/release-validation/plugin-prerelease"
-                  ]
-                },
-                "zh-TW/ci/scheduled-workflows",
-                "zh-TW/ci/local-proof"
-              ]
-            },
             "zh-TW/help/scripts",
             "zh-TW/concepts/qa-e2e-automation",
             {

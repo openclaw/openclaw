@@ -11,7 +11,6 @@ import {
   type Principal,
   type VaultAccess,
 } from "./access.js";
-import { personGrantKey, type PersonGrant } from "./person-grants-contract.js";
 import { RegistryClient } from "./registry-client.js";
 import { KnowledgeRestartError } from "./restart-error.js";
 import { createStorageWorker } from "./storage-client.js";
@@ -146,14 +145,6 @@ export class Stores {
   }
   readonly grantFor = (sessionKey: string): GrantAccess | undefined =>
     coveringGrant(this.grants().section, sessionKey);
-  readonly personGrantFor = (profileId: string, agent: string): PersonGrant | undefined => {
-    const grant = this.registry.current?.personGrants[personGrantKey(profileId, agent)];
-    return grant &&
-      this.agents().includes(agent) &&
-      grant.binding === effectiveBinding(this.membership(), agent)
-      ? grant
-      : undefined;
-  };
   vaultFor(agentId: string): string | undefined {
     const binding = effectiveBinding(this.membership(), agentId);
     return binding && this.registry.current?.bindings[binding];

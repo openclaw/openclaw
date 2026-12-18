@@ -243,7 +243,6 @@ query_repository() {
   shift "$tail_count"
   case $query in
     projection) "$git" "$@" config --bool --get openclaw.projection 2>/dev/null ;;
-    object_dir) "$git" "$@" rev-parse --path-format=absolute --git-path objects 2>/dev/null ;;
     pre_commit_hook) "$git" "$@" rev-parse --path-format=absolute --git-path hooks/pre-commit 2>/dev/null ;;
     shared)
       common=$("$git" "$@" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
@@ -372,6 +371,9 @@ EOF
         resolve_fetch_path "$@" || return 1
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
+          if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ]; then
+            ref_walk=bundle
+          fi
           continue
         fi
         case $remote in -*)
@@ -860,10 +862,10 @@ filter_local_prefetch() {
   '
 }
 handle_prefetch_git() {
-  objects=$GIT_EXEC_PATH/.objects-$PPID
+  common=$GIT_EXEC_PATH/.common-$PPID
   PATH=\${PATH#"$GIT_EXEC_PATH":}
   unset GIT_EXEC_PATH
-  if is_lazy_blob_fetch "$@" && [ -L "$objects" ]; then
+  if is_lazy_blob_fetch "$@" && [ -L "$common" ]; then
     chunk=$(
       count=0
       while [ "$count" -le 2048 ] && IFS= read -r oid; do
@@ -875,7 +877,12 @@ handle_prefetch_git() {
     chunk=\${chunk%.}
     if missing=$(filter_local_prefetch); then
       [ -n "$missing" ] || exit 0
-      printf '%s\\n' "$missing" | "$git" "$@"
+      # Git can walk every ref to check connectivity. Only wait after consuming the batch.
+      printf '%s\\n' "$missing" | {
+        command=fetch
+        pace_shared_walk "$@"
+        exec "$git" "$@"
+      }
       exit $?
     fi
     { printf '%s' "$chunk"; command -p cat; } | "$git" "$@"
@@ -1157,14 +1164,13 @@ check_local_prefetch() {
   if [ "$command" = commit ]; then
     hook=$(query_repository pre_commit_hook "$@") && [ -f "$hook" ] && [ -x "$hook" ] || return 0
   fi
-  objects=$(query_repository object_dir "$@") || return 0
   if prepare_prefetch_helpers; then
     GIT_EXEC_PATH=$helper_dir PATH=$native_exec_path:$PATH \\
       /bin/sh -c '
-        command -p ln -s "$1" "$GIT_EXEC_PATH/.objects-$$" 2>/dev/null || :
+        command -p ln -s "$1" "$GIT_EXEC_PATH/.common-$$" 2>/dev/null || :
         shift
         exec "$@"
-      ' sh "$objects" "$git" "$@"
+      ' sh "$common" "$git" "$@"
   else
     "$git" "$@"
   fi
@@ -1210,7 +1216,7 @@ if ! is_probe "$@"; then
     fi
     case $verb in log|blame|show|diff|merge-tree|grep) prepare_content_search "$@" ;; esac
   fi
-  case $command in commit|rebase) check_local_prefetch "$@" ;; esac
+  case $command in commit|rebase|merge) check_local_prefetch "$@" ;; esac
   if [ "$projection_fetch" = 1 ]; then fetch_defaults "$@" || exit 2; fi
   if [ "$shallow_change" = 1 ] || [ -n "$fetch_depth" ]; then
     check_shared_shallow "$@" || exit 2
@@ -1231,9 +1237,11 @@ if ! is_probe "$@"; then
     while [ "$tail_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
-    exec "$git" "$@"
   fi
-  if [ "$ref_walk" = 1 ]; then
+  if [ "$ref_walk" = bundle ]; then
+    ${SHARED_PACK_DEFAULTS}
+    pace_shared_walk "$@"
+  elif [ "$ref_walk" = 1 ]; then
     if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
       pace_shared_walk "$@"
     fi
