@@ -553,6 +553,17 @@ describe("exec approval forwarder", () => {
 
   it.each<{ request: Partial<ExecApprovalRequest["request"]>; expectedText: string }>([
     {
+      request: { command: "python3 -c 'import math; TOKEN=math.sqrt(16)'" },
+      expectedText: "Command: `python3 -c 'import math; TOKEN=math.sqrt(16)'`",
+    },
+    {
+      request: {
+        command:
+          "curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlMTIzNDU2' https://example.test",
+      },
+      expectedText: "Command: `curl -H 'Authorization: Bearer eyJhbG…NDU2' https://example.test`",
+    },
+    {
       request: { command: "PGPASSWORD=x;id" },
       expectedText: "Command: `PGPASSWORD=***;id`",
     },

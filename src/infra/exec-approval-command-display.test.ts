@@ -147,6 +147,10 @@ it("masks credentials before display truncation without changing the execution p
 });
 
 it.each([
+  ...["", " "].map((space) => {
+    const command = `python3 -c 'import math; TOKEN=math.sqrt${space}(16)'`;
+    return [command, command];
+  }),
   ["PGPASSWORD=x;id", "PGPASSWORD=***;id"],
   ["PGPASSWORD=x&&echo ok", "PGPASSWORD=***&&echo ok"],
   ["PGPASSWORD=$(id) psql", "PGPASSWORD=$(id) psql"],
@@ -160,4 +164,13 @@ it.each([
     commandText: expected,
     commandPreview: "env " + expected,
   });
+});
+
+it("masks a complete dotted bearer token in commands and previews while retaining operators", () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlMTIzNDU2";
+  const command = "curl -H 'Authorization: Bearer " + jwt + "' https://example.test; echo done";
+  const display = resolveExecApprovalCommandDisplay({ command, commandPreview: "env " + command });
+  expect(display.commandText).not.toContain("eyJzdWIiOiJkZW1vIn0");
+  expect(display.commandText).toContain("' https://example.test; echo done");
+  expect(display.commandPreview).toBe("env " + display.commandText);
 });

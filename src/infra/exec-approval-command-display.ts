@@ -6,24 +6,30 @@ import {
 } from "./exec-approval-text-sanitize.js";
 import type { ExecApprovalRequestPayload } from "./exec-approvals.js";
 
-// Approval text is not a log line: never let a credential match consume shell
-// operators, expansions, or following words. Leave ambiguous values visible.
-const LITERAL_ASSIGNMENT =
-  /(^|[ \t\r\n;|&(])([A-Za-z_][A-Za-z0-9_]*)=(["']?)[A-Za-z0-9_@.+:/=-]+\3(?=$|[ \t\r\n;|&<>()])/gu;
+// Only the leading environment block is unambiguous. Once a command starts,
+// assignment-like text could be code passed to an interpreter, not shell data.
+function maskEnvironmentPrefix(text: string): string {
+  const assignment =
+    /([ \t]*)([A-Za-z_][A-Za-z0-9_]*)=(["']?)[A-Za-z0-9_@.+:/=-]+\3(?=$|[ \t\r\n;|&<>])/guy;
+  const env = /^[ \t]*env(?=[ \t])/u.exec(text)?.[0] ?? "";
+  return (
+    env +
+    text
+      .slice(env.length)
+      .replace(assignment, (match, prefix: string, key: string, quote: string) =>
+        key === "PGPASSWORD" || isSensitiveFieldKey(key)
+          ? `${prefix}${key}=${quote}***${quote}`
+          : match,
+      )
+  );
+}
 
 function formatCommand(text: string): string {
   if (text.length > EXEC_APPROVAL_MAX_INPUT) {
     return sanitizeExecApprovalDisplayText(text);
   }
-  const masked = text.replace(
-    LITERAL_ASSIGNMENT,
-    (match, prefix: string, key: string, quote: string) =>
-      key === "PGPASSWORD" || isSensitiveFieldKey(key)
-        ? `${prefix}${key}=${quote}***${quote}`
-        : match,
-  );
-  // Recognize standalone provider tokens before the display limit cuts them.
-  const display = masked.replace(/[A-Za-z0-9_-]{10,}/gu, (word) =>
+  // Keep dotted provider tokens (including JWTs) whole, but never consume shell operators.
+  const display = maskEnvironmentPrefix(text).replace(/[A-Za-z0-9_.-]{10,}/gu, (word) =>
     couldMatchVendorRedactPatterns(word) ? redactSensitiveText(word, { mode: "tools" }) : word,
   );
   return sanitizeExecApprovalDisplayText(display);
