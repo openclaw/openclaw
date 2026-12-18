@@ -345,12 +345,14 @@ OpenClaw's web interface (Gateway Control UI + HTTP endpoints) is intended for *
 
 ### Node.js Version
 
-OpenClaw requires **Node.js 24.16.0+ on 24.x or Node.js 26.1.0+**, with a working, lossless `node:sqlite` binding and a WAL-reset-safe SQLite library. **Node 24.22.1+ or Node 26.12.1+ is strongly recommended** to reject keys compromised in the October 2026 eMudhra incident. Earlier compatible runtimes may trust TLS certificates signed with those keys. Startup prefers an already-installed patched Node; if none is available, it warns on stderr and continues without downloading a runtime solely for the missing certificate patch. Node 26 is recommended; Node 24 is the supported LTS line. Node 22, 23, and 25 are unsupported.
+OpenClaw requires **Node.js 24.16.0+ on 24.x or Node.js 26.1.0+**, with a working, lossless `node:sqlite` binding and a WAL-reset-safe SQLite library. **If you run Node 26, upgrade to 26.15.1 or later on 26.x and restart all Node.js processes.** The [Node.js advisory for CVE-2026-143945](https://nodejs.org/en/blog/vulnerability/december-2026-json-parse-vulnerability) covers a critical vulnerability in `JSON.parse()`. Node 24 is unaffected. For Node 27 alpha, use `27.0.0-alpha.0.4.0` or a newer patched build.
+
+Use Node 24.22.1+ on 24.x or Node 26.15.1+ on 26.x for security. Both reject keys compromised in the October 2026 eMudhra incident. Startup prefers an installed patched Node. If none is available, it warns on stderr and continues without downloading a runtime solely for a security warning. Node 26 is recommended; Node 24 is the supported LTS line. Node 22, 23, and 25 are unsupported.
 
 Verify your Node.js version:
 
 ```bash
-node --version  # Should be v24.22.1+ or v26.12.1+
+node --version  # Should be v24.22.1+ or v26.15.1+
 ```
 
 ### Docker Security

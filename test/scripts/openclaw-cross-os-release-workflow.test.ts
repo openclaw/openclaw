@@ -113,8 +113,8 @@ describe("cross-OS release checks workflow", () => {
       include.length,
     );
     for (const [suite, versions] of [
-      ["packaged-fresh", ["24.22.1", "26.12.1"]],
-      ["packaged-upgrade", ["24.22.1", "26.12.1"]],
+      ["packaged-fresh", ["24.22.1", "26.15.1"]],
+      ["packaged-upgrade", ["24.22.1", "26.15.1"]],
       ["installer-fresh", ["24.22.1"]],
       ["dev-update", ["24.22.1"]],
     ] as const) {
@@ -183,7 +183,7 @@ describe("cross-OS release checks workflow", () => {
           expect.objectContaining({
             os_id: "windows",
             suite: "packaged-upgrade",
-            node_version: "26.12.1",
+            node_version: "26.15.1",
           }),
         ]);
       } else {
@@ -236,7 +236,7 @@ describe("cross-OS release checks workflow", () => {
       expect(step(prepare, setupName).with?.["node-version"]).toBe("${{ env.NODE_VERSION }}");
       const expression = String(step(consumer, setupName).with?.["node-version"]);
       for (const [osId, suite, nodeVersion, expected] of [
-        ["windows", "packaged-fresh", "26.12.1", "26.12.1"],
+        ["windows", "packaged-fresh", "26.15.1", "26.15.1"],
         ["windows", "packaged-fresh", undefined, "24.22.1"],
       ]) {
         expect(
@@ -436,7 +436,7 @@ describe("cross-OS release checks workflow", () => {
         expect.objectContaining({
           os_id: "windows",
           runner: expectedRunner,
-          node_version: "26.12.1",
+          node_version: "26.15.1",
         }),
       ]);
     }

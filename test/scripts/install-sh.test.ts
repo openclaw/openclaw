@@ -755,7 +755,7 @@ NODE
         "error:Alpine apk repositories did not provide Node.js with WAL-reset-safe SQLite",
       );
       expect(result.stdout).toContain(
-        "Use an official node:26.12.1-alpine container or a glibc-based host",
+        "Use an official node:26.15.1-alpine container or a glibc-based host",
       );
     }
   });
@@ -2379,6 +2379,10 @@ EOF
     ["24.21.0", "", false],
     ["26.12.0", "", false],
     ["26.12.1", "", false],
+    ["26.15.0", "", false],
+    ["26.15.1", "", false],
+    ["27.0.0-alpha.0.3.0", "", false],
+    ["27.0.0-alpha.0.4.0", "", false],
   ])(
     "selects a package-compatible runtime for Node %s and engines %s",
     (version, engine, upgrade) => {
@@ -2396,7 +2400,7 @@ EOF
         [[ -n "$fixture_engine" ]] || return 1
         printf '%s\\n' "$fixture_engine"
       }
-      install_node() { echo 'runtime upgraded'; fixture_version=26.12.1; }
+      install_node() { echo 'runtime upgraded'; fixture_version=26.15.1; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
       install_openclaw() { check_node; echo 'package install reached'; exit 0; }
@@ -2408,11 +2412,19 @@ EOF
       expect(result.stdout).toContain("package install reached");
       expect(result.stdout.includes("runtime upgraded")).toBe(upgrade);
       const warnings = result.stderr.match(/SECURITY WARNING:/g) ?? [];
-      expect(warnings).toHaveLength(!upgrade && ["24.21.0", "26.12.0"].includes(version) ? 1 : 0);
+      expect(warnings).toHaveLength(
+        !upgrade &&
+          ["24.21.0", "26.12.0", "26.12.1", "26.15.0", "27.0.0-alpha.0.3.0"].includes(version)
+          ? 1
+          : 0,
+      );
       expect(result.stdout).not.toContain("SECURITY WARNING:");
       if (warnings.length) {
-        expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
-        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+        expect(result.stderr.includes("eMudhra")).toBe(["24.21.0", "26.12.0"].includes(version));
+        expect(result.stderr.includes("CVE-2026-143945")).toBe(!version.startsWith("24."));
+        expect(result.stderr).toContain(
+          version.startsWith("27.") ? "27.0.0-alpha.0.4.0" : "26.15.1+",
+        );
       }
     },
   );
@@ -2431,7 +2443,7 @@ EOF
       node_binary_has_safe_sqlite() { return 0; }
       node() { printf 'v%s\\n' "$fixture_version"; }
       npm() { return 1; }
-      install_node() { echo 'runtime upgraded'; fixture_version=26.12.1; }
+      install_node() { echo 'runtime upgraded'; fixture_version=26.15.1; }
       check_git() { return 0; }; validate_git_checkout() { :; }
       clone_git_checkout_transactionally() { mkdir -p "$2/.git"; }
       git() { return 0; }

@@ -445,11 +445,23 @@ process.stdout.write(JSON.stringify(result));
             ) {
                 Write-Host "[OK] Node.js $nodeVersion found" -ForegroundColor Green
                 $release = [version]([regex]::Match($nodeVersion, '\d+\.\d+\.\d+').Value)
-                if (-not $script:NodeSecurityWarningPrinted -and (
+                $risk = ""
+                $upgrade = "Upgrade to Node 24.22.1+ on the 24.x line or Node 26.15.1+."
+                if (
                     ($release.Major -eq 24 -and $release -lt [version]'24.22.1') -or
                     ($release.Major -eq 26 -and $release -lt [version]'26.12.1')
-                )) {
-                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime.")
+                ) {
+                    $risk = " TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident."
+                }
+                $affectedAlpha = $nodeVersion -cmatch '^v?27\.0\.0-alpha\.0\.([0-2]\.\d+|3\.0)(\+|$)'
+                if ($affectedAlpha) {
+                    $upgrade = "Upgrade to Node 27.0.0-alpha.0.4.0 or a newer patched release."
+                }
+                if ($affectedAlpha -or ($release.Major -eq 26 -and $release -lt [version]'26.15.1')) {
+                    $risk += " This version has a critical JSON.parse vulnerability (CVE-2026-143945)."
+                }
+                if ($risk -and -not $script:NodeSecurityWarningPrinted) {
+                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion is below the recommended security patch level.$risk $upgrade Restart all affected Node.js processes after upgrading.")
                     $script:NodeSecurityWarningPrinted = $true
                 }
                 return $true

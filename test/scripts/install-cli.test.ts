@@ -141,7 +141,7 @@ describe("install-cli.sh", () => {
     expect(result.stdout).toBe(method);
   });
 
-  it.each(["24.21.0", "24.22.1", "26.12.0", "26.12.1"])(
+  it.each(["24.21.0", "24.22.1", "26.12.0", "26.12.1", "26.15.0", "26.15.1"])(
     "reuses compatible private Node %s with one stderr security warning when needed",
     (version) => {
       const f = makeFixture("node-security-warning");
@@ -163,11 +163,14 @@ describe("install-cli.sh", () => {
         { event: "step", name: "node", status: "skip" },
         { event: "step", name: "node", status: "skip" },
       ]);
-      const expectedWarnings = ["24.21.0", "26.12.0"].includes(version) ? 1 : 0;
+      const expectedWarnings = ["24.21.0", "26.12.0", "26.12.1", "26.15.0"].includes(version)
+        ? 1
+        : 0;
       expect(result.stderr.match(/SECURITY WARNING:/g) ?? []).toHaveLength(expectedWarnings);
       if (expectedWarnings) {
-        expect(result.stderr).toContain("may trust TLS certificates signed with keys compromised");
-        expect(result.stderr).toContain("Node 24.22.1+ on the 24.x line or Node 26.12.1+");
+        expect(result.stderr.includes("eMudhra")).toBe(["24.21.0", "26.12.0"].includes(version));
+        expect(result.stderr.includes("CVE-2026-143945")).toBe(version.startsWith("26."));
+        expect(result.stderr).toContain("26.15.1+");
       }
     },
   );

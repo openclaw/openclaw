@@ -11,7 +11,12 @@ it.each([
   ["24.22.1", false],
   ["26.1.0", true],
   ["26.12.0", true],
-  ["26.12.1", false],
+  ["26.12.1", true],
+  ["v26.15.0+vendor.1", true],
+  ["26.15.1", false],
+  ["27.0.0-alpha.0.1.1", true],
+  ["27.0.0-alpha.0.3.0", true],
+  ["27.0.0-alpha.0.4.0", false],
   ["27.0.0-nightly20261018", false],
   ["not-a-version", false],
   ["24.16.0", false, "1.4.4"],
@@ -57,9 +62,13 @@ it.each([
         detail: expect.stringContaining("Audit process runtime:"),
         remediation: expect.stringContaining("The Gateway may use a different runtime"),
       });
-      for (const text of [version, "compromised", "24.22.1", "26.12.1"]) {
-        expect(findings[0]?.detail).toContain(text);
-      }
+      const detail = findings[0]?.detail;
+      expect(detail).toContain(version);
+      expect(detail).toContain(version.startsWith("27.") ? "27.0.0-alpha.0.4.0" : "26.15.1");
+      expect(detail?.includes("CVE-2026-143945")).toBe(!version.startsWith("24."));
+      expect(detail?.includes("compromised")).toBe(
+        version.startsWith("24.") || ["26.1.0", "26.12.0"].includes(version),
+      );
     }
   },
 );

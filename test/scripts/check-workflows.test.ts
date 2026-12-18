@@ -395,7 +395,7 @@ describe("check-workflows", () => {
     const { workflow, probe, native } = readWindowsProbe();
     expect(workflow.on.workflow_dispatch.inputs).toMatchObject({
       installed_startup_package: { default: "", type: "string" },
-      startup_node_version: { default: "26.12.1" },
+      startup_node_version: { default: "26.15.1" },
       installed_startup_cpu_diagnostic: { default: false, type: "boolean" },
     });
     const validation = findStep(probe, "startup_input", "id");

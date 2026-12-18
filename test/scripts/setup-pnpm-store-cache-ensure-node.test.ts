@@ -516,8 +516,8 @@ esac`,
     expect(match("24.22.0", "24.x")).toBe(1);
     expect(match("24.22.1", "24.x")).toBe(0);
     expect(match("26.0.0", "26.x")).toBe(1);
-    expect(match("26.12.0", "26.x")).toBe(1);
-    expect(match("26.12.1", "26.x")).toBe(0);
+    expect(match("26.15.0", "26.x")).toBe(1);
+    expect(match("26.15.1", "26.x")).toBe(0);
   });
 
   it("replaces a rejected payload in the cached toolchain root instead of accreting", () => {

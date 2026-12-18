@@ -488,9 +488,9 @@ Preflight's manifest bootstrap uses the exact `NODE_VERSION` pin in `ci.yml`
 
 CI's execution version does not define the supported user runtime matrix.
 `package.json` accepts Node 24.16.0+ on 24.x and Node 26.1.0+; CI exercises the recommended
-security patches instead. The full manual CI graph checks Node 24.22.1; `node-runtime-compat.yml` checks Node 26.12.1 weekly and on
+security patches instead. The full manual CI graph checks Node 24.22.1; `node-runtime-compat.yml` checks Node 26.15.1 weekly and on
 dispatch. Current packaged fresh-install and upgrade checks run on both
-Node 24.22.1 and Node 26.12.1, with Windows Node 24 fresh-install proof on 24.22.1.
+Node 24.22.1 and Node 26.15.1, with Windows Node 24 fresh-install proof on 24.22.1.
 Both runtime variants use the same candidate package. These support cells stay
 independent of changes to the ordinary execution pin; source/build smoke alone
 does not prove an installed upgrade. See the

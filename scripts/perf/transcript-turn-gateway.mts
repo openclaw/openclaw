@@ -165,7 +165,7 @@ if (values.sandbox) {
     mode: "all",
     scope: "session",
     workspaceAccess: "rw",
-    docker: { image: "node:26.12.1-bookworm-slim", network: "none" },
+    docker: { image: "node:26.15.1-bookworm-slim", network: "none" },
   };
 }
 config.plugins = warmFollowup

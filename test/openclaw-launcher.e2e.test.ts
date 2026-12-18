@@ -520,21 +520,24 @@ describe("openclaw launcher", () => {
         expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
         expect(result.stderr).toContain("eMudhra");
         expect(result.stderr).toContain("24.22.1+");
-        expect(result.stderr).toContain("26.12.1+");
+        expect(result.stderr).toContain("26.15.1+");
         expect(result.stderr).not.toContain("Update NodeJS:");
         await expectAbsent(fixture.installLog);
       },
     );
 
-    it("prefers an installed patched Node for a certificate-only gap", async () => {
-      const fixture = await prepareRecovery({ version: "24.21.0", cached: true });
-      const result = fixture.run("", ["status", "--json"]);
-      expect(result.status, result.stderr).toBe(17);
-      expect(JSON.parse(result.stdout).recovered).toBe(true);
-      expect(result.stderr).toContain("recommended security patch");
-      expect(result.stderr).not.toContain("SECURITY WARNING");
-      await expectAbsent(fixture.installLog);
-    });
+    it.each(["24.21.0", "26.15.0"])(
+      "prefers an installed patched Node over %s",
+      async (version) => {
+        const fixture = await prepareRecovery({ version, cached: true });
+        const result = fixture.run("", ["status", "--json"]);
+        expect(result.status, result.stderr).toBe(17);
+        expect(JSON.parse(result.stdout).recovered).toBe(true);
+        expect(result.stderr).toContain("recommended security patch");
+        expect(result.stderr).not.toContain("SECURITY WARNING");
+        await expectAbsent(fixture.installLog);
+      },
+    );
 
     it("accepts Yes before pending lifecycle imports, installs only Node, and retries exact arguments", async () => {
       const fixture = await prepareRecovery({ pendingLifecycle: true });

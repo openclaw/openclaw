@@ -75,11 +75,21 @@ warn_node_security_patch() {
     [[ "${NODE_SECURITY_WARNING_PRINTED:-0}" != 1 ]] || return 0
     [[ "$version" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 0
     major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}" patch="${BASH_REMATCH[3]}"
+    local risk="" affected_alpha=0 upgrade="Upgrade to Node 24.22.1+ on the 24.x line or Node 26.15.1+."
     if { ((major == 24)) && { ((minor < 22)) || ((minor == 22 && patch < 1)); }; } ||
         { ((major == 26)) && { ((minor < 12)) || ((minor == 12 && patch < 1)); }; }; then
-        printf '%s\n' "SECURITY WARNING: Node.js ${version} may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime." >&2
-        NODE_SECURITY_WARNING_PRINTED=1
+        risk=" TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident."
     fi
+    if [[ "$version" =~ ^27\.0\.0-alpha\.0\.([0-2]\.[0-9]+|3\.0)(\+|$) ]]; then
+        affected_alpha=1
+        upgrade="Upgrade to Node 27.0.0-alpha.0.4.0 or a newer patched release."
+    fi
+    if ((affected_alpha || (major == 26 && (minor < 15 || (minor == 15 && patch < 1))))); then
+        risk="$risk This version has a critical JSON.parse vulnerability (CVE-2026-143945)."
+    fi
+    [[ -n "$risk" ]] || return 0
+    printf '%s\n' "SECURITY WARNING: Node.js $version is below the recommended security patch level.$risk $upgrade Restart all affected Node.js processes after upgrading." >&2
+    NODE_SECURITY_WARNING_PRINTED=1
     return 0
 }
 

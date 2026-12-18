@@ -11,7 +11,7 @@ const NODE_RELEASE_FLOORS = [
   { major: 26, minor: 1, patch: 0 },
 ];
 // These security patches are strongly recommended, not runtime admission floors.
-const NODE_SECURITY_RELEASE_FLOORS = [
+const NODE_CERTIFICATE_RELEASE_FLOORS = [
   { major: 24, minor: 22, patch: 1 },
   { major: 26, minor: 12, patch: 1 },
 ];
@@ -47,17 +47,33 @@ export function formatNodeSecurityWarning(value) {
   if (!version) {
     return null;
   }
-  const minimum = NODE_SECURITY_RELEASE_FLOORS.find((floor) => floor.major === version.major);
-  if (
-    minimum ? isNodeVersionAtLeast(version, minimum) : version.major > HIGHEST_RELEASE_FLOOR.major
-  ) {
+  const minimum = NODE_CERTIFICATE_RELEASE_FLOORS.find((floor) => floor.major === version.major);
+  const certificateRisk = minimum
+    ? !isNodeVersionAtLeast(version, minimum)
+    : version.major < HIGHEST_RELEASE_FLOOR.major;
+  const affectedAlpha = /^v?27\.0\.0-alpha\.0\.(?:[0-2]\.\d+|3\.0)(?:\+|$)/u.test(value.trim());
+  const jsonRisk =
+    affectedAlpha ||
+    (version.major === 26 && !isNodeVersionAtLeast(version, { major: 26, minor: 15, patch: 1 }));
+  if (!certificateRisk && !jsonRisk) {
     return null;
   }
-  return (
-    `Node.js ${value} is below the recommended security patch level. ` +
-    "TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident. " +
-    "Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+."
+  const warnings = [`Node.js ${value} is below the recommended security patch level.`];
+  if (certificateRisk) {
+    warnings.push(
+      "TLS may trust certificates signed with keys compromised in the October 2026 eMudhra incident.",
+    );
+  }
+  if (jsonRisk) {
+    warnings.push("This version has a critical JSON.parse vulnerability (CVE-2026-143945).");
+  }
+  warnings.push(
+    affectedAlpha
+      ? "Upgrade to Node 27.0.0-alpha.0.4.0 or a newer patched release."
+      : "Upgrade to Node 24.22.1+ on the 24.x line or Node 26.15.1+.",
+    "Restart all affected Node.js processes after upgrading.",
   );
+  return warnings.join(" ");
 }
 
 // Bundled and package-root entry points share one warning in the admitted process.

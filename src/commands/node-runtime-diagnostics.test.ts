@@ -62,7 +62,7 @@ beforeEach(() => {
     status: "unsupported",
     version: "22.23.2",
   });
-  mockCliRuntime("26.12.1");
+  mockCliRuntime("26.15.1");
 });
 
 afterEach(() => {

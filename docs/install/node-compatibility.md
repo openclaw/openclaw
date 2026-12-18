@@ -24,7 +24,7 @@ The exact engines expression is `>=24.16.0 <25 || >=26.1.0`. It remains the docu
 For majors newer than the highest supported floor (currently Node 26), OpenClaw
 checks well-formed prerelease labels using their numeric core: `27.0.0-head`
 and `27.0.0-nightly20261018f88a1d25e9` are checked as `27.0.0`. Prereleases on
-Node 24 and 26 remain rejected, including `24.22.1-rc.1` and `26.12.1-rc.1`.
+Node 24 and 26 remain rejected, including `24.22.1-rc.1` and `26.15.1-rc.1`.
 Node 27 development builds are accepted without changing the installer or Docker
 defaults; Node 26 remains recommended and Node 24 remains the CI runtime.
 
@@ -39,7 +39,9 @@ startup options can override this behavior.
 
 Startup, doctor, Gateway runtime selection, update preflight, and installer runtime validation check the actual `node:sqlite` binding: it must be present, load a WAL-safe SQLite library, and preserve embedded and trailing NULs through TEXT, BLOB, and JSON round trips. The check uses an in-memory database and caches the current process result; checks of another executable run the same check in that executable with a bounded timeout. A build within the supported version table is refused if the check fails.
 
-Startup and Gateway runtime selection enforce the compatibility floors above. Node 24.22.1 and 26.12.1 are strongly recommended because they reject the public keys compromised in the October 2026 eMudhra incident, including when older roots are supplied explicitly. Compatible Node 24.16.0+ and 26.1.0+ releases below those security patch levels remain accepted when their SQLite checks pass. Startup prefers an already-installed patched Node; otherwise it prints one security warning to stderr and continues. It never downloads a runtime solely for the certificate patch. The warning leaves machine-readable stdout intact, including `--json`. Native browser and exact-process relay entrypoints keep their existing process ownership and warn without selecting another runtime. `openclaw update` and Doctor also report the risk rather than refusing solely for this recommendation. Plain `openclaw security audit` reports `runtime.node_security_patch` for the Node running the audit; it does not infer the Node used by a different Gateway service. Bun is checked under its own policy. Node 22, 23 and 25 remain unsupported.
+Startup and Gateway runtime selection enforce the compatibility floors above. Use Node 26.15.1+ on 26.x to fix [CVE-2026-143945](/install/node#check-your-version). Node 24 is unaffected. For Node 27 alpha, use `27.0.0-alpha.0.4.0` or a newer patched build. Node 24.22.1+ and 26.15.1+ also reject the public keys compromised in the October 2026 eMudhra incident, including when older roots are supplied explicitly.
+
+Compatible Node 24.16.0+ and 26.1.0+ releases below those security patch levels remain accepted when their SQLite checks pass. Startup prefers an already-installed patched Node; otherwise it prints one security warning to stderr and continues. It never downloads a runtime solely for a security warning. The warning leaves machine-readable stdout intact, including `--json`. Native browser and exact-process relay entrypoints keep their existing process ownership and warn without selecting another runtime. `openclaw update` and Doctor also report the risk rather than refusing solely for this recommendation. Plain `openclaw security audit` reports `runtime.node_security_patch` for the Node running the audit; it does not infer the Node used by a different Gateway service. Bun is checked under its own policy. Node 22, 23 and 25 remain unsupported.
 
 Installers retain the numeric Node requirement and add the check as a second gate. Package and Git update preflight also require the selected target's `engines.node` range numerically, including any fallback runtime. A passing check cannot relax another package's requirements: an older release may still enforce its version table at startup.
 
