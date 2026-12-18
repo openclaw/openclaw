@@ -106,11 +106,20 @@ export function collectChannelAccountRouteAgentIds(
     }));
   const agents = new Set<string>();
   for (const scope of [{}, ...scopes]) {
-    try {
-      agents.add(resolveAgentRoute({ cfg, channel, accountId, ...scope }).agentId);
-    } catch (error) {
-      if (!(error instanceof AgentSelectionRequiredError)) {
-        throw error;
+    const peers =
+      "peer" in scope && scope.peer
+        ? [scope.peer]
+        : [
+            { kind: "direct" as const, id: "*" },
+            { kind: "group" as const, id: "*" },
+          ];
+    for (const peer of peers) {
+      try {
+        agents.add(resolveAgentRoute({ cfg, channel, accountId, ...scope, peer }).agentId);
+      } catch (error) {
+        if (!(error instanceof AgentSelectionRequiredError)) {
+          throw error;
+        }
       }
     }
   }

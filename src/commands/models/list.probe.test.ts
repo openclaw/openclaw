@@ -267,81 +267,92 @@ it.each([true, false])(
   },
 );
 
-it.each(["agent model", "hook model", "global hook owner", "voice account", "voice default"])(
-  "does not borrow another agent's profile through a %s",
-  async (selection) => {
-    await state.writeAuthProfiles(
-      {
-        version: 1,
-        profiles: {
-          "openai:profile": { type: "api_key", provider: "openai", key: "other-agent-chat-key" },
-        },
+it.each([
+  "agent model",
+  "hook model",
+  "global hook owner",
+  "voice account",
+  "voice default",
+  "voice catch-all",
+])("does not borrow another agent's profile through a %s", async (selection) => {
+  await state.writeAuthProfiles(
+    {
+      version: 1,
+      profiles: {
+        "openai:profile": { type: "api_key", provider: "openai", key: "other-agent-chat-key" },
       },
-      "helper",
-    );
-    const cfg = privateMediaConfig();
-    cfg.agents = {
-      entries: {
-        main: {},
-        helper: selection === "agent model" ? { model: "openai/gpt-5.5@openai:profile" } : {},
+    },
+    "helper",
+  );
+  const cfg = privateMediaConfig();
+  cfg.agents = {
+    entries: {
+      main: {},
+      helper: selection === "agent model" ? { model: "openai/gpt-5.5@openai:profile" } : {},
+    },
+  };
+  if (selection === "hook model" || selection === "global hook owner") {
+    cfg.hooks = {
+      enabled: true,
+      token: "synthetic-hook-secret",
+      mappings: [
+        {
+          action: "agent",
+          ...(selection === "hook model" ? { agentId: "helper" } : {}),
+          model: "openai/gpt-5.5@openai:profile",
+        },
+      ],
+    };
+  }
+  if (selection === "global hook owner") {
+    cfg.session = { scope: "global", store: path.join(state.workspaceDir, "shared.sqlite") };
+    cfg.agents.ownership = "explicit";
+    cfg.agents.defaults = {
+      systemAgent: { agentId: "main" },
+      sessionStore: { agentId: "helper" },
+    };
+  }
+  if (selection.startsWith("voice ")) {
+    const voice = { enabled: true, model: "openai/gpt-5.5@openai:profile" };
+    cfg.channels = {
+      discord: {
+        enabled: true,
+        ...(selection === "voice default" ? { voice } : {}),
+        accounts: {
+          "helper-bot": {
+            enabled: true,
+            token: "synthetic-bot-token",
+            ...(selection !== "voice default" ? { voice } : {}),
+          },
+        },
       },
     };
-    if (selection === "hook model" || selection === "global hook owner") {
-      cfg.hooks = {
-        enabled: true,
-        token: "synthetic-hook-secret",
-        mappings: [
-          {
-            action: "agent",
-            ...(selection === "hook model" ? { agentId: "helper" } : {}),
-            model: "openai/gpt-5.5@openai:profile",
-          },
-        ],
-      };
-    }
-    if (selection === "global hook owner") {
-      cfg.session = { scope: "global", store: path.join(state.workspaceDir, "shared.sqlite") };
-      cfg.agents.ownership = "explicit";
-      cfg.agents.defaults = {
-        systemAgent: { agentId: "main" },
-        sessionStore: { agentId: "helper" },
-      };
-    }
-    if (selection === "voice account" || selection === "voice default") {
-      const voice = { enabled: true, model: "openai/gpt-5.5@openai:profile" };
-      cfg.channels = {
-        discord: {
-          enabled: true,
-          ...(selection === "voice default" ? { voice } : {}),
-          accounts: {
-            "helper-bot": {
-              enabled: true,
-              token: "synthetic-bot-token",
-              ...(selection === "voice account" ? { voice } : {}),
-            },
-          },
-        },
-      };
-      cfg.bindings = [
-        { agentId: "helper", match: { channel: "discord", accountId: "helper-bot" } },
-      ];
-    }
-    const input = probeInput(cfg, { profileIds: ["openai:profile"] });
-    expect((await probe.runAuthProbes(input)).results).toMatchObject([
-      { profileId: "openai:profile", status: "skipped" },
-    ]);
-    expect(mocks.runner).not.toHaveBeenCalled();
-    expect(
-      (
-        await probe.runAuthProbes({
-          ...input,
-          agentId: "helper",
-          agentDir: state.agentDir("helper"),
-        })
-      ).results,
-    ).toMatchObject([{ profileId: "openai:profile", status: "ok" }]);
-  },
-);
+    cfg.bindings =
+      selection === "voice catch-all"
+        ? [
+            ...(["group", "direct"] as const).map((kind) => ({
+              agentId: "helper",
+              match: { channel: "discord", accountId: "helper-bot", peer: { kind, id: "*" } },
+            })),
+            { agentId: "main", match: { channel: "discord", accountId: "helper-bot" } },
+          ]
+        : [{ agentId: "helper", match: { channel: "discord", accountId: "helper-bot" } }];
+  }
+  const input = probeInput(cfg, { profileIds: ["openai:profile"] });
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: "openai:profile", status: "skipped" },
+  ]);
+  expect(mocks.runner).not.toHaveBeenCalled();
+  expect(
+    (
+      await probe.runAuthProbes({
+        ...input,
+        agentId: "helper",
+        agentDir: state.agentDir("helper"),
+      })
+    ).results,
+  ).toMatchObject([{ profileId: "openai:profile", status: "ok" }]);
+});
 
 it.each([false, true])(
   "uses environment-selected endpoints for connection checks (shared: %s)",
