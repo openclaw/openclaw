@@ -831,7 +831,7 @@ export async function importLanceDbMemories(
     if (typeof observe === "function") {
       await observe(
         { completed: [file.path], unchanged },
-        { path: file.path, sha256: file.sha256 },
+        { path: file.path, sha256: file.sha256, savedMemory: true },
       );
     }
   }

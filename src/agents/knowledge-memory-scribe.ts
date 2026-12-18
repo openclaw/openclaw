@@ -24,7 +24,7 @@ type SourceReadPage = {
   next?: { offset: number; cursor?: number };
 };
 
-type ImportFile = { path: string; sha256?: string };
+type ImportFile = { path: string; sha256?: string; savedMemory?: true };
 type Completion = { readReceipt?: string };
 type ReadPosition = NonNullable<SourceReadPage["next"]>;
 const savedMemoryRecovery = {
@@ -102,7 +102,11 @@ export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | unde
 export class MemoryScribeWork {
   private readonly files = new Map<
     string,
-    { sha256?: string; state: "unverified" | "skipped" | "processed" | "reviewed" }
+    {
+      sha256?: string;
+      state: "unverified" | "skipped" | "processed" | "reviewed";
+      savedMemory?: true;
+    }
   >();
   private readonly reads = new Map<string, SourceReadPage & Completion>();
   private sourceRoot?: string;
@@ -176,12 +180,13 @@ export class MemoryScribeWork {
       this.savedMemories ??= "pending";
     }
     if (completedFile) {
-      if (completedFile.path.startsWith("lancedb:")) {
+      if (completedFile.savedMemory) {
         const version = `${completedFile.path}:${completedFile.sha256}`;
         if (this.files.get(version)?.state !== "processed") {
           this.files.set(version, {
             sha256: completedFile.sha256,
             state: progress.unchanged ? "skipped" : "processed",
+            savedMemory: true,
           });
         }
         return undefined;
@@ -274,7 +279,11 @@ export class MemoryScribeWork {
 
   private uncheckedSource(file: ImportFile): string | undefined {
     const checked = this.files.get(file.path);
-    if (checked?.sha256 && (file.sha256 === undefined || checked.sha256 === file.sha256)) {
+    if (
+      checked &&
+      !checked.savedMemory &&
+      (file.sha256 === undefined || checked.sha256 === file.sha256)
+    ) {
       return undefined;
     }
     const check = { operation: "check", files: [{ path: file.path }] };
@@ -390,8 +399,8 @@ export class MemoryScribeWork {
     const skipped = states.filter(({ state }) => state === "skipped").length;
     const reviewed = states.filter(({ state }) => state === "reviewed").length;
     const unverified = states.length - processed - skipped - reviewed;
-    const memories = [...this.files].filter(([path]) => path.startsWith("lancedb:"));
-    const copied = memories.filter(([, file]) => file.state === "processed").length;
+    const memories = states.filter((file) => file.savedMemory);
+    const copied = memories.filter((file) => file.state === "processed").length;
     const known = memories.length - copied;
     const files = (count: number) => `${count} file${count === 1 ? "" : "s"}`;
     const saved = (count: number) => `${count} saved memor${count === 1 ? "y" : "ies"}`;

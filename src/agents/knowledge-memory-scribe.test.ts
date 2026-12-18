@@ -45,9 +45,15 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
 });
 
 it("reports the saved-memory outcome independently of workspace progress", async () => {
-  const work = new MemoryScribeWork(["memory-md", "lancedb"]);
+  const work = new MemoryScribeWork(["memory-md", "lancedb", "daily-notes"]);
   const file = { path: "MEMORY.md", sha256: "a" };
-  await work.observe({ files: [file], completed: [file.path], expectsLanceDb: true });
+  const note = { path: "lancedb:one.md", sha256: "b" };
+  await work.observe(
+    { files: [file, note], completed: [file.path], expectsLanceDb: true },
+    undefined,
+    undefined,
+    async () => [note.path],
+  );
   expect(work.formatReport("Scribe status: done")).toMatch(
     /needs attention.*finish copying this agent’s saved memories/,
   );
@@ -64,11 +70,20 @@ it("reports the saved-memory outcome independently of workspace progress", async
     expect(work.report()).toMatch(/needs attention.*Already imported: 1 file/);
   }
   expect(work.formatReport("Scribe status: failed — Index busy.")).toContain("Index busy.");
-  const row = { path: "lancedb:one", sha256: "b" };
+  const row = { ...note, savedMemory: true as const };
   await work.observe({ completed: [row.path] }, row);
   await work.observe({ completed: [row.path], unchanged: true }, row);
   await work.observe({ completed: ["lancedb"] });
-  expect(work.report()).toMatch(/done.*Copied 1 saved memory.*Already imported: 1 file/);
+  expect(work.report()).toMatch(
+    /needs attention.*Copied 1 saved memory.*Couldn’t confirm whether 1 file/,
+  );
+  expect(
+    await work.observe({ completed: [], requireSource: { path: row.path + ":" + row.sha256 } }),
+  ).not.toBe(true);
+  await work.observe({ completed: [note.path] }, note);
+  expect(work.report()).toMatch(
+    /done.*Copied 1 saved memory.*Processed 1 file.*Already imported: 1 file/,
+  );
   await work.observe({ completed: [row.path] }, { ...row, sha256: "c" });
   expect(work.report()).toContain("Copied 2 saved memories.");
 });
@@ -124,6 +139,10 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
     .completionCheck!.memoryScribe!;
   const next = await work.observe({ files: [{ path: "MEMORY.md" }], completed: [] });
   expect(next).toContain('Check "MEMORY.md" with its SHA-256');
+  expect(await work.observe({ completed: [], requireSource: { path: "MEMORY.md" } })).toBe(true);
+  expect(
+    await work.observe({ completed: [], requireSource: { path: "MEMORY.md", sha256: "a" } }),
+  ).not.toBe(true);
   expect(work.report()).toMatch(/^Scribe status: needs attention/);
 });
 
