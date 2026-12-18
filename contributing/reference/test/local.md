@@ -92,7 +92,7 @@ reconcile dependencies before the remote wrapper starts.
 
 ## Core commands
 
-Node 24.22.1+ or Node 26.12.1+ is required for orchestration and build preparation.
+Node 24.24.0+ or Node 26.15.1+ is required for orchestration and build preparation.
 Older Node bindings can truncate SQLite TEXT values at embedded NUL characters.
 
 ### OpenClaw Bun fork
@@ -212,7 +212,7 @@ contracts and direct-entrypoint lanes retain their declared runtime. A standalon
 wrapper with `CI` set to a nonempty value other than `false` defaults tests to Node
 unless runtime policy selects Bun. CI Bun tests use the workflow-provisioned
 `bun` on `PATH` and verify its revision, unless `OPENCLAW_BUN_PATH` supplies it.
-See [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection).
+See [CI runtime selection](../../ci/pipeline.md#test-runtime-selection).
 
 CI formatting always gates on oxfmt and checks that pinned Bun identifies the same
 files needing formatting, even when a format override is set. CI lint continues
@@ -315,10 +315,7 @@ Same-config serial runs without scheduler assignment, explicit isolated cache pa
 watch runs, and Windows retain their existing cache ownership. Concurrent invocations
 still need separate cache roots.
 
-Control UI builds report size budgets without enforcing them. Run
-`pnpm ui:check-performance` after a build to enforce absolute budgets, or
-`pnpm ui:check-performance:base <base-commit-sha>` to build and compare both
-revisions with the same toolchain. See [Control UI size budgets](https://docs.openclaw.ai/ci/pipeline#control-ui-size-budgets).
+Run `pnpm ui:check-performance` after a build to check startup assets and report [Control UI transfer sizes](../../ci/pipeline.md#control-ui-assets).
 
 ### Source tests and subprocess builds
 
@@ -485,11 +482,8 @@ The full local commands remain available for an explicitly needed investigation:
 - `pnpm test`
 - `pnpm check:docs`
 
-`pnpm check --base <ref>` pins ratchets such as the environment-variable count
-and assertion safety checks to the merge base of `HEAD` and that ref. Native PR gates pass
-their candidate's fork from the captured main snapshot, so inherited main
-changes retain their allowance even when the shared `origin/main` ref is stale.
-Other check stages still run normally.
+Native PR gates pass the candidate's fork from the captured main snapshot to
+`pnpm check --base <ref>`, even when the shared `origin/main` ref is stale.
 
 If an explicitly requested full local run fails, isolate the failed tests with
 `pnpm test <path/to/test>` and investigate the owner; a passing replay does not

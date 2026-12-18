@@ -54,6 +54,7 @@ import { talkClientHandlers } from "./client.js";
 import { talkSessionHandlers } from "./session.js";
 import {
   buildTalkTtsConfig,
+  resolveTalkSpeechProviderConfig,
   resolveTalkVoiceId,
   withTalkBaseTtsSpeakerSelectionCompat,
   type TalkSpeakReason,
@@ -193,13 +194,12 @@ async function resolveTalkResponseFromConfig(params: {
     Object.keys(runtimeBaseTts).length > 0
       ? runtimeBaseTts
       : stripUnresolvedSecretApiKeysFromBaseTtsProviders(sourceBaseTts);
-  const resolvedConfig =
-    speechProvider?.resolveTalkConfig?.({
-      cfg: params.runtimeConfig,
-      baseTtsConfig: selectedBaseTts,
-      talkProviderConfig: providerInputConfig,
-      timeoutMs: typeof selectedBaseTts.timeoutMs === "number" ? selectedBaseTts.timeoutMs : 30_000,
-    }) ?? providerInputConfig;
+  const resolvedConfig = resolveTalkSpeechProviderConfig(speechProvider, {
+    cfg: params.runtimeConfig,
+    baseTtsConfig: selectedBaseTts,
+    talkProviderConfig: providerInputConfig,
+    timeoutMs: typeof selectedBaseTts.timeoutMs === "number" ? selectedBaseTts.timeoutMs : 30_000,
+  });
   const responseConfig = projectTalkResolvedProviderConfig({
     includeSecrets: params.includeSecrets,
     sourceProviderConfig,

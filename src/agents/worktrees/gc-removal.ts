@@ -359,15 +359,19 @@ export function createWorktreeGcRemoval(context: {
     if (hasWorktreeUnknownOutcome(initialError)) {
       throw initialError;
     }
-    const { RejectedLocalWorkspaceResultError } =
+    const { RejectedLocalWorkspaceResultError, UnstagedWorkspacePathError } =
       await import("../../gateway/worker-environments/local-workspace-checkpoint.js");
     const rejected = collectNestedErrorCandidates(initialError).find(
-      (error) => error instanceof RejectedLocalWorkspaceResultError,
+      (error) =>
+        error instanceof RejectedLocalWorkspaceResultError ||
+        error instanceof UnstagedWorkspacePathError,
     );
     if (rejected) {
       const reason =
-        `Workspace result too large to apply automatically; reserved result ${rejected.resultRef}; ` +
-        `files preserved at ${rejected.projectionPath}. Reduce the change and checkpoint it, or recover manually, then run openclaw worktrees gc --retry-deferred. ${rejected.message}`;
+        rejected instanceof UnstagedWorkspacePathError
+          ? `Pending workspace has an unsafe path. Reserved result ${rejected.resultRef} and guest files preserved. Rename invalid paths in the guest workspace, checkpoint it, then run openclaw worktrees gc --retry-deferred.`
+          : `Workspace result too large to apply automatically; reserved result ${rejected.resultRef}; ` +
+            `files preserved at ${rejected.projectionPath}. Reduce the change and checkpoint it, or recover manually, then run openclaw worktrees gc --retry-deferred. ${rejected.message}`;
       await withOwnerMutation(async () => {
         const commitGuard = await prepareOwnerCurrent(record, retiredOwner);
         const current = await readRegistryWorktreeForMutation({ env, id: record.id, commitGuard });
@@ -571,7 +575,12 @@ export function createWorktreeGcRemoval(context: {
           }
           const expiresWhenIdle =
             record.ownerKind === "workboard" || record.ownerKind === "session";
-          if (record.removedAt !== undefined || !expiresWhenIdle) {
+          if (record.removedAt !== undefined) {
+            continue;
+          }
+          const idleSkips = (progress.result.idleSkips ??= { notIdle: 0, ownerKind: 0 });
+          if (!expiresWhenIdle) {
+            idleSkips.ownerKind += 1;
             continue;
           }
           const ownerState =
@@ -594,7 +603,9 @@ export function createWorktreeGcRemoval(context: {
             Number.isFinite(ownerActivityAt) ? (ownerActivityAt ?? 0) : 0,
           );
           const idle = lastActiveAt + idleJitterMs < context.expiresBefore;
-          if (retiredOwner || idle) {
+          if (!retiredOwner && !idle) {
+            idleSkips.notIdle += 1;
+          } else {
             if (!progress.start(record.id)) {
               continue;
             }

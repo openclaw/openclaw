@@ -47,21 +47,45 @@ export function assistantReportUpdate(
 type ReportNavigationEntry = SessionNavigationEntry & {
   seq: number;
   customType?: string;
+  customRunId?: string;
   assistantResponseId?: string;
   assistantRunId?: string;
 };
 
 export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNavigationEntry> {
-  constructor(rows: Iterable<{ seq: number; facts: SessionTranscriptReportFacts }>) {
+  constructor(
+    rows: Iterable<{ seq: number; facts: SessionTranscriptReportFacts; event?: unknown }>,
+    purpose: "report" | "custom-branch" = "report",
+  ) {
     super();
-    for (const { seq, facts } of rows) {
+    for (const { seq, facts, event } of rows) {
       switch (facts.kind) {
-        case "canonical":
+        case "canonical": {
+          // Custom branch replay uses only the ancestry, entry type and sequence.
+          // Labels still need their target to resolve orphaned entries.
+          if (purpose === "custom-branch" && facts.entry.type !== "label") {
+            const { id, parentId, type, appendMode } = facts.entry;
+            this.appendCanonicalNavigationEntry(
+              { id, parentId: parentId ?? null, type, appendMode, seq },
+              facts.hasParentId,
+            );
+            break;
+          }
+          const customRunId =
+            facts.entry.type === "custom_message"
+              ? asOptionalRecord(asOptionalRecord(event)?.details)?.runId
+              : undefined;
           this.appendCanonicalNavigationEntry(
-            { ...facts.entry, parentId: facts.entry.parentId ?? null, seq },
+            {
+              ...facts.entry,
+              parentId: facts.entry.parentId ?? null,
+              seq,
+              ...(typeof customRunId === "string" ? { customRunId } : {}),
+            },
             facts.hasParentId,
           );
           break;
+        }
         case "leaf":
           this.appendOpaqueNavigationRecord({ ...facts.entry, type: "leaf" });
           break;
@@ -89,14 +113,9 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     if (!this.byId.has(leafEntryId)) {
       return undefined;
     }
-    const branch = this.getBranch(leafEntryId);
-    return (function* () {
-      for (const entry of branch) {
-        if (entry.type === "custom" && (!candidates || candidates.has(entry.seq))) {
-          yield entry.seq;
-        }
-      }
-    })();
+    return this.projectBranch(leafEntryId, (entry) =>
+      entry.type === "custom" && (!candidates || candidates.has(entry.seq)) ? entry.seq : undefined,
+    );
   }
 
   readCustomBranch(
@@ -125,18 +144,25 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
 function latestCustomReport(
   branch: ReturnType<TranscriptReportNavigation["facts"]>,
   readEvent: (seq: number) => Record<string, unknown> | undefined,
-  customTypes: readonly string[],
+  selection: Extract<TranscriptReportSelection, { kind: "custom" }>,
 ): CustomMessageReport | undefined {
   for (const entry of branch.path.toReversed()) {
     if (
       entry.type !== "custom_message" ||
       entry.customType === undefined ||
-      !customTypes.includes(entry.customType)
+      !selection.customTypes.includes(entry.customType) ||
+      (selection.customRunId !== undefined &&
+        entry.customRunId !== undefined &&
+        entry.customRunId !== selection.customRunId)
     ) {
       continue;
     }
     const record = readEvent(entry.seq);
-    if (record) {
+    if (
+      record &&
+      (selection.customRunId === undefined ||
+        asOptionalRecord(record.details)?.runId === selection.customRunId)
+    ) {
       return { customType: entry.customType, content: record.content, details: record.details };
     }
   }
@@ -156,7 +182,7 @@ export function selectTranscriptReport(
     suppressed,
     latest:
       selection.kind === "custom" && !suppressed
-        ? latestCustomReport(branch, readEvent, selection.customTypes)
+        ? latestCustomReport(branch, readEvent, selection)
         : undefined,
   };
 }

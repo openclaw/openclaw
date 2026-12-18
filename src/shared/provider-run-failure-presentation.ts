@@ -65,6 +65,7 @@ export function renderProviderErrorWithoutDetails(text: string, observation?: un
       reason: facts?.failoverReason,
       status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
       code: facts?.providerErrorCode,
+      providerRuntimeFailureKind: facts?.providerRuntimeFailureKind,
     }) ?? RUN_FAILURE_FALLBACK_SUMMARY
   );
 }
@@ -133,6 +134,11 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
     legacyTitle: "The provider cannot serve this model right now.",
     legacyDescription: "Choose another model.",
     recoveries: ["choose_model"],
+  },
+  connection: {
+    title: "Couldn't connect to the AI service.",
+    description: "Check the conversation for any completed work before trying again.",
+    recoveries: ["retry"],
   },
   timeout: {
     title: "The request took too long.",
@@ -219,11 +225,20 @@ export function renderClassifiedAssistantRequestFailureCopy(
   return id && formatLegacyRequestFailureText(REQUEST_FAILURE_COPY[id]);
 }
 
-function readRequestFailureId({ reason, status, code }: RequestFailureFacts) {
-  return readStoredRequestFailureId(
+function readRequestFailureId({
+  reason,
+  status,
+  code,
+  providerRuntimeFailureKind,
+}: RequestFailureFacts): RequestFailureId | undefined {
+  const id = readStoredRequestFailureId(
     reason === "timeout" && (status ?? 0) >= 500 ? "server_error" : reason,
     code,
   );
+  return id === "timeout" &&
+    (providerRuntimeFailureKind === "connection" || providerRuntimeFailureKind === "dns")
+    ? "connection"
+    : id;
 }
 
 function readProviderRunFailureShape(
@@ -239,6 +254,7 @@ function readProviderRunFailureShape(
   const id = readRequestFailureId({
     reason: facts?.failoverReason,
     status: typeof facts?.httpStatus === "number" ? facts.httpStatus : undefined,
+    providerRuntimeFailureKind: facts?.providerRuntimeFailureKind,
     code,
   });
   if (!id) {

@@ -15,11 +15,13 @@ import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliat
 import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
+import { activeManagedNodePatch } from "./managed-node.js";
 
 export async function stageReleaseService(params: {
   runningRoot: string;
   launcher: string;
   runtime?: string;
+  preferPatchedNode?: boolean;
   env: NodeJS.ProcessEnv;
   warn: (message: string) => void;
 }): Promise<void> {
@@ -77,6 +79,9 @@ export async function stageReleaseService(params: {
   const runtime = params.runtime && entry > 0 ? params.runtime : undefined;
   if (runtime) {
     programArguments[0] = runtime;
+  } else if (params.preferPatchedNode && !pin.pin && entry > 0) {
+    const previous = programArguments[0]!;
+    programArguments[0] = (await activeManagedNodePatch(previous, params.env)) ?? previous;
   }
   const expectedCommand = { ...managed, programArguments };
   await reconcileGatewayServiceDefinition({

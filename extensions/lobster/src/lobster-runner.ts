@@ -202,7 +202,7 @@ async function loadEmbeddedToolRuntimeFromPackage(): Promise<EmbeddedToolRuntime
 export function createEmbeddedLobsterRunner() {
   let runtimePromise: Promise<EmbeddedToolRuntime> | undefined;
   return {
-    async run(params: LobsterRunnerParams) {
+    async run(params: LobsterRunnerParams, signal?: AbortSignal) {
       runtimePromise ??= loadEmbeddedToolRuntimeFromPackage();
       const runtime = await runtimePromise;
       const controller = new AbortController();
@@ -216,7 +216,7 @@ export function createEmbeddedLobsterRunner() {
             stdin: Readable.from([]),
             stdout: createLimitedSink(maxStdoutBytes, "stdout"),
             stderr: createLimitedSink(maxStdoutBytes, "stderr"),
-            signal: controller.signal,
+            signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
           };
           let envelope: EmbeddedToolEnvelope;
 

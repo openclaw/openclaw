@@ -1,5 +1,6 @@
 import type { GatewaySessionRow } from "../api/types.ts";
 import { isSubagentSessionKey } from "../lib/sessions/session-key.ts";
+import { sidebarChildren } from "../lib/sessions/sidebar-placement.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
 export function sidebarSessionHasArchiveDescendants(
@@ -16,7 +17,7 @@ export function hasSessionArchiveDescendants(
     return false;
   }
   const rowsByKey = new Map(knownRows.map((row) => [row.key, row]));
-  const pending = [...(root.childSessions ?? [])];
+  const pending = [...sidebarChildren(root)];
   const visited = new Set<string>([root.key]);
   for (const key of pending) {
     if (visited.has(key)) {
@@ -34,7 +35,7 @@ export function hasSessionArchiveDescendants(
     } else if (!row) {
       return true;
     } else {
-      pending.push(...(row.childSessions ?? []));
+      pending.push(...sidebarChildren(row));
     }
   }
   return false;

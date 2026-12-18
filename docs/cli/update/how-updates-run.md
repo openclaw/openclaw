@@ -574,7 +574,7 @@ there.
 
 Offline Doctor cron inspection reuses its admitted maintenance reader after the
 backup boundary instead of creating another disposable SQLite snapshot. If optional
-memory dreaming cron ownership inspection is unavailable, Doctor retains existing
+retired memory job inspection is unavailable, Doctor retains existing
 rows and the pending plugin repair, records a warning, and continues core recovery.
 Run `openclaw doctor --fix` to retry that inspection. Cron rewrite and required
 state migration failures retain their existing safety checks.
@@ -1003,9 +1003,13 @@ Later commands settle what is owed:
   core is already current, where it does not prompt. A shell profile that still
   loads completion the slow way keeps the step owed until an interactive update or
   `openclaw completion --install` upgrades it.
-- An update settles an owed service definition refresh only when it refreshes the
-  service definition itself, as a core update with a restart does. Otherwise the
-  step stays owed and the update repeats the warning.
+- After an update activates a new version, the updater checks the installed
+  service again. A release update does this when the new version's Gateway is
+  ready. It settles an owed service definition refresh when the service starts
+  the updated installation, directly or through the release launcher. Settings that differ
+  from the installer's defaults, such as a Windows task kept on an interactive
+  logon, do not keep the step owed. Otherwise the step stays owed and
+  `openclaw update status` keeps showing it.
 - The next `openclaw update` runs plugin convergence again, including when the
   core is already current, and settles the step when convergence completes.
   Individual plugins that fail to update are reported as plugin warnings, as
@@ -1028,7 +1032,9 @@ Later commands settle what is owed:
 
 A retry that fails keeps the step owed and warns again. It does not fail the
 command, except for the plugin convergence cases above. The command that retried
-it then holds the step in its own run. Gateway startup does not retry owed steps.
+it then holds the step in its own run. Gateway startup does not retry owed steps,
+except that a Gateway reaching readiness for a committed release update rechecks
+an owed service definition refresh.
 With automatic updates on, a Gateway whose core is current can retry owed plugin
 convergence once through an update campaign; see
 [Automatic updates](/install/updating/automatic-updates#owed-plugin-steps). See

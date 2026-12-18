@@ -23,6 +23,7 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
+  archivePrefix?: string;
   undecodable?: 1;
 };
 

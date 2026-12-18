@@ -13,7 +13,14 @@ read_when:
 - `openclaw.gateway.rpc.response`, `openclaw.gateway.rpc.handler`, `openclaw.gateway.rpc.dispatch`
   - Completed phase observations with `openclaw.gateway.rpc.method`, `openclaw.gateway.rpc.phase`, and `openclaw.gateway.rpc.outcome`
   - Handler spans include `openclaw.gateway.rpc.admission_ms`; dispatch spans include `openclaw.gateway.rpc.response`, the response state at dispatch settlement
-  - Preserve a supplied upstream request parent; they do not introduce a long-lived RPC parent span or change downstream trace propagation
+  - Preserve a supplied upstream request parent; they do not change downstream trace propagation
+  - The dispatch span opens when the request is received and is the parent of the request's phase spans (including authority and preparation before the handler runs) and SQLite worker request spans. `chat.send` phases measured after the request is acknowledged (`startup`, `steer`, `queued`) belong to the run's trace under `openclaw.message.processed`; a steer settlement into a run that is already active has no run span to join and exports as a root span (or under a supplied upstream parent)
+- `openclaw.diagnostic.phase`
+  - `openclaw.phase` (for example `chat.send.persist` or `chat.send.detail.persist.transcript.commit`), optional `openclaw.phase.cpu_*`, and `openclaw.phase.detail.*` (session and run identity details only with `captureContent: true`)
+  - Each span covers one measured interval; a phase that runs twice in one request exports two spans. If a request records more intervals than the trace keeps, the phase also exports one total span with `openclaw.phase.detail.intervalsTruncated=true`. `chat.send` phases carry `openclaw.phase.detail.stage` (`request`, `startup`, `steer`, or `queued`)
+- `openclaw.sqlite.request`
+  - One span per SQLite worker request inside a traced request or run: `db.system.name` (`sqlite`), `openclaw.sqlite.kind` (`read` or `writer`), and `openclaw.sqlite.request_class` (a bounded operation label, never SQL text or values)
+  - Requests shorter than 1 ms and requests with no traced parent are not exported
 
 - `openclaw.model.usage`
   - `openclaw.channel`, `openclaw.provider`, `openclaw.model`, optional `openclaw.agent` (the agent that owns the run when known)

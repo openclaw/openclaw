@@ -2,11 +2,11 @@ import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { stableStringify } from "@openclaw/normalization-core";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeTranscriptJsonValue } from "../../config/sessions/transcript-json-normalize.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { ToolResultMessage } from "../../llm/types.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import {
   buildSafeToolName,
   normalizeReservedToolNames,
@@ -101,6 +101,7 @@ const SYSTEM_PROMPT_ROUTE_PARTS = [
   "personalProfile",
   "harness",
   "surface",
+  "wireModel",
 ] as const;
 type SystemPromptRoutePart = Exclude<(typeof SYSTEM_PROMPT_ROUTE_PARTS)[number], null>;
 type SystemPromptRestartReason =
@@ -114,14 +115,18 @@ export type SystemPromptSeriesStatus = "pinned" | `restarted:${SystemPromptResta
 export function buildSystemPromptRouteKey(
   route: Partial<Record<SystemPromptRoutePart, string | boolean | undefined>>,
 ): string {
-  return JSON.stringify(
-    SYSTEM_PROMPT_ROUTE_PARTS.map((part) => (part === null ? false : route[part])),
-  );
+  const parts = SYSTEM_PROMPT_ROUTE_PARTS.map((part) => (part === null ? false : route[part]));
+  // A configured alias can change targets without a model_change marker.
+  // Keep existing checkpoint bytes when the selected ID is the wire ID.
+  if (route.wireModel === undefined || route.wireModel === route.model) {
+    parts.pop();
+  }
+  return JSON.stringify(parts);
 }
 
-export function parseSystemPromptRouteKey(
-  routeKey: unknown,
-): Partial<Record<SystemPromptRoutePart, unknown>> | undefined {
+type SystemPromptRoute = Partial<Record<SystemPromptRoutePart, unknown>>;
+
+export function parseSystemPromptRouteKey(routeKey: unknown): SystemPromptRoute | undefined {
   if (typeof routeKey !== "string") {
     return undefined;
   }
@@ -134,13 +139,33 @@ export function parseSystemPromptRouteKey(
   if (!Array.isArray(parts)) {
     return undefined;
   }
-  const route: Partial<Record<SystemPromptRoutePart, unknown>> = {};
+  const route: SystemPromptRoute = {};
   SYSTEM_PROMPT_ROUTE_PARTS.forEach((part, index) => {
     if (part !== null) {
       route[part] = parts[index];
     }
   });
+  route.wireModel ??= route.model;
   return route;
+}
+
+type ActivePromptModel = {
+  provider: string;
+  modelId: string;
+  model: { id?: string; api: string; baseUrl?: string };
+};
+
+export function matchesSystemPromptModel(
+  route: SystemPromptRoute,
+  active: ActivePromptModel,
+): boolean {
+  return (
+    route.provider === active.provider &&
+    route.model === active.modelId &&
+    route.wireModel === (active.model.id ?? active.modelId) &&
+    route.api === active.model.api &&
+    route.baseUrl === (active.model.baseUrl ?? null)
+  );
 }
 
 function sameSystemPromptRoute(previous: unknown, current: string): boolean {
@@ -735,8 +760,20 @@ function refusePinnedTool(tool: ToolDefinition): AnyAgentTool {
   );
 }
 
-export function readSessionSentTools(entries: SessionEntry[]): AnyAgentTool[] | undefined {
-  return readToolSurfaceCheckpoint(entries)?.tools.map(refusePinnedTool);
+export function readSessionSentTools(
+  entries: SessionEntry[],
+  active?: ActivePromptModel,
+): AnyAgentTool[] | undefined {
+  const pin = readToolSurfaceCheckpoint(entries);
+  // A failed preparation can leave a checkpoint before the fallback records
+  // a model change. Only reuse routed definitions on the original transport.
+  if (active && pin?.routeKey !== undefined) {
+    const route = parseSystemPromptRouteKey(pin.routeKey);
+    if (!route || !matchesSystemPromptModel(route, active)) {
+      return undefined;
+    }
+  }
+  return pin?.tools.map(refusePinnedTool);
 }
 
 export function beginSessionSystemPrompt(state: EmbeddedSessionPromptState): void {
@@ -1013,19 +1050,36 @@ export function recordToolResultPromptProjection(
   key: string,
   message: ToolResultMessage,
   cacheTtl = state.replacements.get(key)?.cacheTtl,
-): void {
-  state.replacements.set(key, {
-    cacheTtl,
-    content: cacheTtl
-      ? message.content
-      : freezeJsonSnapshot(
-          message.content.flatMap((block) =>
-            isRecord(block) && block.type === "text" && typeof block.text === "string"
-              ? [{ type: "text" as const, text: block.text }]
-              : [],
-          ),
-        ),
-  });
+): ToolResultMessage {
+  if (cacheTtl) {
+    state.replacements.set(key, { cacheTtl, content: message.content });
+    return message;
+  }
+  const checkpoint = {
+    texts: message.content.flatMap((block) =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string"
+        ? [block.text]
+        : [],
+    ),
+  };
+  normalizeTranscriptJsonValue(checkpoint, "");
+  const { texts } = checkpoint;
+  state.replacements.set(key, checkpoint);
+  let textIndex = 0;
+  return {
+    ...message,
+    content: message.content.map((block) => {
+      if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") {
+        return block;
+      }
+      const text = texts[textIndex++]!;
+      return {
+        ...block,
+        text,
+        ...("content" in block && block.content === block.text ? { content: text } : {}),
+      };
+    }),
+  };
 }
 
 function getEmbeddedSessionPromptState(sessionId: string): EmbeddedSessionPromptState {

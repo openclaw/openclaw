@@ -48,6 +48,30 @@ import {
   workerSessionToolErrorResult,
 } from "./worker-session-tool-result.js";
 
+function invalidToolSurface(tools: readonly unknown[]) {
+  const item = WorkerToolSurfaceSchema.properties.tools.items;
+  const index = tools.findIndex((tool) => !Value.Check(item, tool));
+  if (index === -1) {
+    return new Error("Worker tool surface is invalid (catalog metadata)");
+  }
+  const path = Value.Errors(item, tools[index])[0]?.instancePath;
+  const [, field, detail] = path?.split("/", 3) ?? [];
+  let location = "entry";
+  if (field && Object.hasOwn(item.properties, field)) {
+    location = field;
+    if (
+      field === "definition" &&
+      detail &&
+      Object.hasOwn(item.properties.definition.properties, detail)
+    ) {
+      location += `.${detail}`;
+    }
+  }
+  return new Error(
+    `Worker tool surface is invalid (tool ${index + 1} of ${tools.length}, ${location})`,
+  );
+}
+
 export function createWorkerGatewayToolRuntime(params: {
   assertCurrent(): void;
   signal: AbortSignal;
@@ -179,6 +203,13 @@ export function createWorkerGatewayToolRuntime(params: {
         .prepare(identity)
         .then(({ tools, policy, presentation, additionalInheritedToolNames: names = [] }) => {
           assertCurrent();
+          const schema = WorkerToolSurfaceSchema.properties.tools;
+          const limit = "maxItems" in schema ? schema.maxItems : undefined;
+          if (typeof limit === "number" && tools.length > limit) {
+            throw new Error(
+              `Worker tool surface is invalid (${tools.length} tools exceed the limit of ${limit})`,
+            );
+          }
           const handles = new Map<string, AnyAgentTool>();
           const supportsRank = identity.protocolFeatures.includes(
             WORKER_PLUGIN_TOOL_RANK_PROTOCOL_FEATURE,
@@ -223,7 +254,7 @@ export function createWorkerGatewayToolRuntime(params: {
             }),
           };
           if (!Value.Check(WorkerToolSurfaceSchema, catalog)) {
-            throw new Error("Worker tool surface is invalid");
+            throw invalidToolSurface(catalog.tools);
           }
           issuedTools = handles;
           preparedSurface = catalog;

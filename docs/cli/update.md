@@ -158,7 +158,7 @@ copies through the state owner. Once the update's Gateway health verification is
 recorded, this includes the update's own original-state capture and the Doctor
 migration originals it produced; without that verification, for example after
 `--no-restart`, the current update's rollback generation stays until a later
-update. Create a [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup)
+update. Create a [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
 first if you want a downgrade path.
 A failed update that stopped before repair or activation does the same and also
 retires its own original-state capture if it took one, since nothing it captured
@@ -167,7 +167,7 @@ Cleanup warnings never fail or roll back the successful update. Manual
 `openclaw update cleanup` remains available for inspection and retry; see
 [recovery retirement](/cli/update/repair-and-recovery#update-cleanup).
 
-Compatible Node 24.16.0+ on 24.x and 26.1.0+ remain accepted. If the updater or selected service Node is below the recommended security patches (24.22.1/26.12.1), update prints a prominent warning and continues; this recommendation alone does not reject the update. SQLite capability and target-package compatibility checks still apply. Run `openclaw security audit` to review the local Node security-patch warning.
+Compatible Node 24.16.0+ on 24.x and 26.1.0+ remain accepted. If the updater or selected service Node is below the recommended security patches (24.24.0/26.15.1), update prints a prominent warning and continues; this recommendation alone does not reject the update. SQLite capability and target-package compatibility checks still apply. Run `openclaw security audit` to review the local Node security-patch warning.
 
 ## Usage
 
@@ -201,8 +201,8 @@ maintenance instead reports `gateway-maintenance-busy` with wait or stop guidanc
 Neither diagnostic includes the recorded holder's private details.
 For supported package targets, the candidate makes that
 decision after private staging; see [Candidate-owned admission](#candidate-owned-admission).
-The local diagnostic identifies invalid fields and recommends
-`openclaw doctor --fix`, followed by correcting any remaining errors. A dry run
+The local diagnostic identifies invalid fields, names unrecognized keys (failure
+reports still redact private key names), and recommends `openclaw doctor --fix`, followed by correcting any remaining errors. A dry run
 keeps this guidance in its JSON `notes` without changing the configuration, even
 when the authored file cannot be parsed. In that case, preview leaves the database
 engine unresolved instead of assuming a backend; actual updates still refuse admission.
@@ -646,7 +646,7 @@ private recovered copy and acquires current ownership before allowing SQLite to
 repair the source. Ordinary update and status reads do not perform that repair.
 Repairing preparation-only metadata never enables activation.
 
-The [immutable update design](/reference/team-immutable-update-design#three-proposed-prs)
+The [immutable update design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/team-immutable-update-design.md#three-proposed-prs)
 records the preparation, activation, and recovery contracts. Existing
 published updaters need explicit adoption after installing an immutable-capable
 release; candidate code cannot change the behavior of an older installed updater.
@@ -891,7 +891,7 @@ run `openclaw doctor --fix --full-integrity-check` for any remaining migrations.
 Doctor does not recheck migrations the switch completed or scan an already-current
 database. On other prepared updates, run Doctor separately if you need full
 checks during Doctor migrations, then update without the flag. See
-[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+[migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 Legacy in-place updates also preserve each store's physical engine. Before
 database mutation, their installed updater keeps exact SQLite captures and
@@ -1261,6 +1261,9 @@ its version cannot be read, or the tagged manifest is unavailable, JSON
 reports `downgradeRisk: null`. Installing an older release or one whose risk
 is unknown requires confirmation or `--yes`. Git revision expressions and short
 commit IDs are rejected by `--tag`. Use a full commit ID with `--sha`.
+`--sha` cannot be combined with `--channel stable` or `--channel beta`, which
+switch to a package release; the update and its `--dry-run` stop before any
+change.
 
 `--tag` applies to one update. The saved `update.channel` continues to govern
 later foreground and automatic updates. Use `--channel` to change that policy.

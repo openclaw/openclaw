@@ -342,6 +342,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       fallbackConfigured: runInput.fallbackConfigured,
       failoverFailure,
       failoverReason: assistantFailoverReason,
+      failoverCode: failedAssistant?.errorCode,
       errorMessage: failedAssistant?.errorMessage,
       harnessOwnsTransport: runtime.pluginHarnessOwnsTransport,
       listedModelRejected: listedModelRejection,
@@ -587,6 +588,7 @@ export async function handleEmbeddedAssistantFailure(input: {
           ? {
               timeoutPhase: terminalOutcome.timeoutPhase,
               providerStarted: terminalOutcome.providerStarted,
+              retryCount: input.failover.transientRetryCount,
             }
           : undefined,
       suspend:

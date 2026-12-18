@@ -463,6 +463,7 @@ final class ControlChannel {
 
         if let message = GatewayCompatibilityIssue(error: error)?.message
             ?? MacOpenClawIDConnectionIssue.current(error)?.message
+            ?? RemoteGatewayAuthIssue.remotePasswordSecretRefMessage(error, root: configRoot, env: env)
         {
             return message
         }
@@ -721,6 +722,11 @@ final class ControlChannel {
             self.refreshGatewayAccent(delivery: delivery)
         case .snapshot:
             self.reconcileCurrentConnection(generation: self.synchronizeRouteGeneration())
+            self.refreshProfileAccent(delivery: delivery)
+            self.refreshGatewayAccent(delivery: delivery)
+        case .seqGap:
+            // Lost events may include accent changes or a heartbeat; reread them.
+            self.refreshHeartbeat(delivery: delivery)
             self.refreshProfileAccent(delivery: delivery)
             self.refreshGatewayAccent(delivery: delivery)
         default:
