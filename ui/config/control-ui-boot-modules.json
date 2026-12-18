@@ -340,6 +340,7 @@
   "ui/src/app/device-scope-upgrade-availability.ts",
   "ui/src/app/device-scope-upgrade.ts",
   "ui/src/app/document-reload-guard.ts",
+  "ui/src/app/drag-preview.ts",
   "ui/src/app/early-gateway.ts",
   "ui/src/app/exec-approval.ts",
   "ui/src/app/foreground-activity.ts",
