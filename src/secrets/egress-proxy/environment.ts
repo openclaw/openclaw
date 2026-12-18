@@ -2,7 +2,6 @@ import path from "node:path";
 
 export function createSecretEgressProxyEnvironment(proxyUrl: string, trustBundlePath: string) {
   return {
-    // Clients disagree on proxy variable precedence, so publish both cases.
     HTTPS_PROXY: proxyUrl,
     HTTP_PROXY: proxyUrl,
     https_proxy: proxyUrl,
