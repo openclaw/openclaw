@@ -177,6 +177,18 @@ openclaw gateway stop
 
 </Tip>
 
+## Model-call failure diagnostics
+
+The core `model.call.error` diagnostic includes an optional numeric `httpStatus`
+from the observed HTTP response or the provider error's own `status` or
+`statusCode` data property. Only integer HTTP statuses from 100 through 599 are
+included; no raw error messages or response bodies are added.
+
+A status of 200 means HTTP headers arrived, not that the model call completed.
+A stream can still time out afterward. When no HTTP status is known, the field
+is absent, including local timeouts before a response. This field does not
+identify which timeout fired or change retry and fallback behavior.
+
 ## Raw stream logging
 
 OpenClaw can log the **raw assistant stream** before any filtering/formatting. This is the best way to see whether reasoning is arriving as plain text deltas (or as separate thinking blocks).

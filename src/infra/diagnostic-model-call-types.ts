@@ -66,6 +66,8 @@ export type DiagnosticModelCallErrorEvent = DiagnosticModelCallEndedEvent & {
   type: "model.call.error";
   errorCategory: string;
   failureKind?: "aborted" | "connection_closed" | "connection_reset" | "terminated" | "timeout";
+  /** Observed HTTP response status or safe provider error status; absent when neither is known. */
+  httpStatus?: number;
   memory?: DiagnosticMemoryUsage;
 };
 
