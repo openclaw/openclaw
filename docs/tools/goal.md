@@ -157,6 +157,12 @@ OpenClaw exposes three goal tools to agent harnesses:
 | `create_goal` | Create a goal only when explicitly requested. Replaces a completed goal; fails if an unfinished goal exists. |
 | `update_goal` | Mark the goal `complete` or `blocked`, or explicitly `resume` or `clear` it.                                 |
 
+`create_goal` refuses on a runtime that does not start automatic Goal turns, the
+same runtimes where `/goal start` is refused (see
+[Automatic continuation](#automatic-continuation)). The model receives a refusal
+it can relay instead of an active goal that nothing would ever pursue; both paths
+open together if such a runtime gains continuation.
+
 You can ask the agent in chat to resume or clear the goal. It passes the
 `get_goal` ID as `goal_id` with `status: "resume"` or `status: "clear"`, so it
 cannot change a replacement goal by mistake. Clear does not mark the goal

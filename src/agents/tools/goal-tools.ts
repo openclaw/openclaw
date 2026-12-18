@@ -2,6 +2,7 @@ import { Type } from "typebox";
 import { hasQueuedGoalTurn, recordGoalStarter } from "../../auto-reply/reply/goal-continuation.js";
 import {
   SessionGoalTransitionError,
+  isSessionGoalPursuitRuntime,
   projectSessionGoal,
 } from "../../config/sessions/goals-transitions.js";
 import {
@@ -11,6 +12,7 @@ import {
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
@@ -20,6 +22,7 @@ import {
 } from "../../sessions/input-provenance.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/typebox.js";
+import { markToolExecutionRefused } from "../tool-effect-receipt.js";
 import {
   type AnyAgentTool,
   ToolInputError,
@@ -79,6 +82,36 @@ function resolveGoalSessionScope(options: GoalToolOptions) {
   };
 }
 
+const GOAL_RUNTIME_REFUSAL = "runtime_cannot_pursue_goals";
+
+/**
+ * `/goal start` is refused before it reaches an unsupported runtime; the model-facing tool has to
+ * refuse too, so a Goal is never stored as active where no continuation turn will ever pursue it.
+ */
+async function refuseGoalCreationOnUnsupportedRuntime(
+  scope: ReturnType<typeof resolveGoalSessionScope>,
+) {
+  const entry = await readSessionEntryReadOnlyInWorker({
+    sessionKey: scope.sessionKey,
+    storePath: scope.storePath,
+  });
+  if (isSessionGoalPursuitRuntime(entry)) {
+    return undefined;
+  }
+  return markToolExecutionRefused(
+    jsonResult({
+      status: "refused",
+      reason: GOAL_RUNTIME_REFUSAL,
+      ...(entry?.agentHarnessId ? { runtime: entry.agentHarnessId } : {}),
+      error:
+        "This session's runtime does not start automatic goal turns, so a goal created here would never be pursued.",
+      nextAction:
+        "Do not retry create_goal. Tell the user that goals are unavailable on this runtime, then continue the requested work within this turn.",
+    }),
+    { kind: "gated", reason: GOAL_RUNTIME_REFUSAL },
+  );
+}
+
 export function createGetGoalTool(options: GoalToolOptions): AnyAgentTool {
   return {
     label: "Get Goal",
@@ -121,6 +154,10 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         message: "token_budget must be a positive integer",
       });
       const scope = resolveGoalSessionScope(options);
+      const refusal = await refuseGoalCreationOnUnsupportedRuntime(scope);
+      if (refusal) {
+        return refusal;
+      }
       const goal = await createSessionGoal({
         ...scope,
         actor: { type: "agent", id: scope.sessionKey },

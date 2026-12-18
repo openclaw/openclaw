@@ -5,6 +5,7 @@ import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
 import {
   accountSessionGoalUsage,
   isSessionGoalBudgetLimited,
+  isSessionGoalPursuitRuntime,
 } from "../../config/sessions/goals-transitions.js";
 import { matchesSessionGeneration } from "../../config/sessions/session-delivery-generation.types.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -150,10 +151,10 @@ function isGoalContinuationCurrent(
     goal?.id === continuation.goalId &&
     goal.status === "active" &&
     !entry.abortedLastRun &&
-    (entry.agentHarnessId === undefined ||
-      entry.agentHarnessId === "openclaw" ||
-      (entry.agentHarnessId === "codex" &&
-        (continuation.workerGoal === true || continuation.localCodexGoal === true))),
+    isSessionGoalPursuitRuntime(entry) &&
+    (entry.agentHarnessId !== "codex" ||
+      continuation.workerGoal === true ||
+      continuation.localCodexGoal === true),
   );
 }
 

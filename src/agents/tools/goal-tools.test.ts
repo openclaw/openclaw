@@ -25,6 +25,7 @@ import {
 import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
+import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { createCreateGoalTool, createGetGoalTool, createUpdateGoalTool } from "./goal-tools.js";
 
 let clock: ReturnType<typeof sqliteSchedulerClock>;
@@ -141,6 +142,54 @@ describe("goal tools", () => {
         ...(budget === undefined ? {} : { tokenBudget: budget }),
       });
       expect(readGoal(otherAgent)).toBeUndefined();
+    },
+  );
+
+  it.each(["acp-codex", "claude-cli", "external"])(
+    "refuses create_goal on the %s runtime that never pursues goals",
+    async (agentHarnessId) => {
+      const { options, readGoal } = await createStoreConfig(
+        `agent:ops:harness:${agentHarnessId}:sess-1`,
+        { agentHarnessId },
+      );
+      const result = await createCreateGoalTool(options).execute("call-unsupported-runtime", {
+        objective: "Ship the release checklist",
+      });
+
+      expect(result.details).toMatchObject({
+        status: "refused",
+        reason: "runtime_cannot_pursue_goals",
+        runtime: agentHarnessId,
+      });
+      expect(result.details).toHaveProperty(
+        "error",
+        expect.stringContaining("does not start automatic goal turns"),
+      );
+      expect(result.details).toHaveProperty(
+        "nextAction",
+        expect.stringContaining("Do not retry create_goal"),
+      );
+      expect(readToolExecutionRefusal(result)?.kind).toBe("gated");
+      expect(readGoal()).toBeUndefined();
+    },
+  );
+
+  it.each([undefined, "openclaw", "codex"])(
+    "creates a goal on the %s runtime that pursues goals",
+    async (agentHarnessId) => {
+      const { options, readGoal } = await createStoreConfig(
+        "agent:ops:main",
+        agentHarnessId ? { agentHarnessId } : {},
+      );
+      const result = await createCreateGoalTool(options).execute("call-supported-runtime", {
+        objective: "Ship the release checklist",
+      });
+
+      expect(result.details).toMatchObject({ status: "created" });
+      expect(readGoal()).toMatchObject({
+        objective: "Ship the release checklist",
+        status: "active",
+      });
     },
   );
 
