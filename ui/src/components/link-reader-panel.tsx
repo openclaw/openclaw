@@ -150,7 +150,6 @@ function PanelView(
   props: LinkReaderPanelProps,
   host: SolidBridgeElement<LinkReaderPanelProps, Methods>,
 ) {
-  // link-reader-panel.css
   dockPanelReservationReader(["terminal", "browser", "desktop"])(host);
   const tabFocus = createTabFocus();
   let address: HTMLInputElement | undefined;

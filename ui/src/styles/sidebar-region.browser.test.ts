@@ -54,7 +54,6 @@ it("resizes the side surface without changing the transcript's inherited sizes",
     );
     region.style.setProperty("--side-panel-width", "400px");
     expect(side.getBoundingClientRect().width).toBe(400);
-    // Unchanged computed values let the browser skip restyling these subtrees.
     expect(
       [transcript, panelContent].map((element) => sizes.map((name) => computed(element, name))),
     ).toEqual(before);

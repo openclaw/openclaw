@@ -17,7 +17,6 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
         previous.width === next.width && previous.transcript === next.transcript,
     },
   );
-  // One width write per frame; pointer events can arrive faster than the display rate.
   const drag = createPointerDrag({ coalesceMoves: true });
   let edge: HTMLDivElement | undefined;
   const shell = () => edge?.parentElement;
@@ -122,13 +121,10 @@ export function ResizeEdge(props: { options: () => ComposerWidthOptions }) {
     const root = host.closest<HTMLElement>(".chat, .new-session-page") ?? host.parentElement!;
     const start = host.getBoundingClientRect().width;
     const origin = event.clientX;
-    // The root keeps its variable during the drag; see chat-thread-width-preview.ts.
     let width = start;
     let moved = false;
     const finish = (save: boolean) => {
       dragging = false;
-      // Removing the overrides falls back to the root variable, and a save renders the
-      // new value there before the next frame.
       previewChatThreadWidth(undefined);
       if (save && moved && Math.abs(width - start) >= 3) {
         commit(`${width}px`);

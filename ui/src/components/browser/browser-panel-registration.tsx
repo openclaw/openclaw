@@ -39,7 +39,6 @@ export const BrowserPanelHost = defineSolidBridge<BrowserPanelInputs, BrowserPan
   "openclaw-browser-panel",
   (_props, host) => {
     shellNavWidthReader()(host);
-    // browser-panel.css
     dockPanelReservationReader(["terminal"])(host);
     const content = browserPanelContent(ownerFor(host));
     return (

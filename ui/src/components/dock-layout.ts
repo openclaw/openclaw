@@ -211,7 +211,6 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
     },
 
     syncReservation() {
-      // Presentation updates during a drag must not publish the preview on <html>.
       if (preview && dock.open && deps.isAvailable() && reservesViewport()) {
         return;
       }
@@ -251,9 +250,6 @@ export function createDockLayout<TDock extends DockPanelPlacement>(deps: {
       } else {
         preferredWidth = next;
       }
-      // A drag frame writes the live reservation only to its readers; writing
-      // <html> would restyle the whole page. Closed, embedded, and left/main
-      // docks reserve nothing, so no reader changes.
       const side = sidebar ? "right" : dock.dock;
       if (
         (side === "bottom" || side === "right") &&

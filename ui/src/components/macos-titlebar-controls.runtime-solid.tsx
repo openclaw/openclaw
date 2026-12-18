@@ -59,8 +59,6 @@ export const MacosTitlebarControls = defineSolidBridge<Props>(
   "openclaw-macos-titlebar-controls",
   (props, host) => {
     host.style.display = "contents";
-    // These controls follow the content column, except in the standard macOS window,
-    // which keeps them beside the traffic lights (layout.css).
     if (!isNativeMacWebChromeHost()) {
       shellNavWidthReader((px) => ({
         "--shell-native-titlebar-controls-left": `calc(${px} + var(--shell-content-leading-inset))`,

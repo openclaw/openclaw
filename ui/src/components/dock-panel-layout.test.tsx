@@ -383,7 +383,6 @@ it("previews a drag on reservation readers and writes <html> once on release", a
   const content = document.querySelector<HTMLElement>(".content")!;
   const browser = document.querySelector<HTMLElement>("openclaw-browser-panel")!;
   const assistant = document.querySelector<HTMLElement>(".assistant-panel")!;
-  // Stand in for the shell and panel components, which bind these readers.
   const disposeReaders = createRoot((dispose) => {
     shellDockReservationReader((side, total) => ({
       [side === "bottom" ? "margin-bottom" : "margin-right"]: total,
@@ -409,12 +408,9 @@ it("previews a drag on reservation readers and writes <html> once on release", a
     controller.syncReservation();
   }
   flush();
-  // A drag frame must not restyle the whole page through <html>.
   expect(setRoot).not.toHaveBeenCalled();
   expect(reserve("terminal")).toBe("520px");
-  // The browser test checks the resolved sum, including responsive sidebar widths.
   expect(content.style.marginRight).not.toBe("");
-  // Panel rules sum the `--oc-*` properties themselves.
   expect(browser.style.getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
   expect(assistant.style.getPropertyValue("--oc-terminal-reserve-right")).toBe("400px");
 

@@ -12,14 +12,12 @@ type PointerDragSession = {
   target: HTMLElement;
   handlers: PointerDragHandlers;
   stops: Array<() => void>;
-  /** Latest move not yet delivered, and its frame, with move coalescing on. */
   pending?: PointerEvent;
   frame: number;
 };
 
 type PointerDragOptions = {
   cancelOnEscape?: boolean;
-  /** Deliver at most one move per animation frame: the latest. End delivers a pending move first. */
   coalesceMoves?: boolean;
 };
 

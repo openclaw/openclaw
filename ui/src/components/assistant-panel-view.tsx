@@ -70,7 +70,6 @@ export function AssistantPanelView(props: {
     <section
       ref={[
         shellNavWidthReader(),
-        // assistant-panel.css
         dockPanelReservationReader(["terminal", "browser", "link-reader"]),
       ]}
       class={[

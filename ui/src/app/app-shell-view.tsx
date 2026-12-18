@@ -187,7 +187,6 @@ export function ApplicationShell(props: {
         aria-valuetext={`${expandedNavWidth()} pixels`}
         onResize-start={() => setNavResizing(true)}
         onResize={(event: CustomEvent<{ splitRatio: number }>) => {
-          // The divider clamps the ratio and coalesces pointer moves to animation frames.
           pendingWidth = Math.round(event.detail.splitRatio * width());
           previewShellNavWidth(pendingWidth);
         }}
@@ -201,10 +200,8 @@ export function ApplicationShell(props: {
             }
           }
           onSettled(() => {
-            // The committed width now reaches `.shell`; drop the per-element preview.
             previewShellNavWidth(undefined);
             if (navResizing()) {
-              // A pointerup can flush the last move. Apply it before restoring motion.
               props.host.shellElement?.getBoundingClientRect();
               setNavResizing(false);
             }

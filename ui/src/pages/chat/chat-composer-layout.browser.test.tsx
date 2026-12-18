@@ -376,7 +376,6 @@ describe("composer layout", () => {
           container.replaceWith(root);
           root.querySelector(".chat-footer")!.append(container);
           container.style.display = "contents";
-          // Stands in for the transcript, which binds the column in production.
           const column = root.querySelector<HTMLElement>(".chat-thread-inner")!;
           onTestFinished(
             createRoot((dispose) => {
@@ -520,20 +519,16 @@ describe("composer layout", () => {
           bubbles: true,
         }),
       );
-      // Moves within one frame produce one width write: the latest.
       move(310);
       move(330);
       expect(shell.getBoundingClientRect().width).toBe(1081);
       await nextFrame();
       expect(shell.getBoundingClientRect().width).toBe(1021);
       expect(column.getBoundingClientRect().width).toBe(1021);
-      // The transcript subtree keeps its inherited value; only the column's own box moves.
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("1081px");
       expect(getComputedStyle(thread).getPropertyValue("--chat-thread-max-width")).toBe("1081px");
-      // Release flushes the last move without waiting for a frame and saves it.
       move(350);
       window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 7 }));
-      // The preview and the saved width reach the DOM in the same flush.
       flush();
       expect(f.onWidthChange).toHaveBeenCalledExactlyOnceWith("981px");
       expect(root.style.getPropertyValue("--chat-thread-max-width")).toBe("981px");

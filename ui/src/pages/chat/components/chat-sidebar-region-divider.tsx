@@ -17,8 +17,6 @@ export function SidebarRegionDivider(
   },
 ) {
   const resizeCommit = {};
-  // Each drag frame updates only the live layout. Saving writes settings storage and
-  // replaces the settings object, which re-renders the whole chat pane, so it runs once.
   let pending: { columnId: string; size: number } | undefined;
   const finishResize = () => {
     if (pending) {

@@ -56,7 +56,6 @@ export const DesktopPanel = defineSolidBridge<DesktopPanelInputs, Methods>(
   "openclaw-desktop-panel",
   (inputs, host) => {
     shellNavWidthReader()(host);
-    // desktop-panel.css
     dockPanelReservationReader(["terminal", "browser"])(host);
     const retained = owners.has(host);
     const panel = ownerFor(host);

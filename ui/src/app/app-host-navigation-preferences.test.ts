@@ -58,7 +58,6 @@ describe("sidebar preferences across tabs", () => {
       pointer(divider!, "pointerdown", startWidth);
       pointer(window, "pointermove", startWidth + 12);
       await settleShell(shell);
-      // The sidebar and the content follow the pointer without restyling the whole shell.
       const nav = frame!.querySelector<HTMLElement>(":scope > .shell-nav");
       const content = frame!.querySelector<HTMLElement>(":scope > .content");
       expect(nav!.style.width).toBe(`${startWidth + 12}px`);
@@ -68,7 +67,6 @@ describe("sidebar preferences across tabs", () => {
       expect(divider!.getAttribute("aria-valuetext")).toBe(`${startWidth + 12} pixels`);
       expect(settingsWrites()).toHaveLength(0);
 
-      // Releasing before the next animation frame still commits its latest pointer move.
       const finalWidth = startWidth + 24;
       pointer(window, "pointermove", finalWidth);
       pointer(window, "pointerup", finalWidth);
