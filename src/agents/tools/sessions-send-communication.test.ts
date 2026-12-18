@@ -349,19 +349,47 @@ describe("sessions_send communication boundary", () => {
     },
   );
 
-  it("keeps unlinked run overrides above defaults but below explicit base limits", async () => {
-    state.config = {
-      session: { communication: { send: "never" } },
-      tools: { sessions: { visibility: "all" } },
-    };
-    const run = endpoint("cron:unlinked:run:active", { communication: { send: "always" } });
-    const input = operation(run, endpoint("peer"));
-    await delivered(input);
-    endpoint("cron:unlinked", { communication: { send: "never" } });
-    vi.mocked(callAgentToolGatewayRequest).mockClear();
-    await denied(input, "disabled");
-    expect(state.approve).not.toHaveBeenCalled();
-  });
+  it.each(["send", "receive"] as const)(
+    "keeps unlinked %s selections above defaults and preserves explicit limits",
+    async (direction) => {
+      state.config = {
+        session: { communication: { [direction]: "never" } },
+        tools: { sessions: { visibility: "all" } },
+      };
+      const run = endpoint("cron:unlinked:run:active", {
+        communication: { [direction]: "always" },
+      });
+      const peer = endpoint("peer");
+      const input = direction === "send" ? operation(run, peer) : operation(peer, run);
+      await delivered(input);
+      const base = endpoint("cron:unlinked", { communication: { [direction]: "never" } });
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await denied(input, "disabled");
+      expect(state.approve).not.toHaveBeenCalled();
+      run.entry!.communication = undefined;
+      base.entry!.communication = { [direction]: "always" };
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(input);
+      expect(state.approve).not.toHaveBeenCalled();
+      base.entry!.communication = { [direction]: "ask" };
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(input);
+      expect(state.approve).toHaveBeenCalledTimes(1);
+      expect(state.approve).toHaveBeenCalledWith(
+        expect.objectContaining({
+          approval: expect.objectContaining({
+            direction,
+            endpoint: expect.objectContaining(base),
+          }),
+        }),
+      );
+      base.entry!.communication = undefined;
+      state.approve.mockClear();
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await denied(input, "disabled");
+      expect(state.approve).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["account run", "legacy owner", "linked source"] as const)(
     "preserves the binding requirement for a missing %s",

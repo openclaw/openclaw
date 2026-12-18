@@ -85,6 +85,10 @@ export async function readSessionCommunicationLineage(
         base.policyDefaults = explicitOnlyDefaults;
         chain.push(base);
       }
+      child.policyDefaults = {
+        send: base.entry?.communication?.send ? "always" : currentDefaults.send,
+        receive: base.entry?.communication?.receive ? "always" : currentDefaults.receive,
+      };
     }
     if (!key) {
       if (base) {
