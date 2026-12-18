@@ -1,5 +1,7 @@
 import { MessageChannel, receiveMessageOnPort, threadId } from "node:worker_threads";
+import { runSqliteSingleStatementSync as sdkSingle } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { expect, it, vi } from "vitest";
+import { runManagedStateTransaction } from "../../state/openclaw-state-db-transaction.js";
 import { withEngineStoreAdmission } from "../database-engine/admission-scope.js";
 import { readSqliteDatabaseScopedWriteToken as readToken } from "../sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../sqlite-post-commit.js";
@@ -40,6 +42,100 @@ function transactionFixture() {
   };
   return { db, statements };
 }
+
+it("ignores surplus JavaScript arguments on the SDK single-statement path", () => {
+  const { db, statements } = transactionFixture();
+  const dispatch = vi.spyOn(db, "runTransaction");
+  const statement = vi.fn(() => 7);
+
+  expect(Reflect.apply(sdkSingle, undefined, [db, statement, { sentinel: "unused" }])).toBe(7);
+  expect(statement).toHaveBeenCalledOnce();
+  expect(dispatch.mock.calls.map(([, options]) => options)).toEqual([undefined]);
+  expect(statements).toEqual([writeBegin, "COMMIT"]);
+});
+
+it.each([true, "concurrent"] as const)(
+  "selects the managed PostgreSQL single-statement lock for %s",
+  (singleStatement) => {
+    const { db, statements } = transactionFixture();
+    const statement = vi.fn(() => 7);
+    expect(runManagedStateTransaction(db, statement, { singleStatement })).toBe(7);
+    expect(statement).toHaveBeenCalledOnce();
+    expect(statements).toEqual([
+      singleStatement === "concurrent"
+        ? writeBegin.replace("pg_advisory_xact_lock(", "pg_advisory_xact_lock_shared(")
+        : writeBegin,
+      "COMMIT",
+    ]);
+  },
+);
+
+it.each([
+  { singleStatement: undefined, refuses: false },
+  { singleStatement: undefined, refuses: true },
+  { singleStatement: true, refuses: false },
+  { singleStatement: true, refuses: true },
+  { singleStatement: "concurrent", refuses: false },
+  { singleStatement: "concurrent", refuses: true },
+] as const)(
+  "honors managed commit authority (mode=$singleStatement, refuses=$refuses)",
+  ({ singleStatement, refuses }) => {
+    const { db, statements } = transactionFixture();
+    const refusal = new Error("managed commit authority revoked");
+    const publication = vi.fn();
+    const rollback = vi.fn();
+    const withCommit = vi.fn((commit: () => void) => {
+      statements.push("guard");
+      expect(publication).not.toHaveBeenCalled();
+      if (refuses) {
+        throw refusal;
+      }
+      commit();
+    });
+    const run = () =>
+      runManagedStateTransaction(
+        db,
+        () => {
+          statements.push("body");
+          stageSqliteTransactionState(db, { commit: publication, rollback });
+          return 7;
+        },
+        { singleStatement, withCommit },
+      );
+    if (refuses) {
+      expect(run).toThrow(refusal);
+    } else {
+      expect(run()).toBe(7);
+    }
+    expect(withCommit).toHaveBeenCalledOnce();
+    expect(publication).toHaveBeenCalledTimes(refuses ? 0 : 1);
+    expect(rollback).toHaveBeenCalledTimes(refuses ? 1 : 0);
+    expect(statements).toEqual([
+      singleStatement === "concurrent"
+        ? writeBegin.replace("pg_advisory_xact_lock(", "pg_advisory_xact_lock_shared(")
+        : writeBegin,
+      "body",
+      "guard",
+      refuses ? "ROLLBACK" : "COMMIT",
+    ]);
+    expect(db.isTransaction).toBe(false);
+  },
+);
+
+it("keeps managed SQLite single statements in autocommit even on the opt-in route", () => {
+  const db = harness.nativeDatabase();
+  db.exec("CREATE TABLE entries (value INTEGER)");
+  const result = runManagedStateTransaction(
+    db,
+    () => {
+      expect(db.isTransaction).toBe(false);
+      return db.prepare("INSERT INTO entries VALUES (7)").run();
+    },
+    { singleStatement: "concurrent" },
+  );
+  expect(result.changes).toBe(1);
+  expect(db.prepare("SELECT value FROM entries").all()).toEqual([{ value: 7 }]);
+});
 
 function transportFixture(
   initialMode:
@@ -414,33 +510,44 @@ it.each(["mismatched", "missing", "timeout", "service-death"] as const)(
   },
 );
 
-it.each([false, true])("settles anchored receipts (rollback=%s)", (rollback) => {
-  const { db } = transactionFixture();
-  const admission = harness.admission((_request, grant) => grant());
-  const owner: SqliteWorkerOperationContext = { port: admission.port };
-  const receipts: unknown[] = [];
-  observeSqliteWorkerCommittedFacts(admission, ({ facts }) => receipts.push(facts));
-  const write = () =>
-    withAdmission(owner, () =>
-      immediate(db, () => {
-        deferReceipt(db, { value: 7 });
-        assertPending(db);
-        assertPending(db.anchor);
-        expect(owner.committed).toBeUndefined();
-        if (rollback) {
-          throw new Error("cancel receipt");
-        }
-      }),
-    );
-  if (rollback) {
-    expect(write).toThrow("cancel receipt");
-  } else {
-    write();
-  }
-  admission.service();
-  expect(receipts).toEqual(rollback ? [] : [{ value: 7 }]);
-  expect(owner.pendingReceipts?.size).toBe(0);
-});
+it.each([
+  { rollback: false, concurrent: false },
+  { rollback: true, concurrent: false },
+  { rollback: false, concurrent: true },
+  { rollback: true, concurrent: true },
+])(
+  "settles anchored receipts (rollback=$rollback, concurrent=$concurrent)",
+  ({ rollback, concurrent }) => {
+    const { db } = transactionFixture();
+    const admission = harness.admission((_request, grant) => grant());
+    const owner: SqliteWorkerOperationContext = { port: admission.port };
+    const receipts: unknown[] = [];
+    observeSqliteWorkerCommittedFacts(admission, ({ facts }) => receipts.push(facts));
+    const write = () =>
+      withAdmission(owner, () =>
+        db.runTransaction(
+          () => {
+            deferReceipt(db, { value: 7 });
+            assertPending(db);
+            assertPending(db.anchor);
+            expect(owner.committed).toBeUndefined();
+            if (rollback) {
+              throw new Error("cancel receipt");
+            }
+          },
+          { concurrent: concurrent ? true : undefined },
+        ),
+      );
+    if (rollback) {
+      expect(write).toThrow("cancel receipt");
+    } else {
+      write();
+    }
+    admission.service();
+    expect(receipts).toEqual(rollback ? [] : [{ value: 7 }]);
+    expect(owner.pendingReceipts?.size).toBe(0);
+  },
+);
 
 it.each(["reserved", "worker"] as const)(
   "uses a locked read-committed transaction for %s writes",
@@ -464,37 +571,94 @@ it.each(["reserved", "worker"] as const)(
   },
 );
 
-it("runs the commit authority guard and rolls back when it refuses", () => {
+it.each(["immediate", "reserved"] as const)(
+  "refuses %s settlement in a concurrent statement and releases its scope",
+  (mode) => {
+    const { db, statements } = transactionFixture();
+    const nested = vi.fn(() => 7);
+    expect(() =>
+      db.runTransaction(
+        () => (mode === "reserved" ? reserved(db, nested, {}) : immediate(db, nested)),
+        {
+          concurrent: true,
+        },
+      ),
+    ).toThrow("A concurrent PostgreSQL statement cannot contain a nested transaction");
+    expect(nested).not.toHaveBeenCalled();
+    expect(db.isTransaction).toBe(false);
+    expect(statements.at(-1)).toBe("ROLLBACK");
+    expect(immediate(db, () => 7)).toBe(7);
+  },
+);
+
+it("keeps concurrent statements inside their exclusive outer rollback", () => {
   const { db, statements } = transactionFixture();
-  const refusal = new Error("authority revoked");
+  const published = vi.fn();
   expect(() =>
-    immediate(db, () => 1, {
-      withCommit() {
-        throw refusal;
-      },
+    immediate(db, () => {
+      db.runTransaction(
+        () =>
+          stageSqliteTransactionState(db, {
+            commit: published,
+            rollback: () => {},
+            invalidate: () => {},
+          }),
+        { concurrent: true },
+      );
+      throw new Error("outer refused");
     }),
-  ).toThrow(refusal);
-  expect(statements).toEqual([writeBegin, "ROLLBACK"]);
-  expect(db.isTransaction).toBe(false);
+  ).toThrow("outer refused");
+  expect(published).not.toHaveBeenCalled();
+  expect(statements[0]).toBe(writeBegin);
+  expect(statements.at(-1)).toBe("ROLLBACK");
 });
 
-it("invalidates staged authority after a lost COMMIT reply", () => {
-  const fixture = transportFixture("normal");
-  const phases: string[] = [];
-  expect(() =>
-    immediate(fixture.db, () => {
-      stageSqliteTransactionState(fixture.db, {
-        prepareCommit: () => phases.push("prepare"),
-        commit: () => phases.push("commit"),
-        rollback: () => phases.push("rollback"),
-        invalidate: () => phases.push("invalidate"),
-      });
-      fixture.dropReplies();
-    }),
-  ).toThrow(expect.objectContaining({ code: "outcome-unknown" }));
-  expect(phases).toEqual(["prepare", "invalidate"]);
-  expect(fixture.db.isOpen).toBe(false);
-});
+it.each([false, true])(
+  "runs the commit authority guard and rolls back when it refuses (concurrent=%s)",
+  (concurrent) => {
+    const { db, statements } = transactionFixture();
+    const refusal = new Error("authority revoked");
+    expect(() =>
+      db.runTransaction(() => 1, {
+        concurrent: concurrent ? true : undefined,
+        withCommit() {
+          throw refusal;
+        },
+      }),
+    ).toThrow(refusal);
+    expect(statements).toEqual([
+      concurrent
+        ? writeBegin.replace("pg_advisory_xact_lock(", "pg_advisory_xact_lock_shared(")
+        : writeBegin,
+      "ROLLBACK",
+    ]);
+    expect(db.isTransaction).toBe(false);
+  },
+);
+
+it.each([false, true])(
+  "invalidates staged authority after a lost COMMIT reply (concurrent=%s)",
+  (concurrent) => {
+    const fixture = transportFixture("normal");
+    const phases: string[] = [];
+    expect(() =>
+      fixture.db.runTransaction(
+        () => {
+          stageSqliteTransactionState(fixture.db, {
+            prepareCommit: () => phases.push("prepare"),
+            commit: () => phases.push("commit"),
+            rollback: () => phases.push("rollback"),
+            invalidate: () => phases.push("invalidate"),
+          });
+          fixture.dropReplies();
+        },
+        { concurrent: concurrent ? true : undefined },
+      ),
+    ).toThrow(expect.objectContaining({ code: "outcome-unknown" }));
+    expect(phases).toEqual(["prepare", "invalidate"]);
+    expect(fixture.db.isOpen).toBe(false);
+  },
+);
 
 it.each(["throw", "promise"])(
   "invalidates a committed write after its guard returns %s",
@@ -557,46 +721,60 @@ it.each([false, true])(
   },
 );
 
-it("keeps a known rejected COMMIT distinct from an unknown outcome", () => {
-  const fixture = transportFixture("normal");
-  const rollback = vi.fn();
-  const invalidate = vi.fn();
-  expect(() =>
-    immediate(fixture.db, () => {
-      stageSqliteTransactionState(fixture.db, { commit: vi.fn(), rollback, invalidate });
-      fixture.command("ROLLBACK");
-    }),
-  ).toThrow("rolled back instead of committing");
-  expect(rollback).toHaveBeenCalledOnce();
-  expect(invalidate).not.toHaveBeenCalled();
-  expect(fixture.db.isOpen).toBe(true);
-});
-
-it("retires the connection even when an unknown-outcome invalidator throws", () => {
-  const fixture = transportFixture("normal");
-  const cleanup = new Error("authority invalidation failed");
-  let failure: unknown;
-  try {
-    immediate(fixture.db, () => {
-      stageSqliteTransactionState(fixture.db, {
-        commit: vi.fn(),
-        invalidate() {
-          throw cleanup;
+it.each([false, true])(
+  "keeps a known rejected COMMIT distinct from an unknown outcome (concurrent=%s)",
+  (concurrent) => {
+    const fixture = transportFixture("normal");
+    const rollback = vi.fn();
+    const invalidate = vi.fn();
+    expect(() =>
+      fixture.db.runTransaction(
+        () => {
+          stageSqliteTransactionState(fixture.db, { commit: vi.fn(), rollback, invalidate });
+          fixture.command("ROLLBACK");
         },
-      });
-      fixture.dropReplies();
+        { concurrent: concurrent ? true : undefined },
+      ),
+    ).toThrow("rolled back instead of committing");
+    expect(rollback).toHaveBeenCalledOnce();
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(fixture.db.isOpen).toBe(true);
+    fixture.command("COMMIT");
+    expect(immediate(fixture.db, () => 7)).toBe(7);
+  },
+);
+
+it.each([false, true])(
+  "retires the connection even when an unknown-outcome invalidator throws (concurrent=%s)",
+  (concurrent) => {
+    const fixture = transportFixture("normal");
+    const cleanup = new Error("authority invalidation failed");
+    let failure: unknown;
+    try {
+      fixture.db.runTransaction(
+        () => {
+          stageSqliteTransactionState(fixture.db, {
+            commit: vi.fn(),
+            invalidate() {
+              throw cleanup;
+            },
+          });
+          fixture.dropReplies();
+        },
+        { concurrent: concurrent ? true : undefined },
+      );
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(AggregateError);
+    expect(failure).toMatchObject({
+      cause: expect.objectContaining({ code: "outcome-unknown" }),
+      errors: [expect.objectContaining({ code: "outcome-unknown" }), cleanup],
     });
-  } catch (error) {
-    failure = error;
-  }
-  expect(failure).toBeInstanceOf(AggregateError);
-  expect(failure).toMatchObject({
-    cause: expect.objectContaining({ code: "outcome-unknown" }),
-    errors: [expect.objectContaining({ code: "outcome-unknown" }), cleanup],
-  });
-  expect(hasSqliteWorkerOutcomeUnknown(failure)).toBe(true);
-  expect(fixture.db.isOpen).toBe(false);
-});
+    expect(hasSqliteWorkerOutcomeUnknown(failure)).toBe(true);
+    expect(fixture.db.isOpen).toBe(false);
+  },
+);
 
 it("prepares before asynchronous admission and commits only inside its guard", async () => {
   const { db, statements } = transactionFixture();

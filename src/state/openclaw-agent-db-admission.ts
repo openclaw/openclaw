@@ -215,6 +215,7 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
     > & {
       repairAdmission?: OpenClawAgentDatabaseRepairAdmission;
       singleStatement?: boolean;
+      postgresSessionId?: string;
     } = {},
   ): T {
     const { repairAdmission, singleStatement, ...writeOptions } = transactionOptions;

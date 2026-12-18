@@ -58,13 +58,17 @@ export class SqliteWorkerInputAdmission {
     reuse?: () => Promise<T | undefined>,
     carrierClass?: PreparedSqliteWorkerOpen["carrierClass"],
     prepare?: () => Promise<PreparedSqliteReadAdmission>,
+    optionalCapacityFailure?: () => Error,
   ): Promise<T> {
     if (
       this.opens.size >= this.owner.maxPendingOpens ||
       bytes > this.owner.maxMessageBytes ||
       this.owner.queuedBytes() + this.bytes + bytes > this.owner.maxQueuedBytes
     ) {
-      throw new SqliteWorkerError("SQLite worker open input capacity reached", "overloaded");
+      throw (
+        optionalCapacityFailure?.() ??
+        new SqliteWorkerError("SQLite worker open input capacity reached", "overloaded")
+      );
     }
     const settled = createDeferredCore();
     this.opens.add(settled.promise);

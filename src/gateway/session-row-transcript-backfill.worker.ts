@@ -19,6 +19,9 @@ import {
 import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import { transcriptPredicateSql } from "../config/sessions/transcript-payload.js";
 import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync } from "../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../infra/sql-connection.js";
+import { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { readSessionTranscriptTerminalModelFromTail } from "../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { projectSessionDisplayMessage } from "./session-display-projection.js";
@@ -221,4 +224,48 @@ export function backfillSessionRowTranscriptFieldsInDatabase(
       );
     }),
   );
+}
+
+/** Isolate just the display projection, after the terminal owner/preimage checks.
+ * The primary row, commit grant and receipt are never inside this recovery scope.
+ */
+export function readOptionalTerminalActivityInDatabase(
+  database: OpenClawAgentDatabase,
+  params: SessionRowTranscriptReadParams,
+) {
+  const db = database.db;
+  if (!isPostgresSqlConnection(db) || !db.isTransaction) {
+    throw new Error("Terminal activity requires its owning PostgreSQL transaction");
+  }
+  // Pair SQL rollback with the corresponding cache/publication rollback. Failure
+  // to recover the savepoint or an unknown native outcome must still fail closed.
+  const unavailable = new Error("rolled back optional terminal activity");
+  db.exec("SAVEPOINT openclaw_terminal_activity");
+  try {
+    return withSqlitePostCommitPublications(db, () => {
+      let timestamp: number | undefined;
+      try {
+        const preview = backfillSessionRowTranscriptFieldsInDatabase(
+          database,
+          params,
+        )?.lastAssistantMessage;
+        timestamp =
+          preview && typeof preview !== "string" ? Math.trunc(preview.timestamp) : undefined;
+      } catch (error) {
+        if (hasSqliteWorkerOutcomeUnknown(error) || !db.isOpen || !db.isTransaction) {
+          throw error;
+        }
+        db.exec("ROLLBACK TO SAVEPOINT openclaw_terminal_activity");
+        db.exec("RELEASE SAVEPOINT openclaw_terminal_activity");
+        throw unavailable;
+      }
+      db.exec("RELEASE SAVEPOINT openclaw_terminal_activity");
+      return timestamp;
+    });
+  } catch (error) {
+    if (error !== unavailable) {
+      throw error;
+    }
+    return undefined;
+  }
 }

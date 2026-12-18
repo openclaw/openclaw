@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
 import {
   createSqliteLifecycleAggregateError,
   throwSqliteLifecycleErrors,
 } from "../../infra/sqlite-lifecycle-errors.js";
 import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.js";
+import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { captureSessionPendingInputWorkerCustody } from "./session-accessor.sqlite-pending-inputs.js";
 import { withSessionEntryWorker } from "./session-accessor.sqlite-replacement-worker.js";
@@ -151,6 +153,33 @@ export async function appendSessionTurnInWorker(
         !message.shouldAppendInTransaction &&
         !message.predicate,
     );
+  const sessionWrite: AgentDatabaseRequestExecutionSource["sessionWrite"] =
+    fixedMessages &&
+    getDatabaseEngineInput("agent") &&
+    !options.voiceTranscript &&
+    !options.acceptedResultGuard &&
+    !options.expectedSessionState &&
+    !options.atomicGroup &&
+    !ownerSource?.checks.length &&
+    !ownerSource?.nativeSource &&
+    options.keyFormat === "agent-qualified" &&
+    scope.sessionKey &&
+    options.expectedSessionId &&
+    messages.length === 1 &&
+    messages.every(
+      (append) =>
+        Object.entries(append).every(
+          ([key, value]) =>
+            value === undefined ||
+            ["message", "now", "useRawWhenLinear", "idempotencyLookup"].includes(key),
+        ) &&
+        isRecord(append.message) &&
+        append.message.role === "assistant" &&
+        !append.message.openclawAbort &&
+        !Object.hasOwn(append.message, "__openclaw"),
+    )
+      ? { kind: "append", sessionKey: scope.sessionKey, sessionId: options.expectedSessionId }
+      : undefined;
   const fixedVoiceTranscript = fixedMessages && Boolean(options.voiceTranscript);
   const prepareColdTranscript =
     !memory &&
@@ -204,6 +233,7 @@ export async function appendSessionTurnInWorker(
       workspaceEvidence: ownerSource?.workspaceEvidence,
       readCustody: ownerSource?.readCustody,
       retainedExecution: execution,
+      sessionWrite,
       agentId: scope.agentId,
       assertCurrent,
       candidateKind: "session-turn",
@@ -554,7 +584,13 @@ export async function appendSessionTurnInWorker(
         run: (worker, commit) =>
           operation.run(
             () => worker.execute({ type: "session.turn.prepare", input: plan }),
-            () => commit(() => worker.execute({ type: "session.turn.commit", input: plan })),
+            () =>
+              commit(() =>
+                worker.execute({
+                  type: "session.turn.commit",
+                  input: sessionWrite?.lane ? { ...plan, postgresSessionAppend: true } : plan,
+                }),
+              ),
           ),
       });
     };

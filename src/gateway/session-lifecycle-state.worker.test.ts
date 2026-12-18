@@ -5,12 +5,20 @@ import { buildCreatedSessionGoal } from "../config/sessions/goals-transitions.js
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { createSessionCompoundWorkerFixture } from "../config/sessions/session-compound-worker.test-support.js";
+import type { SessionEntryPatchOperation } from "../config/sessions/session-entry-patch-operation.js";
+import { captureSessionEntryReadSource } from "../config/sessions/session-entry-read-source.js";
+import * as sharing from "../config/sessions/session-sharing-store.js";
+import { bindTerminalCancellationTarget } from "../config/sessions/terminal-cancellation-handoff.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { AgentDeletionPendingError } from "../sessions/session-agent-work-admission.js";
+import * as cancellation from "../sessions/terminal-cancellation-save.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 
@@ -226,3 +234,291 @@ it("retains missed shutdown markers in terminal writes without marking resets or
       resetGatewayWorkAdmission();
     }
   }));
+
+it.each([
+  "overloaded",
+  "unavailable",
+  "timeout",
+  "deleted",
+  "revoked",
+  "wrapped-deletion",
+  "sqlite-overloaded",
+  "lost-before-commit",
+  "lost-publisher",
+  "shared",
+] as const)("keeps cancellation persistence guarded when membership eligibility is %s", (mode) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const f = createSessionCompoundWorkerFixture();
+    const runId = "cancelled-membership-read";
+    const entry = {
+      ...f.read()!,
+      lifecycleRunId: runId,
+      activeWriterRunId: runId,
+      startedAt: 100,
+      lifecycleRevision: "r1",
+    };
+    replaceSessionEntrySync(f.scope, entry);
+    routing.load.mockReturnValue({
+      ...f.scope,
+      ...f.target,
+      entry,
+      capturedReadSource: captureSessionEntryReadSource(f.database, undefined),
+    });
+    const guardError = new Error("original run claim revoked");
+    const failure =
+      mode === "deleted"
+        ? new AgentDeletionPendingError("deletion pending")
+        : mode === "wrapped-deletion"
+          ? Object.assign(
+              new SqliteWorkerError("reader unavailable during deletion", "unavailable"),
+              { cause: new AgentDeletionPendingError("deletion pending") },
+            )
+          : mode === "sqlite-overloaded"
+            ? new SqliteWorkerError("reader overloaded", "overloaded")
+            : mode === "revoked"
+              ? guardError
+              : new WorkerTaskError(
+                  "membership read failed",
+                  mode === "timeout"
+                    ? "timeout"
+                    : mode === "unavailable"
+                      ? "unavailable"
+                      : "overloaded",
+                );
+    let current = true;
+    const scopedGrant = vi.fn(
+      (
+        operation: SessionEntryPatchOperation,
+        readOriginalActivity: () => Promise<number | undefined>,
+        options?: { allowSessionWrite?: false },
+      ) => {
+        expect(options?.allowSessionWrite).toBe(false);
+        bindTerminalCancellationTarget(operation, {
+          runId,
+          sessionId: entry.sessionId,
+          sessionKey: f.scope.sessionKey,
+          agentId: f.scope.agentId,
+          path: f.scope.storePath,
+          lifecycleGeneration: getAgentEventLifecycleGeneration(),
+          lifecycleRevision: entry.lifecycleRevision,
+          source: captureSessionEntryReadSource(f.database, undefined),
+          readOriginalActivity,
+          allowSessionWrite: options?.allowSessionWrite,
+          assertCurrent() {
+            if (mode === "lost-publisher" && !current) {
+              throw guardError;
+            }
+          },
+        });
+      },
+    );
+    using capture = vi
+      .spyOn(cancellation, "captureTerminalCancellationTarget")
+      .mockImplementation(() => {
+        if (mode === "lost-publisher" && !current) {
+          throw guardError;
+        }
+        return scopedGrant;
+      });
+    using members = vi.spyOn(sharing, "readSessionMembersInWorker");
+    if (mode === "shared") {
+      members.mockResolvedValue({
+        entry,
+        members: [{ identityId: "test", access: "read", addedAt: 1, addedBy: "owner" }],
+      });
+    } else {
+      members.mockRejectedValue(failure);
+    }
+    const delivery = getSessionEntryPatchDelivery();
+    if (mode === "lost-before-commit" || mode === "lost-publisher") {
+      delivery.beforeCommit = () => {
+        delivery.beforeCommit = undefined;
+        current = false;
+      };
+    }
+    const save = persistGatewaySessionLifecycleEvent({
+      sessionKey: f.scope.sessionKey,
+      assertCommitAllowed: () => {
+        if (mode === "lost-before-commit" && !current) {
+          throw guardError;
+        }
+      },
+      event: {
+        ts: 200,
+        sessionId: entry.sessionId,
+        runId,
+        lifecycleGeneration: getAgentEventLifecycleGeneration(),
+        preserveSessionActivity: true,
+        data: {
+          phase: "end",
+          status: "cancelled",
+          aborted: true,
+          stopReason: "rpc",
+          startedAt: 100,
+          endedAt: 200,
+        },
+      },
+    });
+    if (
+      mode === "deleted" ||
+      mode === "wrapped-deletion" ||
+      mode === "revoked" ||
+      mode === "lost-before-commit" ||
+      mode === "lost-publisher"
+    ) {
+      await expect(save).rejects.toThrow(
+        mode === "deleted"
+          ? "deletion pending"
+          : mode === "wrapped-deletion"
+            ? "reader unavailable during deletion"
+            : "original run claim revoked",
+      );
+      expect(f.read()?.lastRunId).toBeUndefined();
+    } else {
+      await save;
+      expect(f.read()).toMatchObject({
+        sessionId: entry.sessionId,
+        lastRunId: runId,
+        status: "killed",
+        endedAt: 200,
+      });
+      expect(delivery.commands.filter((x) => x === "session.entry.patch.commit")).toHaveLength(1);
+    }
+    expect(capture).toHaveBeenCalled();
+    expect(members).toHaveBeenCalledOnce();
+    if (mode === "deleted" || mode === "wrapped-deletion" || mode === "revoked") {
+      expect(scopedGrant).not.toHaveBeenCalled();
+    } else {
+      expect(scopedGrant).toHaveBeenCalledOnce();
+      expect(scopedGrant.mock.calls[0]?.[2]).toEqual({ allowSessionWrite: false });
+    }
+  }),
+);
+
+it.each(
+  (["shared", "unavailable"] as const).flatMap((membership) =>
+    (["current", "writer", "revision", "sharing"] as const).map((change) => ({
+      membership,
+      change,
+    })),
+  ),
+)(
+  "retains exact cancellation preimage through $membership fallback ($change)",
+  ({ membership, change }) =>
+    withOpenClawTestState({ scenario: "minimal" }, async () => {
+      setRuntimeConfigSnapshot({});
+      const f = createSessionCompoundWorkerFixture();
+      const runId = "cancelled-exact-preimage";
+      const entry: SessionEntry = {
+        ...f.read()!,
+        lifecycleRunId: runId,
+        activeWriterRunId: runId,
+        startedAt: 100,
+        lifecycleRevision: "captured-revision",
+      };
+      replaceSessionEntrySync(f.scope, entry);
+      const source = captureSessionEntryReadSource(f.database, undefined);
+      const generation = getAgentEventLifecycleGeneration();
+      routing.load.mockReturnValue({ ...f.scope, ...f.target, entry, capturedReadSource: source });
+      const assertCurrent = vi.fn();
+      const bind = vi.fn(
+        (
+          operation: SessionEntryPatchOperation,
+          readOriginalActivity: () => Promise<number | undefined>,
+          options?: { allowSessionWrite?: false },
+        ) => {
+          bindTerminalCancellationTarget(operation, {
+            runId,
+            sessionId: entry.sessionId,
+            sessionKey: f.scope.sessionKey,
+            agentId: f.scope.agentId,
+            path: f.scope.storePath,
+            lifecycleGeneration: generation,
+            lifecycleRevision: "captured-revision",
+            source,
+            readOriginalActivity,
+            assertCurrent,
+            allowSessionWrite: options?.allowSessionWrite,
+          });
+        },
+      );
+      using capture = vi
+        .spyOn(cancellation, "captureTerminalCancellationTarget")
+        .mockImplementation(() => {
+          assertCurrent();
+          return bind;
+        });
+      using members = vi.spyOn(sharing, "readSessionMembersInWorker");
+      if (membership === "shared") {
+        members.mockResolvedValue({
+          entry,
+          members: [{ identityId: "test", access: "read", addedAt: 1, addedBy: "owner" }],
+        });
+      } else {
+        members.mockRejectedValue(
+          new WorkerTaskError("membership read unavailable", "unavailable"),
+        );
+      }
+      const delivery = getSessionEntryPatchDelivery();
+      const successor: SessionEntry =
+        change === "writer"
+          ? { ...entry, activeWriterRunId: "successor" }
+          : change === "sharing"
+            ? {
+                ...entry,
+                publicShare: {
+                  id: "shared-after-capture",
+                  sessionId: entry.sessionId,
+                  createdAt: 150,
+                },
+              }
+            : { ...entry, lifecycleRevision: "successor-revision" };
+      if (change !== "current") {
+        delivery.beforeCommit = () => {
+          delivery.beforeCommit = undefined;
+          replaceSessionEntrySync(f.scope, successor);
+        };
+      }
+      const save = persistGatewaySessionLifecycleEvent({
+        sessionKey: f.scope.sessionKey,
+        event: {
+          ts: 200,
+          sessionId: entry.sessionId,
+          runId,
+          lifecycleGeneration: generation,
+          preserveSessionActivity: true,
+          data: {
+            phase: "end",
+            status: "cancelled",
+            aborted: true,
+            stopReason: "rpc",
+            startedAt: 100,
+            endedAt: 200,
+          },
+        },
+      });
+      if (change === "current" || change === "sharing") {
+        await save;
+        expect(f.read()).toMatchObject({
+          sessionId: entry.sessionId,
+          lastRunId: runId,
+          status: "killed",
+          endedAt: 200,
+        });
+      } else {
+        await expect(save).rejects.toThrow(/Terminal cancellation/);
+        expect(f.read()).toMatchObject(successor);
+        expect(f.read()?.lastRunId).toBeUndefined();
+        expect(f.read()?.status).not.toBe("killed");
+      }
+      expect(capture).toHaveBeenCalled();
+      expect(members).toHaveBeenCalledOnce();
+      expect(bind).toHaveBeenCalledOnce();
+      expect(bind.mock.calls[0]?.[2]).toEqual({ allowSessionWrite: false });
+      expect(assertCurrent).toHaveBeenCalled();
+      expect(
+        delivery.commands.filter((command) => command === "session.entry.patch.commit"),
+      ).toHaveLength(1);
+    }),
+);

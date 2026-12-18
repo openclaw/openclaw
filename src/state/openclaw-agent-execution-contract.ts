@@ -25,7 +25,12 @@ export type {
 export type AgentDatabaseNativeStore = SqliteWorkerStore<AgentDatabaseOperations>;
 export type AgentDatabaseExecutionScope = Pick<AgentDatabaseNativeStore, "execute">;
 
+type ReserveSessionLane = () =>
+  | import("./openclaw-agent-execution-admission-contract.js").PostgresSessionLane
+  | undefined;
+
 export type OpenClawAgentDatabaseExecution = OpenClawAgentDatabaseAdmissionExecution & {
+  reserveSessionLane?: ReserveSessionLane;
   onTerminal(listener: (reason: Error) => void): () => void;
   readonly fileIdentity: AgentDatabaseExecutionFileIdentity | undefined;
   adoptNativeDatabase(database: OpenClawAgentDatabase): Promise<void>;
@@ -68,6 +73,7 @@ export type AgentDatabaseFileExecutionOwner = {
 };
 
 export type AgentDatabaseNativeGeneration = {
+  reserveSessionLane?: ReserveSessionLane;
   failure(): "open-refused" | "native" | "lost" | undefined;
   isPrepared(): boolean;
   getPendingNativeOpen(): Promise<void> | undefined;

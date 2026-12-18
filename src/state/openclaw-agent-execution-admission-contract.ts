@@ -14,7 +14,21 @@ export type AgentDatabaseGenerationClaim = {
   assertCurrent(): void;
 };
 
+export type PostgresSessionLane = {
+  readonly canUsePeer: boolean;
+  readonly index: 0 | 1 | undefined;
+  acquire(selected: 0 | 1): void;
+  assertCurrent(): void;
+  release(): void;
+};
+
 export type AgentDatabaseRequestExecutionSource = {
+  sessionWrite?: {
+    kind: "append" | "terminal-cancellation" | "trajectory-append";
+    sessionKey: string;
+    sessionId: string;
+    lane?: PostgresSessionLane;
+  };
   readCustody?: readonly SessionStoreReadCustody[];
   workspaceEvidence?: readonly WorkspaceFilesystemEvidence[];
   assertCurrent(): void;

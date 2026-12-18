@@ -1,7 +1,9 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
+import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import type { SessionEntryPatchOperation } from "../config/sessions/session-entry-patch-operation.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
@@ -16,6 +18,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
+import { isSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
@@ -27,6 +30,10 @@ import { findSessionControllerOperationByRunId } from "../sessions/session-contr
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
+import {
+  captureTerminalCancellationTarget,
+  isCapturedRpcCancellationEvent,
+} from "../sessions/terminal-cancellation-save.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { isProviderErrorDetailsEnabled } from "../shared/provider-run-failure-presentation.js";
@@ -63,6 +70,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   if (!phase) {
     return async () => {};
   }
+  const requiresCommitReceipt = isCapturedRpcCancellationEvent(params.event);
   const runId = params.event.runId;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
@@ -94,6 +102,13 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   void prepared.catch(() => undefined);
   return async () => {
     const sessionEntry = await prepared;
+    if (requiresCommitReceipt && !sessionEntry.entry) {
+      throw new Error("Reserved RPC cancellation target disappeared before persistence");
+    }
+    const target = captureTerminalCancellationTarget(params.event, sessionEntry);
+    if (requiresCommitReceipt && !target) {
+      throw new Error("Reserved RPC cancellation did not select its original physical target");
+    }
     try {
       await persistPreparedGatewaySessionLifecycleEvent(
         params,
@@ -102,6 +117,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         config,
         resumeOnShutdown,
         restartOperatorSource,
+        { target, requiresCommitReceipt },
       );
     } catch (error) {
       if (
@@ -122,9 +138,11 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 config,
                 resumeOnShutdown,
                 restartOperatorSource,
+                { target, requiresCommitReceipt, deletionGuard: assertCommitAllowed },
               ),
           },
-        )
+        ) ||
+        requiresCommitReceipt
       ) {
         throw error;
       }
@@ -137,8 +155,17 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   phase: LifecyclePhase,
   sessionEntry: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
   config: OpenClawConfig,
-  resumeOnShutdown?: true,
-  restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
+  resumeOnShutdown: true | undefined,
+  restartOperatorSource: ReturnType<typeof captureSessionRestartOperatorSource>,
+  {
+    target,
+    requiresCommitReceipt,
+    deletionGuard,
+  }: {
+    target: ReturnType<typeof captureTerminalCancellationTarget>;
+    requiresCommitReceipt: boolean;
+    deletionGuard?: () => void;
+  },
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -179,7 +206,53 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     matchesProviderReviewWriter(previousEntry, terminalReview)
       ? terminalReview
       : undefined;
-  const visibleActivityAt =
+  const candidate =
+    !params.expectedWriter &&
+    !providerReview &&
+    !resumeOnShutdown &&
+    !parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId &&
+    !(params.clientRunId && params.clientRunId !== params.event.runId) &&
+    !(params.event.clientRunId && params.event.clientRunId !== params.event.runId)
+      ? target
+      : undefined;
+  if (requiresCommitReceipt && !candidate) {
+    throw new Error("Reserved RPC cancellation cannot use an ordinary lifecycle projection");
+  }
+  const allowSessionWrite =
+    candidate && !deletionGuard && sessionEntry.capturedReadSource
+      ? await (async () => {
+          const { readSessionMembersInWorker } =
+            await import("../config/sessions/session-sharing-store.js");
+          const membership = await readSessionMembersInWorker({
+            agentId: sessionEntry.agentId,
+            storePath: sessionEntry.capturedReadSource!.path,
+            sessionKey: sessionEntry.canonicalKey,
+          }).catch((error: unknown) => {
+            if (
+              !(error instanceof Error) ||
+              error.cause !== undefined ||
+              !(
+                isSqliteWorkerError(error, "overloaded") ||
+                isSqliteWorkerError(error, "unavailable") ||
+                (error instanceof WorkerTaskError &&
+                  error.constructor === WorkerTaskError &&
+                  (error.code === "overloaded" ||
+                    error.code === "timeout" ||
+                    error.code === "unavailable"))
+              )
+            ) {
+              throw error;
+            }
+            return undefined;
+          });
+          return (
+            membership?.members.length === 0 &&
+            membership.entry?.sessionId === previousEntry.sessionId &&
+            membership.entry.lifecycleRevision === previousEntry.lifecycleRevision
+          );
+        })()
+      : false;
+  const readActivity = async () =>
     phase === "start" ||
     params.event.preserveSessionActivity ||
     isIncognitoSessionKey(sessionEntry.canonicalKey)
@@ -196,11 +269,45 @@ async function persistPreparedGatewaySessionLifecycleEvent(
             }),
           trace,
         );
+  const visibleActivityAt = candidate ? undefined : await readActivity();
   let effects: SessionLifecyclePatchEffects | undefined;
-  const failureSummary = resolveLifecycleFailureSummary(
-    params.event,
-    isProviderErrorDetailsEnabled(config, "history"),
-  );
+  const operation: SessionEntryPatchOperation = {
+    kind: "lifecycle",
+    lifecycle: {
+      event: {
+        ts: params.event.ts,
+        sessionId: params.event.sessionId,
+        runId: params.event.runId,
+        clientRunId: params.clientRunId ?? params.event.clientRunId,
+        lifecycleGeneration: params.event.lifecycleGeneration,
+        contextClaimId: params.event.contextClaimId,
+        data: params.event.data,
+      },
+      currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
+      lastRunError: resolveLifecycleFailureSummary(
+        params.event,
+        isProviderErrorDetailsEnabled(config, "history"),
+      ),
+      canonicalKey: sessionEntry.canonicalKey,
+      lifecycleRevision,
+      exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
+      gatewayShutdown: resumeOnShutdown,
+      restartOperatorSource,
+      visibleActivityAt,
+      expectedWriter: params.expectedWriter,
+      providerReview: providerReview
+        ? {
+            target: providerReview.target,
+            expectedWriterRunId: providerReview.expectedWriterRunId,
+            review: providerReview.review,
+          }
+        : undefined,
+    },
+  };
+  candidate?.(operation, readActivity, {
+    allowSessionWrite: allowSessionWrite ? undefined : false,
+    ...(deletionGuard ? { deletionGuard } : {}),
+  });
   const write = () =>
     applySessionEntryTargetOperation(
       {
@@ -209,39 +316,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
         readSource: sessionEntry.capturedReadSource,
         target: {
           canonicalKey: sessionEntry.canonicalKey,
-          storeKeys: sessionEntry.storeKeys,
+          storeKeys: requiresCommitReceipt ? [sessionEntry.canonicalKey] : sessionEntry.storeKeys,
         },
       },
-      {
-        kind: "lifecycle",
-        lifecycle: {
-          event: {
-            ts: params.event.ts,
-            sessionId: params.event.sessionId,
-            runId: params.event.runId,
-            clientRunId: params.clientRunId ?? params.event.clientRunId,
-            lifecycleGeneration: params.event.lifecycleGeneration,
-            contextClaimId: params.event.contextClaimId,
-            data: params.event.data,
-          },
-          currentLifecycleGeneration: getAgentEventLifecycleGeneration(),
-          lastRunError: failureSummary,
-          canonicalKey: sessionEntry.canonicalKey,
-          lifecycleRevision,
-          exactCronRun: parseCronRunScopeSuffix(sessionEntry.canonicalKey).runId !== undefined,
-          gatewayShutdown: resumeOnShutdown,
-          restartOperatorSource,
-          visibleActivityAt,
-          expectedWriter: params.expectedWriter,
-          providerReview: providerReview
-            ? {
-                target: providerReview.target,
-                expectedWriterRunId: providerReview.expectedWriterRunId,
-                review: providerReview.review,
-              }
-            : undefined,
-        },
-      },
+      operation,
       {
         preserveActivity: params.event.preserveSessionActivity,
         skipMaintenance: true,

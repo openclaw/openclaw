@@ -212,6 +212,8 @@ export function createDormantSessionObserverRun(
 }
 
 export type SessionObserverDeps = {
+  /** The primary write retained for this exact RPC cancellation, if observed. */
+  observedCancellationSave?: (event: AgentEventPayload) => Promise<void> | undefined;
   onChanged?: (target: { key: string; agentId: string; storePath: string }) => void;
   getConfig: () => OpenClawConfig;
   subscribers: SessionMessageSubscriberRegistry;
@@ -325,7 +327,7 @@ export async function defaultPersistDigest(params: {
 }
 
 export async function synthesizeSessionObserverTerminalDigest(params: {
-  source: { event?: AgentEventPayload; state?: SessionObserverState };
+  source: { event?: AgentEventPayload; state?: SessionObserverState; revisionFloor?: number };
   dormant?: DormantSessionObserverRun;
   readSession: (
     sessionKey: string,
@@ -407,7 +409,7 @@ export async function synthesizeSessionObserverTerminalDigest(params: {
     runId,
     health,
     ...(terminalHeadline ? { headline: terminalHeadline } : {}),
-    revision: previous.revision + 1,
+    revision: Math.max(previous.revision, params.source.revisionFloor ?? 0) + 1,
     updatedAt: Date.now(),
   };
   return (await persistBounded(digest)) ? digest : undefined;

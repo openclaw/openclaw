@@ -20,7 +20,7 @@ export function isManagedStateTransaction(database: EngineConnection): boolean {
 export function runManagedStateTransaction<T>(
   database: EngineConnection,
   operation: () => T,
-  options: SqliteTransactionOptions & { singleStatement?: true },
+  options: SqliteTransactionOptions & { singleStatement?: true | "concurrent" },
 ): T {
   if (database.isTransaction && !managedStateTransactions.has(database)) {
     throw new Error(
@@ -34,7 +34,13 @@ export function runManagedStateTransaction<T>(
         managedStateTransactions.add(database);
       }
       try {
-        return options.singleStatement
+        if (options.singleStatement === "concurrent" && isPostgresSqlConnection(database)) {
+          return database.runTransaction(operation, {
+            concurrent: true,
+            withCommit: options.withCommit,
+          });
+        }
+        return options.singleStatement && !options.withCommit
           ? runSqliteSingleStatementSync(database, operation)
           : runSqliteImmediateTransactionSync(database, operation, options);
       } finally {

@@ -46,11 +46,16 @@ import type {
   SessionEntryPatchReduction,
   SessionEntryPatchSelection,
 } from "./session-entry-patch.types.js";
-import { sealSessionEntryPublicationSource } from "./session-entry-publication-source.js";
+import {
+  discardSessionEntryPublicationSource,
+  sealSessionEntryPublicationSource,
+} from "./session-entry-publication-source.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import { readSessionPendingInputAuthorityFactsInTransaction } from "./session-pending-input-authority.kernel.js";
+import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
 import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
 import { readStagedSessionTranscriptAuthority } from "./session-transcript-authority.js";
+import { isUnsharedTerminalTarget } from "./terminal-cancellation-preimage.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export type SessionWorkerDatabaseBinding = {
@@ -159,8 +164,13 @@ export function readSessionEntryPatchSnapshot(
 export function commitSessionEntryPatch(
   input: SessionEntryPatchCommit | SessionEntryPatchReduction,
   { writeTransaction, admit }: AgentWorkerOperationContext,
+  readOptionalActivity?: (
+    database: OpenClawAgentDatabase,
+    target: { agentId: string; storePath: string; sessionKey: string; sessionId: string },
+  ) => number | undefined,
 ): SessionEntryPatchReceipt {
-  return writeTransaction(input.operationLabel, "Session patch", (database) => {
+  const terminal = "operation" in input ? input.terminalCancellation : undefined;
+  const write = (database: OpenClawAgentDatabase) => {
     const reuseEntry =
       input.retainedEntry &&
       input.retainedEntry.writeToken ===
@@ -237,6 +247,49 @@ export function commitSessionEntryPatch(
           );
         }
         const existing = fresh[0]?.entry;
+        if (terminal) {
+          const op = input.operation;
+          assertCapturedSessionEntryReadSource(terminal.source, database);
+          if (
+            op.kind !== "lifecycle" ||
+            input.selection.kind !== "target" ||
+            input.selection.target.storeKeys.length !== 1 ||
+            input.selection.target.storeKeys[0] !== terminal.sessionKey ||
+            input.selection.target.canonicalKey !== terminal.sessionKey ||
+            input.sessionKey !== terminal.sessionKey ||
+            fresh.length !== 1 ||
+            fresh[0]?.sessionKey !== terminal.sessionKey ||
+            !existing ||
+            (terminal.sessionTransaction &&
+              (!isUnsharedTerminalTarget(existing) ||
+                listSessionMembersInDatabase(database, terminal.sessionKey).length !== 0)) ||
+            existing.sessionId !== terminal.sessionId ||
+            existing.lifecycleRevision !== terminal.lifecycleRevision ||
+            existing.lifecycleRunId !== terminal.runId ||
+            existing.activeWriterRunId !== terminal.runId ||
+            op.lifecycle.event.runId !== terminal.runId ||
+            op.lifecycle.event.sessionId !== terminal.sessionId ||
+            op.lifecycle.currentLifecycleGeneration !== terminal.lifecycleGeneration ||
+            op.lifecycle.event.lifecycleGeneration !== terminal.lifecycleGeneration ||
+            op.lifecycle.lifecycleRevision !== terminal.lifecycleRevision ||
+            op.lifecycle.event.data?.phase !== "end" ||
+            op.lifecycle.event.data.status !== "cancelled" ||
+            op.lifecycle.event.data.aborted !== true
+          ) {
+            throw new Error("Terminal cancellation preimage changed before commit");
+          }
+          if (!input.preserveActivity && !terminal.activityAlreadyRead) {
+            if (!readOptionalActivity) {
+              throw new Error("Missing terminal activity reader");
+            }
+            op.lifecycle.visibleActivityAt = readOptionalActivity(database, {
+              agentId: terminal.source.agentId,
+              storePath: terminal.source.path,
+              sessionKey: terminal.sessionKey,
+              sessionId: terminal.sessionId,
+            });
+          }
+        }
         if (reuseEntry && fresh[0]?.sessionKey === input.sessionKey) {
           previousEntry = existing;
         }
@@ -290,6 +343,9 @@ export function commitSessionEntryPatch(
             { captureFullFacts: true, postimages: mutation.postimages },
           )
         : undefined;
+      if (terminal?.sessionTransaction && publication?.source) {
+        discardSessionEntryPublicationSource(publication.source);
+      }
       if (publication && mutation.postimages) {
         actorPatch?.publish(mutation.postimages, publication);
       }
@@ -331,7 +387,15 @@ export function commitSessionEntryPatch(
       }
     }
     return transferSessionEntryWorkerCandidate(database, admit, result);
-  });
+  };
+  return writeTransaction(
+    input.operationLabel,
+    "Session patch",
+    write,
+    undefined,
+    false,
+    terminal?.sessionTransaction ? terminal.sessionId : undefined,
+  );
 }
 
 export function transferSessionEntryWorkerCandidate(

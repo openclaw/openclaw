@@ -20,7 +20,8 @@ export const agentDatabaseWriteAdmissionState = resolveGlobalSingleton(
     queues: Map<
       string,
       StoreWriterQueue & {
-        holders?: { timing: AgentDatabaseWriteTiming }[];
+        holder?: AgentDatabaseWriteTiming;
+        holders?: Set<AgentDatabaseWriteTiming>;
       }
     >;
     acquisition?: Promise<void>;

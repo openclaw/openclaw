@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { POSTGRES_MAINTENANCE_STATEMENT_TIMEOUT_MS } from "../database-engine/policy.js";
 import { assertSyncTransactionResult, sqlPublicationAnchor } from "../sql-connection.js";
 import type { PostgresSqlConnection, PostgresTransactionOptions } from "../sql-connection.js";
@@ -9,6 +10,8 @@ import {
 import { beginPostgresReadSnapshotScope } from "../sqlite-schema-facts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { currentSqliteWorkerOperationAdmission } from "../sqlite-worker-operation-settlement.js";
+
+const concurrentStatements = new WeakSet<PostgresSqlConnection>();
 
 function assertPostgresOperationCurrent(): void {
   const scope = currentSqliteWorkerOperationAdmission.getStore();
@@ -36,6 +39,9 @@ export function runPostgresTransactionSync<T>(
   const anchor = sqlPublicationAnchor(db);
   return withSqlitePostCommitPublications(anchor, () => {
     const nested = db.isTransaction && !reserved;
+    if (db.isTransaction && concurrentStatements.has(db)) {
+      throw new Error("A concurrent PostgreSQL statement cannot contain a nested transaction");
+    }
     let writeCommitted = false;
     let closeReadScope: (() => void) | undefined;
     try {
@@ -45,11 +51,25 @@ export function runPostgresTransactionSync<T>(
       if (nested) {
         db.exec("SAVEPOINT openclaw_tx_nested");
       } else if (!db.isTransaction) {
+        const concurrent = !readOnly && !options?.maintenance && options?.concurrent === true;
+        const sessionId = !readOnly && !options?.maintenance && options?.postgresSessionId;
+        const lock =
+          concurrent || sessionId ? "pg_advisory_xact_lock_shared" : "pg_advisory_xact_lock";
         db.exec(
           readOnly
             ? "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
-            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT pg_advisory_xact_lock(${db.advisoryLockKey})`,
+            : `BEGIN ISOLATION LEVEL READ COMMITTED; SELECT ${lock}(${db.advisoryLockKey})`,
         );
+        if (sessionId) {
+          const key = createHash("sha256").update(`${db.advisoryLockKey}:${sessionId}`).digest();
+          db.prepare("SELECT pg_advisory_xact_lock(?, ?)").get(
+            key.readInt32BE(0),
+            key.readInt32BE(4),
+          );
+        }
+        if (concurrent || sessionId) {
+          concurrentStatements.add(db);
+        }
       }
       const previousTimeout =
         options?.maintenance && nested
@@ -106,6 +126,9 @@ export function runPostgresTransactionSync<T>(
       }
       throw error;
     } finally {
+      if (!nested) {
+        concurrentStatements.delete(db);
+      }
       closeReadScope?.();
     }
   });

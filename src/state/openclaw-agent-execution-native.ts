@@ -10,6 +10,7 @@ import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import { OptionalSessionPeerCapacityError } from "../infra/sqlite-worker-error.js";
 import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import {
   bindSqliteWorkerExecutionAuthority,
@@ -17,6 +18,7 @@ import {
   type SqliteWorkerAdmissionRequest,
 } from "../infra/sqlite-worker-operation-admission.js";
 import {
+  canOpenPostgresSessionPeer,
   isSqliteWorkerStoreAvailable,
   openAgentDatabaseSqliteWorkerStore,
   runSqliteWorkerStoreOperation,
@@ -63,6 +65,12 @@ import {
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 
+type SessionPeerRequest = {
+  store: Store;
+  declined?: OptionalSessionPeerCapacityError;
+  retireIdle: () => Promise<void> | undefined;
+};
+
 export function createAgentDatabaseNativeGeneration(
   agentId: string,
   pathname: string,
@@ -78,6 +86,7 @@ export function createAgentDatabaseNativeGeneration(
   creationClaim?: AgentDatabaseFileExecutionOpen["creationClaim"],
   purpose?: "startup" | "shutdown-checkpoint",
   initialIdentity?: DatabasePathIdentity,
+  peerParent?: SessionPeerRequest,
 ): AgentDatabaseNativeGeneration {
   const inPreparation = AsyncLocalStorage.snapshot();
   const startupPreparation = purpose === "startup";
@@ -105,6 +114,12 @@ export function createAgentDatabaseNativeGeneration(
     ...(creationClaim ? { creationClaim } : {}),
   };
   const lifetime = new AgentDatabaseExecutionLifetime();
+  let sessionPeer: AgentDatabaseNativeGeneration | undefined;
+  let peerRequest: SessionPeerRequest | undefined;
+  let peerClaims = 0;
+  let reclaimingPeer: Promise<void> | undefined;
+  let reclaimedIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
+  const pendingTurns = new Set<Promise<unknown>>();
   let opening: Promise<Store | undefined> | undefined;
   let openedStore: Store | undefined;
   let openingFailure: "open-refused" | "native" | undefined;
@@ -436,6 +451,8 @@ export function createAgentDatabaseNativeGeneration(
             },
             {
               startupPreparation,
+              sessionPeerOf: peerParent?.store,
+              retireIdle: peerParent?.retireIdle,
               stateContext: context,
               stateDatabasePath: context.admission.databasePath,
               assertCurrent: preparingShared ? assertCurrent : assertOpening,
@@ -489,6 +506,17 @@ export function createAgentDatabaseNativeGeneration(
         }
       })()
         .catch(async (error: unknown) => {
+          if (
+            peerParent &&
+            error instanceof OptionalSessionPeerCapacityError &&
+            !openedStore &&
+            !nativeIdentity &&
+            !lease &&
+            OptionalSessionPeerCapacityError.matchesStopped(error, nativeStopped)
+          ) {
+            peerParent.declined = error;
+            throw error;
+          }
           openingFailure =
             error instanceof AgentDatabaseSchemaAdmissionChangedError ||
             (closedOpeningRefusal !== undefined && error === closedOpeningRefusal)
@@ -546,6 +574,13 @@ export function createAgentDatabaseNativeGeneration(
       assertCallerCurrent?.();
       signal?.throwIfAborted();
     };
+    // A generation opened against an absent path cannot lend that creation
+    // authority to a peer. On a later turn its published file is an existing
+    // target: the peer opens only that exact physical identity via the primary.
+    const publishedCreatedFile =
+      creatingIdentity?.key.startsWith("path:") &&
+      preparationPublished &&
+      nativeIdentity?.nativeLocation === creatingIdentity.canonicalPath;
     const finishPreparation = preparationPublished ? undefined : sharedPreparation.retain();
     const publication = finishPreparation
       ? sharedPreparation.follow(source, assertOperationCurrent)
@@ -596,17 +631,188 @@ export function createAgentDatabaseNativeGeneration(
       publication?.release();
       finishPreparation?.();
     }
-    return runSqliteWorkerStoreOperation(
+    if (
+      !peerParent &&
+      !reclaimingPeer &&
+      source.sessionWrite &&
+      createIfMissing &&
+      nativeIdentity &&
+      !purpose &&
+      (!creatingIdentity || publishedCreatedFile) &&
+      !creationClaim &&
+      (sessionPeer || canOpenPostgresSessionPeer(preparedStore))
+    ) {
+      if (!sessionPeer) {
+        const request: SessionPeerRequest = {
+          store: preparedStore,
+          retireIdle: () => {
+            const peer = sessionPeer;
+            if (
+              peerRequest !== request ||
+              !lifetime.open ||
+              reclaimingPeer ||
+              peerClaims ||
+              !peer?.isPrepared()
+            ) {
+              return undefined;
+            }
+            reclaimingPeer = peer
+              .close((incomplete) => {
+                reclaimedIncomplete ??= incomplete;
+              })
+              .then(() => {
+                sessionPeer = undefined;
+                peerRequest = undefined;
+              })
+              .finally(() => {
+                reclaimingPeer = undefined;
+              });
+            return reclaimingPeer;
+          },
+        };
+        peerRequest = request;
+        sessionPeer = createAgentDatabaseNativeGeneration(
+          agentId,
+          pathname,
+          context,
+          processOwner,
+          logicalLifetime,
+          assertCurrent,
+          () => {
+            if (reclaimingPeer && peerRequest === request && lifetime.open) {
+              assertCurrent();
+            } else {
+              assertCleanupOwned();
+            }
+          },
+          nativeIdentity,
+          acceptFileIdentity,
+          onNativeLost,
+          undefined,
+          undefined,
+          undefined,
+          initialIdentity,
+          peerRequest,
+        );
+      }
+      if (!sessionPeer.isPrepared()) {
+        const request = peerRequest;
+        const prepare = sessionPeer
+          .run(source, async () => undefined, assertCallerCurrent, false, signal)
+          .then(() => {});
+        peerClaims++;
+        pendingTurns.add(prepare);
+        try {
+          await prepare;
+        } catch (error) {
+          if (!(error instanceof OptionalSessionPeerCapacityError) || error !== request?.declined) {
+            throw error;
+          }
+          assertOperationCurrent();
+          if (peerRequest === request) {
+            sessionPeer = undefined;
+            peerRequest = undefined;
+          }
+        } finally {
+          pendingTurns.delete(prepare);
+          peerClaims--;
+        }
+      }
+    }
+    const lane = source.sessionWrite?.lane;
+    lane?.assertCurrent();
+    if (lane?.index === 1 && !peerParent && !createIfMissing) {
+      const peer = sessionPeer;
+      if (!peer?.isPrepared()) {
+        throw new Error("Prepared session writer peer is unavailable");
+      }
+      const task = peer.run(source, operation, assertCallerCurrent, false, signal);
+      pendingTurns.add(task);
+      try {
+        return await task;
+      } finally {
+        pendingTurns.delete(task);
+      }
+    }
+    const task = runSqliteWorkerStoreOperation(
       preparedStore,
       operation,
       undefined,
       assertOperationCurrent,
       admission(source, undefined, assertCallerCurrent),
     );
+    if (!lane) {
+      return task;
+    }
+    pendingTurns.add(task);
+    try {
+      return await task;
+    } finally {
+      pendingTurns.delete(task);
+    }
   }
   return {
+    reserveSessionLane() {
+      assertCurrent();
+      if (
+        closing ||
+        purpose ||
+        creationClaim ||
+        !preparationPublished ||
+        !nativeIdentity ||
+        (creatingIdentity &&
+          (!creatingIdentity.key.startsWith("path:") ||
+            creatingIdentity.canonicalPath !== nativeIdentity.nativeLocation))
+      ) {
+        return undefined;
+      }
+      const canUsePeer = !reclaimingPeer && sessionPeer?.isPrepared() === true;
+      let claimsPeer = canUsePeer;
+      if (claimsPeer) {
+        peerClaims++;
+      }
+      const releasePeerClaim = () => {
+        if (claimsPeer) {
+          claimsPeer = false;
+          peerClaims--;
+        }
+      };
+      let index: 0 | 1 | undefined;
+      let held = true;
+      const current = () => {
+        if (!held) {
+          throw new Error("Session writer lane is no longer held");
+        }
+        assertCurrent();
+      };
+      return {
+        canUsePeer,
+        get index() {
+          return index;
+        },
+        acquire(selected) {
+          current();
+          if (selected === 1 && !canUsePeer) {
+            throw new Error("Session writer peer was not admitted");
+          }
+          if (index !== undefined) {
+            throw new Error("Session writer lane is already held");
+          }
+          index = selected;
+          if (index === 0) {
+            releasePeerClaim();
+          }
+        },
+        assertCurrent: current,
+        release() {
+          held = false;
+          releasePeerClaim();
+        },
+      };
+    },
     failure: () =>
       openingFailure ??
+      (reclaimingPeer ? undefined : sessionPeer?.failure()) ??
       (openedStore && !isSqliteWorkerStoreAvailable(openedStore)
         ? preparationPublished
           ? "lost"
@@ -645,21 +851,51 @@ export function createAgentDatabaseNativeGeneration(
       lifetime.retire();
       cancelStartup();
       startupAbort?.[Symbol.dispose]();
-      closing ??= closeAgentDatabaseNativeGeneration({
-        pathname,
-        context,
-        processOwner,
-        opening,
-        readOpenedStore: () => openedStore,
-        assertCleanupOwned,
-        readRetirement: () => ({
-          stopped: nativeStopped,
-          lease,
-          readOpenRefused,
-          closed: readAgentDatabaseClosedReceipt(readCloseReceipt?.(), nativeIdentity, lease),
-        }),
-      })
-        .then((incomplete) => onClose?.(incomplete))
+      const closePrimary = () =>
+        closeAgentDatabaseNativeGeneration({
+          pathname,
+          context,
+          processOwner,
+          opening,
+          readOpenedStore: () => openedStore,
+          assertCleanupOwned,
+          readRetirement: () => ({
+            stopped: nativeStopped,
+            lease,
+            readOpenRefused,
+            closed: readAgentDatabaseClosedReceipt(readCloseReceipt?.(), nativeIdentity, lease),
+          }),
+        });
+      const closeLanes = async (peer: AgentDatabaseNativeGeneration) => {
+        await Promise.allSettled(pendingTurns);
+        let peerIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
+        const peerClose = await peer
+          .close((identity) => {
+            peerIncomplete = identity;
+          })
+          .then(
+            () => ({ ok: true as const }),
+            (error: unknown) => ({ ok: false as const, error }),
+          );
+        try {
+          const primaryIncomplete = await closePrimary();
+          if (!peerClose.ok) {
+            throw peerClose.error;
+          }
+          return primaryIncomplete ?? peerIncomplete;
+        } catch (error) {
+          if (!peerClose.ok && error !== peerClose.error) {
+            throw new AggregateError(
+              [peerClose.error, error],
+              "Agent writer generation did not retire",
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+      };
+      closing ??= (sessionPeer ? closeLanes(sessionPeer) : closePrimary())
+        .then((incomplete) => onClose?.(incomplete ?? reclaimedIncomplete))
         .catch((error: unknown) => {
           onClose?.();
           closing = undefined;

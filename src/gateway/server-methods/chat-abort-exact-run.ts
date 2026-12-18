@@ -86,6 +86,7 @@ export async function stopExactClientRun(params: {
         abortChatRunById(ops, {
           runId,
           expectedEntry: active,
+          selectedLifecycleRevision: params.lifecycleRevision,
           cancel,
           assertCurrent,
           stopReason: params.stopReason ?? "rpc",

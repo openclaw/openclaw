@@ -14,7 +14,8 @@ import { resolveSessionSubscriptionKey } from "./session-subscription-keys.js";
 
 export type SessionObserverEventSteps = Generator<
   | { sessionKey: string; agentId: string; reader?: SessionObserverRead }
-  | { work: Promise<unknown> },
+  | { work: Promise<unknown> }
+  | { cancellation: Promise<void>; stillCurrent: () => boolean; discard: () => void },
   void,
   SessionEntry | undefined
 >;
@@ -28,6 +29,7 @@ export function createSessionObserverWork(params: {
     settledError?: boolean,
     reader?: SessionObserverRead,
   ) => SessionObserverEventSteps;
+  acceptEvent: (event: SessionObserverEvent) => ((failed?: boolean) => void) | undefined;
   canPublish: (state: SessionObserverState, session: SessionEntry | undefined) => boolean;
   beginClose: () => void;
   finishClose: () => void;
@@ -97,6 +99,7 @@ export function createSessionObserverWork(params: {
         (sessionKey && agentId
           ? captureSessionObserverRead(params.deps, sessionKey, agentId)
           : undefined));
+    const release = params.acceptEvent(event);
     return enqueue(async () => {
       const state = outputOnly ? getRunState(event) : undefined;
       if (outputOnly && !state) {
@@ -109,23 +112,62 @@ export function createSessionObserverWork(params: {
           ? captureSessionObserverRead(params.deps, sessionKey, agentId)
           : undefined);
       const steps = params.handleEventSteps(event, settledError, reader);
-      let next = steps.next();
-      while (!next.done) {
-        if ("work" in next.value) {
-          await next.value.work;
-          next = steps.next(undefined);
-        } else {
-          const source = next.value.reader ?? reader;
-          if (!source) {
-            throw new Error("Session observer event has no captured source");
+      const advance = async (): Promise<void> => {
+        let next = steps.next();
+        while (!next.done) {
+          if ("cancellation" in next.value) {
+            const pending = next.value;
+            // Do not occupy the shared event tail while a single run's primary
+            // save settles. Other sessions and a successor run must still advance.
+            background(async () => {
+              try {
+                await pending.cancellation;
+              } catch {
+                pending.discard();
+                return;
+              }
+              if (disposal || !pending.stillCurrent()) {
+                pending.discard();
+                return;
+              }
+              try {
+                await enqueue(async () => {
+                  if (disposal || !pending.stillCurrent()) {
+                    pending.discard();
+                    return;
+                  }
+                  await advance();
+                });
+              } catch (error) {
+                pending.discard();
+                throw error;
+              }
+            });
+            return;
           }
-          next = await source.withRead((session) => {
-            source.assertCurrent();
-            return steps.next(session);
-          });
+          if ("work" in next.value) {
+            await next.value.work;
+            next = steps.next(undefined);
+          } else {
+            const source = next.value.reader ?? reader;
+            if (!source) {
+              throw new Error("Session observer event has no captured source");
+            }
+            next = await source.withRead((session) => {
+              source.assertCurrent();
+              return steps.next(session);
+            });
+          }
         }
-      }
-    });
+      };
+      await advance();
+    }).then(
+      () => release?.(),
+      (error: unknown) => {
+        release?.(true);
+        throw error;
+      },
+    );
   }
 
   function disposeAsync() {

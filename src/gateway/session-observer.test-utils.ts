@@ -114,6 +114,7 @@ export function createObserverTimerTracker() {
 export function createHarness(options?: {
   subscribe?: boolean;
   broadSubscribe?: boolean;
+  observedCancellationSave?: SessionObserverDeps["observedCancellationSave"];
   visible?: boolean;
   completeModel?: ReturnType<typeof vi.fn<typeof observerModel.defaultCompleteModel>>;
   prepareModel?: ReturnType<typeof vi.fn<typeof observerModel.defaultPrepareModel>>;
@@ -151,6 +152,7 @@ export function createHarness(options?: {
     .mockImplementation(completeModel);
   const observer = createSessionObserver({
     getConfig: () => options?.config ?? cfg,
+    observedCancellationSave: options?.observedCancellationSave,
     subscribers,
     sessionEventSubscribers,
     broadcastToConnIds,

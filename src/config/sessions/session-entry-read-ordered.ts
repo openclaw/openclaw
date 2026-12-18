@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import {
   getSqliteDatabaseAdmissionIdentityForPath,
   readSqliteDatabaseWriteTokenForPath,
@@ -35,6 +36,7 @@ import { sessionStoreLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import type { SessionHistoryWorkerDatabase } from "./session-transcript-worker.types.js";
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
+import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
 type ReadSessionStore = <T>(
   input: SessionEntryWorkerRead,
@@ -228,11 +230,13 @@ export async function withOrderedSessionEntriesInWorker<T>(
   consume: (reads: readonly PreparedSessionEntryWorkerRead[]) => T,
   {
     readStore,
+    appendTargetRead,
     onReadAdmitted,
     prepareConsume,
     signal,
   }: {
     readStore: ReadSessionStore;
+    appendTargetRead?: boolean;
     onReadAdmitted?: () => void;
     prepareConsume?: () => Promise<void>;
     signal?: AbortSignal;
@@ -245,7 +249,7 @@ export async function withOrderedSessionEntriesInWorker<T>(
     continuation: CanonicalSessionReaderContinuation | undefined;
     assertCurrent: () => void;
   }> = [];
-  const enter = (index: number): Promise<T> => {
+  const enter = async (index: number): Promise<T> => {
     const input = inputs[index];
     if (input) {
       return readStore(input, async ({ reader, database, continuation, assertCurrent }) => {
@@ -257,111 +261,189 @@ export async function withOrderedSessionEntriesInWorker<T>(
         }
       });
     }
-    return runOpenClawAgentWriteAdmissions(
-      selected.map(({ database }) => database),
-      async () => {
-        const assertNativeCurrent = captureSessionEntryNativeMutationWitness(
-          selected.map(({ database }) => database),
-        );
-        let changed = false;
-        const unsubscribe = sessionChanges.subscribeFacts((change) => {
-          if (!("all" in change) && change.scope === "acp") {
-            return;
-          }
-          const scope = "all" in change ? change.scope : change;
-          if (typeof scope === "string") {
-            changed ||= scope === "stores";
-            return;
-          }
-          if (
-            !("all" in change) &&
-            !change.factsInvalidated &&
-            (!change.facts || change.facts.kind === "unchanged")
-          ) {
-            return;
-          }
-          const matching = selected.filter(
-            ({ input: selectedInput }) =>
-              (!scope.agentId || scope.agentId === selectedInput.agentId) &&
-              ("all" in change ||
-                !selectedInput.sessionKeys ||
-                selectedInput.sessionKeys.includes(change.sessionKey)),
-          );
-          if (matching.length === 0) {
-            return;
-          }
-          try {
-            const physicalPath = scope.storePath
-              ? captureSessionStoreReadCandidate(
-                  resolveUnsuffixedSqliteTargetFromSessionStorePath(scope.storePath).path,
-                ).physicalPath
-              : undefined;
-            changed ||= matching.some(
-              ({ database }) => !physicalPath || physicalPath === database.path,
-            );
-          } catch {
-            changed = true;
-          }
-        });
-        let active = true;
-        const assertCurrent = () => {
-          signal?.throwIfAborted();
-          if (!active) {
-            throw new Error("Session entry read consumer is no longer active");
-          }
-          for (const read of selected) {
-            read.assertCurrent();
-          }
-          assertNativeCurrent();
-          if (changed) {
-            throw new SessionEntryChangedDuringReadError();
-          }
-        };
-        try {
-          assertCurrent();
-          onReadAdmitted?.();
-          const reads: PreparedSessionEntryWorkerRead[] = [];
-          for (const { input: selectedInput, owner, database, continuation } of selected) {
-            assertCurrent();
-            const request = captureSessionEntryWorkerRequest(selectedInput);
-            const before =
-              !database.readIdentity || getSqliteDatabaseAdmissionIdentityForPath(database.path)
-                ? readSqliteDatabaseWriteTokenForPath(database.path)
-                : undefined;
-            const cached = readRetainedSessionEntryFacts(database, request);
-            const result =
-              cached ??
-              (await owner.readExactEntries(
+    const pointRead =
+      selected.length === 1 &&
+      appendTargetRead &&
+      !onReadAdmitted &&
+      !prepareConsume &&
+      getDatabaseEngineInput("agent")
+        ? selected[0]
+        : undefined;
+    const key =
+      pointRead?.input.sessionKeys?.length === 1 ? pointRead.input.sessionKeys[0] : undefined;
+    const exactRead =
+      key &&
+      pointRead &&
+      pointRead.input.projection === "exact" &&
+      !pointRead.input.selection &&
+      collectSessionEntryLookupKeys(key).length === 1
+        ? pointRead
+        : undefined;
+    const retained =
+      key && exactRead
+        ? (readRetainedSessionEntryFacts(exactRead.database, {
+            sessionKeys: [key],
+            snapshotFields: [],
+          }) ??
+          (await runOpenClawAgentWriteAdmissions(
+            [exactRead.database],
+            async () => {
+              exactRead.assertCurrent();
+              const identity = await exactRead.owner.readExactEntries(
                 {
-                  ...request,
-                  env: database.env,
-                  continuation,
+                  sessionKeys: [key],
+                  projection: "exact",
+                  snapshotFields: [],
+                  env: exactRead.database.env,
+                  continuation: exactRead.continuation,
                 },
                 signal,
-              ));
-            assertCurrent();
-            if (!cached) {
-              retainSessionEntryReadFacts(database, request, result, before);
+              );
+              exactRead.assertCurrent();
+              return identity;
+            },
+            signal,
+            { kind: "identify", path: exactRead.database.path, sessionKey: key },
+          )))
+        : undefined;
+    const entry = retained?.entries.length === 1 ? retained.entries[0] : undefined;
+    const hint =
+      pointRead && entry?.sessionKey === key && entry?.entry.sessionId && retained?.source
+        ? {
+            kind: "consume" as const,
+            path: pointRead.database.path,
+            sessionKey: entry.sessionKey,
+            sessionId: entry.entry.sessionId,
+            source: retained.source,
+          }
+        : undefined;
+    let changedTarget: SessionEntryChangedDuringReadError | undefined;
+    const acquire = (bound?: typeof hint) =>
+      runOpenClawAgentWriteAdmissions(
+        selected.map(({ database }) => database),
+        async () => {
+          const assertNativeCurrent = captureSessionEntryNativeMutationWitness(
+            selected.map(({ database }) => database),
+          );
+          let changed = false;
+          const unsubscribe = sessionChanges.subscribeFacts((change) => {
+            if (!("all" in change) && change.scope === "acp") {
+              return;
             }
-            reads.push({ result, database, assertCurrent });
-          }
-          if (prepareConsume) {
-            await prepareConsume();
+            const scope = "all" in change ? change.scope : change;
+            if (typeof scope === "string") {
+              changed ||= scope === "stores";
+              return;
+            }
+            if (
+              !("all" in change) &&
+              !change.factsInvalidated &&
+              (!change.facts || change.facts.kind === "unchanged")
+            ) {
+              return;
+            }
+            const matching = selected.filter(
+              ({ input: selectedInput }) =>
+                (!scope.agentId || scope.agentId === selectedInput.agentId) &&
+                ("all" in change ||
+                  !selectedInput.sessionKeys ||
+                  selectedInput.sessionKeys.includes(change.sessionKey)),
+            );
+            if (matching.length === 0) {
+              return;
+            }
+            try {
+              const physicalPath = scope.storePath
+                ? captureSessionStoreReadCandidate(
+                    resolveUnsuffixedSqliteTargetFromSessionStorePath(scope.storePath).path,
+                  ).physicalPath
+                : undefined;
+              changed ||= matching.some(
+                ({ database }) => !physicalPath || physicalPath === database.path,
+              );
+            } catch {
+              changed = true;
+            }
+          });
+          let active = true;
+          const assertCurrent = () => {
+            signal?.throwIfAborted();
+            if (!active) {
+              throw new Error("Session entry read consumer is no longer active");
+            }
+            for (const read of selected) {
+              read.assertCurrent();
+            }
+            assertNativeCurrent();
+            if (changed) {
+              throw new SessionEntryChangedDuringReadError();
+            }
+          };
+          try {
             assertCurrent();
+            onReadAdmitted?.();
+            const reads: PreparedSessionEntryWorkerRead[] = [];
+            for (const { input: selectedInput, owner, database, continuation } of selected) {
+              assertCurrent();
+              const request = captureSessionEntryWorkerRequest(selectedInput);
+              const before =
+                !database.readIdentity || getSqliteDatabaseAdmissionIdentityForPath(database.path)
+                  ? readSqliteDatabaseWriteTokenForPath(database.path)
+                  : undefined;
+              const cached = readRetainedSessionEntryFacts(database, request);
+              const result =
+                cached ??
+                (await owner.readExactEntries(
+                  {
+                    ...request,
+                    env: database.env,
+                    continuation,
+                  },
+                  signal,
+                ));
+              assertCurrent();
+              if (
+                bound &&
+                (result.entries.length !== 1 ||
+                  result.entries[0]?.sessionKey !== bound.sessionKey ||
+                  result.entries[0]?.entry.sessionId !== bound.sessionId ||
+                  result.source?.databaseIdentity !== bound.source.databaseIdentity ||
+                  result.source?.databaseBirthtime !== bound.source.databaseBirthtime)
+              ) {
+                changedTarget = new SessionEntryChangedDuringReadError();
+                throw changedTarget;
+              }
+              if (!cached) {
+                retainSessionEntryReadFacts(database, request, result, before);
+              }
+              reads.push({ result, database, assertCurrent });
+            }
+            if (prepareConsume) {
+              await prepareConsume();
+              assertCurrent();
+            }
+            const result = consume(reads);
+            if (isPromiseLike(result)) {
+              void Promise.resolve(result).catch(() => {});
+              throw new Error("Session entry read consumers must remain synchronous");
+            }
+            return result;
+          } finally {
+            active = false;
+            unsubscribe();
           }
-          const result = consume(reads);
-          if (isPromiseLike(result)) {
-            void Promise.resolve(result).catch(() => {});
-            throw new Error("Session entry read consumers must remain synchronous");
+        },
+        signal,
+        bound,
+      );
+    return hint
+      ? acquire(hint).catch((error: unknown) => {
+          if (!changedTarget || error !== changedTarget) {
+            throw error;
           }
-          return result;
-        } finally {
-          active = false;
-          unsubscribe();
-        }
-      },
-      signal,
-    );
+          return acquire();
+        })
+      : acquire();
   };
   return enter(0);
 }

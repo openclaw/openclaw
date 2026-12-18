@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import type { Profiler } from "node:inspector";
+import { Session } from "node:inspector/promises";
 import { createServer as createRawServer, type Socket } from "node:net";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -18,13 +19,38 @@ import {
   LIVE_GATEWAY_MODEL_ID,
   redactLiveBenchmarkText,
 } from "../../scripts/lib/gateway-bench-live.ts";
-import { readGatewayMemory } from "../../scripts/lib/gateway-bench-probes.ts";
+import {
+  GatewayBenchResponseError,
+  readGatewayMemory,
+} from "../../scripts/lib/gateway-bench-probes.ts";
 import {
   controlGatewayProfile,
   measureGatewayCpuUsage,
   readGatewayCpuProfile,
   readGatewayHeapProfile,
 } from "../../scripts/lib/gateway-bench-profile.ts";
+import {
+  assertStopWarmupEvidence,
+  latestCompletedStopRead,
+  observeIndependentStopAppend,
+  withStopQueryEvidence,
+  type StopQueryRecord,
+  type StopRead,
+  classifyStopProviderClose,
+  observeStopReply,
+  pollStopEvidence,
+  releaseStopLock,
+  stopReadCoverage,
+  StopDatabase,
+  StopObservationGroup,
+} from "../../scripts/lib/gateway-bench-stop-evidence.ts";
+import {
+  diffPostgresWork,
+  normalizePostgresWork,
+  selectStopHostWindow,
+} from "../../scripts/lib/gateway-bench-stop-metrics.ts";
+import { createStopCpuProfileObserver } from "../../scripts/lib/gateway-bench-stop-profile.mts";
+import { GatewayBenchWorkerProfiler } from "../../scripts/lib/gateway-bench-worker-profile.ts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { withTempDir } from "../../src/test-utils/temp-dir.js";
 import { createDeferred } from "../helpers/promise.js";
@@ -2177,3 +2203,1176 @@ it("cancels dispatch readiness promptly instead of waiting for a later ready eve
     vi.useRealTimers();
   }
 });
+
+describe("Stop benchmark options", () => {
+  it("requires retained output for a separate diagnostic CPU capture", () => {
+    expect(() => testing.parseOptions(["--stop-cpu-profile"])).toThrow();
+    expect(() =>
+      testing.parseOptions(["--stop-cancel", "--postgres", "--stop-cpu-profile"]),
+    ).toThrow();
+    expect(
+      testing.parseOptions([
+        "--stop-cancel",
+        "--postgres",
+        "--stop-cpu-profile",
+        "--output",
+        "/tmp/stop-profile.json",
+      ]).stopCancellation,
+    ).toEqual({ holdMs: 1750, warm: false, cpuProfile: true });
+  });
+
+  it("keeps ordinary benchmark defaults unchanged", () => {
+    expect(testing.parseOptions([]).stopCancellation).toBeUndefined();
+  });
+  it("selects one fixed private PostgreSQL case", () => {
+    expect(testing.parseOptions(["--stop-cancel", "--postgres"]).stopCancellation).toEqual({
+      holdMs: 1750,
+      warm: false,
+    });
+  });
+  it("supports immediate release and an independently reported warmup", () => {
+    expect(
+      testing.parseOptions([
+        "--stop-cancel",
+        "--postgres",
+        "--stop-hold-ms",
+        "0",
+        "--stop-cancel-warm",
+      ]).stopCancellation,
+    ).toEqual({ holdMs: 0, warm: true });
+  });
+  it.each([
+    ["--stop-hold-ms", "1"],
+    ["--stop-cancel-warm"],
+    ["--stop-cancel"],
+    ["--stop-cancel", "--postgres", "--runs", "2"],
+    ["--stop-cancel", "--postgres", "--warmup", "1"],
+    ["--stop-cancel", "--postgres", "--stop-hold-ms", "5001"],
+    ["--stop-cancel", "--postgres", "--provider", "openai"],
+    ["--stop-cancel", "--postgres", "--control-plane"],
+  ])("rejects mixed or unbounded Stop inputs: %j", (...args) => {
+    expect(() => testing.parseOptions(args)).toThrow();
+  });
+});
+
+describe("Stop benchmark phase accounting", () => {
+  const row = {
+    queryid: "1",
+    query: "SELECT private_payload FROM private_table",
+    calls: 2,
+    rows: 3,
+    plan_ms: 1,
+    exec_ms: 4,
+  };
+  const snapshot = () => normalizePostgresWork(123, "fixed-reset", 0, [row]);
+
+  it("retains only structural counters and keeps overlapping layers non-additive", () => {
+    const before = snapshot();
+    const after = normalizePostgresWork(123, "fixed-reset", 0, [
+      { ...row, calls: 3, rows: 5, plan_ms: 2, exec_ms: 7 },
+      { queryid: "2", query: "COMMIT", calls: 1, rows: 0, plan_ms: 0, exec_ms: 1 },
+      {
+        queryid: "3",
+        query: "SELECT pg_advisory_xact_lock(123)",
+        calls: 1,
+        rows: 1,
+        plan_ms: 0,
+        exec_ms: 5,
+      },
+    ]);
+    const result = diffPostgresWork(before, after);
+    expect(result).toEqual({
+      statements: [
+        { queryId: "1", kind: "read", calls: 1, rows: 2, planMs: 1, execMs: 3 },
+        { queryId: "2", kind: "commit", calls: 1, rows: 0, planMs: 0, execMs: 1 },
+        { queryId: "3", kind: "advisory", calls: 1, rows: 1, planMs: 0, execMs: 5 },
+      ],
+      coverage: { complete: false, missing: ["write"], scope: expect.any(String) },
+      explicitCommitOnly: true,
+      executionIncludesServerWaits: true,
+      additiveAcrossLayers: false,
+    });
+    expect(JSON.stringify({ before, after, result })).not.toMatch(
+      /private_payload|private_table|SELECT|COMMIT/,
+    );
+  });
+
+  it.each([
+    ["reset", { reset: "changed" }],
+    ["role", { roleOid: 124 }],
+    ["eviction", { dealloc: 1 }],
+    ["disappeared", { statements: [] }],
+    [
+      "counter",
+      {
+        statements: [
+          { queryId: "1", kind: "read" as const, calls: 1, rows: 3, planMs: 1, execMs: 4 },
+        ],
+      },
+    ],
+  ])("rejects incomplete statistics: %s", (_name, change) => {
+    const before = snapshot();
+    expect(() => diffPostgresWork(before, { ...before, ...change })).toThrow();
+  });
+
+  it("rejects malformed or duplicate statement counters", () => {
+    for (const rows of [[row, row], [{ ...row, calls: -1 }], [{ ...row, exec_ms: Number.NaN }]]) {
+      expect(() => normalizePostgresWork(123, "reset", 0, rows)).toThrow();
+    }
+  });
+
+  function capture() {
+    return {
+      schemaVersion: 1,
+      pid: 246,
+      threadId: 0,
+      isMainThread: true,
+      dropped: 0,
+      invalid: 0,
+      sampleIntervalMs: 100,
+      events: [
+        { channel: "openclaw.agent-database.reservation", atMonotonicMicros: 150, queueWaitMs: 2 },
+      ],
+      resources: [
+        {
+          atMonotonicMicros: 100,
+          cpu: { user: 20, system: 10 },
+          mainThreadCpu: { user: 10, system: 5 },
+          rssBytes: 200,
+        },
+        {
+          atMonotonicMicros: 200,
+          cpu: { user: 50, system: 20 },
+          mainThreadCpu: { user: 30, system: 8 },
+          rssBytes: 400,
+        },
+        {
+          atMonotonicMicros: 300,
+          cpu: { user: 60, system: 25 },
+          mainThreadCpu: { user: 35, system: 10 },
+          rssBytes: 350,
+        },
+      ],
+    };
+  }
+  it("reports an enclosing sampled resource window, not exact critical-path costs", () => {
+    expect(selectStopHostWindow(capture(), 246, 110, 210)).toMatchObject({
+      events: [{ queueWaitMs: 2 }],
+      cpuMicros: { user: 40, system: 15 },
+      mainThreadCpuMicros: { user: 25, system: 5 },
+      sampledPeakRssBytes: 400,
+      enclosingSampleWindow: { begin: 100, end: 300 },
+      requestedWindow: { begin: 110, end: 210 },
+    });
+  });
+  it("distinguishes absent worker timing and wide resource brackets from coverage", () => {
+    expect(selectStopHostWindow(capture(), 246, 110, 210).coverage).toMatchObject({
+      complete: false,
+      missing: ["openclaw.worker.task.queueMs"],
+    });
+    const both = capture();
+    const input = {
+      ...both,
+      events: [
+        ...both.events,
+        { channel: "openclaw.worker.task", atMonotonicMicros: 160, queueMs: 0 },
+      ],
+    };
+    expect(selectStopHostWindow(input, 246, 110, 210).coverage.complete).toBe(true);
+    const wide = {
+      ...input,
+      resources: input.resources.map((point, index) =>
+        Object.assign({}, point, { atMonotonicMicros: index * 300_000 }),
+      ),
+    };
+    expect(selectStopHostWindow(wide, 246, 110, 210).coverage.missing).toContain(
+      "resource-sampling-gap",
+    );
+  });
+  it.each([
+    ["pid", { pid: 247 }],
+    ["worker", { threadId: 1 }],
+    ["loss", { dropped: 1 }],
+    ["invalid", { invalid: 1 }],
+    ["interval", { sampleIntervalMs: 0 }],
+    ["events", { events: [] }],
+    ["resources", { resources: [] }],
+  ])("rejects incomplete host capture: %s", (_name, change) => {
+    expect(() => selectStopHostWindow({ ...capture(), ...change }, 246, 110, 210)).toThrow();
+  });
+  it("rejects missing or regressing resource counters", () => {
+    const missing = capture();
+    expect(() =>
+      selectStopHostWindow(
+        {
+          ...missing,
+          resources: missing.resources.map((r) => Object.assign({}, r, { mainThreadCpu: null })),
+        },
+        246,
+        110,
+        210,
+      ),
+    ).toThrow();
+    const regressed = capture();
+    regressed.resources[1]!.cpu.user = 1;
+    expect(() => selectStopHostWindow(regressed, 246, 110, 210)).toThrow();
+    expect(() => selectStopHostWindow(capture(), 246, 50, 210)).toThrow();
+    expect(() => selectStopHostWindow(capture(), 246, 110, 400)).toThrow();
+  });
+});
+
+it.skipIf(process.platform !== "linux")(
+  "profiles nested workers once despite repeated preload imports",
+  async () => {
+    const root = await mkdtemp("/tmp/session-stop-");
+    try {
+      const result = spawnSync(testNodeExecPath, ["test/fixtures/bench-stop-profiling.mjs", root], {
+        encoding: "utf8",
+        timeout: 10_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      const captured = JSON.parse(result.stdout.trim());
+      expect(captured.complete).toBe(true);
+      expect(captured.joined).toBe(true);
+      expect(
+        captured.stopped.capture.workers.map((worker: { threadId: number }) => worker.threadId),
+      ).toEqual(expect.arrayContaining([captured.ids.outer, captured.ids.inner]));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+function testReleaseHolder(onRollback: () => Promise<void>) {
+  const queries: StopQueryRecord[] = [];
+  return {
+    queries,
+    async query(operation: string, sql: string) {
+      expect([operation, sql]).toEqual(["release-holder", "ROLLBACK"]);
+      const record: StopQueryRecord = {
+        operation,
+        connection: "holder",
+        issuedAt: performance.now(),
+        completedAt: 0,
+        outcome: "pending",
+        cleanup: false,
+      };
+      queries.push(record);
+      await onRollback();
+      record.outcome = "ok";
+      record.completedAt = performance.now();
+    },
+  };
+}
+
+describe("Stop benchmark evidence validity", () => {
+  it("reports missing counter and worker classes instead of measured zero", () => {
+    const empty = normalizePostgresWork(1, "reset", 0, []);
+    expect(diffPostgresWork(empty, empty).coverage).toMatchObject({
+      complete: false,
+      missing: ["read", "write", "advisory", "commit"],
+    });
+  });
+  it("distinguishes a received refusal from timeout or disconnection", async () => {
+    const positive = await observeStopReply(
+      Promise.resolve({ ok: true, aborted: true, runIds: ["run"] }),
+      "run",
+    );
+    expect(positive).toMatchObject({ kind: "positive", ok: true, receivedAt: expect.any(Number) });
+    for (const request of [
+      () => Promise.resolve({ ok: true, aborted: false, runIds: [] }),
+      () => Promise.reject(new GatewayBenchResponseError("refused")),
+    ]) {
+      expect(await observeStopReply(request(), "run")).toMatchObject({
+        kind: "negative",
+        ok: false,
+        receivedAt: expect.any(Number),
+      });
+    }
+    for (const error of [new Error("timeout"), new Error("disconnected")]) {
+      const result = await observeStopReply(Promise.reject(error), "run");
+      expect(result).toMatchObject({ kind: "no-reply", ok: false, settledAt: expect.any(Number) });
+      expect(result.receivedAt).toBeUndefined();
+    }
+  });
+  it("waits for durable startup and keeps both query bounds", async () => {
+    const reads: Array<{
+      issuedAt: number;
+      completedAt: number;
+      matched: boolean;
+      value?: string;
+    }> = [];
+    let invocation = 0;
+    const value = await pollStopEvidence({
+      read: async () => (++invocation === 1 ? "pending" : "run"),
+      accepts: (row) => row === "run",
+      reads,
+      signal: new AbortController().signal,
+      deadlineAt: performance.now() + 1_000,
+    });
+    expect(value).toBe("run");
+    expect(reads.map((read) => read.matched)).toEqual([false, true]);
+    for (const read of reads) {
+      expect(read.completedAt).toBeGreaterThanOrEqual(read.issuedAt);
+    }
+    expect(reads[1]!.issuedAt).toBeGreaterThanOrEqual(reads[0]!.completedAt);
+  });
+  it("marks a baseline polling gap across release indeterminate", () => {
+    const sparse = [
+      { issuedAt: 1, completedAt: 3, matched: false },
+      { issuedAt: 1800, completedAt: 1801, matched: true },
+    ];
+    expect(stopReadCoverage(sparse, 0, 1750).baselineCoverage).toBe("indeterminate");
+    const covered = Array.from({ length: 88 }, (_, i) => ({
+      issuedAt: 20 * i,
+      completedAt: 20 * i + 2,
+      matched: false,
+    }));
+    covered.push({ issuedAt: 1760, completedAt: 1762, matched: true });
+    expect(stopReadCoverage(covered, 0, 1750)).toMatchObject({
+      baselineCoverage: "covered-bound-only",
+      lastNegativeBeforeRelease: { issuedAt: 1740 },
+      commitObservationBounds: { after: 1740, by: 1762 },
+      exactCommitTime: false,
+    });
+    expect(
+      stopReadCoverage([{ issuedAt: 30, completedAt: 32, matched: true }], 0, 1750)
+        .candidateVisibleBeforeRelease,
+    ).toBe(true);
+    expect(stopReadCoverage([], 0, 1750).baselineCoverage).toBe("indeterminate");
+  });
+  it("preserves injection failure and joins a pending observation", async () => {
+    const group = new StopObservationGroup(new AbortController().signal);
+    const pending = createDeferred();
+    let joined = false;
+    const injection = group.start("inject", async () => {
+      throw new Error("original injection failure");
+    });
+    void group.start("pending-row", async () => {
+      await pending.promise;
+      joined = true;
+    });
+    await expect(injection).rejects.toThrow("original injection failure");
+    expect(group.signal.aborted).toBe(true);
+    let finished = false;
+    const completion = group.settle().then(() => {
+      finished = true;
+    });
+    await Promise.resolve();
+    expect(finished).toBe(false);
+    pending.resolve();
+    await completion;
+    expect(joined).toBe(true);
+    expect(group.failures[0]).toMatchObject({
+      operation: "inject",
+      error: expect.stringContaining("original injection failure"),
+    });
+  });
+  it("releases on schedule independently of a pending diagnostic read", async () => {
+    const read = createDeferred();
+    let readSettled = false;
+    const diagnostic = read.promise.then(() => {
+      readSettled = true;
+    });
+    const timestamps: Record<string, number> = {};
+    let released = false;
+    await releaseStopLock({
+      scheduledAt: performance.now(),
+      signal: new AbortController().signal,
+      timestamps,
+      holder: testReleaseHolder(async () => {
+        released = true;
+      }),
+    });
+    expect(released).toBe(true);
+    expect(readSettled).toBe(false);
+    expect(timestamps.releaseCompleted).toBeGreaterThanOrEqual(timestamps.releaseIssued!);
+    read.resolve();
+    await diagnostic;
+  });
+  it.each([
+    [undefined, 1, false, "setup"],
+    [2, 1, false, "setup"],
+    [2, 3, false, "observation"],
+    [2, 4, true, "cleanup"],
+  ] as const)("attributes provider close %s/%s/%s", (issue, at, cleanup, expected) => {
+    expect(classifyStopProviderClose(issue, at, cleanup)).toBe(expected);
+  });
+
+  it("owns a PostgreSQL socket aborted before connection begins", async () => {
+    const controller = new AbortController();
+    const database = new StopDatabase(
+      "postgresql://postgres@127.0.0.1:1/session_proof",
+      "not-connected",
+      controller.signal,
+      performance.now() + 1000,
+    );
+    controller.abort(new Error("fixture cancelled before connect"));
+    await expect(database.connect()).rejects.toThrow("fixture cancelled before connect");
+    await database.close();
+  });
+  it("cancels a PostgreSQL handshake and joins the connection", async () => {
+    const peers = new Set<Socket>();
+    const server = createRawServer((socket) => {
+      peers.add(socket);
+      socket.once("close", () => peers.delete(socket));
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert(address && typeof address !== "string");
+    const controller = new AbortController();
+    const database = new StopDatabase(
+      `postgresql://postgres@127.0.0.1:${address.port}/session_proof`,
+      "test",
+      controller.signal,
+      performance.now() + 1000,
+    );
+    const connection = database.connect();
+    const rejected = expect(connection).rejects.toThrow();
+    controller.abort();
+    try {
+      await rejected;
+      await database.close();
+    } finally {
+      for (const peer of peers) {
+        peer.destroy();
+      }
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+    }
+  });
+});
+
+describe("Stop benchmark independent evidence", () => {
+  it.each(["delayed", "lost"] as const)(
+    "observes a durable append with a %s RPC reply",
+    async (mode) => {
+      const reply = createDeferred<{ messageId: string }>();
+      const existing = { session_id: "session", event_id: "existing" };
+      const added = { session_id: "session", event_id: "new" };
+      const reads: StopRead<(typeof added)[]>[] = [];
+      const append = observeIndependentStopAppend({
+        sessionId: "session",
+        before: [existing],
+        read: async () => [existing, added],
+        reply: reply.promise,
+        reads,
+        signal: new AbortController().signal,
+        deadlineAt: performance.now() + 1000,
+      });
+      expect(await append.visible).toEqual([added]);
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toMatchObject({ matched: true, value: [added] });
+      expect(reads[0]!.completedAt).toBeGreaterThanOrEqual(reads[0]!.issuedAt);
+      if (mode === "lost") {
+        const failure = expect(append.correlated).rejects.toThrow("reply lost");
+        reply.reject(new Error("reply lost"));
+        await failure;
+        expect(reads[0]!.matched).toBe(true);
+      } else {
+        reply.resolve({ messageId: "new" });
+        expect(await append.correlated).toBe("new");
+      }
+    },
+  );
+
+  it.each(["wrong-reply", "wrong-session", "multiple-new"] as const)(
+    "rejects an uncorrelated append: %s",
+    async (mode) => {
+      const rows =
+        mode === "multiple-new"
+          ? [
+              { session_id: "session", event_id: "one" },
+              { session_id: "session", event_id: "two" },
+            ]
+          : [{ session_id: mode === "wrong-session" ? "other" : "session", event_id: "one" }];
+      const append = observeIndependentStopAppend({
+        sessionId: "session",
+        before: [],
+        read: async () => rows,
+        reply: Promise.resolve({ messageId: mode === "wrong-reply" ? "wrong" : "one" }),
+        reads: [],
+        signal: new AbortController().signal,
+        deadlineAt: performance.now() + 1000,
+      });
+      await expect(append.correlated).rejects.toThrow();
+    },
+  );
+
+  it("selects the latest completed waiter read, not an earlier matching one", () => {
+    const held = { issuedAt: 1, completedAt: 2, matched: true, value: ["waiter"] };
+    const gone = { issuedAt: 3, completedAt: 4, matched: false, value: [] };
+    const pending = { issuedAt: 5, completedAt: 0, matched: false };
+    expect(latestCompletedStopRead([held, gone, pending], 6)).toBe(gone);
+    const failed = { issuedAt: 5, completedAt: 6, matched: false, error: "read failed" };
+    expect(latestCompletedStopRead([held, gone, failed], 7)).toBe(failed);
+    expect(latestCompletedStopRead([held, gone], 3)).toBe(held);
+    expect(latestCompletedStopRead([pending], 6)).toBeUndefined();
+  });
+
+  it.each([
+    null,
+    {},
+    { ok: true, aborted: true, runIds: ["other"] },
+    { ok: true, aborted: true, runIds: ["run", "other"] },
+    { ok: true, aborted: true, runIds: ["run", "run"] },
+    { ok: true, aborted: false, runIds: ["other"] },
+    { ok: true, aborted: true, runIds: [] },
+  ])("does not admit an invalid target response as a refusal: %j", async (response) => {
+    expect(await observeStopReply(Promise.resolve(response), "run")).toMatchObject({
+      kind: "invalid-response",
+      ok: false,
+      receivedAt: expect.any(Number),
+    });
+  });
+
+  it.each([
+    { ok: false, aborted: true, runIds: ["run"] },
+    { aborted: true, runIds: ["run"] },
+    { ok: false, aborted: false, runIds: [] },
+    { aborted: false, runIds: [] },
+    { ok: "true", aborted: true, runIds: ["run"] },
+  ])("rejects a contradictory or missing Stop success marker: %j", async (response) => {
+    expect(await observeStopReply(Promise.resolve(response), "run")).toMatchObject({
+      kind: "invalid-response",
+      ok: false,
+      receivedAt: expect.any(Number),
+    });
+  });
+
+  it("retains bounded Stop acknowledgment evidence without foreign payloads", async () => {
+    for (const [payload, kind, ids] of [
+      [{ ok: true, aborted: true, runIds: ["run"] }, "positive", ["run"]],
+      [{ ok: true, aborted: false, runIds: [] }, "negative", []],
+      [
+        { ok: true, aborted: true, runIds: ["run", "foreign", "run"] },
+        "invalid-response",
+        ["run", null],
+      ],
+    ] as const) {
+      const reply = await observeStopReply(
+        Promise.resolve({ ...payload, privateText: "omit-me" }),
+        "run",
+      );
+      expect(reply).toMatchObject({
+        kind,
+        received: {
+          ok: true,
+          aborted: payload.aborted,
+          runIdCount: payload.runIds.length,
+          runIds: ids,
+        },
+      });
+      expect(JSON.stringify(reply)).not.toMatch(/foreign|omit-me/);
+    }
+    const dropped = await observeStopReply(Promise.reject(new Error("disconnected")), "run");
+    expect(dropped).not.toHaveProperty("received");
+  });
+
+  const readyWarmup = () => ({
+    failures: [],
+    cleanupFailures: [],
+    reply: { kind: "positive" as const, ok: true, settledAt: 1, receivedAt: 1 },
+    postgres: { coverage: { complete: true } },
+    host: { coverage: { complete: true } },
+    timestamps: { releaseScheduled: 1000, releaseIssued: 1001, releaseCompleted: 1002 },
+  });
+  it("admits a fully attributed successful warmup", () => {
+    expect(() => assertStopWarmupEvidence(readyWarmup())).not.toThrow();
+  });
+  it.each([
+    { postgres: undefined },
+    { postgres: { coverage: { complete: false } } },
+    { host: undefined },
+    { host: { coverage: { complete: false } } },
+    { failures: ["setup failure"] },
+    { cleanupFailures: ["cleanup failure"] },
+    { reply: { kind: "invalid-response" as const, ok: false, settledAt: 1 } },
+  ])("blocks the measured dispatch after an inadequate warmup: %j", (change) => {
+    const measured = vi.fn();
+    const continueRun = () => {
+      assertStopWarmupEvidence({ ...readyWarmup(), ...change });
+      measured();
+    };
+    expect(continueRun).toThrow();
+    expect(measured).not.toHaveBeenCalled();
+  });
+
+  it.each(["schema-identity", "target-row", "statistics-snapshot"])(
+    "retains partial SQL evidence after %s fails during setup",
+    async (operation) => {
+      const initial = new Error("original setup failure");
+      const queries: StopQueryRecord[] = [];
+      const record = vi.fn();
+      await expect(
+        withStopQueryEvidence({
+          begin: 1,
+          sources: [{ queries }],
+          record,
+          run: async () => {
+            queries.push({
+              connection: "observer",
+              operation: "previous",
+              issuedAt: 1,
+              completedAt: 2,
+              outcome: "ok",
+              cleanup: false,
+            });
+            try {
+              queries.push({
+                connection: "observer",
+                operation,
+                issuedAt: 3,
+                completedAt: 4,
+                outcome: "error",
+                cleanup: false,
+              });
+              throw initial;
+            } finally {
+              queries.push({
+                connection: "holder",
+                operation: "cleanup",
+                issuedAt: 5,
+                completedAt: 6,
+                outcome: "ok",
+                cleanup: true,
+              });
+            }
+          },
+        }),
+      ).rejects.toBe(initial);
+      expect(record).toHaveBeenCalledExactlyOnceWith({
+        queryRecords: queries,
+        queryScope: { begin: 1, end: expect.any(Number), description: expect.any(String) },
+      });
+    },
+  );
+});
+
+it("keeps issued target polling bounded and alive after a lost injection reply", async () => {
+  const invocation = new AbortController();
+  const group = new StopObservationGroup(invocation.signal);
+  const lost = createDeferred();
+  const target = createDeferred();
+  const reads: StopRead<boolean>[] = [];
+  const injection = group.start("inject", () => lost.promise, { cancelPeersOnFailure: false });
+  const observed = group.start("durable-terminal", () =>
+    pollStopEvidence({
+      read: async () => {
+        await target.promise;
+        return true;
+      },
+      accepts: Boolean,
+      reads,
+      signal: group.signal,
+      deadlineAt: performance.now() + 1000,
+    }),
+  );
+  lost.reject(new Error("injection reply lost"));
+  try {
+    await expect(injection).rejects.toThrow("injection reply lost");
+    expect(group.signal.aborted).toBe(false);
+  } finally {
+    target.resolve();
+    await group.settle();
+  }
+  await expect(observed).resolves.toBe(true);
+  expect(reads).toHaveLength(1);
+  expect(reads[0]?.matched).toBe(true);
+  expect(group.failures).toEqual([{ operation: "inject", error: "Error: injection reply lost" }]);
+  invocation.abort();
+  expect(group.signal.aborted).toBe(true);
+});
+
+it.each([
+  [undefined, 1000, 1000],
+  [1000, undefined, 1000],
+  [1000, 1000, undefined],
+  [Number.NaN, 1000, 1000],
+  [1000, Infinity, 1000],
+  [1000, 1000, Number.NaN],
+  [1000, 1251, 1252],
+  [1000, 749, 750],
+  [1000, 1000, 1251],
+  [1000, 1000, 999],
+])(
+  "does not dispatch after invalid warmup release bounds %j",
+  (releaseScheduled, releaseIssued, releaseCompleted) => {
+    const dispatch = vi.fn();
+    expect(() => {
+      assertStopWarmupEvidence({
+        failures: [],
+        cleanupFailures: [],
+        reply: { kind: "positive", ok: true, settledAt: 900 },
+        postgres: { coverage: { complete: true } },
+        host: { coverage: { complete: true } },
+        timestamps: { releaseScheduled, releaseIssued, releaseCompleted },
+      });
+      dispatch();
+    }).toThrow();
+    expect(dispatch).not.toHaveBeenCalled();
+  },
+);
+it.each([
+  [-250, 0],
+  [250, 250],
+  [0, 250],
+  [0, 0],
+])("admits inclusive warmup release bounds %j", (issueDelay, ackDelay) => {
+  expect(() =>
+    assertStopWarmupEvidence({
+      failures: [],
+      cleanupFailures: [],
+      reply: { kind: "positive", ok: true, settledAt: 900 },
+      postgres: { coverage: { complete: true } },
+      host: { coverage: { complete: true } },
+      timestamps: {
+        releaseScheduled: 1000,
+        releaseIssued: 1000 + issueDelay,
+        releaseCompleted: 1000 + issueDelay + ackDelay,
+      },
+    }),
+  ).not.toThrow();
+});
+
+it.each([false, true])(
+  "unwinds partially started Stop profiles before replying (cleanup failure: %s)",
+  async (cleanupFails) => {
+    await withTempDir("stop-profile-start-", async (directory) => {
+      const release = createDeferred();
+      using workerStart = vi
+        .spyOn(GatewayBenchWorkerProfiler.prototype, "start")
+        .mockRejectedValue(new Error("worker start refusal"));
+      using workerStop = vi
+        .spyOn(GatewayBenchWorkerProfiler.prototype, "stop")
+        .mockImplementation(async () => {
+          await release.promise;
+          if (cleanupFails) {
+            throw new Error("worker cleanup failure");
+          }
+        });
+      using connected = vi.spyOn(Session.prototype, "connect");
+      using posted = vi.spyOn(Session.prototype, "post");
+      using disconnected = vi.spyOn(Session.prototype, "disconnect");
+      const observer = createStopCpuProfileObserver(directory);
+      const replyPath = path.join(directory, `${process.pid}.profile-reply.json`);
+      await writeFile(
+        path.join(directory, `${process.pid}.profile-request.json`),
+        JSON.stringify({ sequence: 1, action: "start" }),
+      );
+      let done = false;
+      const poll = observer.poll().finally(() => {
+        done = true;
+      });
+      try {
+        await expect.poll(() => workerStop.mock.calls.length > 0 || done).toBe(true);
+        expect(workerStart).toHaveBeenCalledTimes(1);
+        expect(workerStop).toHaveBeenCalledTimes(1);
+        expect(done).toBe(false);
+        await expect(readFile(replyPath)).rejects.toMatchObject({ code: "ENOENT" });
+        release.resolve();
+        await poll;
+        const reply = JSON.parse(await readFile(replyPath, "utf8"));
+        expect(reply).toMatchObject({ ok: false, sequence: 1 });
+        expect(reply.error).toContain("worker start refusal");
+        if (cleanupFails) {
+          expect(reply.error).toContain("worker cleanup failure");
+        }
+        expect(
+          posted.mock.calls.filter(
+            ([method]: readonly [string, ...unknown[]]) => method === "Profiler.stop",
+          ),
+        ).toHaveLength(1);
+        expect(disconnected).toHaveBeenCalledTimes(1);
+      } finally {
+        release.resolve();
+        await poll;
+        for (const session of connected.mock.contexts) {
+          assert(session instanceof Session);
+          if (!disconnected.mock.contexts.includes(session)) {
+            await session.post("Profiler.stop").catch(() => {});
+            session.disconnect();
+          }
+        }
+      }
+
+      await writeFile(
+        path.join(directory, `${process.pid}.profile-request.json`),
+        JSON.stringify({ sequence: 2, action: "stop" }),
+      );
+      await observer.poll();
+      expect(JSON.parse(await readFile(replyPath, "utf8"))).toMatchObject({
+        ok: false,
+        error: "CPU profile has not started",
+      });
+      expect(
+        posted.mock.calls.filter(
+          ([method]: readonly [string, ...unknown[]]) => method === "Profiler.stop",
+        ),
+      ).toHaveLength(1);
+    });
+  },
+);
+
+it("admits warmup from the release helper's completed acknowledgment", async () => {
+  const timestamps: Record<string, number> = { releaseScheduled: performance.now() };
+  const release = vi.fn(async () => {});
+  await releaseStopLock({
+    scheduledAt: timestamps.releaseScheduled!,
+    signal: new AbortController().signal,
+    timestamps,
+    holder: testReleaseHolder(release),
+  });
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(() =>
+    assertStopWarmupEvidence({
+      failures: [],
+      cleanupFailures: [],
+      reply: { kind: "positive", ok: true, settledAt: 1 },
+      postgres: { coverage: { complete: true } },
+      host: { coverage: { complete: true } },
+      timestamps,
+    }),
+  ).not.toThrow();
+  expect(timestamps.releaseCompleted).toBeGreaterThanOrEqual(timestamps.releaseIssued!);
+});
+
+it.each([false, true])(
+  "joins profile stop before replying (main failure: %s)",
+  async (mainFails) => {
+    await withTempDir("stop-profile-settlement-", async (directory) => {
+      const release = createDeferred();
+      using workerStart = vi
+        .spyOn(GatewayBenchWorkerProfiler.prototype, "start")
+        .mockResolvedValue();
+      using workerStop = vi
+        .spyOn(GatewayBenchWorkerProfiler.prototype, "stop")
+        .mockImplementation(async () => {
+          await release.promise;
+          throw new Error("worker stop failure");
+        });
+      using connected = vi.spyOn(Session.prototype, "connect");
+      using disconnected = vi.spyOn(Session.prototype, "disconnect");
+      const observer = createStopCpuProfileObserver(directory);
+      const requestPath = path.join(directory, `${process.pid}.profile-request.json`);
+      const replyPath = path.join(directory, `${process.pid}.profile-reply.json`);
+      await writeFile(requestPath, JSON.stringify({ sequence: 1, action: "start" }));
+      await observer.poll();
+      expect(JSON.parse(await readFile(replyPath, "utf8"))).toMatchObject({
+        sequence: 1,
+        ok: true,
+      });
+      expect(workerStart).toHaveBeenCalledTimes(1);
+      const session = connected.mock.contexts[0];
+      assert(session instanceof Session);
+      if (mainFails) {
+        session.disconnect();
+      }
+      const beforeDisconnects = disconnected.mock.calls.length;
+      await writeFile(requestPath, JSON.stringify({ sequence: 2, action: "stop" }));
+      let done = false;
+      const poll = observer.poll().finally(() => {
+        done = true;
+      });
+      try {
+        await expect.poll(() => workerStop.mock.calls.length).toBe(1);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(done).toBe(false);
+        expect(JSON.parse(await readFile(replyPath, "utf8"))).toMatchObject({ sequence: 1 });
+        expect(disconnected).toHaveBeenCalledTimes(beforeDisconnects);
+        release.resolve();
+        await poll;
+        const reply = JSON.parse(await readFile(replyPath, "utf8"));
+        expect(reply).toMatchObject({ sequence: 2, ok: false });
+        expect(reply.error).toContain("worker stop failure");
+        if (mainFails) {
+          expect(reply.error).toMatch(/not connected/i);
+        }
+        expect(disconnected).toHaveBeenCalledTimes(beforeDisconnects + 1);
+      } finally {
+        release.resolve();
+        await poll;
+        if (!disconnected.mock.contexts.includes(session)) {
+          await session.post("Profiler.stop").catch(() => {});
+          session.disconnect();
+        }
+      }
+    });
+  },
+);
+
+function syntheticInspectorWorkers(
+  workers: readonly {
+    id: number;
+    title: string;
+    late?: boolean;
+    startError?: string;
+    stopError?: string;
+    beforeStop?: () => Promise<void>;
+  }[],
+) {
+  const post: unknown = Reflect.get(Session.prototype, "post");
+  assert(typeof post === "function");
+  return vi.spyOn(Session.prototype, "post").mockImplementation(function (
+    this: Session,
+    method: string,
+    ...args: unknown[]
+  ) {
+    if (method === "NodeWorker.enable") {
+      for (const worker of workers) {
+        if (worker.late) {
+          continue;
+        }
+        this.emit("NodeWorker.attachedToWorker", {
+          params: {
+            sessionId: String(worker.id),
+            workerInfo: { workerId: String(worker.id), title: worker.title },
+          },
+        });
+      }
+      return Promise.resolve({});
+    }
+    if (method === "NodeWorker.sendMessageToWorker") {
+      const frame = args[0] as { sessionId: string; message: string };
+      const message = JSON.parse(frame.message) as { method: string; id: number };
+      const worker = workers.find((item) => String(item.id) === frame.sessionId);
+      assert(worker);
+      const stopping =
+        message.method === "Profiler.stop" || message.method === "HeapProfiler.stopSampling";
+      const starting =
+        message.method === "Profiler.start" || message.method === "HeapProfiler.startSampling";
+      const error = stopping ? worker.stopError : starting ? worker.startError : undefined;
+      const result = stopping ? { profile: { nodes: [{ id: 1 }], samples: [] } } : {};
+      const reply = () => {
+        this.emit("NodeWorker.receivedMessageFromWorker", {
+          params: {
+            sessionId: frame.sessionId,
+            message: JSON.stringify(
+              error ? { id: message.id, error: { message: error } } : { id: message.id, result },
+            ),
+          },
+        });
+        return {};
+      };
+      return stopping && worker.beforeStop
+        ? worker.beforeStop().then(reply)
+        : Promise.resolve(reply());
+    }
+    return Reflect.apply(post, this, [method, ...args]);
+  });
+}
+
+async function withStopProfileCommands(
+  directory: string,
+  run: (
+    send: (action: "start" | "stop", sequence: number) => Promise<{ ok: boolean; error?: string }>,
+  ) => Promise<void>,
+) {
+  const obs = createStopCpuProfileObserver(directory);
+  const name = path.join(directory, `${process.pid}.profile-`);
+  await run(async (action, sequence) => {
+    await writeFile(name + "request.json", JSON.stringify({ action, sequence }));
+    await obs.poll();
+    return JSON.parse(await readFile(name + "reply.json", "utf8"));
+  });
+}
+
+it.each([false, true])(
+  "retains all manifest worker failures in the Stop reply (main failed: %s)",
+  async (mainFails) => {
+    await withTempDir("stop-profile-manifest-", async (directory) => {
+      using workerTransport = syntheticInspectorWorkers([
+        { id: 13, title: "[worker 13] fixture", stopError: "synthetic worker recording failed" },
+        { id: 27, title: "[worker 27] fixture", stopError: "synthetic artifact write failed" },
+      ]);
+      using connected = vi.spyOn(Session.prototype, "connect");
+      await withStopProfileCommands(directory, async (send) => {
+        expect(await send("start", 1)).toMatchObject({ ok: true });
+        expect(workerTransport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        const session = connected.mock.contexts[0];
+        assert(session instanceof Session);
+        try {
+          if (mainFails) {
+            session.disconnect();
+          }
+          const reply = await send("stop", 2);
+          const manifest = JSON.parse(
+            await readFile(path.join(directory, `${process.pid}.cpu.workers.json`), "utf8"),
+          );
+          expect(manifest.workers).toMatchObject([
+            { threadId: 13, error: "synthetic worker recording failed" },
+            { threadId: 27, error: "synthetic artifact write failed" },
+          ]);
+          expect(reply.ok).toBe(false);
+          if (mainFails) {
+            expect(reply.error).toMatch(/not connected/i);
+          }
+          expect(reply.error).toMatch(/13.*synthetic worker recording failed/);
+          expect(reply.error).toMatch(/27.*synthetic artifact write failed/);
+        } finally {
+          session.disconnect();
+        }
+      });
+    });
+  },
+);
+
+it("rejects a partial worker profile start before acknowledging capture", async () => {
+  await withTempDir("stop-profile-partial-", async (directory) => {
+    using workerTransport = syntheticInspectorWorkers([{ id: 91, title: "unidentified worker" }]);
+    await withStopProfileCommands(directory, async (send) => {
+      const started = await send("start", 1);
+      try {
+        expect(workerTransport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        expect(started.ok).toBe(false);
+        expect(started.error).toMatch(/native thread identity is unavailable/);
+      } finally {
+        if (started.ok) {
+          await send("stop", 2);
+        }
+      }
+    });
+  });
+});
+
+it.each(["cpu", "heap"] as const)(
+  "keeps ordinary %s startup best effort and captures a late worker",
+  async (kind) => {
+    await withTempDir("ordinary-worker-profile-", async (directory) => {
+      using transport = syntheticInspectorWorkers([
+        { id: 41, title: "[worker 41] initial", startError: "synthetic initial sampling refusal" },
+        { id: 42, title: "[worker 42] initial" },
+        { id: 43, title: "[worker 43] late", late: true },
+      ]);
+      const inspector = new Session();
+      const workers = new GatewayBenchWorkerProfiler(inspector);
+      const destination = path.join(directory, "ordinary");
+      inspector.connect();
+      try {
+        await expect(
+          workers.start(kind, destination, kind === "heap" ? { samplingIntervalBytes: 8192 } : {}),
+        ).resolves.toBeUndefined();
+        expect(transport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        inspector.emit("NodeWorker.attachedToWorker", {
+          params: { sessionId: "43", workerInfo: { workerId: "43", title: "[worker 43] late" } },
+        });
+        await workers.stop(kind);
+        const manifest = JSON.parse(await readFile(destination + ".workers.json", "utf8"));
+        expect(manifest).toMatchObject({
+          kind,
+          workers: [
+            { threadId: 41, error: "synthetic initial sampling refusal" },
+            { threadId: 42, completed: true },
+            { threadId: 43, completed: true },
+          ],
+        });
+        if (kind === "heap") {
+          expect(manifest.samplingIntervalBytes).toBe(8192);
+        }
+        for (const recording of manifest.workers.slice(1)) {
+          expect(JSON.parse(await readFile(recording.profilePath, "utf8")).nodes).toHaveLength(1);
+        }
+      } finally {
+        await workers.stop(kind);
+        inspector.disconnect();
+      }
+    });
+  },
+);
+
+it("joins a healthy worker before reporting another worker's startup refusal", async () => {
+  await withTempDir("partial-worker-profile-cleanup-", async (directory) => {
+    const release = createDeferred();
+    let stopping = false;
+    using transport = syntheticInspectorWorkers([
+      { id: 51, title: "[worker 51] fixture", startError: "synthetic startup refusal" },
+      {
+        id: 52,
+        title: "[worker 52] fixture",
+        beforeStop: async () => {
+          stopping = true;
+          await release.promise;
+        },
+        stopError: "synthetic cleanup refusal",
+      },
+    ]);
+    using disconnected = vi.spyOn(Session.prototype, "disconnect");
+    await withStopProfileCommands(directory, async (send) => {
+      let replied = false;
+      const start = send("start", 1).finally(() => {
+        replied = true;
+      });
+      try {
+        await expect.poll(() => stopping || replied).toBe(true);
+        expect(stopping).toBe(true);
+        expect(replied).toBe(false);
+        expect(disconnected).not.toHaveBeenCalled();
+        expect(transport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        await expect(
+          readFile(path.join(directory, `${process.pid}.profile-reply.json`)),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        release.resolve();
+        const outcome = await start;
+        if (outcome.ok) {
+          await send("stop", 2);
+        }
+      }
+      const result = await start;
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/51.*synthetic startup refusal/);
+      expect(result.error).toMatch(/52.*synthetic cleanup refusal/);
+      expect(disconnected).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+it("rejects issue-to-issue polling gaps even with dense completion times", () => {
+  const reads = [
+    { issuedAt: 0, completedAt: 90, matched: false },
+    ...[110, 130, 150, 170, 190].map((issuedAt) => ({
+      issuedAt,
+      completedAt: issuedAt + 1,
+      matched: false,
+    })),
+    { issuedAt: 210, completedAt: 211, matched: true },
+  ];
+  expect(stopReadCoverage(reads, 0, 195)).toMatchObject({
+    baselineCoverage: "indeterminate",
+    maximumIssueGapMs: 110,
+    maximumPollGapMs: 90,
+  });
+});
+
+it.each([
+  { reads: [{ issuedAt: 1539, completedAt: 1540, matched: true }], expected: { L: 0, U: 40 } },
+  {
+    reads: [
+      { issuedAt: 1510, completedAt: 1512, matched: false },
+      { issuedAt: 1520, completedAt: 1522, matched: true },
+    ],
+    expected: { L: 10, U: 22 },
+  },
+])(
+  "exports Stop-relative bounds while retaining absolute reads: $expected",
+  ({ reads, expected }) => {
+    expect(stopReadCoverage(reads, 1500, 1750)).toMatchObject({
+      stopRelativeCommitBounds: expected,
+      commitObservationBounds: { after: expected.L + 1500, by: expected.U + 1500 },
+    });
+  },
+);

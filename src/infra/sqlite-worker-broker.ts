@@ -56,6 +56,7 @@ import {
   type SqliteWorkerStore,
 } from "./sqlite-worker-contract.js";
 import { readSqliteDatabaseAdmissionDeadline } from "./sqlite-worker-database-admission-relay.js";
+import { isSqliteWorkerError, OptionalSessionPeerCapacityError } from "./sqlite-worker-error.js";
 import { SqliteWorkerInputAdmission } from "./sqlite-worker-input-admission.js";
 import type { SqliteWorkerAdmissionFactory } from "./sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "./sqlite-worker-operation-settlement.js";
@@ -132,6 +133,13 @@ export class SqliteWorkerBroker {
     if (this.draining) {
       return Promise.reject(new SqliteWorkerError("SQLite worker host is closing", "closed"));
     }
+    if (custody.sessionPeerOf && this.clients.size >= MAX_STORES) {
+      return Promise.reject(
+        OptionalSessionPeerCapacityError.beforeOpenDispatch(
+          "Optional writer has no free store client before open dispatch",
+        ),
+      );
+    }
     const client = {};
     let reserved: boolean;
     let snapshot: PreparedSqliteWorkerOpen;
@@ -147,9 +155,10 @@ export class SqliteWorkerBroker {
       this.clients.delete(client);
       return Promise.reject(toErrorObject(error, "SQLite worker input could not be serialized"));
     }
-    const reusable = reserved
-      ? findReusableSqliteWorkerClient(this.stores.values(), snapshot.databasePath)
-      : undefined;
+    const reusable =
+      reserved && !custody.sessionPeerOf
+        ? findReusableSqliteWorkerClient(this.stores.values(), snapshot.databasePath)
+        : undefined;
     let preparation: Awaited<ReturnType<typeof prepareSqliteWorkerDatabaseAdmission>> | undefined;
     return this.inputAdmission
       .open(
@@ -174,6 +183,12 @@ export class SqliteWorkerBroker {
           preparation = await prepareSqliteWorkerDatabaseAdmission(snapshot);
           return { readIdentities: new Map([[snapshot.databasePath, preparation.identity]]) };
         },
+        custody.sessionPeerOf
+          ? () =>
+              OptionalSessionPeerCapacityError.beforeOpenDispatch(
+                "Optional writer has no open input capacity before dispatch",
+              )
+          : undefined,
       )
       .catch((error: unknown) => {
         this.clients.delete(client);
@@ -201,6 +216,25 @@ export class SqliteWorkerBroker {
       ? preparation
       : await prepareSqliteWorkerDatabaseAdmission(options);
     options.assertCurrent?.();
+    const parent = options.sessionPeerOf && this.stores.get(options.sessionPeerOf);
+    const assertParent = () => {
+      if (
+        options.sessionPeerOf &&
+        (!parent ||
+          parent.sealed ||
+          !parent.isAvailable() ||
+          !options.existingOnly ||
+          parent.actor.sessionPeerKey ||
+          this.actors.get(key) !== parent.actor ||
+          parent.actor.identity.key !== identity.key ||
+          parent.actor.identity.birthtime !== identity.birthtime ||
+          !parent.actor.pathReferences.has(databasePath))
+      ) {
+        throw new SqliteWorkerError("Session writer peer lost its primary store", "closed");
+      }
+    };
+    assertParent();
+    const mapKey = parent ? `session-peer:${parent.actor.id}:${key}` : key;
     if (reusable && this.actors.get(key) !== reusable.actor) {
       return undefined;
     }
@@ -227,7 +261,7 @@ export class SqliteWorkerBroker {
     const { modulePath, moduleUrl } = await resolveSqliteWorkerModuleUrl(options.moduleUrl);
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
-    let actor = this.actors.get(key);
+    let actor = this.actors.get(mapKey);
     if (reusable && (actor !== reusable.actor || reusable.sealed || !reusable.isAvailable())) {
       return undefined;
     }
@@ -235,6 +269,7 @@ export class SqliteWorkerBroker {
       await waitForSqliteOpen(this.lifecycle.retireActor(actor), options.signal);
       return this.openAdmitted(options, client);
     }
+    let localByteRefusal: Error | undefined;
     let resumeScheduledMaintenance: (() => void) | undefined;
     if (actor?.retirementRequested || actor?.cleanupState === "pending") {
       const pending = actor.retirementRequested ? actor.retirement : actor.closing;
@@ -257,15 +292,32 @@ export class SqliteWorkerBroker {
       actor.references += 1;
       resumeScheduledMaintenance = suspendSqliteWorkerScheduledMaintenance(actor, maintenanceScope);
     } else {
-      const slot = await this.lifecycle.acquireSlot(
-        options,
-        { maxWorkers: this.maxWorkers, maxStores: MAX_STORES },
-        (replySlot) => this.createReplyOwner(replySlot),
-      );
+      let slot: Slot;
+      try {
+        slot = await this.lifecycle.acquireSlot(
+          options,
+          { maxWorkers: this.maxWorkers, maxStores: MAX_STORES },
+          (replySlot) => this.createReplyOwner(replySlot),
+          parent?.actor.slot,
+        );
+      } catch (error) {
+        if (!parent || !isSqliteWorkerError(error, "overloaded")) {
+          throw error;
+        }
+        options.signal?.throwIfAborted();
+        options.assertCurrent?.();
+        assertStateAccess();
+        assertParent();
+        throw OptionalSessionPeerCapacityError.beforeOpenDispatch(
+          "Optional writer has no capacity before open dispatch",
+          { cause: error },
+        );
+      }
       try {
         options.assertCurrent?.();
         options.signal?.throwIfAborted();
-        if (this.actors.has(key)) {
+        assertParent();
+        if (this.actors.has(mapKey)) {
           throw new SqliteWorkerError(
             "SQLite database owner was admitted while acquiring a worker; retry open",
             "overloaded",
@@ -281,6 +333,7 @@ export class SqliteWorkerBroker {
         nativeStopped: nativeStopped.promise,
         markNativeStopped: nativeStopped.resolve,
         id: ++this.nextActor,
+        sessionPeerKey: parent ? mapKey : undefined,
         key,
         identity,
         pathReferences: new Map([...admittedPaths].map((pathname) => [pathname, 1])),
@@ -297,7 +350,7 @@ export class SqliteWorkerBroker {
         stateContext: options.stateContext,
         stateDatabasePath: options.stateDatabasePath,
       };
-      this.actors.set(key, actor);
+      this.actors.set(mapKey, actor);
       resumeScheduledMaintenance = suspendSqliteWorkerScheduledMaintenance(actor, maintenanceScope);
       slot.actors.add(actor);
       slot.pendingOpens -= 1;
@@ -325,6 +378,11 @@ export class SqliteWorkerBroker {
         sqliteWorkerRequestBytes(input, options.stateContext, options.preparation),
         {
           dispatchState: opening.openDispatch,
+          onOpenByteRefusal: parent
+            ? (reason) => {
+                localByteRefusal = reason;
+              }
+            : undefined,
           signal: options.signal,
           assertCurrent: options.assertCurrent,
           maintenanceScope: options.maintenanceScope,
@@ -338,10 +396,13 @@ export class SqliteWorkerBroker {
           opening.createdIdentity ?? identity,
           (id) => {
             const existing = this.actors.get(id);
-            return existing !== undefined && existing !== opening;
+            return parent
+              ? existing !== parent.actor || this.actors.get(mapKey) !== opening
+              : existing !== undefined && existing !== opening;
           },
         );
         opening.identity = opening.createdIdentity ?? physical;
+        assertParent();
         if (physical.key !== key) {
           this.actors.delete(key);
           opening.key = physical.key;
@@ -370,7 +431,36 @@ export class SqliteWorkerBroker {
       }
     } catch (error) {
       resumeScheduledMaintenance?.();
-      return this.lifecycle.rejectActorAdmission(actor, error, options.maintenanceScope);
+      const rejection = this.lifecycle.rejectActorAdmission(actor, error, options.maintenanceScope);
+      if (!parent || !localByteRefusal || error !== localByteRefusal) {
+        return rejection;
+      }
+      try {
+        return await rejection;
+      } catch (settled) {
+        if (
+          settled !== localByteRefusal ||
+          actor.openDispatch.custody.postAttempted ||
+          actor.initialized ||
+          !this.lifecycle.unpostedSlotSettled(actor.slot) ||
+          actor.cleanupState !== "complete" ||
+          !actor.backendClosed ||
+          actor.references !== 0 ||
+          actor.slot.actors.has(actor) ||
+          this.actors.get(mapKey) === actor
+        ) {
+          throw settled;
+        }
+        await actor.nativeStopped;
+        options.signal?.throwIfAborted();
+        options.assertCurrent?.();
+        assertStateAccess();
+        assertParent();
+        throw OptionalSessionPeerCapacityError.afterJoinedUnpostedOpen(
+          localByteRefusal,
+          actor.nativeStopped,
+        );
+      }
     }
     return this.bindClient<Operations>(owned, client, {
       releasePaths: retainSqliteWorkerAdmissionPathReferences(owned, admittedPaths),
@@ -427,6 +517,34 @@ export class SqliteWorkerBroker {
       },
       assertCurrent,
       createAdmission,
+    );
+  }
+
+  canOpenSessionPeer(store: object): boolean {
+    const primary = this.stores.get(store);
+    if (
+      this.draining ||
+      !primary?.isAvailable() ||
+      primary.sealed ||
+      this.clients.size >= MAX_STORES
+    ) {
+      return false;
+    }
+    if (!this.explicitSqliteCloseReleasesNativeResources) {
+      return this.slots.size < MAX_STORES;
+    }
+    const pool = [...this.slots].filter((slot) => slot.carrierClass === undefined);
+    return (
+      pool.length < this.maxWorkers ||
+      pool.some(
+        (slot) =>
+          slot !== primary.actor.slot &&
+          !slot.current &&
+          !slot.pendingOpens &&
+          !slot.custody.retired &&
+          !slot.failed &&
+          slot.runtimeGeneration === primary.actor.slot.runtimeGeneration,
+      )
     );
   }
 
@@ -504,7 +622,11 @@ export class SqliteWorkerBroker {
         this.bytes + this.inputAdmission.retainedBytes + reservedBytes >
           SQLITE_WORKER_MAX_QUEUED_BYTES)
     ) {
-      return reject(new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded"));
+      const error = new SqliteWorkerError("SQLite worker queue capacity reached", "overloaded");
+      if (body.type === "open") {
+        options.onOpenByteRefusal?.(error);
+      }
+      return reject(error);
     }
     if (
       body.type !== "close" &&

@@ -549,11 +549,6 @@ export function runSqliteImmediateTransactionSync<T>(
 export function runSqliteSingleStatementSync<T>(
   db: DatabaseSync | PostgresSqlConnection,
   statement: () => T,
-): T;
-export function runSqliteSingleStatementSync<T>(db: DatabaseSync, statement: () => T): T;
-export function runSqliteSingleStatementSync<T>(
-  db: DatabaseSync | PostgresSqlConnection,
-  statement: () => T,
 ): T {
   if (isPostgresSqlConnection(db)) {
     return db.runTransaction(statement);

@@ -750,11 +750,48 @@ Session-state history pruning compares sequence watermarks as integers on both
 engines. PostgreSQL batches explicitly cast bound watermark values to `bigint`;
 this does not change the schema or the existing history retention limits.
 
-Writers use `READ COMMITTED` and a transaction-scoped advisory lock derived from
-the store identity. Every PostgreSQL write, including a single statement, uses
-the adapter's `runTransaction` so it retains that lock and publishes its write
-token. A single-statement read may use autocommit; multi-statement snapshot reads
-use `REPEATABLE READ READ ONLY`. OpenClaw uses the server's `synchronous_commit`
+Top-level managed write transactions use `READ COMMITTED` and a transaction-scoped advisory
+lock derived from the store identity. Transactions take the exclusive lock by default. Explicitly
+opted-in non-credential machine-state writes, config-health patches and scheduled
+batched lease renewals take its shared form, so independent atomic writes can overlap. PostgreSQL still locks conflicting rows.
+Read-modify-write work, source fences, and maintenance retain exclusive store
+coordination unless the operation is explicitly session-scoped. Eligible transcript
+appends, exact-run cancellation saves, and trajectory appends coordinate one session:
+writes to that session remain ordered, while unrelated sessions can overlap. That
+narrower exclusion does not protect a predicate spanning sessions. Cross-session
+work and maintenance retain the exclusive store lock; a pending exclusive lock can
+also hold up later shared-lock writers.
+
+The generic single-statement helper and managed `singleStatement: true` calls
+remain exclusive. Managed state callers must explicitly select
+`singleStatement: "concurrent"` to opt in; bounded audit pruning, signed-feed
+monotonicity and credential writes retain their existing transaction modes.
+Heartbeat activation, explicit renewal, and process-identity repair use the
+existing exclusive path. Process-bound leases are not permanently exclusive:
+once their identity is known or repaired, scheduled renewals may join the shared
+batch. The single-statement opt-in is only for atomic mutations whose correctness
+does not depend on a preceding read or a cross-row predicate. Concurrent statement
+callbacks cannot contain nested transactions. A concurrent statement inside an
+existing exclusive transaction retains that outer transaction's protection.
+
+Managed writes enter the adapter's `runTransaction`, directly or through a
+managed helper. PostgreSQL releases the transaction-scoped advisory lock when
+the database transaction ends. Committed write-token publication follows the
+commit reply, so acquiring that advisory lock does not establish that token
+publication has finished. Nested operations inherit their outer transaction;
+raw `BEGIN` does not acquire managed store coordination. Raw SQL APIs such as `exec()` or `prepare(...).run()` on an idle connection can
+autocommit without that lock. Writers that need maintenance or source-fence
+exclusion must enter a managed transaction.
+
+Scheduled PostgreSQL lease renewal locks the matching owner rows in key order
+before checking their expiry and updating the batch. This shared transaction
+uses a locking read followed by one update; a lease that expires during a store
+or row-lock wait is not revived. SQLite retains its one-statement renewal path.
+
+This does not remove application worker queues or permit multiple Gateway
+owners. A single-statement read may use
+autocommit; multi-statement snapshot reads use `REPEATABLE READ READ ONLY`.
+OpenClaw uses the server's `synchronous_commit`
 setting. PostgreSQL's default `on` makes acknowledged commits durable across
 PostgreSQL or operating-system crashes. For SQLite WAL `synchronous=NORMAL`-like
 throughput, operators can opt in with

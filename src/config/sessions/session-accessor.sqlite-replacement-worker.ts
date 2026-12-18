@@ -23,7 +23,10 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import {
+  hasOpenClawAgentExclusiveWriteAdmission,
+  runOpenClawAgentWorkerWrite,
+} from "../../state/openclaw-agent-write-admission.js";
 import type { captureNativeSessionWorkerDeletion } from "./session-accessor.sqlite-deletion.js";
 import {
   retainSessionEntryWorkerPublication,
@@ -87,6 +90,7 @@ export async function withSessionEntryWorker<T>(
   concurrentBoardReads?: "transcript-only",
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
+  sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -148,6 +152,7 @@ export async function withSessionEntryWorker<T>(
     if (operationMode === "write") {
       assertAgentSessionWriteAdmission(options);
     }
+    sessionWrite?.lane?.assertCurrent();
     execution.assertCurrent();
     assertCurrent();
     preparedReadClaim?.assertCurrent();
@@ -156,6 +161,7 @@ export async function withSessionEntryWorker<T>(
   const source: AgentDatabaseRequestExecutionSource = {
     workspaceEvidence,
     readCustody,
+    sessionWrite,
     assertCurrent: assertHeld,
     createAdmission(binding) {
       assertNativeCurrent = () => binding.assertCurrent();
@@ -262,6 +268,14 @@ export async function withSessionEntryWorker<T>(
       preparation = opened.prepared;
       await preparation.prepare();
     }
+    if (
+      sessionWrite &&
+      !hasOpenClawAgentExclusiveWriteAdmission(
+        retainedExecution?.fileIdentity?.nativeLocation ?? options.path,
+      )
+    ) {
+      sessionWrite.lane = retainedExecution?.reserveSessionLane?.();
+    }
     const value =
       operationMode === "prepared-read"
         ? await runPreparedRead()
@@ -289,15 +303,20 @@ export async function withSessionEntryWorker<T>(
               };
               return withWriterReads(undefined, () => run(writingExecution, source, context));
             },
-            undefined,
+            sessionWrite?.kind === "terminal-cancellation"
+              ? { operationLabel: "session-entry-target.patch" }
+              : undefined,
             signal,
             undefined,
             undefined,
             concurrentBoardReads,
+            sessionWrite,
           );
     outcome = { ok: true, value };
   } catch (error) {
     outcome = { ok: false, error };
+  } finally {
+    sessionWrite?.lane?.release();
   }
   const cleanupErrors: unknown[] = [];
   const acquired = await captured;

@@ -88,9 +88,15 @@ export function reserveSqliteWorkerClient(
 export function findReusableSqliteWorkerClient(
   stores: Iterable<StoreClient>,
   databasePath: string,
+  sessionPeerKey?: string,
 ): StoreClient | undefined {
   for (const client of stores) {
-    if (!client.sealed && client.isAvailable() && client.actor.pathReferences.has(databasePath)) {
+    if (
+      client.actor.sessionPeerKey === sessionPeerKey &&
+      !client.sealed &&
+      client.isAvailable() &&
+      client.actor.pathReferences.has(databasePath)
+    ) {
       return client;
     }
   }

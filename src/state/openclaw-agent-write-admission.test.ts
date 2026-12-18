@@ -22,8 +22,11 @@ import { withSqliteReaderOwner } from "../infra/sqlite-reader-lifecycle.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { trackWorkerRequest } from "../infra/worker-request-diagnostics.js";
 import * as logging from "../logging/logger.js";
+import { runOutsideStoreWriterContext } from "../shared/store-writer-queue.js";
 import { createNodeEvalArgs } from "../test-utils/node-process.js";
+import { agentDatabaseWriteAdmissionState } from "./openclaw-agent-write-admission-state.js";
 import {
+  hasOpenClawAgentExclusiveWriteAdmission,
   runOpenClawAgentWorkerWrite as workerWrite,
   runOpenClawAgentBoardReadAdmission as boardRead,
   runOpenClawAgentPathWriteAdmission as pathWrite,
@@ -302,6 +305,45 @@ it("overlaps Board reads with transcript writes while retaining exclusive mutati
     releaseWriter.resolve();
     releaseRead.resolve();
     await Promise.allSettled([writer, read, mutation, following]);
+  }
+});
+
+it("orders Board reads after a reserved terminal write without serializing independent writes or snapshots", async ({
+  signal,
+}) => {
+  const { root, options, entered, release, order, record } = makeFixture();
+  const terminal = (key: string, run: () => Promise<void>) =>
+    workerWrite(options, run, undefined, signal, undefined, undefined, undefined, {
+      kind: "terminal-cancellation",
+      sessionId: key,
+      sessionKey: `agent:main:${key}`,
+      lane: { canUsePeer: true, index: undefined, acquire() {}, assertCurrent() {}, release() {} },
+    });
+  const first = terminal("first", async () => {
+    entered.resolve();
+    await release.promise;
+    order.push("terminal");
+  });
+  let ordered: Promise<void> | undefined;
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, first, "terminal write did not enter"),
+      signal,
+    );
+    await withinTest(terminal("independent", record("peer")), signal);
+    ordered = boardRead(options, record("ordered"));
+    await withinTest(boardRead(options, record("snapshot"), true), signal);
+    await withinTest(
+      write({ ...options, path: path.join(root, "other.sqlite") }, async () => {}),
+      signal,
+    );
+    expect(order).toEqual(["peer", "snapshot"]);
+    release.resolve();
+    await Promise.all([first, ordered]);
+    expect(order).toEqual(["peer", "snapshot", "terminal", "ordered"]);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, ordered]);
   }
 });
 
@@ -955,6 +997,198 @@ it.each(["ok", "error"] as const)(
       await expect(pending).rejects.toBe(result);
     } else {
       await expect(pending).resolves.toBe(result);
+    }
+  },
+);
+
+it("recognizes only the current exclusive writer without borrowing a worker", async () => {
+  const { options } = makeFixture();
+  expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(false);
+  await write(options, async () => {
+    expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(true);
+    expect(hasOpenClawAgentExclusiveWriteAdmission(options.path + ".other")).toBe(false);
+    expect(
+      runOutsideStoreWriterContext(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)),
+    ).toBe(false);
+    await workerWrite(options, async () => {
+      expect(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)).toThrow(
+        "Cannot borrow an active agent database worker reservation",
+      );
+    });
+    expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(true);
+  });
+  expect(hasOpenClawAgentExclusiveWriteAdmission(options.path)).toBe(false);
+});
+
+it("does not expand an inherited keyed read into exclusive writer authority", async () => {
+  const { options } = makeFixture();
+  await boardRead(options, async () => {
+    expect(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)).toThrow(
+      "Cannot expand an active store writer's keys",
+    );
+    expect(
+      runOutsideStoreWriterContext(() => hasOpenClawAgentExclusiveWriteAdmission(options.path)),
+    ).toBe(false);
+  });
+});
+
+it.for([
+  ["direct", "ok"],
+  ["direct", "error"],
+  ["worker", "ok"],
+  ["worker", "error"],
+] as const)("reports caller-supplied timing once for %s %s", async ([kind, outcome]) => {
+  const { options, clock } = fixture();
+  const diagnostics = channel("openclaw.agent-database.reservation");
+  const observations: unknown[] = [];
+  const observe = (value: unknown) => {
+    observations.push(value);
+  };
+  diagnostics.subscribe(observe);
+  const timing = { operationLabel: "session-entry-target.patch" };
+  const result = {};
+  const failure = new Error("synthetic supplied timing failure");
+  const run = async () => {
+    await Promise.resolve();
+    clock.now = 100;
+    if (outcome === "error") {
+      throw failure;
+    }
+    return result;
+  };
+  try {
+    const pending =
+      kind === "worker" ? workerWrite(options, run, timing) : write(options, run, false, timing);
+    if (outcome === "error") {
+      await expect(pending).rejects.toBe(failure);
+    } else {
+      await expect(pending).resolves.toBe(result);
+    }
+    expect(observations).toEqual([
+      expect.objectContaining({
+        operation: kind,
+        operationLabel: timing.operationLabel,
+        outcome,
+        reentrant: false,
+        writerExecutionMs: 100,
+      }),
+    ]);
+    expect(timing).toMatchObject({ reentrant: false, startedAt: 0, finishedAt: 100 });
+  } finally {
+    diagnostics.unsubscribe(observe);
+  }
+});
+
+it.for(["same-key", "independent", "exclusive"] as const)(
+  "attributes only a unique conflicting reservation: %s",
+  async (mode, { signal }) => {
+    const { options, clock } = fixture();
+    const releaseA = createDeferred();
+    const releaseB = createDeferred();
+    const enteredA = createDeferred();
+    const enteredB = createDeferred();
+    const diagnostics = channel("openclaw.agent-database.reservation");
+    const observations: unknown[] = [];
+    const observe = (value: unknown) => {
+      observations.push(value);
+    };
+    diagnostics.subscribe(observe);
+    const reserve = (key: string | undefined, operation: string, run: () => Promise<void>) =>
+      workerWrite(
+        options,
+        async () => {
+          const request = trackWorkerRequest("sqlite_writer", operation);
+          request.started(operation === "session.turn.commit" ? 71 : 72);
+          try {
+            await run();
+          } finally {
+            request.completed();
+          }
+        },
+        undefined,
+        signal,
+        undefined,
+        undefined,
+        undefined,
+        key
+          ? {
+              kind: "append",
+              sessionId: key,
+              sessionKey: `agent:main:${key}`,
+              lane: {
+                canUsePeer: true,
+                index: undefined,
+                acquire() {},
+                assertCurrent() {},
+                release() {},
+              },
+            }
+          : undefined,
+      );
+    const first = reserve("a", "session.turn.commit", async () => {
+      enteredA.resolve();
+      await releaseA.promise;
+    });
+    let second: Promise<void> | undefined;
+    let follow: Promise<void> | undefined;
+    try {
+      await withinTest(
+        awaitGateBeforeSettlement(enteredA.promise, first, "first writer did not enter"),
+        signal,
+      );
+      if (mode !== "independent") {
+        second = reserve("b", "trajectory.events.append", async () => {
+          enteredB.resolve();
+          await releaseB.promise;
+        });
+        await withinTest(
+          awaitGateBeforeSettlement(enteredB.promise, second, "second writer did not enter"),
+          signal,
+        );
+      }
+      clock.now = 100;
+      follow = reserve(
+        mode === "exclusive" ? undefined : "b",
+        "session.entry.patch.commit",
+        async () => {},
+      );
+      if (mode !== "independent") {
+        await expect
+          .poll(() => agentDatabaseWriteAdmissionState.queues.get(options.path)?.pending.length)
+          .toBe(1);
+        clock.now = 200;
+        releaseB.resolve();
+        if (mode === "exclusive") {
+          releaseA.resolve();
+        }
+      }
+      await withinTest(follow, signal);
+      const matching = observations.filter(
+        (value) =>
+          typeof value === "object" &&
+          value !== null &&
+          "workerOperations" in value &&
+          Array.isArray(value.workerOperations) &&
+          value.workerOperations.includes("session.entry.patch.commit"),
+      );
+      expect(matching).toHaveLength(1);
+      const observed = expectDefined(matching[0], "Expected one waiting-writer observation");
+      if (mode === "same-key") {
+        expect(observed).toMatchObject({
+          blockingWorkerOperations: ["trajectory.events.append"],
+          holderAtEnqueue: { operation: "trajectory.events.append", threadId: 72 },
+          queueWaitMs: 100,
+        });
+      } else {
+        expect(observed).not.toHaveProperty("holderAtEnqueue");
+        expect(observed).not.toHaveProperty("blockingOperation");
+        expect(observed).not.toHaveProperty("blockingWorkerOperations");
+      }
+    } finally {
+      releaseA.resolve();
+      releaseB.resolve();
+      await Promise.allSettled([first, second, follow]);
+      diagnostics.unsubscribe(observe);
     }
   },
 );

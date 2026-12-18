@@ -27,7 +27,7 @@ export const configSnapshotOperations = {
           input.updatedAtMs,
         ),
       { ...stateOptions(), database: open() },
-      { singleStatement: true },
+      { singleStatement: "concurrent" },
     ),
   "config.snapshot.upsert": (
     input: Parameters<typeof upsertConfigSnapshotAuditRecordInDatabase>[1],

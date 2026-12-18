@@ -7,6 +7,13 @@ import { expectDefined } from "../../packages/normalization-core/src/expect.ts";
 import { asFiniteNumber } from "../../packages/normalization-core/src/number-coercion.ts";
 import { readProcessCgroupV2Snapshot } from "./process-memory.mts";
 
+export class GatewayBenchResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GatewayBenchResponseError";
+  }
+}
+
 export type GatewayRpc = <T>(method: string, params: unknown, timeoutMs?: number) => Promise<T>;
 
 export type GatewayMemorySample = {

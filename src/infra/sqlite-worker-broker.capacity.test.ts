@@ -24,12 +24,14 @@ import { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
 import { createSqliteWorkerClient } from "./sqlite-worker-client.js";
 import { createSqliteWorkerClientActor } from "./sqlite-worker-client.test-support.js";
 import { SqliteWorkerError } from "./sqlite-worker-contract.js";
+import { OptionalSessionPeerCapacityError } from "./sqlite-worker-error.js";
 import {
   holdCreatedFileCallback,
   type SqliteFixtureOpenArguments as OpenArguments,
   useSqliteWorkerStoreFixture,
   readWorkerRows,
   appendWorkerRow,
+  simulateLateOptionalOpenCapacity,
 } from "./sqlite-worker-fixture.test-support.js";
 import * as workerIdentity from "./sqlite-worker-identity.js";
 import { SqliteWorkerInputAdmission } from "./sqlite-worker-input-admission.js";
@@ -586,6 +588,78 @@ it("keeps created admission published when a queued turn carries earlier absence
     creation.release();
     await openingOutcome;
     await laterOutcome;
+    await broker.close();
+  }
+});
+
+it("attests late optional byte refusal only after joining a never-posted actor", async ({
+  annotate,
+}) => {
+  const broker = new SqliteWorkerBroker();
+  const opts = {
+    moduleUrl: new URL("./sqlite-worker-store.test-support.ts", import.meta.url),
+    databasePath: databasePath(),
+    input: undefined,
+  };
+  const primary = await broker.open<FixtureOperations>(opts);
+  assert(primary);
+  try {
+    const lifecycle = Reflect.get(broker, "lifecycle") as ReturnType<
+      typeof workerLifecycle.createSqliteWorkerLifecycle
+    >;
+    using rejection = vi.spyOn(lifecycle, "rejectActorAdmission");
+    using accounting = simulateLateOptionalOpenCapacity(broker);
+    const err: unknown = await broker
+      .open<FixtureOperations>({ ...opts, existingOnly: true }, undefined, undefined, {
+        sessionPeerOf: primary,
+      })
+      .then(
+        () => undefined,
+        (failure: unknown) => failure,
+      );
+    const actor = accounting.actor;
+    assert(actor);
+    await actor.nativeStopped;
+    expect(accounting.joined).toBe(true);
+    expect(actor.openDispatch.custody.postAttempted).toBe(false);
+    expect(broker.isAvailable(primary)).toBe(true);
+    await appendWorkerRow(primary, "primary control");
+    expect(await readWorkerRows(primary)).toEqual(["primary control"]);
+    await annotate(
+      JSON.stringify({
+        finding: "R2-broker",
+        joined: accounting.joined,
+        peerOpenPosts: 0,
+        registeredActor: actor.id,
+        primaryAvailable: broker.isAvailable(primary),
+        refusal: err instanceof Error ? err.message : null,
+      }),
+    );
+    expect(err).toBeInstanceOf(OptionalSessionPeerCapacityError);
+    assert(err instanceof OptionalSessionPeerCapacityError);
+    expect(rejection).toHaveBeenCalledTimes(1);
+    expect(err.cause).toBe(rejection.mock.calls[0]![1]);
+    expect(OptionalSessionPeerCapacityError.matchesStopped(err, actor.nativeStopped)).toBe(true);
+    expect(OptionalSessionPeerCapacityError.matchesStopped(err, undefined)).toBe(false);
+    vi.resetModules();
+    const otherModule = await import("./sqlite-worker-error.js");
+    expect(otherModule.SqliteWorkerError).not.toBe(SqliteWorkerError);
+    expect(err).toBeInstanceOf(otherModule.OptionalSessionPeerCapacityError);
+    expect(
+      otherModule.OptionalSessionPeerCapacityError.matchesStopped(err, actor.nativeStopped),
+    ).toBe(true);
+    expect(
+      otherModule.OptionalSessionPeerCapacityError.matchesStopped(err, Promise.resolve()),
+    ).toBe(false);
+    const different = new OptionalSessionPeerCapacityError(err.message, { cause: err.cause });
+    expect(otherModule.OptionalSessionPeerCapacityError.matchesStopped(different, undefined)).toBe(
+      false,
+    );
+    expect(OptionalSessionPeerCapacityError.matchesStopped(different, actor.nativeStopped)).toBe(
+      false,
+    );
+  } finally {
+    await primary.close();
     await broker.close();
   }
 });

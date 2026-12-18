@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanupEmbeddedAttemptSessionPhase } from "../agents/embedded-agent-runner/run/attempt-session-settle.js";
@@ -17,6 +18,7 @@ import {
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
+import * as durability from "../infra/directory-durability.js";
 import { createDiagnosticEmbeddedRunOwner } from "../logging/diagnostic-run-activity.js";
 import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -30,6 +32,7 @@ import {
   type OpenClawTestState,
   withOpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { appendTrajectoryLog } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
 import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
@@ -842,3 +845,429 @@ it.each(["committed", "refused"] as const)(
     });
   },
 );
+
+it("reserves the explicit prefix before later maintenance while its background append settles", async () => {
+  await withTrajectoryState("trajectory-explicit-prefix", async ({ target }) => {
+    const recorder = await createRecorder(target);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const publish = logs.publishTrajectoryLog;
+    vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      await publish(...args);
+    });
+    for (let index = 0; index < 32; index++) {
+      recorder.recordEvent("background");
+    }
+    let flush: Promise<void> | undefined;
+    try {
+      await entered.promise;
+      recorder.recordEvent("before-maintenance");
+      flush = recorder.flush();
+      const atMaintenance = logs.trajectoryLogQueue.enqueue(
+        logs.trajectoryLogPath(target.storePath, target.sessionId),
+        async () => loadSqliteTrajectoryRuntimeEventRowsSync(target).map(({ event }) => event.type),
+      );
+      release.resolve();
+      const [types] = await Promise.all([atMaintenance, flush]);
+      expect(types).toEqual([...Array<string>(32).fill("background"), "before-maintenance"]);
+    } finally {
+      release.resolve();
+      await flush;
+      await retention.accepted;
+    }
+  });
+});
+
+it("lets a SQLite writer publish while migration is waiting to retire its durable copy", async () => {
+  await withTrajectoryState("migration-writer", async ({ target }) => {
+    appendSqliteTrajectoryRuntimeEvents(target, [
+      createTrajectoryEvent({ sessionId: target.sessionId, type: "legacy" }),
+    ]);
+    const recorder = await createRecorder(target);
+    const synced = createDeferredCore();
+    const release = createDeferredCore();
+    const sync = logs.syncTrajectoryLog;
+    vi.spyOn(logs, "syncTrajectoryLog").mockImplementationOnce(async (file) => {
+      await sync(file);
+      synced.resolve();
+    });
+    let flushed = false;
+    let nested: Promise<void> | undefined;
+    const held = runOpenClawAgentWriteAdmission(
+      { agentId: target.agentId, path: target.storePath },
+      async () => {
+        await synced.promise;
+        recorder.recordEvent("nested");
+        nested = recorder.flush().then(() => {
+          flushed = true;
+        });
+        await release.promise;
+      },
+    );
+    try {
+      recorder.recordEvent("start");
+      await recorder.flush();
+      await synced.promise;
+      await expect.poll(() => flushed, { timeout: 3000 }).toBe(true);
+    } finally {
+      release.resolve();
+      await held;
+      await nested;
+      await retention.accepted;
+    }
+    expect(await eventTypes(target)).toEqual(["legacy", "start", "nested"]);
+    const { db } = openOpenClawAgentDatabase({ agentId: target.agentId, path: target.storePath });
+    expect(db.prepare("SELECT count(*) AS n FROM trajectory_runtime_events").get()?.n).toBe(0);
+  });
+});
+
+it.each([
+  ["none", 0],
+  ["file", 1],
+  ["directory", 1],
+  ["unsupported directory: win32", 0],
+  ["unsupported directory: linux", 1],
+  ["missing file", 1],
+  ["missing directory", 1],
+] as const)(
+  "retires only a durable replacement from an ordinary SQLite writer (sync failure: %s)",
+  async (failure, remaining) => {
+    await withTrajectoryState("migrating", async ({ target }) => {
+      const trigger = { ...target, sessionId: "trigger", sessionKey: "agent:main:trigger" };
+      await replaceSessionEntry(trigger, { sessionId: trigger.sessionId, updatedAt: 1 });
+      const sweep = await createRecorder(trigger);
+      const writer = await createRecorder(target);
+      const legacy = createTrajectoryEvent({
+        sessionId: target.sessionId,
+        type: "legacy",
+        ts: new Date().toISOString(),
+      });
+      appendSqliteTrajectoryRuntimeEvents(target, [legacy]);
+      const options = { agentId: target.agentId, path: target.storePath };
+      const { db } = openOpenClawAgentDatabase(options);
+      const rows = () =>
+        db
+          .prepare("SELECT count(*) AS n FROM trajectory_runtime_events WHERE session_id = ?")
+          .get(target.sessionId)?.n;
+      const file = logs.trajectoryLogPath(target.storePath, target.sessionId);
+      const directory = dirname(file);
+      const inode = () => fs.statSync(file, { bigint: true }).ino;
+      let imported: bigint | undefined;
+      let replacement: bigint | undefined;
+      const attempts: string[] = [];
+      const isReplacement = () => replacement !== undefined && inode() === replacement;
+      const unsupported = { status: "unsupported", code: "EINVAL" } as const;
+      const platform =
+        failure === "unsupported directory: win32"
+          ? "win32"
+          : failure === "unsupported directory: linux"
+            ? "linux"
+            : undefined;
+      if (platform) {
+        const requireSync = durability.requireDirectorySync;
+        vi.spyOn(durability, "requireDirectorySync").mockImplementation((outcome, label) =>
+          outcome === unsupported
+            ? withMockedPlatform(platform, () => requireSync(outcome, label))
+            : requireSync(outcome, label),
+        );
+      }
+      let ioFailure: unknown;
+      const recordIOFailure = (error: unknown): never => {
+        ioFailure = error;
+        throw error;
+      };
+      const confirm = (step: "file" | "directory") => {
+        if (isReplacement()) {
+          attempts.push(`${step}:${String(rows())}`);
+          if (step === failure) {
+            throw new Error(`Replacement ${step} sync refused`);
+          }
+        }
+      };
+      const syncFile = logs.syncTrajectoryLog;
+      vi.spyOn(logs, "syncTrajectoryLog").mockImplementation(async (name) => {
+        if (name === file) {
+          confirm("file");
+          if (failure === "missing file" && isReplacement()) {
+            return syncFile(`${file}.missing`).catch(recordIOFailure);
+          }
+        }
+        await syncFile(name);
+        if (name === file) {
+          imported ??= inode();
+        }
+      });
+      let prepared = false;
+      const syncDirectory = durability.syncDirectory;
+      vi.spyOn(durability, "syncDirectory").mockImplementation(async (name) => {
+        if (name === directory) {
+          confirm("directory");
+          if (isReplacement()) {
+            if (platform) {
+              return unsupported;
+            }
+            if (failure === "missing directory") {
+              return syncDirectory(`${directory}.missing`).catch(recordIOFailure);
+            }
+          }
+        }
+        const outcome = await syncDirectory(name);
+        if (name === dirname(directory) && imported !== undefined) {
+          prepared = true;
+        }
+        return outcome;
+      });
+      const release = createDeferredCore();
+      const held = runOpenClawAgentWriteAdmission(options, () => release.promise);
+      try {
+        sweep.recordEvent("start");
+        await sweep.flush();
+        await expect.poll(() => prepared, { timeout: 3000 }).toBe(true);
+        expect(imported).toBe(inode());
+        writer.recordEvent("nested");
+        await writer.flush();
+        replacement = inode();
+        expect(replacement).not.toBe(imported);
+        expect(rows()).toBe(1);
+      } finally {
+        release.resolve();
+        await held;
+        await retention.accepted;
+      }
+      expect(await eventTypes(target)).toEqual(["legacy", "nested"]);
+      expect({ remaining: rows(), attempts }).toEqual({
+        remaining,
+        attempts:
+          failure === "file" || failure === "missing file" ? ["file:1"] : ["file:1", "directory:1"],
+      });
+      if (failure === "missing file" || failure === "missing directory") {
+        expect(ioFailure).toMatchObject({ code: "ENOENT" });
+      }
+    });
+  },
+);
+
+it.each([1800, 6000])(
+  "flushes its terminal cutoff behind a %i-byte blocked batch",
+  async (size) => {
+    await withTrajectoryState("terminal-pressure", async ({ state, target }) => {
+      const limit = 4096;
+      const sink = await createSink(state, target, limit);
+      const write = (type: string, payloadSize: number) => {
+        const event = createTrajectoryEvent({ sessionId: target.sessionId, type, payloadSize });
+        sink.write(event, JSON.stringify(event));
+      };
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const publish = logs.publishTrajectoryLog;
+      vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        await publish(...args);
+      });
+      write("prefix", 2200);
+      write("background", size);
+      await entered.promise;
+      const flushed: Promise<void>[] = [];
+      try {
+        write("session.ended", size === 1800 ? 2600 : 32);
+        flushed.push(sink.flush());
+        void flushed[0]!.catch(() => {});
+        const atCutoff = logs.trajectoryLogQueue.enqueue(
+          logs.trajectoryLogPath(target.storePath, target.sessionId),
+          () => eventTypes(target),
+        );
+        for (let i = 0; i < 48; i++) {
+          write("after", 64);
+        }
+        if (size === 1800) {
+          expect(
+            Number(sink.describeFlushState()?.match(/queuedBytes=(\d+)/)?.[1]),
+          ).toBeLessThanOrEqual(2 * limit);
+        }
+        release.resolve();
+        await flushed[0];
+        expect(await atCutoff).toContain("session.ended");
+      } finally {
+        release.resolve();
+        await Promise.allSettled(flushed);
+        await sink.flush();
+        await retention.accepted;
+      }
+    });
+  },
+);
+
+it("rearms automatic flushing for rows recorded during a successful retry", async () => {
+  await withTrajectoryState("rearm-retry", async ({ target }) => {
+    const recorder = await createRecorder(target);
+    const retryEntered = createDeferredCore();
+    const release = createDeferredCore();
+    const publish = logs.publishTrajectoryLog;
+    const writes = vi
+      .spyOn(logs, "publishTrajectoryLog")
+      .mockRejectedValueOnce(new Error("synthetic pre-publication failure"))
+      .mockImplementationOnce(async (...args) => {
+        retryEntered.resolve();
+        await release.promise;
+        await publish(...args);
+      });
+    for (let i = 0; i < 32; i++) {
+      recorder.recordEvent("before");
+    }
+    await expect.poll(() => writes.mock.settledResults[0]?.type).toBe("rejected");
+    const retry = recorder.flush();
+    try {
+      await retryEntered.promise;
+      for (let i = 0; i < 32; i++) {
+        recorder.recordEvent("during");
+      }
+    } finally {
+      release.resolve();
+      await retry;
+    }
+    await expect
+      .poll(() => loadSqliteTrajectoryRuntimeEventRowsSync(target).length, { timeout: 3000 })
+      .toBe(64);
+    await retention.accepted;
+  });
+});
+
+it("continues recording a later large event while two flush prefixes are held", async () => {
+  await withTrajectoryState("third-window", async ({ state, target }) => {
+    const limit = 4096;
+    const sink = await createSink(state, target, limit);
+    const event = (type: string) =>
+      createTrajectoryEvent({ sessionId: target.sessionId, type, payloadSize: 3300 });
+    const record = (type: string) => {
+      const item = event(type);
+      sink.write(item, JSON.stringify(item));
+    };
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const publish = logs.publishTrajectoryLog;
+    vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      await publish(...args);
+    });
+    record("first");
+    const first = sink.flush();
+    await entered.promise;
+    record("second");
+    const second = sink.flush();
+    try {
+      expect(() => record("session.ended")).not.toThrow();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([first, second]);
+      await sink.flush();
+      await retention.accepted;
+    }
+    expect(await eventTypes(target)).toEqual(["session.ended"]);
+  });
+});
+
+it.each(["two ordinary prefixes", "one oversized prefix"])(
+  "protects the terminal cutoff and drains a refused tail behind %s",
+  async (scenario) => {
+    await withTrajectoryState("bounded-cutoffs", async ({ state, target }) => {
+      const limit = 4096;
+      const sink = await createSink(state, target, limit);
+      const entered = createDeferredCore();
+      const release = createDeferredCore();
+      const publish = logs.publishTrajectoryLog;
+      vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        await publish(...args);
+      });
+      const write = (type: string, payloadSize: number) => {
+        const item = createTrajectoryEvent({ sessionId: target.sessionId, type, payloadSize });
+        const line = JSON.stringify(item);
+        sink.write(item, line);
+        return Buffer.byteLength(line) + 1;
+      };
+      const snapshot = () =>
+        logs.trajectoryLogQueue.enqueue(
+          logs.trajectoryLogPath(target.storePath, target.sessionId),
+          () => eventTypes(target),
+        );
+      const flush = () =>
+        sink.flush().then(
+          () => "committed",
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        );
+      const ordinary = scenario === "two ordinary prefixes";
+      const accepted: Promise<string>[] = [];
+      const refused: Promise<string>[] = [];
+      let protectedBytes = write("first", ordinary ? 3300 : 12000);
+      accepted.push(flush());
+      try {
+        await entered.promise;
+        const atFirst = snapshot();
+        if (ordinary) {
+          protectedBytes += write("second", 3300);
+          accepted.push(flush());
+        }
+        const beforeTerminal = snapshot();
+        protectedBytes += write("session.ended", 3300);
+        accepted.push(flush());
+        const atTerminal = snapshot();
+        expect(protectedBytes).toBeGreaterThan(2 * limit);
+        const latest = ordinary ? 8 : 1;
+        for (let i = 1; i <= latest; i++) {
+          const bytes = write(`tail.${i}`, ordinary ? 10000 : 32);
+          refused.push(flush());
+          expect(sink.describeFlushState()).toBe(
+            `pendingRows=${accepted.length + 1} queuedBytes=${protectedBytes + bytes} activeOperation=log-append`,
+          );
+        }
+        release.resolve();
+        expect(await Promise.all(accepted)).toEqual(accepted.map(() => "committed"));
+        expect(await Promise.all(refused)).toEqual(
+          refused.map(() => expect.stringMatching(/backlog is full/)),
+        );
+        expect(await atFirst).toEqual(ordinary ? ["first"] : []);
+        expect(await beforeTerminal).toEqual(ordinary ? ["second"] : []);
+        expect(await atTerminal).toEqual(["session.ended"]);
+        expect(await snapshot()).toEqual(ordinary ? [] : ["session.ended", "tail.1"]);
+        expect(sink.describeFlushState()).toBeUndefined();
+      } finally {
+        release.resolve();
+        await Promise.allSettled([...accepted, ...refused]);
+        await sink.flush();
+        await retention.accepted;
+      }
+    });
+  },
+);
+
+it("retries a refused background publication for an overlapping final flush", async () => {
+  await withTrajectoryState("final-background", async ({ target }) => {
+    const recorder = await createRecorder(target);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      throw new Error("synthetic refusal before log publication");
+    });
+    for (let index = 0; index < 31; index++) {
+      recorder.recordEvent("background");
+    }
+    recorder.recordEvent("session.ended");
+    await entered.promise;
+    const final = recorder.flush();
+    release.resolve();
+    await final;
+    await retention.accepted;
+    expect(await eventTypes(target)).toEqual([
+      ...Array<string>(31).fill("background"),
+      "session.ended",
+    ]);
+    expect(recorder.describeFlushState()).toBeUndefined();
+  });
+});

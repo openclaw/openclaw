@@ -66,6 +66,14 @@ export function createSqliteWorkerLifecycle({
   ) => Promise<unknown>;
   fail: (slot: Slot, error: unknown) => void;
 }) {
+  const retiringEmpty = new WeakSet<Slot>();
+  const plannedEmptyExit = new WeakMap<Slot, Error>();
+  function unpostedSlotSettled(slot: Slot): boolean {
+    return (
+      !slot.failed ||
+      (slot.exited && slot.custody.retired && slot.failed === plannedEmptyExit.get(slot))
+    );
+  }
   function sealClients(
     waiters: Iterable<Iterable<(error?: unknown) => void>>,
     retainSharedState = false,
@@ -115,6 +123,7 @@ export function createSqliteWorkerLifecycle({
     options: PreparedSqliteWorkerOpen,
     limits: { maxWorkers: number; maxStores: number },
     createReplyOwner: (slot: Slot) => SqliteWorkerReplyOwner,
+    excluded?: Slot,
   ): Promise<Slot> {
     options.signal?.throwIfAborted();
     options.assertCurrent?.();
@@ -124,9 +133,13 @@ export function createSqliteWorkerLifecycle({
     const maxWorkers =
       options.carrierClass && options.carrierClass !== "agent" ? 1 : limits.maxWorkers;
     const available = pool.filter(
-      (slot) => !slot.custody.retired && slot.runtimeGeneration === options.runtimeGeneration,
+      (slot) =>
+        slot !== excluded &&
+        !slot.custody.retired &&
+        slot.runtimeGeneration === options.runtimeGeneration,
     );
     const borrowedGenerationSlot =
+      !excluded &&
       shareWorkers &&
       options.runtimeGeneration !== undefined &&
       available.length === 0 &&
@@ -136,6 +149,12 @@ export function createSqliteWorkerLifecycle({
       !borrowedGenerationSlot &&
       (shareWorkers ? pool.length >= maxWorkers : slots.size >= limits.maxStores)
     ) {
+      if (
+        excluded &&
+        (!shareWorkers || !available.some((slot) => !slot.current && !slot.pendingOpens))
+      ) {
+        throw new SqliteWorkerError("Optional writer slot is busy", "overloaded");
+      }
       if (!available.length || !shareWorkers) {
         const retiring = (shareWorkers ? pool : [...slots]).filter((slot) => slot.custody.retired);
         if (retiring.length > 0) {
@@ -144,7 +163,7 @@ export function createSqliteWorkerLifecycle({
             options.signal,
             (signal) => signal.reason,
           );
-          return acquireSlot(options, limits, createReplyOwner);
+          return acquireSlot(options, limits, createReplyOwner, excluded);
         }
         throw new SqliteWorkerError(
           `SQLite worker ${shareWorkers ? "runtime" : "store"} capacity reached`,
@@ -178,7 +197,7 @@ export function createSqliteWorkerLifecycle({
         options.assertCurrent?.();
         options.signal?.throwIfAborted();
         if (selected.custody.retired) {
-          return acquireSlot(options, limits, createReplyOwner);
+          return acquireSlot(options, limits, createReplyOwner, excluded);
         }
       } else {
         selected = idle.reduce((left, right) =>
@@ -263,8 +282,17 @@ export function createSqliteWorkerLifecycle({
     events.on("error", (error) => fail(slot, error));
     events.on("messageerror", (error) => fail(slot, error));
     events.once("exit", (code) => {
+      const expected =
+        retiringEmpty.has(slot) &&
+        slot.custody.retired &&
+        !slot.failed &&
+        !slot.actors.size &&
+        !slot.pendingOpens;
       slot.exited = true;
       fail(slot, new Error(`SQLite worker exited with code ${code}`));
+      if (expected && slot.failed) {
+        plannedEmptyExit.set(slot, slot.failed);
+      }
       for (const actor of slot.actors) {
         actor.backendClosed = true;
         actor.markNativeStopped();
@@ -484,8 +512,9 @@ export function createSqliteWorkerLifecycle({
   }
 
   function forget(actor: Actor): void {
-    if (actors.get(actor.key) === actor) {
-      actors.delete(actor.key);
+    const key = actor.sessionPeerKey ?? actor.key;
+    if (actors.get(key) === actor) {
+      actors.delete(key);
     }
     actor.slot.actors.delete(actor);
     actor.cleanupState = "complete";
@@ -493,6 +522,9 @@ export function createSqliteWorkerLifecycle({
 
   async function retireEmpty(slot: Slot): Promise<void> {
     if (!slot.actors.size && !slot.pendingOpens) {
+      if (!slot.custody.retired && !slot.failed) {
+        retiringEmpty.add(slot);
+      }
       await retire(slot);
     }
   }
@@ -528,6 +560,7 @@ export function createSqliteWorkerLifecycle({
     releaseActorReference,
     bindClientRelease,
     rejectSlotAdmission,
+    unpostedSlotSettled,
     rejectActorAdmission,
     retireActor,
     closeActor,

@@ -67,6 +67,7 @@ export async function resolveGatewaySessionStoreTargetInWorker(
     assertActive?: () => void;
     signal?: AbortSignal;
     onSelected?: (target: GatewaySessionStoreTargetWithStore) => void;
+    appendTargetRead?: boolean;
   },
 ): Promise<GatewaySessionStoreTargetWithStore> {
   let prepared = await prepareGatewaySessionStoreReadInWorker(params, false, params.onSelected);
@@ -313,7 +314,11 @@ async function prepareGatewaySessionStoreReadInWorker(
             }
             return select();
           },
-          { ordered: onSelected !== undefined, signal: params.signal },
+          {
+            ordered:
+              onSelected && params.appendTargetRead ? "append-target" : onSelected !== undefined,
+            signal: params.signal,
+          },
         );
       };
       const selected =

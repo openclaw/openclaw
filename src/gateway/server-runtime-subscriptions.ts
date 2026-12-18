@@ -46,6 +46,7 @@ import {
   onSessionIdentityMutation,
   onSessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
+import { bindRpcCancellationPersistence } from "../sessions/terminal-cancellation-save.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import {
   isProviderRefusalNoticeText,
@@ -153,7 +154,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     getSessionRowProjection: params.getSessionRowProjection,
     onChanged: publishActivity,
   });
+  const rpcCancellationSaves = new WeakMap<AgentEventRuntimePayload, Promise<void>>();
   const sessionObserver = createSessionObserver({
+    observedCancellationSave: (event) => rpcCancellationSaves.get(event),
     onChanged: publishActivity,
     getConfig: getRuntimeConfig,
     getSessionRowProjection: params.getSessionRowProjection,
@@ -506,6 +509,9 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             ...(writeContext ? { writeContext } : {}),
             ...(clientRunId !== evt.runId ? { clientRunId } : {}),
           });
+          if (definitiveTerminal && bindRpcCancellationPersistence(evt, persistence)) {
+            rpcCancellationSaves.set(evt, persistence);
+          }
           if (!terminal) {
             void persistence.catch((error: unknown) => {
               params.log.warn("Start session persistence failed", { runId: evt.runId, error });

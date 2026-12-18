@@ -6,6 +6,7 @@ import type {
   SessionEntryPatchOperation,
   SessionEntryPatchWriteIntent,
 } from "./session-entry-patch-operation.js";
+import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import type { SessionTranscriptWatermark } from "./session-history-read.types.js";
 import type { SessionLifecyclePatchEffects } from "./session-run-lifecycle-projection.js";
 import type {
@@ -85,6 +86,16 @@ export type SessionEntryPatchReduction = Omit<
   "prepared" | "writeBase" | "next" | keyof SessionEntryPatchWriteIntent
 > & {
   operation: SessionEntryPatchOperation;
+  terminalCancellation?: {
+    source: CapturedSessionEntryReadSource;
+    sessionId: string;
+    runId: string;
+    sessionKey: string;
+    lifecycleRevision: string;
+    lifecycleGeneration: string;
+    activityAlreadyRead?: true;
+    sessionTransaction?: true;
+  };
   fallbackEntry?: SessionEntry;
   replaceEntry?: boolean;
   preserveActivity?: boolean;

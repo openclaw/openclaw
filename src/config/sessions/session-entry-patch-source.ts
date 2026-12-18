@@ -59,6 +59,9 @@ export type SqliteSessionEntrySnapshotPatchParams = {
   ) => SqliteLifecycleTargetSnapshot;
   resolved: ResolvedSqliteScope;
   sessionKey: string;
+  cancellation?: ReturnType<
+    typeof import("./terminal-cancellation-handoff.js").takeTerminalCancellationTarget
+  >;
   sharedWriteReserved?: boolean;
   storePath: string;
   update: SessionEntryUpdater | SessionEntryPatchOperation;

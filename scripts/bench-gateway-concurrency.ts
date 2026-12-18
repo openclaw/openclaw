@@ -17,6 +17,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { open } from "node:fs/promises";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -57,6 +58,7 @@ import {
   gatewayAffinityMatches,
 } from "./lib/gateway-bench-load-resources.ts";
 import {
+  GatewayBenchResponseError,
   type GatewayMemorySample,
   type GatewayRpc,
   getFreePort,
@@ -279,6 +281,7 @@ type FailedBenchmarkAttempt = Extract<BenchmarkAttempt, { status: "failure" }> &
 };
 
 type CliOptions = GatewayBenchRuntimeOptions & {
+  stopCancellation?: { holdMs: number; warm: boolean; cpuProfile?: true };
   controlUiLoad?: ControlUiLoadOptions & {
     cgroupParent: string;
     transpilerCache: string;
@@ -368,6 +371,9 @@ const BOOLEAN_FLAGS = new Set([
   "-h",
   "--json",
   "--postgres",
+  "--stop-cancel",
+  "--stop-cancel-warm",
+  "--stop-cpu-profile",
   "--control-plane",
   "--no-diagnostics-timeline",
   "--activity-summary-diagnostics",
@@ -411,6 +417,7 @@ const VALUE_FLAGS = new Set([
   "--session-update-clients",
   "--session-updates",
   "--stream-chunk-delay-ms",
+  "--stop-hold-ms",
   "--subscribers",
   "--timeout-ms",
   "--turns-per-session",
@@ -479,6 +486,50 @@ function parseOptions(argv: string[] = process.argv.slice(2)): CliOptions {
     warmup: boundedInt("--warmup", DEFAULT_WARMUP, MAX_WARMUP, true),
     workspaceFanout: flags.has("--workspace-fanout"),
   };
+  if (
+    !flags.has("--stop-cancel") &&
+    (flags.has("--stop-hold-ms") ||
+      flags.has("--stop-cancel-warm") ||
+      flags.has("--stop-cpu-profile"))
+  ) {
+    throw new CliArgumentError("Stop options require --stop-cancel");
+  }
+  if (flags.has("--stop-cancel")) {
+    const allowed = new Set([
+      "--stop-cancel",
+      "--stop-cancel-warm",
+      "--stop-cpu-profile",
+      "--stop-hold-ms",
+      "--postgres",
+      "--entry",
+      "--gateway-runtime",
+      "--gateway-cpus",
+      "--timeout-ms",
+      "--output",
+      "--json",
+      "--runs",
+      "--warmup",
+    ]);
+    for (const flag of flags.keys()) {
+      if (!allowed.has(flag)) {
+        throw new CliArgumentError(`${flag} is not part of the Stop workload`);
+      }
+    }
+    if (!options.postgres || options.runs !== 1 || options.warmup !== 0) {
+      throw new CliArgumentError(
+        "Stop workload requires --postgres --runs 1 --warmup 0; interleave independent invocations",
+      );
+    }
+    if (flags.has("--stop-cpu-profile") && !options.output) {
+      throw new CliArgumentError("Stop CPU profiles require --output for retained artifacts");
+    }
+    options.stopCancellation = {
+      holdMs: boundedInt("--stop-hold-ms", 1750, 5000, true),
+      warm: flags.has("--stop-cancel-warm"),
+      ...(flags.has("--stop-cpu-profile") ? { cpuProfile: true as const } : {}),
+    };
+    return options;
+  }
   if (flags.has("--control-ui-clients")) {
     const totalClients = boundedInt("--control-ui-clients", 50, 200);
     const activeClients = boundedInt("--active-clients", Math.min(25, totalClients), totalClients);
@@ -657,6 +708,10 @@ Options:
   --history-clients <n> Concurrent dedicated history-prefetch WebSocket clients
   --history-burst <n> Parallel history requests per prefetch client (default: 5)
   --subscribers <n> Dedicated session-message subscription clients
+  --stop-cancel          Private PostgreSQL Stop case; one invocation per comparison arm
+  --stop-hold-ms <n>     Release unrelated writer after 0–5000ms (default: 1750)
+  --stop-cancel-warm     Run one uncontended cancellation before the sample
+  --stop-cpu-profile     Diagnostic main/Worker profiles; requires --output, not a timing arm
   --stream-chunk-delay-ms <n> Mock-provider delay between stream chunks (default: ${MOCK_RESPONSE_CHUNK_DELAY_MS})
   --activity-summary-diagnostics Retain bounded passive recap states/errors (mock only; changes logging, not performance proof)
   --visible-observer Mark subscribed clients visible to exercise session observation
@@ -1301,6 +1356,7 @@ async function connectGateway(
   subscribeSessions = true,
   onEvent?: Parameters<typeof createGatewayWsClient>[0]["onEvent"],
   toolEvents = false,
+  token?: string,
 ) {
   let requestDeadlineAt = deadlineAt;
   const client = createGatewayWsClient({
@@ -1349,7 +1405,19 @@ async function connectGateway(
         response.error && typeof response.error === "object" && "message" in response.error
           ? String(response.error.message)
           : JSON.stringify(response.error);
-      throw new Error(`${method} failed: ${message}`);
+      const failure = new GatewayBenchResponseError(`${method} failed: ${message}`);
+      if (
+        method === "chat.inject" &&
+        isRecord(response.error) &&
+        typeof response.error.code === "string" &&
+        isRecord(response.error.details)
+      ) {
+        const { method: refusedMethod, reason } = response.error.details;
+        if (typeof refusedMethod === "string" && typeof reason === "string") {
+          failure.cause = { code: response.error.code, details: { method: refusedMethod, reason } };
+        }
+      }
+      throw failure;
     }
     return response.payload as T;
   };
@@ -1369,6 +1437,7 @@ async function connectGateway(
       role: "operator",
       scopes: ["operator.read", "operator.write", "operator.admin"],
       caps: toolEvents ? ["tool-events"] : [],
+      ...(token ? { auth: { token } } : {}),
     });
     if (subscribeSessions) {
       await requestRpc("sessions.subscribe", {});
@@ -2065,6 +2134,35 @@ async function runGatewaySample(
     const loadCpuProfilePath = options.loadCpuProfDir
       ? path.resolve(options.loadCpuProfDir, `gateway-load-${randomUUID()}.cpuprofile`)
       : undefined;
+    let loadCpuProfileActive = false;
+    let heapProfileActive = false;
+    const stopLoadProfiles = async () => {
+      if (!gateway) {
+        return;
+      }
+      if (loadCpuProfileActive && loadCpuProfilePath) {
+        loadCpuProfileActive = false;
+        await controlGatewayProfile(gateway, "cpu", "stop", loadCpuProfilePath);
+        partialRun.loadCpuProfile = {
+          ...readGatewayCpuProfile(loadCpuProfilePath),
+          scope: "main-isolate",
+          ...(!options.durationMs
+            ? { workersManifestPath: `${loadCpuProfilePath}.workers.json` }
+            : {}),
+        };
+      }
+      if (heapProfileActive && heapProfilePath) {
+        heapProfileActive = false;
+        await controlGatewayProfile(gateway, "heap", "stop", heapProfilePath);
+        partialRun.heapProfile = {
+          ...readGatewayHeapProfile(heapProfilePath),
+          scope: "main-isolate",
+          ...(!options.durationMs
+            ? { workersManifestPath: `${heapProfilePath}.workers.json` }
+            : {}),
+        };
+      }
+    };
     const protocolVersion = await readGatewayProtocolVersion(options.entry);
     workload: try {
       const configPath = buildConfig(
@@ -2691,11 +2789,13 @@ async function runGatewaySample(
         await controlGatewayProfile(gateway, "cpu", "start", loadCpuProfilePath, {
           includeWorkers: !options.durationMs,
         });
+        loadCpuProfileActive = true;
       }
       if (heapProfilePath) {
         await controlGatewayProfile(gateway, "heap", "start", heapProfilePath, {
           includeWorkers: !options.durationMs,
         });
+        heapProfileActive = true;
       }
       const setupDurationMs = performance.now() - setupStartedAt;
       partialRun.setupDurationMs = setupDurationMs;
@@ -2990,30 +3090,8 @@ async function runGatewaySample(
       partialRun.memory.after = memoryAfter;
       timelineWindow = { from: timelineFrom, through: Date.now() };
       timelineWindowComplete = true;
-      let loadCpuProfile: BenchmarkRun["loadCpuProfile"];
-      if (loadCpuProfilePath) {
-        await controlGatewayProfile(gateway, "cpu", "stop", loadCpuProfilePath);
-        loadCpuProfile = {
-          ...readGatewayCpuProfile(loadCpuProfilePath),
-          scope: "main-isolate",
-          ...(!options.durationMs
-            ? { workersManifestPath: `${loadCpuProfilePath}.workers.json` }
-            : {}),
-        };
-      }
-      partialRun.loadCpuProfile = loadCpuProfile;
-      let heapProfile: BenchmarkRun["heapProfile"];
-      if (heapProfilePath) {
-        await controlGatewayProfile(gateway, "heap", "stop", heapProfilePath);
-        heapProfile = {
-          ...readGatewayHeapProfile(heapProfilePath),
-          scope: "main-isolate",
-          ...(!options.durationMs
-            ? { workersManifestPath: `${heapProfilePath}.workers.json` }
-            : {}),
-        };
-      }
-      partialRun.heapProfile = heapProfile;
+      await stopLoadProfiles();
+      const { loadCpuProfile, heapProfile } = partialRun;
       await live?.captureHistories(rpc);
       if (options.historyClients > 0 && !history.some((sample) => sample.ok)) {
         const failure = history[0]?.error ?? "no requests completed before turns finished";
@@ -3108,6 +3186,7 @@ async function runGatewaySample(
       for (const auxiliaryClient of auxiliaryClients) {
         await captureFailure("cleanup", () => auxiliaryClient.close());
       }
+      await captureFailure("diagnostics", stopLoadProfiles);
       await captureFailure("cleanup", async () => {
         if (gateway) {
           const exitedBeforeShutdown = gateway.exitCode !== null || gateway.signalCode !== null;
@@ -3672,6 +3751,46 @@ async function main(): Promise<void> {
     return;
   }
   const options = parseOptions(argv);
+  if (options.stopCancellation) {
+    const stop = options.stopCancellation;
+    if (options.output) {
+      mkdirSync(path.dirname(options.output), { recursive: true });
+    }
+    await using output = options.output ? await open(options.output, "wx") : undefined;
+    let failedPhase = "protocol-discovery";
+    const result = await readGatewayProtocolVersion(options.entry)
+      .then(async (protocolVersion) => {
+        failedPhase = "controller-preflight";
+        const { runGatewayStopBenchmark } = await import("./lib/gateway-bench-stop.ts");
+        return runGatewayStopBenchmark({
+          ...options,
+          ...stop,
+          profileOutput: stop.cpuProfile ? `${options.output}.profiles` : undefined,
+          connect: ({ port, token, deadlineAt, onEvent }) =>
+            connectGateway(port, deadlineAt, protocolVersion, false, onEvent, false, token),
+        });
+      })
+      .catch((error: unknown) => ({
+        schemaVersion: 2,
+        scenario: "postgres-stop-cancel",
+        valid: false,
+        failedPhase,
+        errors: [error instanceof Error ? error.message : String(error)],
+        samples: [],
+        performanceQualification: false,
+        stopSucceeded: false,
+        attributionComplete: false,
+      }));
+    const resultJson = `${redactLiveBenchmarkText(JSON.stringify(result, null, 2))}\n`;
+    await output?.writeFile(resultJson);
+    if (options.json || !options.output) {
+      console.log(resultJson);
+    }
+    if (!result.valid) {
+      throw new Error("Stop workload failed; inspect the retained result");
+    }
+    return;
+  }
   if (options.controlUiLoad) {
     if (process.versions.bun) {
       throw new CliArgumentError(

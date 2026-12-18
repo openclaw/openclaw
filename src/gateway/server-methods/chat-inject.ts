@@ -80,6 +80,8 @@ export async function injectGatewayAssistantMessage(
     ? loadIncognitoGatewaySessionEntryReadOnly(rawSessionKey, sessionLoadOptions, cfg)
     : await loadGatewaySessionEntryReadOnlyInWorker({
         excludeInternalEffects: true,
+        appendTargetRead:
+          !params.content && !params.notificationHash && !params.humanMentions?.length,
         cfg,
         key: rawSessionKey,
         ...sessionLoadOptions,

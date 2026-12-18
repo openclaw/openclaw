@@ -27,6 +27,7 @@ export type SqliteTrajectoryRuntimeAppend = Pick<
   events: readonly SerializedTrajectoryEvent[];
   windowFacts?: TrajectoryRuntimeWindowFacts;
   discardPrevious?: boolean;
+  postgresSessionAppend?: true;
 };
 
 export type SqliteTrajectoryRuntimeReadScope = Omit<

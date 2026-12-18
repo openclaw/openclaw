@@ -3,6 +3,9 @@ import path from "node:path";
 import { afterEach, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import type { SqliteWorkerBroker } from "./sqlite-worker-broker.js";
+import type { Actor } from "./sqlite-worker-broker.types.js";
+import { SqliteWorkerInputAdmission } from "./sqlite-worker-input-admission.js";
 import { openSqliteWorkerStore, type SqliteWorkerStore } from "./sqlite-worker-store.js";
 import type { FixtureOpenInput, FixtureOperations } from "./sqlite-worker-store.test-support.js";
 
@@ -104,6 +107,37 @@ export function holdFileOpenCallback(pathname: string, expectedFlags: "wx+" | "r
     [Symbol.dispose]() {
       release();
       interception.mockRestore();
+    },
+  };
+}
+
+export function simulateLateOptionalOpenCapacity(broker: SqliteWorkerBroker) {
+  const actors: Map<string, Actor> = Reflect.get(broker, "actors");
+  const admission: SqliteWorkerInputAdmission = Reflect.get(broker, "inputAdmission");
+  let refusedActor: Actor | undefined;
+  const limit = vi.spyOn(admission, "retainedBytes", "get").mockImplementation(() => {
+    const peer = Array.from(actors.values()).find((a) => a.sessionPeerKey && !a.initialized);
+    if (!refusedActor && peer) {
+      refusedActor = peer;
+      return Number.MAX_SAFE_INTEGER;
+    }
+    return Reflect.get(SqliteWorkerInputAdmission.prototype, "retainedBytes", admission) as number;
+  });
+  return {
+    get actor() {
+      return refusedActor;
+    },
+    get joined() {
+      return (
+        refusedActor !== undefined &&
+        !actors.has(refusedActor.sessionPeerKey!) &&
+        !refusedActor.slot.actors.has(refusedActor) &&
+        refusedActor.backendClosed &&
+        refusedActor.cleanupState === "complete"
+      );
+    },
+    [Symbol.dispose]() {
+      limit.mockRestore();
     },
   };
 }

@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { isMainThread } from "node:worker_threads";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { beginLifecycleWriteCustody } from "../../infra/lifecycle-write-custody.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
 import { IncognitoSessionMissingError } from "../../state/incognito-session-error.js";
@@ -62,6 +64,25 @@ export async function appendExpectedSessionTranscriptTurn(
   requestedOptions: SqliteSessionTurnOptions,
   ownerScope: SessionTranscriptWriteScope = scope,
 ): Promise<SqliteExpectedSessionTranscriptTurnResult> {
+  const release = getDatabaseEngineInput("agent")
+    ? beginLifecycleWriteCustody("session-transcript")
+    : undefined;
+  let failure: unknown;
+  try {
+    return await appendOwnedSessionTranscriptTurn(scope, requestedOptions, ownerScope);
+  } catch (error) {
+    failure = error;
+    throw error;
+  } finally {
+    release?.(failure);
+  }
+}
+
+async function appendOwnedSessionTranscriptTurn(
+  scope: SessionTranscriptWriteScope,
+  requestedOptions: SqliteSessionTurnOptions,
+  ownerScope: SessionTranscriptWriteScope,
+): Promise<SqliteExpectedSessionTranscriptTurnResult> {
   const assertOwnedWrite = captureOwnedTranscriptWriteAssertion({
     ...ownerScope,
     sessionId: requestedOptions.expectedSessionId,
@@ -82,7 +103,7 @@ export async function appendExpectedSessionTranscriptTurn(
           lifetime: { assertCurrent, assertReadable: assertCurrent },
           create: Boolean(requestedOptions.initialSessionEntry),
         },
-        () => appendExpectedSessionTranscriptTurn(scope, requestedOptions, ownerScope),
+        () => appendOwnedSessionTranscriptTurn(scope, requestedOptions, ownerScope),
       );
       if (!result) {
         throw new IncognitoSessionMissingError();
@@ -193,14 +214,16 @@ async function appendPreparedSessionTranscriptTurn(
       );
     })
   ) {
-    return appendSessionTurnInWorker(resolved, options, context, (messages) =>
-      appendPreparedSessionTranscriptTurn(
-        { ...scope, storePath: resolved.path, env: resolved.env },
-        { ...options, messages },
-        assertOwnedWrite,
-        true,
-      ),
-    );
+    const append = () =>
+      appendSessionTurnInWorker(resolved, options, context, (messages) =>
+        appendPreparedSessionTranscriptTurn(
+          { ...scope, storePath: resolved.path, env: resolved.env },
+          { ...options, messages },
+          assertOwnedWrite,
+          true,
+        ),
+      );
+    return append();
   }
   if (memory || inputActor) {
     throw new Error("Actor transcript turns require preparation outside the transaction");

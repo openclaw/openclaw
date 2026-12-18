@@ -66,6 +66,7 @@ export type SqliteSessionTurnOptions = {
 };
 
 export type SessionTurnPlan = {
+  postgresSessionAppend?: true;
   agentId: string;
   sessionKey: string;
   prepareColdTranscript?: true;

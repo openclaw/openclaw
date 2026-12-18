@@ -19,6 +19,7 @@ import {
   rpcSourceTesting,
 } from "../sessions/session-lifecycle-admission.test-support.js";
 import {
+  bindChatAbortCancellationPersistence,
   bindChatAbortTerminalDispatch,
   captureChatAbortRegistrationGuard,
   markChatAbortTerminalPersistenceError,
@@ -401,3 +402,97 @@ describe("delegated abort authority", () => {
     expect(releaseAgentRunDelegatedAuthority(successor)).toBe(true);
   });
 });
+
+it.each([false, true])(
+  "retains the exact cancellation save after newer terminal tracking (fails=%s)",
+  async (fails) => {
+    const { runId, entry } = registeredRun();
+    const exact = createDeferred();
+    const failure = new Error("reserved cancellation save failed");
+    bindChatAbortCancellationPersistence(entry, exact.promise);
+    const tracking = createGatewayTerminalTracking({ getScopedRpcSource: rpcSourceTesting.get });
+    const newer = Promise.resolve();
+    expect(
+      tracking.trackTrackedRunTerminalPersistence({
+        runId,
+        clientRunId: runId,
+        persistence: newer,
+      }),
+    ).toBe(true);
+    await newer;
+    const wait = waitForChatAbortTerminalPersistence(entry);
+    if (fails) {
+      const refusal = expect(wait).rejects.toBe(failure);
+      exact.reject(failure);
+      await refusal;
+    } else {
+      exact.resolve();
+      await expect(wait).resolves.toBeUndefined();
+    }
+  },
+);
+
+it("does not replace a required cancellation save with another receipt", async () => {
+  const { entry } = registeredRun();
+  const exact = createDeferred();
+  bindChatAbortCancellationPersistence(entry, exact.promise);
+  expect(() => bindChatAbortCancellationPersistence(entry, exact.promise)).not.toThrow();
+  expect(() => bindChatAbortCancellationPersistence(entry, Promise.resolve())).toThrow(
+    "different reserved persistence receipt",
+  );
+  exact.resolve();
+  await expect(waitForChatAbortTerminalPersistence(entry)).resolves.toBeUndefined();
+});
+
+it.each([false, true])(
+  "joins accepted terminal saves before reporting the reserved failure (laterFails=%s)",
+  async (laterFails) => {
+    const { runId, entry } = registeredRun();
+    const exact = createDeferred();
+    const later = createDeferred();
+    const exactFailure = new Error("reserved save refused");
+    const laterFailure = new Error("later save refused");
+    bindChatAbortCancellationPersistence(entry, exact.promise);
+    const tracking = createGatewayTerminalTracking({ getScopedRpcSource: rpcSourceTesting.get });
+    expect(
+      tracking.trackTrackedRunTerminalPersistence({
+        runId,
+        clientRunId: runId,
+        persistence: later.promise,
+      }),
+    ).toBe(true);
+    let settled = false;
+    const waiting = waitForChatAbortTerminalPersistence(entry).then(
+      () => ({ ok: true as const }),
+      (error: unknown) => ({ ok: false as const, error }),
+    );
+    void waiting.then(() => {
+      settled = true;
+    });
+    try {
+      exact.reject(exactFailure);
+      await expect(exact.promise).rejects.toBe(exactFailure);
+      expect(settled).toBe(false);
+      if (laterFails) {
+        later.reject(laterFailure);
+        const outcome = await waiting;
+        expect(outcome.ok).toBe(false);
+        if (outcome.ok) {
+          throw new Error("Accepted terminal failures were lost");
+        }
+        expect(outcome.error).toBeInstanceOf(AggregateError);
+        if (!(outcome.error instanceof AggregateError)) {
+          throw new Error("Terminal cleanup did not retain both failures");
+        }
+        expect(outcome.error.errors).toEqual([exactFailure, laterFailure]);
+      } else {
+        later.resolve();
+        await expect(waiting).resolves.toEqual({ ok: false, error: exactFailure });
+      }
+    } finally {
+      exact.resolve();
+      later.resolve();
+      await waiting;
+    }
+  },
+);

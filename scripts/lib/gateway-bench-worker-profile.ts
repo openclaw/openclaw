@@ -205,6 +205,7 @@ export class GatewayBenchWorkerProfiler {
     kind: GatewayProfileCommand["kind"],
     profilePath: string,
     heapOptions: Capture["heapOptions"] = {},
+    startup: "best-effort" | "require-observed" = "best-effort",
   ): Promise<void> {
     if (this.captures.has(kind)) {
       throw new Error(`Worker ${kind} profiling already started`);
@@ -218,6 +219,25 @@ export class GatewayBenchWorkerProfiler {
     }
     await Promise.all(capture.recordings.map((recording) => recording.pending));
     await this.sample(capture);
+    if (startup === "require-observed") {
+      // Check a finite snapshot. Workers attaching later still join the capture
+      // and are checked when it stops.
+      const observed = capture.recordings.slice();
+      await Promise.all(observed.map((recording) => recording.pending));
+      const failures = observed.flatMap((recording) => {
+        if (recording.error === undefined && recording.samplingStartedAt !== undefined) {
+          return [];
+        }
+        const id =
+          recording.threadId === undefined
+            ? `inspector ${recording.target.inspectorWorkerId}`
+            : `thread ${recording.threadId}`;
+        return [`Worker ${kind} profile (${id}): ${recording.error ?? "sampling did not start"}`];
+      });
+      if (failures.length > 0) {
+        throw new Error(failures.join("; "));
+      }
+    }
     capture.timer = setInterval(() => void this.sample(capture), 100);
     capture.timer.unref();
   }

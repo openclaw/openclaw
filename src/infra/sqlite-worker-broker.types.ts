@@ -103,6 +103,7 @@ export type Slot = {
   pendingOpens: number;
 };
 export type Actor = {
+  sessionPeerKey?: string;
   nativeLostObservers?: Set<(reason: Error) => void>;
   runtimeGeneration?: RuntimeWorkerGeneration;
   nativeStopped: Promise<void>;
@@ -142,6 +143,7 @@ export type OperationScope = {
   stateContext?: SqliteWorkerStateContext;
 };
 export type EnqueueOptions = {
+  onOpenByteRefusal?: (reason: Error) => void;
   requestClass?: string;
   maintenanceScope?: OpenClawDatabaseMaintenanceScope;
   cleanupAccess?: Pick<StateDatabaseSchemaLease, "assertDatabaseAccess">;
@@ -176,6 +178,7 @@ export type SqliteWorkerStoreOptions = {
 };
 
 export type PreparedSqliteWorkerOpen = {
+  sessionPeerOf?: object;
   carrierClass?: Slot["carrierClass"];
   retireIdle?: () => Promise<void> | undefined;
   onNativeLost?: (reason: Error) => void;
@@ -230,6 +233,7 @@ export type SqliteWorkerOpenCustody = Pick<
   | "signal"
   | "retireIdle"
   | "carrierClass"
+  | "sessionPeerOf"
 > & { preparation?: unknown };
 export type SqliteWorkerInputRetention = "snapshot" | "stream";
 export type SqliteWorkerInputPreparation = {
