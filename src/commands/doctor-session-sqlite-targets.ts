@@ -277,14 +277,22 @@ function withNativeAgentDatabasePaths(
       return undefined;
     }
   };
+  const byFile = new Map<string, SessionStoreTarget>();
+  for (const target of targets) {
+    const derived = resolveTargetSqlitePath(target, env);
+    const derivedId = fileId(derived);
+    for (const key of derivedId === undefined ? [derived] : [derived, derivedId]) {
+      if (!byFile.has(key)) {
+        byFile.set(key, target);
+      }
+    }
+  }
   const nativeOwners = new Map<SessionStoreTarget, string>();
   const native = listGatewayOwnedAgentIds(cfg).flatMap((agentId) => {
     const sqlitePath = path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
     const nativeId = fileId(sqlitePath);
-    const covering = targets.find((target) => {
-      const derived = resolveTargetSqlitePath(target, env);
-      return derived === sqlitePath || (nativeId !== undefined && fileId(derived) === nativeId);
-    });
+    const covering =
+      byFile.get(sqlitePath) ?? (nativeId === undefined ? undefined : byFile.get(nativeId));
     if (covering) {
       nativeOwners.set(covering, agentId);
       return [];

@@ -1,6 +1,6 @@
-import fs from "node:fs";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   openOpenClawAgentDatabase,
@@ -20,7 +20,9 @@ it("writes no clean-close sidecar when agent and state databases close cleanly",
   await closeOpenClawAgentDatabasesAsync();
   closeOpenClawStateDatabaseForTest();
 
-  const files = fs.readdirSync(env.OPENCLAW_STATE_DIR, { recursive: true }).map(String);
+  const files = listDirectoryTreeStrictSync(env.OPENCLAW_STATE_DIR).map(
+    ({ relativePath }) => relativePath,
+  );
   expect(files.filter((file) => file.endsWith("openclaw-agent.sqlite"))).toHaveLength(1);
   expect(files.filter((file) => file.endsWith(".seal"))).toEqual([]);
 });
