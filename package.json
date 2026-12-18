@@ -2336,7 +2336,7 @@
     "test:freebsd:service-inspect": "node scripts/test-freebsd-service-inspect.mjs",
     "test:gateway": "node --import ./scripts/tsx.mjs scripts/run-with-env.mts OPENCLAW_GATEWAY_PROJECT_SHARDS=1 -- node scripts/run-vitest.mjs run --config test/vitest/vitest.gateway.config.ts",
     "test:gateway:cpu-scenarios": "node --import ./scripts/tsx.mjs scripts/check-gateway-cpu-scenarios.mts",
-    "test:gateway:concurrency": "node scripts/bench-gateway-concurrency.ts",
+    "test:gateway:concurrency": "node extensions/qa-lab/src/performance-cli.mts --lane gateway-concurrency --",
     "test:gateway:worker-commit": "node --import ./scripts/tsx.mjs scripts/bench-worker-transcript-commit.ts",
     "test:gateway:memory-fd-repro": "node --import ./scripts/tsx.mjs scripts/check-memory-fd-repro.mts",
     "test:gateway:watch-regression": "node --import ./scripts/tsx.mjs scripts/check-gateway-watch-regression.mts",
