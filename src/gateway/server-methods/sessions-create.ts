@@ -448,7 +448,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         const caller = await setupCaller();
         return prepareSessionRepositoryWorkspace(repository, {
           branchPrefix: cfg.repositoryBranchPrefix,
-          runSetupScript: caller && canInitializeSessionRepository(caller, target),
+          runSetupScript: caller && canInitializeSessionRepository(caller),
           assertCurrent: commitGuard,
         })(target);
       };

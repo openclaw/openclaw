@@ -15,6 +15,7 @@ import {
   readSessionEntryReadOnlyInWorker,
   withSessionEntryReadOnlyInWorker,
 } from "../config/sessions/session-entry-read-runtime.js";
+import * as storeCandidates from "../config/sessions/session-store-read-candidates.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -160,6 +161,7 @@ it.for(["default", "shared"] as const)(
         .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
         .mockRejectedValue(new Error("checkout interrupted"));
       replaceSessionEntrySync(target, { ...entry, ...workspace });
+      using discovery = vi.spyOn(storeCandidates, "captureSessionStoreCandidateIdentities");
       const resume = async (sourceRunId: string, legacy = false) => {
         const pending = await readSessionEntryReadOnlyInWorker(target);
         if (!pending?.pendingWorktree?.setupConsent) {
@@ -173,11 +175,13 @@ it.for(["default", "shared"] as const)(
         });
         const context = createContext([], () => cfg);
         context.resolveGatewayContext = () => context;
+        discovery.mockClear();
         await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+        return discovery.mock.calls.length;
       };
       await resume("opening");
-      await resume("another-turn");
-      await resume("opening");
+      const withoutSetup = await resume("another-turn");
+      const withSetup = await resume("opening");
       await resume("opening", true);
       expect(checkout.mock.calls.map(([call]) => call.runSetupScript)).toEqual([
         true,
@@ -185,6 +189,7 @@ it.for(["default", "shared"] as const)(
         true,
         false,
       ]);
+      expect(withSetup).toBe(withoutSetup);
     }),
 );
 

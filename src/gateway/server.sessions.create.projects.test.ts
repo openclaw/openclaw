@@ -36,6 +36,8 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
+import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { pairedOperator, recoveryFixture } from "./operator-run-recovery.test-support.js";
 import { createChatRunState } from "./server-chat-state.js";
 import {
   controlUiClient,
@@ -858,17 +860,37 @@ test("sessions.create reports an unavailable registered project with truthful re
   );
 });
 
-test.each(["operator.admin", "operator.write"])(
-  "Control UI repository setup requires both creation and worker dispatch authority (%s)",
-  async (scope) => {
+test.each([
+  { sourceIngress: "control-ui", scope: "operator.admin", sandboxed: false },
+  { sourceIngress: "control-ui", scope: "operator.write", sandboxed: false },
+  { sourceIngress: "internal", scope: "operator.admin", sandboxed: true },
+] as const)(
+  "repository setup requires creation and worker dispatch authority ($sourceIngress, $scope, sandboxed: $sandboxed)",
+  async ({ sourceIngress, scope, sandboxed }) => {
     await withSessionTestState(
       { layout: "state-only", prefix: "openclaw-repository-setup-" },
-      async () => {
+      async ({ stateDir, workspaceDir }) => {
+        testState.agentConfig = {
+          workspace: workspaceDir,
+          sandbox: { mode: sandboxed ? "all" : "off" },
+        };
         await createSessionStoreDir();
+        const operator = await recoveryFixture(
+          stateDir,
+          ensureProfileForEmail("worker@example.test").id,
+          {
+            config: getRuntimeConfig(),
+            device: pairedOperator(),
+            sourceIngress,
+            scopes: [scope],
+          },
+        );
+        expect(operator.snapshot.sourceIngress).toBe(sourceIngress);
+        operator.client.internal = { ...operator.client.internal, operatorAccessAuthority: null };
         using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
         const session = await createSession(
           { repository: { url: "https://github.com/example/worker-fixture.git", ref: "main" } },
-          { client: { connId: "repository-operator", connect: gatewayConnect([scope]) } },
+          { client: operator.client, hasCurrentClientAuthority: () => true },
         );
         const repository = expectDefined(
           await getSessionRepositoryWorkspaceStore().get(session.entry.repositoryWorkspaceId!),

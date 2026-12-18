@@ -10,23 +10,27 @@ import {
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import {
-  captureSessionEntryMetadataRead,
-  captureSessionEntrySourceAssertion,
-} from "../../config/sessions/session-entry-source-authority.js";
+import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
+import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
 import {
   sessionEntryCommitGuardOptions,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { retainSessionHistoryWorkerDatabase } from "../../config/sessions/session-transcript-worker-runtime.js";
 import { sessionWorktreeSetupConsent } from "../../config/sessions/session-worktree-intent.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { toErrorObject } from "../../infra/errors.js";
+import {
+  getSqliteDatabaseAdmissionIdentityForPath,
+  retainSqliteDatabaseAdmissionForPath,
+} from "../../infra/sqlite-database-admission.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import {
   materializeProjectClone,
@@ -318,6 +322,79 @@ export function prepareSessionWorkspace(params: {
   };
 }
 
+function sameSetupIntent(
+  before: InternalSessionEntry | undefined,
+  after: InternalSessionEntry | undefined,
+) {
+  return (
+    before !== undefined &&
+    after !== undefined &&
+    before.sessionId === after.sessionId &&
+    before.lifecycleRevision === after.lifecycleRevision &&
+    before.projectId === after.projectId &&
+    before.pendingProjectGitUrl === after.pendingProjectGitUrl &&
+    before.sandbox === after.sandbox &&
+    isDeepStrictEqual(before.pendingWorktree, after.pendingWorktree)
+  );
+}
+
+function retainSetupIntent(
+  sessionKey: string,
+  databaseIdentity: string,
+  env: NodeJS.ProcessEnv,
+  lifetime: DisposableStack,
+) {
+  const watch = (entry?: InternalSessionEntry) =>
+    retainPreparedSessionEntryPredicate({
+      databaseIdentity,
+      sessionKey,
+      entry,
+      acquiring: !entry,
+      matches: sameSetupIntent,
+    });
+  let predicate = watch();
+  lifetime.defer(() => predicate.release());
+  const revision = predicate.captureRevision();
+  return (source: CapturedSessionEntryReadSource, entry: InternalSessionEntry) => {
+    const identity = getSqliteDatabaseAdmissionIdentityForPath(source.path);
+    if (
+      !identity ||
+      identity.key !== databaseIdentity ||
+      identity.key !== `file:${source.databaseIdentity}` ||
+      identity.birthtime !== source.databaseBirthtime ||
+      !predicate.acknowledge(entry, revision)
+    ) {
+      return undefined;
+    }
+    const admission = retainSqliteDatabaseAdmissionForPath(source.path);
+    if (!admission) {
+      return undefined;
+    }
+    lifetime.defer(admission.release);
+    const retained = retainSessionHistoryWorkerDatabase({
+      agentId: source.agentId,
+      path: source.path,
+      env,
+    });
+    lifetime.defer(retained.release);
+    const assertCurrent = () => {
+      retained.owner.assertCurrent();
+      if (!admission.isCurrent() || !predicate.isCurrent()) {
+        throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
+      }
+    };
+    return {
+      assertCurrent,
+      pin(next: InternalSessionEntry) {
+        assertCurrent();
+        const previous = predicate;
+        predicate = watch(next);
+        previous.release();
+      },
+    };
+  };
+}
+
 export async function prepareSessionWorkspaceForRun(params: {
   entry: InternalSessionEntry;
   cfg: OpenClawConfig;
@@ -362,15 +439,29 @@ export async function prepareSessionWorkspaceForRun(params: {
   const prepare = () =>
     workspacePreparations.enqueue(`${storePath}\0${sessionKey}`, async () => {
       assertRunOwnership();
-      const { initial, readSource } = await withSessionEntryReadOnlyInWorker(
+      using lifetime = new DisposableStack();
+      let bindSetup: ReturnType<typeof retainSetupIntent> | undefined;
+      const { initial, readSource, fileSetup } = await withSessionEntryReadOnlyInWorker(
         target,
         assertRunOwnership,
         async (read, owner) => {
           if (!read.ok) {
             throw read.error;
           }
-          return { initial: read.value, readSource: owner.source };
+          return {
+            initial: read.value,
+            readSource: owner.source,
+            fileSetup:
+              owner.source && read.value?.pendingWorktree?.setupConsent
+                ? bindSetup?.(owner.source, read.value)
+                : undefined,
+          };
         },
+        params.setup && !metadata
+          ? (database, identity) => {
+              bindSetup = retainSetupIntent(sessionKey, identity.key, database.env, lifetime);
+            }
+          : undefined,
       );
       if (
         !initial ||
@@ -456,6 +547,7 @@ export async function prepareSessionWorkspaceForRun(params: {
       assertProjectCurrent();
       const setup =
         params.setup &&
+        (metadata || fileSetup) &&
         setupSource &&
         pending.setupConsent ===
           sessionWorktreeSetupConsent(setupSource, readSource?.databaseIdentity, saved, pending)
@@ -507,6 +599,9 @@ export async function prepareSessionWorkspaceForRun(params: {
           target,
           (current) => {
             assertSavedWorkspaceIntent(current);
+            if (setup) {
+              fileSetup?.pin({ ...saved, pendingWorktree: next });
+            }
             return { pendingWorktree: next };
           },
           {
@@ -529,30 +624,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         sandboxRequired: saved.sandbox === "required",
       };
       const runSetupScript = setup?.allows(worktreeTarget) === true;
-      await using intent = {
-        current: runSetupScript
-          ? await captureSessionEntrySourceAssertion({
-              scope: target,
-              readSource,
-              expected: saved,
-              fields: [
-                "sessionId",
-                "lifecycleRevision",
-                "projectId",
-                "pendingProjectGitUrl",
-                "pendingWorktree",
-                "sandbox",
-              ],
-              assertCurrent: assertProjectCurrent,
-              refuse() {
-                throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
-              },
-            }).prepareSessionSource()
-          : undefined,
-        async [Symbol.asyncDispose]() {
-          await this.current?.release?.();
-        },
-      };
       const result = await prepareSessionWorktree({
         cfg,
         target: worktreeTarget,
@@ -564,7 +635,12 @@ export async function prepareSessionWorkspaceForRun(params: {
         runSetupScript:
           runSetupScript && setup
             ? () => {
-                intent.current?.assertCurrent();
+                assertRunOwnership();
+                projectIdentity?.assertSelected();
+                fileSetup?.assertCurrent();
+                if (metadata && !sameSetupIntent(worktreeTarget.entry, metadata.readCurrent())) {
+                  throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
+                }
                 return setup.allows(worktreeTarget);
               }
             : false,

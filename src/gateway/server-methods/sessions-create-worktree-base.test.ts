@@ -9,6 +9,7 @@ import { ManagedWorktreeService, managedWorktrees } from "../../agents/worktrees
 import {
   loadSessionEntry,
   loadTranscriptEventsSync,
+  patchSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
 import * as processes from "../../process/exec.js";
@@ -414,6 +415,42 @@ test("sessions.create rejects an invalid worktree base before persisting the ses
   });
   expect(readSession(storePath, sessionKey)).toBeUndefined();
   expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+});
+
+test("a changed pending checkout vetoes deferred setup at the process boundary", async () => {
+  const { workspace, storePath } = await workspaceFixture("changed-pending");
+  const sessionKey = "agent:main:dashboard:changed-pending";
+  const context = runContext();
+  using setup = await observeSetup(workspace, true);
+  const complete = repositorySetup.completeRepositoryWorktreeSetup;
+  using preparation = vi
+    .spyOn(repositorySetup, "completeRepositoryWorktreeSetup")
+    .mockImplementationOnce(async (...args) => {
+      await patchSessionEntryCore({ agentId: "main", storePath, sessionKey }, (current) => {
+        if (!current?.pendingWorktree?.setupConsent) {
+          throw new Error("Expected the original pending checkout");
+        }
+        return { pendingWorktree: { ...current.pendingWorktree, name: "replacement" } };
+      });
+      return complete(...args);
+    });
+  try {
+    await createRun(
+      { key: sessionKey, worktreeName: "original", message: "start" },
+      { client: operatorClient(), context },
+    );
+    await settleWorkspaceRuns(context, storePath, sessionKey);
+    expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
+    expect(readSession(storePath, sessionKey)).toMatchObject({
+      pendingWorktree: { name: "replacement" },
+      status: "failed",
+      lastRunError: expect.stringContaining("Session changed while preparing its project"),
+    });
+    expect(setup.start).not.toHaveBeenCalled();
+    expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+  } finally {
+    await cleanupRun(context, storePath, sessionKey);
+  }
 });
 
 test.each(["local", "remote", "incognito"] as const)(

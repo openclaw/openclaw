@@ -160,7 +160,7 @@ type SessionSetupCaller = {
   client?: GatewayClient | null;
 };
 
-function sessionSetupOperator(params: SessionSetupCaller) {
+function isSessionSetupOperator(params: SessionSetupCaller) {
   const { client, authority, runId, getCurrentConfig } = params;
   if (
     !runId ||
@@ -173,12 +173,21 @@ function sessionSetupOperator(params: SessionSetupCaller) {
   ) {
     return false;
   }
-  const admitted = () =>
+  return (
     (!authority || (authority.grant.owner && !authority.signal?.aborted)) &&
     (!client || (!client.invalidated && !client.connectionSignal?.aborted)) &&
     !getCurrentConfig().cloudWorkers?.requiredProfile &&
-    (client ? client.connect.scopes : authority?.scopes)?.includes(ADMIN_SCOPE) === true;
-  if (!admitted()) {
+    (client ? client.connect.scopes : authority?.scopes)?.includes(ADMIN_SCOPE) === true
+  );
+}
+
+export function canInitializeSessionRepository(params: SessionSetupCaller) {
+  return Boolean(params.client) && isSessionSetupOperator(params);
+}
+
+export function sessionWorktreeSetupRequest(params: SessionSetupCaller) {
+  const { client, authority, runId, getCurrentConfig } = params;
+  if (!isSessionSetupOperator(params) || (client && !isDirectSetupClient(client))) {
     return false;
   }
   const recovered = captureQueuedOperatorRecoverySource(authority);
@@ -190,32 +199,11 @@ function sessionSetupOperator(params: SessionSetupCaller) {
     return false;
   }
   return {
-    source,
-    allows: (target: WorktreeTarget) =>
-      admitted() && !requiresSessionSandbox(getCurrentConfig(), target),
-  };
-}
-
-export function canInitializeSessionRepository(params: SessionSetupCaller, target: WorktreeTarget) {
-  const operator = sessionSetupOperator(params);
-  return operator && operator.allows(target);
-}
-
-export function sessionWorktreeSetupRequest(params: SessionSetupCaller) {
-  if (params.client && !isDirectSetupClient(params.client)) {
-    return false;
-  }
-  const operator = sessionSetupOperator(params);
-  if (!operator) {
-    return false;
-  }
-  return {
     sourceFor(target: { agentId: string; sessionKey: string }) {
-      return sha256Hex(
-        JSON.stringify([params.runId, operator.source, target.agentId, target.sessionKey]),
-      );
+      return sha256Hex(JSON.stringify([runId, source, target.agentId, target.sessionKey]));
     },
-    allows: operator.allows,
+    allows: (target: WorktreeTarget) =>
+      isSessionSetupOperator(params) && !requiresSessionSandbox(getCurrentConfig(), target),
   };
 }
 
