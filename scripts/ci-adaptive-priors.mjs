@@ -293,7 +293,7 @@ export async function restoreCiAdaptivePriors(options = {}) {
         const byteBudget = { remaining: 2 * 1024 * 1024 };
         artifacts = { artifacts: [], total_count: null };
         for (let page = 1; ; page++) {
-          const listing = await readJson(
+          const pageListing = await readJson(
             fetchImpl,
             token,
             repository,
@@ -302,21 +302,22 @@ export async function restoreCiAdaptivePriors(options = {}) {
             2 * 1024 * 1024,
             byteBudget,
           );
-          artifacts.total_count ??= listing.total_count;
+          artifacts.total_count ??= pageListing.total_count;
           requirePrior(
-            Number.isSafeInteger(listing.total_count) &&
-              listing.total_count >= 0 &&
-              listing.total_count === artifacts.total_count &&
-              Array.isArray(listing.artifacts) &&
-              listing.artifacts.length <= 100,
+            Number.isSafeInteger(pageListing.total_count) &&
+              pageListing.total_count >= 0 &&
+              pageListing.total_count === artifacts.total_count &&
+              Array.isArray(pageListing.artifacts) &&
+              pageListing.artifacts.length <= 100,
             "artifact-list-incomplete",
           );
-          artifacts.artifacts.push(...listing.artifacts);
+          artifacts.artifacts.push(...pageListing.artifacts);
           if (artifacts.artifacts.length === artifacts.total_count) {
             break;
           }
           requirePrior(
-            listing.artifacts.length === 100 && artifacts.artifacts.length < artifacts.total_count,
+            pageListing.artifacts.length === 100 &&
+              artifacts.artifacts.length < artifacts.total_count,
             "artifact-list-incomplete",
           );
         }

@@ -76,10 +76,9 @@ const routes = [
 
 it.each(
   routes.flatMap((route) =>
-    ["Run Node test shard", "Evaluate adaptive CI observations"].map((stepName) => ({
-      ...route,
-      stepName,
-    })),
+    ["Run Node test shard", "Evaluate adaptive CI observations"].map((stepName) =>
+      Object.assign({}, route, { stepName }),
+    ),
   ),
 )("runs $name $stepName through the correct permission boundary", (route) => {
   const root = dirs.make("openclaw-boat-node-step-");
