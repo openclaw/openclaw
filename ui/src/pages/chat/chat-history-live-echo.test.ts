@@ -23,27 +23,26 @@ const user = {
   content: "Which train?",
   __openclaw: { id: "input", seq: 2, idempotencyKey: runId + ":user" },
 };
-const active = {
-  sessionKey,
-  sessionId,
-  agentId: "main",
-  hasActiveRun: true,
-  activeRunIds: [runId],
-};
-
 useChatSendBrowserFixture();
 
-async function live() {
+async function live(selectedKey = sessionKey) {
+  const active = {
+    sessionKey: selectedKey,
+    sessionId,
+    agentId: "main",
+    hasActiveRun: true,
+    activeRunIds: [runId],
+  };
   const pendingInputs = { items: [], total: 0, queuedCount: 0 };
   const sessionInfo = {
-    key: sessionKey,
+    key: selectedKey,
     kind: "direct",
     sessionId,
     activeLeafEntryId: "start",
     hasActiveRun: false,
   };
   const host = makeChatPageHost({
-    sessionKey,
+    sessionKey: selectedKey,
     currentSessionId: sessionId,
     requestHandlers: {
       "chat.history": {
@@ -89,6 +88,26 @@ async function live() {
   const reads = () => requestCalls(host.request, "chat.history");
   return { host, deliver, change, settle, reads };
 }
+
+it("folds only the selected Matrix thread's echo when stored keys coincide", async () => {
+  const selected = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+  const sibling = { sessionKey: selected.toLowerCase() };
+  const { host, deliver, change, settle, reads } = await live(selected);
+  deliver(user, sibling);
+  change("agent.run.started", sibling);
+  await settle();
+  expect(host.chatMessages).toEqual([seed]);
+  expect(host.chatDisplayedLeafEntryId).toBe("start");
+  expect(reads()).toHaveLength(0);
+
+  deliver();
+  change("agent.run.started");
+  await settle();
+  expect(host.chatMessages).toMatchObject([seed, user]);
+  expect(host.chatDisplayedLeafEntryId).toBe("input");
+  expect(host.chatHistoryCursor?.cursor).toBe("from-start");
+  expect(reads()).toHaveLength(0);
+});
 
 it("folds the local echo, same-run start and repeated echo into terminal catch-up", async () => {
   const { host, deliver, change, settle, reads } = await live();
