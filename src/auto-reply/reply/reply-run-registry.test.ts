@@ -939,6 +939,63 @@ it.each([
   );
 });
 
+it.each([false, true])(
+  "settles an authorized question before retrying a recording (mixed: %s)",
+  async (mixed) => {
+    const cancelPendingUserInput = vi.fn(async () => true);
+    const queueMessage = vi.fn(async () => {});
+    const operation = messageOperation(queueMessage, {
+      toolAuthorityFingerprint: "owner",
+      supportsQueueMessageImages: true,
+      cancelPendingUserInput,
+    });
+    const options = {
+      isInboundUserMessage: true,
+      toolAuthorityFingerprint: "owner",
+      media: [
+        { url: "media://inbound/clip.wav", contentType: "audio/wav", nativeAudio: true as const },
+      ],
+      ...(mixed
+        ? { images: [{ type: "image" as const, mimeType: "image/png", data: "aW1hZ2U=" }] }
+        : {}),
+    };
+    const target = captureInjectionTarget(operation.key)!;
+    const denied = await beginReplyMessageInjectionTarget(target, "check", {
+      ...options,
+      allowPendingUserInputAnswer: false,
+    });
+    await expect(denied.acceptance).resolves.toBe(false);
+    expect(cancelPendingUserInput).not.toHaveBeenCalled();
+    const rejected = await beginReplyMessageInjectionTarget(target, "check", options);
+    await expect(rejected.outcome).resolves.toMatchObject({
+      status: "rejected",
+      reason: "audio_input_unsupported",
+    });
+    expect(cancelPendingUserInput).toHaveBeenCalledExactlyOnceWith(
+      mixed ? "image-reply" : "audio-reply",
+    );
+    expect(queueMessage).not.toHaveBeenCalled();
+    attachBackend(
+      operation,
+      injectableBackend(queueMessage, {
+        toolAuthorityFingerprint: "owner",
+        supportsQueueMessageImages: true,
+        supportsQueueMessageAudio: true,
+      }),
+    );
+    const retry = await beginReplyMessageInjectionTarget(
+      captureInjectionTarget(operation.key)!,
+      "check",
+      options,
+    );
+    await expect(retry.acceptance).resolves.toBe(true);
+    expect(queueMessage).toHaveBeenCalledExactlyOnceWith(
+      "check",
+      expect.objectContaining({ media: options.media }),
+    );
+  },
+);
+
 it("refuses stale injectable owners for admission and delivery until activity resumes", async () => {
   vi.useFakeTimers();
   try {
