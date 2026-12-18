@@ -27,17 +27,25 @@ struct PipeReadStreamTests {
         try pipe.fileHandleForReading.close()
         try pipe.fileHandleForWriting.write(contentsOf: Data("first".utf8))
         try #require(await Self.waitForSignal(entered))
-        let closing = Task {
-            started.signal()
-            await reader.finish()
-            joined.signal()
+        let waiters = (0..<2).map { _ in
+            Task {
+                started.signal()
+                await reader.finish()
+                joined.signal()
+            }
         }
-        closing.cancel()
-        try #require(await Self.waitForSignal(started))
-        #expect(await !Self.waitForSignal(joined, timeout: 0.1))
+        waiters[0].cancel()
+        for _ in waiters {
+            try #require(await Self.waitForSignal(started))
+        }
+        try #require(await !Self.waitForSignal(joined, timeout: 0.1))
         release.signal()
-        try #require(await Self.waitForSignal(joined, timeout: 30))
-        await closing.value
+        for _ in waiters {
+            try #require(await Self.waitForSignal(joined, timeout: 30))
+        }
+        for waiter in waiters {
+            await waiter.value
+        }
         #expect(probe.finishCount == 1)
     }
 
@@ -47,6 +55,56 @@ struct PipeReadStreamTests {
                 continuation.resume(returning: signal.wait(timeout: .now() + timeout) == .success)
             }
         }
+    }
+
+    @Test func `finish drains only the pending bytes while the writer stays open`() async throws {
+        var descriptors: [Int32] = [-1, -1]
+        let created = socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors)
+        try #require(created == 0)
+        let input = FileHandle(fileDescriptor: descriptors[0], closeOnDealloc: true)
+        let output = FileHandle(fileDescriptor: descriptors[1], closeOnDealloc: true)
+        defer { try? output.close() }
+        var readEventThreshold: Int32 = 8
+        let configured = setsockopt(
+            input.fileDescriptor, SOL_SOCKET, SO_RCVLOWAT,
+            &readEventThreshold, socklen_t(MemoryLayout<Int32>.size))
+        try #require(configured == 0)
+
+        let probe = PipeReadProbe()
+        let reader = try PipeReadStream(
+            handle: input,
+            maximumChunkBytes: 1,
+            onData: { bytes in
+                probe.append(bytes)
+                if bytes.first == 1 {
+                    do {
+                        try output.write(contentsOf: Data([4]))
+                    } catch {
+                        Issue.record(error)
+                    }
+                }
+            },
+            onClose: { probe.finish() })
+        defer { reader.close() }
+
+        try output.write(contentsOf: Data([1, 2, 3]))
+        let joined = DispatchSemaphore(value: 0)
+        let closing = Task {
+            await reader.finish()
+            joined.signal()
+        }
+        try #require(await Self.waitForSignal(joined, timeout: 30))
+        await closing.value
+
+        #expect(probe.contents == Data([1, 2, 3]))
+        #expect(probe.chunkSizes == [1, 1, 1])
+        #expect(probe.finishCount == 1)
+        var remaining = [UInt8](repeating: 0, count: 4)
+        let count = remaining.withUnsafeMutableBytes {
+            Darwin.recv(input.fileDescriptor, $0.baseAddress, $0.count, MSG_DONTWAIT)
+        }
+        #expect(count == 1)
+        #expect(remaining[0] == 4)
     }
 
     @Test func `reader drains large child output in bounded chunks before closing`() throws {
@@ -122,8 +180,6 @@ struct PipeReadStreamTests {
         var byte: UInt8 = 0
         var written: Int
         var writeError: Int32
-        // Concurrent child startup briefly inherits even CLOEXEC descriptors.
-        // EPIPE observes all process references, so share the cleanup deadline.
         repeat {
             written = Darwin.write(pipe.fileHandleForWriting.fileDescriptor, &byte, 1)
             writeError = errno
