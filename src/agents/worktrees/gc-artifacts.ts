@@ -413,13 +413,13 @@ export async function collectRetiredWorktreeArtifacts({
           } catch (error) {
             const outcome = progress.error("snapshots", error, record.id);
             if (delayFailures && outcome === "failed") {
-              const now = performance.now();
-              const repeated = retryAt !== undefined && now - retryAt < 2 * ARTIFACT_RETRY_DELAY_MS;
+              const delay =
+                retryAt === undefined ? ARTIFACT_RETRY_DELAY_MS : 2 * ARTIFACT_RETRY_DELAY_MS;
               orphanCleanup.failedSnapshots ??= new Map();
               orphanCleanup.failedSnapshots.set(record.id, {
                 removedAt: record.removedAt,
                 snapshotRef: record.snapshotRef,
-                retryAt: now + (repeated ? 2 : 1) * ARTIFACT_RETRY_DELAY_MS,
+                retryAt: performance.now() + delay,
               });
               pruneMapToMaxSize(orphanCleanup.failedSnapshots, 4096);
             }

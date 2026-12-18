@@ -940,11 +940,11 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
   clock.mockImplementation(() => now() + 62 * 60_000);
   await expectDeferred();
   expect(manifestReads()).toHaveLength(2);
-  clock.mockImplementation(() => now() + 92 * 60_000);
+  clock.mockImplementation(() => now() + 154 * 60_000);
   expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
-  clock.mockImplementation(() => now() + 123 * 60_000);
+  clock.mockImplementation(() => now() + 185 * 60_000);
   await expectDeferred();
-  clock.mockImplementation(() => now() + 153 * 60_000);
+  clock.mockImplementation(() => now() + 215 * 60_000);
   expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
 
   await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
