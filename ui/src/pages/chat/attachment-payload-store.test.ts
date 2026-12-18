@@ -13,6 +13,7 @@ import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   cloneChatAttachmentsForIndependentOwner,
   getChatAttachmentDataUrl,
+  getChatAttachmentStorageData,
   getChatAttachmentPreviewUrl,
   getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
@@ -68,6 +69,15 @@ function selected(): ChatAttachment {
   owned.push(attachment);
   return attachment;
 }
+it("reads inline rollback bytes without retaining an orphaned payload", async () => {
+  const metadata = { ...pdf, id: "rollback-inline" };
+  const snapshot = { ...metadata, dataUrl };
+  const stored = getChatAttachmentStorageData(snapshot);
+  expect(stored).toBeInstanceOf(Blob);
+  expect(stored instanceof Blob ? await stored.text() : null).toBe("%PDF-1.4\n");
+  expect(getChatAttachmentDataUrl(metadata)).toBeNull();
+});
+
 it("retains document Open and Download after complete outbox hydration", async () => {
   const host = makeChatHost({
     requestHandlers: {},

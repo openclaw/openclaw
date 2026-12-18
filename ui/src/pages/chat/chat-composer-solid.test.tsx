@@ -4,6 +4,7 @@ import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.t
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
+import { readDurableComposerDraft } from "../../lib/chat/composer-draft-store.runtime.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -32,6 +33,7 @@ import { reviewPrivateComposerDraft } from "./components/private-composer-recove
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
+import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 
 afterEach(() => resetComposerFixture());
 
@@ -329,6 +331,84 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attac
       );
       expect(view.container.querySelector(".chat-attachment-text-action")).toBeTruthy();
     }
+  },
+);
+
+it.each(["Cancel goal entry", "Save goal"])(
+  "restores goal-edit attachments after reload and %s",
+  async (action) => {
+    installOutboxBrowserStorage();
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    const goal = createSessionGoalFixture("goal", "Verify the deployment");
+    const submit = vi.fn(async () => true);
+    const open = async () => {
+      const mounted = mountOwnedComposer({
+        currentSessionId: "session",
+        selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
+        onGoalAction: vi.fn(),
+        onGoalSubmit: submit,
+      });
+      mounted.state.connected = true;
+      mounted.view.update(mounted.owner.attachmentInputProps(mounted.state));
+      mounted.owner.composerPersistence.restore();
+      mounted.owner.composerPersistence.start();
+      await mounted.owner.composerPersistence.restoring;
+      return mounted;
+    };
+    const first = await open();
+    const draft = "Ask @Alex tomorrow";
+    const mentions = [{ profileId: "alex", start: 4, end: 9 }];
+    const file = (name: string) => ({
+      id: name,
+      mimeType: "text/plain",
+      fileName: name + ".txt",
+      dataUrl: "data:text/plain;base64," + btoa(name),
+    });
+    first.state.chatAttachments = [file("original"), file("retained")];
+    first.state.handleChatDraftChange(draft, mentions);
+    const pasted = "preserve this pasted draft\n".repeat(50);
+    first.view.textarea().dispatchEvent(createPasteEvent(pasted));
+    await waitForSolid(() => expect(first.state.chatAttachments).toHaveLength(3));
+    const originals = first.state.chatAttachments.map(getChatAttachmentDataUrl);
+    await waitForSolid(() =>
+      expect(findComposerButton(first.view.container, "Edit goal").disabled).toBe(false),
+    );
+    findComposerButton(first.view.container, "Edit goal").click();
+    await waitForSolid(() => expect(first.view.goal()?.textContent).toContain("Edit goal"));
+    first.view.container.querySelector<HTMLButtonElement>(".chat-attachment-text-action")!.click();
+    findComposerButton(first.view.container, "Remove original.txt").click();
+    first.state.chatAttachments = [...first.state.chatAttachments, file("keep"), file("discard")];
+    await waitForSolid(() => expect(first.state.chatAttachments).toHaveLength(3));
+    findComposerButton(first.view.container, "Remove discard.txt").click();
+    const persistence = first.owner.composerPersistence;
+    const scope = persistence.durableScope!;
+    const objective = goal.objective + "\n\n" + pasted;
+    persistence.persistNow();
+    await vi.waitFor(async () => {
+      expect(await readDurableComposerDraft(scope)).toMatchObject({
+        status: "found",
+        draft: {
+          text: objective,
+          attachments: [{ fileName: "retained.txt" }, { fileName: "keep.txt" }],
+        },
+      });
+    });
+    for (let index = 0; index < sessionStorage.length; index++) {
+      expect(sessionStorage.getItem(sessionStorage.key(index)!)).not.toContain("data:text/plain");
+    }
+    first.owner.dispose();
+    disposeComposer(first.view.container);
+    const reloaded = await open();
+    await waitForSolid(() => expect(reloaded.view.textarea().value).toBe(objective));
+    findComposerButton(reloaded.view.container, action).click();
+    await waitForSolid(() => expect(reloaded.view.textarea().value).toBe(draft));
+    expect(reloaded.state.chatMentions).toEqual(mentions);
+    expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+      ...originals,
+      file("keep").dataUrl,
+    ]);
+    expect(reloaded.state.chatGoalDraftMode).toBeNull();
+    expect(submit).toHaveBeenCalledTimes(action === "Save goal" ? 1 : 0);
   },
 );
 

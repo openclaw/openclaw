@@ -188,12 +188,27 @@ it("recovers saved attachments with a newer caption after an interrupted write, 
     recoveryScope: "caption-reload-owner",
     scopeKey: "chat:v3:agent:main:caption-reload\u0000agent:main",
   };
+  const invalidContext = { blob: new Blob(["invalid context"]), mimeType: "text/plain" };
+  Object.defineProperty(invalidContext, "workContext", {
+    value: { invalid: true },
+    enumerable: true,
+  });
   await draftApi.writeDurableComposerDraft(
     scope,
     {
       revision: 1,
       text: "Review this",
+      goalMode: {
+        action: "edit",
+        goalId: "goal",
+        previousDraft: { chatMessage: "Ordinary draft" },
+      },
+      goalPreviousAttachments: [
+        1,
+        { blob: new Blob(["removed original"]), mimeType: "text/plain", fileName: "original.txt" },
+      ],
       attachments: [
+        invalidContext,
         { blob: new Blob(["saved bytes"]), mimeType: "text/plain", fileName: "saved.txt" },
       ],
     },
@@ -257,6 +272,18 @@ it("recovers saved attachments with a newer caption after an interrupted write, 
     .poll(() => reloaded.state.chatAttachments?.map((file) => file.fileName))
     .toEqual(["saved.txt"]);
   expect(reloaded.state.chatMessage).toBe("Review this!");
+  const mode = reloaded.state.chatGoalDraftMode;
+  if (mode?.action !== "edit") {
+    throw new Error("Expected a restored goal edit");
+  }
+  expect(mode.previousDraft.chatAttachments?.map((file) => file.fileName)).toEqual([
+    "saved.txt",
+    "original.txt",
+  ]);
+  expect(mode.previousDraft.chatAttachments?.[0]).toBe(reloaded.state.chatAttachments?.[0]);
+  expect(mode.previousDraft.chatAttachments?.[1]?.dataUrl).toBe(
+    "data:text/plain;base64," + btoa("removed original"),
+  );
   expect(reloaded.state.chatAttachments?.[0]?.dataUrl).toBe(
     "data:text/plain;base64,c2F2ZWQgYnl0ZXM=",
   );
@@ -278,6 +305,89 @@ it("recovers saved attachments with a newer caption after an interrupted write, 
     .toMatchObject({ status: "found", draft: { text: "Review this!", attachments: [] } });
   expect(removed.state.chatAttachments).toEqual([]);
   expect(removed.state.chatMessage).toBe("Review this!");
+});
+
+it("bounds rollback-only bytes without double-counting shared originals and retires both", async () => {
+  const scope = {
+    gatewayOwner: namespace,
+    recoveryScope: "goal-quota-owner",
+    scopeKey: "chat:v3:agent:main:goal-quota",
+  };
+  const text = "A".repeat(13 * 1024 * 1024);
+  const attachment = { blob: new Blob([text]), mimeType: "text/plain", fileName: "active.txt" };
+  const draft = {
+    revision: 1,
+    text: "Edited objective",
+    goalMode: {
+      action: "edit" as const,
+      goalId: "goal",
+      previousDraft: { chatMessage: "Ordinary draft" },
+    },
+    attachments: [attachment],
+    goalPreviousAttachments: [0],
+  };
+  await expect(
+    draftApi.writeDurableComposerDraft(scope, draft, { expectedRevision: 0, writeId: "shared" }),
+  ).resolves.toMatchObject({ status: "persisted" });
+  await expect(draftApi.readDurableComposerDraft(scope)).resolves.toMatchObject({
+    status: "found",
+    draft: { goalPreviousAttachments: [0] },
+  });
+  await draftApi.retireDurableComposerDraft(scope);
+  const database = await databaseApi.openControlUiDatabase();
+  const transaction = database.transaction("composerDrafts", "readonly");
+  const retired = await databaseApi.requestResult(
+    transaction
+      .objectStore("composerDrafts")
+      .get(chatPersistence.durableComposerScopeIdentity(scope)),
+  );
+  await databaseApi.transactionComplete(transaction);
+  expect(retired.attachments).toEqual([]);
+  expect(retired.goalPreviousAttachments).toBeUndefined();
+  expect(retired.goalMode).toBeUndefined();
+  const oversized = { ...scope, scopeKey: scope.scopeKey + "-oversized" };
+  await expect(
+    draftApi.writeDurableComposerDraft(
+      oversized,
+      { ...draft, goalPreviousAttachments: [0, attachment] },
+      { expectedRevision: 0, writeId: "oversized-goal" },
+    ),
+  ).resolves.toMatchObject({ status: "payload-too-large" });
+  const read = await draftApi.readDurableComposerDraft(oversized);
+  expect(read).toMatchObject({
+    status: "found",
+    draft: { text: draft.text, attachments: [attachment], goalMode: draft.goalMode },
+  });
+  if (read.status === "found") {
+    expect(await read.draft.attachments[0]?.blob.text()).toBe(text);
+    expect(read.draft.goalPreviousAttachments).toBeUndefined();
+  }
+  const errors: string[] = [];
+  const persistence = new chatPersistence.DurableChatComposerPersistence(
+    (operation) => errors.push(operation),
+    () => errors.push("conflict"),
+  );
+  await expect(
+    persistence.persist({
+      ...draft,
+      scope: oversized,
+      revision: 2,
+      expectedRevision: 1,
+      writeId: "replacement-goal",
+      storedAttachments: [attachment],
+      storedGoalPreviousAttachments: [{ ...attachment, fileName: "removed-original.txt" }],
+    }),
+  ).resolves.toBe(true);
+  expect(errors).toEqual(["save"]);
+  const replacement = await draftApi.readDurableComposerDraft(oversized);
+  expect(replacement).toMatchObject({
+    status: "found",
+    draft: { text: draft.text, attachments: [attachment], goalMode: draft.goalMode },
+  });
+  if (replacement.status === "found") {
+    expect(await replacement.draft.attachments[0]?.blob.text()).toBe(text);
+    expect(replacement.draft.goalPreviousAttachments).toBeUndefined();
+  }
 });
 
 const store = {

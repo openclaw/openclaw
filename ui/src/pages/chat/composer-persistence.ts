@@ -561,6 +561,7 @@ export class ChatComposerPersistence {
       expectedDraftRevision,
       this.#lastPersisted,
       restoredAttachmentVersion,
+      this.#pending?.durable,
     );
   }
 
@@ -697,6 +698,22 @@ export class ChatComposerPersistence {
           }
           state.chatGoalDraftMode = draft.goalMode ?? null;
           state.chatReplyTarget = draft.replyTarget ?? null;
+        } else {
+          const mode = state.chatGoalDraftMode;
+          if (
+            mode?.action === "edit" &&
+            draft.goalMode?.action === "edit" &&
+            mode.goalId === draft.goalMode.goalId &&
+            mode.sessionId === draft.goalMode.sessionId
+          ) {
+            state.chatGoalDraftMode = {
+              ...mode,
+              previousDraft: {
+                ...mode.previousDraft,
+                chatAttachments: draft.goalMode.previousDraft.chatAttachments,
+              },
+            };
+          }
         }
         state.chatAttachments = draft.attachments;
         releaseChatAttachmentPayloads(displaced);

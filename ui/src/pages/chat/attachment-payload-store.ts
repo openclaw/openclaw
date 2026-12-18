@@ -101,8 +101,20 @@ function attachmentBytes(dataUrl: string): ArrayBuffer | undefined {
 export function getChatAttachmentStorageData(
   attachment: ChatAttachment,
 ): Blob | ArrayBuffer | null {
-  const blob = getChatAttachmentBlob(attachment);
-  return usesTemporaryWebKitStorage() ? (payloads.get(attachment.id)?.bytes ?? null) : blob;
+  const stored = payloads.get(attachment.id);
+  const temporary = usesTemporaryWebKitStorage();
+  const cached = temporary ? stored?.bytes : stored?.blob;
+  if (cached) {
+    return cached;
+  }
+  const dataUrl = getChatAttachmentDataUrl(attachment);
+  const bytes = dataUrl ? attachmentBytes(dataUrl) : undefined;
+  if (!bytes || !dataUrl) {
+    return null;
+  }
+  return temporary
+    ? bytes
+    : new Blob([bytes], { type: dataUrl.slice(5, dataUrl.indexOf(",")).split(";", 1)[0] });
 }
 
 export function getChatAttachmentBlob(attachment: ChatAttachment): Blob | null {

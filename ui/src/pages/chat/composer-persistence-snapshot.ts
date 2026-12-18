@@ -14,7 +14,9 @@ import {
 } from "./composer-persistence-state.ts";
 import {
   captureDurableChatAttachments,
+  captureDurableGoalPreviousAttachments,
   durableComposerScopeIdentity,
+  type DurableChatComposerSnapshot,
 } from "./durable-composer-persistence.ts";
 import { chatDraftForPersistence } from "./input-history.ts";
 
@@ -25,6 +27,7 @@ export function captureChatComposerDraftSnapshot(
   expectedDraftRevision: number,
   previous?: ChatComposerDraftSnapshot | null,
   restoredAttachmentVersion?: string,
+  pendingCapture?: DurableChatComposerSnapshot,
 ): ChatComposerDraftSnapshot {
   const replaced =
     previous?.owner.recoveryScope &&
@@ -53,13 +56,18 @@ export function captureChatComposerDraftSnapshot(
           (previous?.durable &&
           durableComposerScopeIdentity(previous.durable.scope) ===
             durableComposerScopeIdentity(durableScope) &&
-          chatAttachmentDraftSignature("", previous.attachments) ===
-            chatAttachmentDraftSignature("", attachments)
+          chatAttachmentDraftSignature("", previous.attachments, previous.goalMode) ===
+            chatAttachmentDraftSignature("", attachments, input.goalMode)
             ? (previous.durable.attachmentVersion ?? previous.durable.writeId)
             : writeId),
         text,
         ...input,
         storedAttachments: captureDurableChatAttachments(attachments),
+        storedGoalPreviousAttachments: captureDurableGoalPreviousAttachments(
+          input.goalMode,
+          attachments,
+          pendingCapture ?? previous?.durable,
+        ),
         writeId,
       }
     : undefined;

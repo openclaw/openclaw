@@ -151,7 +151,11 @@ export function draftMetadata(
   goalMode?: ChatComposerPersistOptions["goalMode"],
   replyTarget?: ChatComposerPersistOptions["replyTarget"],
 ) {
-  return JSON.stringify([mentions ?? [], goalMode, replyTarget]);
+  return JSON.stringify([
+    mentions ?? [],
+    goalMode?.action === "edit" ? storeGoalDraft(goalMode) : goalMode,
+    replyTarget,
+  ]);
 }
 
 export function persistCapturedChatComposerStateResult(

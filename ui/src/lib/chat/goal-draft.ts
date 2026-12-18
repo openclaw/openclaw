@@ -11,8 +11,11 @@ export function storeGoalDraft(goalMode?: ChatGoalDraftMode | null): StoredGoalD
   if (goalMode?.action !== "edit") {
     return { goalMode: goalMode ?? undefined };
   }
-  const { chatMessage, ...previousInput } = goalMode.previousDraft;
-  return { goalMode: { ...goalMode, previousDraft: chatMessage }, previousInput };
+  const { chatMessage, chatMentions } = goalMode.previousDraft;
+  return {
+    goalMode: { ...goalMode, previousDraft: chatMessage },
+    previousInput: { chatMentions },
+  };
 }
 
 export function readPreviousInput(goalMode: ChatGoalDraftMode<string> | undefined, value: unknown) {

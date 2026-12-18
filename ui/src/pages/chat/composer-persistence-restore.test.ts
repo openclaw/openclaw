@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as blobDataUrl from "../../lib/blob-data-url.ts";
 import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
-import type { ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import {
@@ -11,6 +11,10 @@ import {
   subscribeStoredChatOutboxChanges,
 } from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import {
+  getChatAttachmentDataUrl,
+  releaseChatAttachmentPayloads,
+} from "./attachment-payload-store.ts";
 import {
   loadChatComposerState as load,
   persistChatComposerState as persist,
@@ -306,6 +310,85 @@ it("captures once per restore admission while pending, settled, reset, and switc
     expect.objectContaining({ scopeKey: expect.stringContaining("agent:main:other") }),
   );
   expectUncaptured();
+});
+
+it("reuses rollback bytes before autosave and across attachment changes", async () => {
+  const attachment = (id: string, text: string): ChatAttachment => ({
+    id,
+    mimeType: "text/plain",
+    fileName: `${id}.txt`,
+    dataUrl: `data:text/plain;base64,${btoa(text)}`,
+  });
+  const originalText = "Original pasted text\n".repeat(1_000);
+  const removed = attachment("removed-original", originalText);
+  const retained = attachment("retained-original", "Retained original");
+  const addition = attachment("active-addition", "Active addition");
+  cleanups.push(() => releaseChatAttachmentPayloads([removed, retained, addition]));
+  draftRead().mockResolvedValue(missing);
+  const decode = vi.spyOn(Uint8Array, "fromBase64");
+  const state = createState({
+    chatMessage: "Ordinary draft",
+    chatAttachments: [removed, retained],
+  });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  await settleStorage();
+  state.chatGoalDraftMode = {
+    action: "edit",
+    goalId: "goal",
+    previousDraft: {
+      chatMessage: state.chatMessage,
+      chatAttachments: [{ ...removed }, { ...retained }],
+    },
+  };
+  state.chatMessage = "Edited objective";
+  persistence.schedule();
+  state.chatAttachments = [retained, addition];
+  releaseChatAttachmentPayloads([removed]);
+  const edit = () => {
+    state.chatMessage += "!";
+    persistence.schedule();
+  };
+  for (let index = 0; index < 4; index++) {
+    edit();
+  }
+  expect.soft(decode).toHaveBeenCalledTimes(3);
+  state.chatAttachments = [addition, retained];
+  edit();
+  state.chatAttachments = [addition];
+  releaseChatAttachmentPayloads([retained]);
+  edit();
+  edit();
+  expect.soft(decode).toHaveBeenCalledTimes(3);
+  persistence.persistNow();
+  await settleStorage();
+  const rollback = vi.mocked(write).mock.calls.at(-1)?.[1].goalPreviousAttachments;
+  expect(rollback).toHaveLength(2);
+  for (const [index, text] of [originalText, "Retained original"].entries()) {
+    const entry = rollback?.[index];
+    expect(
+      typeof entry === "object" && entry.blob instanceof Blob ? await entry.blob.text() : null,
+    ).toBe(text);
+  }
+  edit();
+  expect(decode).toHaveBeenCalledTimes(3);
+  expect(getChatAttachmentDataUrl({ id: removed.id, mimeType: removed.mimeType })).toBeNull();
+  expect(getChatAttachmentDataUrl({ id: retained.id, mimeType: retained.mimeType })).toBeNull();
+  state.chatGoalDraftMode = {
+    action: "edit",
+    goalId: "other-goal",
+    previousDraft: {
+      chatMessage: "Another ordinary draft",
+      chatAttachments: [attachment(removed.id, "Different original")],
+    },
+  };
+  edit();
+  persistence.persistNow();
+  await settleStorage();
+  const changed = vi.mocked(write).mock.calls.at(-1)?.[1].goalPreviousAttachments?.[0];
+  expect(
+    typeof changed === "object" && changed.blob instanceof Blob ? await changed.blob.text() : null,
+  ).toBe("Different original");
 });
 
 it("retries an intentional clear against the durable revision found after a conflict", async () => {
