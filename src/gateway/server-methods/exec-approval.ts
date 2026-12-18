@@ -209,7 +209,10 @@ export function createExecApprovalHandlers(
         // Enforce admission on the original as well: masking must not make an
         // over-limit command admissible or hide a suffix by expanding short values.
         const originalDisplay = sanitizeExecApprovalDisplayTextWithStatus(effectiveCommandText);
-        const maskedCommand = maskExecApprovalCommand(effectiveCommandText);
+        const maskedCommand = maskExecApprovalCommand(
+          effectiveCommandText,
+          approvalContext.plan?.argv,
+        );
         const sanitizedCommandDisplay =
           maskedCommand === effectiveCommandText
             ? originalDisplay

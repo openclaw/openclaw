@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { resolveExecApprovalCommandDisplay } from "../../infra/exec-approval-command-display.js";
+import { buildForwardedExecPendingPayload } from "../../infra/exec-approval-forwarder.messages.js";
+import { formatExecCommand } from "../../infra/shell-wrapper-resolution.js";
+import { buildSystemRunApprovalPlan } from "../../node-host/invoke-system-run-plan.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
@@ -12,6 +15,53 @@ import {
 } from "./exec-approval.test-support.js";
 
 describe("exec approval admission", () => {
+  it.skipIf(process.platform === "win32")(
+    "masks a prepared node shell payload through registration and forwarding",
+    async (testContext) => {
+      const command = "PGPASSWORD=hunter2 psql";
+      const prepared = await buildSystemRunApprovalPlan({
+        command: ["/bin/sh", "-c", command],
+        rawCommand: command,
+      });
+      if (!prepared.ok) {
+        throw new Error(prepared.message);
+      }
+      const plan = structuredClone(prepared.plan);
+      expect(plan.commandText).toBe(formatExecCommand(plan.argv));
+      const { request, id } = await requestExecApprovalForTest(testContext, {
+        host: "node",
+        command,
+        commandArgv: plan.argv,
+        systemRunPlan: prepared.plan,
+      });
+      const expected = plan.commandText.replace("hunter2", "***");
+      const card = buildForwardedExecPendingPayload({
+        cfg: {},
+        target: { channel: "test", to: "reviewer" },
+        nowMs: 0,
+        request: {
+          id,
+          createdAtMs: 0,
+          expiresAtMs: 5000,
+          request: {
+            ...request,
+            command: String(request.command),
+            host: "node",
+            systemRunPlan: plan,
+          },
+        },
+      });
+      expect(card.text).not.toContain("hunter2");
+      expect(card.text).toContain(expected);
+      expect(request.command).toBe(expected);
+      expect(request.systemRunPlan).toMatchObject({
+        argv: plan.argv,
+        commandText: plan.commandText,
+      });
+      expect(prepared.plan).toEqual(plan);
+    },
+  );
+
   it.for(["gateway", "node"])(
     "masks %s credentials before escaping tabs at registration",
     async (host, testContext) => {
