@@ -34,6 +34,7 @@ import {
   startWorktreePreparationPhase,
   timeWorktreePreparationPhase,
 } from "./preparation-timing.js";
+import { deleteRetiredCheckout, isBtrfsSubvolume } from "./removal-git.js";
 import {
   deleteTemplateAsync,
   hasTemplatesAsync,
@@ -105,6 +106,9 @@ export async function retainWorktreeTemplate(
   }
 }
 
+const isSubvolumeTemplate = async (record: WorktreeTemplateRecord) =>
+  !record.backend.startsWith("sandbox-") && (await isBtrfsSubvolume(record.path));
+
 async function retireWorktreeTemplate(
   env: NodeJS.ProcessEnv,
   record: WorktreeTemplateRecord,
@@ -155,7 +159,11 @@ async function retireWorktreeTemplate(
         })
       ).some((entry) => path.resolve(entry.path) === record.path);
     assertCurrent();
-    await nativeWorktreeFilesystem.remove(record.path, options);
+    if (await isSubvolumeTemplate(record)) {
+      await deleteRetiredCheckout(record.path, { env });
+    } else {
+      await nativeWorktreeFilesystem.remove(record.path, options);
+    }
     if (registered) {
       await requireGit(record.repoRoot, ["worktree", "remove", "--force", record.path], {
         signal: options.signal,
@@ -276,6 +284,7 @@ export async function collectRetiredWorktreeTemplates(
           inspected();
           continue;
         }
+        const subvolume = !alreadyRemoved && (await isSubvolumeTemplate(record));
         if (!alreadyRemoved) {
           if (
             await hasTemplateReadersAsync(
@@ -288,13 +297,13 @@ export async function collectRetiredWorktreeTemplates(
             inspected();
             continue;
           }
-          if (admitRemoval && !(await admitRemoval(false))) {
+          if (!subvolume && admitRemoval && !(await admitRemoval(false))) {
             break;
           }
         }
         inspected();
         attempted.add(record.id);
-        await beforeRemoval?.(alreadyRemoved);
+        await beforeRemoval?.(alreadyRemoved || subvolume);
         await collectTemplate(env, record, options, isRetiredTemplate);
       } catch (error) {
         options.signal?.throwIfAborted();
@@ -310,7 +319,7 @@ export async function collectWorktreeTemplates(
   env: NodeJS.ProcessEnv,
   before: number,
   options: WorktreeFilesystemOptions & {
-    beforeRemoval?: () => Promise<void>;
+    beforeRemoval?: (subvolume?: boolean) => Promise<void>;
     excludeRetired?: true;
     maxRemovals?: number;
     readyOnly?: boolean;
@@ -370,7 +379,7 @@ export async function collectWorktreeTemplates(
       continue;
     }
     try {
-      await options.beforeRemoval?.();
+      await options.beforeRemoval?.(await isSubvolumeTemplate(record));
       if (
         await collectTemplate(
           env,

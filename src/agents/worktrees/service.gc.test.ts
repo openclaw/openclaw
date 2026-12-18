@@ -699,6 +699,51 @@ describe("ManagedWorktreeService garbage collection", () => {
     }
   });
 
+  it("reclaims an abandoned Btrfs template while host pressure holds other removals", async () => {
+    const createdAt = Math.floor(Date.now() - process.uptime() * 1000) - 60_000;
+    const record = {
+      cacheKey: "preparing:abandoned",
+      id: "abandoned",
+      repoRoot: repo,
+      commonDir: path.join(repo, ".git"),
+      worktreeRoot: path.join(root, "templates"),
+      path: path.join(root, "templates", ".templates", "abandoned"),
+      backend: "native",
+      sourceCommit: "abandoned",
+      contentKey: "abandoned",
+      status: "preparing" as const,
+      createdAt,
+      lastUsedAt: createdAt,
+    };
+    await fs.mkdir(record.path, { recursive: true });
+    await reserveTemplateAsync(env, record, () => {});
+    const lstat = fs.lstat.bind(fs);
+    const statfs = fs.statfs.bind(fs);
+    vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
+      const stat = await lstat(target, options);
+      return target === record.path ? Object.assign(stat, { ino: 256 }) : stat;
+    });
+    vi.spyOn(fs, "statfs").mockImplementation(async (target, options) => {
+      const stat = await statfs(target, options);
+      return target === record.path ? Object.assign(stat, { type: 0x9123683e }) : stat;
+    });
+    const deleteSubvolume = vi
+      .spyOn(retiredCleanup, "deleteRetiredCheckout")
+      .mockImplementation(async (target) => await fs.rm(target, { recursive: true }));
+
+    const result = await service.gc({
+      beforeTemplateRemoval: async (subvolume) => {
+        if (!subvolume) {
+          throw new Error("waiting for host IO pressure");
+        }
+      },
+    });
+
+    expect(result.failedCount).toBe(0);
+    expect(deleteSubvolume).toHaveBeenCalledWith(record.path, expect.anything());
+    expect(await templateIds()).toEqual([]);
+  });
+
   it("drains retired siblings after restart despite activity and a new checkout claim", async () => {
     const live = await materializeRegisteredFixture("active");
     const removed = await materializeRegisteredFixture("removed");

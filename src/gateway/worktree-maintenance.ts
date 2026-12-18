@@ -389,7 +389,12 @@ export function startWorktreeMaintenance(params: {
                     await closeScratchCleanupCursor(scratchCursor, record.path);
                     await beforeRemoval();
                   },
-                  beforeTemplateRemoval: beforeRemoval,
+                  beforeTemplateRemoval: async (subvolume) => {
+                    assertBetweenRemovals();
+                    if (!subvolume) {
+                      await beforeRemoval();
+                    }
+                  },
                   beforeArtifactRemoval: assertBetweenRemovals,
                   beforeOrphanRemoval: async (alreadyRetired) => {
                     assertBetweenRemovals();
