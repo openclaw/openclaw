@@ -21,10 +21,10 @@ type ArchiveTransformOptions = {
   transformLine: ArchiveLineTransform;
 };
 
-async function* transformArchiveLineChunks(
+async function* transformArchiveLines(
   chunks: AsyncIterable<Buffer>,
   params: ArchiveTransformOptions,
-): AsyncGenerator<{ bytes: Buffer; changed: boolean }> {
+): AsyncGenerator<{ content: string; terminated: boolean; changed: boolean }> {
   let pending = "";
   let lineNumber = 0;
   let nulSuffix = false;
@@ -36,7 +36,8 @@ async function* transformArchiveLineChunks(
     params.signal?.throwIfAborted();
     const transformed = params.transformLine(line, `${params.owner}:${lineNumber}`);
     return {
-      bytes: Buffer.from(`${transformed.content}${terminated ? "\n" : ""}`, "utf8"),
+      content: transformed.content,
+      terminated,
       changed: transformed.changed,
     };
   };
@@ -60,13 +61,14 @@ async function* transformArchiveLineChunks(
 
   for await (const decoded of decodeUtf8Chunks(chunks, params.owner)) {
     params.signal?.throwIfAborted();
-    pending += acceptDecoded(decoded);
-    let newline = pending.indexOf("\n");
-    while (newline !== -1) {
-      yield emitLine(pending.slice(0, newline), true);
-      pending = pending.slice(newline + 1);
-      newline = pending.indexOf("\n");
+    const text = acceptDecoded(decoded);
+    let start = 0;
+    for (let newline = text.indexOf("\n"); newline !== -1; newline = text.indexOf("\n", start)) {
+      yield emitLine(pending + text.slice(start, newline), true);
+      pending = "";
+      start = newline + 1;
     }
+    pending += text.slice(start);
   }
   params.signal?.throwIfAborted();
   if (pending) {
@@ -76,7 +78,7 @@ async function* transformArchiveLineChunks(
     if (lineNumber === 0) {
       throw new Error(`${params.owner} contains no JSONL records before its terminal NUL suffix`);
     }
-    yield { bytes: Buffer.alloc(0), changed: true };
+    yield { content: "", terminated: false, changed: true };
   }
 }
 
@@ -89,7 +91,7 @@ export async function transformArchiveBytesIncrementally(
     archiveInputChunks(params.bytes),
     decoder(),
     async (source: AsyncIterable<Buffer>) => {
-      for await (const part of transformArchiveLineChunks(source, params)) {
+      for await (const part of transformArchiveLines(source, params)) {
         changed ||= part.changed;
       }
     },
@@ -103,8 +105,8 @@ export async function transformArchiveBytesIncrementally(
     archiveInputChunks(params.bytes),
     decoder(),
     async function* (source: AsyncIterable<Buffer>) {
-      for await (const part of transformArchiveLineChunks(source, params)) {
-        yield part.bytes;
+      for await (const part of transformArchiveLines(source, params)) {
+        yield Buffer.from(part.terminated ? `${part.content}\n` : part.content, "utf8");
       }
     },
     params.encoding === "zstd" ? createZstdCompress() : new PassThrough(),
