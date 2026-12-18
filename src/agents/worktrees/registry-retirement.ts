@@ -172,19 +172,29 @@ export async function retireMissingRegistryWorktree(
   observed: WorktreeRetirementOperations["worktrees.retireMissing"]["input"]["observed"],
   removedAt: number,
   assertCurrent?: () => void,
+  missing: "checkout" | "gitdir" = "checkout",
 ) {
-  if (
-    !(await worktreePathExists(observed.repoRoot)) ||
-    !(await worktreePathExists(path.dirname(observed.path)))
-  ) {
-    return {
-      record: await readRegistryWorktreeForMutation({
-        env,
-        id: observed.id,
-        commitGuard: assertCurrent,
-      }),
-      protection: "storage-unavailable" as const,
-    };
+  const preserve = async (protection: "storage-unavailable" | "checkout-reappeared") => ({
+    record: await readRegistryWorktreeForMutation({
+      env,
+      id: observed.id,
+      commitGuard: assertCurrent,
+    }),
+    protection,
+  });
+  const storageAvailable = async () =>
+    (await worktreePathExists(observed.repoRoot)) &&
+    (await worktreePathExists(path.dirname(observed.path)));
+  if (!(await storageAvailable())) {
+    return await preserve("storage-unavailable");
+  }
+  if (missing === "checkout") {
+    if (await worktreePathExists(observed.path)) {
+      return await preserve("checkout-reappeared");
+    }
+    if (!(await storageAvailable())) {
+      return await preserve("storage-unavailable");
+    }
   }
   return await mutateCleanupRecord(
     env,

@@ -97,6 +97,9 @@ export async function reconcileSessionWorktreeAvailability(
       return { record, missing: true };
     }
     const retirement = await retireMissingRegistryWorktree(env, record, Date.now(), assertCurrent);
+    if (retirement.protection === "checkout-reappeared") {
+      return { record: retirement.record };
+    }
     return {
       record: retirement.record,
       missing: true,
