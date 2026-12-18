@@ -9,6 +9,7 @@ import {
   openNodeSqliteDatabase,
   resolveExistingSqliteFileUri,
   runSqliteImmediateTransactionSync,
+  tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
 import { annotationEvidence } from "./src/annotations.js";
@@ -53,15 +54,18 @@ function snapshot(db: DatabaseSync, review: Review) {
       row.request === review.request,
     "expected one matching accepted write",
   );
-  const claim = executeSqliteQueryTakeFirstSync(
-    db,
-    sql
-      .selectFrom("claim_publications_v1")
-      .select("ordinal")
-      .where("scope", "=", row.scope)
-      .where("request", "=", row.request),
-  );
-  requireMatch(!claim, "claim batch requires separate review");
+  // Earlier journals at this schema version predate the additive claim table.
+  if (tableExists(db, "claim_publications_v1")) {
+    const claim = executeSqliteQueryTakeFirstSync(
+      db,
+      sql
+        .selectFrom("claim_publications_v1")
+        .select("ordinal")
+        .where("scope", "=", row.scope)
+        .where("request", "=", row.request),
+    );
+    requireMatch(!claim, "claim batch requires separate review");
+  }
   const checkpoint = executeSqliteQueryTakeFirstSync(
     db,
     sql
@@ -102,7 +106,6 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
   requireMatch(
     plan.scope === row.scope &&
       !plan.members &&
-      !plan.originals &&
       !plan.restored &&
       !plan.rememberPlan &&
       !plan.memoryImportRows &&
@@ -139,22 +142,32 @@ function checkFiles(files: PublicationFiles, review: Review, current: ReturnType
     requireMatch(
       change.stage === `${prefix}.stage` &&
         change.backup === `${prefix}.before` &&
-        files.read(change.path) === change.before &&
+        change.before !== null &&
+        files.readBytes(change.path)?.equals(Buffer.from(change.before)) &&
         files.read(change.stage) === null &&
         files.read(change.backup) === null,
       "file changed or installation started",
     );
   }
   for (const [name, raw] of Object.entries(plan.descriptors ?? {})) {
-    requireMatch(files.read(`${row.scope}/${name}`) === raw, "source descriptor changed");
+    requireMatch(
+      files.readBytes(`${row.scope}/${name}`)?.equals(Buffer.from(raw)),
+      "source descriptor changed",
+    );
   }
+  // A plain edit can queue cited originals for Git even when it installs only the page and manifest.
+  const originals = new Map(Object.entries(plan.originals ?? {}));
   const inspector = new EvidenceInspector(path.join(files.root, row.scope));
   for (const evidence of [
     ...(record.metadata.evidence ?? []),
     ...annotationEvidence(record.metadata),
   ]) {
     inspector.inspect(evidence);
+    if (originals.get(evidence.path) === evidence.sha256) {
+      originals.delete(evidence.path);
+    }
   }
+  requireMatch(originals.size === 0, "unverified Git original");
   requireMatch(JSON.stringify(plan) === row.plan, "unexpected plan encoding");
   return JSON.stringify({ ...plan, rootIdentity: review.to });
 }

@@ -33,7 +33,7 @@ function provision(stateDir: string) {
   }
 }
 
-async function interruptedEdit(withEvidence = false) {
+async function interruptedEdit(citation?: "tracked" | "new") {
   const stateDir = realpathSync(temp.make("knowledge-recovery-"));
   const settings = provision(stateDir);
   const { root } = settings;
@@ -43,18 +43,20 @@ async function interruptedEdit(withEvidence = false) {
   await writer.initialize(access);
   const input = draft();
   const source = "artifacts/source.txt";
-  if (withEvidence) {
+  if (citation) {
     mkdirSync(path.join(root, "private", "artifacts"), { recursive: true });
     writeFileSync(path.join(root, "private", source), "Original");
   }
+  const attachments = [{ path: source, sha256: digest("Original") }];
   const saved = await writer.save(
-    withEvidence
-      ? { ...input, attachments: [{ path: source, sha256: digest("Original") }] }
-      : input,
+    citation === "tracked" ? { ...input, attachments } : input,
     access,
     "agent",
   );
-  const update = edit({ ...input, ...saved }, { body: "Revised after review.\n" });
+  const update = edit(
+    { ...input, ...saved },
+    { body: "Revised after review.\n", ...(citation === "new" ? { attachments } : {}) },
+  );
   const interrupted = new KnowledgeStorage(settings, state, (stage) => {
     if (stage === "after-accept") {
       throw new Error("interrupted");
@@ -122,7 +124,7 @@ it("keeps the update pending until the authorized publisher resumes the original
   expect(readFileSync(file, "utf8")).toContain("Revised after review.");
 });
 
-it.each(["copy", "edit", "stage", "backup", "link", "scope", "vault", "request"])(
+it.each(["copy", "edit", "bom", "stage", "backup", "link", "scope", "vault", "request"])(
   "leaves the original receipt locked when review detects a changed %s",
   async (kind) => {
     const { owner, review, root, access, file, writer } = await interruptedEdit();
@@ -134,6 +136,8 @@ it.each(["copy", "edit", "stage", "backup", "link", "scope", "vault", "request"]
       review.to = new PublicationFiles(root).identity();
     } else if (kind === "edit") {
       writeFileSync(file, "unpublished external edit");
+    } else if (kind === "bom") {
+      writeFileSync(file, Buffer.concat([Buffer.from("\uFEFF"), readFileSync(file)]));
     } else if (kind === "link") {
       renameSync(file, file + ".original");
       symlinkSync(file + ".original", file);
@@ -154,13 +158,27 @@ it.each(["copy", "edit", "stage", "backup", "link", "scope", "vault", "request"]
   },
 );
 
-it("preserves the accepted update when a previously tracked citation changes", async () => {
-  const { owner, review, root, writer } = await interruptedEdit(true);
-  const { hash } = recoverDevice(review, owner);
-  writeFileSync(path.join(root, "private", "artifacts/source.txt"), "Changed");
-  expect(() => recoverDevice({ ...review, apply: hash }, owner)).toThrow(/Evidence hash/);
-  expect(() => writer.assertReadable()).toThrow(/root identity changed/);
+it("previews earlier journals without adding the claim table", async () => {
+  const { owner, review, state } = await interruptedEdit();
+  state.withDatabase((db) => db.exec("DROP TABLE claim_publications_v1"));
+  expect(recoverDevice(review, owner).applied).toBe(false);
+  expect(
+    state.withDatabase((db) =>
+      db.prepare("SELECT 1 FROM sqlite_schema WHERE name='claim_publications_v1'").get(),
+    ),
+  ).toBeUndefined();
 });
+
+it.each(["tracked", "new"] as const)(
+  "preserves the accepted update when a %s citation changes",
+  async (citation) => {
+    const { owner, review, root, writer } = await interruptedEdit(citation);
+    const { hash } = recoverDevice(review, owner);
+    writeFileSync(path.join(root, "private", "artifacts/source.txt"), "Changed");
+    expect(() => recoverDevice({ ...review, apply: hash }, owner)).toThrow(/Evidence hash/);
+    expect(() => writer.assertReadable()).toThrow(/root identity changed/);
+  },
+);
 
 it.each(["checkpoint", "extra", "batch", "registry"])(
   "refuses a reviewed plan after a %s change",
