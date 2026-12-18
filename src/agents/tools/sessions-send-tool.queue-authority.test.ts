@@ -24,7 +24,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createEnteredGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
@@ -179,7 +179,7 @@ describe("sessions_send direct queue source authority", () => {
             }
             return { key: sessionKey, agentId: targetAgentId };
           });
-        const scheduler = createEnteredGatewayScheduler();
+        const scheduler = createTestGatewayScheduler();
         const questions = new QuestionManager(scheduler);
         const unregisterClosed = registerAgentRunDelegatedAuthorityClosedHandler((closed) =>
           questions.cancelClosedAuthorities(closed.operationalRunInstance),

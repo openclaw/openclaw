@@ -11,7 +11,7 @@ import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import * as runtimeProcess from "../infra/runtime-process-url.js";
 import { sampleTrackedWorkerMemory } from "../infra/worker-cpu.js";
 import { LegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
-import { createEnteredGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { writeSealedRuntimeProcessFixture } from "../test-utils/sealed-runtime-process-fixture.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import type {
@@ -33,10 +33,10 @@ const config = {
 };
 const continuations = new Set<CodeModeExecutorContinuation>();
 let host: LegacyPluginSdkResourceHost;
-let scheduler: ReturnType<typeof createEnteredGatewayScheduler>;
+let scheduler: ReturnType<typeof createTestGatewayScheduler>;
 beforeEach(() => {
   host = new LegacyPluginSdkResourceHost();
-  scheduler = createEnteredGatewayScheduler();
+  scheduler = createTestGatewayScheduler();
   host.bindScheduler(scheduler);
 });
 afterEach(async () => {
@@ -128,10 +128,10 @@ async function runNodeProbe(
       import { nodeCodeModeExecutor } from ${JSON.stringify(new URL("./code-mode-node.ts", import.meta.url).href)};
       import { registerSealedRuntimeProcessEntrypoints } from ${JSON.stringify(new URL("../infra/runtime-process-url.ts", import.meta.url).href)};
       import { LegacyPluginSdkResourceHost } from ${JSON.stringify(new URL("../plugins/legacy-sdk-resource-host.ts", import.meta.url).href)};
-      import { createEnteredGatewayScheduler } from ${JSON.stringify(new URL("../test-utils/gateway-scheduler-clock.ts", import.meta.url).href)};
+      import { createTestGatewayScheduler } from ${JSON.stringify(new URL("../test-utils/gateway-scheduler-clock.ts", import.meta.url).href)};
       registerSealedRuntimeProcessEntrypoints("worker", ${JSON.stringify(bootstrap)});
       const host = new LegacyPluginSdkResourceHost();
-      const scheduler = createEnteredGatewayScheduler();
+      const scheduler = createTestGatewayScheduler();
       host.bindScheduler(scheduler);
       try {
         const config = ${JSON.stringify(config)};

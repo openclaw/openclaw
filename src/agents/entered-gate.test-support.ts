@@ -24,7 +24,6 @@ export function createTestCheckpoint<T = void>() {
 export function createEnteredGate() {
   const entered = createTestCheckpoint();
   const release = createDeferred();
-  // Inline callers need the release promise itself. The wait callback keeps its async boundary.
   function hold() {
     entered.resolve();
     return release.promise;

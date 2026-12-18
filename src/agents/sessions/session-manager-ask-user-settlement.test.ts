@@ -5,7 +5,7 @@ import { QuestionManager } from "../../gateway/question-manager.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createGatewaySchedulerClock,
-  createEnteredGatewayScheduler,
+  createTestGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { AgentHarnessQuestionGatewayCall as GatewayCall } from "../harness/gateway-question-dispatch.js";
@@ -38,7 +38,7 @@ for (const outcome of ["timeout", "answer"] as const) {
         const callId = await persist(call);
         assert(callId);
         const clock = createGatewaySchedulerClock(Date.now());
-        const scheduler = createEnteredGatewayScheduler(clock.clock);
+        const scheduler = createTestGatewayScheduler(clock.clock);
         const questions = new QuestionManager(scheduler);
         const waiting = createDeferredCore();
         let questionId = "";

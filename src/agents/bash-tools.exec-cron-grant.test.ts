@@ -43,7 +43,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureEnv } from "../test-utils/env.js";
-import { createEnteredGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import * as cronGrant from "./bash-tools.exec-cron-grant.js";
@@ -254,7 +254,7 @@ async function prepareCronRun(
   const revision = resolveCronJobConfigRevision(job);
   const receipt = claimCronRunReceiptForTest(CRON_STORE_KEY, job, Date.now());
   const state = createCronServiceState({
-    scheduler: createEnteredGatewayScheduler(),
+    scheduler: createTestGatewayScheduler(),
     storePath: CRON_STORE_KEY,
     cronEnabled: true,
     log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },

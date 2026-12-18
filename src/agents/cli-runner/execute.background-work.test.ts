@@ -14,7 +14,7 @@ import {
   startGatewayDiagnosticHeartbeat,
 } from "../../logging/diagnostic.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
-import { createEnteredGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
@@ -39,7 +39,7 @@ it("keeps background work alive through model recovery and releases its allowanc
   vi.setSystemTime(Date.parse("2026-08-04T00:00:00Z"));
   const recoverStuckSession = vi.fn();
   startGatewayDiagnosticHeartbeat(
-    createEnteredGatewayScheduler("fake-timers"),
+    createTestGatewayScheduler("fake-timers"),
     { diagnostics: { enabled: true } },
     { recoverStuckSession },
   );

@@ -22,7 +22,7 @@ import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generatio
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   createGatewaySchedulerClock,
-  createEnteredGatewayScheduler,
+  createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import {
   createOpenClawTestState,
@@ -131,7 +131,7 @@ function acquireMcpRuntime(sessionId: string) {
 }
 
 function createHost(schedulerClock = clock.clock) {
-  const scheduler = createEnteredGatewayScheduler(schedulerClock);
+  const scheduler = createTestGatewayScheduler(schedulerClock);
   const host = new LegacyPluginSdkResourceHost();
   host.bindScheduler(scheduler);
   return { scheduler, host };
