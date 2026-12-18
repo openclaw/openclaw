@@ -39,12 +39,9 @@ export function hasRequesterFollowupForMessageWait(
     return false;
   }
   const childAgentId = resolveSubagentChildAgentId(entry);
-  const taskRunId = entry.taskRunId ?? entry.runId;
   for (const candidate of childSessionRuns) {
     if (
-      candidate.runId !== entry.runId &&
       matchesSubagentChildSessionOwner(candidate, entry.childSessionKey, childAgentId) &&
-      (candidate.taskRunId ?? candidate.runId) !== taskRunId &&
       candidate.expectsCompletionMessage === true &&
       candidate.requesterSessionKey === entry.requesterSessionKey &&
       candidate.requesterAgentId === entry.requesterAgentId &&

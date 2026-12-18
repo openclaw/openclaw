@@ -228,7 +228,7 @@ function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<v
     entry,
     () => {
       if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
-        throw new Error("Answered subagent message wait changed before requester detach.");
+        throw new Error("Answered subagent message wait lost its registry owner before requester detach.");
       }
     },
     { detachRequester: true },
