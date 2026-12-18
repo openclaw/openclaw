@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
-import { parseSqliteTableDefinition } from "../infra/sqlite-schema-contract-assembly.js";
 import { captureSqliteSchemaFacts } from "../infra/sqlite-schema-admission.js";
+import { parseSqliteTableDefinition } from "../infra/sqlite-schema-contract-assembly.js";
 import {
   getAdmittedSqliteSchemaFacts,
   runSqliteReadOperationSync,
