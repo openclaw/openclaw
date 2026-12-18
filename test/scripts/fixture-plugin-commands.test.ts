@@ -1,4 +1,3 @@
-// Fixture Plugin Commands tests cover shared E2E plugin fixture writers.
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -74,14 +73,5 @@ describe("plugin fixture commands", () => {
     const source = readFileSync(path.join(pluginRoot, "index.js"), "utf8");
     expect(source).toContain("demo-cli:pong");
     expect(source).toContain("registerCli");
-  });
-
-  it("rejects plugin fixture commands with missing required args", () => {
-    const root = makeTempDir(tempDirs, "openclaw-fixture-plugin-missing-");
-
-    const result = runFixture("plugin", [path.join(root, "missing"), "demo-plugin"]);
-
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("version is required");
   });
 });

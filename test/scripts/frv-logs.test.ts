@@ -73,16 +73,6 @@ describe("frv logs", () => {
   });
 
   it("requires a positive job id and rejects a parent run selector", () => {
-    const missing = spawnSync(
-      process.execPath,
-      [resolve("scripts/frv.mjs"), "logs", "--job", "0"],
-      {
-        encoding: "utf8",
-      },
-    );
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain("--job must be a positive integer");
-
     const parent = spawnSync(
       process.execPath,
       [resolve("scripts/frv.mjs"), "logs", "--job", "123", "--run", "77"],

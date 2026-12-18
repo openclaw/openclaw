@@ -1,28 +1,3 @@
-/**
- * Day-shaped list-owner retention and conditional-response measurement (no DB/Gateway).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-list-baseline-retention-measure.ts \
- *   --clients 70 --rounds 8 --mode cpu --output .local/baselines-cpu.json
- * --module <saved-session-list-view-cache.ts> substitutes only that owner while
- * preserving canonical imports. Repeat with --clients 10/35/70 and --mode allocation (16 KiB V8 samples), in
- * AB/BA order. Reject pairs whose start/end one-minute host load exceeds 40.
- *
- * 25k synthetic rows, 22 viewers/70 connections, seven views per connection,
- * limit 200, and one changed recent row per round. Uses the real selection,
- * cache, delta encoder and frame serializer. Query/audience keys are explicit
- * fixture identities; this does not test authorization or the production key
- * builder. Presentation is synthetic immutable rows; its CPU is excluded.
- * Entry pairs and presented rows remain upstream-owned across cache.clear().
- * Actual cache retention is the post-GC heap+arrayBuffer decrease on clear,
- * outside timing; it excludes shared objects still owned by the roster.
- * Acceptance: fewer unknown-base/full responses, identical reconstructed rows
- * and conditional bytes for identical retained baselines, bounded added heap,
- * and no controlled adverse CPU/allocation change. Revisions are opaque random
- * IDs, so the cross-revision digest contains row contents, not revision tokens.
- * For sustained byte pressure with several dozen clients and 5k sessions, use
- * --clients 35 --sessions 5000 --limit 1000 --rounds 48. The larger page is a
- * retention stressor, not the default UI page size. Per-source CPU measures the
- * main thread through selection, baseline admission, delta encoding and framing.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -35,6 +10,7 @@ import { transformSync } from "esbuild";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/index.js";
 import type { EntryRow } from "../../src/gateway/session-row-projection-record.js";
 import type { GatewaySessionRow } from "../../src/gateway/session-utils.types.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -234,12 +210,6 @@ const flush = async () => {
   await setImmediate();
   await waitForDiagnosticEventsDrained();
 };
-const collect = async () => {
-  for (let pass = 0; pass < 3; pass++) {
-    await flush();
-    globalThis.gc!();
-  }
-};
 function selected(query: Query, retain: boolean) {
   const view = retain && !query.opts.spawnedBy ? cache.get(query.selectionKey) : undefined;
   if (view?.selection) {
@@ -317,7 +287,7 @@ try {
       read(query);
     }
   }
-  await collect();
+  await collectGarbage(3, flush);
   for (const cause of Object.keys(retirements)) {
     delete retirements[cause];
   }
@@ -392,7 +362,7 @@ try {
         0,
       )
     : null;
-  await collect();
+  await collectGarbage(3, flush);
   const retained = process.memoryUsage();
   const finalEstimatedBytes = estimatedBytes,
     finalRetainedViews = retainedViews;
@@ -423,11 +393,10 @@ try {
     }
   }
   cache.clear();
-  await collect();
+  await collectGarbage(3, flush);
   const cleared = process.memoryUsage();
   const digest = createHash("sha256");
   let differentialCases = 0;
-  // Independent fresh selection checks are outside the measured/cache-retention window.
   for (const query of queries[0]!) {
     const fresh = selected(query, false).entries.map(([key]) => presented.get(key)!);
     const response = read(query);

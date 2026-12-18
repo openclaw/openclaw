@@ -126,7 +126,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (uploadError) {
       return respond(false, undefined, uploadError);
     }
-    const p = structuredClone(params);
+    const { message: initialMessage, task, ...creationParams } = params;
+    const p = { ...structuredClone(creationParams), message: initialMessage, task };
     const requiredWorker = prepareRequiredWorkerSessionCreate(p, context.getRuntimeConfig());
     if (requiredWorker.error) {
       return respond(false, undefined, requiredWorker.error);
@@ -548,7 +549,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
-      applyAgentPermissionDefault: isAttendedSessionCreator(client),
+      applyAgentPermissionDefault:
+        isAttendedSessionCreator(client) ||
+        (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
       recordFullAccessConsent:
         p.permissionMode === "full" &&
         client !== null &&

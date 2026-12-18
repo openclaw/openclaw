@@ -1,0 +1,365 @@
+import { For, Show, createMemo } from "solid-js";
+import { Icon } from "../../components/solid/icon.tsx";
+import { formatResourceBytes as bytes, formatTimeAgo } from "../../lib/format.ts";
+import { t } from "../../lib/reactive/i18n.ts";
+import { SystemsChart } from "./systems-chart.tsx";
+import type { SystemsInventoryRow } from "./systems-data.ts";
+import {
+  busyPercent,
+  isMachine,
+  lastSeenAt,
+  machineSessions,
+  systemAbilities,
+} from "./systems-fleet.ts";
+import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./systems-format.ts";
+import { ExpandableList } from "./systems-machine-rail.tsx";
+import { HistoryError } from "./systems-machine.tsx";
+import { SessionLink } from "./systems-session-link.tsx";
+import { systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
+import type { Systems } from "./systems-state.ts";
+import {
+  fleetSeries,
+  metricSeries,
+  systemFacts,
+  systemIsStale,
+  systemMeasurements,
+  type SeriesPoint,
+} from "./systems-telemetry.ts";
+
+export function FleetSkeleton() {
+  return (
+    <div class="systems-fleet" aria-busy="true">
+      <div class="systems-band skeleton" aria-hidden="true" />
+      <div class="systems-cards">
+        <For each={[0, 1, 2, 3]}>
+          {() => <div class="systems-card systems-card--skeleton skeleton" aria-hidden="true" />}
+        </For>
+      </div>
+    </div>
+  );
+}
+
+function Meter(props: {
+  label: string;
+  used?: number;
+  total?: number;
+  value: string;
+  tone: string;
+}) {
+  const fraction = () =>
+    props.used !== undefined && props.total
+      ? Math.min(1, Math.max(0, props.used / props.total))
+      : 0;
+  return (
+    <div class="systems-meter">
+      <span class="systems-meter__label">{props.label}</span>
+      <span class="systems-meter__track" aria-hidden="true">
+        <span
+          style={{
+            width: `${(fraction() * 100).toFixed(1)}%`,
+            background: `var(--systems-${props.tone})`,
+          }}
+        />
+      </span>
+      <span class="systems-meter__value systems-num">{props.value}</span>
+    </div>
+  );
+}
+
+export function FleetOverview(props: { controller: Systems; now: number }) {
+  const controller = () => props.controller;
+  const machines = createMemo(() => sortMachines(controller().state.rows.filter(isMachine)));
+  const online = createMemo(() =>
+    machines().filter((row) => row.environment.status === "available"),
+  );
+  const offline = createMemo(() =>
+    machines().filter((row) => row.environment.status !== "available"),
+  );
+  const reporting = createMemo(() => online().filter((row) => systemMeasurements(row)));
+  const from = () => props.now - rangeMs(controller());
+  // Each total only counts machines that report that metric; none reporting renders "—", not 0.
+  const totals = createMemo(() => {
+    const sum = (values: (number | undefined)[]) => {
+      const known = values.filter((value): value is number => value !== undefined);
+      return known.length ? known.reduce((total, value) => total + value, 0) : undefined;
+    };
+    const stats = reporting().map((row) => systemMeasurements(row)!);
+    const loaded = stats.filter((entry) => entry.loadAverage !== undefined);
+    const disked = stats.filter(
+      (entry) => entry.diskTotalBytes !== undefined && entry.diskAvailableBytes !== undefined,
+    );
+    return {
+      cores: sum(stats.map((entry) => entry.cpuCount)),
+      loadCores: sum(loaded.map((entry) => entry.cpuCount)),
+      load: sum(loaded.map((entry) => entry.loadAverage![0])),
+      memoryUsed: sum(stats.map((entry) => entry.memoryTotalBytes - entry.memoryFreeBytes)),
+      memoryTotal: sum(stats.map((entry) => entry.memoryTotalBytes)),
+      diskFree: sum(disked.map((entry) => entry.diskAvailableBytes)),
+      diskTotal: sum(disked.map((entry) => entry.diskTotalBytes)),
+    };
+  });
+  const fleetLoad = createMemo(() =>
+    fleetSeries(
+      reporting().map((row) => controller().telemetryHistory(row.environment.id)),
+      "load",
+      from(),
+    ),
+  );
+  const peak = createMemo(() =>
+    fleetLoad().reduce<SeriesPoint | undefined>(
+      (best, point) =>
+        point.value !== null && (best === undefined || point.value > best.value!) ? point : best,
+      undefined,
+    ),
+  );
+  const sessions = createMemo(() =>
+    online().flatMap((machine) =>
+      machineSessions(machine, controller().state.rows).map((relation) => ({
+        machine,
+        relation,
+      })),
+    ),
+  );
+  return (
+    <div class="systems-fleet">
+      <section class="systems-band" aria-label={t("systems.fleet")}>
+        <dl class="systems-band__stats">
+          <div>
+            <dt>{t("systems.onlineCount")}</dt>
+            <dd class="systems-num">
+              {online().length}
+              <small>{t("systems.ofTotal", { total: String(machines().length) })}</small>
+            </dd>
+          </div>
+          <div>
+            <dt>{t("systems.cores")}</dt>
+            <dd class="systems-num">{totals().cores ?? "—"}</dd>
+          </div>
+          <div>
+            <dt>{t("systems.busy")}</dt>
+            <dd class="systems-num">
+              {totals().load !== undefined && totals().loadCores
+                ? `${Math.min(100, Math.round((totals().load! / totals().loadCores!) * 100))}%`
+                : "—"}
+              <Show when={totals().load !== undefined}>
+                <small>{t("systems.coresBusy", { count: totals().load!.toFixed(1) })}</small>
+              </Show>
+            </dd>
+          </div>
+          <div>
+            <dt>{t("systems.memory")}</dt>
+            <dd class="systems-num">
+              {formatBytes(totals().memoryUsed)}
+              <Show when={totals().memoryTotal !== undefined}>
+                <small>/ {formatBytes(totals().memoryTotal)}</small>
+              </Show>
+            </dd>
+          </div>
+          <div>
+            <dt>{t("systems.diskFree")}</dt>
+            <dd class="systems-num">
+              {formatBytes(totals().diskFree)}
+              <Show when={totals().diskTotal !== undefined}>
+                <small>/ {formatBytes(totals().diskTotal)}</small>
+              </Show>
+            </dd>
+          </div>
+        </dl>
+        <div class="systems-band__chart">
+          <div class="systems-band__caption">
+            <span>
+              {t("systems.fleetLoadCaption", {
+                range: t(`systems.rangeLong.${controller().state.range}`),
+              })}
+            </span>
+            <Show when={peak()}>
+              {(point) => (
+                <span class="systems-num">
+                  {t("systems.peak", {
+                    value: point().value!.toFixed(1),
+                    time: formatTimeAgo(props.now - point().at),
+                  })}
+                </span>
+              )}
+            </Show>
+          </div>
+          <SystemsChart
+            label={t("systems.fleetLoadCaption", {
+              range: t(`systems.rangeLong.${controller().state.range}`),
+            })}
+            lines={[{ points: fleetLoad(), tone: "load", fill: true }]}
+            from={from()}
+            to={props.now}
+            height={56}
+            floorMax={Math.max(1, (totals().loadCores ?? 0) * 0.1)}
+          />
+          <HistoryError controller={controller()} />
+        </div>
+      </section>
+      <div class="systems-cards">
+        <For each={online()} keyed={(row) => row.environment.id}>
+          {(row) => <MachineCard controller={controller()} row={row()} now={props.now} />}
+        </For>
+        <Show when={online().length < 2}>
+          <div class="systems-card systems-card--add">
+            <Icon name="plus" style={{ width: "18px", height: "18px" }} />
+            <strong>{t("systems.addMachine")}</strong>
+            <p>{t("systems.addMachineHint")}</p>
+            <code>openclaw node run --pair …</code>
+          </div>
+        </Show>
+      </div>
+      <div class="systems-lower">
+        <section class="systems-panel" aria-label={t("systems.sessionsByMachine")}>
+          <header>
+            <h2>{t("systems.sessionsByMachine")}</h2>
+            <span class="systems-num">{countLabel("systems.sessionCount", sessions().length)}</span>
+          </header>
+          <Show
+            when={sessions().length}
+            fallback={<p class="systems-panel__empty">{t("systems.noRelatedSessions")}</p>}
+          >
+            <ExpandableList items={sessions()} class="systems-session-list">
+              {(entry) => (
+                <>
+                  <span class="systems-session-list__machine text-ellipsis">
+                    {systemName(entry.machine)}
+                  </span>
+                  <SessionLink controller={controller()} relation={entry.relation} />
+                </>
+              )}
+            </ExpandableList>
+          </Show>
+        </section>
+        <Show when={offline().length}>
+          <section class="systems-panel" aria-label={t("systems.offline")}>
+            <header>
+              <h2>{t("systems.offline")}</h2>
+              <span class="systems-num">{countLabel("systems.deviceCount", offline().length)}</span>
+            </header>
+            <ul class="systems-offline-list">
+              <For each={offline()} keyed={(row) => row.environment.id}>
+                {(row) => (
+                  <li>
+                    <button
+                      type="button"
+                      class="systems-focus"
+                      onClick={() => controller().select(row().environment.id)}
+                    >
+                      <i
+                        class="systems-dot"
+                        data-status={row().environment.status}
+                        aria-hidden="true"
+                      />
+                      <span class="text-ellipsis">{systemName(row())}</span>
+                      <span class="systems-num muted">
+                        {lastSeenAt(row()) === undefined
+                          ? systemStatus(row())
+                          : formatTimeAgo(props.now - lastSeenAt(row())!)}
+                      </span>
+                    </button>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </section>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now: number }) {
+  const facts = createMemo(() => systemFacts(props.row));
+  const stats = () => systemMeasurements(props.row);
+  const busy = () => busyPercent(props.row);
+  const from = () => props.now - rangeMs(props.controller);
+  const load = createMemo(() =>
+    metricSeries(props.controller.telemetryHistory(props.row.environment.id), "load", from()),
+  );
+  const sessionCount = () => machineSessions(props.row, props.controller.state.rows).length;
+  const memoryUsed = () =>
+    stats() ? stats()!.memoryTotalBytes - stats()!.memoryFreeBytes : undefined;
+  return (
+    <button
+      type="button"
+      class="systems-card systems-focus"
+      data-stale={
+        systemIsStale(props.row, props.controller.sampledAtMs(), props.now) ? "" : undefined
+      }
+      onClick={() => props.controller.select(props.row.environment.id)}
+    >
+      <header class="systems-card__head">
+        <i class="systems-dot" data-status={props.row.environment.status} aria-hidden="true" />
+        <strong class="text-ellipsis">{systemName(props.row)}</strong>
+        <Show when={props.row.environment.id === "gateway"}>
+          <span class="systems-tag">{t("systems.gateway")}</span>
+        </Show>
+      </header>
+      <p class="systems-card__chip text-ellipsis">
+        {facts().chip ?? systemPlatform(props.row) ?? "\u00a0"}
+      </p>
+      <p class="systems-card__facts systems-num text-ellipsis">
+        {[
+          facts().cores ? t("systems.cpuCount", { count: String(facts().cores) }) : undefined,
+          facts().memoryTotalBytes ? bytes(facts().memoryTotalBytes!) : undefined,
+          facts().chip ? systemPlatform(props.row) : undefined,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+      <div class="systems-card__busy">
+        <Show
+          when={busy() !== undefined}
+          fallback={<span class="systems-card__percent systems-num">—</span>}
+        >
+          <span class="systems-card__percent systems-num">{busy()}%</span>
+        </Show>
+        <span class="systems-num muted">
+          {t("systems.busyLoad", { load: formatLoad(stats()?.loadAverage?.[0]) })}
+        </span>
+      </div>
+      <SystemsChart
+        label={t("systems.load")}
+        lines={[{ points: load(), tone: "load", fill: true }]}
+        from={from()}
+        to={props.now}
+        height={72}
+        limit={stats()?.cpuCount}
+        floorMax={(stats()?.cpuCount ?? 1) * 0.35}
+      />
+      <div class="systems-card__meters">
+        <Meter
+          label={t("systems.memoryShort")}
+          tone="memory"
+          used={memoryUsed()}
+          total={stats()?.memoryTotalBytes}
+          value={`${formatBytes(memoryUsed())} / ${formatBytes(stats()?.memoryTotalBytes)}`}
+        />
+        <Meter
+          label={t("systems.diskShort")}
+          tone="disk"
+          used={
+            stats()?.diskTotalBytes !== undefined && stats()?.diskAvailableBytes !== undefined
+              ? stats()!.diskTotalBytes! - stats()!.diskAvailableBytes!
+              : undefined
+          }
+          total={stats()?.diskTotalBytes}
+          value={t("systems.free", { value: formatBytes(stats()?.diskAvailableBytes) })}
+        />
+      </div>
+      <footer class="systems-card__foot">
+        <span class="systems-abilities" aria-label={t("systems.canDo")}>
+          <For each={systemAbilities(props.row)}>
+            {(ability) => (
+              <span title={t(`systems.abilities.${ability.id}`)}>
+                <Icon name={ability.icon} />
+              </span>
+            )}
+          </For>
+        </span>
+        <span class="muted">{countLabel("systems.sessionCount", sessionCount())}</span>
+      </footer>
+    </button>
+  );
+}

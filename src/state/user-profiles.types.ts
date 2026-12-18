@@ -210,6 +210,7 @@ export type ProfileDisplayRow = Pick<
   githubAccountIds?: readonly number[];
   enterpriseGitHubAccounts?: ReadonlyArray<Readonly<{ host: string; accountId: number }>>;
   githubLogin?: string | null;
+  githubLogins?: readonly string[];
   githubIdentity?: UserProfileListItem["githubIdentity"];
   gatewayOwnerCreatedAt?: number;
 };

@@ -1,100 +1,3 @@
-// Team-shaped stress: prepare team-shape-fixture.ts --sessions 10000 --runs 8000
-// --settled-runs, then run this script against the built Gateway with:
-// --state-dir <fixture> --scenario memory-soak --clients 65 --runs 4 --plugins 40
-// --stress-tools --row-mode sidebar --limit 200 --list-filter-churn
-// --list-interval-ms 10000 --poll-seed team-stress --duration-ms 600000
-// --soak-rounds 40 --warmup-ms 60000 --round-interval-ms 15000 --chunks 200
-// --chunk-interval-ms 50 --retained-profile-ms 0 --diagnostics.
-// Trace allocations in a separate pass with matching fixture treatment on both sides:
-// either fresh fixtures or consistently warmed post-timing state.
-// wholeSoakCpu includes idle gaps; listFilterCounts proves measured search coverage.
-// Team fanout checks use continuous foreground receipts and committed injection IDs;
-// timed event counts can split unrelated background broadcasts at window boundaries.
-// --stress-worktree-fanout instead uses prepared fixture worktrees and retains reconnect/filter churn.
-// Worker-churn load (isolated built Gateway; run baseline/candidate on fresh identical fixtures):
-// node --import ./scripts/tsx.mjs scripts/perf/team-shape-fixture.ts --state-dir .local/worker-base \
-//   --sessions 10000 --runs 6000 --settled-runs --projects 36 --transcript-mib 16 --port 41723
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-broadcast-measure.ts \
-//   --state-dir .local/worker-base --entry dist/entry.js --port 41723 --mock-port 41724 \
-//   --scenario memory-soak --runs 36 --clients 64 --plugins 40 --duration-ms 600000 \
-//   --warmup-ms 10000 --round-interval-ms 15000 --list-interval-ms 5000 --poll-seed worker-churn --mixed-rpc \
-//   --row-mode sidebar --stress-tools --stress-worktree-fanout --list-filter-churn \
-//   --diagnostics --retained-profile-ms 0 --reset-every-rounds 0
-// Keep timing/GC acceptance untraced. Repeat separately with --allocations or
-// --workload-cpu-profile for allocation rate or Worker-constructor CPU attribution.
-// --worker-creation-counts writes operation-labeled constructor timing in a separate count pass.
-// For cold restores, prepare with worker-cold-fixture.ts and add --cold-history.
-// Each cold session is read once before cycling back to already-restored transcripts.
-// Fixed-work comparison: omit --poll-seed and use --soak-rounds 16,
-// --round-interval-ms 37500 and --list-interval-ms 600000 (256 requests per RPC method).
-// Setup can restore cold histories; report setup-inclusive worker/CPU totals too.
-// --cold-idle-ms 310000 adds a quiet tail after the measured soak, then reads the
-// last cold-summary key reserved from load. Use 257 cold keys for 256 load reads.
-// The tail records worker lifetimes/heaps and the real history response separately
-// from timing gates. Background usage refresh can warm the reserved key; this is
-// a functional history-read check, not guaranteed cold-restoration proof.
-
-// Stream custom syntax with --answer-chunk $'```json\n{"ok":true}\n```\nprose\n'.
-// Add --final-answer-phase to exercise the visible projection during each delta.
-// Add --list-filter-churn to --scenario memory-soak --mixed-rpc to rotate sidebar/search filters.
-// --operator-access-policy --operator-access-policies 40 enables one identified operator
-// and 40 policy plugins (one applicable retained grant). Combine memory-soak with
-// --stress-tools --stress-subagents for native child authority. A separate counting
-// pass can use --gateway-preload scripts/perf/plugin-access-authority-census.mjs.
-// --auth-availability-storm requires the matching fixture flag; alternate primary HTTP 429/success
-// through a real shared auth profile. Tool continuations stay successful. Writes mock counts even on failure.
-// --gateway-preload <file> imports benchmark instrumentation after tsx for source or dist entries;
-// result.json records its resolved path and SHA-256. Use the same instrumentation on both arms.
-// --chat-active-after-tool with --chat-active-hold-ms waits for the first text delta
-// after a committed tool result before sending queued/steering inputs. Requires --runs 1;
-// the stream continues during admission and holds completion for the requested interval.
-// --scenario chat.send --runs 20 --heap-snapshot captures active-<round>.heapsnapshot
-// after all primary requests arrive and any pre-release steering hold finishes,
-// before releasing their mock responses. Heap capture is diagnostic, not timing evidence.
-// Heap captures use a 131072-character string limit; match the analyzer's --string-limit.
-// --turn-start-phases also retains at most 100,000 raw reservation/worker observations
-// in turn-start-timeline.json. Observed clocks precede batched IPC; completed reservation
-// intervals can be reconstructed from elapsed/queue/execution times (rounded to ms).
-// blocking* labels describe the holder seen at enqueue, not every preceding queued job.
-// --resume-existing-turns reopens the same fixture/session keys after a process restart,
-// without resets or warmup. Seed once without it; reuse the same port and sandbox image.
-// Round zero measures the first concurrent turns; later rounds are the warm control.
-// Add --worktree-tool-churn to memory-soak --stress-tools --mixed-rpc to give each
-// foreground session its own managed worktree, read/grep its README, and cycle list searches.
-// This mode keeps a fixed viewer set instead of adding reconnect churn.
-// --stress-tool-search adds a verified catalog search before each --stress-tools execution.
-// --stress-network-tool adds a verified loopback HTTP tool inside each Code Mode cell.
-// Live heap staircase: use fresh clones of the same team-shape fixture with
-// --scenario memory-soak --team-stress --mixed-rpc --stress-tools --stress-network-tool
-// --runs 80 --live-run-counts 1,20,50,80 --soak-rounds 4 --warmup-ms 0
-// --retained-profile-ms 0 --live-run-heap timing. Repeat separately with retained
-// and allocation modes. live-run-heap.jsonl records the held cohorts and request digests.
-// Prepare the fixture on the compared schema before cloning it for heap measurements.
-// Fixed N/2N retention usage: transcript-broadcast-run-retention.md.
-// --poll-between-rounds keeps list/mixed-RPC polling active between memory-soak cohorts.
-// On a fresh team-shape fixture, exercise sidebar/search and usage refresh with:
-// node --import ./scripts/tsx.mjs scripts/perf/transcript-broadcast-measure.ts \
-//   --state-dir <fixture> --entry dist/entry.js --scenario memory-soak \
-//   --clients 64 --exact-clients 4 --runs 8 --plugins 40 --row-mode sidebar \
-//   --chunks 500 --chunk-interval-ms 10 --warmup-ms 60000 --duration-ms 600000 \
-//   --soak-rounds 40 --round-interval-ms 15000 --memory-interval-ms 15000 \
-//   --retained-profile-ms 0 --stress-tools --mixed-rpc --dashboard-rpc \
-//   --list-filter-churn --usage-rpc --list-interval-ms 1000 --poll-seed usage \
-//   --diagnostics --port 41712 --mock-port 41714 --revision <sha>
-// List churn rotates the existing filters and patches a label every tenth list.
-// Usage polling adds usage.cost and sessions.usage overview reads to the
-// mixed rotation; each round reports response cache statuses, including partials.
-// Use separate matching --allocations passes; their traced GC timing is diagnostic.
-// --worker-heap-done-file/--worker-heap-peer-done-file also gate paired timing soaks
-// before post-window collection or teardown; give each arm fresh, distinct paths.
-// --node-policy-churn adds a paired synthetic node and node list/describe/invoke traffic;
-// use memory-soak --mixed-rpc --plugins 40 --list-interval-ms 500 for policy load.
-// --session-row-churn-seconds 30 with transcript-broadcast --runs 23 --clients 20
-// --exact-clients 20 --row-mode sidebar --list-interval-ms 5000 --chunks 35
-// --chunk-interval-ms 1000 keeps real runs live while every key receives
-// token/activity metadata patches and transcript appends at staggered 1–3 s intervals
-// throughout 30 s (30/15/10 updates per key, 430 of each write across 23 keys).
-// The fixture plugin uses the public session writer; status remains run-owner controlled.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createCipheriv, createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -134,6 +37,7 @@ import {
   publicKeyRawBase64UrlFromEd25519Pem,
   signEd25519Payload,
 } from "../../src/infra/ed25519-signature.js";
+import { writePrivateTextFileAtomicSync } from "../../src/infra/private-file-store.js";
 import { encodePngRgba } from "../../src/media/png-encode.js";
 import { GatewaySessionRowEvents } from "../../ui/src/api/gateway-session-row-events.ts";
 import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
@@ -167,13 +71,30 @@ import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { startGitHubVolumeFixture } from "./github-volume-fixture.ts";
 import { attachGitHubVolumeUi } from "./github-volume-ui.ts";
 import { startLiveRunHeapProbe } from "./live-run-heap-probe.ts";
+import { measurementMemoryScope } from "./team-shape-heap-containment.ts";
+import {
+  controlSrePreload,
+  stopSrePreload,
+  resolveSrePreload,
+  hasPreparedHeapPressure,
+} from "./team-shape-preload.ts";
+import {
+  resolveRefusedCallStormOptions,
+  prepareSreFixturePlugins,
+  startSreFaultModes,
+  settleSreCutoff,
+  SRE_PROBE_INTERVAL_MS,
+} from "./team-shape-sre.ts";
 import { TEAM_STRESS_PLUGIN_IDS } from "./team-shape-stress-fixture.ts";
-import { createTeamStressFanoutReceipts } from "./team-shape-stress-receipts.ts";
+import {
+  createTeamStressFanoutReceipts,
+  createTeamStressCommittedReceiptReader,
+  parseStressSpawnReceipt,
+} from "./team-shape-stress-receipts.ts";
 import { observeTurnStartReceipt, type TurnStartSample } from "./turn-start-report.ts";
 
 const { values } = parseArgs({
   options: {
-    // Cold-history worker-churn instrumentation and fixture workload.
     "cold-history": { type: "boolean", default: false },
     "cold-idle-ms": { type: "string" },
     "worker-creation-counts": { type: "boolean", default: false },
@@ -209,6 +130,20 @@ const { values } = parseArgs({
     "stress-shell-words": { type: "string", default: "0" },
     "stress-tools": { type: "boolean", default: false },
     "exec-io-storm": { type: "boolean", default: false },
+    // SRE fault modes (team-shape-sre.ts); off unless named.
+    "refused-call-storm-preset": { type: "string" },
+    "refused-call-storm-connections": { type: "string" },
+    "refused-call-storm-methods": { type: "string" },
+    "refused-call-storm-interval-ms": { type: "string" },
+    "refused-call-storm-scopes": { type: "string" },
+    "refused-call-storm-multiplier": { type: "string" },
+    "usability-probes": { type: "boolean", default: false },
+    // Skips the --stress-tools cron job when a build refuses it (team-shape-stress.md).
+    "no-stress-cron": { type: "boolean", default: false },
+    // Authenticated operators (Gateway token auth) instead of auth none; see team-shape-stress.md.
+    "operator-token-auth": { type: "boolean", default: false },
+    // Skips only the per-client foreground fan-out parity check (team-shape-stress.md).
+    "skip-foreground-fanout-check": { type: "boolean", default: false },
     "worktree-tool-churn": { type: "boolean", default: false },
     "stress-tool-search": { type: "boolean", default: false },
     "oldgen-workload": { type: "boolean", default: false },
@@ -330,7 +265,6 @@ const { values } = parseArgs({
     "poll-seed": { type: "string" },
   },
 });
-// Fixture fanout keeps the same continuous polling as the explicit pacing option.
 const pollBetweenRounds =
   values["poll-between-rounds"] || values["stress-worktree-fanout"] || values["team-stress"];
 if (!values["state-dir"]) {
@@ -467,6 +401,8 @@ const gatewayPreload = values["gateway-preload"]
       sha256: createHash("sha256").update(readFileSync(values["gateway-preload"])).digest("hex"),
     }
   : undefined;
+const srePreload = resolveSrePreload(gatewayPreload?.path);
+const builtinSrePreload = srePreload && srePreload.mode !== "unverified";
 const postDoctorFixtureScript = values["post-doctor-fixture-script"]
   ? {
       path: realpathSync(path.resolve(values["post-doctor-fixture-script"])),
@@ -489,6 +425,17 @@ if (
 }
 const idleScenario = scenario === "session-idle-retention";
 const soakScenario = scenario === "memory-soak";
+const refusedCallStorm = resolveRefusedCallStormOptions({
+  preset: values["refused-call-storm-preset"],
+  connections: values["refused-call-storm-connections"],
+  methods: values["refused-call-storm-methods"],
+  intervalMs: values["refused-call-storm-interval-ms"],
+  scopes: values["refused-call-storm-scopes"],
+  multiplier: values["refused-call-storm-multiplier"],
+});
+if ((refusedCallStorm || values["usability-probes"]) && !soakScenario) {
+  throw new Error("SRE fault modes need --scenario memory-soak");
+}
 if (values["node-policy-churn"] && (!soakScenario || !values["mixed-rpc"] || !pluginCount)) {
   throw new Error("--node-policy-churn requires memory-soak --mixed-rpc --plugins > 0");
 }
@@ -873,7 +820,6 @@ if (
     "--exec-io-storm requires Linux memory-soak --team-stress --stress-tools host exec",
   );
 }
-// At most 50,007 source characters and about 10,000 syntax nodes, below both parser limits.
 if (stressShellWords > 10_000 || (stressShellWords > 0 && !values["stress-tools"])) {
   throw new Error("--stress-shell-words must be 0–10000 and requires --stress-tools when positive");
 }
@@ -1366,6 +1312,16 @@ const teamStressFanout = values["team-stress"]
   ? createTeamStressFanoutReceipts(
       clientCount,
       teamStressTargets.map((target) => target.sessionKey),
+      {
+        requiresBody: (index, key) =>
+          (index < exactClients && keys.includes(key)) ||
+          !clientConnectParams[index]?.caps.includes("roster-message-bodies-optional"),
+        optionalRosterClient: values["skip-foreground-fanout-check"]
+          ? (index, key) =>
+              !(index < exactClients && keys.includes(key)) &&
+              clientConnectParams[index]?.caps.includes("roster-message-bodies-optional") === true
+          : undefined,
+      },
     )
   : undefined;
 type StartupTarget = {
@@ -1519,11 +1475,9 @@ const viewerIsAdmin = (index: number) => !mixedAncestorVisibility || index % 2 =
 const viewerProfiles = new Set<string>();
 const cfg = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
 if (sessionEventAncestors !== undefined) {
-  // Explicit fixture lineage must not acquire sessions.create's implicit main-session parent.
   cfg.session = { ...cfg.session, dmScope: "per-channel-peer" };
 }
 if (scenario === "sessions.cleanup") {
-  // Exercise live preservation admission repeatedly without consuming the fixture inventory.
   cfg.session = {
     ...cfg.session,
     maintenance: { ...cfg.session?.maintenance, mode: "warn" },
@@ -1539,7 +1493,6 @@ if (values["auth-availability-storm"]) {
 }
 if (verifyHistoryReplay || (values["turn-start-phases"] && historyTurns > 0)) {
   for (const model of cfg.models.providers.openai.models) {
-    // The synthetic provider must fit the seed plus turns accumulated across restarts.
     model.contextWindow = 2_097_152;
     model.contextTokens = 2_000_000;
   }
@@ -1618,7 +1571,6 @@ if (scenario !== "plugins.reload") {
     ...cfg.plugins,
     entries: {
       ...cfg.plugins?.entries,
-      "memory-core": { config: { dreaming: { enabled: false } } },
     },
   };
 }
@@ -1883,7 +1835,7 @@ if (values["dashboard-rpc"]) {
   }
   writeFileSync(
     dashboardPreload,
-    `import { MockAgent } from ${JSON.stringify(import.meta.resolve("undici"))};
+    `import { MockAgent, fetch as transportFetch } from ${JSON.stringify(import.meta.resolve("undici"))};
 import { setTimeout as delay } from 'node:timers/promises';
 const transport = new MockAgent();
 transport.disableNetConnect();
@@ -1932,7 +1884,7 @@ globalThis.fetch = async (input, options) => {
     let status = 0;
     try {
       if (delayMs) await delay(delayMs, undefined, { signal: options?.signal ?? undefined });
-      const response = await nativeFetch(input, { ...options, dispatcher: transport });
+      const response = await transportFetch(url.href, { ...options, dispatcher: transport });
       status = response.status;
       return response;
     } finally {
@@ -2221,8 +2173,6 @@ const trustedProxyScenario =
   values["presence-deltas"];
 const clientConnection = {
   url: `ws://127.0.0.1:${port}`,
-  // Long streamed replies plus allocation sampling can queue admission beyond the
-  // helper's interactive default. Keep the full delay in measured connect latency.
   handshakeTimeoutMs: 60_000,
   openTimeoutMs: 60_000,
   openTimeoutMessage: "benchmark WebSocket admission exceeded 60s",
@@ -2314,7 +2264,6 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
     cfg.plugins.allow.push(id);
   }
   cfg.plugins.entries[id] = { enabled: true };
-  // Only one grant is applicable: persisted child recovery records one original grant.
   for (let index = 1; index < operatorAccessPolicyCount; index++) {
     const otherId = `${id}-${index}`;
     const otherDir = path.join(output, otherId);
@@ -2402,7 +2351,19 @@ const toolPaths = Array.from({ length: retentionScenario ? 3 : 1 }, (_, index) =
 const configPath = values["default-state-dir"]
   ? path.join(root, `${path.basename(output)}.json`)
   : path.join(output, "openclaw.json");
-writeFileSync(configPath, JSON.stringify(cfg));
+// Current main retains a recovery snapshot for automations and spawned work only for an
+// authenticated operator; with auth none the harness operator has none ("unauthenticated").
+const operatorToken = values["operator-token-auth"] ? randomUUID() : undefined;
+if (operatorToken) {
+  if (proxyViewers || trustedProxyScenario) {
+    throw new Error("--operator-token-auth cannot be combined with trusted-proxy scenarios");
+  }
+  cfg.gateway = { ...cfg.gateway, auth: { mode: "token", token: operatorToken } };
+}
+if (refusedCallStorm || values["usability-probes"]) {
+  prepareSreFixturePlugins(cfg);
+}
+writePrivateTextFileAtomicSync(configPath, JSON.stringify(cfg), path.dirname(configPath));
 const chunk = values["answer-chunk"];
 function createTextResponse(chunks: string[], phase?: "commentary") {
   const text = chunks.join("");
@@ -2516,13 +2477,10 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
     .filter((item) => isRecord(item) && item.role === "user")
     .map((item) => stripInboundMetadata(contentText(item.content)).trim());
   const isParent = userTexts.includes(state.parentPrompt);
-  // Native child envelopes reach the provider with escaped delimiters. The parent's
-  // completion quotes that task too, so its original prompt takes precedence.
   if (!isParent && userTexts.some((text) => text.split("\n").includes(state.childPrompt))) {
     if (++state.childRequests !== 1) {
       throw new Error("stress subagent issued more than one child model request");
     }
-    // Parent yield releases its main-lane slot; all foreground streams must be admitted too.
     await Promise.all([state.childReady, state.cohortReady]);
     if (state.cancelled) {
       throw new Error("stress subagent cohort was cancelled");
@@ -2566,22 +2524,8 @@ async function stressSubagentEvents(body: unknown, input: unknown, purpose: stri
         item.type === "function_call_output" &&
         item.call_id === state.spawnCallId,
     );
-    const receipt: unknown = JSON.parse(contentText(spawnOutput?.output));
-    const accepted = isRecord(receipt) ? receipt.value : undefined;
-    if (
-      !isRecord(receipt) ||
-      receipt.status !== "completed" ||
-      !isRecord(accepted) ||
-      accepted.status !== "accepted" ||
-      accepted.context !== "isolated" ||
-      accepted.completionTarget !== "parent" ||
-      typeof accepted.runId !== "string" ||
-      typeof accepted.childSessionKey !== "string" ||
-      !accepted.childSessionKey.startsWith("agent:main:subagent:")
-    ) {
-      throw new Error("stress subagent spawn did not return an accepted native child");
-    }
-    state.accepted = { runId: accepted.runId, childSessionKey: accepted.childSessionKey };
+    const accepted = parseStressSpawnReceipt(contentText(spawnOutput?.output));
+    state.accepted = accepted;
     teamStressFanout?.trackForeground([accepted.childSessionKey], false);
     state.phase = "yield-issued";
     return functionCallEvents(
@@ -2648,6 +2592,7 @@ async function readActiveWorkCounts() {
   for (let attempt = 0; attempt < 50; attempt++) {
     const response = await fetch(`http://127.0.0.1:${port}/api/diagnostics/prometheus`, {
       signal: AbortSignal.timeout(10_000),
+      ...(operatorToken ? { headers: { authorization: `Bearer ${operatorToken}` } } : {}),
     });
     if (!response.ok) {
       throw new Error(`active-work metrics scrape failed: HTTP ${response.status}`);
@@ -3044,7 +2989,6 @@ const mock = createServer((req, res) => {
         );
       }
       if (!retentionScenario || !cohort?.outputLimited.has(toolOutput.call_id)) {
-        // Provider history can replay a completed call in several requests.
         for (const result of toolOutputs) {
           if (cohort && !cohort.completedToolCallIds.has(result.call_id)) {
             cohort.completedToolCallIds.add(result.call_id);
@@ -3098,7 +3042,6 @@ const mock = createServer((req, res) => {
       }
     }
     if (firstRequestPhase && requestPhase !== undefined) {
-      // Histories can repeat a completed call; count and sign each logical phase once.
       cohort?.requestPhases.set(requestPhase, "");
     }
     activeStreams++;
@@ -3129,7 +3072,6 @@ const mock = createServer((req, res) => {
           cohort.phases.streamsReleasedAtEpochMs = epochNow();
           cohort.release();
         }
-        // User-perceived latency must not include waiting for slower peers in the burst.
         if (!values["turn-start-phases"]) {
           await cohort.ready;
         }
@@ -3318,7 +3260,6 @@ const mock = createServer((req, res) => {
             encrypted_content: encryptedContent,
           };
           if (firstRequestPhase && reasoningReplayKey && cohort) {
-            // Accept any completed signature already issued for this call, never a length stop.
             if (event.type === "response.completed") {
               let signatures = cohort.reasoningSignatures.get(reasoningReplayKey);
               if (!signatures) {
@@ -3552,6 +3493,7 @@ if (values["default-state-dir"] && path.basename(root) !== ".openclaw") {
 }
 const env = {
   ...createGatewayBenchEnv(path.join(root, "home"), configPath, { startupTrace: false }),
+  OPENCLAW_MANAGED_MEMORY_SCOPE: measurementMemoryScope(),
   ...(values["default-state-dir"]
     ? { OPENCLAW_HOME: path.dirname(root), OPENCLAW_STATE_DIR: undefined }
     : { OPENCLAW_STATE_DIR: root }),
@@ -3573,9 +3515,7 @@ const env = {
     ? {
         GH_TOKEN: "synthetic-github-options",
         GITHUB_TOKEN: "synthetic-github-options",
-        // Trusted-proxy local-call resolution selects the explicit/env password.
         OPENCLAW_GATEWAY_PASSWORD: fixtureDirectPassword,
-        // Synthetic HTTPS origins are metadata only, including during worktree preparation.
         GIT_CONFIG_COUNT: "1",
         GIT_CONFIG_KEY_0: "protocol.https.allow",
         GIT_CONFIG_VALUE_0: "never",
@@ -3732,7 +3672,6 @@ function launch(args: string[], name: string, extraEnv: NodeJS.ProcessEnv = {}, 
   child.once("close", () => log.end());
   childLogs.push(log);
   if (values.allocations || values["stream-start-allocations"] || values["trace-gc"]) {
-    // Keep stderr diagnostics from interleaving with V8's line-oriented GC trace.
     const stdoutLog = createWriteStream(path.join(output, `${name}.stdout.log`));
     child.stdout?.pipe(stdoutLog, { end: false });
     child.once("close", () => stdoutLog.end());
@@ -3771,11 +3710,9 @@ async function assertPortAvailable(targetPort: number) {
   });
 }
 async function ready(targetPort: number, endpoint: string, owned?: ChildProcess) {
-  // Loaded hosts can need several minutes for plugin startup; measurement starts after readiness.
   for (let attempt = 0; attempt < 1200; attempt++) {
     if (owned) {
       assertGatewayAlive();
-      // Preflight is best effort; the owned bind-success log handles another process taking the port.
       if (!ownedListeners.has(owned)) {
         await delay(500);
         continue;
@@ -3788,9 +3725,7 @@ async function ready(targetPort: number, endpoint: string, owned?: ChildProcess)
         }
         return;
       }
-    } catch {
-      /* Startup has no listener yet. */
-    }
+    } catch {}
     await delay(500);
   }
   throw new Error(`listener ${targetPort} did not become ready; inspect ${output}`);
@@ -3911,7 +3846,6 @@ const rowChurnSchedule = sessionRowChurnSeconds
 const historyNamespace = verifyHistoryReplay ? "memory-soak-history" : "reopen-history";
 const historySeedPath = path.join(root, `${historyNamespace}.json`);
 if (values["seed-history"]) {
-  // Run offline, separately from measurement, using the transcript append owner.
   mkdirSync(path.join(root, `${historyNamespace}-seed`));
   process.env = { ...env };
   const [
@@ -4124,6 +4058,7 @@ const connectParams = {
   },
   role: "operator",
   scopes: ["operator.read", "operator.admin"],
+  ...(operatorToken ? { auth: { token: operatorToken } } : {}),
   caps: [
     "session-scoped-events",
     "chat-only-assistant-text",
@@ -4487,7 +4422,6 @@ function readPromotion(profilePath: string, operationCount: number) {
   return { gcTrace, promotedBytesPerOperation: gcTrace.promotedBytes / operationCount };
 }
 function readAuthorityAllocation(profilePath: string, operationCount: number) {
-  // Node's inspector declarations omit the CDP sample IDs emitted by heap sampling.
   type AllocationNode = {
     id: number;
     callFrame: HeapProfiler.SamplingHeapProfileNode["callFrame"];
@@ -4706,7 +4640,6 @@ async function finishStressSubagent(
           throw new Error("stress subagent parent did not persist a successful yield");
         }
         state.yieldObserved = true;
-        // Observe the real child run before cleanup can retire its session.
         const completion = rpc(client, "agent.wait", {
           runId: state.accepted.runId,
           timeoutMs: 170_000,
@@ -4774,7 +4707,6 @@ async function runRound(
       resetEveryRounds > 0 &&
       (measuredRound ?? completedSoakRounds) % resetEveryRounds === 0)
   ) {
-    // Retire each previous session generation so retained history is not the measurement.
     for (const key of keys) {
       await rpc(client, "sessions.reset", { key });
       sessionResets++;
@@ -4808,7 +4740,6 @@ async function runRound(
       ? await startGatewayDiagnostics(child, `stream-admission-${measuredRound}`)
       : undefined;
   if (finishAdmissionDiagnostics) {
-    // Prime the 20 ms loop-delay timer before admitting the measured burst.
     await delay(25);
     await readGatewayCpuUsage(child);
   }
@@ -4895,7 +4826,6 @@ async function runRound(
   if (chatActiveHoldMs) {
     const beforeRelease = current.beforeRelease;
     const admitActiveInputs = async () => {
-      // An older queued input must own custody before later steering attempts arrive.
       await Promise.all(
         roundKeys.map(async (sessionKey) => {
           const input = createActiveInput(
@@ -4953,7 +4883,6 @@ async function runRound(
       for (const work of activeInputWork) {
         void work.catch(current.reject);
       }
-      // Release independently of ACKs: a blocked baseline reports the held-turn delay.
       await delay(chatActiveHoldMs);
       activeHoldEnded = true;
     };
@@ -4970,14 +4899,12 @@ async function runRound(
     const beforeRelease = current.beforeRelease;
     current.beforeRelease = async () => {
       await beforeRelease?.();
-      // Admission has completed; snapshot IPC owns its separate diagnostic timeout.
       clearTimeout(timeout);
       await readGatewayResources(child, {
         snapshotPath: path.join(output, `active-${measuredRound}.heapsnapshot`),
       });
     };
   }
-  // Include the first response processing after the mock releases the whole cohort.
   const captureWork =
     profilePath || heapProfilePath || finishAdmissionDiagnostics
       ? (async () => {
@@ -5019,7 +4946,6 @@ async function runRound(
   const turnLatencies: number[] = [];
   let subagentWork: Awaited<ReturnType<typeof startStressSubagent>> | undefined;
   try {
-    // Admit the parent before filling the main lane with the foreground cohort.
     if (values["stress-subagents"]) {
       subagentWork = await startStressSubagent(client, current);
     }
@@ -5120,37 +5046,43 @@ async function runRound(
           runId = created.runId;
           current.turns.get(index + 1)!.runId = runId;
         } else {
-          await rpc(client, scenario === "chat.send" ? "chat.send" : "agent", {
-            sessionKey,
-            message,
-            deliver: false,
-            idempotencyKey: runId,
-            ...(chatAttachmentContent
-              ? {
-                  attachments: [
-                    {
-                      type: "file",
-                      mimeType: "text/plain",
-                      fileName: "synthetic-attachment.txt",
-                      origin: "paste",
-                      content: chatAttachmentContent,
-                    },
-                  ],
-                }
-              : {}),
-            ...(image
-              ? {
-                  attachments: [
-                    {
-                      type: "file",
-                      mimeType: "image/png",
-                      fileName: "synthetic-noise.png",
-                      content: encodePngRgba(image, 256, 128).toString("base64"),
-                    },
-                  ],
-                }
-              : {}),
-          });
+          await rpc(
+            client,
+            scenario === "chat.send" || (soakScenario && values["usability-probes"])
+              ? "chat.send"
+              : "agent",
+            {
+              sessionKey,
+              message,
+              deliver: false,
+              idempotencyKey: runId,
+              ...(chatAttachmentContent
+                ? {
+                    attachments: [
+                      {
+                        type: "file",
+                        mimeType: "text/plain",
+                        fileName: "synthetic-attachment.txt",
+                        origin: "paste",
+                        content: chatAttachmentContent,
+                      },
+                    ],
+                  }
+                : {}),
+              ...(image
+                ? {
+                    attachments: [
+                      {
+                        type: "file",
+                        mimeType: "image/png",
+                        fileName: "synthetic-noise.png",
+                        content: encodePngRgba(image, 256, 128).toString("base64"),
+                      },
+                    ],
+                  }
+                : {}),
+            },
+          );
         }
         timing.acknowledgedMs = performance.now() - turnStarted;
         if (timing.receivedRunId && timing.receivedRunId !== runId) {
@@ -5177,7 +5109,6 @@ async function runRound(
       : undefined;
     await Promise.all([cohortReady, captureWork, turns, subagentCompletion]);
     if (values["turn-start-phases"] && measuredRound !== undefined) {
-      // The separate subscriber socket may drain after agent.wait on the sender.
       const deadline = performance.now() + 10_000;
       while (
         [...current.turns.values()].some(
@@ -5216,7 +5147,6 @@ async function runRound(
         );
       }
       await Promise.all(activeInputWork);
-      // agent.wait reports queued custody immediately; wait for each public terminal event first.
       const terminalDeadline = Promise.withResolvers<never>();
       const terminalTimeout = setTimeout(
         () => terminalDeadline.reject(new Error("active inputs did not complete within 170s")),
@@ -5271,7 +5201,6 @@ async function runRound(
           const receipts = history.inputReceipts.filter(
             (receipt: unknown) => isRecord(receipt) && receipt.runId === input.runId,
           );
-          // Standalone promotion removes its pending row; only collected inputs retain receipts.
           if (messages.length !== 1 || receipts.length !== 0) {
             throw new Error(
               `active input was not consumed exactly once: ${JSON.stringify({
@@ -5305,8 +5234,6 @@ async function runRound(
       ),
       ...(values["turn-start-phases"]
         ? {
-            // Both timestamps use the controller clock. Preserve negative values
-            // when the provider request arrives before the client receives its ACK.
             clientAckToProviderRequestMs: summarizeLatencies(
               [...current.turns.values()].flatMap((turn) =>
                 turn.acknowledgedMs !== undefined && turn.providerRequestMs !== undefined
@@ -5526,7 +5453,6 @@ function trackClientFrames(
 ) {
   const responseSizes = new Map<string, number>();
   responseFrameBytes.set(client, responseSizes);
-  // The helper parses frames before onEvent; capture their exact uncompressed size first.
   client.ws.prependListener("message", (data: import("ws").RawData) => {
     const receivedFrameBytes = Array.isArray(data)
       ? data.reduce((sum, part) => sum + part.byteLength, 0)
@@ -5546,7 +5472,11 @@ async function connectClient(index: number) {
   const clientCounters = (perClientCounters[index] ??= new Map<string, number>());
   const recapRows = new Map<string, RecapReceipt>();
   perClientRecaps[index] = recapRows;
-  const rowEvents = new GatewaySessionRowEvents();
+  teamStressFanout?.resetClient(index);
+  const rowEvents =
+    !teamStressFanout && (values["activity-summaries"] || sessionRowChurnSeconds)
+      ? new GatewaySessionRowEvents()
+      : undefined;
   let previousSeq: number | undefined;
   let receivedFrameBytes = 0;
   const client = createGatewayWsClient({
@@ -5581,12 +5511,20 @@ async function connectClient(index: number) {
         previousSeq = event.seq;
       }
       const payload = isRecord(event.payload) ? event.payload : undefined;
-      if (
+      const outsideObservation =
         mixedAncestorVisibility &&
         measuring &&
         (event.event === "session.message" || event.event === "sessions.changed") &&
-        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey))
-      ) {
+        (typeof payload?.sessionKey !== "string" || !keys.includes(payload.sessionKey));
+      const decoded = teamStressFanout
+        ? teamStressFanout.observe(index, event.event, payload, { record: !outsideObservation })
+        : rowEvents?.project(event);
+      if (decoded?.missingBaseline) {
+        subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
+      }
+      const decodedPayload =
+        decoded && isRecord(decoded.event.payload) ? decoded.event.payload : payload;
+      if (outsideObservation) {
         if (payload?.sessionKey === parentKey && !viewerIsAdmin(index)) {
           subscriberFailure ??= new Error(`client ${index} received a draft parent event`);
         }
@@ -5608,7 +5546,6 @@ async function connectClient(index: number) {
           subscriberFailure ??= new Error(`client ${index} received the wrong draft ancestry`);
         }
       }
-      // Client 1 is an exact session subscriber, distinct from the RPC sender.
       if (values["turn-start-phases"] && index === 1 && payload) {
         const turn = [...(cohort?.turns.values() ?? [])].find(
           (candidate) => candidate.sessionKey === payload.sessionKey,
@@ -5617,7 +5554,6 @@ async function connectClient(index: number) {
           observeTurnStartReceipt(turn, event, performance.now() - turn.startedAt);
         }
       }
-      teamStressFanout?.observe(index, event.event, payload);
       if (
         index === 0 &&
         event.event === "chat" &&
@@ -5647,11 +5583,7 @@ async function connectClient(index: number) {
         sessionEventRuns.get(payload.sessionKey)?.resolve(payload.runId);
       }
       if (values["activity-summaries"] || sessionRowChurnSeconds) {
-        const decoded = rowEvents.project(event);
-        if (decoded.missingBaseline) {
-          subscriberFailure ??= new Error(`client ${index} lost its session row baseline`);
-        }
-        const facts = isRecord(decoded.event.payload) ? decoded.event.payload : undefined;
+        const facts = decodedPayload;
         const row = facts && isRecord(facts.session) ? facts.session : undefined;
         const summary = row && isRecord(row.activitySummary) ? row.activitySummary : undefined;
         if (summary && typeof facts?.sessionKey === "string" && keys.includes(facts.sessionKey)) {
@@ -5800,10 +5732,30 @@ async function connectClient(index: number) {
   }
   return client;
 }
+const sreOwner = new AbortController();
+let sreFaults: Awaited<ReturnType<typeof startSreFaultModes>> | undefined;
+let sreCutoffSaved: Promise<void> | undefined;
+function persistSreCutoff(end: number, complete: boolean) {
+  if (!sreFaults || sreCutoffSaved) {
+    return;
+  }
+  const recorder = sreFaults;
+  sreCutoffSaved = recorder.stop(end, { complete }).then(() => {
+    writePrivateTextFileAtomicSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(recorder.snapshot(), null, 2),
+      root,
+    );
+  });
+  void sreCutoffSaved.catch(() => undefined);
+}
 let cleanupPromise: Promise<void> | undefined;
 function cleanup() {
   return (cleanupPromise ??= (async () => {
     closing = true;
+    persistSreCutoff(Date.now(), false);
+    sreOwner.abort();
+    await sreFaults?.dispose();
     for (const bridge of githubVolumeUi.values()) {
       bridge.stop();
     }
@@ -5843,6 +5795,7 @@ function cleanup() {
     for (const target of diffTargets) {
       writeFileSync(path.join(target.worktree, "README.md"), target.original);
     }
+    await sreCutoffSaved;
   })());
 }
 for (const [signal, exitCode] of [
@@ -5857,7 +5810,6 @@ try {
   await assertPortAvailable(port);
   await assertPortAvailable(mockPort);
   if (values["team-stress"] && !liveRunHeapMode) {
-    // Each built revision owns fixture upgrades, before readiness and measurement.
     const doctor = launch([values.entry, "doctor", "--fix", "--non-interactive"], "doctor", {
       OPENCLAW_SUPERVISOR_MODE: "external",
       OPENCLAW_SERVICE_REPAIR_POLICY: "external",
@@ -5953,7 +5905,7 @@ try {
         ? ["--import", "./scripts/perf/github-options-measure-preload.ts"]
         : []),
     ],
-    proxyViewers || trustedProxyScenario ? "trusted-proxy" : "none",
+    proxyViewers || trustedProxyScenario ? "trusted-proxy" : operatorToken ? "token" : "none",
   );
   const gitTraceDirectory = path.join(output, "git-trace");
   if (values["git-trace"]) {
@@ -5965,6 +5917,9 @@ try {
     "gateway",
     {
       ...(values["git-trace"] ? { GIT_TRACE2_EVENT: gitTraceDirectory } : {}),
+      ...(builtinSrePreload
+        ? { OPENCLAW_SRE_EVIDENCE_PATH: path.join(output, "sre-preload.json") }
+        : {}),
       ...(process.env.DEVELOPER_DIR ? { DEVELOPER_DIR: process.env.DEVELOPER_DIR } : {}),
       ...(values["transport-counts"]
         ? { OPENCLAW_BENCH_TRANSPORT_COUNTS_PATH: path.join(output, "transport-counts.json") }
@@ -5998,13 +5953,10 @@ try {
   const gatewayReadyMs = performance.now() - gatewayStartedAt;
   await readGatewayCpuUsage(gateway);
   console.log("PHASE gateway-ready");
-  // Startup recovery for the retained-run inventory is outside the measured workload.
   await delay(10_000);
   for (let index = 0; index < clientCount; index++) {
     const client = await connectClient(index);
     if (index === 0 && !values["resume-existing-turns"]) {
-      // Keep the full parent chain present, including the ordinary default main-session link.
-      // /readyz can pass before startup sidecars admit the first session mutation.
       await rpc(
         client,
         "sessions.create",
@@ -6250,8 +6202,6 @@ try {
     }
   }
   if (values["github-options-connected"]) {
-    // Broad dashboard grants skip target qualification. These sockets exercise
-    // the session-scoped read path without changing the other widget grants.
     for (let index = 0; index < clientCount; index++) {
       const client = createGatewayWsClient({
         ...clientConnection,
@@ -6317,7 +6267,6 @@ try {
       }
       after = page.nextCursor;
     } while (after !== undefined);
-    // Reused fixtures keep exactly the requested viewer/card shape, including shrinking runs.
     for (const id of [...existingCardIds].slice(clientCount)) {
       await rpc(sender, "workboard.cards.delete", { id });
     }
@@ -6352,7 +6301,6 @@ try {
     if (teamPluginCatalog) {
       const plugins =
         isRecord(inventory) && Array.isArray(inventory.plugins) ? inventory.plugins : [];
-      // Provider catalog entries deliberately stay lazy; workload capabilities must be live.
       const requiredActive = new Set([
         "acpx",
         "codex",
@@ -6360,7 +6308,13 @@ try {
         "openai",
         ...(values["turn-start-rich-context"] ? ["memory-core"] : []),
       ]);
-      const invalid = [...new Set([...teamStressPlugins, ...requiredActive])].filter(
+      const invalid = [
+        ...new Set([
+          ...teamStressPlugins,
+          ...requiredActive,
+          ...(refusedCallStorm || values["usability-probes"] ? ["workboard"] : []),
+        ]),
+      ].filter(
         (id) =>
           !plugins.some(
             (plugin: unknown) =>
@@ -6385,7 +6339,6 @@ try {
       ? sidebarIdentity(await rpc(sender, "sessions.list", { limit, rowMode, archived: "all" }))
       : undefined;
   for (const target of diffTargets) {
-    // First work captures the baseline; later child announcements must not capture our edit.
     const runId = randomUUID();
     await rpc(sender, "agent", {
       sessionKey: target.sessionKey,
@@ -6403,7 +6356,7 @@ try {
     );
   }
   capturingColdSetup = false;
-  if (soakScenario && values["stress-tools"]) {
+  if (soakScenario && values["stress-tools"] && !values["no-stress-cron"]) {
     const job = await rpc(sender, "cron.add", {
       name: "Synthetic allocation stress cron",
       agentId: "main",
@@ -6730,7 +6683,6 @@ try {
                 throw new Error("synthetic plugin reload did not apply live");
               }
               if (expectedRevision !== undefined) {
-                // This verification RPC is outside the reload-only latency distribution.
                 const observed = await workerClient.request("benchmark.pluginVersion", {}, 180_000);
                 if (
                   !observed.ok ||
@@ -6822,14 +6774,12 @@ try {
       await readStartup(sender, target);
     }
   }
-  // Equal warmup work keeps paired runs at the same retained-history boundary.
   const warmupRoundCount = values["resume-existing-turns"]
     ? 0
     : soakScenario
       ? Math.max(1, Math.ceil(warmupMs / roundIntervalMs))
       : 1;
   for (let round = 0; round < warmupRoundCount; round++) {
-    // Warm runtime imports on the parent, leaving all measured sessions untouched.
     if (idleScenario) {
       await runRound(sender, undefined, [parentKey]);
       await drainEvents();
@@ -6837,14 +6787,12 @@ try {
     }
     const started = performance.now();
     if (values["turn-start-phases"] && values["sandbox-image"]) {
-      // Large initial workspace allocations serialize; give each setup turn its own deadline.
       for (const key of keys) {
         await runRound(sender, undefined, [key]);
       }
     } else {
       await runScenario(undefined, warmupOperations);
     }
-    // Stress background publications need not stop after the warmup turns settle.
     await drainEvents(!values["team-stress"] && !values["turn-start-phases"]);
     if (!soakScenario) {
       break;
@@ -6859,8 +6807,7 @@ try {
       ),
     );
   }
-  // Stream warmup does not exercise sessions.list. Keep its first-use cost separate
-  // from steady-state polling, while retaining both first and repeated read evidence.
+  teamStressFanout?.endRound();
   const listWarmup: Array<{ phase: string; client: number; durationMs: number }> = [];
   if (sessionRowChurnSeconds && listIntervalMs) {
     for (const phase of ["first", "repeated"]) {
@@ -6880,17 +6827,22 @@ try {
       }
     }
   }
-  // Retained-memory baselines may force GC; finish them before the shared warm-start release.
   const initialMemoryCollected = reasoningScenario && (!soakScenario || !values.allocations);
-  const initialRetainedResources = reasoningScenario
-    ? await readGatewayResources(gateway, {
-        includeWorkers: true,
-        collectGarbage: initialMemoryCollected,
-        sessionCensus: values["session-census"],
-        ...(idleScenario && values["heap-snapshot"]
-          ? { snapshotPath: path.join(output, "initial.heapsnapshot") }
-          : {}),
-      })
+  const initialRetainedOptions = {
+    includeWorkers: true,
+    collectGarbage: initialMemoryCollected,
+    sessionCensus: values["session-census"],
+    ...(idleScenario && values["heap-snapshot"]
+      ? { snapshotPath: path.join(output, "initial.heapsnapshot") }
+      : {}),
+  };
+  let initialRetainedResources = reasoningScenario
+    ? await readGatewayResources(
+        gateway,
+        srePreload?.mode === "heap-limit"
+          ? { includeWorkers: true, collectGarbage: initialMemoryCollected }
+          : initialRetainedOptions,
+      )
     : undefined;
   if (values["worker-retained-heap"]) {
     const resources = await readGatewayResources(gateway, { includeWorkers: true });
@@ -6951,6 +6903,28 @@ try {
     }
   }
   console.log("PHASE warmed");
+  sreFaults =
+    refusedCallStorm || values["usability-probes"]
+      ? await startSreFaultModes({
+          signal: sreOwner.signal,
+          createClient: () => createGatewayWsClient(clientConnection),
+          connectParams,
+          storm: refusedCallStorm,
+          probes: values["usability-probes"]
+            ? { intervalMs: SRE_PROBE_INTERVAL_MS, stopSessionKey: parentKey }
+            : undefined,
+          paramsFor: (method) =>
+            method === "workboard.cards.list" ? { sessionKey: parentKey } : {},
+        })
+      : undefined;
+  if (sreFaults?.setupInvalid) {
+    await sreFaults.stop();
+    writeFileSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(await sreFaults.summarize(0), null, 2),
+    );
+    throw new Error(`INVALID FAULT during setup: ${sreFaults.setupInvalid}`);
+  }
   if (values["start-file"]) {
     while (!existsSync(values["start-file"])) {
       assertGatewayAlive();
@@ -6965,6 +6939,15 @@ try {
     await delay(startAt - Date.now());
   }
   const warmStartReleasedAtEpochMs = Date.now();
+  if (srePreload?.mode === "heap-limit") {
+    const preparation = await controlSrePreload(gateway, "prepare");
+    initialRetainedResources = await readGatewayResources(gateway, initialRetainedOptions);
+    if (!hasPreparedHeapPressure(preparation, initialRetainedResources.memory.heapUsed)) {
+      throw new Error(
+        "Heap preload pressure fell below target during prepared baseline collection",
+      );
+    }
+  }
   if (values["team-stress"]) {
     await controlTeamStressTelemetry(gateway, "start");
     teamStressStartedAt = Date.now();
@@ -6974,10 +6957,8 @@ try {
     soakScenario && values.allocations
       ? path.join(output, "allocation-soak.heapprofile")
       : undefined;
-  // A twenty-minute churn profile needs coarser sampling to bound native records and JSON export.
   const soakSamplingIntervalBytes = heapSamplingIntervalBytes ?? 512 * 1024;
   if (soakAllocationPath) {
-    // Reading or stopping a V8 sampling profile forces GC; keep one window for the entire soak.
     measuringWholeSoakAllocation = true;
     await controlGatewayProfile(gateway, "heap", "start", soakAllocationPath, {
       samplingIntervalBytes: soakSamplingIntervalBytes,
@@ -6996,6 +6977,10 @@ try {
       ? await readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
   const measurementStartedAt = Date.now();
+  if (builtinSrePreload) {
+    await controlSrePreload(gateway, "start", { start: measurementStartedAt });
+  }
+  sreFaults?.beginMeasurementWindow(measurementStartedAt);
   const wholeSoakCpuBefore = soakScenario ? await readGatewayCpuUsage(gateway) : undefined;
   const measuredGateway = gateway;
   const wholeChatDiagnosticsEnabled =
@@ -7110,6 +7095,7 @@ try {
   let idleDiagnostics: ReturnType<ReturnType<typeof startGatewayBenchDiagnostics>> | undefined;
   const retainedProfilePath = path.join(output, "retained.heapprofile");
   let retainedProfileStartedAt: number | undefined;
+  let retainedProfileStoppedAt: number | undefined;
   if (soakScenario) {
     await sampleMemory(values["oldgen-workload"] && values["team-stress-retention-sampling"]);
   }
@@ -7344,7 +7330,6 @@ try {
             stopPolling();
           })
         : undefined;
-      // Exercise the real transcript commit/publication path independently of model turns.
       const churnWork = values["team-stress"]
         ? (async () => {
             while (true) {
@@ -7389,7 +7374,9 @@ try {
                 signal: AbortSignal.timeout(10_000),
                 ...(trustedProxyScenario
                   ? { headers: { ...clientConnection.headers, origin: authorityOrigin } }
-                  : {}),
+                  : operatorToken
+                    ? { headers: { authorization: `Bearer ${operatorToken}` } }
+                    : {}),
               });
               if (!response.ok) {
                 throw new Error(`Team stress Prometheus scrape failed: HTTP ${response.status}`);
@@ -7614,7 +7601,6 @@ try {
                         ? "Synthetic"
                         : "investigation"
                       : undefined;
-                    // Worktree churn keeps its fixed search fixtures when both presets are selected.
                     const listFilter = search
                       ? { archived: "all", search }
                       : values["list-filter-churn"]
@@ -7700,7 +7686,6 @@ try {
         streamStart = await runScenario(round);
         await rowChurnWork;
         if ((values["dashboard-rpc"] || pollBetweenRounds) && !values["turn-start-phases"]) {
-          // Keep polling between bursts of agent work.
           const pacedUntil = Math.min(
             roundStartedAt + roundIntervalMs,
             measurementStartedAt + durationMs,
@@ -7735,12 +7720,9 @@ try {
         }
         measuring = true;
         await workload();
-        // Polling has stopped and in-flight RPCs have completed. Team receipts
-        // drain their workload while unrelated background metadata stays active.
         if (turnScenario || !values["dashboard-rpc"]) {
           const beforeDrain = perClientCounters.map((counts) => Object.fromEntries(counts));
           const drainStarted = performance.now();
-          // Turn-start proof owns exact receipts; busy fixture metadata need not become quiet.
           await drainEvents(!values["turn-start-phases"]);
           console.log(
             `FANOUT_BOUNDARY ${JSON.stringify({
@@ -7808,8 +7790,6 @@ try {
     ) {
       throw new Error("Session-event probe did not exercise its handoff effect authority");
     }
-    // Short heap cohorts measure the held runs while dashboard traffic rotates.
-    // They can finish before each background method gets its turn.
     if (
       values["mixed-rpc"] &&
       !liveRunHeapMode &&
@@ -7892,8 +7872,7 @@ try {
         `Deep history reached only ${historicalReplayRequests}/${sessionCount} foreground turns`,
       );
     }
-    teamStressFanout?.assertComplete();
-    // Exact turn-start receipts replace window-wide fanout equality under background churn.
+    teamStressFanout?.endRound();
     for (const event of turnScenario && !teamStressFanout && !values["turn-start-phases"]
       ? ["session.message", "sessions.changed"]
       : []) {
@@ -8177,7 +8156,6 @@ try {
         }
         idleDiagnostics = await finishIdleDiagnostics();
         postIdleResources = await sampleMemory(true, "post-idle");
-        // Verify the retained prefix after reopening; reading it now warms idle workers.
       }
     }
     if (soakScenario || scenario === "plugins.reload") {
@@ -8237,8 +8215,6 @@ try {
   }
   let fingerprintRetention;
   if (values["fingerprint-retention"]) {
-    // Keep the diagnostic baseline through reopening. Attribute retention only
-    // after another disposal interval, outside the measured latency/GC windows.
     console.log("PHASE fingerprint-retention-idle");
     await delay(durationMs);
     assertGatewayAlive();
@@ -8251,7 +8227,6 @@ try {
     if (!census || census.SessionManager || census.AgentSession || census.Agent) {
       throw new Error("Fingerprint retention requires all session runtime objects to be disposed");
     }
-    // Keep census allocations out of the like-for-like forced-GC memory samples.
     const before = await readGatewayResources(gateway, { collectGarbage: true });
     const after = await readGatewayResources(gateway, {
       collectGarbage: true,
@@ -8268,14 +8243,64 @@ try {
     console.log(`FINGERPRINT_RETENTION ${JSON.stringify(fingerprintRetention)}`);
   }
   if (soakScenario && soakRounds !== undefined) {
-    // Keep equal work counts without shortening the continuous GC/allocation window.
     await delay(Math.max(0, durationMs - (Date.now() - measurementStartedAt)));
   }
-  const wholeSoakResourcesAfter =
+  const workloadCutoffAt = Date.now();
+  const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
+  teamStressFanout?.seal();
+  persistSreCutoff(workloadCutoffAt, true);
+  if (values["team-stress"]) {
+    teamStressTelemetryActive = false;
+    flushTeamStressRpcMinute();
+  }
+  const pendingCpu = wholeSoakCpuBefore ? readGatewayCpuUsage(gateway) : undefined;
+  const pendingDiagnostics = finishWholeWorkloadDiagnostics?.();
+  const pendingResources =
     soakScenario || values["turn-start-phases"]
-      ? await readGatewayResources(gateway, { includeWorkers: true })
+      ? readGatewayResources(gateway, { includeWorkers: true })
       : undefined;
-  const wholeWorkloadDiagnostics = await finishWholeWorkloadDiagnostics?.();
+  const pendingTelemetry = values["team-stress"]
+    ? controlTeamStressTelemetry(gateway, "stop")
+    : undefined;
+  const pendingCron = stressCronJobId
+    ? rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } }).then((job) => {
+        if (!isRecord(job) || job.enabled !== false) {
+          throw new Error("stress cron did not acknowledge disabled scheduling at cutoff");
+        }
+      })
+    : undefined;
+  const pendingAllocation = soakAllocationPath
+    ? controlGatewayProfile(gateway, "heap", "stop", soakAllocationPath).then(() => {
+        measuringWholeSoakAllocation = false;
+      })
+    : undefined;
+  const pendingRetained =
+    retainedProfileStartedAt !== undefined
+      ? controlGatewayProfile(gateway, "heap", "stop", retainedProfilePath).then(() => {
+          retainedProfileStoppedAt = Date.now();
+        })
+      : undefined;
+  const pendingPreload = builtinSrePreload
+    ? stopSrePreload(gateway, { start: measurementStartedAt, end: workloadCutoffAt }, output)
+    : true;
+  await settleSreCutoff({
+    cpu: pendingCpu,
+    diagnostics: pendingDiagnostics,
+    resources: pendingResources,
+    telemetry: pendingTelemetry,
+    preload: pendingPreload,
+    recorder: sreCutoffSaved,
+    cron: pendingCron,
+    allocation: pendingAllocation,
+    retained: pendingRetained,
+  });
+  const wholeSoakCpuAfter = await pendingCpu;
+  const wholeWorkloadDiagnostics = await pendingDiagnostics;
+  const wholeSoakResourcesAfter = await pendingResources;
+  const preloadStopped = await pendingPreload;
+  if (!preloadStopped) {
+    console.warn("SRE preload stop was not acknowledged; comparison withheld");
+  }
   if (values["turn-start-phases"]) {
     const child = gateway;
     await new Promise<void>((resolve, reject) => {
@@ -8325,16 +8350,27 @@ try {
       ),
     );
   }
-  const wholeSoakCpu = wholeSoakCpuBefore
-    ? measureGatewayCpuUsage(wholeSoakCpuBefore, await readGatewayCpuUsage(gateway))
-    : undefined;
-  const measurementEndedAt = Date.now();
-  if (values["team-stress"]) {
-    teamStressTelemetryActive = false;
-    flushTeamStressRpcMinute();
-    await controlTeamStressTelemetry(gateway, "stop");
+  const wholeSoakCpu =
+    wholeSoakCpuBefore && wholeSoakCpuAfter
+      ? measureGatewayCpuUsage(wholeSoakCpuBefore, wholeSoakCpuAfter)
+      : undefined;
+  const measurementEndedAt = workloadCutoffAt;
+  await sreCutoffSaved;
+  sreFaults?.closeStormClients();
+  if (sreFaults) {
+    // After telemetry stops, so the quiet wait never dilutes the measured CPU figures.
+    writePrivateTextFileAtomicSync(
+      path.join(output, "sre-faults.json"),
+      JSON.stringify(await sreFaults.summarize(60_000), null, 2),
+      root,
+    );
   }
-  const execIoAfter = values["exec-io-storm"] ? readExecIoProgress() : [];
+  if (teamStressFanout) {
+    await teamStressFanout.verifyCommittedReceipts(
+      await createTeamStressCommittedReceiptReader(cfg, env),
+    );
+    teamStressFanout.assertComplete();
+  }
   if (
     values["exec-io-storm"] &&
     execIoAfter.some((writer, index) => writer.bytesWritten <= execIoBefore[index]!.bytesWritten)
@@ -8343,7 +8379,6 @@ try {
   }
   if (workerHeapDoneFile && workerHeapPeerDoneFile) {
     writeFileSync(workerHeapDoneFile, String(Date.now()));
-    // Long captures need room for a slower peer before either side forces GC.
     const deadline = Date.now() + Math.max(120_000, Date.now() - measurementStartedAt);
     while (!existsSync(workerHeapPeerDoneFile)) {
       if (Date.now() >= deadline) {
@@ -8394,9 +8429,6 @@ try {
   }
   let wholeSoakAllocation;
   if (soakAllocationPath) {
-    // Stop after the GC/loop window so the profiler's forced collection cannot affect acceptance.
-    await controlGatewayProfile(gateway, "heap", "stop", soakAllocationPath);
-    measuringWholeSoakAllocation = false;
     const profile = readGatewayHeapProfile(soakAllocationPath, {
       samplingIntervalBytes: soakSamplingIntervalBytes,
     });
@@ -8413,7 +8445,6 @@ try {
         : {}),
     };
   }
-  // Both worker and whole-workload timing windows have ended before forced collections.
   for (const worker of startedHeapWorkers) {
     if (worker.stop?.ok === true) {
       worker.after = await workerHeapCommand(worker, "collect");
@@ -8424,7 +8455,6 @@ try {
     await sampleMemory();
     await sampleMemory(true);
     if (retainedProfileStartedAt !== undefined) {
-      await controlGatewayProfile(gateway, "heap", "stop", retainedProfilePath);
       const { sampledAllocatedBytes, topAllocationSites, ...profile } = readGatewayHeapProfile(
         retainedProfilePath,
         { includeCollectedObjects: false },
@@ -8432,7 +8462,7 @@ try {
       retainedProfile = {
         ...profile,
         startedAtEpochMs: retainedProfileStartedAt,
-        stoppedAtEpochMs: Date.now(),
+        stoppedAtEpochMs: retainedProfileStoppedAt,
         sampledRetainedBytes: sampledAllocatedBytes,
         topRetainedSites: topAllocationSites,
       };
@@ -8469,9 +8499,7 @@ try {
   }
   let cronRuns;
   if (stressCronJobId) {
-    // Snapshot completed runs before disabling can cancel an in-flight scheduled turn.
     const history = await rpc(sender, "cron.runs", { id: stressCronJobId, limit: 200 });
-    await rpc(sender, "cron.update", { id: stressCronJobId, patch: { enabled: false } });
     if (
       !isRecord(history) ||
       !Array.isArray(history.entries) ||
@@ -8481,13 +8509,15 @@ try {
       throw new Error("stress cron history is missing or contains a failed run");
     }
     cronRuns = history.entries.filter(
-      (entry: { runAtMs?: number }) => (entry.runAtMs ?? 0) >= measurementStartedAt,
+      (entry: { runAtMs?: number }) =>
+        typeof entry.runAtMs === "number" &&
+        entry.runAtMs >= measurementStartedAt &&
+        entry.runAtMs <= workloadCutoffAt,
     );
     if (durationMs >= 60_000 && !cronRuns.length) {
       throw new Error("stress cron did not complete during the measured soak");
     }
   }
-  // Capture filter/paging equivalence after the measured window, without warming its caches.
   const listResponses: Array<{ params: unknown; payload: unknown }> = [];
   if (values["capture-responses"] && scenario === "sessions.patch") {
     const responses: Array<{ params: SessionsPatchParams; payload: unknown }> = [];
@@ -8500,7 +8530,6 @@ try {
     writeFileSync(path.join(output, "patch-responses.json"), JSON.stringify(responses));
   }
   if (values["capture-responses"] && (scenario === "sessions.list" || soakScenario)) {
-    // Fresh harness sessions contain random IDs and current clocks; compare the seeded roster.
     if (!historyTurns) {
       for (const key of [...keys, parentKey]) {
         await rpc(sender, "sessions.delete", { key, deleteTranscript: true });
@@ -8542,7 +8571,6 @@ try {
     writeFileSync(path.join(output, "list-responses.json"), JSON.stringify(listResponses));
   }
   if (values["worker-heap-snapshot"]) {
-    // Capture serially after every metric/profile window; snapshots cannot alter recorded timings.
     const heapBytes = (worker: WorkerHeapEvidence) =>
       isRecord(worker.after?.memory) && typeof worker.after.memory.heapUsed === "number"
         ? worker.after.memory.heapUsed
@@ -8565,8 +8593,6 @@ try {
   }
   let coldIdle;
   if (coldIdleMs !== undefined && coldIdleKey !== undefined) {
-    // All polling has stopped and the synthetic stress cron is disabled above.
-    // Keep ordinary Gateway maintenance enabled; issue no workload requests during quiet.
     await drainEvents();
     const before = await readGatewayResources(gateway, { includeWorkers: true });
     const startedAtEpochMs = Date.now();
@@ -8661,7 +8687,6 @@ try {
       throw new Error("No rich-context sessions were verified through their prompt reports");
     }
   }
-  // Process exit plus drained log streams makes promotion accounting independent of pipe buffering.
   await cleanup();
   if (values.diagnostics) {
     const log = readFileSync(path.join(output, "gateway.log"), "utf8");
@@ -8687,7 +8712,6 @@ try {
       if (!window) {
         continue;
       }
-      // Reports can be emitted after the capture ends; use the owner's stall interval.
       const overlapping = stalls.filter(
         (stall) =>
           stall.startedAtEpochMs < window.endedAtEpochMs &&
@@ -8984,6 +9008,7 @@ try {
     streamStartAllocations: values["stream-start-allocations"],
     activeWorkDiagnostics: values["active-work-diagnostics"],
     measurementStartedAt,
+    workloadCutoffAt,
     measurementEndedAt,
     ...(env.OPENCLAW_PERF_MEDIA_IO || env.OPENCLAW_PERF_FSYNC_DELAY_MS
       ? {

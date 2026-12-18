@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import assert from "node:assert/strict";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import "./database-suite-workers.test-support.js";

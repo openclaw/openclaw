@@ -1,12 +1,15 @@
 import { GrammyError } from "grammy";
+import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createTelegramSpooledReplayDeferredParticipant,
   recordTelegramMessageProcessingResult,
@@ -18,6 +21,8 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { resolveTelegramForumFlag, resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
 import { commitTelegramMessageDispatchReplay } from "./message-dispatch-dedupe.js";
+import { setTelegramRuntime } from "./runtime.js";
+import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
 import { createTelegramIngressMonitor } from "./telegram-ingress-drain.js";
 import {
   TelegramIngressPayloadError,
@@ -91,11 +96,15 @@ function callbackPayload(updateId: number) {
   } satisfies TelegramSpooledUpdatePayload;
 }
 
-function telegramSendError(errorCode: number, description: string): GrammyError {
+function telegramApiError(
+  errorCode: number,
+  description: string,
+  method = "sendMessage",
+): GrammyError {
   return new GrammyError(
-    "Call to 'sendMessage' failed",
+    `Call to '${method}' failed`,
     { ok: false, error_code: errorCode, description },
-    "sendMessage",
+    method,
     { chat_id: 111 },
   );
 }
@@ -153,7 +162,177 @@ async function waitPending(queue: Queue, rows: Array<Record<string, unknown>>) {
 }
 
 describe("createTelegramIngressMonitor", () => {
+  beforeEach(() => setTelegramRuntime(createPluginRuntimeMock()));
+  afterEach(() => clearTelegramRuntimeForTest());
+
   it.each([
+    { kind: "edited_message", field: "text", command: "/reset", cancelled: false },
+    { kind: "edited_message", field: "caption", command: "/new", cancelled: false },
+    { kind: "edited_channel_post", field: "text", command: "/new", cancelled: false },
+    { kind: "edited_channel_post", field: "caption", command: "/reset", cancelled: false },
+    { kind: "message", field: "text", command: "/reset", cancelled: true },
+    { kind: "message", field: "text", command: "/reset", entity: "code", cancelled: false },
+    { kind: "message", field: "caption", command: "/new", entity: "pre", cancelled: false },
+    {
+      kind: "message",
+      field: "text",
+      command: "/reset",
+      entity: "bold",
+      native: true,
+      cancelled: true,
+    },
+    {
+      kind: "message",
+      field: "text",
+      command: "/reset",
+      entity: "bold",
+      native: false,
+      cancelled: false,
+    },
+  ])(
+    "keeps deferred input replayable unless a fresh command cancels it: $kind $field $command",
+    async (entry) => {
+      const { kind, field, command, cancelled } = entry;
+      await withTempState(async ({ stateDir, queue }) => {
+        const channelPost = kind === "edited_channel_post";
+        const message = {
+          message_id: 10,
+          date: 1,
+          from: { id: 111 },
+          chat: { id: channelPost ? -1001 : 111, type: channelPost ? "channel" : "private" },
+        };
+        const question = {
+          update_id: 1,
+          [channelPost ? "channel_post" : "message"]: { ...message, text: "pending question" },
+        };
+        const next = {
+          update_id: 2,
+          [kind]: {
+            ...message,
+            message_id: 11,
+            ...(kind.startsWith("edited_") ? { edit_date: 2 } : {}),
+            [field]: command,
+            ...("entity" in entry
+              ? {
+                  [field === "text" ? "entities" : "caption_entities"]: [
+                    ...("native" in entry
+                      ? [{ type: "bot_command", offset: 0, length: command.length }]
+                      : []),
+                    { type: entry.entity, offset: 0, length: command.length },
+                  ],
+                }
+              : {}),
+          },
+        };
+        const config: OpenClawConfig = {
+          channels: {
+            telegram: {
+              ...cfg.channels?.telegram,
+              groupPolicy: "allowlist",
+              groupAllowFrom: ["111"],
+              groups: { "-1001": {} },
+            },
+          },
+        };
+        const questionStarted = deferred<AbortSignal>();
+        const nextDispatched = deferred();
+        const monitor = createTelegramIngressMonitor({
+          queue,
+          accountId: "default",
+          nativeCommandNames:
+            "native" in entry && entry.native ? new Map([["reset", "reset"]]) : undefined,
+          getConfig: () => config,
+          dispatch: async (update, lifecycle) => {
+            if ((update as { update_id: number }).update_id === 1) {
+              createTelegramSpooledReplayDeferredParticipant("test:edited-command");
+              questionStarted.resolve(lifecycle.abortSignal);
+              return undefined;
+            }
+            nextDispatched.resolve();
+            return { kind: "completed" };
+          },
+        });
+        monitor.start();
+        try {
+          await monitor.admit(question);
+          const signal = await questionStarted.promise;
+          await monitor.admit(next);
+          await nextDispatched.promise;
+          expect(signal.aborted).toBe(cancelled);
+        } finally {
+          await monitor.stop();
+        }
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+
+        const restarted = createFixture(stateDir);
+        expect(
+          (await restarted.queue.listPending({ limit: "all" })).map((row) => row.payload.update),
+        ).toEqual(cancelled ? [] : [question]);
+        const replay = vi.fn<MonitorOptions["dispatch"]>(async () => ({ kind: "completed" }));
+        const afterRestart = restarted.monitor({ dispatch: replay });
+        try {
+          afterRestart.start();
+          await afterRestart.waitForIdle();
+          expect(replay.mock.calls.map(([update]) => update)).toEqual(cancelled ? [] : [question]);
+          expect(await restarted.queue.listPending({ limit: "all" })).toEqual([]);
+          expect(await restarted.queue.listFailed?.({ limit: "all" })).toEqual([]);
+        } finally {
+          await afterRestart.stop();
+        }
+      });
+    },
+  );
+
+  it.each([
+    ...["sendMessage", "editMessageText"].flatMap((method) =>
+      ["message is too long", "MESSAGE_TOO_LONG"].map((message) => ({
+        name: `oversized callback ${method}: ${message}`,
+        callback: true,
+        error: telegramApiError(400, `Bad Request: ${message}`, method),
+        reason: "callback-message-too-long",
+        message,
+      })),
+    ),
+    {
+      name: "locally rejected empty callback",
+      callback: true,
+      error: new PlatformMessageNotDispatchedError("Telegram callback reply has no visible text", {
+        cause: undefined,
+        retryable: false,
+      }),
+      reason: "callback-message-rejected",
+      message: "has no visible text",
+    },
+    {
+      name: "partially delivered callback: 503",
+      callback: true,
+      error: createChannelPartialDeliveryError(telegramApiError(503, "Service Unavailable"), {
+        messageIds: ["42"],
+        visibleReplySent: true,
+      }),
+      reason: "callback-partial-delivery",
+      message: "confirmed message IDs: 42;",
+      causeMessage: "503: Service Unavailable",
+    },
+    {
+      name: "partially delivered callback: 403",
+      callback: true,
+      error: createChannelPartialDeliveryError(
+        telegramApiError(403, "Forbidden: bot was blocked by the user"),
+        { messageIds: ["42"], visibleReplySent: true },
+      ),
+      reason: "callback-partial-delivery",
+      message: "confirmed message IDs: 42;",
+      causeMessage: "403: Forbidden: bot was blocked by the user",
+    },
+    {
+      name: "blocked callback recipient before delivery",
+      callback: true,
+      error: telegramApiError(403, "Forbidden: bot was blocked by the user"),
+      reason: "recipient-unreachable",
+      message: "bot was blocked by the user",
+    },
     {
       name: "expired callback query",
       callback: true,
@@ -173,7 +352,7 @@ describe("createTelegramIngressMonitor", () => {
     },
     {
       name: "blocked Telegram recipient",
-      error: telegramSendError(403, "Forbidden: bot was blocked by the user"),
+      error: telegramApiError(403, "Forbidden: bot was blocked by the user"),
       reason: "recipient-unreachable",
       message: "bot was blocked by the user",
     },
@@ -200,8 +379,8 @@ describe("createTelegramIngressMonitor", () => {
   ])("dead-letters a $name and releases the next same-chat update", async (testCase) => {
     const { error, reason, message } = testCase;
     const callback = "callback" in testCase && testCase.callback;
-    await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
-      const { eventId } = await enqueue(3, callback);
+    await withTempState(async ({ stateDir, queue, monitor: makeMonitor, enqueue }) => {
+      const { eventId, payload, laneKey } = await enqueue(3, callback);
       await enqueue(4);
       const dispatch = vi
         .fn<MonitorOptions["dispatch"]>()
@@ -225,10 +404,86 @@ describe("createTelegramIngressMonitor", () => {
           message: expect.stringContaining(message),
         }),
       ]);
+      if ("causeMessage" in testCase) {
+        expect((await queue.listFailed?.({ limit: "all" }))?.[0]?.message).toContain(
+          testCase.causeMessage,
+        );
+      }
       expect(await queue.listPending({ limit: "all" })).toEqual([]);
       await monitor.stop();
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+      const restarted = createFixture(stateDir);
+      expect((await restarted.queue.enqueue(eventId, payload, { laneKey })).kind).toBe("failed");
+      await restarted.enqueue(5);
+      const afterRestart = vi.fn(async () => ({ kind: "completed" as const }));
+      const restartedMonitor = restarted.monitor({ dispatch: afterRestart });
+      restartedMonitor.start();
+      await restartedMonitor.waitForIdle();
+      expect(afterRestart).toHaveBeenCalledExactlyOnceWith(
+        updatePayload(5).update,
+        expect.any(Object),
+      );
+      await restartedMonitor.stop();
     });
   });
+
+  it.each([
+    {
+      code: 503,
+      description: "Local terminal rejection outside a callback",
+      callback: false,
+      localRetryable: false,
+    },
+    { code: 503, description: "Local retryable rejection", callback: true, localRetryable: true },
+    { code: 503, description: "Service Unavailable", callback: false, partial: true },
+    { code: 400, description: "Bad Request: temporary callback failure", callback: true },
+    { code: 429, description: "Too Many Requests: retry after 1", callback: true },
+    { code: 503, description: "Service Unavailable", callback: true },
+    { code: 400, description: "Bad Request: message is too long", callback: false },
+    { code: 400, description: "Bad Request: MESSAGE_TOO_LONG", callback: false },
+    { code: 429, description: "Bad Request: MESSAGE_TOO_LONG", callback: true },
+    { code: 503, description: "Bad Request: MESSAGE_TOO_LONG", callback: true },
+    {
+      code: 400,
+      description: "Bad Request: MESSAGE_TOO_LONG",
+      callback: true,
+      method: "answerCallbackQuery",
+    },
+  ])(
+    "keeps $description retryable and ordered (callback=$callback)",
+    async ({ code, description, callback, method, partial, localRetryable }) => {
+      await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
+        const { eventId } = await enqueue(3, callback);
+        await enqueue(4);
+        const error =
+          localRetryable === undefined
+            ? telegramApiError(code, description, method)
+            : new PlatformMessageNotDispatchedError(description, {
+                cause: undefined,
+                retryable: localRetryable,
+              });
+        const dispatch = vi.fn(async () => ({
+          kind: "failed-retryable" as const,
+          error: partial
+            ? createChannelPartialDeliveryError(error, {
+                messageIds: ["42"],
+                visibleReplySent: true,
+              })
+            : error,
+        }));
+        const monitor = makeMonitor({ dispatch });
+        try {
+          monitor.start();
+          await waitPending(queue, [{ id: eventId, attempts: 1 }, { attempts: 0 }]);
+          expect(dispatch).toHaveBeenCalledOnce();
+          expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+        } finally {
+          await monitor.stop();
+        }
+      });
+    },
+  );
 
   it("keeps a fresh admission lane when the forum cache changes during ACK", async () => {
     await withTempState(async ({ queue, monitor: makeMonitor }) => {

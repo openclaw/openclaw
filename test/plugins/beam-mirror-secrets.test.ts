@@ -23,9 +23,6 @@ import { setupSecretsRuntimeSnapshotTestHooks } from "../../src/secrets/runtime.
 import { closeHttpServer, listenLoopback } from "../helpers/gateway-integration-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-// A source checkout does not contain release binaries. Install one pinned
-// process fixture so this credential test takes the production registration,
-// executable verification and child-process path.
 const cleaner = vi.hoisted(
   () =>
     "#!" +

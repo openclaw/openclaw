@@ -77,7 +77,6 @@ export function parseGatewayThreadStat(raw: string) {
   return { born, cpuTicks, name: raw.slice(raw.indexOf("(") + 1, end) };
 }
 
-/** The caller supplies a delegated parent; this owner creates and removes only its own leaf. */
 export function createGatewayLoadResources(parent: string, memoryLimitBytes?: number) {
   if (process.platform !== "linux") {
     throw new Error("Control UI resource accounting requires Linux cgroup v2");

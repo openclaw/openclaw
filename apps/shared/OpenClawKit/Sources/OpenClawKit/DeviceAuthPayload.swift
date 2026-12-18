@@ -43,9 +43,6 @@ public enum GatewayDeviceAuthPayload {
     public static func buildConnectCompatibilityPayload(
         fields: Fields) -> String
     {
-        // Managed gateways deployed before v3 metadata payload support still
-        // verify v2 signatures. Swift connect signers temporarily omit signed
-        // metadata until managed and supported self-managed gateways verify v3.
         (["v2"] + self.components(fields)).joined(separator: "|")
     }
 
@@ -76,8 +73,6 @@ public enum GatewayDeviceAuthPayload {
     static func normalizeMetadataField(_ value: String?) -> String {
         guard let value else { return "" }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Keep cross-runtime normalization deterministic (TS/Swift/Kotlin):
-        // lowercase ASCII A-Z only for auth payload metadata fields.
         var output = String()
         output.reserveCapacity(trimmed.count)
         for scalar in trimmed.unicodeScalars {

@@ -15,6 +15,7 @@ import {
   type SolidRenderLifecycle,
 } from "../solid-render-lifecycle.ts";
 import { yieldChatTask } from "../yield-chat-task.ts";
+import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import {
   TranscriptRowKeyContext,
@@ -167,7 +168,7 @@ function TranscriptRows(props: {
                     style={{
                       "min-height":
                         active() || preparing()
-                          ? `${props.snapshot.layout.rowMinimum(index())}px`
+                          ? `var(--chat-virtual-row-minimum, ${props.snapshot.layout.rowMinimum(index())}px)`
                           : "0",
                       height: active() || preparing() ? undefined : "0",
                       position: active() ? undefined : "absolute",
@@ -432,9 +433,14 @@ export class ChatTranscriptRenderer {
           );
           return (
             <Show when={snapshot().applicationContext} fallback={content()} keyed>
-              {(application) => (
-                <ApplicationProvider value={application}>{content()}</ApplicationProvider>
-              )}
+              {(application) => {
+                const cards = createTranscriptPluginCards(application.gateway);
+                return (
+                  <ApplicationProvider value={application}>
+                    <TranscriptPluginCards value={cards}>{content()}</TranscriptPluginCards>
+                  </ApplicationProvider>
+                );
+              }}
             </Show>
           );
         }, element),

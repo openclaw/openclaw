@@ -35,6 +35,7 @@ import { selectTranscriptMaintenanceSuffix } from "./session-transcript-maintena
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import {
   readTranscriptReportEvent,
+  readTranscriptReportEvents,
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
@@ -91,14 +92,27 @@ export function readSessionTranscriptMaintenance(
         }
         const incremental = events !== undefined;
         if (!events) {
-          const navigation = readTranscriptReportNavigation(
-            database,
-            target.sessionId,
-            fence?.beforeRawSeq,
-          );
-          events = navigation.readCustomBranch(request.leafEntryId, customType, (seq) =>
-            readTranscriptReportEvent(database, target.sessionId, seq),
-          );
+          const candidates = new Set<number>();
+          const readNavigation = () =>
+            readTranscriptReportNavigation(database, target.sessionId, fence?.beforeRawSeq, {
+              type: customType,
+              candidates,
+            });
+          if (request.operation === "code-mode-store" && !isPostgresSqlConnection(database.db)) {
+            const sequences = readNavigation().customBranchSequences(
+              request.leafEntryId,
+              candidates,
+            );
+            if (sequences) {
+              events = readTranscriptReportEvents(database, target.sessionId, sequences);
+            }
+          } else {
+            events = readNavigation().readCustomBranch(request.leafEntryId, customType, (seq) =>
+              candidates.has(seq)
+                ? readTranscriptReportEvent(database, target.sessionId, seq)
+                : undefined,
+            );
+          }
         }
         return {
           kind: "transcript-maintenance" as const,

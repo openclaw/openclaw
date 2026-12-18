@@ -9,8 +9,6 @@ type ModelObservation = {
   toolOutput?: string;
 };
 
-// Only model decisions are synthetic; the runner must supply the real tool schema
-// and return the provider result before this endpoint emits the final response.
 export function createScheduledMessageReadModel(params: {
   modelId: string;
   apiKey: string;
@@ -82,7 +80,6 @@ export function createScheduledMessageReadModel(params: {
       }
       expect(observation.requests, "one tool call and one final model response").toBe(2);
       const input = Array.isArray(body.input) ? body.input.filter(isRecord) : [];
-      // Runtime normalization may change call IDs; follow the actual replayed pair.
       const call = input.find((item) => item.type === "function_call" && item.name === "message");
       if (typeof call?.call_id !== "string") {
         throw new Error("Expected the scheduled message call in the model continuation");

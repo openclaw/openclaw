@@ -113,15 +113,18 @@ it("filters usage, cron and approval responses after invited membership is remov
         );
         await membership("remove");
         usageRelease.resolve();
-        const result = await pendingUsage;
-        expect(result.sessions).toEqual([]);
-        expect(result.totals.totalTokens).toBe(0);
-        expect(result.aggregates.sessionCount).toBe(0);
-        expect(result.overview).toMatchObject({ total: 0, unfilteredSessionCount: 0 });
+        const admitted = await pendingUsage;
+        expect(admitted.totals.totalTokens).toBe(17);
+        expect(admitted.aggregates.sessionCount).toBe(1);
       } finally {
         usageRelease.resolve();
         await Promise.allSettled([pendingUsage]);
       }
+      const revoked = await usage();
+      expect(revoked.sessions).toEqual([]);
+      expect(revoked.totals.totalTokens).toBe(0);
+      expect(revoked.aggregates.sessionCount).toBe(0);
+      expect(revoked.overview).toMatchObject({ total: 0, unfilteredSessionCount: 0 });
 
       const job = await sender.request<{ id: string }>(
         "cron.add",

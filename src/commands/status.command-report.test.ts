@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as terminalTable from "../../packages/terminal-core/src/table.js";
 import { theme } from "../../packages/terminal-core/src/theme.js";
 import { buildStatusCommandReportLines } from "./status.command-report.js";
-import { createStatusCommandReportDataParams } from "./status.test-support.js";
+import { baseStatusSession, createStatusCommandReportDataParams } from "./status.test-support.js";
 
 // mock-isolation: Report layout needs fixed backup facts, not a live database read.
 vi.mock("../state/backup-run-records.js", () => ({ readBackupRunFreshness: async () => ({}) }));
@@ -63,4 +63,20 @@ it.each([true, false])("orders and trims report sections (full=%s)", async (full
     "FAQ: https://docs.openclaw.ai/faq\nTroubleshooting: https://docs.openclaw.ai/troubleshooting\nSupport: https://community.openclaw.ai/",
   );
   expect(lines.at(-1)).toBe("  Need to test channels? openclaw status --deep");
+});
+
+it("uses legacy token totals and hides empty cache usage in the verbose session table", async () => {
+  const params = createStatusCommandReportDataParams();
+  params.summary.sessions.recent = [
+    { ...baseStatusSession, key: "legacy", totalTokens: 1_000, cacheRead: 100 },
+    { ...baseStatusSession, key: "empty", cacheRead: 0, cacheWrite: 0 },
+  ];
+
+  await buildStatusCommandReportLines(params);
+
+  const table = vi
+    .mocked(terminalTable.renderTable)
+    .mock.calls.map(([options]) => options)
+    .find((options) => options.columns.some((column) => column.key === "Cache"));
+  expect(table?.rows.map((row) => row.Cache)).toEqual(["10% hit · read 100", "—"]);
 });

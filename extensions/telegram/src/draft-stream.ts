@@ -8,9 +8,12 @@ import type { ReplyToMode } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { isSingleUseReplyToMode } from "openclaw/plugin-sdk/reply-reference";
 import {
+  TelegramPreviewTurn,
+  resolveTelegramGroupPreviewIntervalMs,
   runAuthorizedTelegramRequest,
   runReplaceableTelegramRequest,
 } from "./account-throttler.js";
+import { isTelegramSkippedUpdateError } from "./api-logging.js";
 import { buildTelegramThreadParams, type TelegramThreadSpec } from "./bot/helpers.js";
 import type { TelegramNativeQuoteCandidate } from "./bot/native-quote.js";
 import {
@@ -28,11 +31,13 @@ import {
   isTelegramClientRejection,
   isTelegramMessageNotModifiedError,
   isTelegramRateLimitError,
+  readTelegramRetryAfterMs,
 } from "./network-errors.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { normalizeTelegramReplyToMessageId } from "./outbound-params.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
+import { isTelegramMessageAlreadyDeletedError } from "./send-context.js";
 import {
   planTelegramTextDeliveryPages,
   type TelegramTextDeliveryPage,
@@ -78,7 +83,12 @@ export function createTelegramDraftStream(params: {
   const richMessages = params.richMessages === true;
   const transportLimit = richMessages ? TELEGRAM_RICH_TEXT_LIMIT : TELEGRAM_TEXT_CHUNK_LIMIT;
   const maxChars = Math.min(params.maxChars ?? transportLimit, transportLimit);
-  const throttleMs = Math.max(250, params.throttleMs ?? DEFAULT_THROTTLE_MS);
+  const throttleMs = Math.max(
+    250,
+    params.throttleMs ??
+      resolveTelegramGroupPreviewIntervalMs(params.chatId) ??
+      DEFAULT_THROTTLE_MS,
+  );
   const minInitialChars = params.minInitialChars;
   const chatId = params.chatId;
   const threadParams = buildTelegramThreadParams(params.thread);
@@ -134,12 +144,49 @@ export function createTelegramDraftStream(params: {
   let requestedUpdates = 0;
   let finalPagePlan: { pages: TelegramTextDeliveryPage[]; nextPageIndex: number } | undefined;
   let supersededPreviews: Array<{ messageId: number; visibleSinceMs?: number }> = [];
+  let previewRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  let previewTarget = {};
+  const previewTurn = new TelegramPreviewTurn();
+  const endPreviewWork = () => {
+    clearTimeout(previewRetryTimer);
+    previewRetryTimer = undefined;
+    previewTurn.release();
+  };
+  const retrySkippedPreview = (err: unknown) => {
+    if (previewRetryTimer) {
+      return;
+    }
+    previewRetryTimer = setTimeout(
+      () => {
+        previewRetryTimer = undefined;
+        if (streamState.stopped || streamState.final) {
+          previewTurn.release();
+          return;
+        }
+        loop.flush().then(
+          () => {
+            if (!previewRetryTimer) {
+              previewTurn.release();
+            }
+          },
+          (retryErr: unknown) => {
+            previewTurn.release();
+            params.warn?.(`telegram stream preview retry failed: ${formatErrorMessage(retryErr)}`);
+          },
+        );
+      },
+      readTelegramRetryAfterMs(err) ?? throttleMs,
+    );
+    previewRetryTimer.unref?.();
+  };
   const previewRequest = <T>(
     assertCurrent: (() => void) | undefined,
     run: () => Promise<T>,
   ): Promise<T> =>
     runAuthorizedTelegramRequest(assertCurrent, () =>
-      streamState.final ? run() : runReplaceableTelegramRequest(run),
+      streamState.final
+        ? run()
+        : runReplaceableTelegramRequest(run, threadParams ?? {}, previewTurn),
     );
   const scheduleProviderMessageObservation = (message: Message | undefined) => {
     if (!message) {
@@ -280,6 +327,7 @@ export function createTelegramDraftStream(params: {
     }
 
     const previousSentPreviewKey = lastSentPreviewKey;
+    const targetAtSend = previewTarget;
     lastSentPreviewKey = renderedPreviewKey;
     const updateAtSend = requestedUpdates;
     const settleAuthorization = () => {
@@ -306,6 +354,15 @@ export function createTelegramDraftStream(params: {
       }
       lastSentPreviewKey = previousSentPreviewKey;
       if (!streamState.final && isTelegramRateLimitError(err)) {
+        if (targetAtSend !== previewTarget) {
+          if (!previewRetryTimer) {
+            previewTurn.release();
+          }
+        } else if (isTelegramSkippedUpdateError(err)) {
+          retrySkippedPreview(err);
+        } else {
+          endPreviewWork();
+        }
         return false;
       }
       const retryable =
@@ -405,7 +462,11 @@ export function createTelegramDraftStream(params: {
     }
     if (!streamState.final) {
       finalPagePlan = undefined;
+      const target = previewTarget;
       const sent = await sendOrEditPlannedPage(firstPage, fullPreview);
+      if (!sent && target !== previewTarget) {
+        return true;
+      }
       if (sent) {
         lastDeliveredText = pages.length === 1 ? trimmed : firstPage.plainText.trimEnd();
       }
@@ -484,8 +545,10 @@ export function createTelegramDraftStream(params: {
 
   const stop = async () => {
     streamState.final = true;
+    endPreviewWork();
     loop.resetThrottleWindow();
     await loop.waitForInFlight();
+    endPreviewWork();
     throwTerminalDeliveryError();
     if (streamState.stopped) {
       return;
@@ -551,6 +614,8 @@ export function createTelegramDraftStream(params: {
     streamVisibleSinceMs = undefined;
     lastSentPreviewKey = "";
     if (!continueFinalPagination) {
+      previewTarget = {};
+      endPreviewWork();
       finalPagePlan = undefined;
       lastRequestedText = "";
       lastDeliveredText = "";
@@ -562,25 +627,36 @@ export function createTelegramDraftStream(params: {
     loop.resetThrottleWindow();
   };
 
+  const failedPreviewDeletes = new Set<number>();
   const scheduleDetachedDelete = (
     messageId: number,
     visibleSince: number | undefined,
     minDelayMs = 0,
   ) => {
-    const runDelete = async () => {
+    const runDelete = async (retry: boolean) => {
       try {
-        const deleted = await params.api.deleteMessage(chatId, messageId);
-        if (!deleted) {
-          params.warn?.(
-            `telegram stream preview cleanup was not confirmed (chat=${chatId}, message=${messageId})`,
-          );
-          return;
-        }
-        if (replyTargetState.kind === "retained" && replyTargetState.messageId === messageId) {
-          replyTargetState = { kind: "available" };
+        if (!(await params.api.deleteMessage(chatId, messageId))) {
+          throw new Error("deletion not confirmed");
         }
       } catch (err) {
-        params.warn?.(`telegram stream preview cleanup failed: ${formatErrorMessage(err)}`);
+        if (!isTelegramMessageAlreadyDeletedError(err)) {
+          params.warn?.(
+            `telegram stream preview cleanup failed (chat=${chatId}, message=${messageId}): ${formatErrorMessage(err)}`,
+          );
+          const rateLimited = isTelegramRateLimitError(err);
+          if (!rateLimited && isTelegramClientRejection(err)) {
+            return;
+          }
+          if (retry && !rateLimited) {
+            setTimeout(() => void runDelete(false), MIN_PREVIEW_DWELL_MS);
+          } else {
+            failedPreviewDeletes.add(messageId);
+          }
+          return;
+        }
+      }
+      if (replyTargetState.kind === "retained" && replyTargetState.messageId === messageId) {
+        replyTargetState = { kind: "available" };
       }
     };
     const elapsedMs =
@@ -588,10 +664,10 @@ export function createTelegramDraftStream(params: {
     const remainingDwellMs = Math.max(0, MIN_PREVIEW_DWELL_MS - elapsedMs);
     const delayMs = Math.max(remainingDwellMs, minDelayMs);
     if (delayMs <= 0) {
-      void runDelete();
+      void runDelete(true);
     } else {
       setTimeout(() => {
-        void runDelete();
+        void runDelete(true);
       }, delayMs);
     }
   };
@@ -611,10 +687,19 @@ export function createTelegramDraftStream(params: {
   };
 
   const clear = async () => {
+    endPreviewWork();
+    const retryIds = [...failedPreviewDeletes];
+    failedPreviewDeletes.clear();
+    for (const messageId of retryIds) {
+      scheduleDetachedDelete(messageId, undefined);
+    }
     retireSupersededPreviews();
     const visibleSince = streamVisibleSinceMs;
     const messageId = await takeMessageIdAfterStop({
-      stopForClear,
+      stopForClear: async () => {
+        await stopForClear();
+        endPreviewWork();
+      },
       readMessageId: () => streamMessageId,
       clearMessageId: () => {
         streamMessageId = undefined;
@@ -677,7 +762,9 @@ export function createTelegramDraftStream(params: {
     clear,
     stop,
     discard: async () => {
+      endPreviewWork();
       await stopForClear();
+      endPreviewWork();
       observeCurrentProviderMessage();
       await Promise.all(pendingProviderObservations);
     },

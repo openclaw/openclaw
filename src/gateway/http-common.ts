@@ -11,7 +11,7 @@ import {
   parseContentLengthHeader,
 } from "../logging/diagnostic-payload.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../process/gateway-work-admission.js";
-import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
+import { isAgentDatabaseInspectionPendingError } from "../state/agent-database-admission.js";
 import type { GatewayAuthResult } from "./auth.js";
 import { respondPlainText } from "./control-ui-http-utils.js";
 import { readJsonBody } from "./hooks.js";
@@ -61,19 +61,18 @@ export function finishFailedGatewayHttpResponse(res: ServerResponse): void {
   }
 }
 
+export const AGENT_DATABASE_STARTING_MESSAGE = "Agent database is starting. Please retry.";
+
 export function finishGatewayHttpDatabaseAdmissionError(
   res: ServerResponse,
   error: unknown,
 ): boolean {
-  if (
-    !(error instanceof AgentDatabaseAdmissionError) ||
-    error.refusal.code !== "agent-database-inspection-pending"
-  ) {
+  if (!isAgentDatabaseInspectionPendingError(error)) {
     return false;
   }
   if (prepareGatewayHttpErrorResponse(res, "Service Unavailable")) {
     res.setHeader("Retry-After", "1");
-    respondPlainText(res, 503, "Agent database is starting. Please retry.");
+    respondPlainText(res, 503, AGENT_DATABASE_STARTING_MESSAGE);
   }
   return true;
 }

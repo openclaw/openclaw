@@ -97,9 +97,7 @@ function createInternalCoreAliasFixture(prefix: string) {
   const coreSourceParent = writeFile(path.join(root, "src", "host-probe.js"));
   return {
     coreSourceParent,
-    loaderModulePath,
     moduleUrl: pathToFileURL(loaderModulePath).href,
-    root,
     sourcePath,
   };
 }
@@ -379,6 +377,7 @@ console.log(JSON.stringify({ aliasFreeUnchanged, eager: module.eager, lazy: lazy
         "transports",
         "internal/tool-schema",
         "internal/runtime",
+        "internal/env-api-keys",
         "internal/openai-responses-payload-policy",
         "internal/google",
         "internal/google-model-family",

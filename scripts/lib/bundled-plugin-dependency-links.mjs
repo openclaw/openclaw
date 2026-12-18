@@ -1,8 +1,6 @@
-// Links a plugin's source-installed dependency packages under its packaged root.
 import fs from "node:fs";
 import path from "node:path";
 
-/** Link one installed package identity without copying or replacing its bytes. */
 export function linkInstalledPackageDirectory(source, target) {
   const canonical = fs.realpathSync(source);
   const destination = path.resolve(target);
@@ -19,10 +17,6 @@ export function linkInstalledPackageDirectory(source, target) {
   return true;
 }
 
-/**
- * Link plugin-owned packages under `<pluginDir>/node_modules` into `distNodeModules`
- * so packaged plugins resolve dependencies without linking checkout ancestors.
- */
 export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
   const sourceModules = path.join(pluginDir, "node_modules");
   if (!fs.existsSync(sourceModules)) {
@@ -43,9 +37,6 @@ export function linkSourcePluginDependencies(pluginDir, distNodeModules) {
       ? fs.readdirSync(path.join(sourceModules, name)).map((child) => path.join(name, child))
       : [name];
   });
-  // An outer node_modules junction misresolves pnpm's relative links on Windows.
-  // Link canonical package roots individually; keep scopes real and payloads source-owned.
-  // Preserve .bin for managed launchers that resolve the plugin's private CLI shim.
   const hostAlias = path.resolve(distNodeModules, "../../node_modules/openclaw");
   const checkoutRoot = fs.realpathSync(path.resolve(pluginDir, "../.."));
   for (const name of packages) {
