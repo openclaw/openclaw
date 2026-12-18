@@ -131,16 +131,36 @@ const migratablePlacement =
       ]),
     ]);
 
+// A snapshot without executionMode reads as worker-turn, so it moves with the
+// legacy placement this run migrates; other snapshots need the explicit mode.
 const migratableEnvironment =
   (db: MigrationConnection, providers?: readonly string[]): EnvironmentPredicate =>
   (eb) =>
     eb.and([
       ...(providers ? [eb("provider_id", "in", providers)] : []),
-      eb(
-        jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]),
-        "=",
-        LEGACY_EXECUTION_MODE,
-      ),
+      eb.or([
+        eb(
+          jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]),
+          "=",
+          LEGACY_EXECUTION_MODE,
+        ),
+        eb.and([
+          jsonNativeFieldsValid(db, eb.ref("profile_snapshot_json")),
+          eb(
+            jsonFirstStringValue(db, eb.ref("profile_snapshot_json"), ["executionMode"]),
+            "is",
+            null,
+          ),
+          eb(
+            "environment_id",
+            "in",
+            eb
+              .selectFrom("worker_session_placements")
+              .select("worker_session_placements.environment_id")
+              .where(migratablePlacement(true, providers)),
+          ),
+        ]),
+      ]),
       eb("state", "not in", UNSETTLED_ENVIRONMENT_STATES),
       eb.not(environmentPinnedByClaim(eb.ref("worker_environments.environment_id"))),
     ]);
@@ -269,19 +289,7 @@ export async function migrateWorkerPlacementExecutionMode(
     ({ db }) => {
       const kysely = getNodeSqliteKysely<MigrationDatabase>(db);
       const hasEnvironments = tableExists(db, "worker_environments");
-      const update = () =>
-        kysely
-          .updateTable("worker_session_placements")
-          .set({ execution_mode: "remote-exec" })
-          .where(migratablePlacement(hasEnvironments, providers));
-      const workerTurn = executeSqliteQuerySync(
-        db,
-        update().where("execution_mode", "=", "worker-turn"),
-      ).numAffectedRows;
-      const unset = executeSqliteQuerySync(
-        db,
-        update().where("execution_mode", "is", null),
-      ).numAffectedRows;
+      // Snapshots first: a mode-less snapshot matches only while its placement is still legacy.
       const environments = hasEnvironments
         ? executeSqliteQuerySync(
             db,
@@ -298,6 +306,19 @@ export async function migrateWorkerPlacementExecutionMode(
               .where(migratableEnvironment(db, providers)),
           ).numAffectedRows
         : 0;
+      const update = () =>
+        kysely
+          .updateTable("worker_session_placements")
+          .set({ execution_mode: "remote-exec" })
+          .where(migratablePlacement(hasEnvironments, providers));
+      const workerTurn = executeSqliteQuerySync(
+        db,
+        update().where("execution_mode", "=", "worker-turn"),
+      ).numAffectedRows;
+      const unset = executeSqliteQuerySync(
+        db,
+        update().where("execution_mode", "is", null),
+      ).numAffectedRows;
       return {
         workerTurn: Number(workerTurn),
         unset: Number(unset),
@@ -321,7 +342,7 @@ export async function migrateWorkerPlacementExecutionMode(
         : []),
       ...(rewritten.environments > 0
         ? [
-            `Moved ${rewritten.environments} worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.`,
+            `Moved ${rewritten.environments} worker environment profile snapshot(s) to execution mode remote-exec.`,
           ]
         : []),
     ],

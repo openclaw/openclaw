@@ -1,5 +1,10 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  createManager as createTunnelManager,
+  environment,
+  startRequest,
+} from "../gateway/worker-environments/node-worker-tunnel.test-support.js";
 import { find as findPlacement } from "../gateway/worker-environments/placement-row-codec.js";
 import {
   buildLegacyStateMigrationPreludeSteps,
@@ -136,6 +141,15 @@ function environmentModes() {
   );
 }
 
+function environmentSnapshot(environmentId: string) {
+  const entry = db()
+    .prepare("SELECT profile_snapshot_json FROM worker_environments WHERE environment_id = ?")
+    .get(environmentId);
+  return JSON.parse(String(entry?.profile_snapshot_json)) as {
+    executionMode?: "worker-turn" | "remote-exec";
+  };
+}
+
 function rows() {
   return db().prepare("SELECT * FROM worker_session_placements ORDER BY session_id").all();
 }
@@ -240,7 +254,7 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(await runDoctorStep()).toEqual({
       changes: [
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
-        "Moved 1 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
       ],
       warnings: [
         "Left 1 worker environment(s) with an unreadable profile snapshot unchanged; reclaim or destroy them from the session placement.",
@@ -359,7 +373,7 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(await runDoctorStep()).toEqual({
       changes: [
         "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
-        "Moved 1 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
       ],
       warnings: [],
     });
@@ -387,7 +401,7 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(await runDoctorStep()).toEqual({
       changes: [
         "Moved 2 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
-        "Moved 1 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
       ],
       warnings: [],
     });
@@ -429,7 +443,7 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(await migrate()).toEqual({
       changes: [
         "Moved 2 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
-        "Moved 2 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+        "Moved 2 worker environment profile snapshot(s) to execution mode remote-exec.",
       ],
       warnings: [warning],
       warningDisposition: "recoverable",
@@ -468,6 +482,38 @@ describe("Doctor worker placement execution mode migration", () => {
     expect(result.warnings).toEqual([expect.stringContaining("provider(s) acme")]);
     expect(modes()).toEqual({ acme: "worker-turn", local: "remote-exec" });
     expect(environmentModes()).toEqual({ "env-1": "worker-turn" });
+  });
+
+  it("moves a mode-less snapshot with its legacy placement so recovery and sandbox ops share one tunnel", async () => {
+    seedEnvironment("env-1", "worker-turn", JSON.stringify({ provider: "device", settings: {} }));
+    seed("legacy", "active", null);
+
+    expect(await runDoctorStep()).toEqual({
+      changes: [
+        "Moved 1 unclaimed worker session placement(s) without an execution_mode to remote-exec.",
+        "Moved 1 worker environment profile snapshot(s) to execution mode remote-exec.",
+      ],
+      warnings: [],
+    });
+    expect(environmentModes()).toEqual({ "env-1": "remote-exec" });
+    expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
+
+    // Recovery picks the tunnel mode from the stored snapshot, as environment-access does;
+    // the next sandbox op then asks for remote-exec in the same owner epoch.
+    const record = environment();
+    const { executionMode } = environmentSnapshot("env-1");
+    if (executionMode) {
+      record.profileSnapshot = { ...record.profileSnapshot, executionMode };
+    }
+    const manager = createTunnelManager(record);
+    const recovered = await manager.start({
+      ...startRequest(),
+      executionMode:
+        record.profileSnapshot.executionMode === "remote-exec" ? "remote-exec" : "worker-turn",
+    });
+    await expect(manager.start({ ...startRequest(), executionMode: "remote-exec" })).resolves.toBe(
+      recovered,
+    );
   });
 
   it("makes no change on a second run", async () => {

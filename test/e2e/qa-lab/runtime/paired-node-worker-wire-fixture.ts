@@ -812,6 +812,9 @@ export async function createPairedNodeWorkerHost(
     },
     connect,
     async disconnect() {
+      // Retire readiness first: a publication racing this disconnect must fail, not
+      // wait for plugin commands to stop on the outgoing client.
+      retireConnection();
       if (pluginRuntime) {
         await host.stopPluginCommands();
       }
