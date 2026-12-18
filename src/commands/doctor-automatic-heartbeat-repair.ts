@@ -11,6 +11,7 @@ import {
   validateConfigObjectRawWithPlugins,
 } from "../config/validation.js";
 import { CronStoreSelectionRequiredError } from "../cron/store/selection-error.js";
+import { recordUpdateDoctorConfigMigration } from "../infra/update-doctor-config-capture.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
   projectRetiredHeartbeatConfig,
@@ -63,9 +64,9 @@ export function normalizeHeartbeatRepairSource(snapshot: ConfigFileSnapshot) {
     sourceConfig,
     changes: [
       ...migrated.changes,
-      ...(migrated.warnings ?? []),
       ...(projected && !isDeepStrictEqual(projected, sourceConfig) ? [heartbeatChange] : []),
     ],
+    warnings: migrated.warnings ?? [],
   };
 }
 
@@ -97,7 +98,7 @@ export async function projectLegacyConfigForUpdateAdmission(
   }
   return projectAutomaticConfigRepair(
     snapshot,
-    { config, changes: migrated.changes, pendingStateMigration: true },
+    { config, changes: [...migrated.changes, ...migrated.warnings], pendingStateMigration: true },
     { pluginContracts },
   );
 }
@@ -150,7 +151,7 @@ export async function prepareAutomaticHeartbeatRepair(
       snapshot,
       {
         config,
-        changes: pendingJobs ? [...migrated.changes, heartbeatChange] : migrated.changes,
+        changes: [...migrated.changes, ...(pendingJobs ? [heartbeatChange] : [])],
         pendingStateMigration: true,
       },
       env,
@@ -164,7 +165,7 @@ export async function prepareAutomaticHeartbeatRepair(
 export async function commitAutomaticHeartbeatRepair(
   admission: AutomaticHeartbeatRepairAdmission,
   snapshot: ConfigFileSnapshot,
-): Promise<string[]> {
+): Promise<{ changes: string[]; warnings: string[] }> {
   const maintenance = getOpenClawDatabaseMaintenanceScope();
   if (!maintenance?.ownsSchemaMaintenance) {
     throw new Error("Automatic heartbeat migration requires Doctor maintenance ownership.");
@@ -177,7 +178,7 @@ export async function commitAutomaticHeartbeatRepair(
   const projected = projectRetiredHeartbeatConfig(migrated.sourceConfig);
   const plan = await planAutomaticConfigRepair(snapshot, {
     config: projected,
-    changes: admission.pendingJobs ? [...migrated.changes, heartbeatChange] : migrated.changes,
+    changes: [...migrated.changes, ...(admission.pendingJobs ? [heartbeatChange] : [])],
     pendingStateMigration: true,
   });
   if (!plan) {
@@ -195,5 +196,8 @@ export async function commitAutomaticHeartbeatRepair(
       throw new Error("Heartbeat migration changed after validation; config was retained.");
     }
   });
-  return plan.changes;
+  for (const change of plan.changes) {
+    recordUpdateDoctorConfigMigration(change);
+  }
+  return { changes: plan.changes, warnings: migrated.warnings };
 }

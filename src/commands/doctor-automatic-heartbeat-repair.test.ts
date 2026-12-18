@@ -1,6 +1,10 @@
 import { afterEach, expect, it } from "vitest";
 import { readConfigFileSnapshot } from "../config/io.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
+import { captureUpdateDoctorConfigWrites } from "../infra/update-doctor-result.js";
+import { renderUpdateRunSummary } from "../infra/update-run-notice.js";
+import type { UpdateRunRecord } from "../infra/update-run-record.js";
+import { projectUpdateRunResultSteps } from "../infra/update-run-step.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -12,8 +16,13 @@ import { withDoctorConfigPreflightHome } from "./doctor-config-preflight.test-su
 
 afterEach(() => closeOpenClawStateDatabaseForTest());
 
+const clawsMove =
+  "Moved gateway.controlUi.experimental.claws to gateway.controlUi.experimental.templates.";
+const heartbeatMove =
+  "Moved legacy heartbeat settings to Automations after verifying the converted automation data.";
+
 it.each([false, true])(
-  "reports the Automations move only when heartbeat settings convert (heartbeat: %s)",
+  "records only the settings the automatic repair changed (heartbeat: %s)",
   (heartbeat) =>
     withDoctorConfigPreflightHome((home) =>
       withEnvAsync(
@@ -23,7 +32,7 @@ it.each([false, true])(
           OPENCLAW_UPDATE_PARENT_SUPPORTS_DOCTOR_CONFIG_WRITE: "1",
         },
         async () => {
-          await writeOpenClawConfig(home, {
+          const configPath = await writeOpenClawConfig(home, {
             agents: {
               ownership: "explicit",
               entries: { main: {} },
@@ -36,16 +45,39 @@ it.each([false, true])(
           });
           const admission = await prepareAutomaticHeartbeatRepair({ nonInteractive: true });
           expect(admission).toBeDefined();
-          const changes = await withDoctorConfigMaintenance(async () =>
-            commitAutomaticHeartbeatRepair(admission!, await readConfigFileSnapshot()),
+          const configChanges = await captureUpdateDoctorConfigWrites(configPath, (capture) =>
+            withDoctorConfigMaintenance(async () => {
+              await commitAutomaticHeartbeatRepair(admission!, await readConfigFileSnapshot());
+              return capture.configChanges;
+            }),
           );
-          expect(changes).toContain(
-            "Moved gateway.controlUi.experimental.claws to gateway.controlUi.experimental.templates.",
-          );
-          expect(changes.some((change) => change.includes("Automations"))).toBe(heartbeat);
           const saved = await readConfigFileSnapshot();
           expect(saved.sourceConfig.gateway?.controlUi?.experimental).toEqual({ templates: true });
           expect(saved.sourceConfig.agents?.defaults?.heartbeat).toBeUndefined();
+          const { steps } = projectUpdateRunResultSteps<Pick<UpdateRunRecord, "steps">>(
+            { steps: [] },
+            [
+              {
+                name: "openclaw doctor",
+                command: "openclaw doctor",
+                cwd: home,
+                durationMs: 1,
+                exitCode: 0,
+                configChanges,
+              },
+            ],
+          );
+          const summary = renderUpdateRunSummary({
+            status: "succeeded",
+            phase: "finished",
+            reason: null,
+            steps,
+          });
+          const settings = summary.split("\n").filter((line) => line.startsWith("- "));
+          expect(settings).toEqual([
+            `- ${clawsMove}`,
+            ...(heartbeat ? [`- ${heartbeatMove}`] : []),
+          ]);
         },
       ),
     ),
