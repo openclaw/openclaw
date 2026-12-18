@@ -5,6 +5,7 @@ import {
   SLASH_COMMANDS,
   executesInlineImmediately,
   findInlineSlashCompletion,
+  getSkillDisplayName,
   getSlashCommandCompletions,
   getSlashCommandDescription,
   type InlineSlashCompletion,
@@ -94,7 +95,10 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
   if (!cmd) {
     return "";
   }
-  const command = `/${cmd.name}${cmd.args ? ` ${cmd.args}` : ""}`;
+  const command =
+    cmd.source === "skill"
+      ? getSkillDisplayName(cmd)
+      : `/${cmd.name}${cmd.args ? ` ${cmd.args}` : ""}`;
   return `${command} ${getSlashCommandDescription(cmd)}`;
 }
 
@@ -303,6 +307,16 @@ export function createSlashMenu() {
       return;
     }
     const inlineReplacement = cmd.source === "skill" ? `$${cmd.name}` : `/${cmd.name}`;
+    if (
+      completion &&
+      cmd.source === "skill" &&
+      cmd.skillReferenceable === true &&
+      /^s_[a-z0-9_]{1,9}_[a-f0-9]{20}$/u.test(cmd.name)
+    ) {
+      resetSlashMenuState(state);
+      replaceSlashToken(inlineReplacement, completion, host);
+      return;
+    }
     if (
       state.slashMenuCompletion?.inline &&
       cmd.source !== "skill" &&

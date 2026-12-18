@@ -12,12 +12,12 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
-  it("keeps skill highlights in the sent chat bubble without changing the message", async () => {
+  it.each(["Use $", "/"])("keeps %s skill picks readable", async (prefix) => {
     await suite.withPage(
       { viewport: { width: 1200, height: 720 }, colorScheme: "light" },
       async ({ page }) => {
         const skill = {
-          name: "agent_transcript",
+          name: "s_agent_tra_0123456789abcdefabcd",
           description: "Review a conversation transcript",
           scope: "both",
           source: "skill",
@@ -33,19 +33,26 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "chat");
         const composer = page.locator(".agent-chat__composer-combobox");
-        await composer.locator("textarea").fill("Use $agent");
-        await page.getByRole("option", { name: /Agent Transcript/u }).click();
+        await composer.locator("textarea").fill(`${prefix}transcript`);
+        await page.getByRole("option", { name: /Agent Transcript/u }).waitFor();
+        if (prefix === "/") {
+          const announcement = page.locator("[id$=slash-active-announcement]");
+          await expect.poll(() => announcement.textContent()).toContain("Agent Transcript");
+          expect(await announcement.textContent()).not.toContain(skill.name);
+        }
+        await composer.locator("textarea").press("Enter");
         const rich = composer.locator("[data-composer-editor]");
         await rich.locator(".chat-composer-skill").waitFor();
+        expect(await rich.textContent()).toContain("Agent Transcript");
+        expect(await rich.textContent()).not.toContain(skill.name);
         await rich.press("ControlOrMeta+f");
         const search = page.getByRole("textbox", { name: "Search loaded messages" });
         await search.fill("transcript");
         await search.press("Escape");
         await expect.poll(() => rich.evaluate((el) => el === document.activeElement)).toBe(true);
-        const rest =
-          "to explain this PR. Leave `$agent_transcript`, \\$agent_transcript and $HOME literal.";
+        const rest = `to explain this PR. Leave \`$${skill.name}\`, \\$${skill.name} and $HOME literal.`;
         await page.keyboard.insertText(rest);
-        const message = `Use $agent_transcript ${rest}`;
+        const message = `${prefix === "/" ? "$" : prefix}${skill.name} ${rest}`;
         await page.getByRole("button", { name: "Send message" }).click();
         expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({ message });
 
@@ -69,9 +76,9 @@ suite.define(() => {
         for (const [, { d }] of iconData.sparkles.children) {
           expect(mask).toContain(d);
         }
-        expect(await bubble.locator("code").textContent()).toBe("$agent_transcript");
+        expect(await bubble.locator("code").textContent()).toBe(`$${skill.name}`);
         expect(await bubble.locator(".chat-text").textContent()).toContain(
-          "$agent_transcript and $HOME literal",
+          `$${skill.name} and $HOME literal`,
         );
 
         await gateway.setMethodResponse("chat.startup", {

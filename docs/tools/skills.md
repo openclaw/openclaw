@@ -248,8 +248,9 @@ See [Plugins](/tools/plugin) and [Tools](/tools) for the full plugin system.
 Type `$` in the Control UI composer to search the current agent's skills.
 Selecting a result inserts its stable command name, for example
 `$release_notes`. Chat shows it as a highlighted display name and keeps the
-original reference when sending, copying, or searching. A prompt can reference
-more than one skill:
+original reference when sending, copying, or searching. Picking a Skill Library
+skill from the slash menu inserts the same highlighted reference. A prompt can
+reference more than one skill:
 
 ```text
 Use $github and $release_notes to summarize this change for the release.
