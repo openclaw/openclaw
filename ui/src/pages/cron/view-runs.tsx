@@ -634,8 +634,12 @@ function Run(props: {
     props.entry.status === "error" && props.entry.triggerFired === false;
   const status = () =>
     conditionFailed() ? t("cron.runEntry.conditionCheckFailed") : runStatusLabel(props.entry);
-  const summary = () =>
-    (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ?? props.entry.summary;
+  const summary = () => {
+    const text =
+      (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ??
+      props.entry.summary;
+    return text?.trim() === props.entry.error?.trim() ? undefined : text;
+  };
   const delivery = () => {
     const deliveryStatus = props.entry.deliveryStatus ?? "not-requested";
     const label = RUN_DELIVERY_LABELS.get(deliveryStatus);
