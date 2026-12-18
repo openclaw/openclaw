@@ -111,8 +111,6 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   isCurrent(state: ParentState): boolean {
-    // A late observer during the final write drain cannot retire the receipts
-    // still owned by detached deliveries. Explicit parent retirement can.
     if (this.disposed) {
       return false;
     }
@@ -271,8 +269,6 @@ export class CodexNativeSubagentSubmissionOwner {
     return false;
   }
 
-  // Receipt order tells us when a live notification may have skipped a turn.
-  // Only history distinguishes a missed turn from an opaque steer.
   hasEarlierReceipt(known: KnownChild, turnId: string): boolean {
     let earlier = false;
     for (const { receipt, phase } of this.pending.get(known.parent)?.values() ?? []) {
@@ -287,8 +283,6 @@ export class CodexNativeSubagentSubmissionOwner {
     return false;
   }
 
-  // A resumed turn has a new native id, but delivery and acknowledgement
-  // still belong to the receipt that created the assignment.
   private *childSubmissions(state: ParentState, child: ChildState) {
     for (const custody of this.pending.get(state)?.values() ?? []) {
       const { childThreadId, submissionId } = custody.receipt;
@@ -373,8 +367,6 @@ export class CodexNativeSubagentSubmissionOwner {
       if (deliveries) {
         const { childThreadId, submissionId } = custody.receipt;
         const child = deliveries.get(codexNativeSubagentRunId(childThreadId, submissionId));
-        // Delivery survives client close. Keep its exact receipt through retry
-        // so settleChild can acknowledge it before the next client restores it.
         if (
           child?.terminal &&
           child.pendingCompletion &&
@@ -520,9 +512,12 @@ export class CodexNativeSubagentSubmissionOwner {
           }
           return false;
         }
-      } else if (method === "item/started" || method === "item/completed") {
+      } else if (
+        (method === "item/started" || method === "item/completed") &&
+        isJsonObject(params)
+      ) {
         const activity = queued.byTurn.get(readString(params, "turnId") ?? "");
-        if (activity && isJsonObject(params)) {
+        if (activity) {
           const wait = readCollaborationWait(readItem(params.item));
           if (wait && (method === "item/started" || activity.wait?.itemId === wait.itemId)) {
             activity.statusSuperseded = true;
@@ -577,7 +572,9 @@ export class CodexNativeSubagentSubmissionOwner {
   resumeActivity(child: ChildState): void {
     const known = this.dependencies.knownChildren.get(child.childThreadId);
     const queued = known && this.deferredStarts.get(known);
-    if (!known || !queued || !child.nativeTurnId) return;
+    if (!known || !queued || !child.nativeTurnId) {
+      return;
+    }
     const entry = queued.byTurn.get(child.nativeTurnId);
     if (
       !entry ||
@@ -705,8 +702,6 @@ export class CodexNativeSubagentSubmissionOwner {
         continue;
       }
       if (custody.receipt.submissionId === turnId) {
-        // A queued turn already has execution authority. Only history recovery
-        // still depends on this receipt; do not gate its live answer a second time.
         if (known.pendingTurns.some((turn) => turn.admittedSubmission === custody.receipt)) {
           return true;
         }
@@ -742,8 +737,6 @@ export class CodexNativeSubagentSubmissionOwner {
     ) {
       const observed = readTurnCompletion(params.turn, submission.childThreadId, "notification");
       const completion = observed && resolveNativeModelCompletion(pending, observed);
-      // Disposal can precede promotion. Save the terminal reply before giving
-      // up execution, but keep waiting for history after an empty notification.
       if (completion && !isNoFinalCompletion(completion)) {
         this.dependencies.recordPendingAssignment(
           known.parent,
@@ -753,8 +746,6 @@ export class CodexNativeSubagentSubmissionOwner {
         );
       }
     }
-    // A completion without a start can leave the input buffered. A retry
-    // still owns the receipt, but must not keep the Gateway executing it.
     if (submission) {
       this.dependencies.admissionCustody
         .submissionInteraction(known.parent, submission)
@@ -769,8 +760,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (custody.phase !== "detached" || !custody.timer || custody.resumeExecution) {
       return;
     }
-    // A handoff reads the interrupted assignment asynchronously. Its receipt
-    // may already have a retry timer, but the Gateway still owns this read.
     const known = this.dependencies.knownChildren.get(custody.receipt.childThreadId);
     if (
       known?.pendingTurns.some(
@@ -852,8 +841,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (custody.phase === "promoting" || custody.phase === "settled") {
       return;
     }
-    // Only the registered child owns execution. Until then a failed handoff
-    // still needs the receipt's observation timer, even with a queued answer.
     custody.phase = "promoting";
     custody.completionCustody?.settleExecution();
     custody.resumeExecution = undefined;
@@ -1053,8 +1040,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (known?.parent !== state) {
       return false;
     }
-    // Reads for inputs accepted against the same assignment can finish out of order.
-    // A later receipt must not strand an accepted turn visible between them.
     if (history) {
       const current = history.findIndex(
         (entry) => readString(entry, "id") === known.assignment.nativeTurnId,
@@ -1074,8 +1059,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!nativeState) {
       return false;
     }
-    // A completion can be the only live observation of an accepted turn.
-    // Keep its payload on the same queue as a turn with a visible start.
     const hasTerminalPayload = nativeState !== "active" && Array.isArray(turn.items);
     const liveResult = !history && hasTerminalPayload;
     if (
@@ -1084,8 +1067,6 @@ export class CodexNativeSubagentSubmissionOwner {
       known.assignment.runId !== runId &&
       !known.pendingTurns.some((pending) => pending.turnId === receipt.submissionId)
     ) {
-      // Two accepted inputs can name the same predecessor. Only cross the intervening
-      // assignment when the same worker snapshot proves predecessor, assignment, then input.
       if (!history || !known.assignment.nativeTurnId) {
         return false;
       }
@@ -1104,8 +1085,6 @@ export class CodexNativeSubagentSubmissionOwner {
         distance < 1 ||
         !end ||
         current?.cancellationRequested ||
-        // A concurrent read may end at the interruption. Recover any intervening
-        // continuation under its old assignment before retiring that assignment.
         (end === "interrupted"
           ? distance !== 1 || current?.nativeTurnState !== "interrupted"
           : !known.assignment.terminal)
@@ -1119,8 +1098,6 @@ export class CodexNativeSubagentSubmissionOwner {
     ) {
       return false;
     }
-    // A start may race the recording of the resumed response. Keep polling this
-    // receipt until history reaches it or the child supplies the answer directly.
     if (
       !history &&
       nativeState === "active" &&
@@ -1146,8 +1123,6 @@ export class CodexNativeSubagentSubmissionOwner {
       let pending = known.pendingTurns.find(
         (candidate) => candidate.turnId === receipt.submissionId,
       );
-      // Backfill a missed turn ahead of live successors only when this
-      // snapshot accounts for every turn we would move it past.
       const index = pending ? known.pendingTurns.indexOf(pending) : known.pendingTurns.length;
       if (history && index > 0) {
         const later = new Set(
@@ -1170,8 +1145,6 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       pending.admittedSubmission = receipt;
       pending.completionCustody ??= completionCustody?.retain();
-      // Retiring an interrupted assignment is asynchronous. Keep the observed answer
-      // on its own queued turn until the monitor transfers ownership.
       if (
         hasTerminalPayload &&
         (liveResult ||
@@ -1201,6 +1174,9 @@ export class CodexNativeSubagentSubmissionOwner {
       return false;
     }
     if (nativeState === "active") {
+      if (child.nativeTurnState !== "active") {
+        return true;
+      }
       this.dependencies.resumeChild(child);
       if (history) {
         this.resumeActivity(child);

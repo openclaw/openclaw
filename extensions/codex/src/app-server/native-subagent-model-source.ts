@@ -206,8 +206,6 @@ export function retainNativeModelExecution(
   };
 }
 
-// An answer can arrive before its turn becomes current. Record the same
-// outcome before releasing model ownership as we would for a live turn.
 export function resolveNativeModelCompletion(
   target: ChildState | KnownChild["pendingTurns"][number],
   observed: CodexNativeSubagentCompletion,

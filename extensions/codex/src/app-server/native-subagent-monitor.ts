@@ -121,6 +121,20 @@ function finalRecoveredCompletion(recovery: ThreadRecovery) {
   return completion && !isNoFinalCompletion(completion) ? completion : undefined;
 }
 
+function transferQueuedModelExecution(
+  child: ChildState,
+  pending: KnownChild["pendingTurns"][number],
+): void {
+  if (pending.modelSource) {
+    releaseNativeModelExecution(child);
+    child.modelExecution = pending.modelSource;
+    pending.modelSource = undefined;
+  }
+  if (pending.cancelledModelTurnId === pending.turnId) {
+    child.cancelledModelTurnId = pending.turnId;
+  }
+}
+
 class Monitor {
   private readonly resolveNotificationState: ReturnType<
     typeof createCodexNativeSubagentNotificationRouter
@@ -1314,8 +1328,9 @@ class Monitor {
         if (end === "completed" || end === "failed") {
           const previous = pending.completion;
           retainTurnCompletion(pending, notification);
-          if (previous !== pending.completion)
+          if (previous !== pending.completion) {
             this.submissions.settleQueuedExecution(known, pending);
+          }
         }
         return;
       }
@@ -1330,8 +1345,6 @@ class Monitor {
         pending &&
         known &&
         turn &&
-        // Replay interruptions through the same handoff. Otherwise the
-        // promoted turn waits for work even after the server stopped it.
         end &&
         this.submissions.hasSubmission(known.assignment.childThreadId, pending.turnId)
       ) {
@@ -1439,8 +1452,6 @@ class Monitor {
           this.recovery.clearSystemErrorFallback(childState);
         }
       } else {
-        // A thread-wide error does not identify a continuation. Reconcile
-        // history, but leave interrupted work idle until a new turn appears.
         if (childState && !childState.settledWithoutCompletion) {
           this.resumeChild(childState, { scheduleRecovery: false });
           this.recovery.setRecoveryFallback(
@@ -2437,18 +2448,13 @@ class Monitor {
     pending: KnownChild["pendingTurns"][number],
   ): Promise<void> {
     const threadId = interrupted.childThreadId;
-    // A live start identifies the next input, but its predecessor may have resumed
-    // without a notification. Recover that answer under the old assignment first.
     pending.reconcilingInterruption = true;
     try {
-      // A read already in flight can predate the queued turn.
       if (interrupted.recoveryInFlight) {
         await interrupted.recoveryInFlight;
       }
       const hadCompletion = Boolean(pending.completion);
       await this.recovery.reconcileRegisteredChild(interrupted);
-      // A queued answer can arrive while this read is still looking at the old
-      // turn. Observe that edge here if the admission callback joined this read.
       if (
         !hadCompletion &&
         pending.completion &&
@@ -2465,7 +2471,6 @@ class Monitor {
         interrupted.terminal ||
         interrupted.cancellationRequested ||
         interrupted.nativeTurnState !== "interrupted" ||
-        // A successful read can still end before the predecessor's resumed answer.
         interrupted.interruptedSuccessorId !== pending.turnId
       ) {
         return;
@@ -2572,11 +2577,7 @@ class Monitor {
           child.activityWait = undefined;
         }
         claimOwner = resumed.admittedOwner;
-        if (resumed.modelSource) {
-          releaseNativeModelExecution(child);
-          child.modelExecution = resumed.modelSource;
-          resumed.modelSource = undefined;
-        }
+        transferQueuedModelExecution(child, resumed);
         for (const continuation of continuations) {
           continuation.modelSource?.release();
         }
@@ -2620,15 +2621,10 @@ class Monitor {
       }
       child.nativeTurnId = pending.turnId;
       child.nativeTurnState = pending.state;
-      child.cancelledModelTurnId = pending.cancelledModelTurnId;
       child.requesterTurnRunId = pendingOwner?.requesterTurnRunId;
       child.requestCustody = pendingOwner?.requestCustody;
       child.cancelProcesses = pendingOwner?.cancelChildProcesses;
-      if (pending.modelSource) {
-        releaseNativeModelExecution(child);
-        child.modelExecution = pending.modelSource;
-        pending.modelSource = undefined;
-      }
+      transferQueuedModelExecution(child, pending);
       claimOwner = pending.admittedOwner;
       transitioned = true;
       if (pending.admittedSubmission) {

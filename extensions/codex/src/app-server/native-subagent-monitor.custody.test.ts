@@ -1016,12 +1016,19 @@ it.each(["partial", "in-order", "late-B", "wait-activity"] as const)(
       });
     closed = true;
     await startTurn(client, "turn-b");
-    if (mode === "wait-activity") await mail("turn-b");
-    else await status("systemError");
-    if (mode === "in-order") await status("active");
+    if (mode === "wait-activity") {
+      await mail("turn-b");
+    } else {
+      await status("systemError");
+    }
+    if (mode === "in-order") {
+      await status("active");
+    }
     await startTurn(client, "turn-c");
     await status("active", ["waitingOnApproval"]);
-    if (mode === "late-B") await completeTurn(client, "turn-b", "result B");
+    if (mode === "late-B") {
+      await completeTurn(client, "turn-b", "result B");
+    }
     expect(wait).toHaveBeenCalledTimes(2);
     expect(custody.executions.size).toBe(0);
     expect(emit).not.toHaveBeenCalled();
@@ -1082,6 +1089,36 @@ it.each(["partial", "in-order", "late-B", "wait-activity"] as const)(
     expect(holds.parent).toBe(0);
   },
 );
+it("keeps an interrupted reply settled when a stale snapshot proves its position", async () => {
+  vi.useFakeTimers();
+  const custody = createCustody(() => true);
+  const { client, holds, readWorkerStatus, submissionStore, runtime } = await queueFollowups(
+    custody.root,
+  );
+  const history = threadRead({ turnId: "turn-a", result: "result A", threadStatus: "active" });
+  history.thread.turns?.push(
+    ...(threadRead({ turnId: "turn-c", status: "inProgress" }).thread.turns ?? []),
+  );
+  const stale = createDeferred<typeof history>();
+  onTestFinished(() => stale.resolve(history));
+  const read = vi.fn(() => stale.promise);
+  client.setThreadReadFactory("child-thread", read);
+  await startTurn(client, "turn-c");
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(read).toHaveBeenCalledTimes(2);
+  await client.notify(childTurnCompletedNotification({ status: "interrupted", turnId: "turn-c" }));
+  stale.resolve(history);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readWorkerStatus()).toBe("interrupted");
+  expect((await submissionStore.read()).map((item) => item.submissionId)).toEqual([
+    "turn-b",
+    "turn-c",
+  ]);
+  expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
+  expect(custody.executions.size).toBe(0);
+  expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+});
+
 it.each(["single", "duplicate", "stale error", "missed start"])(
   "settles a queued interrupted successor (%s)",
   async (mode) => {
@@ -1105,12 +1142,16 @@ it.each(["single", "duplicate", "stale error", "missed start"])(
       ids: (await submissionStore.read()).map((item) => item.submissionId),
     });
     await startTurn(client, "turn-b");
-    if (mode !== "missed start") await startTurn(client, "turn-c");
+    if (mode !== "missed start") {
+      await startTurn(client, "turn-c");
+    }
     await status("idle");
     await client.notify(
       childTurnCompletedNotification({ status: "interrupted", turnId: "turn-c" }),
     );
-    if (mode === "duplicate") await startTurn(client, "turn-c");
+    if (mode === "duplicate") {
+      await startTurn(client, "turn-c");
+    }
     await completeTurn(client, "turn-b", "result B");
     await vi.advanceTimersByTimeAsync(0);
     const expected = {
@@ -1121,7 +1162,9 @@ it.each(["single", "duplicate", "stale error", "missed start"])(
     };
     const before = await snapshot();
     expect(before).toEqual(expected);
-    if (mode === "stale error" || mode === "missed start") await status("systemError");
+    if (mode === "stale error" || mode === "missed start") {
+      await status("systemError");
+    }
     await vi.advanceTimersByTimeAsync(20000);
     const later = await snapshot();
     expect(later).toEqual(expected);
@@ -1239,7 +1282,6 @@ it.each(["stalled", "retry", "throw", "blocked", "adjacent", "closed"] as const)
     let second: Promise<void> | undefined;
     try {
       if (mode === "adjacent") {
-        // Let B's receipt check start before C releases the shared parent hold.
         await Promise.resolve();
         second = completeTurn(client, "turn-c", "result C");
       }
@@ -1260,7 +1302,6 @@ it.each(["stalled", "retry", "throw", "blocked", "adjacent", "closed"] as const)
     }
     await vi.advanceTimersByTimeAsync(retry ? 5_000 : 0);
     expect(delivered).toEqual(mode === "blocked" ? ["result C"] : ["result B", "result C"]);
-    // A blocked requester did not acknowledge B. Preserve that receipt for recovery.
     expect((await submissionStore.read()).map((receipt) => receipt.submissionId)).toEqual(
       mode === "blocked" ? ["turn-b"] : [],
     );
@@ -1341,7 +1382,6 @@ it.each(["missed turn", "missed starts", "opaque steer"] as const)(
     expect(custody.executions.size).toBe(0);
 
     const missed = middle !== "opaque steer";
-    // The live completion is the only copy of D's final answer.
     history.thread.turns?.push(
       ...(missed ? reply("C") : []),
       ...(threadRead({
@@ -1360,7 +1400,6 @@ it.each(["missed turn", "missed starts", "opaque steer"] as const)(
     if (!missed) {
       await vi.advanceTimersByTimeAsync(30 * 60_000);
       expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(false);
-      // Settle the outstanding receipt on its next observation after expiry.
       await vi.advanceTimersToNextTimerAsync();
     }
     expect(custody.live()).toEqual([]);
@@ -1451,7 +1490,6 @@ it.each([
     const all = [...a, ...b, ...resumed, ...c];
     if (snapshot === "history only") {
       history.thread.turns = all;
-      // The receipt read sees C but the current assignment's read ends before B resumes.
       read
         .mockReturnValueOnce(history)
         .mockReturnValueOnce({ ...history, thread: { ...history.thread, turns: [...a, ...b] } });
@@ -1473,14 +1511,12 @@ it.each([
       await completeTurn(client, "turn-c", "result C");
       if (incomplete || snapshot === "unavailable" || snapshot === "read in flight") {
         if (snapshot === "read in flight") {
-          // Check the handoff itself before the receipt's first retry can mask it.
           expect(readInFlight).toHaveBeenCalledOnce();
           expect(custody.executions.size).toBe(1);
         }
         await vi.advanceTimersByTimeAsync(4_000);
         expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
         expect(await submissionStore.read()).toHaveLength(2);
-        // The unanswered history request still owns one observation until it settles.
         expect(custody.executions.size).toBe(snapshot === "read in flight" ? 1 : 0);
         history.thread.turns = all;
         client.setThreadRead("child-thread", history);
@@ -1583,8 +1619,6 @@ it.each([
       source?.cancel();
     }
     if (interrupted) {
-      // The interruption alone doesn't prove C immediately followed B. Show
-      // the order without supplying C's answer through the history read.
       const history = threadRead({ turnId: "turn-a", result: "result A" });
       history.thread.turns?.push(
         ...(threadRead({ turnId: "turn-b", status: "interrupted" }).thread.turns ?? []),

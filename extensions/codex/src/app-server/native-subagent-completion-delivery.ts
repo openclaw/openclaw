@@ -63,8 +63,6 @@ export class CodexNativeSubagentCompletionDelivery {
       return Promise.resolve();
     }
     child.completionDelivery ??= registerAgentHarnessCompletion(registration);
-    // Reserve in detach order before joining an in-flight attempt. Its receipt
-    // read may yield past the next reply. A restoring parent orders its own batch.
     if (
       !state.owners.size &&
       !state.preparing &&

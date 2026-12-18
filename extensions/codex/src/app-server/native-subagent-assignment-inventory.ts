@@ -152,8 +152,6 @@ function savedSuccessor(
     return undefined;
   }
   const start = assignment.nativeTurnId ?? recovery.confirmedInitialTurnId;
-  // A separate receipt stops the history walk on its interrupted
-  // predecessor. That same read still names the next turn in the chain.
   const chain = [
     ...(recovery.interruptedTurnIds ?? []),
     recovery.interruptedSuccessorId ?? recovery.nativeTurnId,
@@ -612,8 +610,6 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!assignment || !state.assignmentStore) {
       return false;
     }
-    // The completion that triggered this read may still be persisting its
-    // separate receipt. Wait for it before selecting the successor.
     await this.drain(state);
     const acknowledged: Pending[] = [];
     const rows = await state.assignmentStore.read(child.childThreadId, (row) =>
@@ -629,8 +625,6 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!savedSuccessor(assignment, recovery, rows, acknowledged)) {
       return false;
     }
-    // Interruption releases the live turn. Its retained receipt can still
-    // authorize the inventory scan that retires it before a separate reply.
     void this.restore(state, { completionCustody: child.completionCustody ?? submissionCustody });
     return true;
   }

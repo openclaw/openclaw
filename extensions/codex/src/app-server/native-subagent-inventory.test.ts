@@ -3582,6 +3582,43 @@ describe("native pending assignment inventory through registered monitor admissi
     return { f, client, parent, stopped };
   }
 
+  it("keeps revocation when only history supplies the queued reply", async () => {
+    const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
+    onTestFinished(() => {
+      parent.closeCaller();
+      client.close();
+    });
+    await client.startTurn("third-turn");
+    const source = await captureSource(client, "child-thread", "parent-thread", "third-turn");
+    assert(source);
+    try {
+      source.cancel();
+      await client.notify({ method: "thread/closed", params: { threadId: "child-thread" } });
+      client.setThreadRead(
+        "child-thread",
+        prependHistory(finalHistory("third-turn", "Raw worker output"), stopped),
+      );
+      const next = await parent.registerAgain();
+      await next.ready;
+      await next.unregister();
+    } finally {
+      source.release();
+    }
+    await vi.waitFor(() =>
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          childSessionKey: "codex-thread:child-thread:turn:third-turn",
+          status: "cancelled",
+          result: "Native model execution authority was revoked.",
+        }),
+      ),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+
   it("delivers a live successor under its own receipt after interruption", async () => {
     const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
     onTestFinished(() => {
@@ -3681,8 +3718,6 @@ describe("native pending assignment inventory through registered monitor admissi
         peer.setThreadRead("child-thread", full);
         await vi.advanceTimersByTimeAsync(2_000);
       }
-      // Reopening from inside the delivery callback can see the prior snapshot.
-      // Wait for the acknowledgment itself, including writes queued by a retry.
       await vi.waitFor(() => expect(retired).toBe(true));
       const delivered = () =>
         f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result]);

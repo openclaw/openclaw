@@ -236,8 +236,9 @@ export class CodexNativeSubagentHistoryRecovery {
         }
         if (
           this.hasSubmission(childThreadId, readString(turns[index + 1], "id"), interruptedTurnIds)
-        )
+        ) {
           break;
+        }
         index += 1;
       }
       const currentId = this.knownChildren.get(childThreadId)?.assignment.nativeTurnId;
@@ -414,8 +415,6 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
   };
 }
 
-// A summary can omit the final message. Upgrade that placeholder during a
-// suspension or handoff, but never let a duplicate overwrite a definitive result.
 export function retainTurnCompletion(
   target: { completion?: CodexServerNotification },
   notification: CodexServerNotification,
