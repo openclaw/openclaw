@@ -44,7 +44,6 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
         stores.policy.operatorRead,
         purpose,
         stores.grantFor,
-        stores.personGrantFor,
       );
       const releaseCode =
         context.authority.kind === "session" &&

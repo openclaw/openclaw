@@ -11,7 +11,6 @@ import {
 } from "../../../../packages/gateway-protocol/src/session-companion-contract.js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import type { FastMode } from "../../api/types.ts";
 import type { ApplicationConfigCapability } from "../../app/config.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -39,9 +38,9 @@ const COMPANION_FAILURE_HINTS = new Map([
   ["stopped", "stopped"],
   ["context-unavailable", "history-unavailable"],
   ["session-missing", "missing"],
-  ["rate-limited", "rate-limited"],
+  ["model-unavailable", "model-unavailable"],
   ["image-input-unsupported", "image-unsupported"],
-  ["utility-model-unavailable", "model-unavailable"],
+  ["rate-limited", "rate-limited"],
 ]);
 
 export type ChatSessionCompanionTurn = {
@@ -60,8 +59,8 @@ export type ChatSessionCompanionTurn = {
         | "history-unavailable"
         | "missing"
         | "model-unavailable"
-        | "image-unsupported"
         | "rate-limited"
+        | "image-unsupported"
         | "unavailable";
       retryable: boolean;
     }
@@ -69,8 +68,6 @@ export type ChatSessionCompanionTurn = {
 
 export type ChatSessionCompanionModelSelection = {
   model?: string;
-  thinkingLevel?: string;
-  fastMode?: FastMode;
 };
 
 export type ChatSessionCompanionThread = {
@@ -215,11 +212,7 @@ export class ChatSessionCompanionThreads {
       ...this.modelSelections.get(agentKey),
       ...patch,
     };
-    const next: ChatSessionCompanionModelSelection = {
-      ...(merged.model ? { model: merged.model } : {}),
-      ...(merged.thinkingLevel ? { thinkingLevel: merged.thinkingLevel } : {}),
-      ...(merged.fastMode !== undefined ? { fastMode: merged.fastMode } : {}),
-    };
+    const next: ChatSessionCompanionModelSelection = merged.model ? { model: merged.model } : {};
     this.modelSelections.set(agentKey, next);
     for (const [key, thread] of this.threads) {
       if (key.startsWith(`${agentKey}\0`)) {
@@ -382,8 +375,8 @@ export class ChatSessionCompanionThreads {
       const details = asRecord(asRecord(error).details);
       const reason = readStringField(details, "reason") ?? null;
       const canRetryManually =
+        reason === "model-unavailable" ||
         reason === "image-input-unsupported" ||
-        reason === "utility-model-unavailable" ||
         reason === "unavailable";
       const hint =
         details.code === COMPANION_BUSY_DETAIL_CODE
@@ -612,8 +605,6 @@ export function createSessionCompanionAsk(
         ...(selectionContext ? { selectionContext } : {}),
         ...(media?.length ? { attachments: buildChatApiAttachments(media) } : {}),
         ...(selection?.model ? { model: selection.model } : {}),
-        ...(selection?.thinkingLevel ? { thinkingLevel: selection.thinkingLevel } : {}),
-        ...(selection?.fastMode !== undefined ? { fastMode: selection.fastMode } : {}),
       },
       { timeoutMs: COMPANION_ASK_TIMEOUT_MS },
     );

@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { canPrepareOrdinaryTemplate } from "./checkout-policy-key.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
 import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
@@ -57,7 +58,7 @@ export async function prewarmRecentManagedTemplates(params: {
     }
   };
   using _ = observeWorktreeBase(observe);
-  for (const recipe of recipes.values()) {
+  for (const [key, recipe] of recipes) {
     commitGuard();
     const repoRoot = recipe.request.template.repoRoot;
     if (params.repoRoot !== undefined && repoRoot !== params.repoRoot) {
@@ -74,7 +75,7 @@ export async function prewarmRecentManagedTemplates(params: {
     observed.set(repoRoot, recipe.targetCommit);
     let discovering = false;
     try {
-      if (Date.now() >= recipe.nextFetchAt) {
+      if (recipe.preparedCommit && Date.now() >= recipe.nextFetchAt) {
         const nextFetchAt = Date.now() + 120_000;
         for (const other of recipes.values()) {
           if (other.request.template.repoRoot === repoRoot) {
@@ -109,6 +110,21 @@ export async function prewarmRecentManagedTemplates(params: {
           return observed;
         }
         const targetCommit = recipe.targetCommit;
+        if (
+          !recipe.request.sourceOnly &&
+          !(await canPrepareOrdinaryTemplate(
+            repoRoot,
+            recipe.request.template.commonDir,
+            targetCommit,
+            { signal: params.signal, beforeRun: commitGuard, idleIoPriority: true },
+          ))
+        ) {
+          if (recipes.get(key) === recipe) {
+            recipes.delete(key);
+          }
+          skipped = true;
+          break;
+        }
         const started = performance.now();
         const prepared = await withWorktreePreparationTiming("managed-prewarm", () =>
           managedWorktrees.prewarm(

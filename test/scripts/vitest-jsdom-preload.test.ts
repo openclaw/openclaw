@@ -1,7 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { afterEach, expect, it } from "vitest";
-import { resolveTsxImport } from "../../scripts/lib/tsx-cli-shim.mjs";
+import { resolveTsxImport } from "../../scripts/lib/local-check-runtime.mts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";

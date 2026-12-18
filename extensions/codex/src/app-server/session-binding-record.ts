@@ -16,7 +16,9 @@ import {
 } from "./native-subagent-history-owner.js";
 import {
   matchesNativeAssignmentLifecycle,
+  matchesNativeAssignmentReceipt,
   readNativePendingAssignments,
+  recordedNativeAssignments,
   type CodexNativeSubagentPendingAssignment,
 } from "./native-subagent-pending-assignments.js";
 import {
@@ -240,20 +242,40 @@ export async function readCurrentCodexNativeSubagentSubmissions(
     return [];
   }
   const submissions = readCodexNativeSubagentSubmissions(stored.nativeSubagentSubmissions);
-  return submissions && matchesCodexNativeSubagentSubmissionOwner(submissions.owner, owner)
-    ? submissions.receipts
-    : [];
+  if (!submissions || !matchesCodexNativeSubagentSubmissionOwner(submissions.owner, owner)) {
+    return [];
+  }
+  // Restore only receipts that still need observation. Starting a second
+  // history read could race a recorded cancellation and deliver the raw reply.
+  const recorded = recordedNativeAssignments(stored.nativeSubagentAssignments, owner);
+  return submissions.receipts.filter(
+    (receipt) => !recorded.some((entry) => matchesNativeAssignmentReceipt(entry, receipt)),
+  );
 }
 
 export async function readCurrentNativePendingAssignments(
   state: Pick<PluginStateKeyedStore<StoredCodexAppServerBinding>, "lookup">,
   identity: CodexAppServerBindingIdentity,
   owner: CodexNativeSubagentHistoryOwner,
+  childThreadId?: string,
+  onAcknowledged?: (entry: CodexNativeSubagentPendingAssignment) => void,
 ): Promise<readonly CodexNativeSubagentPendingAssignment[]> {
   const stored = await readCurrentNativeSubagentBinding(state, identity, owner);
+  const current = (entry: CodexNativeSubagentPendingAssignment) =>
+    matchesNativeAssignmentLifecycle(entry.owner, owner);
   return (
-    readNativePendingAssignments(stored?.nativeSubagentAssignments)?.assignments ?? []
-  ).filter((entry) => matchesNativeAssignmentLifecycle(entry.owner, owner));
+    readNativePendingAssignments(stored?.nativeSubagentAssignments, {
+      childThreadId,
+      acknowledgements: stored?.nativeSubagentAcknowledgements,
+      onAcknowledged:
+        onAcknowledged &&
+        ((entry) => {
+          if (current(entry)) {
+            onAcknowledged(entry);
+          }
+        }),
+    })?.assignments ?? []
+  ).filter(current);
 }
 
 async function readCurrentNativeSubagentBinding(
