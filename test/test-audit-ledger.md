@@ -11,6 +11,8 @@ Completed work and retained checkouts are separate.
 
 Recent completed work and pending candidates. d / c = declarations / expanded cases.
 
+Diagnostic queue admission / [223535](https://github.com/openclaw/openclaw/pull/223535): repair the stale uncloneable-payload oracle to require one admission error and delivery of the following valid event. Full-file audit: 38 R / 1 F; all 39 declarations and 43 expanded cases retained. Baseline, candidate and restored-source runs passed 43/43. Three paired faults (admit a failed snapshot, suppress its error, drop the following delivery) pass the old test and fail the repaired test. Production bytes restored; test lines +9, production/support changes 0. No deletion or runtime-savings claim.
+
 2026-12-15 inventory refresh / `18f0384d03eb`: 23,994 tracked JS/TS `.test.*` / `.spec.*` paths and 1,099 fixture-named paths. Filename inventory only; these counts do not extend the frozen semantic review below.
 
 Git retry fixture / [207624](https://github.com/openclaw/openclaw/pull/207624), merged as `96e563e6c2fd`: remove an unused private options default; all three callers already pass options. All 26 retry cases remain, including cancellation, delayed admission, original deadlines and permanent failures. Exact-head CI, full-source autoreview and independent preservation review passed on `48dfa505427a`. All seven dependency, unused-file and export scan phases passed with zero findings. No production change or runtime savings claimed.

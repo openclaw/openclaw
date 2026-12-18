@@ -185,6 +185,8 @@ describe("memory actor history", () => {
     expect(await read("count", {})).toBe(2);
     const current = await read("recent", { options: { maxMessages: 10, captureReadWindow: true } });
     expect(messageIds(current.messages)).toEqual(["reset", "current"]);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["current"]);
     const historical = await read("around-id", {
       options: {
         messageId: "reset",
@@ -620,6 +622,8 @@ describe("memory actor history facts", () => {
       answer,
     ]);
     expect(history.snapshot.boundarySeq).toBe(5);
+    const usage = await read("recent", { options: { maxMessages: 10, sinceUsageBoundary: true } });
+    expect(messageIds(usage.messages)).toEqual(["answer"]);
     const accounting = await read("accounting", {
       options: { includeByteSize: true, includeUsage: true },
     });

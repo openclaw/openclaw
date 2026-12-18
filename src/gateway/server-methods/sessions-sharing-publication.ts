@@ -43,7 +43,7 @@ export function publishSharingChange(params: {
     sessionKey: params.event.sessionKey,
     agentId: params.event.agentId,
   });
-  emitSessionsChanged(params.context, { reason: "sharing" });
+  emitSessionsChanged(params.context, { reason: "sharing" }, { rowAlreadyPublished: true });
 }
 
 export function publishSessionMemberAccessReduced(params: {

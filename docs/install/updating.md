@@ -113,16 +113,18 @@ When no Gateway service is installed, the update says the release is prepared
 but not active and names `openclaw gateway run`.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
-The first conversion keeps existing PATH shims working through forwarding
-entries and stages an owned user service's launcher definition with a backup.
-System-owned service definitions keep their forwarding entries.
+The first conversion backs up the user service before switching it to the launcher.
+`openclaw update --dry-run` previews the managed release and explains when
+the global command will follow it. On Linux, a [named profile](#older-linux-user-services-for-named-profiles)
+that starts its own launcher leaves the shared package command unchanged.
+System-owned services keep their forwarding entries.
 
 Installing a newer package with `npm i -g openclaw@<version>` after conversion
 replaces the npm package, not a running Gateway. Run `openclaw update`, or use
 your next managed `openclaw gateway start` or `openclaw gateway restart`, to apply
 that installed package through the same release checks and trial. The old
-Gateway keeps serving during preparation. The npm entry then follows the
-resident launcher's selected release, including automatic rollback.
+Gateway keeps serving during preparation. A forwarding entry, when present, follows
+the selected release through automatic rollback.
 If the Gateway is already running, `gateway start` leaves it running and reports
 the old serving version and the prepared new version. Run
 `openclaw gateway restart` to apply the prepared release.
@@ -259,10 +261,14 @@ Gateway applies supported deterministic config and automation migrations before
 serving, including when you replaced the package manually. It reports repairs
 that need `openclaw doctor` without blocking a valid config.
 
-Before upgrading, follow the [preflight checklist](/install/updating/rollback-and-recovery#before-you-upgrade).
+Before upgrading, follow the [preflight checklist](/cli/update/repair-and-recovery#before-you-upgrade).
 Before a significant update, [create a verified backup](#before-updating-create-a-verified-backup).
 Automatic config copies and migration recovery originals are not a full-state
 backup.
+
+## Older Linux user services for named profiles
+
+See [legacy profile updates and recovery](/install/updating/legacy-linux-profiles).
 
 ## Linux system service run by another account
 
@@ -449,7 +455,7 @@ directory, so no separate state copy, Doctor run, or account adoption is needed.
 Do not run `openclaw doctor` or `openclaw update repair` as root against the
 service's state. Reinstalling the previous package alone does not undo a schema
 migration made by the new Gateway; to go back, restore the verified backup with
-it (see [Rollback and recovery](/install/updating/rollback-and-recovery)).
+it (see [Rollback and recovery](/cli/update/repair-and-recovery)).
 
 ## Local packaged-code overrides
 
@@ -641,7 +647,7 @@ copies or removing resources. Keep separate state and credentials for each
 
 See [container image updates](/install/docker#upgrading-container-images),
 [backups](/install/backups), and the
-[downgrade limitation](/install/updating/rollback-and-recovery#downgrade) before
+[downgrade limitation](/cli/update/repair-and-recovery#downgrade) before
 changing images or restoring an older OpenClaw version.
 
 ## Upgrading after a legacy Linux Gateway crash
@@ -765,10 +771,11 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
 
-The Mac app's node worker releases its SQLite reader after each read. An older
-app can keep the reader open. If an in-place update names that worker during
-candidate admission, the Gateway is still serving its previous version. Quit
-OpenClaw.app, rerun `openclaw update`, and reopen the app.
+Candidate admission refuses an in-place update, leaving the old Gateway
+serving, when an older Mac app's node worker keeps the state open (quit
+OpenClaw.app, rerun `openclaw update`, reopen the app), or when a foreground
+Gateway that the update cannot stop owns state needing migration
+(`database-migration-owner-live`; stop it with Ctrl+C, rerun, restart it).
 
 A node-only package install can keep a Gateway update that was prepared before
 its node service existed and never started. Earlier updaters then report the
@@ -1175,6 +1182,11 @@ containing the managed-helper authority fix, subsequent updates started through
 **from** the fixed version; it does not repair the 2026.9.4 macOS handoff in place.
 </Note>
 
+Registry package updates read `stable`, `beta` and `--tag` metadata with
+`npm view`, so the registry, scopes and credentials in `.npmrc` (for example a
+mirror) apply exactly as they do when `npm pack` downloads the package.
+`extended-stable` selection still reads the public npm registry.
+
 Registry package updates inspect the exact target's Node requirement before
 staging or running package lifecycle scripts. An incompatible Gateway runtime
 produces `preflight-node-runtime-incompatible`, with the target version, required
@@ -1223,7 +1235,7 @@ claimed by a system package manager. This behavior requires the updated updater.
 Directory permission checks remain in the **installed updater**. Older updaters cannot gain new
 admission behavior from the candidate they have not staged yet. If upgrading
 from an older release, check [Node requirements](/install/node) and the npm
-prefix's permissions first; see [update troubleshooting](/install/update-troubleshooting#node-and-global-install-permissions).
+prefix's permissions first; see [update troubleshooting](/cli/update/repair-and-recovery#node-and-global-install-permissions).
 
 <Note>
 On FreeBSD, OpenClaw 2026.9.4 can stop before staging an update with
@@ -2550,7 +2562,7 @@ for when the setting takes effect.
   <Card title="Automatic updates" href="/install/updating/automatic-updates" icon="clock">
     The auto-updater, per-channel behavior, and update campaigns.
   </Card>
-  <Card title="Rollback and recovery" href="/install/updating/rollback-and-recovery" icon="rotate-left">
+  <Card title="Rollback and recovery" href="/cli/update/repair-and-recovery" icon="rotate-left">
     Downgrades, automatic rollback, pre-update backups, and triage.
   </Card>
 </CardGroup>
@@ -2566,12 +2578,12 @@ for when the setting takes effect.
     - <a id="disk-space-preflight" />[Disk-space preflight](/install/updating/update-methods#disk-space-preflight)
 - <a id="auto-updater" />[Auto-updater](/install/updating/automatic-updates#auto-updater)
   - <a id="update-campaigns" />[Update campaigns](/install/updating/automatic-updates#update-campaigns)
-- <a id="downgrade" />[Downgrade](/install/updating/rollback-and-recovery#downgrade)
-  - <a id="automatic-checkpoint-recovery" />[Full-state recovery requires a backup](/install/updating/rollback-and-recovery#automatic-checkpoint-recovery)
-  - <a id="automatic-schema-neutral-rollback" />[Automatic schema-neutral rollback](/install/updating/rollback-and-recovery#automatic-schema-neutral-rollback)
-  - <a id="before-updating%3A-create-a-verified-backup" /><a id="before-updating-create-a-verified-backup" />[Before updating: create a verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup)
-- <a id="if-you-are-stuck" />[If you are stuck](/install/updating/rollback-and-recovery#if-you-are-stuck)
-  - <a id="unattended-repair-on-your-own-inference" />[Unattended repair on your own inference](/install/updating/rollback-and-recovery#unattended-repair-on-your-own-inference)
+- <a id="downgrade" />[Downgrade](/cli/update/repair-and-recovery#downgrade)
+  - <a id="automatic-checkpoint-recovery" />[Full-state recovery requires a backup](/cli/update/repair-and-recovery#automatic-checkpoint-recovery)
+  - <a id="automatic-schema-neutral-rollback" />[Automatic schema-neutral rollback](/cli/update/repair-and-recovery#automatic-schema-neutral-rollback)
+  - <a id="before-updating%3A-create-a-verified-backup" /><a id="before-updating-create-a-verified-backup" />[Before updating: create a verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
+- <a id="if-you-are-stuck" />[If you are stuck](/cli/update/repair-and-recovery#if-you-are-stuck)
+  - <a id="unattended-repair-on-your-own-inference" />[Unattended repair on your own inference](/cli/update/repair-and-recovery#unattended-repair-on-your-own-inference)
 
 ## Related
 

@@ -27,6 +27,8 @@ function withMac(body: (mac: MacScriptFixture) => Promise<void>) {
 }
 
 type InstallerResult = Awaited<ReturnType<typeof runInstaller>>;
+type RollbackOptions = Parameters<typeof createRollbackHarness>[1];
+type RollbackHarness = ReturnType<typeof createRollbackHarness>;
 type ArtifactHarness = ReturnType<typeof createArtifactHarness>;
 type HostHarness = { appPath: string; stateDir: string; env: NodeJS.ProcessEnv };
 
@@ -84,7 +86,7 @@ function runHost(
 
 function runManagedInstall(
   mac: MacScriptFixture,
-  harness: ReturnType<typeof createRollbackHarness>,
+  harness: RollbackHarness,
   configPath: string | null = harness.configPath,
 ) {
   return runArtifact(mac, harness, "install", [
@@ -281,6 +283,10 @@ function quarantinedElevationAppPath(stateDir: string): string | undefined {
   return container ? path.join(stateDir, container, "OpenClaw.app") : undefined;
 }
 
+function cuaDriverPath(appPath: string) {
+  return path.join(appPath, "Contents", "Resources", "cua-driver");
+}
+
 function preservedCuaAppPath(harness: {
   appPath: string;
   env: NodeJS.ProcessEnv;
@@ -288,7 +294,7 @@ function preservedCuaAppPath(harness: {
 }): string | undefined {
   const quarantined = quarantinedElevationAppPath(harness.stateDir);
   if (quarantined) {
-    const driver = path.join(quarantined, "Contents", "Resources", "cua-driver");
+    const driver = cuaDriverPath(quarantined);
     if (existsSync(driver) || lstatSync(driver, { throwIfNoEntry: false })?.isSymbolicLink()) {
       return quarantined;
     }
@@ -305,7 +311,7 @@ function preservedCuaAppPath(harness: {
     const candidate = entry.includes(".failed-elevation-host-")
       ? path.join(container, "OpenClaw.app")
       : container;
-    const driver = path.join(candidate, "Contents", "Resources", "cua-driver");
+    const driver = cuaDriverPath(candidate);
     if (existsSync(driver) || lstatSync(driver, { throwIfNoEntry: false })?.isSymbolicLink()) {
       return candidate;
     }
@@ -329,7 +335,7 @@ async function runInstaller(
 
 async function installMigration(
   mac: MacScriptFixture,
-  harness: ReturnType<typeof createRollbackHarness>,
+  harness: RollbackHarness,
   env: NodeJS.ProcessEnv = harness.env,
 ) {
   return await runArtifact(
@@ -341,19 +347,29 @@ async function installMigration(
   );
 }
 
-async function installedHarness(
-  mac: MacScriptFixture,
-  options: Parameters<typeof createRollbackHarness>[1] = {},
-) {
+function snapshotRollbackHarness(mac: MacScriptFixture, options: RollbackOptions = {}) {
+  const harness = createRollbackHarness(mac, options);
+  return { harness, oldBinary: readFileSync(harness.appBinary) };
+}
+
+function expectSourceLoaded(harness: RollbackHarness) {
+  expectFile(harness.sourcePlist, harness.sourceContents);
+  expectLaunchState(harness, "source-loaded");
+}
+
+function expectRestoredInstallation(harness: RollbackHarness, oldBinary: Buffer) {
+  expectFile(harness.appBinary, oldBinary);
+  expectSourceLoaded(harness);
+  expect(existsSync(harness.installReceiptPath)).toBe(false);
+}
+
+async function installedHarness(mac: MacScriptFixture, options: RollbackOptions = {}) {
   const harness = createRollbackHarness(mac, { launchdBootstrapFails: false, ...options });
   expectExit(await installMigration(mac, harness));
   return harness;
 }
 
-async function recoverAuthenticated(
-  mac: MacScriptFixture,
-  harness: ReturnType<typeof createRollbackHarness>,
-) {
+async function recoverAuthenticated(mac: MacScriptFixture, harness: RollbackHarness) {
   return await runArtifact(mac, harness, "recover", [
     "--app",
     harness.appPath,
@@ -362,7 +378,7 @@ async function recoverAuthenticated(
   ]);
 }
 
-async function recover(mac: MacScriptFixture, harness: ReturnType<typeof createRollbackHarness>) {
+async function recover(mac: MacScriptFixture, harness: RollbackHarness) {
   return await runHost(mac, harness, "recover");
 }
 
@@ -2087,16 +2103,14 @@ describe("mac elevation host command contract", () => {
   it.skipIf(process.platform !== "darwin").concurrent(
     "restores the exact app, source LaunchAgent, and loaded state when cutover launchd bootstrap fails",
     withMac(async (mac) => {
-      const harness = createRollbackHarness(mac);
-      const oldBinary = readFileSync(harness.appBinary);
+      const { harness, oldBinary } = snapshotRollbackHarness(mac);
       const priorFailedPath = `${harness.appPath}.failed-elevation-host-${"a".repeat(40)}`;
       mkdirSync(priorFailedPath);
       const result = await installMigration(mac, harness);
 
       expectFailure(result, "could not bootstrap elevation host");
       expectFile(harness.appBinary, oldBinary);
-      expectFile(harness.sourcePlist, harness.sourceContents);
-      expectLaunchState(harness, "source-loaded");
+      expectSourceLoaded(harness);
       expect(existsSync(priorFailedPath)).toBe(true);
       expect(
         existsSync(
@@ -2132,9 +2146,7 @@ describe("mac elevation host command contract", () => {
         expectLaunchState(harness, "elevation-absent");
         const quarantinedApp = preservedCuaAppPath(harness);
         expect(quarantinedApp).toBeDefined();
-        const rollbackDriver = lstatSync(
-          path.join(quarantinedApp!, "Contents", "Resources", "cua-driver"),
-        );
+        const rollbackDriver = lstatSync(cuaDriverPath(quarantinedApp!));
         expect(rollbackDriver.isSymbolicLink()).toBe(rollbackCuaDriverKind === "symlink");
         expect(existsSync(harness.elevationPlist)).toBe(false);
         expect(
@@ -2182,16 +2194,12 @@ describe("mac elevation host command contract", () => {
       const result = await runManagedInstall(mac, harness);
 
       expect(result.status).toBe(1);
-      expect(existsSync(path.join(harness.appPath, "Contents", "Resources", "cua-driver"))).toBe(
-        false,
-      );
+      expect(existsSync(cuaDriverPath(harness.appPath))).toBe(false);
       expect(existsSync(harness.elevationPlist)).toBe(false);
       expectLaunchState(harness, "elevation-absent");
       const quarantinedApp = quarantinedElevationAppPath(harness.stateDir);
       expect(quarantinedApp).toBeDefined();
-      expect(existsSync(path.join(quarantinedApp!, "Contents", "Resources", "cua-driver"))).toBe(
-        true,
-      );
+      expect(existsSync(cuaDriverPath(quarantinedApp!))).toBe(true);
     }),
   );
 
@@ -2211,9 +2219,7 @@ describe("mac elevation host command contract", () => {
         const quarantinedApp = quarantinedElevationAppPath(harness.stateDir);
         expect(quarantinedApp).toBeDefined();
         expect(lstatSync(quarantinedApp!).isSymbolicLink()).toBe(true);
-        expect(existsSync(path.join(quarantinedApp!, "Contents", "Resources", "cua-driver"))).toBe(
-          true,
-        );
+        expect(existsSync(cuaDriverPath(quarantinedApp!))).toBe(true);
       }),
     );
   }
@@ -2272,9 +2278,7 @@ describe("mac elevation host command contract", () => {
         expectFailure(result, "automatic elevation-host rollback was incomplete");
         expect(existsSync(harness.elevationPlist)).toBe(false);
         expectLaunchState(harness, "elevation-absent");
-        expect(existsSync(path.join(harness.appPath, "Contents", "Resources", "cua-driver"))).toBe(
-          true,
-        );
+        expect(existsSync(cuaDriverPath(harness.appPath))).toBe(true);
       }),
     );
   }
@@ -2298,9 +2302,7 @@ describe("mac elevation host command contract", () => {
           name.startsWith("elevation-host.quarantined-launch-agent."),
         ),
       ).toBe(true);
-      expect(
-        existsSync(path.join(preservedCuaAppPath(harness)!, "Contents", "Resources", "cua-driver")),
-      ).toBe(true);
+      expect(existsSync(cuaDriverPath(preservedCuaAppPath(harness)!))).toBe(true);
     }),
   );
 
@@ -2324,14 +2326,10 @@ describe("mac elevation host command contract", () => {
       );
       expectLaunchState(harness, "elevation-absent");
       expect(existsSync(harness.elevationPlist)).toBe(false);
-      expect(existsSync(path.join(harness.appPath, "Contents", "Resources", "cua-driver"))).toBe(
-        false,
-      );
+      expect(existsSync(cuaDriverPath(harness.appPath))).toBe(false);
       const preservedApp = preservedCuaAppPath(harness);
       expect(preservedApp).toBeDefined();
-      expect(existsSync(path.join(preservedApp!, "Contents", "Resources", "cua-driver"))).toBe(
-        true,
-      );
+      expect(existsSync(cuaDriverPath(preservedApp!))).toBe(true);
       expectFile(harness.installReceiptPath, currentReceipt);
       const preservedCurrentPlist = findStateFile(
         harness,
@@ -2361,8 +2359,7 @@ describe("mac elevation host command contract", () => {
           result,
           "installed OpenClaw app does not pass strict signature and identity validation",
         );
-        expectFile(harness.sourcePlist, harness.sourceContents);
-        expectLaunchState(harness, "source-loaded");
+        expectSourceLoaded(harness);
         expect(existsSync(harness.installReceiptPath)).toBe(false);
       }),
   );
@@ -2370,11 +2367,10 @@ describe("mac elevation host command contract", () => {
   it.skipIf(process.platform !== "darwin").concurrent(
     "never removes a replacement LaunchAgent created while the source owner exits",
     withMac(async (mac) => {
-      const harness = createRollbackHarness(mac, {
+      const { harness, oldBinary } = snapshotRollbackHarness(mac, {
         launchdBootstrapFails: false,
         recreateSourceDuringBootout: true,
       });
-      const oldBinary = readFileSync(harness.appBinary);
       const result = await installMigration(mac, harness);
 
       expectFailure(result, "migration LaunchAgent path was recreated before cutover commit");
@@ -2398,8 +2394,7 @@ describe("mac elevation host command contract", () => {
         const result = await installMigration(mac, harness);
 
         expect(result.signal).toBe(signal);
-        expectFile(harness.sourcePlist, harness.sourceContents);
-        expectLaunchState(harness, "source-loaded");
+        expectSourceLoaded(harness);
         expect(readdirSync(path.dirname(harness.sourcePlist))).not.toContainEqual(
           expect.stringContaining(".custody."),
         );
@@ -2413,11 +2408,10 @@ describe("mac elevation host command contract", () => {
     "preserves a raced migration custody %s",
     async (kind, { mac }) =>
       mac.lifetime.run(async () => {
-        const harness = createRollbackHarness(mac, {
+        const { harness, oldBinary } = snapshotRollbackHarness(mac, {
           raceMigrationCustodyDestination: kind === "destination",
           replaceMigrationSourceSameContentBeforeInitialCustody: kind === "same-content-source",
         });
-        const oldBinary = readFileSync(harness.appBinary);
         const result = await installMigration(mac, harness);
         expectFailure(result, "could not take exact custody");
         expectFile(harness.sourcePlist, harness.sourceContents);
@@ -2451,8 +2445,7 @@ describe("mac elevation host command contract", () => {
     "binds $killPoint recovery to the recorded prior app ($identity)",
     async ({ killPoint, identity }, { mac }) =>
       mac.lifetime.run(async () => {
-        const harness = createRollbackHarness(mac, { [killPoint]: true });
-        const oldBinary = readFileSync(harness.appBinary);
+        const { harness, oldBinary } = snapshotRollbackHarness(mac, { [killPoint]: true });
         const pendingPath = harness.pendingReceiptPath;
         const interrupted = await installMigration(mac, harness);
         expect(interrupted.signal).toBe("SIGKILL");
@@ -2511,8 +2504,9 @@ describe("mac elevation host command contract", () => {
   it.skipIf(process.platform !== "darwin").concurrent(
     "recovers a persisted install killed after rollback app custody",
     withMac(async (mac) => {
-      const harness = createRollbackHarness(mac, { killAfterRollbackAppCustody: true });
-      const oldBinary = readFileSync(harness.appBinary);
+      const { harness, oldBinary } = snapshotRollbackHarness(mac, {
+        killAfterRollbackAppCustody: true,
+      });
       const interrupted = await installMigration(mac, harness);
       expect(interrupted.signal).toBe("SIGKILL");
       expect(existsSync(harness.appPath)).toBe(false);
@@ -2540,11 +2534,10 @@ describe("mac elevation host command contract", () => {
     "restores the previous installation after %s",
     async ([failure, launchdBootstrapFails, diagnostic], { mac }) =>
       mac.lifetime.run(async () => {
-        const harness = createRollbackHarness(mac, {
+        const { harness, oldBinary } = snapshotRollbackHarness(mac, {
           [failure]: true,
           launchdBootstrapFails,
         });
-        const oldBinary = readFileSync(harness.appBinary);
         const result = await installMigration(mac, harness);
 
         expect(result.status).toBe(1);
@@ -2572,18 +2565,14 @@ describe("mac elevation host command contract", () => {
   it.skipIf(process.platform !== "darwin").concurrent(
     "keeps a same-source prior app canonical when its rollback move never starts",
     withMac(async (mac) => {
-      const harness = createRollbackHarness(mac, {
+      const { harness, oldBinary } = snapshotRollbackHarness(mac, {
         sameSourceExistingApp: true,
         signalBeforeRollbackAppMove: true,
       });
-      const oldBinary = readFileSync(harness.appBinary);
       const result = await installMigration(mac, harness);
 
       expect(result.signal).toBe("SIGTERM");
-      expectFile(harness.appBinary, oldBinary);
-      expectFile(harness.sourcePlist, harness.sourceContents);
-      expectLaunchState(harness, "source-loaded");
-      expect(existsSync(harness.installReceiptPath)).toBe(false);
+      expectRestoredInstallation(harness, oldBinary);
     }),
   );
 
@@ -2595,8 +2584,7 @@ describe("mac elevation host command contract", () => {
       "failPgrepInspection",
     ] as const)("refuses cutover without proven process quiescence: %s", async (failure, { mac }) =>
     mac.lifetime.run(async () => {
-      const harness = createRollbackHarness(mac, { [failure]: true });
-      const oldBinary = readFileSync(harness.appBinary);
+      const { harness, oldBinary } = snapshotRollbackHarness(mac, { [failure]: true });
       const result = await installMigration(mac, harness);
 
       expectFailure(result, "an OpenClaw app process survived owner shutdown");
@@ -2630,11 +2618,7 @@ describe("mac elevation host command contract", () => {
   it.skipIf(process.platform !== "darwin").concurrent(
     "reserves generation-unique rollback custody across repeated same-artifact installs",
     withMac(async (mac) => {
-      const harness = createRollbackHarness(mac, {
-        launchdBootstrapFails: false,
-        sameSourceExistingApp: true,
-      });
-      expectExit(await installMigration(mac, harness));
+      const harness = await installedHarness(mac, { sameSourceExistingApp: true });
       const installReceiptPath = harness.installReceiptPath;
       const firstReceipt = JSON.parse(readFileSync(installReceiptPath, "utf8")) as {
         backupPath: string;
@@ -2705,8 +2689,9 @@ describe("mac elevation host command contract", () => {
     "recovers the prior app and source job with a %s current app",
     async (kind, { mac }) =>
       mac.lifetime.run(async () => {
-        const harness = createRollbackHarness(mac, { launchdBootstrapFails: false });
-        const oldBinary = readFileSync(harness.appBinary);
+        const { harness, oldBinary } = snapshotRollbackHarness(mac, {
+          launchdBootstrapFails: false,
+        });
         const installed = expectExit(await installMigration(mac, harness));
         expect(installed.stdout).toContain("Elevation host installed: pid=555555");
         expect(existsSync(harness.sourcePlist)).toBe(false);
@@ -2734,10 +2719,7 @@ describe("mac elevation host command contract", () => {
             ? await recover(mac, harness)
             : await recoverAuthenticated(mac, harness);
         expect(recovered.status, recovered.stderr).toBe(0);
-        expectFile(harness.appBinary, oldBinary);
-        expectFile(harness.sourcePlist, harness.sourceContents);
-        expectLaunchState(harness, "source-loaded");
-        expect(existsSync(harness.installReceiptPath)).toBe(false);
+        expectRestoredInstallation(harness, oldBinary);
         if (kind === "present") {
           expect(
             readdirSync(harness.stateDir).some((name) =>
@@ -2760,12 +2742,11 @@ describe("mac elevation host command contract", () => {
     "resumes recovery after process death: %s",
     async (kind, { mac }) =>
       mac.lifetime.run(async () => {
-        const harness = createRollbackHarness(mac, {
+        const { harness, oldBinary } = snapshotRollbackHarness(mac, {
           killDuringMigrationRestoreBootstrapOnce: kind !== "after-bootstrap",
           killAfterMigrationRestoreBootstrapOnce: kind === "after-bootstrap",
           launchdBootstrapFails: false,
         });
-        const oldBinary = readFileSync(harness.appBinary);
         expectExit(await installMigration(mac, harness));
         if (kind === "missing-app") {
           rmSync(harness.appPath, { recursive: true });
@@ -2802,10 +2783,7 @@ describe("mac elevation host command contract", () => {
           );
         }
         expectExit(await runRecovery());
-        expectFile(harness.appBinary, oldBinary);
-        expectFile(harness.sourcePlist, harness.sourceContents);
-        expectLaunchState(harness, "source-loaded");
-        expect(existsSync(harness.installReceiptPath)).toBe(false);
+        expectRestoredInstallation(harness, oldBinary);
       }),
   );
 
@@ -2827,8 +2805,7 @@ describe("mac elevation host command contract", () => {
       expect(existsSync(harness.installReceiptPath)).toBe(true);
 
       expectExit(await runInstaller(mac, harness.installerPath, recoveryArgs, harness.env));
-      expectFile(harness.sourcePlist, harness.sourceContents);
-      expectLaunchState(harness, "source-loaded");
+      expectSourceLoaded(harness);
     }),
   );
 
@@ -2993,8 +2970,7 @@ describe("mac elevation host command contract", () => {
       expect(existsSync(installReceiptPath)).toBe(true);
 
       expectExit(await recover(mac, harness));
-      expectFile(harness.sourcePlist, harness.sourceContents);
-      expectLaunchState(harness, "source-loaded");
+      expectSourceLoaded(harness);
     }),
   );
 
@@ -3041,20 +3017,16 @@ describe("mac elevation host command contract", () => {
   it.skipIf(process.platform !== "darwin").concurrent(
     "defers termination until explicit recovery commits one complete generation",
     withMac(async (mac) => {
-      const harness = createRollbackHarness(mac, {
+      const { harness, oldBinary } = snapshotRollbackHarness(mac, {
         launchdBootstrapFails: false,
         signalDuringRecoveryAppMove: true,
       });
-      const oldBinary = readFileSync(harness.appBinary);
       expectExit(await installMigration(mac, harness));
 
       const recovered = await recover(mac, harness);
 
       expect(recovered.signal).toBe("SIGTERM");
-      expectFile(harness.appBinary, oldBinary);
-      expectFile(harness.sourcePlist, harness.sourceContents);
-      expectLaunchState(harness, "source-loaded");
-      expect(existsSync(harness.installReceiptPath)).toBe(false);
+      expectRestoredInstallation(harness, oldBinary);
     }),
   );
 
@@ -3074,8 +3046,7 @@ describe("mac elevation host command contract", () => {
 
       const recovered = expectExit(await recover(mac, harness));
       expect(existsSync(harness.appPath)).toBe(false);
-      expectFile(harness.sourcePlist, harness.sourceContents);
-      expectLaunchState(harness, "source-loaded");
+      expectSourceLoaded(harness);
       expect(existsSync(installReceiptPath)).toBe(false);
       expect(recovered.stdout).toContain("replaced app preserved at");
     }),

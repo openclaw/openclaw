@@ -4,11 +4,7 @@ import { resolveFailedAnnounceResponse } from "./subagent-announce-obligation.js
 
 const owedFinal = {
   params: {
-    requesterSessionKey: "agent:main:discord:dm:U123",
-    targetRequesterSessionKey: "agent:main:discord:dm:U123",
-    triggerMessage: "A background task completed.",
     expectsCompletionMessage: true,
-    directIdempotencyKey: "announce-failed-parent",
     requesterIsSubagent: false,
   },
   shouldDeliverAgentFinal: true,

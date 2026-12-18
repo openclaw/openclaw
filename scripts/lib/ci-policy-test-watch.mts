@@ -1496,6 +1496,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-merge-qualified-refusal.test.ts",
     "test/scripts/pr-publication.test.ts",
     "test/scripts/pr-workflow-successor.test.ts",
+    "test/scripts/pr-workflow-successor.proof-publication.test.ts",
     "test/scripts/pr-wrapper-anchor.test.ts",
     "test/scripts/pr-wrapper-dependencies.test.ts",
     "test/scripts/pr-wrapper-workflow.test.ts",
@@ -1787,7 +1788,6 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     testFile: "src/entry.memory-json.test.ts",
     watchGlobs: [
       "extensions/memory-core/src/cli.ts",
-      "extensions/memory-core/src/cli-rem.runtime.ts",
       "extensions/memory-core/src/cli-index-search.runtime.ts",
       "extensions/memory-core/src/tools.ts",
       "extensions/memory-core/src/memory/manager-search-knn.ts",

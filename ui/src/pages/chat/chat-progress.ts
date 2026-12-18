@@ -4,6 +4,7 @@ import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -66,10 +67,10 @@ export function buildGuardianNoticeItem(
   }
   if (notice.source === "system") {
     return {
-      ...item,
-      icon: "cpu",
-      label: t("common.system"),
-      text: notice.message ?? "",
+      kind: "notice",
+      key: notice.key,
+      timestamp: notice.timestamp,
+      ...readNoticeContent().liveNotice(notice.message ?? ""),
     };
   }
   if (notice.kind === "approved") {

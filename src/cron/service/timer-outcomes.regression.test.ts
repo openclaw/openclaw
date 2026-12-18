@@ -1362,3 +1362,78 @@ it("tells an unrouted one-shot's agent session that its run ended without an acc
     "This one-time run has ended; sign in, then run it again.",
   );
 });
+
+it.each(["at", "every"] as const)(
+  "preserves restart retry identity on plain pause/resume and demotes on edits (%s)",
+  (kind) => {
+    const scheduleSpec =
+      kind === "at"
+        ? { kind: "at" as const, at: new Date(startedAt).toISOString() }
+        : { kind: "every" as const, everyMs: 60_000, anchorMs: startedAt };
+    const { job: base, apply } = outcomeFixture(startedAt, {
+      schedule: scheduleSpec,
+      payload: { kind: "agentTurn", message: "original" },
+    });
+    apply({ ...restartFailure(), sessionId: "sess-a", startedAt, endedAt: startedAt + 1 });
+    const atMs = base.state.nextRunAtMs!;
+    expect(base.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+
+    const { job: mainJob, apply: applyMain } = outcomeFixture(startedAt, {
+      schedule: scheduleSpec,
+      sessionTarget: "session:agent:main:main",
+      payload: { kind: "agentTurn", message: "ping" },
+    });
+    applyMain({ ...restartFailure(), sessionId: "sess-main", startedAt, endedAt: startedAt + 1 });
+    expect(mainJob.state.restartRetryConsumed).toBe(true);
+
+    const mutate = (
+      from: CronStoredJob,
+      patch: Partial<CronStoredJob>,
+      now: number,
+      schedulingInputsRequested = true,
+    ) => {
+      const nextJob = { ...structuredClone(from), ...patch };
+      finalizeUpdatedJob({
+        job: from,
+        nextJob,
+        now,
+        schedulingInputsRequested,
+        scheduleChanged: false,
+      });
+      return nextJob;
+    };
+
+    const paused = mutate(base, { enabled: false }, startedAt + 1_000);
+    if (kind === "at") {
+      expect(paused.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+      const resumed = mutate(paused, { enabled: true }, startedAt + 2_000);
+      expect(resumed.state.restartRetryConsumed).toEqual({ sessionId: "sess-a" });
+      expect(resumed.state.nextRunAtMs).toBe(atMs);
+    } else {
+      expect(paused.state.restartRetryConsumed).toBeUndefined();
+      const later = startedAt + 10 * 60_000;
+      const resumed = mutate(paused, { enabled: true }, later);
+      expect(resumed.state.restartRetryConsumed).toBeUndefined();
+      expect(resumed.state.nextRunAtMs).toBeGreaterThan(later);
+    }
+
+    const updatedPayload = { kind: "agentTurn" as const, message: "updated" };
+    expect(
+      typeof mutate(base, { enabled: false, payload: updatedPayload }, startedAt + 1_000).state
+        .restartRetryConsumed,
+    ).not.toBe("object");
+    expect(
+      typeof mutate(paused, { enabled: true, payload: updatedPayload }, startedAt + 2_000).state
+        .restartRetryConsumed,
+    ).not.toBe("object");
+
+    const running = {
+      ...structuredClone(base),
+      state: { ...base.state, runningAtMs: startedAt + 500 },
+    };
+    expect(
+      mutate(running, { payload: updatedPayload }, startedAt + 600, false).state
+        .restartRetryConsumed,
+    ).toBe(true);
+  },
+);

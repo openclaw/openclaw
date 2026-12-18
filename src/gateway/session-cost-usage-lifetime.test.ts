@@ -604,6 +604,45 @@ it("skips a full usage scan for internal cleanup unless a visible chat inherits 
       expect(await publishedTokens()).toBe(30);
       await removeUsage(visible, config, await readSessionEntryInWorker(visible), true);
       expect(await publishedTokens()).toBe(0);
+      let published = false;
+      sessionCostUsageNotifications.onUpdated = () => {
+        published = true;
+      };
+      await aggregation.refreshCostUsageCacheForAgent({ config, agentId: "main" });
+      expect(published).toBe(false);
+    } finally {
+      await lifetime.stop();
+    }
+  });
+});
+
+it("publishes a removal held by lean startup only for the removed chat's agent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config = { agents: { ownership: "explicit" as const, entries: { main: {}, alpha: {} } } };
+    setRuntimeConfigSnapshot(config);
+    const requested = vi
+      .spyOn(cacheRuntime, "requestCostUsageCacheRefresh")
+      .mockImplementation(() => {});
+    const gate = createDeferred<boolean>();
+    const lifetime = startSessionCostUsageProjectionLifetime({
+      getConfig: () => config,
+      warn: vi.fn(),
+      canStartBackfill: gate.promise,
+    });
+    try {
+      sessionChanges.emit({
+        sessionKey: "agent:main:purged",
+        agentId: "main",
+        facts: { kind: "removed" },
+      });
+      expect(requested).not.toHaveBeenCalled();
+      gate.resolve(true);
+      await vi.waitFor(() => expect(requested).toHaveBeenCalledTimes(2));
+      expect(
+        Object.fromEntries(
+          requested.mock.calls.map(([request]) => [request.agentId, request.publish === true]),
+        ),
+      ).toEqual({ main: true, alpha: false });
     } finally {
       await lifetime.stop();
     }

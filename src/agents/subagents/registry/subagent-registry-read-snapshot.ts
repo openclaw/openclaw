@@ -3,7 +3,7 @@ import {
   executeExistingOpenClawStateRead,
   getActiveOpenClawStateDatabaseReadSnapshot,
 } from "../../../state/openclaw-state-db-readonly.js";
-import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import { captureOpenClawStateReadWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { shouldPreserveSubagentForMaintenance } from "./subagent-delivery-state.js";
 import {
@@ -141,7 +141,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   const requestSignal = getAsyncWorkSignal();
   const privateSnapshot = getActiveOpenClawStateDatabaseReadSnapshot();
   const readPersisted = shouldReadPersistedSubagentRuns();
-  let context = readPersisted ? captureOpenClawStateWorkerContext() : undefined;
+  let context = readPersisted ? captureOpenClawStateReadWorkerContext() : undefined;
   const assertCurrent = () => {
     requestSignal?.throwIfAborted();
     getAsyncWorkSignal()?.throwIfAborted();
@@ -155,7 +155,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
   const withLiveFacts = (compact: Map<string, SubagentRunReadRecord>) =>
     mergeSubagentRunReadScope(inMemoryRuns, compactCache, compact, readScope);
   const compact = context
-    ? await prepareSubagentRunsCache(compactCache, readCompactSubagentRuns)
+    ? await prepareSubagentRunsCache(compactCache, readCompactSubagentRuns, context)
     : new Map<string, SubagentRunReadRecord>();
   const initialSnapshot = withLiveFacts(compact);
   const selected = select(initialSnapshot);
@@ -179,7 +179,7 @@ export async function prepareSubagentRunReadSnapshot<S extends SubagentRunReadSe
     }
   }
   if (evicted.size) {
-    context ??= captureOpenClawStateWorkerContext();
+    context ??= captureOpenClawStateReadWorkerContext();
   }
   if (context) {
     const scopes = [
@@ -274,7 +274,7 @@ export async function prepareSubagentSessionRunReadSnapshot(params: {
   context?: OpenClawStateWorkerContext;
 }): Promise<PreparedSubagentRunsRead> {
   const { inMemoryRuns, fullCache } = params;
-  const context = params.context ?? captureOpenClawStateWorkerContext();
+  const context = params.context ?? captureOpenClawStateReadWorkerContext();
   const signal = getAsyncWorkSignal();
   const roots = [
     ...new Set(params.sessionKeys.map((key) => key.trim()).filter(Boolean)),
@@ -334,7 +334,7 @@ export async function prepareSubagentMaintenanceReadSnapshot(
   options?: { live?: true },
 ) {
   const context = shouldReadPersistedSubagentRuns()
-    ? captureOpenClawStateWorkerContext()
+    ? captureOpenClawStateReadWorkerContext()
     : undefined;
   const signal = getAsyncWorkSignal();
   function* capture(persisted: ReadonlyMap<string, SubagentRunMaintenanceRecord>) {
