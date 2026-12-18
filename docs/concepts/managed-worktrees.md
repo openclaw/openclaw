@@ -161,9 +161,10 @@ children use idle I/O priority, and macOS children use background task policy.
 Restarting the Gateway clears these recipes; the next successful create registers
 the repository again. A create that falls back to a cached default after its fetch
 fails does not register a recipe. If an idle default-branch discovery later fails,
-the Gateway drops that repository's recent recipes instead of retrying the same
-transfer every two minutes; another successful accelerated create can register it
-again. Background work does not extend the 24-hour window.
+the Gateway drops that repository's recent recipes. Another successful accelerated
+create can register it again. For the 32 most recently registered repositories,
+a new recipe still waits until two minutes after the previous discovery began
+before it can fetch again. Background work does not extend the 24-hour window.
 
 On Btrfs, APFS, and ReFS, new private checkouts with a committed `pnpm-lock.yaml`
 can reuse installed dependencies. OpenClaw prepares the dependencies once in a
@@ -1517,6 +1518,10 @@ cleanup summary: `removed`, `orphansDeleted`, `orphansRetired`,
 running, those fields describe progress so far; inspect `state` to determine
 whether the job finished. `outcome` describes cleanup results (`completed`,
 `deferred`, or `partial`), not whether background work is still running.
+
+When cleanup fails, `failedCount` counts all failures. If present,
+`failuresByStage` breaks that total down by cleanup stage, including failures
+beyond the 64 details in `issues`. A stage can fail more than once.
 
 During repository housekeeping, `gitMaintenance` names the current or last
 `repoRoot` and `stage` (`packs`, `objects`, `maintenance`, `completed`,

@@ -1261,6 +1261,9 @@ its version cannot be read, or the tagged manifest is unavailable, JSON
 reports `downgradeRisk: null`. Installing an older release or one whose risk
 is unknown requires confirmation or `--yes`. Git revision expressions and short
 commit IDs are rejected by `--tag`. Use a full commit ID with `--sha`.
+`--sha` cannot be combined with `--channel stable` or `--channel beta`, which
+switch to a package release; the update and its `--dry-run` stop before any
+change.
 
 `--tag` applies to one update. The saved `update.channel` continues to govern
 later foreground and automatic updates. Use `--channel` to change that policy.
