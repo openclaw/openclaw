@@ -5,7 +5,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -173,11 +173,7 @@ async function measure(
   let facts = { nextSeq: hotRows, retainedBytes: hotRows * bytes };
   global.gc?.();
   if (mode === "allocation") {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   }
   const cpuStart = process.threadCpuUsage();
   const start = performance.now();

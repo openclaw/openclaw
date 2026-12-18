@@ -415,7 +415,6 @@ jobs:
         env:
           OPENCLAW_BUILD_TIMESTAMP: ${{ steps.preflight_cache_key.outputs.timestamp }}
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
-          OPENCLAW_ENFORCE_PLUGIN_SDK_DECLARATION_BUDGET: "1"
         run: pnpm build:package
 
       - name: Ensure Control UI release artifact

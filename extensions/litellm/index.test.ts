@@ -140,7 +140,14 @@ it("uses advertised deployment limits even for the static starter ID", async () 
             max_input_tokens: 16384,
             max_output_tokens: 4096,
           },
-          { id: "proxy-embed", mode: "embedding" },
+          { id: "proxy-embed", mode: "embedding", features: ["generate"] },
+          {
+            id: "match",
+            mode: "video_generation",
+            supported_endpoints: ["/video/generate"],
+            parameterCount: 70_000_000_000,
+          },
+          { id: "match", mode: "chat", parameterCount: 4_000_000_000 },
         ],
       }),
     ),
@@ -160,6 +167,9 @@ it("uses advertised deployment limits even for the static starter ID", async () 
     parameterCount: 7_000_000_000,
   });
   expect(models.find(({ id }) => id === "proxy-embed")?.inference?.chat).toBe(false);
+  expect(models.filter(({ id }) => id === "match")).toMatchObject([
+    { parameterCount: 4_000_000_000 },
+  ]);
 });
 
 it.each([

@@ -63,6 +63,29 @@ describe("live discovery unknown-model gate", () => {
       shown: ["venice-llm"],
     },
     {
+      name: "only chat endpoints override an explicit non-chat mode",
+      rows: [
+        { id: "a", mode: "image_generation", endpoints: ["/images/generate"] },
+        { id: "b", mode: "video_generation", capabilities: ["generate"] },
+        { id: "c", mode: "music", features: ["generate"] },
+        { id: "d", mode: "embedding", supported_endpoints: ["generate"] },
+        { id: "e", mode: "completion", supported_endpoints: ["/v1/completions"] },
+        { id: "f", mode: "image_generation", supported_endpoints: ["/v1/chat/completions"] },
+        { id: "g", mode: "reranking", endpoints: ["/v1/responses"] },
+        { id: "h", mode: "text-generation", endpoints: ["generate"] },
+        { id: "i", mode: "embedding", capabilities: ["completion_chat"] },
+        { id: "j", endpoints: ["generate"] },
+        { id: "k", capabilities: ["embedding", "completion"] },
+        {
+          id: "l",
+          mode: "music",
+          features: ["generate"],
+          supported_endpoints: ["/v1/chat/completions"],
+        },
+      ],
+      shown: ["f", "g", "h", "i", "j", "k", "l"],
+    },
+    {
       name: "LiteLLM mode",
       rows: [
         { id: "proxy-chat", object: "model", mode: "chat" },
@@ -141,6 +164,13 @@ describe("live discovery unknown-model gate", () => {
       "vendor-voice": { chat: false },
     });
   });
+
+  it.each(["generate", "/images/generate", "/v1/completions"])(
+    "keeps %s unknown without a model kind",
+    (endpoint) => {
+      expect(readLiveModelChatCapability({ supported_endpoints: [endpoint] })).toBeUndefined();
+    },
+  );
 
   it("does not read Together's language type as chat on its own", () => {
     expect(readLiveModelChatCapability({ id: "base", type: "language" })).toBeUndefined();

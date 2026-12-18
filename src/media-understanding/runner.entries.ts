@@ -226,7 +226,7 @@ export async function runProviderEntry(params: {
   if (params.secretOwnerId) {
     assertSecretOwnerAvailable("capability", params.secretOwnerId);
   }
-  const { maxBytes, maxChars, timeoutMs, prompt, hasConfiguredPrompt } =
+  const { maxBytes, maxChars, timeoutMs, prompt, hasExplicitPrompt } =
     resolveEntryRunOptions(params);
 
   const sectionRequest = params.config?.request;
@@ -308,7 +308,7 @@ export async function runProviderEntry(params: {
       mime: optimizedMedia.mime,
       model: modelId,
       provider: requestProviderId,
-      prompt: params.request?.prompt ?? prompt,
+      prompt,
       timeoutMs,
       signal: params.execution?.signal,
       profile: entry.profile,
@@ -370,7 +370,7 @@ export async function runProviderEntry(params: {
     });
     assertMinAudioSize({ size: media.size, attachmentIndex: params.attachmentIndex });
     const audioLanguage = params.request?.language ?? entry.language ?? params.config?.language;
-    const audioPrompt = params.request?.prompt ?? (hasConfiguredPrompt ? prompt : undefined);
+    const audioPrompt = hasExplicitPrompt ? prompt : undefined;
     const { requestEntry, authEntry } = await resolveAudioModelBearerEntry(
       await resolveEntryRequest(),
       params.configuredModelIndex,
@@ -611,7 +611,7 @@ export async function runCliEntry(
       MediaDir: path.dirname(mediaPath),
       OutputDir: outputDir,
       OutputBase: outputBase,
-      Prompt: params.request?.prompt ?? prompt,
+      Prompt: prompt,
       ...(capability === "audio" && language ? { Language: language } : {}),
       MaxChars: maxChars,
     };

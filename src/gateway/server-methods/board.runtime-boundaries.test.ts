@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BoardSnapshot } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { SqliteBoardStore } from "../../boards/sqlite-board-store.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.entry.js";
 import { peekSystemEvents, resetSystemEventsForTest } from "../../infra/system-events.js";
@@ -48,17 +49,15 @@ const htmlWidget = (name: string, tools?: string[]) => ({
 const widgets = async (store: ReturnType<typeof createHarness>["store"]) =>
   (await store.getSnapshot(sessionTarget)).widgets;
 function pause() {
-  const entered = createDeferred();
-  const release = createDeferred();
+  const enteredGate = createEnteredGate();
   const hold = <T extends unknown[], R>(run: (...args: T) => Promise<R>, afterRead = false) => {
     return async (...args: T) => {
       const result = afterRead ? await run(...args) : undefined;
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return afterRead ? result! : await run(...args);
     };
   };
-  return { entered: entered.promise, release: () => release.resolve(), hold };
+  return { entered: enteredGate.entered, release: () => enteredGate.release(), hold };
 }
 
 vi.mock("./sessions-read.js", () => ({
