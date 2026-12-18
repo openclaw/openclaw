@@ -48,7 +48,6 @@ import {
   companionRuntimeConfig,
   observeCompanionCleanup,
   publishCompanionRuntime,
-  readCompanionSeed,
 } from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion } from "./session-companion.js";
 import { resolveSessionMutationAuthorization } from "./session-sharing.js";
@@ -286,7 +285,8 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
   await publishCompanionRuntime(cfg, process.env.OPENCLAW_CONFIG_PATH);
   const settleCleanup = observeCompanionCleanup();
   runLoop.mockReset().mockImplementation(async (_refresh, { runParams }) => {
-    expect(JSON.stringify(await readCompanionSeed(runParams.sessionTarget))).toContain(
+    // The fork runs on a detached copy of the source transcript.
+    expect(JSON.stringify(runParams.sessionManager?.buildSessionContext().messages)).toContain(
       "Original private context",
     );
     const assertSourceCurrent = runParams.preparedRunAdmission?.assertSourceCurrent;

@@ -215,7 +215,8 @@ const catalog = {
       selectionTooLong: registerChatSessionEnglish.catalog.chat.rail.selectionTooLong,
       askSubmit: "Ask",
       askBusy: "Side chat is already answering a question.",
-      askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
+      askHistoryUnavailable:
+        "Couldn’t read this session yet. Send a message in the chat, then try again.",
       askMissing: "This session is no longer available.",
       askModelUnavailable:
         "This chat’s model can’t answer side questions. Choose another model in the Side chat model picker, then select Retry.",

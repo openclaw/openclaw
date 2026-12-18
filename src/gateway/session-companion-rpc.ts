@@ -17,6 +17,7 @@ import {
   type SessionSourceAssertion,
   type PreparedSessionSourceAuthority,
 } from "../config/sessions/session-source-authority.js";
+import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
 import {
   resolveOperatorRolePolicy,
@@ -41,6 +42,7 @@ import {
 } from "./session-sharing-read.js";
 import { prepareSessionSharingSource } from "./session-sharing-source.js";
 import { resolveRequestedSessionStoreTarget } from "./session-store-key.js";
+import { resolveGatewayModelSupportsImages } from "./session-utils-model.js";
 import { captureGatewayClientUploadCommitGuard } from "./upload-policy.js";
 
 function resolveCompanionTarget(
@@ -103,6 +105,34 @@ function companionTargetIsVisible(
     isMember: (_target, id) => prepared.membership.has(id),
   });
   return sharing.canReadTarget(sharingTarget);
+}
+
+/**
+ * Side chat runs read-only tools only for a client who could run the session's main chat itself.
+ * Viewers and invited participants get conversation-only answers. Decided once, when the ask starts.
+ */
+function companionAllowsTools(
+  client: Parameters<GatewayRequestHandlers[string]>[0]["client"],
+  context: Parameters<GatewayRequestHandlers[string]>[0]["context"],
+  prepared: {
+    target: SessionSharingTarget | null;
+    membership: ReadonlySet<string>;
+    profiles?: PreparedSessionSharingProfiles;
+  },
+): boolean {
+  if (!operatorScopeSatisfied("operator.write", client?.connect.scopes ?? [])) {
+    return false;
+  }
+  if (!prepared.target) {
+    return true;
+  }
+  const access = prepareProjectedSessionSharing({
+    client,
+    cfg: context.getRuntimeConfig(),
+    profiles: prepared.profiles,
+    isMember: (_target, id) => prepared.membership.has(id),
+  }).accessForTarget(prepared.target);
+  return access.canMutate && !access.invitedAccessCeiling;
 }
 
 export const sessionCompanionHandlers: GatewayRequestHandlers = {
@@ -207,6 +237,10 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           respond(false, undefined, hiddenSessionNotFound(target.sessionKey));
           return;
         }
+        const readOnlyViewer = !companionAllowsTools(client, context, {
+          ...initialSharingFacts,
+          profiles,
+        });
         const originalAttachments = attachments?.length ? structuredClone(attachments) : undefined;
         const assertInputCurrent = captureGatewayClientUploadCommitGuard({
           method: "sessions.companion.ask",
@@ -326,6 +360,15 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           assertSourceCurrent,
           ...(assertInputCurrent ? { assertInputCurrent } : {}),
           ...(capturedOperator ? { operatorAuthority: capturedOperator.authority } : {}),
+          readOnlyViewer,
+          modelSupportsImages: (ref) =>
+            resolveGatewayModelSupportsImages({
+              loadGatewayModelCatalog: context.loadGatewayModelCatalog,
+              loadGatewayModelCatalogSnapshot: context.loadGatewayModelCatalogSnapshot,
+              agentId: target.agentId,
+              provider: ref.provider,
+              model: ref.model,
+            }),
           ...(signal ? { signal } : {}),
         });
         retainedSource?.assertCurrent();

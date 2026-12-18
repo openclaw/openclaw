@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { SESSION_COMPANION_MAX_MS } from "../../packages/gateway-protocol/src/session-companion-contract.js";
-import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import {
+  SESSION_COMPANION_MAX_EXCHANGE_BYTES,
+  SESSION_COMPANION_MAX_MS,
+} from "../../packages/gateway-protocol/src/session-companion-contract.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import type { runSessionSideFork as RunSessionSideFork } from "../agents/session-side-fork.js";
 import { SideQuestionUnavailableError } from "../agents/session-side-fork.js";
@@ -58,6 +60,8 @@ function createHarness(clock = createGatewaySchedulerClock(100)) {
       storePath: "/tmp/openclaw-test-store",
       entry: entry(),
       question,
+      readOnlyViewer: false,
+      modelSupportsImages: async () => true,
       assertSourceCurrent: () => {},
       ...overrides,
     });
@@ -126,18 +130,9 @@ it("carries earlier exchanges and the selection after the cached prefix", async 
 
 it("gives read-only viewers no tools and answers on an explicit model override", async () => {
   const { ask } = createHarness();
-  const operatorAuthority = {
-    grant: { owner: false },
-    participationCeiling: {
-      kind: "send",
-      profileId: "viewer",
-      sessionKey,
-      permission: "read-only",
-    },
-  } as unknown as AdmittedRunOperatorAuthority;
 
   await ask("What changed?", {
-    operatorAuthority,
+    readOnlyViewer: true,
     model: { provider: "other-provider", model: "other-model" },
   });
 
@@ -146,6 +141,42 @@ it("gives read-only viewers no tools and answers on an explicit model override",
     provider: "other-provider",
     model: "other-model",
   });
+});
+
+it("refuses an image on a text-only model before forking", async () => {
+  const { ask, state } = createHarness();
+  const image = {
+    mimeType: "image/png",
+    content:
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII=",
+  };
+
+  await expect(
+    ask("What does this show?", {
+      attachments: [image],
+      modelSupportsImages: async () => false,
+    }),
+  ).rejects.toMatchObject({ reason: "model-unavailable" });
+  expect(runSessionSideFork).not.toHaveBeenCalled();
+
+  await ask("What does this show?", { attachments: [image] });
+  expect(lastFork().images).toEqual([expect.objectContaining({ mimeType: "image/png" })]);
+  expect(state().exchanges).toHaveLength(1);
+});
+
+it("shortens an oversized answer so the thread retains it", async () => {
+  const { ask, state } = createHarness();
+  await ask("First?");
+  runSessionSideFork.mockResolvedValueOnce({ text: "word ".repeat(12_000) });
+
+  const { answer } = await ask("List everything");
+
+  expect(answer.endsWith("Side chat shortened this answer. Ask for a smaller section.")).toBe(true);
+  expect(Buffer.byteLength(answer) + Buffer.byteLength("List everything")).toBeLessThanOrEqual(
+    SESSION_COMPANION_MAX_EXCHANGE_BYTES,
+  );
+  expect(state().exchanges.map((exchange) => exchange.question)).toEqual(["List everything"]);
+  expect(state().exchanges[0]?.answer).toBe(answer);
 });
 
 it.each([

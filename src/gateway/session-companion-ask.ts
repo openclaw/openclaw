@@ -5,7 +5,6 @@ import { resolveAgentDir } from "../agents/agent-scope.js";
 import { listReadOnlyCoreToolIds } from "../agents/core-tool-facts.js";
 import { isTimeoutError } from "../agents/failover/error.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
-import { resolveEffectiveSessionReadOnly } from "../agents/session-permission-exec-mode.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -14,6 +13,7 @@ import { resolveChatAttachmentMaxBytes } from "./chat-attachment-policy.js";
 import { parseMessageWithAttachments, type ChatAttachment } from "./chat-attachments.js";
 import { SessionCompanionAskError } from "./session-companion-errors.js";
 import {
+  boundSessionCompanionAnswer,
   sessionCompanionThreadKey,
   trimSessionCompanionExchanges,
   type SessionCompanionThread,
@@ -84,6 +84,9 @@ export function createSessionCompanionAskRuntime(params: {
     model?: { provider: string; model: string };
     ownerId: string;
     operatorAuthority?: AdmittedRunOperatorAuthority;
+    /** Viewers and invited participants get conversation-only answers; see companionAllowsTools. */
+    readOnlyViewer: boolean;
+    modelSupportsImages: (model: { provider: string; model: string }) => Promise<boolean>;
     assertSourceCurrent: () => void;
     assertInputCurrent?: () => void;
     signal?: AbortSignal;
@@ -150,10 +153,13 @@ export function createSessionCompanionAskRuntime(params: {
         exchanges: thread.exchanges,
         selectionContext: request.selectionContext,
       });
-      // A viewer who cannot change the session gets no tools; everyone else gets the read-only set /btw uses.
-      const readOnlyViewer = resolveEffectiveSessionReadOnly({
-        participationCeiling: request.operatorAuthority?.participationCeiling,
-      });
+      // The fork would silently drop images on a text-only model, so refuse before it runs.
+      if (input.images.length && !(await request.modelSupportsImages(model))) {
+        throw new SessionCompanionAskError(
+          "model-unavailable",
+          "This model can't read images. Choose an image-capable model in the Side chat model picker.",
+        );
+      }
       assertCurrent();
       const result = await sideFork.runSessionSideFork({
         owner: "side-chat",
@@ -161,7 +167,7 @@ export function createSessionCompanionAskRuntime(params: {
         prompt: { sideQuestion },
         question: sideQuestion,
         tools: [],
-        optionalTools: readOnlyViewer ? [] : listReadOnlyCoreToolIds(),
+        optionalTools: request.readOnlyViewer ? [] : listReadOnlyCoreToolIds(),
         requester: { senderIsOwner: request.operatorAuthority?.grant.owner === true },
         cfg,
         agentId,
@@ -188,10 +194,11 @@ export function createSessionCompanionAskRuntime(params: {
         );
       }
       const ts = params.now();
-      thread.exchanges.push({ question, answer: result.text, ts });
+      const answer = boundSessionCompanionAnswer(result.text, question);
+      thread.exchanges.push({ question, answer, ts });
       trimSessionCompanionExchanges(thread.exchanges);
       thread.lastUsedAt = ts;
-      return { answer: result.text, ts };
+      return { answer, ts };
     } catch (error) {
       if (
         error instanceof SessionCompanionAskError ||

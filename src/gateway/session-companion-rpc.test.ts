@@ -118,6 +118,7 @@ it("keeps a memory incognito source current through operator authority for durab
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       const authority = expectDefined(request.operatorAuthority, "Captured operator authority");
       expect(authority.profileId).toBe(profile.id);
+      expect(request.readOnlyViewer).toBe(false);
       await patchSessionEntryCore(target, () => ({ label: "private source accepted" }));
       return { answer: "Private source accepted.", ts: 125 };
     });
@@ -155,6 +156,8 @@ it("carries the authenticated model policy", async () => {
     let captured: AdmittedRunOperatorAuthority | undefined;
     const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
       captured = request.operatorAuthority;
+      // A view-role reader gets conversation-only Side chat answers.
+      expect(request.readOnlyViewer).toBe(true);
       expect(request.signal).toBe(controller.signal);
       expect(captured?.profileId).toBe(client.authenticatedUserProfile?.profileId);
       expect(captured?.modelPolicy?.models).toEqual([
