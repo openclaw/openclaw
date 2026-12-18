@@ -7,30 +7,51 @@ import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/s
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
-import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
+import {
+  sessionCommunicationParent,
+  type CommunicationEndpoint,
+} from "../../sessions/communication-admission.js";
+import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
 export async function readSessionCommunicationLineage(
   endpoint: CommunicationEndpoint,
   read: (endpoint: CommunicationEndpoint) => Promise<CommunicationEndpoint>,
   assertCurrent: () => void,
-  config: OpenClawConfig,
+  options: { config: OpenClawConfig; includeScheduled: boolean },
 ): Promise<CommunicationEndpoint[]> {
   const chain = [endpoint];
+  const visited = new Set([endpoint.sessionKey]);
+  let child = endpoint;
   while (true) {
-    const child = chain.at(-1)!;
-    const scheduledParent = child.entry?.scheduledMemoryParent;
-    const scheduledPolicy = child.entry?.cronRunContinuation?.scheduledToolPolicy;
-    const key =
-      child.entry?.spawnedBy ??
-      scheduledParent?.sessionKey ??
-      (scheduledPolicy?.mode === "account" ? scheduledPolicy.ownerSessionKey : undefined);
+    const link = sessionCommunicationParent(child.entry, options.includeScheduled);
+    const key = link?.sessionKey;
+    const scope = parseCronRunScopeSuffix(child.sessionKey);
+    if (
+      options.includeScheduled &&
+      scope.runId &&
+      scope.baseSessionKey &&
+      scope.baseSessionKey !== key &&
+      !chain.some(
+        (item) => item.agentId === child.agentId && item.sessionKey === scope.baseSessionKey,
+      )
+    ) {
+      chain.push(
+        await read({
+          agentId: child.agentId,
+          sessionKey: scope.baseSessionKey,
+          storePath: "",
+          entry: undefined,
+        }),
+      );
+    }
     if (!key) {
       break;
     }
-    if (chain.length >= 32 || chain.some((entry) => entry.sessionKey === key)) {
+    if (visited.size >= 32 || visited.has(key)) {
       throw new Error("Session communication ancestry is invalid.");
     }
-    const owner = resolvePersistedSessionStoreOwnerForKey(config, key);
+    visited.add(key);
+    const owner = resolvePersistedSessionStoreOwnerForKey(options.config, key);
     const parent = await read({
       agentId:
         parseAgentSessionKey(key)?.agentId ??
@@ -39,16 +60,17 @@ export async function readSessionCommunicationLineage(
       storePath: "",
       entry: undefined,
     });
-    if (
-      !(await matchesSessionCommunicationParent(
-        parent,
-        child.entry?.spawnedBy ? child.entry.parentSessionId : scheduledParent?.sessionId,
-        assertCurrent,
-      ))
-    ) {
+    if (!(await matchesSessionCommunicationParent(parent, link?.sessionId, assertCurrent))) {
       throw new Error("The child's parent session lineage changed; re-spawn the child.");
     }
-    chain.push(parent);
+    if (
+      !chain.some(
+        (item) => item.agentId === parent.agentId && item.sessionKey === parent.sessionKey,
+      )
+    ) {
+      chain.push(parent);
+    }
+    child = parent;
   }
   return chain;
 }

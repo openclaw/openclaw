@@ -2,6 +2,7 @@ import { resolveSessionFullAccessConsent } from "../config/sessions/permission-s
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionCommunicationPolicy } from "./communication-policy.js";
+import { parseCronRunScopeSuffix } from "./session-key-utils.js";
 
 export type CommunicationEndpoint = {
   agentId: string;
@@ -16,6 +17,44 @@ export type CommunicationApproval = {
   automatic?: true;
 };
 
+export function isSessionCommunicationExempt(params: {
+  source: CommunicationEndpoint | undefined;
+  target: CommunicationEndpoint | undefined;
+  ownedTask: boolean;
+}): boolean {
+  const { source, target } = params;
+  return (
+    params.ownedTask ||
+    Boolean(
+      source?.entry?.sessionId &&
+      target?.entry?.sessionId &&
+      source.agentId === target.agentId &&
+      source.sessionKey === target.sessionKey &&
+      source.storePath === target.storePath &&
+      source.entry.sessionId === target.entry.sessionId,
+    )
+  );
+}
+
+export function sessionCommunicationParent(
+  entry: SessionEntry | undefined,
+  includeScheduled = true,
+) {
+  if (entry?.spawnedBy) {
+    return { sessionKey: entry.spawnedBy, sessionId: entry.parentSessionId };
+  }
+  if (!includeScheduled) {
+    return undefined;
+  }
+  const policy = entry?.cronRunContinuation?.scheduledToolPolicy;
+  return (
+    entry?.scheduledMemoryParent ??
+    (policy?.mode === "account"
+      ? { sessionKey: policy.ownerSessionKey, sessionId: undefined }
+      : undefined)
+  );
+}
+
 export function planSessionCommunication(params: {
   config: OpenClawConfig;
   source: readonly CommunicationEndpoint[];
@@ -23,17 +62,13 @@ export function planSessionCommunication(params: {
   ownedTask: boolean;
   sourceFullAccessConsent?: boolean;
 }): { allowed: true; approvals: CommunicationApproval[] } | { allowed: false; error: string } {
-  const source = params.source[0];
-  const target = params.target[0];
-  const sameSession = Boolean(
-    source?.entry?.sessionId &&
-    target?.entry?.sessionId &&
-    source.agentId === target.agentId &&
-    source.sessionKey === target.sessionKey &&
-    source.storePath === target.storePath &&
-    source.entry.sessionId === target.entry.sessionId,
-  );
-  if (params.ownedTask || sameSession) {
+  if (
+    isSessionCommunicationExempt({
+      source: params.source[0],
+      target: params.target[0],
+      ownedTask: params.ownedTask,
+    })
+  ) {
     return { allowed: true, approvals: [] };
   }
   const approvals: CommunicationApproval[] = [];
@@ -41,15 +76,31 @@ export function planSessionCommunication(params: {
     ["send", params.source],
     ["receive", params.target],
   ] as const) {
+    const inheritedDefaults = new Set<CommunicationEndpoint>();
+    for (const endpoint of endpoints) {
+      const parent = sessionCommunicationParent(endpoint.entry);
+      const scope = parseCronRunScopeSuffix(endpoint.sessionKey);
+      if (scope.runId) {
+        inheritedDefaults.add(endpoint);
+        if (parent && parent.sessionKey !== scope.baseSessionKey) {
+          const base = endpoints.find(
+            (candidate) =>
+              candidate.agentId === endpoint.agentId &&
+              candidate.sessionKey === scope.baseSessionKey,
+          );
+          if (base) {
+            inheritedDefaults.add(base);
+          }
+        }
+      } else if (parent && !endpoint.entry?.spawnedBy) {
+        inheritedDefaults.add(endpoint);
+      }
+    }
     for (const endpoint of endpoints) {
       const entry = endpoint.entry;
-      const inheritsScheduledPolicy =
-        !entry?.spawnedBy &&
-        (entry?.scheduledMemoryParent ||
-          entry?.cronRunContinuation?.scheduledToolPolicy?.mode === "account");
       const mode =
         entry?.communication?.[direction] ??
-        (inheritsScheduledPolicy
+        (inheritedDefaults.has(endpoint)
           ? "always"
           : resolveSessionCommunicationPolicy({ config: params.config, entry })[direction]);
       if (mode === "never") {

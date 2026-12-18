@@ -64,14 +64,14 @@ vi.mock("../../gateway/session-utils-store-worker.js", async (importOriginal) =>
     agentId: string;
   }) => {
     const row = state.rows.get(key);
-    if (!row || row.agentId !== agentId) {
+    if (row && row.agentId !== agentId) {
       throw new Error("missing session");
     }
     return {
-      agentId: row.agentId,
+      agentId,
       canonicalKey: key,
-      storePath: row.storePath,
-      store: { [key]: row.entry },
+      storePath: row?.storePath ?? "/sessions",
+      store: row ? { [key]: row.entry } : {},
     };
   },
 }));
@@ -187,119 +187,138 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 describe("sessions_send communication boundary", () => {
-  it.each([
-    { name: "isolated send", agentId: "main", direction: "send", legacy: false, global: false },
-    {
-      name: "cross-agent send",
-      agentId: "worker",
-      direction: "send",
-      legacy: false,
-      global: false,
-    },
-    {
-      name: "isolated receive",
-      agentId: "main",
-      direction: "receive",
-      legacy: false,
-      global: false,
-    },
-    {
-      name: "resumed account run",
-      agentId: "worker",
-      direction: "send",
-      legacy: true,
-      global: false,
-    },
-    { name: "global source", agentId: "worker", direction: "send", legacy: false, global: true },
-  ] as const)(
-    "reads live linked policy for $name",
-    async ({ agentId, direction, legacy, global }) => {
-      state.config = {
-        agents: {
-          entries: { main: {}, worker: {} },
-          ...(global ? { defaults: { sessionStore: { agentId: "main" } } } : {}),
-        },
-        ...(global
-          ? { session: { scope: "global", store: "/sessions", communication: { send: "never" } } }
-          : {}),
-        tools: {
-          sessions: { visibility: "all" },
-          agentToAgent: { enabled: true, allow: ["main", "worker"] },
-        },
-      };
-      const parent = endpoint("main");
-      if (global) {
-        state.rows.delete(parent.sessionKey);
-        parent.sessionKey = "global";
-        state.rows.set(parent.sessionKey, parent);
-      }
-      const run = endpoint(
-        "cron:job:run:active",
-        legacy
-          ? {
-              cronRunContinuation: {
-                lifecycleRevision: "run-revision",
-                phase: "running",
-                scheduledToolPolicy: {
-                  version: 1,
-                  mode: "account",
-                  ownerSessionKey: parent.sessionKey,
-                  ownerAccountId: "default",
-                },
-              },
-            }
-          : {
-              scheduledMemoryParent: {
-                sessionKey: parent.sessionKey,
-                sessionId: parent.entry!.sessionId,
-                senderIsOwner: true,
+  it.each<{
+    name: string;
+    agentId: string;
+    direction: "send" | "receive";
+    legacy?: boolean;
+    global?: boolean;
+  }>([
+    { name: "isolated send", agentId: "main", direction: "send" },
+    { name: "cross-agent send", agentId: "worker", direction: "send" },
+    { name: "isolated receive", agentId: "main", direction: "receive" },
+    { name: "resumed account run", agentId: "worker", direction: "send", legacy: true },
+    { name: "global source", agentId: "worker", direction: "send", global: true },
+  ])("reads live linked policy for $name", async ({ agentId, direction, legacy, global }) => {
+    state.config = {
+      agents: {
+        entries: { main: {}, worker: {} },
+        ...(global ? { defaults: { sessionStore: { agentId: "main" } } } : {}),
+      },
+      ...(global
+        ? { session: { scope: "global", store: "/sessions", communication: { send: "never" } } }
+        : {}),
+      tools: {
+        sessions: { visibility: "all" },
+        agentToAgent: { enabled: true, allow: ["main", "worker"] },
+      },
+    };
+    const parent = endpoint("main");
+    if (global) {
+      state.rows.delete(parent.sessionKey);
+      parent.sessionKey = "global";
+      state.rows.set(parent.sessionKey, parent);
+    }
+    const run = endpoint(
+      "cron:job:run:active",
+      legacy
+        ? {
+            cronRunContinuation: {
+              lifecycleRevision: "run-revision",
+              phase: "running",
+              scheduledToolPolicy: {
+                version: 1,
+                mode: "account",
+                ownerSessionKey: parent.sessionKey,
+                ownerAccountId: "default",
               },
             },
-        agentId,
-      );
-      const peer = endpoint("peer");
-      const input = () => (direction === "send" ? operation(run, peer) : operation(peer, run));
-      for (const mode of ["never", "ask", "always"] as const) {
-        parent.entry!.communication = { [direction]: mode };
-        state.approve.mockClear();
-        vi.mocked(callAgentToolGatewayRequest).mockClear();
-        if (mode === "never") {
-          await denied(input(), "disabled");
-          expect(state.approve).not.toHaveBeenCalled();
-        } else {
-          await delivered(input());
-          if (mode === "ask") {
-            expect(state.approve).toHaveBeenCalledTimes(1);
-            expect(state.approve).toHaveBeenCalledWith(
-              expect.objectContaining({
-                approval: expect.objectContaining({ direction, endpoint: parent }),
-              }),
-            );
-          } else {
-            expect(state.approve).not.toHaveBeenCalled();
           }
+        : {
+            scheduledMemoryParent: {
+              sessionKey: parent.sessionKey,
+              sessionId: parent.entry!.sessionId,
+              senderIsOwner: true,
+            },
+          },
+      agentId,
+    );
+    const peer = endpoint("peer");
+    const input = () => (direction === "send" ? operation(run, peer) : operation(peer, run));
+    for (const mode of ["never", "ask", "always"] as const) {
+      parent.entry!.communication = { [direction]: mode };
+      state.approve.mockClear();
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      if (mode === "never") {
+        await denied(input(), "disabled");
+        expect(state.approve).not.toHaveBeenCalled();
+      } else {
+        await delivered(input());
+        if (mode === "ask") {
+          expect(state.approve).toHaveBeenCalledTimes(1);
+          expect(state.approve).toHaveBeenCalledWith(
+            expect.objectContaining({
+              approval: expect.objectContaining({ direction, endpoint: parent }),
+            }),
+          );
+        } else {
+          expect(state.approve).not.toHaveBeenCalled();
         }
-        expect(run.entry!.communication).toBeUndefined();
       }
-      parent.entry!.communication = undefined;
-      state.config.session = { ...state.config.session, communication: { [direction]: "ask" } };
-      state.approve.mockClear();
-      vi.mocked(callAgentToolGatewayRequest).mockClear();
-      await delivered(input());
-      expect(state.approve).toHaveBeenCalledTimes(1);
-      expect(state.approve).toHaveBeenCalledWith(
-        expect.objectContaining({
-          approval: expect.objectContaining({ direction, endpoint: parent }),
-        }),
-      );
-      parent.entry!.communication = { [direction]: "always" };
-      run.entry!.communication = { [direction]: "never" };
-      state.approve.mockClear();
-      vi.mocked(callAgentToolGatewayRequest).mockClear();
-      await denied(input(), "disabled");
-      expect(state.approve).not.toHaveBeenCalled();
-    },
-  );
+      expect(run.entry!.communication).toBeUndefined();
+    }
+    parent.entry!.communication = undefined;
+    state.config.session = { ...state.config.session, communication: { [direction]: "ask" } };
+    state.approve.mockClear();
+    vi.mocked(callAgentToolGatewayRequest).mockClear();
+    await delivered(input());
+    expect(state.approve).toHaveBeenCalledTimes(1);
+    expect(state.approve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        approval: expect.objectContaining({ direction, endpoint: parent }),
+      }),
+    );
+    parent.entry!.communication = { [direction]: "always" };
+    const automation = endpoint("cron:job", { communication: { [direction]: "never" } }, agentId);
+    state.approve.mockClear();
+    vi.mocked(callAgentToolGatewayRequest).mockClear();
+    await denied(input(), "disabled");
+    automation.entry!.communication = undefined;
+    vi.mocked(callAgentToolGatewayRequest).mockClear();
+    await delivered(input());
+    run.entry!.communication = { [direction]: "never" };
+    state.approve.mockClear();
+    vi.mocked(callAgentToolGatewayRequest).mockClear();
+    await denied(input(), "disabled");
+    expect(state.approve).not.toHaveBeenCalled();
+    run.entry!.communication = undefined;
+    parent.entry!.communication = undefined;
+    state.config.session = { ...state.config.session, communication: { [direction]: "never" } };
+    const captured = input();
+    state.config = {
+      ...state.config,
+      session: { ...state.config.session, communication: { [direction]: "always" } },
+    };
+    vi.mocked(callAgentToolGatewayRequest).mockClear();
+    await delivered(captured);
+  });
+
+  it("keeps same-session automation sends independent of missing legacy owner policy", async () => {
+    const run = endpoint("cron:job:run:active", {
+      cronRunContinuation: {
+        lifecycleRevision: "run-revision",
+        phase: "running",
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: "agent:main:removed",
+          ownerAccountId: "default",
+        },
+      },
+    });
+    await delivered(operation(run, run));
+    expect(state.approve).not.toHaveBeenCalled();
+  });
 
   it("retains durable delivery identity for peer input", async () => {
     const input = operation(endpoint("source"), endpoint("target"));

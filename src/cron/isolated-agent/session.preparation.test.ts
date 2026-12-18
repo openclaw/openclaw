@@ -207,13 +207,7 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
   const runKey = `${baseKey}:run:${resumeId}`;
   replaceSessionEntrySync(
     { agentId: "main", env: state.env, sessionKey: baseKey },
-    {
-      sessionId: "base-sess",
-      updatedAt: 50,
-      label: "Renamed",
-      permissionMode: "read-only",
-      communication: { receive: "never" },
-    },
+    { sessionId: "base-sess", updatedAt: 50, label: "Renamed", permissionMode: "read-only" },
   );
   const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
   for (const basePersisted of [false, true] as const) {
@@ -224,7 +218,6 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
         updatedAt: 100,
         lifecycleRevision: rev,
         permissionMode: "workspace",
-        communication: { send: "never", receive: "ask" },
         cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
         cronRunContinuation: { lifecycleRevision: rev, phase: "ready", basePersisted },
       },
@@ -246,7 +239,6 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
       label: "Renamed",
       permissionMode: "read-only",
       cliSessionBindings: { "claude-cli": { sessionId: "cli-1" } },
-      communication: { send: "never", receive: "never" },
     });
     expect(prepared.sessionEntry.cronRunContinuation).toBeUndefined();
     const continuation = createCronRunContinuationSession({
@@ -260,7 +252,6 @@ it("reclaims eligible ready cron run rows with tightened policy, rejects invalid
       permissionMode: "read-only",
       sandbox: "required",
       cronRunContinuation: { lifecycleRevision: rev, phase: "running" },
-      communication: { send: "never", receive: "never" },
     });
   }
 
