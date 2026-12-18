@@ -485,7 +485,7 @@ export async function preflightOpenClawDatabaseSchemas(
     error: unknown,
   ): boolean => {
     const owner =
-      skipCorrupt && admissionConfig
+      skipCorrupt && admissionConfig && isSqliteCorruptionError(error)
         ? selectConfiguredAgentDatabaseOwner(
             resolveConfiguredAgentDatabaseTargets(admissionConfig, {
               env: options.env,
