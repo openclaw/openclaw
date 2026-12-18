@@ -69,6 +69,7 @@ vi.mock("../../plugins/hook-runner-global.js", () => ({
 }));
 
 let createSessionsSpawnTool: typeof import("./sessions-spawn-tool.js").createSessionsSpawnTool;
+let createSessionsCreateTool: typeof import("./sessions-create-tool.js").createSessionsCreateTool;
 let acpRuntimeRegistry: typeof import("../../acp/runtime/registry.js");
 const requireRecord = createRequireRecord("record", "expected-label");
 
@@ -83,6 +84,7 @@ async function withCloudGateway<T>(run: () => Promise<T>, localEmbedded = false)
 describe("visible session placement and authority", () => {
   beforeAll(async () => {
     ({ createSessionsSpawnTool } = await import("./sessions-spawn-tool.js"));
+    ({ createSessionsCreateTool } = await import("./sessions-create-tool.js"));
     acpRuntimeRegistry = await import("../../acp/runtime/registry.js");
   });
   beforeEach(() => {
@@ -510,7 +512,17 @@ describe("visible session placement and authority", () => {
 
   // Builds sessions_spawn through the native tool assembly for a device-placed
   // turn, so its sandbox classification comes from the real placement sandbox.
-  async function spawnFromPlacedParent(policy?: { sandbox: { mode: "all" } }) {
+  async function spawnFromPlacedParent({
+    policy,
+    args = { task: "Run the tests next to the parent" },
+    create = false,
+    toolOptions,
+  }: {
+    policy?: { sandbox: { mode: "all" } };
+    args?: Record<string, unknown>;
+    create?: boolean;
+    toolOptions?: { inheritedToolPolicySource: "sender" };
+  } = {}) {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const parentKey = "agent:main:main";
     const key = "agent:main:dashboard:inherited-child";
@@ -571,19 +583,21 @@ describe("visible session placement and authority", () => {
       ([opts]) => opts?.agentSessionKey === parentKey && !opts.independent,
     )?.[0];
     expect(options?.sandboxed).toBe(true);
-    const tool = createSessionsSpawnTool({
+    const toolOpts = {
       ...options,
+      ...toolOptions,
       callGateway: callGateway as never,
       registerRun: vi.fn(async () => {}),
       countActiveRuns: () => 0,
-    });
+    };
+    const tool = create ? createSessionsCreateTool(toolOpts) : createSessionsSpawnTool(toolOpts);
     const result = await withCloudGateway(() =>
       withPluginRuntimeGatewayRequestScope(
         {
           isWebchatConnect: () => false,
           inheritedChildPlacement: { parentSessionKey: parentKey, place },
         },
-        () => tool.execute("inherited-spawn", { task: "Run the tests next to the parent" }),
+        () => tool.execute("inherited-spawn", args),
       ),
     );
     return { callGateway, place, placement, key, result };
@@ -606,7 +620,7 @@ describe("visible session placement and authority", () => {
 
   it("keeps refusing an inherited child when the placed parent has a sandbox policy", async () => {
     const { callGateway, place, result } = await spawnFromPlacedParent({
-      sandbox: { mode: "all" },
+      policy: { sandbox: { mode: "all" } },
     });
 
     expect(result.details).toMatchObject({
@@ -616,6 +630,44 @@ describe("visible session placement and authority", () => {
     expect(callGateway).not.toHaveBeenCalled();
     expect(place).not.toHaveBeenCalled();
     expect(hoisted.spawnSubagentDirectMock).not.toHaveBeenCalled();
+  });
+
+  it("checks a hidden-only sender against the inherited child's visibility", async () => {
+    const { callGateway, place, result } = await spawnFromPlacedParent({
+      toolOptions: { inheritedToolPolicySource: "sender" },
+    });
+
+    expect(result.details).toMatchObject({
+      status: "forbidden",
+      error: "This sender may only start hidden helpers of the same agent.",
+    });
+    expect(callGateway).not.toHaveBeenCalled();
+    expect(place).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ blind: true }, 'blind=true requires a hidden runtime="subagent" child.'],
+    [
+      { completionTarget: "parent" },
+      'sessions_spawn completionTarget="parent" requires a hidden native subagent run.',
+    ],
+  ])("refuses hidden-only option %j for an inherited visible child", async (option, error) => {
+    const pending = spawnFromPlacedParent({
+      args: { task: "Run the tests next to the parent", ...option },
+    });
+
+    await expect(pending).rejects.toThrow(error);
+  });
+
+  it("keeps sessions_create out of child placement inheritance", async () => {
+    const { callGateway, place, result } = await spawnFromPlacedParent({ create: true, args: {} });
+
+    expect(place).not.toHaveBeenCalled();
+    expect(callGateway.mock.calls.map(([method]) => method)).not.toContain("agent");
+    for (const [, request] of callGateway.mock.calls) {
+      expect(request).not.toMatchObject({ worktree: true });
+    }
+    expect(result.details).not.toHaveProperty("placement");
   });
 
   it.each([

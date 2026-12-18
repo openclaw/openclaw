@@ -240,10 +240,19 @@ export function createSessionsSpawnTool(
         if (params.groupId !== undefined && !collect) {
           throw new ToolInputError('sessions_spawn "groupId" requires collect=true.');
         }
-        if (
-          collect &&
-          (params.thread === true || params.visible === true || params.mode === "session")
-        ) {
+        const runtime = params.runtime === "acp" ? "acp" : "subagent";
+        const expectedParentSessionKey = opts?.agentSessionKey?.trim();
+        if (opts?.expectedParentSessionId && !expectedParentSessionKey) {
+          throw new Error("Exact parent session access requires a session key");
+        }
+        // A placed parent's delegated children run on its exact profile in a managed
+        // worktree, so they are visible; sessions_create keeps its own contract.
+        const inheritedPlacement =
+          runtime === "subagent" && params.placement === undefined && !opts?.independent
+            ? readInheritedChildPlacement(expectedParentSessionKey)
+            : undefined;
+        const visible = params.visible === true || inheritedPlacement !== undefined;
+        if (collect && (params.thread === true || visible || params.mode === "session")) {
           throw new ToolInputError(
             "sessions_spawn collect=true does not support thread, visible, or session mode.",
           );
@@ -277,7 +286,6 @@ export function createSessionsSpawnTool(
         }
         const taskName = taskNameResult.taskName;
         const label = readToolStringParam(params, "label") ?? "";
-        const runtime = params.runtime === "acp" ? "acp" : "subagent";
         if (runtime === "subagent" && opts?.delegatedToolPolicyUnavailable) {
           throw new ToolInputError(
             "This mediated tool surface cannot preserve the active delegated execution grant. Start the helper from a Gateway-side native tool surface.",
@@ -287,7 +295,7 @@ export function createSessionsSpawnTool(
         if (completionTarget !== undefined && completionTarget !== "parent") {
           throw new ToolInputError('sessions_spawn completionTarget must be "parent" or omitted.');
         }
-        if (completionTarget === "parent" && (runtime === "acp" || params.visible === true)) {
+        if (completionTarget === "parent" && (runtime === "acp" || visible)) {
           throw new ToolInputError(
             'sessions_spawn completionTarget="parent" requires a hidden native subagent run.',
           );
@@ -295,7 +303,7 @@ export function createSessionsSpawnTool(
         if (collect && runtime === "acp") {
           throw new ToolInputError('sessions_spawn collect=true supports runtime="subagent" only.');
         }
-        if (params.blind === true && (runtime === "acp" || params.visible === true)) {
+        if (params.blind === true && (runtime === "acp" || visible)) {
           throw new ToolInputError('blind=true requires a hidden runtime="subagent" child.');
         }
         const requestedAgentId = readToolStringParam(params, "agentId");
@@ -303,7 +311,7 @@ export function createSessionsSpawnTool(
           inheritedToolPolicySource: opts?.inheritedToolPolicySource,
           requesterAgentId,
           targetAgentId: requestedAgentId ? normalizeAgentId(requestedAgentId) : undefined,
-          visible: params.visible === true,
+          visible,
         });
         if (requesterPolicyError) {
           return jsonResult({ status: "forbidden", error: requesterPolicyError });
@@ -327,15 +335,6 @@ export function createSessionsSpawnTool(
               ? { ...result, role: requestedAgentId }
               : result,
           );
-        const expectedParentSessionKey = opts?.agentSessionKey?.trim();
-        if (opts?.expectedParentSessionId && !expectedParentSessionKey) {
-          throw new Error("Exact parent session access requires a session key");
-        }
-        // A placed parent's children run on its exact profile in a managed worktree.
-        const inheritedPlacement =
-          runtime === "subagent" && params.placement === undefined
-            ? readInheritedChildPlacement(expectedParentSessionKey)
-            : undefined;
         const visibleParams = inheritedPlacement
           ? { ...params, visible: true, worktree: true }
           : params;
