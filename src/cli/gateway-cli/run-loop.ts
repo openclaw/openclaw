@@ -693,7 +693,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           restartRecovery.waitForCleanup(),
         );
         shutdownStep = "shutdown-admission";
-        eagerLifecycleRuntime.markGatewayDraining(
+        const admissionClosedAtMs = eagerLifecycleRuntime.markGatewayDraining(
           loopCompletion.formatShutdownReason(acceptedRequest),
         );
         eagerLifecycleRuntime.abortActiveCronTaskRuns();
@@ -745,10 +745,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
           ? managedUpdateOwner.updateRunId
           : activeRestartRequest?.restartIntent?.updateRunId;
         if (isRestart && updateRunId) {
-          await eagerLifecycleRuntime.recordUpdateRestartFence(
-            updateRunId,
-            performance.timeOrigin + acceptedRequest.acceptedAtMs,
-          );
+          await eagerLifecycleRuntime.recordUpdateRestartFence(updateRunId, admissionClosedAtMs);
         }
         await runWithProcessCleanupBudget(
           budget.cleanupBudget(shutdownDeadline, HARD_EXIT_WATCHDOG_GRACE_MS),

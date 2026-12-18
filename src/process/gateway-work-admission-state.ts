@@ -46,7 +46,7 @@ export const GATEWAY_WORK_ADMISSION_STATE = resolveGlobalSingleton(
     restartDrainReason: GatewayDrainReason | undefined;
     restartDrainController: AbortController;
     shutdownCleanupController: AbortController;
-    restartSignalPending: boolean;
+    restartAdmissionClosedAtMs: number | undefined;
     restartSignalGeneration: number;
     suspendPhase: GatewaySuspendAdmissionPhase;
     suspendGeneration: number;
@@ -60,7 +60,7 @@ export const GATEWAY_WORK_ADMISSION_STATE = resolveGlobalSingleton(
     restartDrainReason: undefined,
     restartDrainController: new AbortController(),
     shutdownCleanupController: createShutdownCleanupController(),
-    restartSignalPending: false,
+    restartAdmissionClosedAtMs: undefined,
     restartSignalGeneration: 0,
     suspendPhase: "accepting",
     suspendGeneration: 0,

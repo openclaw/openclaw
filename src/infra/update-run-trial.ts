@@ -1,7 +1,11 @@
 import { redactSensitiveText } from "../logging/redact.js";
 import type { Trial } from "../update/store.js";
 import { getUpdateRunAsync } from "./update-run-reader.js";
-import { UPDATE_RESTART_WAIT_STEP, type UpdateRunRecord } from "./update-run-record.js";
+import {
+  UPDATE_RESTART_WAIT_STEP,
+  updateRestartFenceAtMs,
+  type UpdateRunRecord,
+} from "./update-run-record.js";
 import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
@@ -13,7 +17,7 @@ export async function recordUpdateRestartFence(runId: string, fenceAtMs: number)
   await recordUpdateRunStepAsync(runId, {
     step: UPDATE_RESTART_WAIT_STEP,
     status: "completed",
-    endedAtMs: Math.round(fenceAtMs),
+    endedAtMs: fenceAtMs,
   }).catch(() => undefined);
 }
 
@@ -35,19 +39,25 @@ export async function settleTrialHistory(
   const outcome = trial.outcome;
   const succeeded = outcome.status === "succeeded";
   // Older Gateways record no restart fence; fall back to the launcher's measurement.
-  const fenceAtMs = record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP)?.endedAtMs;
+  const activation = record.steps.find((step) => step.step === "activating");
+  const fenceAtMs = updateRestartFenceAtMs(
+    record.steps.find((step) => step.step === UPDATE_RESTART_WAIT_STEP),
+    outcome.at,
+  );
   const downtimeMs =
     typeof outcome.downtimeMs === "number" &&
     Number.isSafeInteger(outcome.downtimeMs) &&
     outcome.downtimeMs >= 0
       ? outcome.downtimeMs
       : undefined;
+  const measuredStart =
+    fenceAtMs ?? (downtimeMs === undefined ? undefined : outcome.at - downtimeMs);
+  const activationBoundary = activation?.endedAtMs ?? activation?.startedAtMs;
   const restartedAtMs =
-    fenceAtMs !== undefined && fenceAtMs <= outcome.at
-      ? fenceAtMs
-      : downtimeMs === undefined
-        ? undefined
-        : outcome.at - downtimeMs;
+    measuredStart === undefined ||
+    (activationBoundary !== undefined && activationBoundary > outcome.at)
+      ? undefined
+      : Math.max(measuredStart, activationBoundary ?? measuredStart);
   await recordUpdateRunPhaseAsync(
     trial.runId,
     "restarting",
@@ -61,7 +71,7 @@ export async function settleTrialHistory(
     },
     { env },
   );
-  if (restartedAtMs !== undefined && fenceAtMs === undefined) {
+  if (restartedAtMs !== undefined && activation?.endedAtMs === undefined) {
     await recordUpdateRunStepAsync(
       trial.runId,
       { step: "activating", status: "completed", endedAtMs: restartedAtMs },

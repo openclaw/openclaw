@@ -396,13 +396,29 @@ it("restarts into the prepared release after the requested delay", async () => {
   prepareUpdate.mockResolvedValueOnce({
     status: "pending",
   } as never);
+  const writes = await import("../../infra/update-run-write.async.js");
+  const recordPhase = writes.recordUpdateRunPhaseAsync;
+  const entered = createDeferred();
+  const release = createDeferred();
+  vi.spyOn(writes, "recordUpdateRunPhaseAsync").mockImplementationOnce(async (...args) => {
+    entered.resolve();
+    await release.promise;
+    return recordPhase(...args);
+  });
   const { payload } = await invoke({ restartDelayMs: 7000 });
+  await entered.promise;
+  const scheduledDuringWrite = scheduleGatewayRestart.mock.calls.length;
+  release.resolve();
   expect(payload).toMatchObject({ ok: true });
   await vi.waitFor(() =>
     expect(scheduleGatewayRestart).toHaveBeenCalledWith(
       expect.objectContaining({ reason: "update.run", updateRunId: payload.runId, delayMs: 7000 }),
     ),
   );
+  await vi.waitFor(async () =>
+    expect((await getUpdateRunAsync(payload.runId))?.phase).toBe("restarting"),
+  );
+  expect(scheduledDuringWrite).toBe(0);
 });
 
 it.each(["git", "package"] as const)(

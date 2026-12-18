@@ -3,6 +3,7 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   GatewayProtocolRequestError,
@@ -714,6 +715,46 @@ it("leaves an unmeasured restart start unknown", async () => {
   expect(restarting?.endedAtMs).toBe(at);
   expect(restarting?.startedAtMs).toBeUndefined();
 });
+
+it.each([
+  { waitStart: 0, fence: -2_187, restart: 2_000, downtime: 3_000 },
+  { waitStart: -200, fence: -100, restart: 0, downtime: 5_100 },
+])(
+  "recovers a wait starting at $waitStart with fence $fence relative to activation end",
+  async ({ waitStart, fence, restart, downtime }) => {
+    await useState("openclaw-trial-");
+    openOpenClawStateDatabase({ env: process.env });
+    const run = await writes.createUpdateRunAsync({ trigger: "cli" });
+    await writes.recordUpdateRunPhaseAsync(run.runId, "activating");
+    const restarting = await writes.recordUpdateRunPhaseAsync(run.runId, "restarting");
+    const activationEnd = expectDefined(
+      restarting.steps.find((step) => step.step === "activating")?.endedAtMs,
+      "activation end",
+    );
+    await writes.recordUpdateRunStepAsync(run.runId, {
+      step: "waiting-for-active-work",
+      status: "completed",
+      startedAtMs: activationEnd + waitStart,
+      endedAtMs: activationEnd + fence,
+    });
+    const at = activationEnd + 5_000;
+    const settled = await settleTrialHistory({
+      ...trialFor(run.runId, "committed"),
+      outcome: { status: "succeeded", downtimeMs: 3_000, at },
+    });
+    expect(settled?.steps.find((step) => step.step === "activating")?.endedAtMs).toBe(
+      activationEnd,
+    );
+    expect(settled?.steps.find((step) => step.step === "restarting")).toMatchObject({
+      startedAtMs: activationEnd + restart,
+      endedAtMs: at,
+    });
+    expect(settled?.downtimeMs).toBe(downtime);
+    expect(settled?.steps.find((step) => step.step === "waiting-for-active-work")?.endedAtMs).toBe(
+      fence < waitStart ? undefined : activationEnd + fence,
+    );
+  },
+);
 
 it("measures restart downtime from the Gateway fence when the launcher reports none", async () => {
   await useState("openclaw-trial-");

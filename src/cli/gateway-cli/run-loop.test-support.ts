@@ -268,11 +268,18 @@ export function registerUpdateRespawnProgressTests(f: UpdateRespawnFixtures) {
         });
         const restartSignal = captureSignal("SIGUSR2");
 
+        const admission = await import("../../process/gateway-work-admission.js");
+        const { recordUpdateRestartFence } = await import("../../infra/update-run-trial.js");
         vi.useFakeTimers();
+        const fenceAtMs = Date.now() + 4_200;
+        vi.setSystemTime(fenceAtMs);
+        expect(admission.beginGatewayRestartSignalAdmission()).not.toBeNull();
+        vi.setSystemTime(fenceAtMs + 2_000);
         restartSignal();
         await advanceWithoutCalls(10_000, runtime.exit, child.kill);
         await vi.advanceTimersByTimeAsync(closeMs + elapsedMs - 10_000);
 
+        expect(recordUpdateRestartFence).toHaveBeenCalledWith(updateRunId, fenceAtMs);
         expect(close).toHaveBeenCalledWith(expect.objectContaining({ updateRunId }));
         expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(0);
         await expect(exited).resolves.toBe(0);

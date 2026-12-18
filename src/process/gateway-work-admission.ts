@@ -230,11 +230,11 @@ function invalidateSuspendAdmission(): void {
 export function rollbackGatewayRestartSignalFence(): boolean {
   if (
     GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined ||
-    !GATEWAY_WORK_ADMISSION_STATE.restartSignalPending
+    GATEWAY_WORK_ADMISSION_STATE.restartAdmissionClosedAtMs === undefined
   ) {
     return false;
   }
-  GATEWAY_WORK_ADMISSION_STATE.restartSignalPending = false;
+  GATEWAY_WORK_ADMISSION_STATE.restartAdmissionClosedAtMs = undefined;
   GATEWAY_WORK_ADMISSION_STATE.restartSignalGeneration += 1;
   resolveSuspendOpenWaiters();
   if (GATEWAY_WORK_ADMISSION_STATE.suspendPhase === "accepting") {
@@ -287,14 +287,14 @@ function notifyGatewaySuspendAdmission(): void {
 }
 
 export function isGatewayRestartDraining(): boolean {
-  return (
-    GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined ||
-    GATEWAY_WORK_ADMISSION_STATE.restartSignalPending
-  );
+  return GATEWAY_WORK_ADMISSION_STATE.restartAdmissionClosedAtMs !== undefined;
 }
 
 export async function waitForGatewayRestartFenceSettlement(): Promise<void> {
-  if (!GATEWAY_WORK_ADMISSION_STATE.restartSignalPending) {
+  if (
+    !isGatewayRestartDraining() ||
+    GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined
+  ) {
     return;
   }
   await new Promise<void>((resolve) => {
@@ -328,14 +328,14 @@ export function isGatewayRestartDrainError(error: unknown): error is GatewayDrai
   }
 }
 
-export function markGatewayRestartDraining(reason: GatewayDrainReason = "restart"): void {
+export function markGatewayRestartDraining(reason: GatewayDrainReason = "restart"): number {
+  const closedAtMs = (GATEWAY_WORK_ADMISSION_STATE.restartAdmissionClosedAtMs ??= Date.now());
   if (GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined) {
     if (reason.startsWith("stop (")) {
       GATEWAY_WORK_ADMISSION_STATE.restartDrainReason = reason;
     }
-    return;
+    return closedAtMs;
   }
-  GATEWAY_WORK_ADMISSION_STATE.restartSignalPending = false;
   GATEWAY_WORK_ADMISSION_STATE.restartSignalGeneration += 1;
   GATEWAY_WORK_ADMISSION_STATE.restartDrainReason = reason;
   GATEWAY_WORK_ADMISSION_STATE.restartDrainController.abort(new GatewayDrainingError());
@@ -344,19 +344,20 @@ export function markGatewayRestartDraining(reason: GatewayDrainReason = "restart
   if (GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting") {
     invalidateSuspendAdmission();
   }
+  return closedAtMs;
 }
 
 export function beginGatewayRestartSignalAdmission(): GatewayRestartSignalAdmissionLease | null {
   if (isGatewayRestartDraining()) {
     return null;
   }
-  GATEWAY_WORK_ADMISSION_STATE.restartSignalPending = true;
+  GATEWAY_WORK_ADMISSION_STATE.restartAdmissionClosedAtMs = Date.now();
   const generation = ++GATEWAY_WORK_ADMISSION_STATE.restartSignalGeneration;
   admissionLog.info("admission closed: restart-signal fence");
   return {
     rollback: () => {
       if (
-        !GATEWAY_WORK_ADMISSION_STATE.restartSignalPending ||
+        GATEWAY_WORK_ADMISSION_STATE.restartAdmissionClosedAtMs === undefined ||
         GATEWAY_WORK_ADMISSION_STATE.restartSignalGeneration !== generation
       ) {
         return false;
@@ -669,10 +670,10 @@ export function resetGatewayWorkAdmission(): void {
   }
   GATEWAY_WORK_ADMISSION_STATE.activeRootWork.clear();
   GATEWAY_WORK_ADMISSION_STATE.restartDrainReason = undefined;
+  GATEWAY_WORK_ADMISSION_STATE.restartAdmissionClosedAtMs = undefined;
   GATEWAY_WORK_ADMISSION_STATE.restartDrainController = new AbortController();
   GATEWAY_WORK_ADMISSION_STATE.shutdownCleanupController.abort();
   GATEWAY_WORK_ADMISSION_STATE.shutdownCleanupController = createShutdownCleanupController();
-  GATEWAY_WORK_ADMISSION_STATE.restartSignalPending = false;
   GATEWAY_WORK_ADMISSION_STATE.restartSignalGeneration += 1;
   if (GATEWAY_WORK_ADMISSION_STATE.suspendPhase !== "accepting") {
     invalidateSuspendAdmission();

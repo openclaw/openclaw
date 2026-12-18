@@ -231,11 +231,14 @@ async function runUpdateInBackground(
     delayMs: normalizeGatewayRestartDelayMs(options.restartDelayMs),
   };
   if (outcome.status === "pending" || (outcome.status === "current" && outcome.pluginsChanged)) {
-    scheduleGatewayRestart(restart);
-    if (outcome.status === "pending") {
-      await recordUpdateRunPhaseAsync(runId, "restarting", {
-        step: { step: UPDATE_RESTART_WAIT_STEP, status: "in_progress", startedAtMs: Date.now() },
-      });
+    try {
+      if (outcome.status === "pending") {
+        await recordUpdateRunPhaseAsync(runId, "restarting", {
+          step: { step: UPDATE_RESTART_WAIT_STEP, status: "in_progress", startedAtMs: Date.now() },
+        });
+      }
+    } finally {
+      scheduleGatewayRestart(restart);
     }
   }
 }
