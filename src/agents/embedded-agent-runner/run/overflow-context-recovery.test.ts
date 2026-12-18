@@ -8,9 +8,15 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { clearBoundaryMaintenance, isEngineCompactionDeclined } from "../../context-pressure.js";
+import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { buildEmbeddedRunnerAssistant } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { makeAttemptResult } from "../run.overflow-compaction.fixture.js";
+import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
+import {
+  restoreCacheTtlToolResultProjections,
+  truncateOversizedToolResultsInMessages,
+} from "../tool-result-truncation.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
 import { readCompactionAccountingRecorder } from "./compaction-accounting-bridge.js";
 import { createEmbeddedRunCompactionRuntime } from "./compaction-runtime.js";
@@ -333,10 +339,25 @@ describe("request body too large (#194854)", () => {
     });
   }
 
-  function newestToolResult(manager: SessionManager) {
+  function savedToolResults(manager: SessionManager) {
     return manager
       .buildSessionContext()
-      .messages.findLast((message) => message.role === "toolResult");
+      .messages.filter((message) => message.role === "toolResult");
+  }
+
+  function sentToolResults(manager: SessionManager) {
+    const projection = createToolResultPromptProjectionState();
+    restoreCacheTtlToolResultProjections(
+      projection,
+      manager[sessionManagerReadToolResultProjectionEntries](),
+    );
+    return truncateOversizedToolResultsInMessages(
+      manager.buildSessionContext().messages,
+      1_000_000,
+      undefined,
+      undefined,
+      projection,
+    ).messages.filter((message) => message.role === "toolResult");
   }
 
   it.each([
@@ -366,15 +387,18 @@ describe("request body too large (#194854)", () => {
         };
 
         const first = await recoverEmbeddedRunOverflow(recovery);
-        const afterFirst = newestToolResult(manager);
+        const sentAfterFirst = sentToolResults(manager).at(-1);
         const second = await recoverEmbeddedRunOverflow(recovery);
 
         expect([first, second]).toEqual([{ action: "retry" }, { action: "none" }]);
-        expect(afterFirst?.content).toEqual([
-          { type: "text", text: "Loaded 7 images" },
-          { type: "text", text: expect.stringContaining("7 images not sent") },
+        expect(sentAfterFirst?.content).toEqual([
+          { type: "text", text: expect.stringContaining("Loaded 7 images") },
         ]);
-        expect(JSON.stringify(afterFirst?.content)).toContain("HTTP 413");
+        expect(JSON.stringify(sentAfterFirst?.content)).toContain("7 images not sent");
+        expect(JSON.stringify(sentAfterFirst?.content)).toContain("HTTP 413");
+        const saved = savedToolResults(manager).at(-1);
+        expect(saved?.content.filter((block) => block.type === "image")).toHaveLength(7);
+        expect(JSON.stringify(saved)).not.toContain("not sent");
         expect(prepareCompactedTranscriptRetry).toHaveBeenCalledOnce();
         expect(compact).not.toHaveBeenCalled();
         expect(beforeRecoveryCompaction).not.toHaveBeenCalled();
@@ -395,11 +419,10 @@ describe("request body too large (#194854)", () => {
           requestModel: visionModel,
         }),
       ).resolves.toEqual({ action: "retry" });
-      const results = manager
-        .buildSessionContext()
-        .messages.filter((message) => message.role === "toolResult");
-      expect(JSON.stringify(results)).not.toContain('"type":"image"');
-      expect(JSON.stringify(results[0])).toContain("2 images not sent");
+      const sent = sentToolResults(manager);
+      expect(JSON.stringify(sent)).not.toContain('"type":"image"');
+      expect(JSON.stringify(sent[0])).toContain("2 images not sent");
+      expect(JSON.stringify(savedToolResults(manager)[0])).toContain('"type":"image"');
     });
   });
 
@@ -424,7 +447,7 @@ describe("request body too large (#194854)", () => {
             requestModel: visionModel,
           }),
         ).resolves.toEqual({ action: "none" });
-        expect(JSON.stringify(newestToolResult(manager))).toContain('"type":"image"');
+        expect(JSON.stringify(sentToolResults(manager)[0])).toContain('"type":"image"');
       });
     },
   );
@@ -441,7 +464,7 @@ describe("request body too large (#194854)", () => {
           requestModel: { ...visionModel, input: ["text"] },
         }),
       ).resolves.toEqual({ action: "none" });
-      expect(JSON.stringify(newestToolResult(manager))).toContain('"type":"image"');
+      expect(JSON.stringify(sentToolResults(manager)[0])).toContain('"type":"image"');
     });
   });
 

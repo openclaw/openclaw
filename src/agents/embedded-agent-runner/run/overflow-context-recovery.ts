@@ -2,7 +2,6 @@ import { isContextOverflow } from "@openclaw/ai/internal/runtime";
 import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { publishTranscriptUpdate } from "../../../config/sessions/session-accessor.js";
 import type {
   ContextEngineRuntimeContext,
   ContextEngineRuntimeSettings,
@@ -33,7 +32,8 @@ import {
   readRecordedModelServingContextLimit,
 } from "../../model-serving-context.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
-import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
+import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { log } from "../logger.js";
@@ -41,7 +41,12 @@ import {
   getProviderPromptState,
   markLastProviderPromptContextRejected,
 } from "../provider-prompt-state.js";
-import { rewriteTranscriptEntriesInSessionManager } from "../transcript-rewrite.js";
+import {
+  persistToolResultProjections,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
+import { getToolResultProjectionKeys, hashToolResultText } from "../tool-result-projection-key.js";
+import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import {
   compactEmbeddedRunForRecovery,
@@ -432,56 +437,64 @@ async function recoverRequestTooLarge(
     return false;
   }
   input.assertRecoveryActive();
-  const { sessionManager, withSessionManagerRewriteLock } = await input.prepareRecoverySession();
+  const { sessionManager } = await input.prepareRecoverySession();
   if (!sessionManager) {
     return false;
   }
-  const rewritten = await withSessionManagerRewriteLock(async () => {
-    const branch = sessionManager.getBranch();
-    const turnStart = branch.findLastIndex(
-      (item) =>
-        item.type === "message" &&
-        (item.message.role === "user" ||
-          (item.message.role === "assistant" && item.message.stopReason !== "error")),
-    );
-    let images = 0;
-    const replacements = branch.slice(turnStart + 1).flatMap((entry) => {
-      if (entry.type !== "message" || entry.message.role !== "toolResult") {
-        return [];
-      }
-      const kept = entry.message.content.filter((block) => block.type !== "image");
-      const dropped = entry.message.content.length - kept.length;
-      images += dropped;
-      return dropped === 0
-        ? []
-        : [{ entryId: entry.id, message: { ...entry.message, content: kept } }];
-    });
-    if (turnStart < 0 || replacements.length === 0) {
-      return false;
+  const branch = sessionManager.getBranch();
+  const messages = branch.flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+  const turnStart = messages.findLastIndex(
+    (message) =>
+      message.role === "user" || (message.role === "assistant" && message.stopReason !== "error"),
+  );
+  using lease = retainEmbeddedSessionPromptState(input.getActiveSession().id);
+  const projection = lease.state.toolResults;
+  restoreCacheTtlToolResultProjections(
+    projection,
+    sessionManager[sessionManagerReadToolResultProjectionEntries](),
+  );
+  const keys = getToolResultProjectionKeys(messages, projection);
+  const batch = messages.flatMap((message, index) => {
+    const key = keys[index];
+    if (index <= turnStart || !key || message.role !== "toolResult") {
+      return [];
     }
+    const images = message.content.filter((block) => block.type === "image").length;
+    return images > 0 ? [{ key, message, images }] : [];
+  });
+  const images = batch.reduce((sum, item) => sum + item.images, 0);
+  const projected = turnStart >= 0 && images > 0;
+  if (projected) {
     const note =
       `[${images} image${images === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
       `(HTTP 413). View fewer images per call or smaller crops.]`;
-    for (const { message } of replacements) {
-      message.content.push({ type: "text", text: note });
+    for (const { key, message } of batch) {
+      projection.replacements.set(key, {
+        cacheTtl: "hard",
+        content: [
+          ...message.content.filter((block) => block.type === "text"),
+          { type: "text", text: note },
+        ],
+      });
+      projection.frozen.add(key);
+      if (!projection.sourceHashByKey.has(key)) {
+        projection.sourceHashByKey.set(key, hashToolResultText(message));
+      }
     }
-    const result = await withSessionManagerWrite(sessionManager, () =>
-      rewriteTranscriptEntriesInSessionManager({ sessionManager, replacements }),
+    await withSessionManagerAppend(sessionManager, () =>
+      persistToolResultProjections(projection, (customType, data) =>
+        sessionManager.appendCustomEntryAsync(customType, data),
+      ),
     );
-    return result.changed;
-  });
-  input.assertRecoveryActive();
-  const target = sessionManager.getSessionTarget();
-  if (rewritten && target) {
-    await publishTranscriptUpdate(target);
   }
+  input.assertRecoveryActive();
   log.warn(
     `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); ` +
-      (rewritten
-        ? "replaced the rejected tool batch's images with a note and continuing once"
+      (projected
+        ? "omitting the rejected tool batch's images from the prompt and continuing once"
         : "no tool-result images to drop; not retrying"),
   );
-  return rewritten;
+  return projected;
 }
 
 function readProviderOverflowError(input: EmbeddedRunOverflowRecoveryInput): string | undefined {
