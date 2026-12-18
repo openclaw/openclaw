@@ -75,6 +75,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
     hash?: string;
     failure?: string;
   } | null = null;
+  const readIntent = () => intent;
   let blocked: "paths" | null = null;
   const deferredWrite = configServerTransport(
     async () => ({
@@ -217,7 +218,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
   await waitForSolid(() => expect(intent?.hash).toBe("deferred"));
   await waitText(element, "Switching to Knowledge");
   expect(run).not.toHaveBeenCalled();
-  expect(intent?.failure).toBeUndefined();
+  expect(readIntent()?.failure).toBeUndefined();
   expect(patches).toHaveLength(2);
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
   context.runtimeConfig.state.configSnapshot = {
