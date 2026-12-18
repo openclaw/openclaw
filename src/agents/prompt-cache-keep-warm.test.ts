@@ -1387,143 +1387,81 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  const slotDefaults = { promptTokens: 160_000, pings: 2 };
   it.each([
     {
       name: "a replacement transcript while an append is pending",
       pending: "session",
-      promptTokens: 160_000,
       pings: 1,
       slot: "ping",
     },
-    {
-      name: "a replacement store while an append is pending",
-      pending: "store",
-      promptTokens: 160_000,
-      pings: 2,
-      slot: "summary",
-    },
+    { name: "a replacement store while an append is pending", pending: "store", slot: "summary" },
     {
       name: "the pending transcript through a store alias",
       pending: "alias",
       idleOff: true,
-      promptTokens: 160_000,
-      pings: 2,
       slot: "none",
     },
     ...(["prepared", "pending"] as const).map((firstSlot) => ({
       name: `two physical stores when the first summary is ${firstSlot}`,
       firstSlot,
-      promptTokens: 160_000,
-      pings: 2,
       slot: "summary" as const,
     })),
-    {
-      name: "a generator retired by keep-warm opt-out",
-      optOut: true,
-      promptTokens: 160_000,
-      pings: 2,
-      slot: "summary",
-    },
+    { name: "a generator retired by keep-warm opt-out", optOut: true, slot: "summary" },
     {
       name: "multiple session rotations with an unresolved append",
       rotate: true,
-      promptTokens: 160_000,
-      pings: 2,
       slot: "summary",
     },
     ...(["database", "locator"] as const).map((receipt) => ({
       name: `a cold foreground alias after a ${receipt} receipt`,
       receipt,
-      promptTokens: 160_000,
-      pings: 2,
       slot: "summary" as const,
     })),
     {
       name: "a cold foreground alias after synchronous retarget",
       receipt: "database",
       sync: true,
-      promptTokens: 160_000,
-      pings: 2,
       slot: "summary",
     },
-    {
-      name: "a large session after two pings",
-      promptTokens: 160_000,
-      pings: 2,
-      slot: "summary",
-      persists: true,
-    },
+    { name: "a large session after two pings", slot: "summary", persists: true },
     // The switch turn's runner opens the session by its logical store locator.
     {
       name: "a large session whose switch turn opens it by its store locator",
-      promptTokens: 160_000,
-      pings: 2,
       slot: "summary",
       switchByLocator: true,
     },
-    {
-      name: "a large automation session",
-      promptTokens: 160_000,
-      pings: 2,
-      automation: true,
-      slot: "summary",
-    },
-    {
-      name: "a large session during its first pings",
-      promptTokens: 160_000,
-      pings: 1,
-      slot: "ping",
-    },
-    { name: "a smaller session", promptTokens: 100_000, pings: 2, slot: "ping" },
+    { name: "a large automation session", automation: true, slot: "summary" },
+    { name: "a large session during its first pings", pings: 1, slot: "ping" },
+    { name: "a smaller session", promptTokens: 100_000, slot: "ping" },
     {
       name: "a smaller automation session",
       promptTokens: 100_000,
-      pings: 2,
       automation: true,
       slot: "none",
     },
     ...[true, false].map((idle) => ({
       name: `explicit compaction with idle ${idle ? "on" : "off"}`,
-      promptTokens: 160_000,
-      pings: 2,
       explicitCompaction: { enabled: true, idle },
       slot: idle ? ("summary" as const) : ("ping" as const),
     })),
-    { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
-    {
-      name: "a direct chat with a native memory provider",
-      promptTokens: 160_000,
-      pings: 2,
-      nativeMemory: true,
-      slot: "ping",
-    },
+    { name: "compaction off", compactionOff: true, slot: "ping" },
+    { name: "a direct chat with a native memory provider", nativeMemory: true, slot: "ping" },
     {
       name: "a group chat with a native memory provider",
-      promptTokens: 160_000,
-      pings: 2,
       nativeMemory: true,
       group: true,
       slot: "summary",
     },
-    {
-      name: "idle compaction off",
-      promptTokens: 160_000,
-      pings: 2,
-      idleOff: true,
-      slot: "ping",
-    },
+    { name: "idle compaction off", idleOff: true, slot: "ping" },
     {
       name: "an automation session with idle compaction off",
-      promptTokens: 160_000,
-      pings: 2,
       automation: true,
       idleOff: true,
       slot: "none",
     },
     {
       name: "a summary held before idle compaction was turned off",
-      promptTokens: 160_000,
-      pings: 2,
       idleOff: true,
       heldBefore: true,
       slot: "ping",
@@ -1532,8 +1470,6 @@ describe("keep-warm eligibility", () => {
     // this route takes its own summary slot.
     {
       name: "a large session switched away from its held summary's model",
-      promptTokens: 160_000,
-      pings: 2,
       heldOther: true,
       retiresHeld: true,
       slot: "summary",
@@ -1541,8 +1477,6 @@ describe("keep-warm eligibility", () => {
     // Its own summary would replace the one the switch view reads, so it waits.
     {
       name: "a large session whose switch view reads another model's held summary",
-      promptTokens: 160_000,
-      pings: 2,
       heldOther: true,
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
@@ -1550,8 +1484,6 @@ describe("keep-warm eligibility", () => {
     // Another model's large answer makes this route's next request a switch view, so it pings.
     {
       name: "a large session another model answered earlier, beyond the switch cap",
-      promptTokens: 160_000,
-      pings: 2,
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       slot: "ping",
     },
@@ -1559,15 +1491,11 @@ describe("keep-warm eligibility", () => {
     // earlier turns the window left out, so the session pings instead.
     {
       name: "a large group session whose history window leaves out earlier turns",
-      promptTokens: 160_000,
-      pings: 2,
       historyLimit: 1,
       slot: "ping",
     },
     {
       name: "a large group session whose history window covers its history",
-      promptTokens: 160_000,
-      pings: 2,
       historyLimit: 50,
       slot: "summary",
     },
@@ -1575,25 +1503,15 @@ describe("keep-warm eligibility", () => {
     // model's answer that the summary's cut would replace.
     {
       name: "a large DM whose per-peer history window excludes another model's answer",
-      promptTokens: 160_000,
-      pings: 2,
       firstAnswer: { provider: "anthropic", bytes: 200_000 },
       routePeer: "direct:peer",
       slot: "ping",
     },
     // The final transcript byte cut leaves out earlier messages the summary would replace.
-    {
-      name: "byte limit below a large session's history",
-      promptTokens: 160_000,
-      pings: 2,
-      maxBytes: 4_000,
-      slot: "ping",
-    },
+    { name: "byte limit below a large session's history", maxBytes: 4_000, slot: "ping" },
     // A warm return replays the whole history, so the idle summary stays eligible.
     {
       name: "a large session that returned warm from another model",
-      promptTokens: 160_000,
-      pings: 2,
       middleProvider: "anthropic",
       slot: "summary",
     },
@@ -1601,8 +1519,6 @@ describe("keep-warm eligibility", () => {
     // limit and the idle summary stays eligible.
     {
       name: "a session that returned warm from another model, past its pre-switch reasoning",
-      promptTokens: 160_000,
-      pings: 2,
       middleProvider: "anthropic",
       signedReasoning: 200_000,
       maxBytes: 100_000,
@@ -1612,16 +1528,12 @@ describe("keep-warm eligibility", () => {
     // refuses on the full source and the slot pings instead.
     {
       name: "a large session another model answered before the planning window",
-      promptTokens: 160_000,
-      pings: 2,
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
     // The full source refuses the summary, and the copied chat still gets no ping.
     {
       name: "a copied chat another model answered before the planning window",
-      promptTokens: 160_000,
-      pings: 2,
       copiedFork: true,
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "none",
@@ -1631,75 +1543,25 @@ describe("keep-warm eligibility", () => {
     {
       name: "a session a fallback answered while its held summary's model stays selected",
       promptTokens: 100_000,
-      pings: 2,
       heldOther: true,
       fallbackAnswered: true,
       slot: "none",
     },
     {
       name: "inputs appended through a store alias during generation and validation",
-      promptTokens: 160_000,
-      pings: 2,
       append: true,
       slot: "summary",
     },
-    {
-      name: "a validated summary on a cache miss",
-      promptTokens: 160_000,
-      pings: 2,
-      cacheMiss: true,
-      slot: "summary",
-    },
-    {
-      name: "a rewrite during generation",
-      promptTokens: 160_000,
-      pings: 2,
-      rewrite: true,
-      slot: "summary",
-    },
-    {
-      name: "a cancellation during generation",
-      promptTokens: 160_000,
-      pings: 2,
-      cancel: true,
-      slot: "summary",
-    },
-    {
-      name: "a checked summary without usage",
-      promptTokens: 160_000,
-      pings: 2,
-      noUsage: true,
-      slot: "summary",
-    },
-    {
-      name: "a regenerated summary hits after a miss",
-      promptTokens: 160_000,
-      pings: 2,
-      retryHit: true,
-      slot: "summary",
-    },
-    {
-      name: "a regenerated summary misses after a hit",
-      promptTokens: 160_000,
-      pings: 2,
-      retryHit: false,
-      slot: "summary",
-    },
-    {
-      name: "a summary queued past expiry",
-      promptTokens: 160_000,
-      pings: 2,
-      late: "queued",
-      slot: "summary",
-    },
-    {
-      name: "a summary still generating at expiry",
-      promptTokens: 160_000,
-      pings: 2,
-      late: "generating",
-      slot: "summary",
-    },
-  ] as const)("gives $name its slot: $slot", async (row) => {
+    { name: "a validated summary on a cache miss", cacheMiss: true, slot: "summary" },
+    { name: "a rewrite during generation", rewrite: true, slot: "summary" },
+    { name: "a cancellation during generation", cancel: true, slot: "summary" },
+    { name: "a checked summary without usage", noUsage: true, slot: "summary" },
+    { name: "a regenerated summary hits after a miss", retryHit: true, slot: "summary" },
+    { name: "a regenerated summary misses after a hit", retryHit: false, slot: "summary" },
+    { name: "a summary queued past expiry", late: "queued", slot: "summary" },
+    { name: "a summary still generating at expiry", late: "generating", slot: "summary" },
+  ] as const)("gives $name its slot: $slot", async (scenario) => {
+    const row = { ...slotDefaults, ...scenario };
     await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
