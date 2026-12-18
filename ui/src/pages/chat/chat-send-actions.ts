@@ -42,7 +42,10 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
-import { chatOfflineQueueStorageError } from "./chat-send-support.ts";
+import {
+  chatOfflineQueueStorageError,
+  formatChatQueueAdmissionError,
+} from "./chat-send-support.ts";
 import {
   isQueuedMessageBeingEdited,
   QUEUED_MESSAGE_RETRY_CONFLICT_ERROR,
@@ -281,8 +284,10 @@ export async function retryQueuedChatMessage(
       ...captureChatOutboxAdmission(host, located.scope.sessionKey, located.scope.agentId),
       scope: located.scope,
     };
-    if (chatOutboxOwner(host).admit(host, admission, item) !== "admitted") {
+    const result = chatOutboxOwner(host).admit(host, admission, item);
+    if (result !== "admitted") {
       if (
+        result !== "unverified" &&
         wasVolatile &&
         !item.localCommandName &&
         item.sendRunId &&
@@ -306,7 +311,7 @@ export async function retryQueuedChatMessage(
         });
         return;
       }
-      setChatError(host, chatOfflineQueueStorageError());
+      setChatError(host, formatChatQueueAdmissionError(result, false));
       return;
     }
   }

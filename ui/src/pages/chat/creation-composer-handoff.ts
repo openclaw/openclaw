@@ -171,14 +171,18 @@ async function performCreatedComposerAdmission(
       const prepared = { ...item, ...payload.update };
       const result = owner.admit(host, captured, prepared);
       if (result !== "admitted") {
-        retireOutboxPayload(prepared);
         failure = formatChatQueueAdmissionError(result, false);
-        owner.change(
-          host,
-          item.id,
-          (entry) => ({ ...entry, attachmentPayload: undefined, sendError: failure }),
-          true,
-        );
+        if (result === "unverified") {
+          owner.change(host, item.id, (entry) => ({ ...entry, sendError: failure }));
+        } else {
+          retireOutboxPayload(prepared);
+          owner.change(
+            host,
+            item.id,
+            (entry) => ({ ...entry, attachmentPayload: undefined, sendError: failure }),
+            true,
+          );
+        }
       } else {
         admitted.push(item.id);
       }

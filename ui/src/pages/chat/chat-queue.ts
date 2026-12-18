@@ -63,7 +63,8 @@ export function keepVolatileQueuedMessage(
   options: { retryable?: boolean } = {},
 ): ChatQueueItem {
   const scope = resolveStoredUiConversationIdentity(host, sessionKey, agentId ?? item.agentId);
-  return chatOutboxOwner(host).keep(host, scope, item, options.retryable);
+  const owner = chatOutboxOwner(host);
+  return options.retryable ? owner.keep(host, scope, item, true) : owner.stage(host, scope, item);
 }
 
 export function enqueueChatMessage(

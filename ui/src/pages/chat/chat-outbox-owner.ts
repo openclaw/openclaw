@@ -120,6 +120,7 @@ class ChatOutboxGatewayOwner {
   private readonly panes = new Set<Host>();
   private readonly live = new Map<string, Map<string, LiveProjection>>();
   private readonly volatile = new Map<string, VolatileInput>();
+  private readonly staged = new WeakMap<ChatQueueItem, { active: boolean }>();
   private readonly hydrating = new Set<string>();
   private unsubscribe: (() => void) | null = null;
   readonly reloadRecovery = protectChatOutboxFromReload({
@@ -199,9 +200,12 @@ class ChatOutboxGatewayOwner {
   private locateResult(host: Host, id: string) {
     const result = listStoredChatOutboxesResult(host);
     if (result.status === "unavailable") {
-      // Explicit volatile custody can still change during a storage outage; a local
-      // projection alone cannot prove that no durable copy needs updating.
-      return this.volatile.has(id) ? this.locateFromOutbox(host, id) : ("storage-failed" as const);
+      const local = this.locateFromOutbox(host, id);
+      // Only explicit volatile or uncommitted staged custody can change without
+      // reading storage. A projected durable row is not evidence of absence.
+      return local && (this.volatile.has(id) || this.staged.get(local.item)?.active)
+        ? local
+        : ("storage-failed" as const);
     }
     return this.locateFromOutbox(
       host,
@@ -246,6 +250,8 @@ class ChatOutboxGatewayOwner {
     }
   }
   private observeDurable(id: string): void {
+    const volatile = this.volatile.get(id);
+    if (volatile) this.replaceStage(volatile.item);
     this.admissions.release(id);
     if (this.volatile.delete(id)) {
       for (const [pane, projection] of this.hosts) {
@@ -263,9 +269,11 @@ class ChatOutboxGatewayOwner {
     const state = this.state(host);
     const local = state.byScope.get(key)?.queue ?? [];
     const visible = durable.map((item) => {
+      const pending = local.find((entry) => entry.id === item.id);
+      const stage = pending && this.staged.get(pending);
+      if (stage) stage.active = false;
       state.durableSeen.add(item.id);
       this.observeDurable(item.id);
-      const pending = local.find((entry) => entry.id === item.id);
       const live = this.readLive(key, item.id, item)?.item;
       return pending?.pendingRunId || pending?.sendState === "waiting-model"
         ? pending
@@ -416,6 +424,12 @@ class ChatOutboxGatewayOwner {
   private reconcile(host: Host, state: HostProjection): void {
     const outboxes = listOutboxes(host);
     const durableIds = new Set(outboxes.flatMap((outbox) => outbox.queue.map((item) => item.id)));
+    for (const { queue } of state.byScope.values()) {
+      for (const item of queue) {
+        const stage = this.staged.get(item);
+        if (stage && durableIds.has(item.id)) stage.active = false;
+      }
+    }
     reconcileChatOutboxProjection(state, durableIds, (id) => this.observeDurable(id));
   }
   retirePendingRun(host: Host, runId: string): ChatQueueItem[] {
@@ -431,6 +445,24 @@ class ChatOutboxGatewayOwner {
     }
     this.syncHost(host);
     return removed;
+  }
+  stage(host: Host, scope: Scope, item: ChatQueueItem): ChatQueueItem {
+    const state = this.state(host);
+    const local = locateLocalOutboxItem(state, item.id);
+    const stage = this.staged.get(item) ??
+      (local && this.staged.get(local.queue[local.index]!)) ?? {
+        active: !state.durableSeen.has(item.id),
+      };
+    // Mark before publishing the projection so synchronous observers see its
+    // real custody. Weak tokens follow copies without retaining finished input.
+    this.staged.set(item, stage);
+    return this.keep(host, scope, item);
+  }
+  private replaceStage(previous: ChatQueueItem, next?: ChatQueueItem): void {
+    const stage = this.staged.get(previous);
+    if (!stage) return;
+    if (next) this.staged.set(next, stage);
+    else stage.active = false;
   }
   keep(
     host: Host,
@@ -453,6 +485,10 @@ class ChatOutboxGatewayOwner {
       ),
     ];
     const positioned = positionChatOutboxItem(host, scope, item, retained);
+    const stage =
+      this.staged.get(item) ??
+      this.staged.get(retained.find((entry) => entry.id === item.id) ?? item);
+    if (stage) this.staged.set(positioned, stage);
     if (!outboxPayloadMatchesOwner(host, positioned)) {
       return positioned;
     }
@@ -486,8 +522,10 @@ class ChatOutboxGatewayOwner {
       const current = volatile.item;
       if (update) {
         volatile.item = update(current);
+        this.replaceStage(current, volatile.item);
         volatile.owner = host;
       } else {
+        this.replaceStage(current);
         this.volatile.delete(id);
       }
       this.publishAttention();
@@ -504,6 +542,7 @@ class ChatOutboxGatewayOwner {
     const current = match.queue[match.index]!;
     if (update) {
       const next = update(current);
+      this.replaceStage(current, next);
       if (retryable) {
         return this.keep(host, match.scope, next, true);
       }
@@ -516,6 +555,7 @@ class ChatOutboxGatewayOwner {
       state.durableSeen.add(id);
       match.queue[match.index] = projectChatOutboxItem(stored, current);
     } else {
+      this.replaceStage(current);
       match.queue.splice(match.index, 1);
     }
     this.syncHost(host);
@@ -638,7 +678,24 @@ class ChatOutboxGatewayOwner {
       return "storage-failed";
     }
     const positioned = this.keep(host, captured.scope, item);
-    const result = admitStoredChatComposerQueueItemResult(host, captured, positioned, replaces);
+    const result = admitStoredChatComposerQueueItemResult(
+      host,
+      captured,
+      positioned,
+      replaces,
+      () => {
+        // All copies share this token. A committed or observed durable row revokes
+        // rollback even when readback fails or the caller still holds an older copy.
+        const stage = this.staged.get(positioned);
+        if (stage) stage.active = false;
+      },
+    );
+    if (result === "unverified") {
+      // A durable copy may exist. Keep its projection without granting the
+      // memory-only retry path that was valid before the admission attempt.
+      this.volatile.delete(item.id);
+      this.keep(host, captured.scope, positioned);
+    }
     if (result === "admitted") {
       this.observeDurable(item.id);
       if (item.sendState !== "waiting-model") {

@@ -118,13 +118,19 @@ function queueItemsEqual(
   );
 }
 
-export type ChatQueueAdmissionResult = "admitted" | "source-changed" | "full" | "storage-failed";
+export type ChatQueueAdmissionResult =
+  | "admitted"
+  | "source-changed"
+  | "full"
+  | "storage-failed"
+  | "unverified";
 
 export function admitStoredChatComposerQueueItemResult(
   state: ChatComposerScope,
   captured: ReturnType<typeof captureChatOutboxAdmission>,
   item: ChatQueueItem,
   replaces?: StoredChatQueueReplacement,
+  onDurable?: () => void,
 ): ChatQueueAdmissionResult {
   const storage = getSafeSessionStorage();
   if (
@@ -135,6 +141,13 @@ export function admitStoredChatComposerQueueItemResult(
   ) {
     return "storage-failed";
   }
+  // Once bytes have a durable owner, failed readback cannot grant a memory-only
+  // admission with a second delivery identity.
+  let durable = false;
+  const observedDurable = () => {
+    durable = true;
+    onDurable?.();
+  };
   try {
     const target = storageTargetForComposer(state);
     const store = readStore(storage, target);
@@ -162,8 +175,9 @@ export function admitStoredChatComposerQueueItemResult(
     const queue = storedQueue.filter((entry) => entry.id !== replaces?.id);
     const existing = queue.find((entry) => entry.id === serialized.id);
     if (existing) {
+      observedDurable();
       if (!queueItemsEqual(existing, serialized, scope)) {
-        return "storage-failed";
+        return "unverified";
       }
       if (migrated) {
         writeStore(storage, target, store);
@@ -181,15 +195,15 @@ export function admitStoredChatComposerQueueItemResult(
     if (captured.awaitingDefaults) {
       store.sessions[storeSessionKey]!.awaitingDefaults = true;
     }
-    writeStore(storage, target, store);
+    writeStore(storage, target, store, { afterCommit: observedDurable });
     const persisted = readStore(storage, target).sessions[storeSessionKey]?.queue?.find(
       (entry) => entry.id === serialized.id,
     );
     const admitted = Boolean(persisted && queueItemsEqual(persisted, serialized, scope));
     notifyStoredChatOutboxChanges();
-    return admitted ? "admitted" : "storage-failed";
+    return admitted ? "admitted" : "unverified";
   } catch {
-    return "storage-failed";
+    return durable ? "unverified" : "storage-failed";
   }
 }
 

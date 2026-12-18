@@ -58,7 +58,10 @@ import {
   patchChatSessionSettings,
 } from "./chat-settings-patches.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
-import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
+import {
+  admitStoredChatComposerQueueItemResult,
+  updateStoredChatComposerQueueItems,
+} from "./composer-queue-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
@@ -1897,3 +1900,67 @@ it("settles a consumed memory-only retry while durable storage is unreadable", a
     get.mockRestore();
   }
 });
+
+it.each(["unwritten", "unverified", "already-durable"] as const)(
+  "allows staged rollback only before durable custody exists (%s)",
+  (mode) => {
+    const host = makeChatHost({ sessionKey: "agent:main:main", requestHandlers: {} });
+    const owner = chatOutboxOwner(host);
+    const admission = captureChatOutboxAdmission(host, host.sessionKey);
+    const staged = keepVolatileQueuedMessage(host, host.sessionKey, {
+      id: `stage-${mode}`,
+      text: "Staged input",
+      createdAt: 1,
+      sendState: "held",
+    });
+    if (mode === "already-durable") {
+      expect(admitStoredChatComposerQueueItemResult(host, admission, staged)).toBe("admitted");
+    }
+    const key = storageTargetForComposer(host).key;
+    const originalGet = sessionStorage.getItem.bind(sessionStorage);
+    const originalSet = sessionStorage.setItem.bind(sessionStorage);
+    let readUnavailable = false;
+    const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+      if (target === key && readUnavailable) throw new Error("Storage unavailable");
+      return originalGet(target);
+    });
+    const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+      if (target === key && mode === "unwritten") throw new Error("Storage unavailable");
+      originalSet(target, value);
+      if (target === key && mode === "unverified") readUnavailable = true;
+    });
+    try {
+      expect(owner.admit(host, admission, staged)).toBe(
+        mode === "already-durable"
+          ? "admitted"
+          : mode === "unverified"
+            ? "unverified"
+            : "storage-failed",
+      );
+      readUnavailable = true;
+      // Reusing the caller's older object cannot revive a revoked staging token.
+      keepVolatileQueuedMessage(host, host.sessionKey, staged);
+      if (mode === "unwritten") {
+        expect(
+          owner.update(host, [
+            { id: staged.id, update: (item) => ({ ...item, text: "Updated staged input" }) },
+          ]),
+        ).not.toBeNull();
+      }
+      const persisted = vi.fn();
+      const removed = owner.remove(host, staged.id, { onPersistence: persisted });
+      if (mode === "unwritten") {
+        expect(removed).toMatchObject({ id: staged.id, text: "Updated staged input" });
+      } else {
+        expect(removed).toBeNull();
+        expect(persisted).toHaveBeenCalledExactlyOnceWith("failed");
+      }
+      readUnavailable = false;
+      const durable = listStoredChatOutboxes(host).flatMap((outbox) => outbox.queue);
+      expect(durable.some((item) => item.id === staged.id)).toBe(mode !== "unwritten");
+    } finally {
+      reader.mockRestore();
+      writer.mockRestore();
+    }
+  },
+);

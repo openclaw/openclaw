@@ -60,6 +60,9 @@ export function formatChatQueueAdmissionError(
   result: Exclude<ChatQueueAdmissionResult, "admitted">,
   editing: boolean,
 ): string {
+  if (result === "unverified") {
+    return t("chat.queue.admissionUnverified");
+  }
   if (result === "source-changed") {
     return t("chat.queue.editSourceChanged");
   }

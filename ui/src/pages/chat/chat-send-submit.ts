@@ -401,16 +401,17 @@ export async function handleSendChat(
           }
           queued.supersededFailureRunId = supersededFailureRunId;
           queued.sendState = reconnectSafeQueuedSendState(host);
-          if (chatOutboxOwner(host).admit(host, admission, queued) !== "admitted") {
-            chatOutboxOwner(host).remove(host, queued.id);
-            if (fromComposer) {
+          const result = chatOutboxOwner(host).admit(host, admission, queued);
+          if (result !== "admitted") {
+            if (result !== "unverified") chatOutboxOwner(host).remove(host, queued.id);
+            if (fromComposer && result !== "unverified") {
               host.chatMessage = previousDraft;
               host.chatMentions = previousMentions ?? [];
               host.chatReplyTarget = previousReplyTarget;
               host.chatAttachments = attachmentsToSend;
               host.composerDraftChanged?.();
             }
-            setChatError(host, chatOfflineQueueStorageError());
+            setChatError(host, formatChatQueueAdmissionError(result, false));
             return;
           }
           retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
@@ -638,7 +639,7 @@ export async function handleSendChat(
     };
     recordHistory();
 
-    queued = chatOutboxOwner(host).keep(host, admission.scope, queued);
+    queued = chatOutboxOwner(host).stage(host, admission.scope, queued);
     if (!inlineEdit) {
       scheduleChatScroll(host, true, true, { source: "manual" });
     }
@@ -662,19 +663,22 @@ export async function handleSendChat(
         }
       }
     }
-    if (inlineEdit) {
+    if (inlineEdit && admissionResult !== "unverified") {
       retireEditedQueuedMessageSource(host, admittedDurably, queued.attachments, inlineEdit);
     }
     if (
       !admittedDurably &&
-      (queued.attachments?.length ||
+      (admissionResult === "unverified" ||
+        queued.attachments?.length ||
         inlineEdit?.sourceWasDurable ||
         activeQueuedMessageEdit(host) ||
         pendingSettings ||
         !canSendVolatileQueueItem(host, queued, submittedSessionKey))
     ) {
-      retireOutboxPayload(queued);
-      cancelChatDelivery(host, queued, recovery);
+      if (admissionResult !== "unverified") {
+        retireOutboxPayload(queued);
+        cancelChatDelivery(host, queued, recovery);
+      }
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
       return false;
     }

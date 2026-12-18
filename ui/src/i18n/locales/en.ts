@@ -1740,7 +1740,11 @@ const startupEnglish = {
       send: "Send",
       sendMessage: "Send message",
     },
-    queue: {},
+    // First-turn admission can fail before the chat composer catalog loads.
+    queue: {
+      admissionUnverified:
+        "Couldn’t confirm whether this message was saved. Reload and review saved messages before trying again.",
+    },
     goals: {},
     asyncQuestions: {},
     questions: {

@@ -5,6 +5,13 @@ import { useLazyEnglishTest } from "./lazy-english.test-support.ts";
 
 const loadI18n = useLazyEnglishTest();
 
+it("keeps uncertain admission guidance available before chat loads", async () => {
+  const { manager } = await loadI18n();
+  expect(manager.t("chat.queue.admissionUnverified")).toBe(
+    "Couldn’t confirm whether this message was saved. Reload and review saved messages before trying again.",
+  );
+});
+
 it("keeps provider-access recovery copy in startup English", async () => {
   const { manager } = await loadI18n();
 

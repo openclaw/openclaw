@@ -2684,6 +2684,48 @@ describe("handleSendChat", () => {
     expect(requestCalls(request, "chat.send")).toHaveLength(1);
   });
 
+  it("retains a committed but unverified admission without sending from memory", async () => {
+    const storage = createStorageMock();
+    vi.stubGlobal("sessionStorage", storage);
+    const host = makeChatHost({
+      chatMessage: "Keep the unverified admission",
+      requestHandlers: {
+        "chat.send": () => {
+          throw new Error("Unexpected dispatch");
+        },
+      },
+    });
+    const key = storageTargetForComposer(host).key;
+    const originalGet = storage.getItem.bind(storage);
+    const originalSet = storage.setItem.bind(storage);
+    let committed = false;
+    const reader = vi.spyOn(storage, "getItem").mockImplementation((target) => {
+      if (target === key && committed) throw new Error("Storage readback unavailable");
+      return originalGet(target);
+    });
+    vi.spyOn(storage, "setItem").mockImplementation((target, value) => {
+      originalSet(target, value);
+      if (
+        target === key &&
+        value.includes('"queue":') &&
+        value.includes("Keep the unverified admission")
+      )
+        committed = true;
+    });
+    await handleSendChat(host);
+    expect(committed).toBe(true);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expect(host.chatError).toBe(
+      "Couldn’t confirm whether this message was saved. Reload and review saved messages before trying again.",
+    );
+    expect(host.chatMessage).toBe("");
+    reader.mockRestore();
+    const saved = listStoredChatOutboxes(host).flatMap((outbox) => outbox.queue);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]?.text).toBe("Keep the unverified admission");
+    expect(chatOutboxOwner(host).hasVolatile(host, saved[0]!.id)).toBe(false);
+  });
+
   it("keeps an acknowledged send pending when durable retirement fails", async () => {
     const storage = createStorageMock();
     const write = storage.setItem.bind(storage);
