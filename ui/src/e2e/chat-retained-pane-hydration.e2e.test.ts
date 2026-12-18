@@ -14,7 +14,7 @@ const suite = createControlUiE2eSuite({
 });
 
 const sessionKeys = ["agent:main:perf-a", "agent:main:perf-b", "agent:main:perf-c"] as const;
-const hydrationMethods = ["sessions.branches.list", "sessions.companion.state"];
+const hydrationMethods = ["sessions.companion.state"];
 
 function sessionHydrationMethods(requests: MockGatewayRequest[], sessionKey: string): string[] {
   return requests
@@ -76,6 +76,7 @@ suite.define(() => {
       const visible = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await page.goto(new URL(controlUiSessionPath(source), suite.server.baseUrl).href);
       await visible.getByText(question, { exact: true }).waitFor();
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       await link(other).click();
       await visible.getByText("Another chat.", { exact: true }).waitFor();
       await gateway.setSessionRow(finished);
@@ -91,6 +92,7 @@ suite.define(() => {
         ts: Date.now(),
         session: finished,
       });
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       await link(source).click();
       await visible
         .locator(".chat-bubble")
@@ -105,6 +107,7 @@ suite.define(() => {
         caughtUp,
       );
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
     });
   });
 
@@ -157,6 +160,7 @@ suite.define(() => {
       await gateway.waitForRequest("chat.startup", startupScope);
       await gateway.resolveDeferred("chat.startup", undefined, startupScope);
       await expect.poll(() => hydrationSince(sessionKeys[2])).toEqual(hydrationMethods);
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       const visiblePane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
       await visiblePane.getByText("Retained session transcript.", { exact: true }).waitFor();
       const connectBefore = await count("connect");
@@ -186,11 +190,11 @@ suite.define(() => {
       await visiblePane.getByText("Retained session transcript.", { exact: true }).waitFor();
       const requests = (await gateway.getRequests()).slice(before);
       expect(sessionKeys.map((key) => sessionHydrationMethods(requests, key).length)).toEqual([
-        0, 0, 2,
+        0, 0, 1,
       ]);
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       const beforeEvents = (await gateway.getRequests()).length;
       const sessionListCount = await count("sessions.list");
-      const branchListCount = await count("sessions.branches.list");
       const hiddenSessionKey = sessionKeys[0];
       await gateway.emitGatewayEvent("sessions.changed", {
         sessionKey: hiddenSessionKey,
@@ -210,7 +214,7 @@ suite.define(() => {
         return JSON.stringify(pane?.state?.chatMessages ?? []).includes("Done.");
       }, hiddenSessionKey);
       await expect.poll(() => count("sessions.list")).toBeGreaterThan(sessionListCount);
-      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(branchListCount);
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
       const afterEvents = (await gateway.getRequests()).slice(beforeEvents);
       expect(sessionHydrationMethods(afterEvents, hiddenSessionKey)).toHaveLength(0);
       expect(await workspaceReads()).toEqual(detailsReads);
@@ -219,6 +223,7 @@ suite.define(() => {
       await expect
         .poll(() => hydrationSince(hiddenSessionKey, before + requests.length))
         .toEqual(hydrationMethods);
+      expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
     });
   });
 });

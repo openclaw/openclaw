@@ -142,6 +142,7 @@ export function captureReplyMessageInjectionTarget(
   const target: ReplyMessageInjectionTarget = {
     [replyMessageInjectionTargetOwner]: {
       backendIdentity: backend,
+      ownerSettlement: operation.ownerSettlement,
       admissionIdentity: backendAttachment,
       get toolAuthorityFingerprint() {
         return "handle" in attachment && !operationAuthority()
@@ -680,10 +681,21 @@ async function beginPreparedReplyMessageInjectionTarget(
     },
   };
   const failed = (error: unknown): ReplyMessageInjectionOutcome => {
-    const outcome: ReplyMessageInjectionOutcome = resolveReplyMessageInjectionFailure(error, {
+    let outcome: ReplyMessageInjectionOutcome = resolveReplyMessageInjectionFailure(error, {
       assertCurrent: assertFailureSourceCurrent,
       accepted: queueAccepted,
     }) ?? { status: "rejected", reason: "runtime_rejected", errorMessage: String(error) };
+    if (
+      options?.steeringTiming === "after-tool" &&
+      !queueAccepted &&
+      outcome.status === "failed" &&
+      outcome.error instanceof MessageInjectionAuthorityError
+    ) {
+      const current = owner.resolve({});
+      if (!("injection" in current) && current.reason === "no_active_run") {
+        outcome = { status: "rejected", reason: current.reason };
+      }
+    }
     settleAcceptance(outcome.status === "indeterminate");
     return outcome;
   };

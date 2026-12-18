@@ -44,8 +44,9 @@ const recentAnswer = "The latest inventory is complete.";
 const promptTokens = 160_000;
 const maxTokens = 731;
 const minute = 60_000;
+const beforeMidnight = Date.parse("2026-12-16T23:50:00Z");
 
-function idleConfig(state: OpenClawTestState) {
+function idleConfig(state: OpenClawTestState, promptHook = "") {
   const pluginId = "idle-proof";
   const plugin = writeTempPlugin({
     dir: state.path("plugins"),
@@ -53,6 +54,7 @@ function idleConfig(state: OpenClawTestState) {
     filename: "index.cjs",
     manifest: { activation: { onStartup: true }, contracts: { tools: ["cache_probe"] } },
     body: `module.exports = { id: "idle-proof", register(api) {
+      ${promptHook}
       api.registerTool({ name: "cache_probe", label: "Probe", description: "Check the ledger.",
         parameters: { type: "object", properties: {} },
         execute: async () => { throw new Error("Unexpected tool execution"); } });
@@ -77,13 +79,14 @@ function idleConfig(state: OpenClawTestState) {
       ...config.agents?.defaults,
       model: { primary: `${provider}/${model}` },
       contextPruning: { mode: "off" },
+      userTimezone: "UTC",
       compaction: { idle: true, keepRecentTokens: 100, memoryFlush: { enabled: false } },
     },
   };
   return config;
 }
 
-it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
+it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "revoked"] as const)(
   "uses only warm forks for a %s idle checkpoint and commits only accepted work after expiry",
   { timeout: 180_000 },
   async (reply, { signal }) => {
@@ -94,6 +97,12 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
       },
       async (state) => {
         const config = idleConfig(state);
+        const code = reply === "code-mode";
+        const startedWithHistory = code || reply === "revoked";
+        const toolsAllow = startedWithHistory
+          ? ["cache_probe", "sessions_search", "sessions_history"]
+          : ["cache_probe"];
+        config.tools = { ...config.tools, allow: toolsAllow, codeMode: code };
         await state.writeConfig(config);
         setRuntimeConfigSnapshot(config);
         const sessionId = `idle-prefix-${reply}`;
@@ -130,9 +139,10 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
               model,
               agentHarnessRuntimeOverride: "openclaw",
               modelSelectionLocked: true,
-              codeModeOverride: false,
+              codeModeOverride: code,
               thinkLevel: "off",
-              toolsAllow: ["cache_probe"],
+              toolsAllow:
+                reply === "revoked" && runId.endsWith("-resume") ? ["cache_probe"] : toolsAllow,
               runId,
               timeoutMs: 90_000,
               abortSignal: signal,
@@ -173,11 +183,23 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
               }).response;
             },
           });
+          clock.mockReturnValue(beforeMidnight);
           await run(`${sessionId}-start`, "Archive record. ".repeat(300));
           expect(requests).toHaveLength(1);
           expect(requests[0]?.body).toMatchObject({ max_tokens: maxTokens });
           const original = snapshotProviderPrefix(api, requests[0]?.body);
-          expect(original.tools).toContain('"name":"cache_probe"');
+          if (code) {
+            expect(original.tools).toContain('"name":"exec"');
+            expect(original.tools).toContain('"name":"wait"');
+            expect(original.tools).not.toContain('"name":"sessions_search"');
+          } else {
+            expect(original.tools).toContain('"name":"cache_probe"');
+            if (startedWithHistory) {
+              expect(original.tools).toContain('"name":"sessions_search"');
+              expect(original.tools).toContain('"name":"sessions_history"');
+            }
+          }
+          expect(original.history.join("")).toContain("Current date: 2026-12-16");
           expect(original.breakpoints.length).toBeGreaterThan(0);
 
           const manager = await SessionManager.openAsync(target);
@@ -247,6 +269,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
             expect(history).toContain(recentAnswer);
             const instruction = prefix.history.at(-1);
             expect(instruction).toContain(CHECKPOINT_INSTRUCTION_MARKER);
+            expect(history).not.toContain("Current date: 2026-12-17");
             expect(prefix.breakpoints.at(-1)?.index).toBeLessThan(prefix.history.length - 1);
             if (index === 1) {
               expect(instruction).toContain("Your previous reply was not accepted");
@@ -267,7 +290,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           expect(idle.result.summary).toContain("Archive record.");
           expect(idle.expiresAt).toBe(idle.endedAt + 5 * minute);
           expect(stored).toMatchObject({ result: { summary: idle.result.summary } });
-          if (reply === "restored-cold" || reply === "restored-warm") {
+          if (startedWithHistory || reply === "restored-cold" || reply === "restored-warm") {
             const owner = expectDefined(settled.getSessionTarget(), "idle checkpoint owner");
             // Replace only this session's in-memory slot. Discarding the summary also clears its row.
             warm.held.prepare(key, owner)[Symbol.dispose]();
@@ -288,6 +311,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           );
           expect(resumed).toContain(recentAnswer);
           expect(resumed).toContain("Continue the inventory.");
+          expect(resumed).toContain("Current date: 2026-12-17");
           expect(resumed).not.toContain(CHECKPOINT_INSTRUCTION_MARKER);
           if (reply === "restored-warm") {
             expect(checkpoints).toEqual([]);
@@ -301,8 +325,16 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
           expect(resumed).toContain(serializedSummary);
           expect(resumed.replace(serializedSummary, "")).not.toContain("Archive record.");
           expect(resumed).not.toContain("Acknowledged.");
+          const footer = "use the `sessions_search` tool";
+          expect(resumed.includes(footer)).toBe(code);
+          const committed = expectDefined(checkpoints[0], "committed checkpoint");
+          expect(committed.summary.includes(footer)).toBe(code);
+          expect(idle.result.summary).not.toContain(footer);
           expect(checkpoints).toMatchObject([
-            { summary: idle.result.summary, firstKeptEntryId: idle.result.firstKeptEntryId },
+            {
+              summary: code ? expect.stringContaining(idle.result.summary) : idle.result.summary,
+              firstKeptEntryId: idle.result.firstKeptEntryId,
+            },
           ]);
         } finally {
           clock.mockRestore();
@@ -312,6 +344,146 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm"] as const)(
             warm.held.discard(key, remaining);
           }
           Object.assign(warm, previous);
+          cleanupSessionResources(sessionId);
+          configureAiTransportHost(host);
+          clearEmbeddedSessionPromptStates([sessionId]);
+          await clearActivePluginRegistry();
+        }
+      },
+    );
+  },
+);
+
+it(
+  "uses the foreground replacement in the overflow checkpoint before retrying",
+  { timeout: 120_000 },
+  async ({ signal }) => {
+    await withOpenClawTestState(
+      {
+        label: "overflow-hook",
+        env: { ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined },
+      },
+      async (state) => {
+        const config = idleConfig(
+          state,
+          `
+        let calls = 0;
+        api.on("before_prompt_build", async () => ({
+          systemPrompt: "Replacement policy " + ++calls,
+          toolsAllow: ["cache_probe"],
+        }));`,
+        );
+        config.agents!.defaults!.compaction = {
+          enabled: false,
+          idle: false,
+          keepRecentTokens: 100,
+          memoryFlush: { enabled: false },
+        };
+        await state.writeConfig(config);
+        setRuntimeConfigSnapshot(config);
+        const manager = SessionManager.inMemory(state.workspaceDir);
+        const sessionId = manager.getSessionId();
+        const runId = "overflow-hook";
+        const admission = prepareSystemAgentRunAdmission(config, runId, "main", sessionId);
+        const requests: unknown[] = [];
+        const host = getAiTransportHost();
+        const network = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+          throw new Error("Unexpected network call in overflow recovery");
+        });
+        try {
+          for (let turn = 0; turn < 8; turn++) {
+            await manager.appendMessageAsync({
+              role: "user",
+              content: `Archive ${turn}. ${"Copper ledger. ".repeat(200)}`,
+              timestamp: turn * 2 + 1,
+            });
+            await manager.appendMessageAsync(
+              makeAssistantMessageFixture({
+                api,
+                provider,
+                model,
+                timestamp: turn * 2 + 2,
+                stopReason: "stop",
+                errorMessage: undefined,
+                content: [{ type: "text", text: "Recorded." }],
+              }),
+            );
+          }
+          await loadAndActivateRootPluginRegistry({
+            config,
+            workspaceDir: state.workspaceDir,
+            throwOnLoadError: true,
+          });
+          configureAiTransportHost({
+            ...host,
+            buildModelFetch: () => async (input, init) => {
+              const request = new Request(input, init);
+              expect(request.method).toBe("POST");
+              expect(new URL(request.url).pathname).toBe("/v1/messages");
+              const body: unknown = await request.json();
+              requests.push(body);
+              if (requests.length === 1) {
+                return Response.json(
+                  {
+                    type: "error",
+                    error: {
+                      type: "invalid_request_error",
+                      message: "prompt is too long: 400001 tokens > 400000 maximum",
+                    },
+                  },
+                  { status: 400 },
+                );
+              }
+              return providerResponse({
+                api,
+                model,
+                id: `msg_${requests.length}`,
+                messageId: `reply_${requests.length}`,
+                calls: [],
+                text: JSON.stringify(body).includes(CHECKPOINT_INSTRUCTION_MARKER)
+                  ? checkpointText({ Goal: summary })
+                  : "Recovered.",
+              }).response;
+            },
+          });
+          const result = await runEmbeddedAgent({
+            preparedRunAdmission: admission,
+            agentId: "main",
+            sessionId,
+            sessionKey: `agent:main:dashboard:${sessionId}`,
+            sessionPersistence: "detached",
+            sessionManager: manager,
+            agentDir: state.agentDir(),
+            workspaceDir: state.workspaceDir,
+            config,
+            provider,
+            model,
+            agentHarnessRuntimeOverride: "openclaw",
+            modelSelectionLocked: true,
+            codeModeOverride: false,
+            thinkLevel: "off",
+            toolsAllow: ["cache_probe"],
+            runId,
+            timeoutMs: 90_000,
+            abortSignal: signal,
+            prompt: "Which ledger is in the archive?",
+          });
+          expect(result.meta.error).toBeUndefined();
+          expect(result.payloads).toContainEqual(expect.objectContaining({ text: "Recovered." }));
+          expect(
+            requests.map((body) => JSON.stringify(body).includes(CHECKPOINT_INSTRUCTION_MARKER)),
+          ).toEqual([false, true, false]);
+          const foreground = snapshotProviderPrefix(api, requests[0]);
+          expect(foreground.system).toContain("Replacement policy 1");
+          expect(snapshotProviderPrefix(api, requests[1]).system).toBe(foreground.system);
+          expect(JSON.stringify(requests[2])).toContain(summary);
+          expect(manager.getEntries().filter((entry) => entry.type === "compaction")).toHaveLength(
+            1,
+          );
+          expect(network).not.toHaveBeenCalled();
+        } finally {
+          admission.close();
+          network.mockRestore();
           cleanupSessionResources(sessionId);
           configureAiTransportHost(host);
           clearEmbeddedSessionPromptStates([sessionId]);

@@ -294,6 +294,14 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       "NON_BLOCKING",
       true,
     ],
+    ["gemini-live-1", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
+    [
+      "models/gemini-live-1",
+      { thinkingLevel: "medium", enableAffectiveDialog: true },
+      { thinkingLevel: "MEDIUM" },
+      "NON_BLOCKING",
+      false,
+    ],
     ["gemini-4-live", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
     [
       "gemini-4-live",
@@ -406,7 +414,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       const provider = build();
       expect(provider.defaultModel).toBe("gemini-3.1-flash-live-preview");
       expect(provider.models).toEqual(
-        expect.arrayContaining(["gemini-4-live", "gemini-4-live-translate"]),
+        expect.arrayContaining(["gemini-live-1", "gemini-4-live", "gemini-4-live-translate"]),
       );
       for (const surface of ["gateway-relay", "browser-session"] as const) {
         const capabilities = (model: string) =>
@@ -589,6 +597,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
           voice?: string;
         }[] = [
           { providerConfig: {}, voice: defaultVoice },
+          { providerConfig: { model: "gemini-live-1" }, voice: defaultVoice },
           { providerConfig: { model: "gemini-4-live" }, voice: defaultVoice },
           { providerConfig: { voice: "", speakerVoice: "  " }, voice: defaultVoice },
           { providerConfig: { voice: " Puck " }, voice: "Puck" },

@@ -542,25 +542,28 @@ it("bounds Hugging Face manifest metadata while preserving a legitimate response
   );
 });
 
-it("keeps a verified custom Hugging Face artifact available while refreshing its preset", async () => {
-  await withHuggingFaceMetadataFixture(
-    { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
-    "file",
-    async ({ cacheDir, setMetadataAvailable, source }) => {
-      const presetPath = path.join(cacheDir, "models.ini");
-      const model = chatModel("custom-chat", source, 8192, 1024);
-      const provider = chatProvider(cacheDir, [model]);
+it.each(["hf:", "huggingface://"])(
+  "keeps a verified %s artifact available while refreshing its preset",
+  async (scheme) => {
+    await withHuggingFaceMetadataFixture(
+      { cacheDir: tempDirs.make("llama-cpp-hf-file-"), servers },
+      "file",
+      async ({ cacheDir, setMetadataAvailable, source }) => {
+        const presetPath = path.join(cacheDir, "models.ini");
+        const model = chatModel("custom-chat", source, 8192, 1024);
+        const provider = chatProvider(cacheDir, [model]);
 
-      await ensureManagedLlamaServerForChat({ provider, model });
-      setMetadataAvailable(false);
-      model.maxTokens = 2048;
-      await ensureManagedLlamaServerForChat({ provider, model });
+        await ensureManagedLlamaServerForChat({ provider, model });
+        setMetadataAvailable(false);
+        model.maxTokens = 2048;
+        await ensureManagedLlamaServerForChat({ provider, model });
 
-      expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
-    },
-    "hf:owner/repo/model.gguf",
-  );
-});
+        expect(await fs.readFile(presetPath, "utf8")).toContain("n-predict = 2048");
+      },
+      `${scheme}owner/repo/model.gguf`,
+    );
+  },
+);
 
 it("reports readiness, optional metrics and bounded inspection bodies independently", async () => {
   const model = {

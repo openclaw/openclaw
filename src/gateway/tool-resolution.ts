@@ -337,6 +337,9 @@ export async function resolveGatewayScopedTools(
     currentConversationOrigin: params.currentConversationOrigin,
     currentInboundAudio: params.currentInboundAudio,
     sessionId: params.sessionId,
+    spillOwner: params.sessionId
+      ? { agentId: sessionAgentId, sessionId: params.sessionId }
+      : undefined,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
     toolBindings: bindMemoryImportWorkspace(params.toolBindings, sandbox),
     senderIsOwner,

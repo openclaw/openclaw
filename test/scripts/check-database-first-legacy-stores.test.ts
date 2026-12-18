@@ -48,11 +48,7 @@ function sourceCase(source: TemplateStringsArray) {
   return createSourceCase(source.join(""));
 }
 
-function importedSourceCase(
-  importStatement: string,
-  prefix: readonly string[] = [],
-  suffix: readonly string[] = [],
-) {
+function importedSourceCase(importStatement: string, prefix: readonly string[] = []) {
   return (source: TemplateStringsArray) => {
     const body = source.join("");
     const closingIndent = /\n([\t ]*)$/.exec(body);
@@ -63,10 +59,7 @@ function importedSourceCase(
     const indent = `${closingIndent[1]}  `;
     const renderLines = (lines: readonly string[]) =>
       lines.map((line) => `\n${indent}${line}`).join("");
-    const restored = `${renderLines([importStatement, ...prefix])}${body.slice(
-      0,
-      closingIndent.index,
-    )}${renderLines(suffix)}${body.slice(closingIndent.index)}`;
+    const restored = `${renderLines([importStatement, ...prefix])}${body}`;
     return createSourceCase(restored);
   };
 }

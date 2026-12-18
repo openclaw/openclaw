@@ -44,7 +44,6 @@ import {
 import type { MatrixDecryptBridge } from "./decrypt-bridge.js";
 import { matrixEventToRaw } from "./event-helpers.js";
 import { MatrixAuthedHttpClient } from "./http-client.js";
-import { MATRIX_IDB_PERSIST_INTERVAL_MS } from "./idb-persistence-lock.js";
 import type { MatrixSdkIndexedDbSession } from "./indexeddb-session.js";
 import { withMatrixLiveEncryptedRoom } from "./live-room-readiness.js";
 import { LogService, noop } from "./logger.js";
@@ -58,6 +57,7 @@ import type { MatrixClientEventMap, MatrixCryptoBootstrapApi, MatrixRawEvent } f
 type MatrixCryptoRuntime = typeof import("./crypto-runtime.js");
 
 const MATRIX_ENCRYPTED_STARTUP_TIMEOUT_MS = 60_000;
+const MATRIX_IDB_PERSIST_INTERVAL_MS = 60_000;
 
 let loadedMatrixCryptoRuntime: MatrixCryptoRuntime | null = null;
 

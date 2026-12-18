@@ -17,6 +17,11 @@ import {
   createAutoCompactionSettings,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { AuthStorage } from "../../sessions/auth-storage.core.js";
+import { createColdCheckpointRequest } from "../../sessions/compaction/checkpoint.js";
+import { ModelRegistry } from "../../sessions/model-registry.core.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
+import { prepareCompactionSessionStream } from "../compaction-session-agent.js";
 import { prepareEmbeddedAttemptTransport } from "./attempt-stream-settle.js";
 
 const { createFixture } = await vi.hoisted(
@@ -166,6 +171,55 @@ describe("attempt prepared cache preference", () => {
             ? { ttl: "30m" }
             : undefined,
         );
+
+        const chatDefault = observed?.cacheRetentionDefault;
+        const chatOptions = request?.prompt_cache_options;
+        const authStorage = AuthStorage.inMemory({
+          openai: { type: "api_key", key: "fixture-key" },
+        });
+        const cold = await prepareCompactionSessionStream(
+          {
+            effectiveModel: model,
+            provider: model.provider,
+            modelId: route === "retargeted" ? model.id : canonicalModelId,
+            sessionAgentId: "main",
+            effectiveWorkspace: testState.workspaceDir,
+            agentDir: testState.agentDir(),
+            contextTokenBudget: 32_768,
+            runtimePlan: plan,
+            authStorage,
+            modelRegistry: ModelRegistry.inMemory(authStorage),
+            resolvedMessageProvider: undefined,
+            hasRuntimeAuthExchange: false,
+            apiKeyInfo: { source: "fixture", mode: "api-key" },
+            params: { sessionId: "cache-session", config: {} },
+            trigger: route === "aliased" ? "overflow" : "manual",
+          },
+          SettingsManager.inMemory(),
+          () => {},
+          "off",
+          providerStream,
+        );
+        const summarize = (options: StreamOptions) =>
+          createColdCheckpointRequest({
+            model,
+            streamFn: cold.streamFn,
+            systemPrompt: "Stable instructions",
+            pathEntries: [],
+            convertToLlm: (messages) => messages.filter((message) => message.role === "user"),
+            options,
+            promptTokens: 16_384,
+          })("Summarize", new AbortController().signal);
+        await summarize({});
+        expect(providerStream).toHaveBeenCalledTimes(2);
+        expect(observed?.cacheRetention).toBeUndefined();
+        expect(observed?.cacheRetentionDefault).toBe(chatDefault);
+        expect(request?.prompt_cache_options).toEqual(chatOptions);
+        if (route === "matched" && retention === "long") {
+          await summarize({ cacheRetention: "none" });
+          expect(observed?.cacheRetention).toBe("none");
+          expect(request?.prompt_cache_options).toBeUndefined();
+        }
       });
     },
   );

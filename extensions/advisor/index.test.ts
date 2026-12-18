@@ -238,6 +238,27 @@ it("reviews subagent runs, ignores non-user runs and does not review at run end"
   await run.send("lifecycle", "end", {}, 1, "run-2");
 });
 
+it("keeps other conversations from preparing a review until the current fork settles", async () => {
+  const run = await startAdvisor();
+  const held = Promise.withResolvers<{ text: string }>();
+  run.forkSession.mockReturnValueOnce(held.promise);
+  await run.tool();
+  const review = run.flush();
+  try {
+    await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
+    await run.admit("contender", "user", "agent:main:contender");
+    await run.tool(1, "contender");
+    await run.send("lifecycle", "end");
+    expect(run.forkSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    await run.tool(1, "contender");
+  } finally {
+    held.resolve({ text: "NO_CHANGE" });
+    await review;
+  }
+  await run.tool(2, "contender");
+  expect(run.forkSession.mock.calls[1]?.[0].sessionKey).toBe("agent:main:contender");
+});
+
 it.each(["run_end", "run_aborted"])("cancels in-flight reviews at run end (%s)", async (reason) => {
   const run = await startAdvisor(1, "CORRECTION\nStop.");
   run.forkSession.mockImplementation(

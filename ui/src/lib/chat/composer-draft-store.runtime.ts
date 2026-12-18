@@ -1,4 +1,5 @@
 import { listen } from "../reactive/listener.ts";
+import { attachmentBlob, attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
 import type {
   ChatGoalDraftMode,
   ChatReplyTarget,
@@ -479,7 +480,10 @@ export async function readDurableComposerDraft(
         ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
         ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
         ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
-        attachments: current.attachments,
+        attachments: current.attachments.map(({ blob, ...metadata }) => ({
+          ...metadata,
+          blob: attachmentBlob(blob, metadata.mimeType),
+        })),
         ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
         ...(current.selectionAnnotations?.length
           ? { selectionAnnotations: current.selectionAnnotations }
@@ -537,7 +541,7 @@ export async function updatePendingComposerDictation(
 
 export async function writeDurableComposerDraft(
   scope: DurableComposerDraftScope,
-  draft: DurableComposerDraft,
+  draft: Omit<DurableComposerDraft, "attachments"> & { attachments: StoredAttachment[] },
   options: {
     expectedRevision: number;
     expectedWriteId?: string;
@@ -547,7 +551,7 @@ export async function writeDurableComposerDraft(
   },
 ): Promise<DurableComposerDraftWriteResult> {
   const payloadBytes = draft.attachments.reduce((total, attachment) => {
-    return total + attachment.blob.size;
+    return total + attachmentSize(attachment);
   }, 0);
   if (payloadBytes > MAX_DURABLE_DRAFT_ATTACHMENT_BYTES) {
     const fallbackResult = await writeDurableComposerDraft(

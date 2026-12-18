@@ -747,6 +747,7 @@ export async function verifyClawHubPostpublish({
     });
   }
   const publicationDeadline = Date.now() + 30 * 60 * 1000;
+  let firstFailure;
   for (let index = 0; index < selectedPackages.length; index += 8) {
     const results = await Promise.allSettled(
       selectedPackages.slice(index, index + 8).map(async (entry) => {
@@ -813,7 +814,8 @@ export async function verifyClawHubPostpublish({
         const observed = evidence.publicationAttempts.find((item) => item.name === entry.name);
         if (original) {
           await waitForClawHubPublicVersion(original, {
-            deadline: publicationDeadline,
+            // After a failed batch, still observe later siblings once without waiting for convergence.
+            deadline: firstFailure ? 0 : publicationDeadline,
             fetchImpl,
             onState: (publication) => {
               observed.publication = publication;
@@ -837,13 +839,14 @@ export async function verifyClawHubPostpublish({
     for (const result of results) {
       if (result.status === "fulfilled") {
         evidence.packages.push(result.value);
+      } else {
+        firstFailure ??= result;
       }
     }
     await save();
-    const failure = results.find((result) => result.status === "rejected");
-    if (failure) {
-      throw failure.reason;
-    }
+  }
+  if (firstFailure) {
+    throw firstFailure.reason;
   }
   await recover?.revalidateAuthority(selectedManifest);
   evidence.complete = selectedPackages.length === transactions.packages.length;

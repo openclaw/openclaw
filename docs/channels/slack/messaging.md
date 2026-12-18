@@ -174,12 +174,7 @@ Keep Slack native progress task cards enabled for threaded turns:
 }
 ```
 
-Legacy keys:
-
-- `channels.slack.streamMode` (`replace | status_final | append`) is a legacy alias for `channels.slack.streaming.mode`.
-- boolean `channels.slack.streaming` is a legacy alias for `channels.slack.streaming.mode` and `channels.slack.streaming.nativeTransport`.
-- top-level `channels.slack.chunkMode` and `channels.slack.nativeStreaming` are legacy aliases for `channels.slack.streaming.chunkMode` and `channels.slack.streaming.nativeTransport`.
-- Legacy aliases are not read at runtime; run `openclaw doctor --fix` to rewrite persisted Slack streaming config to the current keys.
+The runtime ignores the legacy `channels.slack.streamMode` (`replace | status_final | append`), boolean `channels.slack.streaming`, and top-level `channels.slack.chunkMode` and `channels.slack.nativeStreaming` keys. `openclaw doctor --fix` rewrites them to `streaming.mode`, `streaming.chunkMode`, and `streaming.nativeTransport`.
 
 ### Reasoning cards
 

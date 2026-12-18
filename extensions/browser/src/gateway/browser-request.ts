@@ -179,9 +179,14 @@ export async function handleBrowserGatewayRequest({
     assertRequesterCurrent();
     const listTabs = methodRaw === "GET" && path === "/tabs";
     const openTab = methodRaw === "POST" && path === "/tabs/open";
+    const openedTab =
+      methodRaw === "POST" && path === "/operator/input"
+        ? asNullableRecord(asNullableRecord(scopeParams.result)?.openedTab)
+        : undefined;
+    const openedTargetId = normalizeOptionalString(openedTab?.targetId);
     const closeTab = methodRaw === "DELETE" && /^\/tabs\/[^/]+$/.test(path);
     const touchTab = methodRaw === "POST" && (path === "/navigate" || path === "/tabs/focus");
-    if (!listTabs && !openTab && !closeTab && !touchTab) {
+    if (!listTabs && !openTab && !openedTargetId && !closeTab && !touchTab) {
       return scopeParams.result;
     }
     const authority = {
@@ -268,7 +273,12 @@ export async function handleBrowserGatewayRequest({
       registry,
       authority,
     });
-    if (openTab) {
+    if (openedTargetId) {
+      await sessionTabs.trackOpened(
+        { ...openedTab, targetId: openedTargetId, resolvedProfile: scopeParams.profile },
+        scopeParams.closeTab,
+      );
+    } else if (openTab) {
       if (
         !isOperatorOnlyBrowserPageUrl(
           normalizeOptionalString(asNullableRecord(scopeParams.result)?.url),

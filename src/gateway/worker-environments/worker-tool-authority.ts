@@ -25,6 +25,7 @@ import { logWarn } from "../../logger.js";
 import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
 import { getModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
+import { isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
@@ -59,7 +60,7 @@ export async function resolveWorkerToolAuthority(params: {
               containedToolNames: params.computerAvailable ? ["computer"] : [],
             })
           : undefined,
-        runtimeToolAllowlist: turn.toolsAllow,
+        runtimeToolAllowlist: toolGrantNames(turn.toolsAllow),
         inheritRuntimeToolAllowlist: true,
       });
       if (capabilityProfile.policy.delegatedToolPolicy) {
@@ -167,6 +168,11 @@ export async function resolveWorkerToolAuthority(params: {
       });
       const presentation = prepareAgentToolSurfacePresentation({
         ...turn,
+        toolsAllow: toolGrantNames(turn.toolsAllow),
+        ...(isExactToolGrant(turn.toolsAllow) && {
+          codeModeOverride: false,
+          disableToolSearch: true,
+        }),
         runtimePlan: { modelProfile },
         agentId: params.placement.agentId,
         sessionKey: turn.sandboxSessionKey ?? params.placement.sessionKey,

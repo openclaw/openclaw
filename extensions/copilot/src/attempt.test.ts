@@ -781,6 +781,46 @@ describe("runCopilotAttempt", () => {
     },
   );
 
+  it.each([false, true])(
+    "applies the native model profile inside prompt hooks (replace=%s)",
+    async (replace) => {
+      const { sdk, run } = makeAttempt();
+      const llmInput = vi.fn();
+      installHooks({
+        before_prompt_build: () => ({
+          prependSystemContext: "PRE-RULE",
+          appendSystemContext: "POST-RULE",
+          ...(replace ? { systemPrompt: "REPLACEMENT-RULE" } : {}),
+        }),
+        llm_input: llmInput,
+      });
+      const model = makeCopilotModel();
+      const runtimePlan = agentHarnessRuntime.buildAgentRuntimePlan({
+        config: {},
+        agentId: "agent-1",
+        provider: model.provider,
+        modelId: model.id,
+        model,
+        harnessRuntime: "copilot",
+      });
+      expect(runtimePlan.modelProfile?.resolved.profileId).toBe("openclaw/gpt-5");
+      const result = await run({ model, runtimePlan, extraSystemPrompt: "CALLER-RULE" });
+      expect(result.terminal.kind).toBe("ok");
+      const content = requireSystemMessage(sdk);
+      expect(
+        content.match(/PRE-RULE|POST-RULE|REPLACEMENT-RULE|<persona_latch>|CALLER-RULE/gu),
+      ).toEqual([
+        "PRE-RULE",
+        ...(replace ? ["REPLACEMENT-RULE"] : ["<persona_latch>", "CALLER-RULE"]),
+        "POST-RULE",
+      ]);
+      expect(llmInput).toHaveBeenCalledWith(
+        expect.objectContaining({ systemPrompt: content }),
+        expect.any(Object),
+      );
+    },
+  );
+
   it("keeps an explicit Copilot effort ahead of the host thinking level", async () => {
     const { sdk, run } = makeAttempt();
     await run({

@@ -10,7 +10,7 @@ read_when:
 ## Test performance tooling
 
 For a busy Gateway's New Session → ACK → first assistant delta → first tool
-start waterfall, use the [session-start measurement harness](https://docs.openclaw.ai/reference/session-start-measurement).
+start waterfall, use the [session-start measurement harness](../session-start-measurement.md).
 
 - `pnpm test:perf:imports`: enables Vitest import-duration + import-breakdown reporting, while still using scoped lane routing for explicit file/directory targets. `pnpm test:perf:imports:changed` scopes the same profiling to files changed since `origin/main`.
 - `pnpm test:perf:changed:bench -- --ref <git-ref>` benchmarks the routed changed-mode path against the native root-project run for the same committed git diff; `pnpm test:perf:changed:bench -- --worktree` benchmarks the current worktree change set without committing first.
@@ -431,6 +431,17 @@ diagnostics distinguish queueing, input preparation, transfer, and execution.
 The HTTP check measures responsiveness of the computation's owning process;
 paired-node wire tests provide the full Gateway dispatch and reconciliation proof.
 
+On unhosted Linux with a capable spawn broker, the broker launches Git for
+workspace patch preparation, apply, and recovery. Run the fork guard with
+`--git` to trace those operations. The guard expects zero process creations from
+Gateway threads once the broker is warm. Use `--direct` to exercise the
+brokerless fallback and verify that the guard detects its worker launches.
+
+```bash
+node --import ./scripts/tsx.mjs scripts/perf/codex-stdio-fork-guard.ts \
+  --git --state-dir /path/to/new-proof-directory
+```
+
 Use `--scenarios reconcile --sizes 20000 --changed-files 100 --file-bytes 128`
 to measure sparse checkpoint updates through real Git patch application and
 accepted-manifest verification. This scenario creates real files sequentially
@@ -449,14 +460,13 @@ the report labels that revision as operator-supplied and unverified.
 <Accordion title="Gateway concurrency (scripts/bench-gateway-concurrency.ts)">
 
 For connected clients and fixed-duration closed-loop requests, see
-[Control UI protocol load](https://docs.openclaw.ai/help/testing/control-ui-load). That mode has separate
+[Control UI protocol load](../../help/testing/control-ui-load.md). That mode has separate
 client counts, coordinated driver processes, reply correlation, and Linux resource accounting.
 
 Runs synthetic streaming agent turns in parallel sessions on one isolated
 Gateway. Add tool calls, session history, observers, and control-plane checks to
 reproduce allocation pressure from a busy Gateway. Build with `pnpm build`
-first. The default mock provider needs no key. Dreaming is disabled in this
-isolated benchmark; ordinary indexing, recaps, and database idle retention keep
+first. The default mock provider needs no key. Ordinary indexing, recaps, and database idle retention keep
 their normal settings.
 
 If a sample fails, `--output` and `--json` retain completed measured runs,

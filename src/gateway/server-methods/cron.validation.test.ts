@@ -170,16 +170,6 @@ async function invokeCronUpdate(
   return await invokeCron("cron.update", params, { currentJob, ...options });
 }
 
-async function invokeCronUpdateDelivery(delivery: Record<string, unknown>, currentJob: CronJob) {
-  return await invokeCronUpdate(
-    {
-      id: "cron-1",
-      patch: { delivery },
-    },
-    currentJob,
-  );
-}
-
 async function invokeWake(params: Record<string, unknown>, client?: GatewayClient) {
   return await invokeCron("wake", params, { client });
 }
@@ -813,17 +803,12 @@ describe("cron method validation", () => {
     );
   });
 
-  it.each([
-    {
-      name: "current target resolved from a reserved caller session",
-      params: {
-        sessionTarget: "current",
-        sessionKey: "agent:main:harness:codex:supervision:native-thread",
-      },
-    },
-  ])("rejects cron.add for $name", async ({ params }) => {
-    const { context, respond } = await invokeCronAdd(agentTurnCronParams(params));
+  const reservedSessionKey = "agent:main:harness:codex:supervision:native-thread";
 
+  it("rejects cron.add for current target resolved from a reserved caller session", async () => {
+    const { context, respond } = await invokeCronAdd(
+      agentTurnCronParams({ sessionTarget: "current", sessionKey: reservedSessionKey }),
+    );
     expect(context.cron.add).not.toHaveBeenCalled();
     expectResponseError(respond, {
       code: "INVALID_REQUEST",
@@ -845,21 +830,18 @@ describe("cron method validation", () => {
     expectCronSuccess(result.respond);
   });
 
-  it("rejects cron.add targeting an existing locked harness session", async () => {
-    const sessionKey = "agent:main:harness:codex:supervision:native-thread";
+  function mockLockedSession(canonicalKey: string) {
     loadGatewaySessionEntry.mockReturnValue({
-      canonicalKey: sessionKey,
-      entry: {
-        agentHarnessId: "codex",
-        modelSelectionLocked: true,
-        sessionId: "native-session",
-      },
+      canonicalKey,
+      entry: { agentHarnessId: "codex", modelSelectionLocked: true, sessionId: "native-session" },
     });
+  }
 
+  it("rejects cron.add targeting an existing locked harness session", async () => {
+    mockLockedSession(reservedSessionKey);
     const { context, respond } = await invokeCronAdd(
-      agentTurnCronParams({ sessionTarget: `session:${sessionKey}` }),
+      agentTurnCronParams({ sessionTarget: `session:${reservedSessionKey}` }),
     );
-
     expect(context.cron.add).not.toHaveBeenCalled();
     expectResponseError(respond, {
       code: "INVALID_REQUEST",
@@ -867,43 +849,25 @@ describe("cron method validation", () => {
     });
   });
 
-  it("rejects cron.update targeting an existing locked ordinary session", async () => {
-    const sessionKey = "agent:main:project-native-session";
-    loadGatewaySessionEntry.mockReturnValue({
-      canonicalKey: sessionKey,
-      entry: {
-        agentHarnessId: "codex",
-        modelSelectionLocked: true,
-        sessionId: "native-session",
-      },
-    });
-    const result = await invokeCronUpdate(
-      { id: "cron-1", patch: { sessionTarget: `session:${sessionKey}` } },
-      createCronJob({ agentId: "main" }),
-    );
-    expect(result.context.cron.update).not.toHaveBeenCalled();
-    expectResponseError(result.respond, {
-      code: "INVALID_REQUEST",
-      messageIncludes: "identity is locked and cannot be replaced or shared",
-    });
-  });
-
-  it("revalidates an unchanged session target when cron.update changes its agent", async () => {
-    const sessionKey = "project-native-session";
-    loadGatewaySessionEntry.mockReturnValue({
-      canonicalKey: `agent:worker:${sessionKey}`,
-      entry: {
-        agentHarnessId: "codex",
-        modelSelectionLocked: true,
-        sessionId: "native-session",
-      },
-    });
-
+  it.each([
+    {
+      name: "rejects cron.update targeting an existing locked ordinary session",
+      canonicalKey: "agent:main:project-native-session",
+      current: {},
+      patch: { sessionTarget: "session:agent:main:project-native-session" },
+    },
+    {
+      name: "revalidates an unchanged session target when cron.update changes its agent",
+      canonicalKey: "agent:worker:project-native-session",
+      current: { sessionTarget: "session:project-native-session" },
+      patch: { agentId: "worker" },
+    },
+  ] as const)("$name", async ({ canonicalKey, current, patch }) => {
+    mockLockedSession(canonicalKey);
     const { context, respond } = await invokeCronUpdate(
-      { id: "cron-1", patch: { agentId: "worker" } },
-      createCronJob({ agentId: "main", sessionTarget: `session:${sessionKey}` }),
+      { id: "cron-1", patch },
+      createCronJob({ agentId: "main", ...current }),
     );
-
     expect(context.cron.update).not.toHaveBeenCalled();
     expectResponseError(respond, {
       code: "INVALID_REQUEST",
@@ -916,7 +880,7 @@ describe("cron method validation", () => {
       name: "main reminder",
       schedule: { kind: "every", everyMs: 60_000 },
       sessionTarget: "main",
-      sessionKey: "agent:main:harness:codex:supervision:native-thread",
+      sessionKey: reservedSessionKey,
       wakeMode: "now",
       payload: { kind: "systemEvent", text: "remind me" },
     });
@@ -929,7 +893,7 @@ describe("cron method validation", () => {
     const { context, respond } = await invokeWake({
       mode: "now",
       text: "ping",
-      sessionKey: "agent:main:harness:codex:supervision:native-thread",
+      sessionKey: reservedSessionKey,
     });
 
     expect(context.cron.wake).not.toHaveBeenCalled();
@@ -1698,13 +1662,12 @@ describe("cron method validation", () => {
     },
   );
 
-  it("updates a legacy creator's prompt through the tool after Doctor without adopting permissions", async () => {
+  async function repairLegacyJob(identity: Pick<Partial<CronJob>, "owner" | "sessionKey">) {
     const { storePath } = await makeStorePath();
-    const sessionKey = "agent:ops:discord:work:direct:user-1";
     const legacy = createCronJob({
       enabled: false,
       agentId: "ops",
-      owner: { agentId: "ops", sessionKey },
+      ...identity,
       payload: { kind: "agentTurn", message: "legacy" },
     });
     await saveCronStore(storePath, { version: 1, jobs: [legacy] });
@@ -1714,6 +1677,10 @@ describe("cron method validation", () => {
       "legacy cron repair state",
     );
     const repair = await applyLegacyCronStoreRepair({ cfg, state });
+    return { storePath, repair, id: legacy.id };
+  }
+
+  function createLegacyEditor(storePath: string, jobId: string) {
     const cron = new CronService({
       scheduler: createTestGatewayScheduler(),
       nowMs: () => Date.now(),
@@ -1730,15 +1697,14 @@ describe("cron method validation", () => {
     context.cron.updateWithPrecondition.mockImplementation((...args) =>
       cron.updateWithPrecondition(...args),
     );
-    let client = callerClient("ops", "work", sessionKey);
-    const edit = async (payload: Record<string, unknown>) =>
+    const edit = async (client: GatewayClient, patch: Record<string, unknown>) =>
       await updateCronJobFromAgentTool({
-        id: legacy.id,
-        patch: { payload },
+        id: jobId,
+        patch,
         creatorToolAllowlist: [{ name: "read" }],
         gatewayOpts: {},
         prepareStreamExecAuthority: async () => {
-          throw new Error("Legacy scheduled prompt edits must not request stream authority");
+          throw new Error("Legacy scheduled edits must not request stream authority");
         },
         callGateway: async (method, _opts, params) => {
           if (method !== "cron.get" && method !== "cron.update") {
@@ -1755,9 +1721,19 @@ describe("cron method validation", () => {
           return result;
         },
       });
+    return { cron, edit };
+  }
+
+  it("updates a legacy creator's prompt through the tool after Doctor without adopting permissions", async () => {
+    const sessionKey = "agent:ops:discord:work:direct:user-1";
+    const owner = { agentId: "ops", sessionKey };
+    const { storePath, repair, id } = await repairLegacyJob({ owner });
+    const { cron, edit: editJob } = createLegacyEditor(storePath, id);
+    let client = callerClient("ops", "work", sessionKey);
+    const edit = (payload: Record<string, unknown>) => editJob(client, { payload });
     try {
       await expect(edit({ message: "updated" })).resolves.toMatchObject({
-        owner: { ...legacy.owner, accountId: "work" },
+        owner: { ...owner, accountId: "work" },
         payload: { kind: "agentTurn", message: "updated" },
       });
       const updated = expectDefined((await loadCronStore(storePath)).jobs[0], "updated cron job");
@@ -1789,73 +1765,23 @@ describe("cron method validation", () => {
   });
 
   it("refuses chat edits to an ownerless legacy job's prompt or tools in plain words", async () => {
-    const { storePath } = await makeStorePath();
-    const legacy = createCronJob({
-      enabled: false,
-      agentId: "ops",
-      sessionKey: "agent:ops:telegram:group:-1001",
-      payload: { kind: "agentTurn", message: "legacy" },
-    });
-    await saveCronStore(storePath, { version: 1, jobs: [legacy] });
-    const cfg: OpenClawConfig = { agents: { entries: { ops: {} } } };
-    await applyLegacyCronStoreRepair({
-      cfg,
-      state: expectDefined(
-        await loadLegacyCronRepairState({ cfg, storePath }),
-        "legacy cron repair state",
-      ),
-    });
+    const sessionKey = "agent:ops:telegram:group:-1001";
+    const { storePath, id } = await repairLegacyJob({ sessionKey });
     const seeded = expectDefined((await loadCronStore(storePath)).jobs[0], "seeded job");
     expect(seeded.owner).toBeUndefined();
-    const cron = new CronService({
-      scheduler: createTestGatewayScheduler(),
-      nowMs: () => Date.now(),
-      storePath,
-      cronEnabled: false,
-      defaultAgentId: "ops",
-      log: cronLogger,
-      enqueueSystemEvent: vi.fn(),
-      runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
-    });
-    const context = createCronContext();
-    context.cron.getJob.mockImplementation((id) => cron.getJob(id));
-    context.cron.readJob.mockImplementation((id) => cron.readJob(id));
-    context.cron.updateWithPrecondition.mockImplementation((...args) =>
-      cron.updateWithPrecondition(...args),
-    );
-    const client = callerClient("ops", "default", "agent:ops:telegram:group:-1001");
-    const edit = async (patch: Record<string, unknown>) =>
-      await updateCronJobFromAgentTool({
-        id: legacy.id,
-        patch,
-        creatorToolAllowlist: [{ name: "read" }],
-        gatewayOpts: {},
-        prepareStreamExecAuthority: async () => {
-          throw new Error("Legacy scheduled edits must not request stream authority");
-        },
-        callGateway: async (method, _opts, params) => {
-          const { respond } = await invokeCron(method, requireRecord(params, "cron params"), {
-            context,
-            client,
-          });
-          const [ok, result, error] = expectDefined(respond.mock.calls[0], "cron response");
-          if (!ok) {
-            throw new Error(error.message);
-          }
-          return result;
-        },
-      });
+    const { cron, edit } = createLegacyEditor(storePath, id);
+    const client = callerClient("ops", "default", sessionKey);
     try {
       for (const payload of [
         { message: "prompt only" },
         { kind: "agentTurn", message: "new", toolsAllow: [] },
       ]) {
-        await expect(edit({ enabled: true, payload })).rejects.toThrow(
+        await expect(edit(client, { enabled: true, payload })).rejects.toThrow(
           "open it on the Automations page and choose Edit",
         );
       }
       expect((await loadCronStore(storePath)).jobs[0]).toEqual(seeded);
-      await expect(edit({ enabled: true })).resolves.toMatchObject({ enabled: true });
+      await expect(edit(client, { enabled: true })).resolves.toMatchObject({ enabled: true });
     } finally {
       cron.stop();
     }
@@ -1995,20 +1921,17 @@ describe("cron method validation", () => {
     expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes });
   });
 
-  it.each([["delivery.to", { mode: "announce", channel: "telegram", to: "   " }]])(
-    "rejects invalid cron.add %s (%j) before normalization",
-    async (field, delivery) => {
-      const { context, respond } = await invokeCronAdd(
-        agentTurnCronParams({ name: "invalid delivery target", delivery }),
-      );
-
-      expect(context.cron.add).not.toHaveBeenCalled();
-      expectResponseError(respond, {
-        code: "INVALID_REQUEST",
-        messageIncludes: `${field} must be a non-empty string`,
-      });
-    },
-  );
+  it("rejects blank cron.add delivery.to before normalization", async () => {
+    const delivery = { mode: "announce", channel: "telegram", to: "   " };
+    const { context, respond } = await invokeCronAdd(
+      agentTurnCronParams({ name: "invalid delivery target", delivery }),
+    );
+    expect(context.cron.add).not.toHaveBeenCalled();
+    expectResponseError(respond, {
+      code: "INVALID_REQUEST",
+      messageIncludes: "delivery.to must be a non-empty string",
+    });
+  });
 
   const failureAlertChannelError = {
     code: "INVALID_REQUEST",
@@ -2305,8 +2228,8 @@ describe("cron method validation", () => {
     "validates merged delivery when $name",
     async ({ config, current, patch, messageIncludes }) => {
       setRuntimeConfig(config);
-      const { context, respond } = await invokeCronUpdateDelivery(
-        patch,
+      const { context, respond } = await invokeCronUpdate(
+        { id: "cron-1", patch: { delivery: patch } },
         createCronJob({ delivery: current }),
       );
       if (messageIncludes) {
@@ -2319,27 +2242,18 @@ describe("cron method validation", () => {
     },
   );
 
-  it.each([
-    {
-      field: "delivery.completionDestination.to",
-      patch: { completionDestination: { mode: "webhook", to: " " } },
-      current: { mode: "announce" },
-    },
-  ] as const)(
-    "rejects blank $field patches before normalization",
-    async ({ field, patch, current }) => {
-      const { context, respond } = await invokeCronUpdateDelivery(
-        patch,
-        createCronJob({ delivery: current }),
-      );
-
-      expect(context.cron.update).not.toHaveBeenCalled();
-      expectResponseError(respond, {
-        code: "INVALID_REQUEST",
-        messageIncludes: `${field} must be a non-empty string`,
-      });
-    },
-  );
+  it("rejects blank delivery.completionDestination.to patches before normalization", async () => {
+    const delivery = { completionDestination: { mode: "webhook", to: " " } };
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { delivery } },
+      createCronJob({ delivery: { mode: "announce" } }),
+    );
+    expect(context.cron.update).not.toHaveBeenCalled();
+    expectResponseError(respond, {
+      code: "INVALID_REQUEST",
+      messageIncludes: "delivery.completionDestination.to must be a non-empty string",
+    });
+  });
 
   it.each(["add", "update"] as const)(
     "classifies cron.%s parse errors as INVALID_REQUEST (#74066)",
@@ -2366,11 +2280,7 @@ describe("cron method validation", () => {
   );
 
   it("keeps malformed cron.run params classified as invalid params", async () => {
-    const { context, respond } = await invokeCron(
-      "cron.run",
-      { id: 42 },
-      { context: createCronContext() },
-    );
+    const { context, respond } = await invokeCron("cron.run", { id: 42 });
 
     expect(context.cron.readJob).not.toHaveBeenCalled();
     expectResponseError(respond, {
@@ -2461,6 +2371,19 @@ describe("cron method validation", () => {
     });
   });
 
+  function retainedRunRecords(storePath: string): CronRunRecord[] {
+    return [
+      {
+        id: "retained-run",
+        jobId: "cron-1",
+        agentId: "ops",
+        createdAt: 1,
+        status: "succeeded",
+        detail: { kind: "cron-run", storeKey: cronStoreKey(storePath), status: "ok" },
+      },
+    ];
+  }
+
   it.each([
     { scope: "job", phase: "candidate" },
     { scope: "all", phase: "candidate" },
@@ -2472,16 +2395,7 @@ describe("cron method validation", () => {
       const context = createCronContext(createCronJob({ id: "cron-1", agentId: "ops" }));
       const respond = vi.fn();
       let current = true;
-      const records: CronRunRecord[] = [
-        {
-          id: "retained-run",
-          jobId: "cron-1",
-          agentId: "ops",
-          createdAt: 1,
-          status: "succeeded",
-          detail: { kind: "cron-run", storeKey: cronStoreKey(context.cronStorePath), status: "ok" },
-        },
-      ];
+      const records = retainedRunRecords(context.cronStorePath);
       cronRunRecordsOverride.mockImplementation(async () => {
         current = phase !== "candidate";
         return records;
@@ -2506,16 +2420,7 @@ describe("cron method validation", () => {
     "rechecks the scoped job after reading history %s",
     async (phase) => {
       const context = createCronContext(createCronJob({ id: "cron-1", agentId: "ops" }));
-      const records: CronRunRecord[] = [
-        {
-          id: "retained-run",
-          jobId: "cron-1",
-          agentId: "ops",
-          createdAt: 1,
-          status: "succeeded",
-          detail: { kind: "cron-run", storeKey: cronStoreKey(context.cronStorePath), status: "ok" },
-        },
-      ];
+      const records = retainedRunRecords(context.cronStorePath);
       cronRunRecordsOverride.mockImplementation(async () => {
         if (phase === "candidate") {
           context.cron.getJob.mockReturnValue(undefined);
@@ -2543,9 +2448,7 @@ describe("cron method validation", () => {
   );
 
   it("does not widen a whitespace-only cron.runs selector to all history", async () => {
-    const context = createCronContext();
-
-    const { respond } = await invokeCron("cron.runs", { id: "   " }, { context });
+    const { context, respond } = await invokeCron("cron.runs", { id: "   " });
 
     expect(context.cron.list).not.toHaveBeenCalled();
     expect(context.cron.readJob).not.toHaveBeenCalled();
@@ -2608,19 +2511,14 @@ describe("cron method validation", () => {
           sessionKey: "agent:agent-456:discord:thread-xyz",
           agentId: "agent-456",
         },
-        caller: undefined,
       },
       {
         name: "blank session key",
         params: { mode: "now", text: "ping", sessionKey: "   " },
         expected: { mode: "now", text: "ping" },
-        caller: undefined,
       },
-    ])("resolves wake target for $name", async ({ params, expected, caller }) => {
-      const { context, respond } = await invokeWake(
-        params,
-        caller ? callerClient(caller) : undefined,
-      );
+    ])("resolves wake target for $name", async ({ params, expected }) => {
+      const { context, respond } = await invokeWake(params);
       expect(context.cron.wake).toHaveBeenCalledWith({
         ...expected,
         commitGuard: expect.any(Function),

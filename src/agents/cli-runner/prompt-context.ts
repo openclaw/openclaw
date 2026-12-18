@@ -30,6 +30,7 @@ import { prepareModelProfilePrompt, resolveModelProfilePrompt } from "../model-p
 import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareAgentPromptRepoRoot } from "../prompt-projects.js";
+import { pendingUpdateExecHint, type TurnFactsParams } from "../runtime-facts-prompt.js";
 import { sessionProjectGuidanceSource } from "../session-project-guidance.js";
 import {
   formatNativeModelProfilePrompt,
@@ -157,7 +158,7 @@ export async function prepareCliTurnPromptContext(
     promptContribution?: ProviderSystemPromptContribution;
     extraSystemPrompt?: string;
     hookResult?: ResolvedPromptBuildHookResult;
-  },
+  } & TurnFactsParams,
 ): Promise<{
   prompt: string;
   systemPrompt: string;
@@ -165,11 +166,19 @@ export async function prepareCliTurnPromptContext(
   promptForHooks?: string;
 }> {
   const runtimeFacts = splitCliRuntimeFacts(params.systemPrompt, params);
-  let systemPrompt = runtimeFacts?.remainingPrompt ?? params.systemPrompt;
+  // Resolved hook instructions must survive a failed media or node lookup.
+  const replacement = params.hookResult?.systemPrompt?.trim();
+  const baseSystemPrompt = replacement || (runtimeFacts?.remainingPrompt ?? params.systemPrompt);
+  const systemPrompt =
+    composeSystemPromptWithHookContext({
+      baseSystemPrompt,
+      prependSystemContext: params.hookResult?.prependSystemContext,
+      appendSystemContext: params.hookResult?.appendSystemContext,
+    }) ?? baseSystemPrompt;
   // Without a system carrier, add just the selected guidance and caller instructions
   // for this turn. Never duplicate the complete host prompt or override an opt-out.
   const guidance =
-    !params.hookResult?.systemPrompt?.trim() &&
+    !replacement &&
     params.backend.systemPromptWhen !== "never" &&
     !canTransportSystemPrompt(params.backend)
       ? formatNativeModelProfilePrompt(params.promptContribution, params.extraSystemPrompt)
@@ -180,26 +189,27 @@ export async function prepareCliTurnPromptContext(
   const turnContext = params.runtimeContextFragments?.length
     ? labelRuntimeContextText(projectRuntimeContextFragments(params.runtimeContextFragments))
     : undefined;
-  let appendContext = [runtimeFacts?.relocatable, params.deliveryGuidance, turnContext]
-    .filter((value): value is string => Boolean(value?.trim()))
-    .join("\n\n");
+  const requiredContext = [
+    runtimeFacts?.relocatable,
+    ...params.context,
+    params.deliveryGuidance,
+    turnContext,
+  ];
+  let optionalContext: (string | undefined)[] = [];
   try {
     const { resolveSystemPromptUsage } = await import("./helpers.js");
-    const [mediaTaskContext] = await settleCurrentReadPreparations([
+    const [mediaTaskContext, pendingUpdateHint] = await settleCurrentReadPreparations([
       buildMediaTaskRuntimeContext({
         capabilityToolNames: params.capabilityToolNames,
         sessionKey: params.sessionKey,
         agentId: params.agentId,
         includeEmptySnapshots: true,
       }),
+      pendingUpdateExecHint(params),
       prepareActiveNodeContext(params.requesterProfileId),
     ] as const);
     const mediaTaskMessage = buildRuntimeContextCustomMessage(mediaTaskContext);
-    const preparedAppendContext = [
-      runtimeFacts?.relocatable,
-      ...params.context,
-      params.deliveryGuidance,
-      turnContext,
+    optionalContext = [
       buildProactiveSubagentOrchestrationSection({
         enabled: params.thinkLevel === "ultra",
         hasSessionsSpawn: params.capabilityToolNames.has("sessions_spawn"),
@@ -213,26 +223,17 @@ export async function prepareCliTurnPromptContext(
         }),
       ),
       mediaTaskMessage ? labelRuntimeContextText(mediaTaskMessage.content) : undefined,
+      pendingUpdateHint ? labelRuntimeContextText(pendingUpdateHint) : undefined,
       resolveSystemPromptUsage({ ...params, systemPrompt })
         ? undefined
         : buildActiveNodeContextText(params.requesterProfileId),
-    ]
-      .filter((value): value is string => Boolean(value?.trim()))
-      .join("\n\n");
-    appendContext = preparedAppendContext;
-    const hookSystemPrompt = params.hookResult?.systemPrompt?.trim();
-    if (hookSystemPrompt) {
-      systemPrompt = hookSystemPrompt;
-    }
-    systemPrompt =
-      composeSystemPromptWithHookContext({
-        baseSystemPrompt: systemPrompt,
-        prependSystemContext: params.hookResult?.prependSystemContext,
-        appendSystemContext: params.hookResult?.appendSystemContext,
-      }) ?? systemPrompt;
+    ];
   } catch (error) {
     cliBackendLog.warn(`cli prompt-build hook preparation failed: ${String(error)}`);
   }
+  const appendContext = [...requiredContext, ...optionalContext]
+    .filter((value): value is string => Boolean(value?.trim()))
+    .join("\n\n");
   const logicalPrompt = composeCliPromptContext(params.prompt, { prependContext, appendContext });
   if ((prependContext || appendContext) && params.privateContext) {
     return {

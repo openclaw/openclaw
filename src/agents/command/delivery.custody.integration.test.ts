@@ -1,7 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { withAdminIngress } from "../../channels/message-access/operator-authority.test-support.js";
 import {
@@ -14,6 +13,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { resolveSourceReplyDelivery } from "../embedded-agent-runner/delivery-evidence.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { deliverAgentCommandResult } from "./delivery.js";
 import { persistMarker, runtime } from "./delivery.test-support.js";
 
@@ -65,15 +65,13 @@ it("rechecks live source authority when marker planning yields before its worker
     const entry = { sessionId: "marker-race", updatedAt: 1 };
     await replaceSessionEntry(target, entry);
     const read = () => loadExactSessionEntry({ ...target, readConsistency: "latest" })?.entry;
-    const entered = createDeferred();
-    const released = createDeferred();
+    const gate = createEnteredGate();
     let current = true;
     const commit = replacementWorker.commitSessionEntryReplacementsInWorker;
     const committing = vi
       .spyOn(replacementWorker, "commitSessionEntryReplacementsInWorker")
       .mockImplementationOnce(async (...args) => {
-        entered.resolve();
-        await released.promise;
+        await gate.hold();
         return await commit(...args);
       });
     const pending = persistMarker(target, entry, [{ text: "Original final" }], {
@@ -85,16 +83,16 @@ it("rechecks live source authority when marker planning yields before its worker
     });
     void pending.catch(() => {});
     try {
-      await Promise.race([entered.promise, pending]);
+      await Promise.race([gate.entered, pending]);
       expect(committing).toHaveBeenCalledOnce();
       const before = expectDefined(read(), "Marker target is missing");
       expect(before.pendingFinalDelivery).toBeUndefined();
       current = false;
-      released.resolve();
+      gate.release();
       await expect(pending).rejects.toThrow("Marker source was revoked");
       expect(read()?.pendingFinalDelivery).toBeUndefined();
     } finally {
-      released.resolve();
+      gate.release();
       await pending.catch(() => {});
       committing.mockRestore();
     }

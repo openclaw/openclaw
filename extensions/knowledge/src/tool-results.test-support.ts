@@ -55,7 +55,8 @@ export function createToolResultsFixture() {
       if (!tool || Array.isArray(tool)) {
         throw new Error("Expected registered tool " + name);
       }
-      const result = await tool.execute(toolCallId, input);
+      const args = tool.prepareArguments ? tool.prepareArguments(input) : input;
+      const result = await tool.execute(toolCallId, args);
       const [content] = result.content as { type: "text"; text: string }[];
       const value: any = result.details;
       return { value, chars: content!.text.length };

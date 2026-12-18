@@ -186,7 +186,7 @@ does not force the legacy `response_format` parameter on custom endpoints.
 | OpenRouter image generation                      | `openrouter/google/gemini-3.1-flash-image-preview`                                                  | `OPENROUTER_API_KEY`                           |
 | LiteLLM image generation                         | `litellm/gpt-image-2`                                                                               | `LITELLM_API_KEY`                              |
 | Microsoft Foundry MAI image generation           | `microsoft-foundry/<deployment-name>`                                                               | `AZURE_OPENAI_API_KEY` or Entra ID             |
-| Google Gemini image generation                   | `google/gemini-nano-banana-2.1`                                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
+| Google Gemini image generation                   | `google/gemini-nano-banana-2.1` (default), `google/gemini-nano-banana-3`                            | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
 
 The same tool handles text-to-image and reference-image editing. Use `image`
 for one reference or `images` for multiple. For Krea 2 models on fal, those
@@ -229,17 +229,19 @@ Run `openclaw infer image providers` to see providers on this host.
 
 <!-- openclaw-plugin-inventory:image-end -->
 
-Use `action: "list"` to inspect available providers and models at runtime. The
-models it prints are examples, not the provider's full catalog: any model id the
-provider serves is accepted as `<provider>/<model id>`, and the provider's own
-error is final:
+Check `configured` before choosing a provider. The tool lists live models when
+available and examples otherwise. You can request any model the provider serves
+as `<provider>/<model id>`. The default may be older than the latest model.
 
 ```text
 /tool image_generate action=list
 ```
 
-Use `action: "status"` to inspect the active image-generation task for the
-current session:
+If Google shows `configured: no` with a [Google AI Ultra plan](/providers/google#google-ai-ultra-plan),
+image generation needs a separately billed Gemini API key. Signing in to the
+Gemini website won't configure the tool.
+
+Check the current session's active image task with `action: "status"`.
 
 ```text
 /tool image_generate action=status

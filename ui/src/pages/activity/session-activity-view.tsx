@@ -213,14 +213,16 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ? [{ key: "running", sessions: [] }, ...list().days]
       : list().days,
   );
-  const shownCount = createMemo(() =>
-    list().days.reduce(
-      (count, day) =>
-        count +
-        day.sessions.filter((row) => !props.runningExtras?.has(activityRowIdentity(row))).length,
-      0,
-    ),
-  );
+  const shownCount = createMemo(() => {
+    const extras = props.runningExtras;
+    let count = 0;
+    for (const { sessions } of list().days) {
+      count += extras?.size
+        ? sessions.filter((row) => !extras.has(activityRowIdentity(row))).length
+        : sessions.length;
+    }
+    return count;
+  });
   const onlineById = createMemo(
     () =>
       new Map(

@@ -38,6 +38,7 @@ type LegacyFileDetection = {
 
 export type LegacyStateDetection = Pick<MigrationMessages, "warningDisposition" | "outcome"> & {
   doctorOnlyStateMigrations?: boolean;
+  invocationPurpose?: LegacyStateMigrationInvocationPurpose;
   targetAgentId: string;
   targetMainKey: string;
   targetScope?: SessionScope;
