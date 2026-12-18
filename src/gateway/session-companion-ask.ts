@@ -8,6 +8,7 @@ import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveChatAttachmentMaxBytes } from "./chat-attachment-policy.js";
 import { parseMessageWithAttachments, type ChatAttachment } from "./chat-attachments.js";
@@ -154,9 +155,13 @@ export function createSessionCompanionAskRuntime(params: {
         selectionContext: request.selectionContext,
       });
       // The fork would silently drop images on a text-only model, so refuse before it runs.
-      if (input.images.length && !(await request.modelSupportsImages(model))) {
+      // Same decision chat.send uses; Stop and the timeout must not wait on a slow catalog.
+      if (
+        input.images.length &&
+        !(await racePromiseWithAbortSignal(request.modelSupportsImages(model), signal))
+      ) {
         throw new SessionCompanionAskError(
-          "model-unavailable",
+          "image-input-unsupported",
           "This model can't read images. Choose an image-capable model in the Side chat model picker.",
         );
       }

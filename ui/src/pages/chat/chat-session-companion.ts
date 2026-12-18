@@ -39,6 +39,7 @@ const COMPANION_FAILURE_HINTS = new Map([
   ["context-unavailable", "history-unavailable"],
   ["session-missing", "missing"],
   ["model-unavailable", "model-unavailable"],
+  ["image-input-unsupported", "image-unsupported"],
 ]);
 
 export type ChatSessionCompanionTurn = {
@@ -57,6 +58,7 @@ export type ChatSessionCompanionTurn = {
         | "history-unavailable"
         | "missing"
         | "model-unavailable"
+        | "image-unsupported"
         | "unavailable";
       retryable: boolean;
     }
@@ -370,7 +372,10 @@ export class ChatSessionCompanionThreads {
       }
       const details = asRecord(asRecord(error).details);
       const reason = readStringField(details, "reason") ?? null;
-      const canRetryManually = reason === "model-unavailable" || reason === "unavailable";
+      const canRetryManually =
+        reason === "model-unavailable" ||
+        reason === "image-input-unsupported" ||
+        reason === "unavailable";
       const hint =
         details.code === COMPANION_BUSY_DETAIL_CODE
           ? "busy"

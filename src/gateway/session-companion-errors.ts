@@ -5,6 +5,7 @@ type SessionCompanionAskErrorReason =
   | "timeout"
   | "session-missing"
   | "model-unavailable"
+  | "image-input-unsupported"
   | "unavailable";
 
 export class SessionCompanionAskError extends Error {

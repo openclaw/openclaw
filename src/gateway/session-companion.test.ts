@@ -156,7 +156,7 @@ it("refuses an image on a text-only model before forking", async () => {
       attachments: [image],
       modelSupportsImages: async () => false,
     }),
-  ).rejects.toMatchObject({ reason: "model-unavailable" });
+  ).rejects.toMatchObject({ reason: "image-input-unsupported" });
   expect(runSessionSideFork).not.toHaveBeenCalled();
 
   await ask("What does this show?", { attachments: [image] });
