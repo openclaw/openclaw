@@ -9,7 +9,7 @@ final class ApprovalPromptState {
     static let shared = ApprovalPromptState()
     private var sources: Set<UUID> = []
 
-    // A prompt may open and close entirely between stream start and finish.
+    /// A prompt may open and close entirely between stream start and finish.
     private var recordingGeneration = UUID()
 
     func beginScreenRecording() throws -> UUID {
