@@ -165,7 +165,9 @@ export function renderUpdateRunSummary(
               step.status === "completed" &&
               step.configChange?.kind === "migration" &&
               step.configChange.message !==
-                "Saved a config migration stage; remaining repairs are still pending."
+                "Saved a config migration stage; remaining repairs are still pending." &&
+              step.configChange.message !==
+                "Saved the canonical agent roster; include-owned plugin repairs remain pending."
                 ? [step.configChange.message]
                 : [],
             ),

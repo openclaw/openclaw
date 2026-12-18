@@ -15,14 +15,14 @@ describe("update conversation notices", () => {
       message: "Moved legacy heartbeat settings to Automations.",
     },
   };
-  const legacyProgress = {
-    ...migration,
-    step: "doctor-config:openclaw doctor:1",
-    configChange: {
-      ...migration.configChange,
-      message: "Saved a config migration stage; remaining repairs are still pending.",
-    },
-  };
+  const legacyProgress = [
+    "Saved a config migration stage; remaining repairs are still pending.",
+    "Saved the canonical agent roster; include-owned plugin repairs remain pending.",
+  ].map((message, index) => ({
+    step: `doctor-config:openclaw doctor:${index + 1}`,
+    status: migration.status,
+    configChange: { kind: migration.configChange.kind, message },
+  }));
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
     ["succeeded", null, "✅ OpenClaw updated."],
     [
@@ -49,7 +49,7 @@ describe("update conversation notices", () => {
       status,
       phase: "finished" as const,
       reason,
-      steps: [legacyProgress, migration],
+      steps: [...legacyProgress, migration],
     };
     const text = renderUpdateRunSummary(record);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(status !== "running");
@@ -72,9 +72,11 @@ describe("update conversation notices", () => {
   ] as const)(
     "does not present retained progress as settings changed for %s (%s)",
     (status, reason) => {
-      const text = renderUpdateRunSummary({ status, reason, steps: [legacyProgress] });
+      const text = renderUpdateRunSummary({ status, reason, steps: legacyProgress });
       expect(text).not.toContain("Settings changed:");
-      expect(text).not.toContain(legacyProgress.configChange.message);
+      for (const step of legacyProgress) {
+        expect(text).not.toContain(step.configChange.message);
+      }
       expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
     },
   );
