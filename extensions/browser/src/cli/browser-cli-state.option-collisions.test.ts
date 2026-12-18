@@ -14,6 +14,15 @@ const capture = getBrowserCliRuntimeCapture();
 
 const { registerBrowserStateCommands } = await import("./browser-cli-state.js");
 
+function parserMessage(input: string): string {
+  try {
+    JSON.parse(input);
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  throw new Error(`expected ${input} to be invalid JSON`);
+}
+
 describe("browser state option collisions", () => {
   const ansiPattern = new RegExp(String.raw`\u001b\[[0-9;]*m`, "g");
   const stripAnsi = (value: string) => value.replace(ansiPattern, "");
@@ -139,6 +148,7 @@ describe("browser state option collisions", () => {
       "Error: Missing headers JSON (pass --headers-json or positional JSON argument)",
     ],
     ["set headers --json []", "Error: Headers JSON must be a JSON object"],
+    ["set headers {bad", `Error: Headers JSON must be valid JSON: ${parserMessage("{bad")}`],
   ])("rejects %s before dispatch", async (command, message) => {
     await run(command);
     expect(gatewayMock).not.toHaveBeenCalled();

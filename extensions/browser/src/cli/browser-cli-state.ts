@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import { inheritOptionFromParent } from "openclaw/plugin-sdk/cli-runtime";
 import { parseStrictFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { defaultRuntime } from "openclaw/plugin-sdk/runtime-env";
+import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import {
   filterStringRecord,
   normalizeOptionalLowercaseString,
@@ -174,7 +175,14 @@ export function registerBrowserStateCommands(
         if (!headersJsonValue) {
           throw new Error("Missing headers JSON (pass --headers-json or positional JSON argument)");
         }
-        const parsed = JSON.parse(headersJsonValue) as unknown;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(headersJsonValue);
+        } catch (cause) {
+          throw new Error(`Headers JSON must be valid JSON: ${formatErrorMessage(cause)}`, {
+            cause,
+          });
+        }
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
           throw new Error("Headers JSON must be a JSON object");
         }
