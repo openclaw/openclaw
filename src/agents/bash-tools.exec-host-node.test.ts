@@ -946,6 +946,41 @@ describe("executeNodeHostCommand", () => {
     expectNoSystemRun();
   });
 
+  const sshNodes = { Lab: { host: "lab.example", user: "dev", port: 22 } };
+  const lab = { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"], connected: false };
+
+  it.each([
+    ["removed", {}],
+    ["changed", { ssh: { Lab: { ...sshNodes.Lab, port: 2222 } } }],
+    ["blocked", { ssh: sshNodes, commands: { deny: ["system.run"] } }],
+  ] satisfies [string, import("../config/types.gateway.js").GatewayNodesConfig][])(
+    "does not dispatch when an SSH destination is %s during approval",
+    async (_, next) => {
+      const ssh = await import("./bash-tools.exec-ssh.js");
+      using run = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      using config = vi
+        .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+        .mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+      const decision = createDeferred<string | null>();
+      setHostPolicy("full", "always");
+      approvalDecisionMock.mockReturnValueOnce(decision.promise);
+      listNodesMock.mockResolvedValueOnce([lab]);
+      const result = await runNode({
+        requestedNode: lab.nodeId,
+        sshNodes,
+        approvalFollowupMode: "agent",
+      });
+      expect(result.details?.status).toBe("approval-pending");
+      config.mockReturnValue({ gateway: { nodes: next } });
+      decision.resolve("allow-once");
+      await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+      expect(run).not.toHaveBeenCalled();
+      expect(followupMock.mock.calls[0]?.[1]).toContain("Exec denied");
+    },
+  );
+
   it.each([
     { success: false, timedOut: true },
     { success: false, hostKeyFailed: true, exitCode: null },
@@ -955,12 +990,12 @@ describe("executeNodeHostCommand", () => {
     run.mockResolvedValue(payload);
     setHostPolicy("full", "always");
     const observe = vi.fn();
-    listNodesMock.mockResolvedValueOnce([
-      { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"], connected: false },
-    ]);
+    using config = vi.spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig");
+    config.mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+    listNodesMock.mockResolvedValueOnce([lab]);
     await runNode({
       requestedNode: "ssh:Lab",
-      sshNodes: { Lab: { host: "lab.example", user: "dev", port: 22 } },
+      sshNodes,
       approvalFollowupMode: "agent",
       admitShellDispatch: async () => observe,
     });

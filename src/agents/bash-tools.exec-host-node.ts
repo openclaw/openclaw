@@ -497,6 +497,7 @@ export async function executeNodeHostCommand(
 
           try {
             await assertCurrentNodeGatewayPolicyAllowsDispatch({
+              machine: target.machine,
               request: params,
               authority: approvalSource ? "ask-fallback" : "human-approval",
               fallbackPolicy: currentFallback ?? undefined,
@@ -622,6 +623,7 @@ export async function executeNodeHostCommand(
     runId: inlineApprovalId,
   });
   await assertCurrentNodeGatewayPolicyAllowsDispatch({
+    machine: target.machine,
     request: params,
     authority: inlineDispatchAuthority,
     fallbackPolicy: inlineFallbackPolicy,
