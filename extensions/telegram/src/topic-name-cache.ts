@@ -6,6 +6,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
+import type { TelegramTopicNameOperations } from "../topic-name-operation-api.js";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
@@ -55,7 +56,7 @@ type TopicDetails = Omit<
   TopicEntry,
   "updatedAt" | "contentRevision" | "topicEndpoint" | "botUserId" | "observedByBotId"
 >;
-type CachedTopic = TopicEntry & { retiredOn?: string[] };
+export type CachedTopic = TopicEntry & { retiredOn?: string[] };
 type TopicNameStore = Map<string, CachedTopic>;
 
 type AccountTopicScope = {
@@ -284,7 +285,7 @@ function retiredHere(entry: CachedTopic, scope?: TelegramTopicCacheScope) {
   );
 }
 
-function retireForEndpoint(row: CachedTopic, endpoint: string): CachedTopic {
+function retireForEndpoint(row: CachedTopic, endpoint: string) {
   return { ...row, retiredOn: [...(row.retiredOn ?? []), endpoint] };
 }
 
@@ -308,8 +309,9 @@ async function pendingRetirements(
       return pending(state.store.get(key));
     }
     const prefix = cacheKey(chatId, "");
+    const owned = ownedKey(prefix, scope);
     for (const [id, entry] of state.store) {
-      if (id.startsWith(prefix) && pending(entry)) {
+      if ((id.startsWith(prefix) || id.startsWith(owned)) && pending(entry)) {
         return true;
       }
     }
@@ -327,13 +329,17 @@ async function pendingRetirements(
     state.cacheId,
     scope.apiRoot,
   )) {
-    const id = cacheKey(chatId, saved.threadId);
+    const address = cacheKey(chatId, saved.threadId);
+    const id = knownKey(state.store, address, scope);
     const entry = state.store.get(id);
     if (!pending(entry)) {
       continue;
     }
     const revision = contentRevision(entry);
-    if ("unverified" in saved || revision === saved.stored || revision === saved.memory) {
+    // A legacy name can now be visible only in its observing bot's row.
+    // Match the revision at that exact key, including before cleanup resumes.
+    const snapshot = "unverified" in saved ? undefined : id === address ? saved : saved.owned;
+    if ("unverified" in saved || revision === snapshot?.stored || revision === snapshot?.memory) {
       hidden.add(id);
     }
   }
@@ -418,8 +424,9 @@ export async function updateTopicMetadata(
         : {}),
       updatedAt: nextUpdatedAt(state),
     };
-    // A cache touch cannot attribute an older label to the current endpoint.
-    if (typeof scope === "object" && (!existing || applyTitle)) {
+    // Passive touches preserve the legacy key. New activity and edits belong
+    // to the receiving endpoint, even if the earlier title stays visible.
+    if (typeof scope === "object" && (!existing || writesDetails || observation)) {
       merged.topicEndpoint = scope.topicEndpoint;
     }
     // Reads refresh the eviction timestamp. A pending private delete must survive
@@ -450,18 +457,47 @@ export async function updateTopicMetadata(
       state.store.set(target, merged);
       return evictOldest(state.store);
     };
-    try {
-      await state.persistentStore.register(target, merged);
-    } catch (error) {
-      if (
-        applyTitle ||
-        patch.iconCustomEmojiId !== undefined ||
-        patch.closed !== undefined ||
-        patch.hidden !== undefined
-      ) {
-        publish();
+    if (direct && existing && priorKey === key && target !== key && merged.observedByBotId) {
+      const store = state.persistentStore;
+      if (!store.createOperation || !merged.topicEndpoint) {
+        throw new Error("Updating a legacy Telegram topic requires worker state operations.");
       }
-      throw error;
+      const retired = retireForEndpoint(existing, merged.topicEndpoint);
+      const operation = store.createOperation<TelegramTopicNameOperations>([store], {
+        moduleName: "topic-name-operation-api.js",
+        exportName: "executeTelegramTopicNameOperation",
+      });
+      const { value } = await operation.execute(
+        {
+          type: "observeLegacy",
+          input: {
+            key,
+            target,
+            previous: existing,
+            observed: merged,
+            retiredOn: retired.retiredOn,
+          },
+        },
+        { writeStores: [0] },
+      );
+      if (value === "changed") {
+        throw new Error("Telegram topic changed. Reload the account and check the current name.");
+      }
+      state.store.set(key, retired);
+    } else {
+      try {
+        await state.persistentStore.register(target, merged);
+      } catch (error) {
+        if (
+          applyTitle ||
+          patch.iconCustomEmojiId !== undefined ||
+          patch.closed !== undefined ||
+          patch.hidden !== undefined
+        ) {
+          publish();
+        }
+        throw error;
+      }
     }
     const evictedKey = publish();
     if (evictedKey) {

@@ -1,5 +1,6 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import type { TelegramBindingOperations } from "../thread-binding-operation-api.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import {
   resolveStoredBindingKey,
@@ -114,6 +115,7 @@ export async function persistBindingMutation(params: {
   accountId: string;
   persist: boolean;
   binding: TelegramThreadBindingRecord;
+  replaceLegacy?: TelegramThreadBindingRecord;
   remove?: boolean;
   onlyIfUnchanged?: boolean;
   reason: string;
@@ -136,7 +138,35 @@ export async function persistBindingMutation(params: {
     }
     const stored = sanitizeStoredBinding(params.accountId, params.binding);
     if (stored) {
-      await store.register(key, stored, { assertCurrent: params.assertCurrent });
+      if (params.replaceLegacy) {
+        if (!store.createOperation || !params.assertCurrent) {
+          throw new Error("Replacing a legacy Telegram binding requires worker state operations.");
+        }
+        const operation = store.createOperation<TelegramBindingOperations>(
+          [store],
+          {
+            moduleName: "thread-binding-operation-api.js",
+            exportName: "executeTelegramBindingOperation",
+          },
+          { assertCurrent: params.assertCurrent },
+        );
+        const { value } = await operation.execute(
+          {
+            type: "replaceLegacy",
+            input: { revision: telegramBindingRevision(params.replaceLegacy), binding: stored },
+          },
+          { writeStores: [0] },
+        );
+        // Worker exceptions become storage errors. Return a stale route as a
+        // normal conflict so the caller can tell the operator how to recover.
+        if (value === "changed") {
+          throw new Error(
+            "Telegram binding changed. Reload the account and check the current session.",
+          );
+        }
+      } else {
+        await store.register(key, stored, { assertCurrent: params.assertCurrent });
+      }
       return true;
     }
   } catch (err) {
