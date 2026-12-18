@@ -126,6 +126,8 @@ struct PrimaryGatewayConnectionDraftTests {
         ]) { state, _ in
             let draft = PrimaryGatewayConnectionDraft(state: state)
             draft.identity = "/tmp/test-identity"
+            draft.password = "discarded-edit"
+            draft.password = ""
             try draft.save()
             let gateway = OpenClawConfigFile.loadDict()["gateway"] as? [String: Any]
             let remote = gateway?["remote"] as? [String: Any]

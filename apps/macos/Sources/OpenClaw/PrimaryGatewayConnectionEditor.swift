@@ -35,14 +35,8 @@ final class PrimaryGatewayConnectionDraft {
         didSet { if self.remotePort != oldValue { self.clearRouteCredentials() } }
     }
 
-    var token: String {
-        didSet { if self.token != oldValue { self.references.remove(.token) } }
-    }
-
-    var password: String {
-        didSet { if self.password != oldValue { self.references.remove(.password) } }
-    }
-
+    var token: String
+    var password: String
     var identity: String
     var projectRoot: String
     var cliPath: String
@@ -91,7 +85,10 @@ final class PrimaryGatewayConnectionDraft {
     }
 
     func save() throws {
-        if !self.references.isEmpty, !self.token.isEmpty || !self.password.isEmpty {
+        var references = self.references
+        if !self.token.isEmpty { references.remove(.token) }
+        if !self.password.isEmpty { references.remove(.password) }
+        if !references.isEmpty, !self.token.isEmpty || !self.password.isEmpty {
             throw GatewayConnectionDraftError.credentialRequired
         }
         let configuration: PrimaryGatewayControlConfiguration
@@ -121,7 +118,7 @@ final class PrimaryGatewayConnectionDraft {
                 token: self.token,
                 password: self.password)
         }
-        try self.state.setPrimaryGateway(configuration, replacing: self.snapshot, preservingReferences: self.references)
+        try self.state.setPrimaryGateway(configuration, replacing: self.snapshot, preservingReferences: references)
         if self.transport == .ssh {
             self.state.remoteProjectRoot = self.projectRoot
             self.state.remoteCliPath = self.cliPath

@@ -40,6 +40,11 @@ actor GatewayEndpointStore {
     ]
     private static let remoteConnectingDetail = "Connecting to remote gateway…"
     private static let staticLogger = Logger(subsystem: "ai.openclaw", category: "gateway-endpoint")
+    enum ClientRole {
+        case `operator`
+        case node
+    }
+
     enum Credential: String {
         case token
         case password
@@ -373,7 +378,7 @@ actor GatewayEndpointStore {
     private var resolutionGeneration: UInt64 = 0
     private var activeSource: SourceSnapshot?
     private var remoteCredentialTask: Task<BundledRuntime.RemoteCredentials?, Never>?
-    private var remoteCredentials: BundledRuntime.RemoteCredentials?
+    private var remoteCredentials: Result<BundledRuntime.RemoteCredentials, ControlChannelError>?
     private var localUnavailableReason: String?
 
     nonisolated var routeRevision: UInt64 {
@@ -462,15 +467,14 @@ actor GatewayEndpointStore {
     }
 
     func refresh() async {
-        _ = try? await self.refreshIfCurrent()
+        _ = await self.refreshIfCurrent()
     }
 
     func retryRemoteSignIn() {
-        if case .unavailable(.remote, _, _) = self.state { self.remoteCredentialTask = nil }
         self.remoteCredentials = nil
     }
 
-    private func refreshIfCurrent() async throws -> (source: SourceSnapshot, generation: UInt64)? {
+    private func refreshIfCurrent() async -> (source: SourceSnapshot, generation: UInt64)? {
         guard let source = try? await currentSourceSnapshot() else { return nil }
         let generation = self.adoptSource(source)
         if let inputs = source.remoteSecretInputs, self.remoteCredentials == nil {
@@ -478,12 +482,7 @@ actor GatewayEndpointStore {
             self.remoteCredentialTask = task
             let credentials = await task.value
             guard await self.sourceIsCurrent(source, generation: generation) else { return nil }
-            guard let credentials else {
-                let reason = ControlChannel.storedGatewayTokenMessage
-                self.setState(.unavailable(mode: .remote, reason: reason))
-                throw ControlChannelError.unreadableRemoteSignIn
-            }
-            self.remoteCredentials = credentials
+            self.remoteCredentials = credentials.map { .success($0) } ?? .failure(.unreadableRemoteSignIn)
             self.remoteCredentialTask = nil
         }
         await self.resolveSource(source, generation: generation)
@@ -589,7 +588,7 @@ actor GatewayEndpointStore {
 
     /// Explicit action: ensure the remote control tunnel is established and publish the resolved endpoint.
     func ensureRemoteControlTunnel() async throws -> UInt16 {
-        guard let context = try await refreshIfCurrent() else { throw CancellationError() }
+        guard let context = await refreshIfCurrent() else { throw CancellationError() }
         guard context.source.mode == .remote else {
             throw NSError(
                 domain: "RemoteTunnel",
@@ -631,14 +630,15 @@ actor GatewayEndpointStore {
 
     /// Returns endpoint credentials and tunnel authority from the same actor
     /// snapshot. Callers must never stitch these values together across awaits.
-    func requireEndpoint() async throws -> GatewayConnection.EndpointSnapshot {
+    func requireEndpoint(for role: ClientRole = .operator) async throws -> GatewayConnection.EndpointSnapshot {
         // A newer resolution owns the endpoint after it increments the generation.
         // Never let this request fall through to the previously-ready route.
-        guard let context = try await refreshIfCurrent(),
+        guard let context = await refreshIfCurrent(),
               self.sourceMatchesCurrentState(context.source, generation: context.generation)
         else {
             throw CancellationError()
         }
+        if role == .operator, case let .failure(error) = self.remoteCredentials { throw error }
         switch self.state {
         case .ready:
             guard await self.sourceIsCurrent(context.source, generation: context.generation) else {
@@ -847,8 +847,9 @@ actor GatewayEndpointStore {
         // path through one derivation so local, direct, and tunnel routes cannot drift.
         // The OpenClaw ID tunnel key is the credential; configured shared secrets belong
         // to whatever Gateway they were saved for and never travel to the claw.
-        let token = openClawIDSession == nil ? source.token ?? self.remoteCredentials?.token : nil
-        let password = openClawIDSession == nil ? source.password ?? self.remoteCredentials?.password : nil
+        let credentials = try? self.remoteCredentials?.get()
+        let token = openClawIDSession == nil ? source.token ?? credentials?.token : nil
+        let password = openClawIDSession == nil ? source.password ?? credentials?.password : nil
         let mode: AppState.ConnectionMode = source.mode == .local ? .local : .remote
         let tls = GatewayTLSRoute.resolve(
             url: url,

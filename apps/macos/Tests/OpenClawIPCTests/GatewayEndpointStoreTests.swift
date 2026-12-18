@@ -396,7 +396,7 @@ struct GatewayEndpointStoreTests {
 
     @MainActor
     @Test(arguments: ["password", "token"])
-    func unreadableRemoteReferenceStopsOperatorSignIn(credential: String) async throws {
+    func unreadableRemoteReferenceBlocksOnlyOperatorSignIn(credential: String) async throws {
         let path = TestIsolation.tempConfigPath()
         defer { try? FileManager.default.removeItem(atPath: path) }
         try await TestIsolation.withIsolatedState(env: [
@@ -413,11 +413,11 @@ struct GatewayEndpointStoreTests {
             let source = try await GatewayEndpointStore._testLiveSourceSnapshot(state: state, beforeConfigRead: {})
             let store = self.makeStore(sourceSnapshot: { source })
             await #expect(throws: ControlChannelError.self) { try await store.requireEndpoint() }
-            guard case let .unavailable(.remote, reason, _) = await store.currentState() else {
-                Issue.record("An unreadable reference must not publish a ready endpoint")
-                return
-            }
-            #expect(reason == ControlChannel.storedGatewayTokenMessage)
+            let node = try await store.requireEndpoint(for: .node)
+            let published = await store.currentState()
+            #expect(node.config.token == nil && node.config.password == nil)
+            #expect(MacNodeModeCoordinator.nodeDeviceAuthBinding(for: node).allowStoredDeviceAuth)
+            #expect(MacNodeModeCoordinator.endpointState(published, matches: node))
         }
     }
 
