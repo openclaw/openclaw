@@ -106,6 +106,28 @@ function buildCompat(
   };
 }
 
+// A template can read enable_thinking but then overwrite an explicit
+// choice. Only recognize assignments that keep both true and false.
+function preservesThinkingChoice(statement: string): boolean {
+  const tail = /^set\s+enable_thinking\s*=\s*enable_thinking\b(.*)$/su.exec(statement)?.[1]?.trim();
+  if (tail === undefined) {
+    return false;
+  }
+  if (
+    !tail ||
+    /^if\s+enable_thinking\s+is\s+defined\s+else\s+.+$/su.test(tail) ||
+    /^(?:is\s+true|and\s+[Tt]rue|or\s+[Ff]alse)$/u.test(tail)
+  ) {
+    return true;
+  }
+  // The second default() argument can replace an explicit false.
+  const filter =
+    /^\|\s*default\s*\(\s*([Tt]rue|[Ff]alse)(?:\s*,\s*([Tt]rue|[Ff]alse))?\s*\)$/u.exec(tail);
+  return (
+    filter !== null && !(filter[1]?.toLowerCase() === "true" && filter[2]?.toLowerCase() === "true")
+  );
+}
+
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -129,8 +151,7 @@ function hasThinkingSwitch(template: unknown): boolean {
       raw = statement === "raw";
     } else if (!raw) {
       if (
-        (/^set\s+enable_thinking\b/u.test(statement) &&
-          !/^set\s+enable_thinking\s*=\s*enable_thinking\b/u.test(statement)) ||
+        (/^set\s+enable_thinking\b/u.test(statement) && !preservesThinkingChoice(statement)) ||
         (/^(?:macro|for|with)\s/u.test(statement) && /\benable_thinking\b/u.test(statement))
       ) {
         return false;
