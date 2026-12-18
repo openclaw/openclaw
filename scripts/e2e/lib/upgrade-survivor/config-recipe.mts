@@ -195,7 +195,7 @@ const scenarioConfigSteps = new Map<string, ConfigStep[]>([
 ]);
 
 function resolveScenarioConfigSteps(scenario: string): ConfigStep[] {
-  return scenarioConfigSteps.get(scenario === "saved-notice-history" ? "base" : scenario) ?? [];
+  return scenarioConfigSteps.get(scenario) ?? [];
 }
 
 const sharedRecipe: ConfigStep[] = [

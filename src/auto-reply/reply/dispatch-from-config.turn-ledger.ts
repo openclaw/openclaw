@@ -2,7 +2,11 @@ import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
-import { isReplyPayloadTerminalContent, type ReplyPayload } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isReplyPayloadTerminalContent,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import { runWithDispatchAbortSignal } from "./dispatch-from-config.abort.js";
 import {
   ReplyDispatchDeliveryError,
@@ -77,11 +81,9 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       return;
     }
     outcomes.add(outcome);
-    const terminalFailure = kind === "final" && payload.isError === true;
-    if (
-      kind === "tool" ||
-      (!isReplyPayloadTerminalContent(payload) && !(terminalFailure && payload.isStatusNotice))
-    ) {
+    const terminalFailureNotice =
+      kind === "final" && payload.isError === true && payload.isStatusNotice === true;
+    if (kind === "tool" || (!isReplyPayloadTerminalContent(payload) && !terminalFailureNotice)) {
       return;
     }
     const delivery =
@@ -90,14 +92,11 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
         : pending || outcome === "failed-deliver" || outcome === "recovery-owned"
           ? "pending"
           : undefined;
-    if (delivery === "pending") {
-      pendingDelivery = true;
-    }
     if (delivery) {
       if (terminalDelivery !== "delivered") {
         terminalDelivery = delivery;
       }
-      if (!terminalFailure && answerDelivery !== "delivered") {
+      if (!getReplyPayloadMetadata(payload)?.runFailureReply && answerDelivery !== "delivered") {
         answerDelivery = delivery;
       }
     }

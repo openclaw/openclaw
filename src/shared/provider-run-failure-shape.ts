@@ -4,7 +4,6 @@ const OVERRIDE_CODES = [
   "api_key_rejected",
   "free_tier_client_restricted",
   "item_conflict",
-  "model_request_policy_denied",
 ] as const;
 
 export const REQUEST_REASONS = [
@@ -31,8 +30,7 @@ export type RequestFailureId =
 
 export const FREE_TIER_INLINE_TITLE =
   "You can use this model’s free tier only in the model provider’s own app.";
-export const TLS_CERTIFICATE_INLINE_TITLE =
-  "Couldn't connect securely to the AI service. Ask an administrator to check the certificate for this connection.";
+export const TLS_CERTIFICATE_INLINE_TITLE = "Couldn't connect securely to the AI service.";
 
 export const PROVIDER_MODELS_TITLES = {
   auth: "Sign-in failed",

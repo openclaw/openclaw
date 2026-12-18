@@ -67,22 +67,19 @@ function publishHistory(
 }
 
 it.each([false, true])(
-  "replaces the full reply error without disclosure (mobile=%s)",
+  "hides unclassified live errors across updates (mobile=%s)",
   async (mobile) => {
-    const { container, publish } = publishedComposer(
-      { runError: { summary: "First diagnostic\nAdditional detail" } },
-      mobile,
-    );
+    const first = { summary: "First diagnostic\nAdditional detail" };
+    const { container, publish } = publishedComposer({ runError: first }, mobile);
     await vi.dynamicImportSettled();
-    const message = await waitForElement(container, ".app-toast__message", "first diagnostic");
-    expect(message.textContent).toBe("First diagnostic\nAdditional detail");
+    expect(container.querySelector(".chat-error--reply")).toBeNull();
     publish({ messages: [], runError: { summary: "Second diagnostic\nReplacement detail" } });
-    await waitForSolid(() => {
-      expect(message.textContent).toBe("Second diagnostic\nReplacement detail");
-      expect(container.querySelector("details, [aria-expanded]")).toBeNull();
-    });
+    await waitForSolid(() => expect(container.querySelector(".chat-error--reply")).toBeNull());
+    expect(container.textContent).not.toContain("diagnostic");
+    expect(first.summary).toBe("First diagnostic\nAdditional detail");
   },
 );
+
 it("preserves caller-owned recovery instructions in request notices", async () => {
   const error = "Session is busy; wait for the current run to finish.";
   const { container } = publishedNotices<TopbarProps>(renderChatTopbarNotices, { error });
@@ -229,7 +226,7 @@ it.each([
   [false, false],
   [true, true],
   [true, false],
-])("refreshes without retrying (contention=%s, connected=%s)", async (contention, connected) => {
+])("checks typed state (contention=%s, connected=%s)", async (contention, connected) => {
   const onRefresh = vi.fn(),
     onRetrySessionPlacementStartup = vi.fn();
   const diagnostic = contention ? `Busy\n${model}` : SESSION_REFRESH_GUIDANCE;
@@ -242,6 +239,13 @@ it.each([
     onRefresh,
     ...(contention ? { onRetrySessionPlacementStartup } : {}),
   });
+  await vi.dynamicImportSettled();
+  if (!contention || !connected) {
+    await waitForSolid(() => expect(container.querySelector(".chat-error")).toBeNull());
+    expect(onRefresh).not.toHaveBeenCalled();
+    expect(onRetrySessionPlacementStartup).not.toHaveBeenCalled();
+    return;
+  }
   await waitForSolid(() => expect(container.querySelector(".chat-error")).not.toBeNull());
   const notice = container.querySelector(".chat-error");
   if (contention) {
@@ -388,7 +392,7 @@ describe("chat view notice integration", () => {
 
   describe("chat run error", () => {
     it.each([false, true])(
-      "keeps the full redacted reply error and dismiss focus (mobile=%s)",
+      "keeps actionable state diagnostics and dismiss focus (mobile=%s)",
       async (mobile) => {
         const diagnostic =
           "⚠️ 🛠️ Error:  gateway disconnected near 🧭\n  indented\tdetail\n<img src=x onerror=alert(1)>\npassword=synthetic-secret\nFinal diagnostic line  ";
@@ -399,7 +403,7 @@ describe("chat view notice integration", () => {
         const initial: ComposerProps = {
           connected: true,
           messages: [],
-          runError: { summary: diagnostic },
+          runError: { kind: "state_contention", summary: diagnostic },
           onRefresh,
           onDismissRunError,
         };
@@ -407,7 +411,7 @@ describe("chat view notice integration", () => {
         const notice = await waitForElement(container, ".chat-error.chat-error--reply");
         const message = requireElement(notice, ".app-toast__message", "reply diagnostic");
         expect(notice.classList.contains("app-toast")).toBe(false);
-        expect(message.getAttribute("role")).toBe("alert");
+        expect(message.getAttribute("role")).toBe("status");
         expect(message.textContent).toBe(renderedDiagnostic);
         expect(notice.textContent).not.toContain("synthetic-secret");
         expect(
@@ -415,7 +419,7 @@ describe("chat view notice integration", () => {
             "img, details, summary, [aria-expanded], .lazy-view-error__chevron, .lazy-view-error__detail",
           ),
         ).toBeNull();
-        expect(notice.querySelectorAll("button")).toHaveLength(1);
+        expect(notice.querySelectorAll("button")).toHaveLength(2);
         const dismiss = notice.querySelector<HTMLButtonElement>(
           ".chat-error__dismiss.app-toast__dismiss",
         )!;

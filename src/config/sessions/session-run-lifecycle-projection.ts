@@ -56,7 +56,6 @@ export type SessionLifecyclePatchEffects = {
     summaryAsTitle?: true;
     desktopNotice?: string;
     errorObservation?: unknown;
-    presentation?: unknown;
   };
 };
 
@@ -81,7 +80,6 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
     summaryAsTitle?: unknown;
     desktopErrorNotice?: unknown;
     errorObservation?: unknown;
-    errorPresentation?: unknown;
     executionStarted?: unknown;
     livenessState?: unknown;
     timeoutPhase?: unknown;
@@ -481,9 +479,6 @@ export function projectSessionLifecyclePatch(
     effects.failedRun = {
       runId: eventRunId,
       errorObservation: params.event.data?.errorObservation,
-      ...(params.event.data?.errorPresentation !== undefined
-        ? { presentation: params.event.data.errorPresentation }
-        : {}),
       ...(params.event.data?.sessionRefreshRequired === true
         ? { sessionRefreshRequired: true }
         : {}),

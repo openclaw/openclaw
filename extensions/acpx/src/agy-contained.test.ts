@@ -102,10 +102,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
-    ).rejects.toMatchObject({
-      message: expect.stringContaining("Sign in with `agy --login`"),
-      userMessage: expect.stringMatching(/Sign in to Antigravity.*computer running OpenClaw/),
-    });
+    ).rejects.toMatchObject({ userMessage: expect.stringContaining("Sign in with `agy --login`") });
   });
 
   it("checks the CLI version without the Gateway's environment", async () => {
@@ -136,8 +133,9 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
         command: [cli, "acp"],
       }),
     ).rejects.toMatchObject({
-      message: expect.stringContaining(`inside the git repository at ${path.join(root, "repo")}`),
-      userMessage: expect.stringMatching(/administrator.*state directory outside the repository/),
+      userMessage: expect.stringContaining(
+        `inside the git repository at ${path.join(root, "repo")}`,
+      ),
     });
   });
 
@@ -148,10 +146,7 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     });
     await expect(
       prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
-    ).rejects.toMatchObject({
-      message: expect.stringContaining(".agents must not exist"),
-      userMessage: expect.stringMatching(/administrator.*unexpected instruction files/),
-    });
+    ).rejects.toMatchObject({ userMessage: expect.stringContaining(".agents must not exist") });
   });
 
   it("refuses an Antigravity CLI older than the audited release", async () => {
@@ -159,18 +154,14 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
     ).rejects.toMatchObject({
-      message: expect.stringContaining("1.5.24 is older than 1.5.25"),
-      userMessage: expect.stringMatching(/administrator to update Antigravity/),
+      userMessage: expect.stringContaining("1.5.24 is older than 1.5.25"),
     });
   });
 
   it("refuses a configured antigravity command", async () => {
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: ["custom-agy"] }),
-    ).rejects.toMatchObject({
-      message: expect.stringContaining("not a configured"),
-      userMessage: expect.stringMatching(/administrator.*supported Antigravity launch command/),
-    });
+    ).rejects.toMatchObject({ userMessage: expect.stringContaining("not a configured") });
   });
 });
 

@@ -216,12 +216,12 @@ export async function resolveEmbeddedRunTerminal(input: {
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
   const replyRecoverySuppressed =
     continuationPending ||
+    input.prepared.replyDeliveryState !== "missing" ||
     (!authoredSilenceRequiresResult &&
       ((replyExpectation === "optional" &&
         !textToolCallAttempt &&
         !isRejectedBeforeDispatch(attempt)) ||
-        emptyAssistantReplyIsSilent ||
-        input.prepared.replyDeliveryState !== "missing"));
+        emptyAssistantReplyIsSilent));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
     replyRecoveryAllowed

@@ -4,8 +4,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { isMainThread } from "node:worker_threads";
-import { FAILURE_HISTORY_SOURCES } from "../../../lib/upgrade-survivor-policy.mjs";
-import { parseJsonOutputValues } from "../json-output.mjs";
 import { publishedBackupRollback } from "./backup-rollback-summary.mjs";
 import { publishedNativeAssignments } from "./native-assignment-summary.mjs";
 import { assertPackageRecoveryEvidence } from "./package-activation-recovery.mjs";
@@ -96,16 +94,6 @@ const formerlyBundledDoctorLogs = [
   ].flatMap((step) => [`${step}.out`, `${step}.err`]),
 ].map((name) => `formerly-bundled-doctor-${name}`);
 
-const savedNoticeLogs = [
-  "saved-notice-raw-baseline.json",
-  "saved-notice-raw-survival.json",
-  "saved-notice-raw-post-history.json",
-  "saved-notice-history.json",
-  "saved-notice-rpc.json",
-  "saved-notice-reader-grant.json",
-  "saved-notice-reader-auth.json",
-];
-
 const logNames = [
   "baseline-install.log",
   "baseline-companion.json",
@@ -128,9 +116,6 @@ const logNames = [
   ),
   "pending-activation-launcher.log",
   "pending-activation.json",
-  "first-hop-plugin-status.json",
-  "first-hop-plugin-status.err",
-  ...savedNoticeLogs,
   "update-noop.json",
   "update-noop.err",
   ...siblingRefusalLogs,
@@ -2188,22 +2173,6 @@ function publishedSuccessSummary(artifactRoot, sanitize) {
         "update.json",
         "repair.json",
         "recovery-update.json",
-        ...((snapshot.scenario === "base" || snapshot.scenario === "saved-notice-history") &&
-        Object.hasOwn(FAILURE_HISTORY_SOURCES, snapshot.baseline.version)
-          ? savedNoticeLogs
-          : []),
-        ...(snapshot.scenario === "saved-notice-history"
-          ? [
-              "first-hop-plugin-status.json",
-              "first-hop-plugin-status.err",
-              "pending-activation.json",
-              "update.json.serving-before",
-              "update.json.trial",
-              "update.json.trial.after",
-              "update.json.status",
-              "update.json.settled",
-            ]
-          : []),
         ...(snapshot.scenario === "custom-plugin-siblings" ? siblingRefusalLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? backupRollbackLogs : []),
         ...(snapshot.scenario === "legacy-operator-state" ? formerlyBundledDoctorLogs : []),
@@ -2308,56 +2277,7 @@ function failedUpdateContext(text, label) {
   }
 }
 
-function savedNoticeProcessDiagnostics(artifactRoot, text) {
-  const recorded = JSON.parse(text);
-  const fields = (value) =>
-    textFields(value, ["type", "code", "message"], (entry) =>
-      typeof entry === "string"
-        ? entry.split("\n")[0].replace(/\{.*$|\[(?![A-Z][A-Z_0-9]*\]).*$/u, "[payload omitted]")
-        : entry,
-    );
-  const errorFrom = (output) => {
-    if (!output) {
-      return null;
-    }
-    const failure = parseJsonOutputValues(output).find(
-      (value) => value?.ok === false && value.error,
-    );
-    if (failure) {
-      return fields(failure.error);
-    }
-    const match = output.match(/^([A-Za-z]*Error)(?: \[([A-Z][A-Z_0-9]*)\])?:[ \t]*(.*)$/mu);
-    return match ? fields({ type: match[1], code: match[2], message: match[3] }) : null;
-  };
-  return JSON.stringify(
-    {
-      baselineVersion: recorded.baselineVersion,
-      stages: recorded.stages.map((entry) => {
-        if (!["reader-setup", "reader-history"].includes(entry.stage)) {
-          throw new Error();
-        }
-        const read = (extension) =>
-          readOwned(
-            artifactRoot,
-            `diagnostics/saved-notice-rpc/${entry.stage}.${extension}`,
-            `saved-notice ${entry.stage} ${extension}`,
-          );
-        return {
-          stage: entry.stage,
-          status: entry.status,
-          signal: entry.signal,
-          error: entry.error ? fields(entry.error) : null,
-          stdoutError: errorFrom(read("out")),
-          stderrError: errorFrom(read("err")),
-        };
-      }),
-    },
-    null,
-    2,
-  );
-}
-
-function diagnosticSanitizer(redactSensitiveText, outcome, artifactRoot) {
+function diagnosticSanitizer(redactSensitiveText, outcome) {
   return function sanitize(text, label) {
     if (text === null || text === undefined) {
       return null;
@@ -2365,28 +2285,10 @@ function diagnosticSanitizer(redactSensitiveText, outcome, artifactRoot) {
     if (typeof text !== "string" || Buffer.byteLength(text) > inputLimit) {
       throw new Error();
     }
-    let projectedText = text;
-    if (label === "saved-notice-rpc.json") {
-      projectedText = savedNoticeProcessDiagnostics(artifactRoot, text);
-      for (const value of [
-        process.env.GATEWAY_AUTH_TOKEN_REF,
-        process.env.GATEWAY_AUTH_PASSWORD_REF,
-        "GATEWAY_AUTH_TOKEN_REF",
-        "GATEWAY_AUTH_PASSWORD_REF",
-      ]) {
-        if (value) {
-          projectedText = projectedText.replaceAll(JSON.stringify(value).slice(1, -1), "[omitted]");
-        }
-      }
-      projectedText = projectedText.replace(
-        /\b(?:https?|wss?|file):\/\/[^\s"'<>]+/giu,
-        "[URL omitted]",
-      );
-    }
     const logOutputLimit = label === "baseline-update.json" ? inputLimit : outputLimit;
-    let redacted = redactSensitiveText(projectedText, { mode: "tools" });
+    let redacted = redactSensitiveText(text, { mode: "tools" });
     if (outcome === "failed" && Buffer.byteLength(JSON.stringify(redacted)) > logOutputLimit) {
-      const context = failedUpdateContext(projectedText, label);
+      const context = failedUpdateContext(text, label);
       if (context) {
         redacted = `${redactSensitiveText(context, { mode: "tools" })}\n\nCaptured update output (original order):\n${redacted}`;
       }
@@ -2422,7 +2324,7 @@ export function publishDiagnostics(
   for (const label of Object.keys(omissions)) {
     delete omissions[label];
   }
-  const sanitize = diagnosticSanitizer(redactSensitiveText, outcome, artifactRoot);
+  const sanitize = diagnosticSanitizer(redactSensitiveText, outcome);
   if (outcome === "passed") {
     writeReport(
       artifactRoot,

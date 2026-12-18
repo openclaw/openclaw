@@ -71,30 +71,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     expect(event.data.error).toMatch(/check|reopen|retry/i);
     expect(event.data.error).toMatch(code === "57014" ? /cancel|timeout/i : /confirm|saved/i);
     expect(event.data.error).not.toContain("PRIVATE_");
-    expect(event.data.suppressErrorNotice).toBe(true);
-  });
-
-  it.each([
-    ["SQLITE_FULL", /free up space/i],
-    ["SQLITE_READONLY", /folder permissions/i],
-    ["SQLITE_IOERR", /check the storage/i],
-    ["storage-worker-memory", /check available memory and memory limits/i],
-  ] as const)("keeps manual storage recovery actionable (%s)", (code, action) => {
-    const failure = new Error("PRIVATE_STORAGE_FAILURE", {
-      cause: Object.assign(new Error("PRIVATE_STORAGE_CAUSE"), { code }),
-    });
-    const terminal = createTerminal();
-    terminal.capture("error", failure);
-    terminal.emit("error", failure);
-    const { data } = emitted();
-    expect(data).toMatchObject({
-      phase: "error",
-      executionSettled: true,
-      errorPresentation: { requiresUserAction: true },
-    });
-    expect(data.errorNotice).toMatch(action);
-    expect(data.errorNotice).not.toContain("PRIVATE_");
-    expect(data.suppressErrorNotice).not.toBe(true);
   });
 
   it("keeps opaque provider codes out of the classified terminal observation", () => {
@@ -358,29 +334,6 @@ describe("createAgentLifecycleTerminalBackstop", () => {
       failoverReason: "billing",
     });
     expect(String(emitted().data.error)).toContain("reported a billing problem");
-  });
-
-  it("keeps structured auth recovery actionable without provider discovery", () => {
-    using classifyProvider = vi
-      .spyOn(providerFailover, "classifyProviderFailoverSignalWithPlugin")
-      .mockImplementation(() => {
-        throw new Error("Terminal presentation must not discover providers");
-      });
-    const terminal = createTerminal();
-
-    terminal.emit(
-      "error",
-      Object.assign(new Error("Authentication rejected"), { status: 401, provider: "fixture" }),
-    );
-
-    const { data } = emitted();
-    expect(data.errorObservation).toMatchObject({
-      provider: "fixture",
-      failoverReason: "auth",
-      httpStatus: 401,
-    });
-    expect(data.suppressErrorNotice).not.toBe(true);
-    expect(classifyProvider).not.toHaveBeenCalled();
   });
 
   it.each(

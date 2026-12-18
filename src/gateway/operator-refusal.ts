@@ -1,6 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { readMissingScopeError } from "../../packages/gateway-protocol/src/missing-scope-error.js";
-import type { RunFailurePresentation } from "../shared/run-failure-notice.js";
 import { hasGatewayAdminScope } from "./operator-scopes.js";
 
 export function gatewayInputOriginScopeError(
@@ -21,7 +20,6 @@ const refusalCauses = {
     nextStep: "Ask a Gateway admin to restore it.",
   },
   "access-check-unavailable": {
-    requiresUserAction: false,
     why: "Your access to this Gateway cannot be checked right now.",
     nextStep: "Try again in a moment.",
   },
@@ -42,7 +40,6 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    requiresUserAction: false,
     why: "Only a trusted agent can do that when its owner asks directly.",
     nextStep:
       "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
@@ -65,7 +62,6 @@ const refusalCauses = {
     nextStep: "Create an agent-turn automation in a sandboxed session.",
   },
   "managed-skill-read-only": {
-    requiresUserAction: false,
     why: "This run is read-only.",
     nextStep: "Present the proposed skill change in your reply for later authorized application.",
   },
@@ -78,7 +74,6 @@ const refusalCauses = {
     nextStep: "Ask a Gateway admin to change the Gateway-wide tool policy.",
   },
   "portal-session-required": {
-    requiresUserAction: false,
     why: "An environment ID does not grant access to its conversation.",
     nextStep:
       "Open the preview from its conversation, or call portal.session.open with that conversation's sessionKey and environmentId.",
@@ -154,7 +149,6 @@ const refusalCauses = {
       "To change its instructions or tools, open it on the Automations page and choose Edit. You can still pause, resume, reschedule or remove it here, or create a new automation in this chat. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#editing-an-automation-from-chat).",
   },
   "automation-owner-catalog-unavailable": {
-    requiresUserAction: false,
     why: "The automation's human owner could not be checked because the profile catalog is not ready.",
     nextStep: "Retry when the Gateway is ready.",
   },
@@ -171,7 +165,7 @@ const refusalCauses = {
     why: "Other people can read this conversation, and your other sessions may be private to you.",
     nextStep: "Ask again in a Draft session, which only you can read.",
   },
-} as const satisfies Record<string, { why: string; nextStep: string; requiresUserAction?: false }>;
+} as const satisfies Record<string, { why: string; nextStep: string }>;
 
 export type OperatorRefusalCause = keyof typeof refusalCauses;
 
@@ -270,20 +264,12 @@ export function accessLossStopText(runs: number, name: string): string {
 }
 
 export class OperatorRefusalError extends Error {
-  readonly failurePresentation: RunFailurePresentation;
-
   constructor(
     readonly refusal: OperatorRefusalCause,
     options?: ErrorOptions & { action?: string },
   ) {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
-    const copy = refusalCauses[refusal];
-    this.failurePresentation = {
-      title: copy.why,
-      description: copy.nextStep,
-      ...(!("requiresUserAction" in copy) && { requiresUserAction: true as const }),
-    };
   }
 }
 

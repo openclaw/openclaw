@@ -7,6 +7,7 @@ import {
 } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { CliCredentialRemovedError } from "../../agents/cli-runner/auth-profile-preparation-error.js";
 import { isCompactionFailureError } from "../../agents/embedded-agent-helpers/context-overflow-observation.js";
+import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
@@ -44,9 +45,7 @@ import {
 import { GatewayDrainingError } from "../../process/command-queue.js";
 import { defaultRuntime } from "../../runtime.js";
 import { hasReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
-import { MANUAL_RUN_FAILURE_RECOVERY } from "../../sessions/session-run-error-presentation.js";
 import { resolveProviderFailure } from "../../shared/provider-failure-notice.js";
-import type { RunFailurePresentation } from "../../shared/run-failure-notice.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
@@ -163,21 +162,19 @@ export async function handleAgentExecutionError(params: {
   const settleFailure = async (
     {
       isGenericRunnerFailure = false,
-      summaryAsTitle: suppliedSummaryAsTitle,
-      failurePresentation,
+      summaryAsTitle,
       ...payload
     }: ReplyPayload & {
       text: string;
       isGenericRunnerFailure?: boolean;
-      summaryAsTitle?: boolean;
-      failurePresentation?: RunFailurePresentation;
+      summaryAsTitle?: true;
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
-    const summaryAsTitle = suppliedSummaryAsTitle ?? failurePresentation !== undefined;
-    const publicNotice = summaryAsTitle || failurePresentation?.requiresUserAction === true;
-    const errorNotice = publicNotice ? payload.text : appendFailoverErrorDetail(payload.text, err);
-    if (!publicNotice) {
+    const errorNotice = summaryAsTitle
+      ? payload.text
+      : appendFailoverErrorDetail(payload.text, err);
+    if (!summaryAsTitle) {
       payload.text = appendAudienceFailureDetail(
         payload.text,
         err,
@@ -185,32 +182,15 @@ export async function handleAgentExecutionError(params: {
         params.runtimeConfig,
       );
     }
-    const needsAccountRecoveryTarget =
-      terminalMetadata?.errorObservation === undefined &&
-      failurePresentation?.recoveries?.includes("open_models") === true &&
-      collectErrorGraphCandidates(err, readErrorCauses).some(
-        (candidate) => candidate instanceof CliCredentialRemovedError,
-      );
-    const selected = params.state.pendingLifecycleTerminal;
-    const settledMetadata = needsAccountRecoveryTarget
-      ? {
-          ...terminalMetadata,
-          errorObservation: projectChatErrorDetail({
-            provider: selected?.provider ?? params.state.attemptedRuntimeProvider,
-            model: selected?.model ?? params.state.attemptedRuntimeModel,
-          }),
-        }
-      : terminalMetadata;
-    const suppressErrorNotice = takePendingLifecycleTerminal().emit("error", err, {
+    takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
         errorNotice,
-        ...(summaryAsTitle || suppliedSummaryAsTitle === false ? { summaryAsTitle } : {}),
+        ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
         ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
           ? { providerAuthoredErrorNotice: true }
           : {}),
       }),
-      ...settledMetadata,
-      ...(failurePresentation ? { errorPresentation: failurePresentation } : {}),
+      ...terminalMetadata,
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -234,7 +214,7 @@ export async function handleAgentExecutionError(params: {
     });
     return {
       kind: "final",
-      payload: markAgentRunFailureReplyPayload(suppressErrorNotice ? { text: "" } : payload),
+      payload: markAgentRunFailureReplyPayload(payload),
       postCompactionModelFailure,
     };
   };
@@ -306,7 +286,7 @@ export async function handleAgentExecutionError(params: {
     return settleFailure({ text: `${err.message} This turn will not be continued automatically.` });
   }
   if (err instanceof OperatorRefusalError) {
-    return settleFailure({ text: err.message, failurePresentation: err.failurePresentation });
+    return settleFailure({ text: err.message });
   }
   if (isChannelRunAuthorizationError(err)) {
     if (isChannelRunAuthorizationError(err, "unavailable")) {
@@ -316,7 +296,6 @@ export async function handleAgentExecutionError(params: {
     }
     takePendingLifecycleTerminal().emit("error", err, {
       errorNotice: operatorRefusalText("channel-access-ended", "start this request"),
-      errorPresentation: MANUAL_RUN_FAILURE_RECOVERY.channelAccessEnded,
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -335,13 +314,7 @@ export async function handleAgentExecutionError(params: {
       `Live model switch failed after ${MAX_LIVE_SWITCH_RETRIES} retries ` +
         `(${sanitizeForLog(err.provider)}/${sanitizeForLog(err.model)}). The requested model may be unavailable.`,
     );
-    takePendingLifecycleTerminal().emit("error", err, {
-      errorObservation: {
-        provider: err.provider,
-        model: err.model,
-        failoverReason: "route_unavailable",
-      },
-    });
+    takePendingLifecycleTerminal().emit("error", err);
     const switchErrorText = params.shouldSurfaceToControlUi
       ? "⚠️ Couldn't switch models. Choose another model in the OpenClaw app, then try again."
       : isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel)
@@ -384,7 +357,18 @@ export async function handleAgentExecutionError(params: {
     return { kind: "retry" };
   }
   if (isAgentHarnessPreflightError(err)) {
-    const failure = await settleFailure(
+    if (turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError) {
+      const text = renderUserFacingText(
+        `${err.runtimeLabel ?? "The selected model"} couldn't send this reply with the tools allowed in this chat. Use /model to choose a model from another provider, then ask again. To keep this model, ask an admin to review the chat's reply settings.`,
+        { errorContext: true },
+      );
+      const failure = await settleFailure({ text, summaryAsTitle: true });
+      return {
+        ...failure,
+        payload: markAgentRunFailureReplyPayload(createMissingReplyNotice(text)),
+      };
+    }
+    return await settleFailure(
       buildExternalRunFailureReply(
         { message, error: err },
         {
@@ -393,12 +377,24 @@ export async function handleAgentExecutionError(params: {
         },
       ),
     );
-    return turn.followupRun.strandedReplyRetry && err instanceof AgentHarnessToolPolicyError
-      ? {
-          ...failure,
-          payload: markAgentRunFailureReplyPayload(createMissingReplyNotice(failure.payload.text)),
-        }
-      : failure;
+  }
+  const removedAccount = params.shouldSurfaceToControlUi
+    ? collectErrorGraphCandidates(err, readErrorCauses).find(
+        (candidate) => candidate instanceof CliCredentialRemovedError,
+      )
+    : undefined;
+  if (removedAccount) {
+    const selected = params.state.pendingLifecycleTerminal;
+    return settleFailure(
+      { text: removedAccount.userMessage(), summaryAsTitle: true },
+      {
+        errorObservation: projectChatErrorDetail({
+          provider: selected?.provider ?? params.state.attemptedRuntimeProvider,
+          model: selected?.model ?? params.state.attemptedRuntimeModel,
+          failoverReason: "auth",
+        }),
+      },
+    );
   }
   const failoverFacts = resolveReplyFailoverFacts(err, message, params.runtimeConfig);
   const attempts = isFailoverError(err) ? err.attempts : undefined;
@@ -437,9 +433,7 @@ export async function handleAgentExecutionError(params: {
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
-    takePendingLifecycleTerminal().emit("error", err, {
-      errorObservation: { failoverReason: "context_overflow" },
-    });
+    takePendingLifecycleTerminal().emit("error", err);
     defaultRuntime.error(
       `Auto-compaction failed (${message}). Preserving existing session mapping for ${turn.sessionKey ?? turn.followupRun.run.sessionId}.`,
     );
@@ -458,10 +452,7 @@ export async function handleAgentExecutionError(params: {
   });
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({
-      text: sharedText,
-      failurePresentation: failureSummary?.presentation,
-    });
+    return await settleFailure({ text: sharedText });
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"
@@ -531,12 +522,5 @@ export async function handleAgentExecutionError(params: {
           rateLimitResetAt:
             failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
         });
-  return await settleFailure(
-    {
-      ...reply,
-      ...(failure ? { failure } : {}),
-      failurePresentation: reply.failurePresentation ?? failureSummary?.presentation,
-    },
-    terminalMetadata,
-  );
+  return await settleFailure(failure ? { ...reply, failure } : reply, terminalMetadata);
 }

@@ -240,11 +240,7 @@ export function assertParticipationRuntime(
 ): void {
   if (ceiling && runtime !== "openclaw") {
     throw new AgentHarnessPreflightError(PARTICIPATION_RUNTIME_ERROR, {
-      failurePresentation: {
-        title: "This model cannot include participating messages.",
-        description: "Choose an OpenClaw model in the model picker, then send your message again.",
-        recoveries: ["choose_model"],
-      },
+      userMessage: PARTICIPATION_RUNTIME_ERROR,
     });
   }
 }
@@ -257,8 +253,7 @@ export function assertParticipationWorkerExecution(
 ): void {
   if (ceiling) {
     throw new AgentHarnessPreflightError(PARTICIPATION_WORKER_ERROR, {
-      userMessage:
-        "This session cannot include participating messages. Open a local OpenClaw session to continue with these participants.",
+      userMessage: PARTICIPATION_WORKER_ERROR,
     });
   }
 }

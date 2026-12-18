@@ -16,9 +16,9 @@ import { resolveFailedInputText } from "../chat-failed-input.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
+  hasChatFailureGuidance,
   isSingleFailure,
   readChatFailureTitle,
-  readRetiredChatFailureTitle,
   usesProviderModelRecovery,
 } from "./chat-failure-text.ts";
 import { ChatRunFailureNotice, type ChatRunFailureAction } from "./chat-run-failure-notice.tsx";
@@ -30,19 +30,8 @@ registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 export function ChatFailedReply(props: ChatNoticeProps) {
   return (
-    <Show when={props.item.failure} fallback={<RunFailure {...props} />}>
-      <div
-        class="chat-group chat-run-failure-row"
-        data-chat-row-key={props.item.key}
-        data-ts={String(props.item.timestamp)}
-      >
-        <ChatRunFailureNotice
-          title={props.item.text}
-          description={props.item.description}
-          files={props.item.files}
-          actions={[]}
-        />
-      </div>
+    <Show when={props.item.runError} fallback={<span class="chat-retired-failure" hidden />}>
+      <RunFailure {...props} />
     </Show>
   );
 }
@@ -51,11 +40,6 @@ function RunFailure(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
-  const retiredTitle = createMemo(() =>
-    retired()
-      ? readRetiredChatFailureTitle(failure(), props.item.repeatCount, retirement() === "inline")
-      : undefined,
-  );
   const activeRecovery = () => {
     const recovery = props.recovery;
     return recovery?.failureActionsRunId === failure().runId && !recovery.runActive && !retired()
@@ -208,7 +192,11 @@ function RunFailure(props: ChatNoticeProps) {
   };
   return (
     <Show
-      when={!retired() || retiredTitle() !== undefined}
+      when={
+        !retired() &&
+        (actions().some((action) => action.id !== "retry" && action.id !== "schedule_retry") ||
+          hasChatFailureGuidance(failure()))
+      }
       fallback={<span class="chat-retired-failure" hidden />}
     >
       <div
@@ -235,7 +223,7 @@ function RunFailure(props: ChatNoticeProps) {
               : undefined
           }
           feedback={feedback()}
-          title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
+          title={readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}
           details={failure().summary.split(ERROR_DETAILS_SEPARATOR)[1]}
           repeatCount={props.item.repeatCount}

@@ -5,10 +5,7 @@ import type {
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../../packages/gateway-protocol/src/schema/session-placement.ts";
 import { hasTerminalControl } from "../../../../packages/terminal-core/src/safe-text.js";
-import {
-  readRunFailureNotice,
-  SESSION_REFRESH_GUIDANCE,
-} from "../../../../src/shared/run-failure-notice.js";
+import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { shellEscapeBackslash as shellQuote } from "../../../../src/shared/shell-quote.js";
 import type { ApplicationPlacementStartupStatus } from "../../app/session-placement-startup.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
@@ -370,61 +367,53 @@ function ChatReplyErrorNotice(props: {
   const app = useOptionalApplication();
   const busy = () => props.error.kind === "state_contention";
   const signIn = () => props.error.kind === "auth_refresh";
-  const refreshHistory = () =>
-    (busy() || props.error.summary.startsWith(SESSION_REFRESH_GUIDANCE)) && props.onRefresh;
+  const refreshHistory = () => busy() && props.connected && props.onRefresh;
   const message = createMemo(() =>
     formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
   );
   return (
-    <div
-      class={[
-        "chat-error chat-error--reply chat-composer-neighbor-card",
-        busy() ? "chat-composer-neighbor-card--warn" : "chat-composer-neighbor-card--danger",
-      ]}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && props.onDismiss) {
-          event.stopPropagation();
-          props.onDismiss();
-        }
-      }}
-    >
-      <span class="chat-composer-neighbor-card__icon" aria-hidden="true">
-        <Icon name={busy() ? "alertTriangle" : "circleAlert"} />
-      </span>
-      <div class="app-toast__message" role={busy() ? "status" : "alert"}>
-        {message()}
-      </div>
-      <div class="row chat-error__actions">
-        <Show when={signIn() ? app : refreshHistory()}>
+    <Show when={signIn() ? app : refreshHistory()}>
+      <div
+        class={[
+          "chat-error chat-error--reply chat-composer-neighbor-card",
+          busy() ? "chat-composer-neighbor-card--warn" : "chat-composer-neighbor-card--danger",
+        ]}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && props.onDismiss) {
+            event.stopPropagation();
+            props.onDismiss();
+          }
+        }}
+      >
+        <span class="chat-composer-neighbor-card__icon" aria-hidden="true">
+          <Icon name={busy() ? "alertTriangle" : "circleAlert"} />
+        </span>
+        <div class="app-toast__message" role={busy() ? "status" : "alert"}>
+          {message()}
+        </div>
+        <div class="row chat-error__actions">
           <button
             type="button"
             class="btn btn--sm chat-error__refresh"
-            disabled={!signIn() && !props.connected}
             onClick={() =>
               signIn() ? openModelProviderSettings(app, props.error.provider) : props.onRefresh?.()
             }
           >
-            {t(
-              signIn()
-                ? "chat.recovery.openModels"
-                : busy()
-                  ? "chat.checkStatus"
-                  : "common.refresh",
-            )}
+            {t(signIn() ? "chat.recovery.openModels" : "chat.checkStatus")}
           </button>
-        </Show>
-        <Show when={props.onDismiss}>
-          <button
-            type="button"
-            class="chat-error__dismiss app-toast__dismiss"
-            aria-label={t("chat.actions.dismissError")}
-            onClick={() => props.onDismiss?.()}
-          >
-            <Icon name="x" />
-          </button>
-        </Show>
+          <Show when={props.onDismiss}>
+            <button
+              type="button"
+              class="chat-error__dismiss app-toast__dismiss"
+              aria-label={t("chat.actions.dismissError")}
+              onClick={() => props.onDismiss?.()}
+            >
+              <Icon name="x" />
+            </button>
+          </Show>
+        </div>
       </div>
-    </div>
+    </Show>
   );
 }
 

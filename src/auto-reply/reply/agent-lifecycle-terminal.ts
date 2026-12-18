@@ -15,7 +15,6 @@ import {
   isFailoverError,
 } from "../../agents/failover/error.js";
 import { classifySpecificProviderAccessFailure } from "../../agents/failover/provider-access-failure.js";
-import { resolveLiveRunFailureObservation } from "../../agents/failover/request-error-facts.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
@@ -31,29 +30,20 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import {
-  projectSessionRunFailurePresentation,
-  renderManagedWorktreeFailureCopy,
-  shouldSuppressSessionRunFailureNotice,
-} from "../../sessions/session-run-error-presentation.js";
-import {
   extractErrorHttpStatus,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
-import {
-  formatRunFailurePresentationText,
-  readRunFailurePresentation,
-} from "../../shared/run-failure-notice.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
   beginAttempt: () => void;
   replaceAttemptTerminal: () => void;
-  capture: (...args: Parameters<AgentLifecycleTerminalBackstop["emit"]>) => void;
+  capture: AgentLifecycleTerminalBackstop["emit"];
   emit: (
     phase: "end" | "error",
     resultOrError: unknown,
     extraData?: Record<string, unknown>,
-  ) => boolean | undefined;
+  ) => void;
   getDeferredError: () => string | undefined;
   note: (evt: { stream: string; data: Record<string, unknown> }) => void;
 };
@@ -79,7 +69,6 @@ const DEFERRED_TERMINAL_METADATA_KEYS = [
   "livenessState",
   "replayInvalid",
   "errorObservation",
-  "errorPresentation",
   "suppressErrorNotice",
   "assistantTranscriptIdempotencyKey",
 ] as const;
@@ -187,24 +176,15 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.stopReason = AGENT_RUN_RESTART_ABORT_STOP_REASON;
     } else if (terminalPhase === "error") {
       const oauthFailure = classifyOAuthRefreshFailureError(terminalValue);
-      const storageSummary = renderStorageFailureSummary(
-        classifyGatewayStorageFailure(terminalValue),
-      );
-      const preflightNotice = storageSummary
-        ? undefined
-        : renderAgentHarnessPreflightUserMessage(terminalValue);
       data.error =
-        storageSummary ??
-        (preflightNotice ? formatErrorMessage(terminalValue) : undefined) ??
+        renderStorageFailureSummary(classifyGatewayStorageFailure(terminalValue)) ??
+        renderAgentHarnessPreflightUserMessage(terminalValue) ??
         renderFailoverCodeUserCopy(
           getFailoverErrorCode(terminalValue),
           isFailoverError(terminalValue) ? terminalValue.reason : undefined,
         ) ??
         (oauthFailure?.summary ? `⚠️ ${oauthFailure.summary}` : undefined) ??
         formatErrorMessage(terminalValue);
-      if (preflightNotice) {
-        data.errorNotice = preflightNotice;
-      }
       if (oauthFailure?.summary) {
         data.errorObservation = {
           ...(oauthFailure.provider ? { provider: oauthFailure.provider } : {}),
@@ -329,33 +309,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
       data.errorNotice = SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE;
       data.summaryAsTitle = true;
     }
-    if (data.phase === "error") {
-      const observation = resolveLiveRunFailureObservation(terminalValue, data.errorObservation);
-      if (observation) {
-        data.errorObservation = observation;
-      }
-      const curatedPresentation =
-        readRunFailurePresentation(data.errorPresentation) ??
-        projectSessionRunFailurePresentation({ error: terminalValue });
-      if (curatedPresentation) {
-        data.errorPresentation = curatedPresentation;
-        data.errorNotice ??= formatRunFailurePresentationText(curatedPresentation);
-        data.summaryAsTitle ??= true;
-      }
-      const summary = readStringValue(data.errorNotice) ?? readStringValue(data.error);
-      const presentation = projectSessionRunFailurePresentation({
-        error: terminalValue,
-        summary: summary && (renderManagedWorktreeFailureCopy(summary) ?? summary),
-        summaryAsTitle: data.summaryAsTitle === true,
-        storedPresentation: curatedPresentation,
-        errorKind: data.errorKind,
-        observation: data.errorObservation,
-      });
-      data.suppressErrorNotice ||= shouldSuppressSessionRunFailureNotice({
-        storedPresentation: presentation,
-        observation: data.errorObservation,
-      });
-    }
     return {
       runId: params.runId,
       lifecycleGeneration: params.getLifecycleGeneration(),
@@ -375,20 +328,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
   const emit: AgentLifecycleTerminalBackstop["emit"] = (phase, resultOrError, extraData) => {
     const current = state;
     if (current.kind === "emitted") {
-      return undefined;
+      return;
     }
     state = { kind: "emitted" };
     const event =
       current.kind === "captured"
         ? current.event
         : prepareTerminal(current, phase, resultOrError, extraData);
-    const settled: Parameters<typeof emitAgentEvent>[0] = {
-      ...event,
-      data: { ...event.data, executionSettled: true },
-    };
+    const settled = { ...event, data: { ...event.data, executionSettled: true } };
     emitAgentEvent(settled);
     params.onTerminalEvent?.(settled);
-    return settled.data.suppressErrorNotice === true;
   };
 
   return {

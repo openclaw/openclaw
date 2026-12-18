@@ -827,17 +827,7 @@ async function startInitializedCodexAppServerClientOnce(
         }
         throw new AgentHarnessPreflightError(
           "Codex Computer Use artifacts are unavailable from the installed desktop apps.",
-          {
-            cause: error,
-            scope: "harness",
-            failurePresentation: {
-              title: "Computer controls are unavailable for this model.",
-              description:
-                "Choose another model, or ask an administrator to install a compatible desktop application.",
-              requiresUserAction: true,
-              recoveries: ["choose_model"],
-            },
-          },
+          { cause: error, scope: "harness" },
         );
       }
       throw error;
@@ -1102,10 +1092,6 @@ export function captureCodexAppServerClientLifetime(
   ) {
     throw new AgentHarnessPreflightError(
       "Codex manual thread adoption requires an OpenClaw-managed local stdio process, not an external socket or app-server proxy. No turn was sent; reconnect through managed local stdio before continuing.",
-      {
-        userMessage:
-          "This connection cannot continue the original conversation. Ask an administrator to reconnect it through an OpenClaw-managed local connection before continuing.",
-      },
     );
   }
   const isolated = state.isolatedClients.has(client);

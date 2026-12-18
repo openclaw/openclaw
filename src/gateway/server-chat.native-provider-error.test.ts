@@ -84,46 +84,33 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "keeps provider details only for an unsuppressed provider notice (suppressed=%s)",
-  async (suppressErrorNotice) => {
-    const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
-    onTestFinished(() => h.handler.dispose());
-    const runId = "provider-notice";
-    h.register(runId, "agent:main:main", runId);
-    const diagnostic = "Synthetic private provider preview canary";
-    const errorObservation = {
-      provider: "fixture",
-      httpStatus: 401,
-      providerErrorCode: "invalid_api_key",
-      providerErrorMessagePreview: diagnostic,
-    };
-    const errorNotice = "This provider needs a new sign-in.";
-    const data = {
-      phase: "error",
-      executionSettled: true,
-      error: diagnostic,
-      providerAuthoredErrorNotice: true,
-      errorNotice,
-      errorObservation,
-      summaryAsTitle: true,
-      suppressErrorNotice,
-    };
-    await h.emit(runId, "lifecycle", data);
-    const { providerErrorMessagePreview: _, ...facts } = errorObservation;
-    const expected = suppressErrorNotice ? facts : errorObservation;
-    expect(h.chat().at(-1)?.[1]).toMatchObject({
-      errorMessage: errorNotice,
-      errorDetail: expected,
-    });
-    expect(h.agent().at(-1)?.[1]).toMatchObject({
-      data: { error: errorNotice, errorObservation: expected },
-    });
-    expect(JSON.stringify([h.chat(), h.agent()]).includes(diagnostic)).toBe(!suppressErrorNotice);
-    expect(data.error).toBe(diagnostic);
-    expect(data.errorObservation.providerErrorMessagePreview).toBe(diagnostic);
-  },
-);
+it("keeps sanitized provider details alongside a provider-authored error notice", async () => {
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "provider-notice";
+  h.register(runId, "agent:main:main", runId);
+  const errorObservation = {
+    provider: "fixture",
+    httpStatus: 401,
+    providerErrorCode: "invalid_api_key",
+    providerErrorMessagePreview: "Incorrect API key provided.",
+  };
+  const errorNotice = "This provider needs a new sign-in.";
+  await h.emit(runId, "lifecycle", {
+    phase: "error",
+    executionSettled: true,
+    error: "401 Incorrect API key provided.",
+    providerAuthoredErrorNotice: true,
+    errorNotice,
+    errorObservation,
+    summaryAsTitle: true,
+  });
+  expect(h.chat().at(-1)?.[1]).toMatchObject({
+    errorMessage: errorNotice,
+    errorDetail: errorObservation,
+  });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { error: errorNotice, errorObservation } });
+});
 
 it("preserves the recognized usage-limit code and deadline through deferred chat publication", async () => {
   const code = "subscription_sharing_workplace_individual_usage_limit_exceeded";
@@ -173,8 +160,7 @@ it("preserves the recognized usage-limit code and deadline through deferred chat
       rateLimitResetAt: 1_800_000_037_000,
     },
   });
-  expect(payload).not.toHaveProperty("errorMessage");
-  expect(payload?.suppressErrorNotice).toBe(true);
+  expect(payload?.errorMessage).not.toContain(code);
 });
 
 it("preserves exhausted context-budget guidance in live chat, Details, history, and channel replies", async () => {
@@ -348,15 +334,7 @@ it.each(["pre-start", "immediate", "deferred"] as const)(
       errorMessage: expected,
     });
     const history = projectChatDisplayMessages([assistant]);
-    const visibleHistory = JSON.stringify(history);
-    expect(visibleHistory).toContain("This model request was not allowed.");
-    expect(visibleHistory).toContain(
-      "Ask an administrator to check the model access policy and request settings.",
-    );
-    expect(visibleHistory).toContain("Partial reply");
-    expect(visibleHistory).not.toContain("sign in");
-    expect(visibleHistory).not.toContain("model_request_policy_denied");
-    expect(visibleHistory).not.toContain("errorMessage");
-    expect(visibleHistory).not.toContain("errorCode");
+    expect(JSON.stringify(history)).toContain(expected);
+    expect(JSON.stringify(history)).not.toContain("sign in");
   },
 );

@@ -1,16 +1,26 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
+import {
+  isSilentAssistantTranscriptMessage,
+  readTerminalSourceReplyDeliveryMirror,
+} from "../../../../src/shared/chat-message-content.js";
 import {
   readRunFailureNotice,
   type RunFailureNotice,
 } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
+import { isRealUserInput, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
+import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
 import {
   readRetiredOutboxFailureRuns,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  assistantMessageCanOwnTurnActions,
+  resolveAssistantReplyPhase,
+} from "./chat-assistant-reply.ts";
 import {
   chatFailureEvidenceForScope,
   ensureChatFailureEvidence,
@@ -29,6 +39,28 @@ type FailureRetirementInput = {
   runActive?: boolean;
   hasFreeTierFailureRecovery?: (notice: RunFailureNotice) => boolean;
 };
+
+function isDeliveredTerminalAnswer(message: Record<string, unknown> | null): boolean {
+  const provenance = asNullableRecord(message?.provenance);
+  const display = message && projectAssistantDisplayContent(message);
+  return Boolean(
+    message &&
+    resolveMessageRole(message) === "assistant" &&
+    message.display !== false &&
+    !message.openclawRunError &&
+    provenance?.kind !== "internal_system" &&
+    provenance?.kind !== "inter_session" &&
+    asNullableRecord(message["__openclaw"])?.silentTurnActivity !== true &&
+    (message.channel === undefined || message.channel === "final") &&
+    (message.stopReason === "stop" ||
+      resolveAssistantReplyPhase(message) === "final_answer" ||
+      readTerminalSourceReplyDeliveryMirror(message)) &&
+    isVisibleChatHistoryMessage(display) &&
+    !isSilentAssistantTranscriptMessage(display) &&
+    assistantMessageCanOwnTurnActions(message) &&
+    (display === message || assistantMessageCanOwnTurnActions(display)),
+  );
+}
 
 export function projectChatFailureRetirements(
   props: FailureRetirementInput,
@@ -73,7 +105,11 @@ export function projectChatFailureRetirements(
         }
       }
     }
-    if ((typeof runId === "string" && retired.delete(runId)) || isRealUserInput(message)) {
+    if (
+      (typeof runId === "string" && retired.delete(runId)) ||
+      isRealUserInput(message) ||
+      (failures.length > retireThrough && isDeliveredTerminalAnswer(message))
+    ) {
       retireThrough = failures.length;
     }
   }

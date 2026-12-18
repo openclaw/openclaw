@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createIdleReplyDispatcher } from "../../plugins/reply-dispatch.test-support.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -28,42 +29,19 @@ it("distinguishes visible progress from a settled terminal reply", async () => {
   await ledger.settleQueued();
   expect(ledger.hasObservedDelivery()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("missing");
+  ledger.sendQueued(
+    "final",
+    setReplyPayloadMetadata({ text: "Request failed.", isError: true }, { runFailureReply: true }),
+  );
+  await ledger.settleQueued();
+  expect(ledger.resolveTerminalDelivery()).toBe("delivered");
+  expect(ledger.resolveTerminalDelivery("answer")).toBe("missing");
   ledger.sendQueued("final", { text: "hello" });
   await ledger.settleQueued();
   expect(ledger.mayHaveDelivered()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("delivered");
+  expect(ledger.resolveTerminalDelivery("answer")).toBe("delivered");
 });
-
-it.each([false, true])(
-  "does not count a pending or delivered failure notice as an answer (status=%s)",
-  async (isStatusNotice) => {
-    const { ledger } = trackedLedger();
-    const notice = { text: "The request failed.", isError: true, isStatusNotice };
-    ledger.recordRoutedDelivery("final", notice, {
-      ok: true,
-      delivered: false,
-      queueCustody: "held",
-    });
-    expect(ledger.resolveTerminalDelivery()).toBe("pending");
-    expect(ledger.resolveTerminalDelivery("answer")).toBe("missing");
-    ledger.sendQueued("final", notice);
-    await ledger.settleQueued();
-    expect(ledger.resolveTerminalDelivery()).toBe("delivered");
-    expect(ledger.resolveTerminalDelivery("answer")).toBe("missing");
-
-    const answer = { text: "The requested answer." };
-    ledger.recordRoutedDelivery("final", answer, {
-      ok: true,
-      delivered: false,
-      queueCustody: "held",
-    });
-    expect(ledger.resolveTerminalDelivery()).toBe("delivered");
-    expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
-
-    ledger.recordRoutedDelivery("final", answer, { ok: true, delivered: true });
-    expect(ledger.resolveTerminalDelivery("answer")).toBe("delivered");
-  },
-);
 
 it("preserves a legacy idle observer's rejection", async () => {
   const error = new Error("Synthetic idle failure");
@@ -97,6 +75,7 @@ it("does not authorize another final after an adapter copies a terminal payload"
   expect(deliver).toHaveBeenCalledOnce();
   expect(ledger.hasObservedDelivery()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("pending");
+  expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
 });
 
 it("records routed settlements only when delivered and contentful", () => {

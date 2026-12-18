@@ -6,16 +6,14 @@ import {
   CONTEXT_OVERFLOW_RECOVERY_GUIDANCE,
   formatProviderCyberPolicyText,
 } from "./assistant-error-format.js";
-import {
-  hasLongProviderRateLimitWait,
-  resolveProviderFailureNotice,
-} from "./provider-failure-notice.js";
+import { resolveProviderFailureNotice } from "./provider-failure-notice.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
   FREE_TIER_INLINE_TITLE,
   PROVIDER_MODELS_TITLES,
   readProviderModelsTitle,
   readStoredRequestFailureId,
+  readTypedProviderInlineTitle,
   REQUEST_REASONS,
   TLS_CERTIFICATE_INLINE_TITLE,
   type ProviderRunFailureCapabilities,
@@ -29,8 +27,8 @@ import {
   type RunFailureRecovery,
 } from "./run-failure-notice.js";
 
-/** Only cards have buttons; an inline sentence can still name a required manual repair. */
-type ProviderRunFailurePresentation = { title: string; requiresUserAction?: true } & (
+/** The existing wire fields distinguish an inline sentence from a card. Only cards have actions. */
+type ProviderRunFailurePresentation = { title: string } & (
   | { description?: never; recoveries?: never }
   | { description: string; recoveries?: readonly RunFailureRecovery[] }
 );
@@ -118,7 +116,7 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
     title: "The AI service is busy.",
     description: "The model provider is handling more requests than it can serve right now.",
     legacyDescription: "Please try again in a moment, or choose another model.",
-    recoveries: ["retry"],
+    recoveries: ["retry", "choose_model"],
   },
   billing: {
     title: "The AI service reported a billing problem.",
@@ -149,13 +147,7 @@ const REQUEST_FAILURE_COPY: Record<RequestFailureId, RequestFailureCopy> = {
   },
   tls_certificate: {
     title: TLS_CERTIFICATE_INLINE_TITLE,
-    requiresUserAction: true,
     legacyDescription: ERROR_DETAILS_HINT,
-  },
-  model_request_policy_denied: {
-    title: "This model request was not allowed.",
-    description: "Ask an administrator to check the model access policy and request settings.",
-    requiresUserAction: true,
   },
   context_overflow: {
     title: "Conversation too long",
@@ -270,6 +262,10 @@ function readProviderRunFailureShape(
   }
   const modelTitle = readProviderModelsTitle(id);
   const modelsTitle = modelTitle && available?.openModelsAvailable?.() ? modelTitle : undefined;
+  const inlineTitle = readTypedProviderInlineTitle(id);
+  if (inlineTitle) {
+    return { kind: "text", title: inlineTitle } as const;
+  }
   switch (id) {
     case "free_tier_client_restricted":
       return modelsTitle || available?.chooseModelAvailable
@@ -324,13 +320,7 @@ export function readProviderRunFailurePresentation(
     );
     switch (shape.id) {
       case "rate_limit":
-        return {
-          title: "Rate limit reached",
-          description: sentence,
-          recoveries: hasLongProviderRateLimitWait(facts?.rateLimitResetAt, options?.nowMs)
-            ? ["choose_model"]
-            : [],
-        };
+        return { title: "Rate limit reached", description: sentence, recoveries: ["choose_model"] };
       case "billing":
         return {
           title: PROVIDER_MODELS_TITLES.billing,

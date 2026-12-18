@@ -565,7 +565,7 @@ async function executeAgentTurnInternalLoop(
   const hasNonErrorContent = runResult.payloads?.some(
     (p) => !p.isError && !p.isReasoning && hasOutboundReplyContent(p, { trimText: true }),
   );
-  if (!sharedFailureRendered && !hasNonErrorContent && !cycle.failurePresentation) {
+  if (!sharedFailureRendered && !hasNonErrorContent) {
     const providerFailure = runResult.payloads
       ?.filter((payload) => payload.isError)
       .map((payload) => getReplyPayloadMetadata(payload)?.providerFailure)

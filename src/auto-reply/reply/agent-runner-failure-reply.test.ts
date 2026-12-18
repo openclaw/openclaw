@@ -8,10 +8,6 @@ import { resolveReplyFailoverFacts } from "../../agents/failover/request-error-f
 import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import {
-  INTERNAL_RUNTIME_CONTEXT_BEGIN,
-  INTERNAL_RUNTIME_CONTEXT_END,
-} from "../../agents/internal-runtime-context.js";
-import {
   appendFailedCandidateAttempt,
   throwFallbackFailureSummary,
 } from "../../agents/model-fallback-attempt.js";
@@ -29,10 +25,8 @@ import {
   setProfileCooldown,
 } from "../../agents/runtime-plan/auth-fixtures.test-support.js";
 import { resolvePreparedRuntimeAuthAttempts } from "../../agents/runtime-plan/resolve-auth.js";
-import { attachErrorDiagnostic } from "../../infra/error-diagnostics.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
-import { RUN_FAILURE_FALLBACK_SUMMARY } from "../../shared/run-failure-notice.js";
 import { SkillResourceDeliveryLimitError } from "../../skills/runtime/resource-delivery-error.js";
 import { SkillLibraryError } from "../../skills/skill-library-error.js";
 import type { TemplateContext } from "../templating.js";
@@ -86,12 +80,10 @@ it("keeps wrapped skill delivery-limit guidance visible without diagnostics", ()
   const limit = new SkillResourceDeliveryLimitError();
   const error = new Error("private-diagnostic-canary", { cause: limit });
   const reply = externalReply(error);
-  expect(reply).toMatchObject({
-    text: expect.stringMatching(/Select fewer skills/),
-    failurePresentation: { requiresUserAction: true },
+  expect(reply).toEqual({
+    text: "⚠️ Selected skill resources exceed the 8 MiB delivery limit. Select fewer skills, then try again.",
     isGenericRunnerFailure: false,
   });
-  expect(reply.text).not.toContain("private-diagnostic-canary");
   expect(
     knownReply(error, { Provider: "webchat", Surface: "webchat", ChatType: "direct" }),
   ).toMatchObject({ text: reply.text, isError: true });
@@ -119,7 +111,6 @@ it.each([
   Object.assign(new Error("private-diagnostic-canary"), {
     userMessage: "untrusted-public-canary",
   }),
-  attachErrorDiagnostic(new Error("private-diagnostic-canary"), "private annotation canary"),
   new Error(
     "provider detail quoted: Codex execution node disconnected; start a fresh attempt. (execution node failed)",
   ),
@@ -183,68 +174,21 @@ it("uses preserved format diagnostics without exposing raw details", () => {
 it.each([true, undefined] as const)(
   "promotes curated preflight guidance only with an explicit title opt-in: %s",
   (summaryAsTitle) => {
-    const safeMessage = "Reconnect the original conversation before continuing.";
-    const userMessage = [
-      INTERNAL_RUNTIME_CONTEXT_BEGIN,
-      "PRIVATE_INTERNAL_CANARY",
-      INTERNAL_RUNTIME_CONTEXT_END,
-      safeMessage,
-    ].join("\n");
+    const userMessage =
+      "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.";
     const error = new AgentHarnessPreflightError("PRIVATE_PREFLIGHT_CANARY", {
-      cause: Object.assign(new Error("PRIVATE_CAUSE_CANARY"), { code: "EACCES" }),
       userMessage,
       summaryAsTitle,
     });
     const reply = externalReply(error);
     expect(reply).toEqual({
-      text: safeMessage,
+      text: userMessage,
       isGenericRunnerFailure: false,
-      summaryAsTitle: summaryAsTitle === true,
-      failurePresentation: {
-        title: summaryAsTitle ? safeMessage : RUN_FAILURE_FALLBACK_SUMMARY,
-        ...(!summaryAsTitle && { description: safeMessage }),
-        requiresUserAction: true,
-      },
+      ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
     });
-    expect(JSON.stringify(reply)).not.toMatch(
-      /PRIVATE_PREFLIGHT_CANARY|PRIVATE_INTERNAL_CANARY|PRIVATE_CAUSE_CANARY/,
-    );
+    expect(JSON.stringify(reply)).not.toContain("PRIVATE_PREFLIGHT_CANARY");
   },
 );
-
-it("sanitizes structured preflight text before publishing its presentation", () => {
-  const withInternalContext = (text: string) =>
-    [
-      INTERNAL_RUNTIME_CONTEXT_BEGIN,
-      "PRIVATE_STRUCTURED_CONTEXT",
-      INTERNAL_RUNTIME_CONTEXT_END,
-      text,
-    ].join("\n");
-  const reply = externalReply(
-    new AgentHarnessPreflightError("PRIVATE_PREFLIGHT_DIAGNOSTIC", {
-      failurePresentation: {
-        title: withInternalContext("Choose another model."),
-        description: withInternalContext("Open Models to select an available model."),
-        details: withInternalContext("The current selection cannot continue."),
-        recoveries: ["open_models"],
-        requiresUserAction: true,
-      },
-    }),
-  );
-  expect(reply).toEqual({
-    text: "Choose another model. Open Models to select an available model.",
-    failurePresentation: {
-      title: "Choose another model.",
-      description: "Open Models to select an available model.",
-      details: "The current selection cannot continue.",
-      recoveries: ["open_models"],
-      requiresUserAction: true,
-    },
-    summaryAsTitle: true,
-    isGenericRunnerFailure: false,
-  });
-  expect(JSON.stringify(reply)).not.toContain("PRIVATE_");
-});
 
 it("keeps overloaded preflight diagnostics verbose-gated", () => {
   const message = `529 overloaded; reconnect before continuing. diagnostic-canary ${"x".repeat(1500)}`;

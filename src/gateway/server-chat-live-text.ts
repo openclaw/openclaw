@@ -204,13 +204,9 @@ export function prepareAgentWirePayload(
   ) {
     const observation = readRecord(event.data.errorObservation);
     const notice = resolvePublicLifecycleErrorNotice(event.data);
-    if (notice || event.data.suppressErrorNotice === true) {
+    if (notice) {
       const facts = projectChatErrorDetail(observation) ?? {};
-      if (
-        event.data.suppressErrorNotice === true ||
-        notice?.source !== "provider" ||
-        !includeProviderDetails
-      ) {
+      if (notice.source !== "provider" || !includeProviderDetails) {
         delete facts.providerErrorMessagePreview;
       }
       const {
@@ -222,7 +218,7 @@ export function prepareAgentWirePayload(
         ...payload,
         data: {
           ...data,
-          ...(phase === "finishing" || !notice
+          ...(phase === "finishing"
             ? {}
             : {
                 error: includeProviderDetails

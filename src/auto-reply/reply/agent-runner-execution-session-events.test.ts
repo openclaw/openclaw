@@ -265,38 +265,24 @@ describe("ordinary session event execution", () => {
   );
 
   it.each([
-    { source: "unknown", expectation: "optional" },
-    { source: "settled quiet", expectation: "optional" },
-    { source: "failed and owed", expectation: "result-required" },
-    { source: "failed but delivery suppressed", expectation: "optional" },
-    { source: "steered", expectation: "result-required" },
+    { steered: false, offersSilence: true },
+    { steered: true, offersSilence: false },
   ])(
-    "preserves the reply contract of a main-chat exec wake ($source)",
-    async ({ source, expectation }) => {
-      const failedSource = source.startsWith("failed");
-      const event = {
-        ...createEventExecution(),
-        failedExecSourceReplyOwed:
-          source === "unknown" || source === "steered" ? undefined : () => failedSource,
-        deliver: source === "failed but delivery suppressed" ? (false as const) : undefined,
-      };
+    "offers NO_REPLY to a main-chat exec wake only when no person is owed a result (steered=$steered)",
+    async ({ steered, offersSilence }) => {
       const followupRun = createFollowupRun({
         sessionKey: "agent:main:main",
         messageProvider: "telegram",
         inputProvenance: { kind: "internal_system", sourceTool: "exec" },
-        internalEventExecution: event,
       });
       const { replyOperation } = createMockReplyOperation();
-      if (source === "steered") {
+      if (steered) {
         markReplyOperationUserReplyAccepted(replyOperation, "result-required");
       }
       const prompts: string[] = [];
       state.runEmbeddedAgentMock.mockImplementation(
         async (params: RunEmbeddedAgentInternalParams) => {
           prompts.push(params.prompt);
-          if (source === "failed and owed") {
-            expect(params.terminalReplyExpectation).toBe("result-required");
-          }
           return { payloads: [{ text: "done" }], meta: {} };
         },
       );
@@ -308,7 +294,7 @@ describe("ordinary session event execution", () => {
 
       expect(prompts).toHaveLength(1);
       expect(prompts[0]).toContain("[OpenClaw exec completion]");
-      if (expectation === "optional") {
+      if (offersSilence) {
         expect(prompts[0]).toContain("reply NO_REPLY only");
       } else {
         expect(prompts[0]).toContain("must end with a visible result");
@@ -317,7 +303,7 @@ describe("ordinary session event execution", () => {
     },
   );
 
-  it("reads a failed exec source as owed only after its accepted RPC input retires", async ({
+  it("retains only the missing answer of an accepted failed exec source", async ({
     signal,
     onTestFinished,
   }) => {
@@ -341,12 +327,11 @@ describe("ordinary session event execution", () => {
       terminalReplyExpectation: "required",
     });
     followupRun.controllerInput = rpc.input;
-    followupRun.replyOperationRunStates = [
-      {
-        agentTurnOwner: replyOperation,
-        replyCompletion: { expectation: "required", outcome: "missing" },
-      },
-    ];
+    const replyState = {
+      agentTurnOwner: replyOperation,
+      replyCompletion: { expectation: "required" as const, outcome: "missing" as const },
+    };
+    followupRun.replyOperationRunStates = [replyState];
     let readOwed: (() => boolean) | undefined;
     await runAgentTurnWithOutcome(
       {
@@ -367,6 +352,11 @@ describe("ordinary session event execution", () => {
     releaseSessionControllerClaim(mailboxClaim);
     await withinTest(rpc.input.settlement.promise, signal);
     expect(readOwed?.()).toBe(true);
+    replyState.agentTurnOwner = createMockReplyOperation().replyOperation;
+    expect(readOwed?.()).toBe(false);
+    replyState.agentTurnOwner = replyOperation;
+    replyOperation.markSourceReplyDelivered();
+    expect(readOwed?.()).toBe(false);
   });
 
   it("captures a structured result and binds the scheduled grant to the policy session", async () => {

@@ -59,7 +59,6 @@ export {
 } from "./failover/error.js";
 
 const MAX_FAILOVER_CAUSE_DEPTH = 25;
-type FailoverClassificationOptions = { providerPlugin?: null };
 const MISSING_TOOL_RESULT_REASON = "missing_tool_result";
 const MISSING_TOOL_RESULT_TEXT_RE = /native Codex tool\.call without a matching tool\.result/i;
 const RUNTIME_COORDINATION_ERROR_NAMES = new Set([
@@ -377,7 +376,6 @@ function decideNestedFormatOverride(
   inheritedStatus: number | undefined,
   seen: Set<object>,
   depth: number,
-  options?: FailoverClassificationOptions,
 ): boolean | null {
   if (depth > MAX_FAILOVER_CAUSE_DEPTH) {
     return null;
@@ -399,20 +397,11 @@ function decideNestedFormatOverride(
   ) {
     return true;
   }
-  if (
-    hasDirectMessage &&
-    (nestedCandidates.length === 0 || classifyFailoverSignal(directSignal, options))
-  ) {
+  if (hasDirectMessage && (nestedCandidates.length === 0 || classifyFailoverSignal(directSignal))) {
     return false;
   }
   for (const nestedCandidate of nestedCandidates) {
-    const decision = decideNestedFormatOverride(
-      nestedCandidate,
-      nestedStatus,
-      seen,
-      depth + 1,
-      options,
-    );
+    const decision = decideNestedFormatOverride(nestedCandidate, nestedStatus, seen, depth + 1);
     if (decision !== null) {
       return decision;
     }
@@ -425,7 +414,6 @@ function resolveFailoverClassificationFromErrorInternal(
   seen: Set<object>,
   depth: number,
   providerHint?: string,
-  options?: FailoverClassificationOptions,
 ): FailoverClassification | null {
   if (depth > MAX_FAILOVER_CAUSE_DEPTH) {
     return null;
@@ -437,13 +425,10 @@ function resolveFailoverClassificationFromErrorInternal(
     seen.add(err);
   }
   if (isFailoverError(err)) {
-    const classification = classifyFailoverSignal(
-      {
-        ...normalizeErrorSignal(err, providerHint),
-        message: err.rawError ?? err.message,
-      },
-      options,
-    );
+    const classification = classifyFailoverSignal({
+      ...normalizeErrorSignal(err, providerHint),
+      message: err.rawError ?? err.message,
+    });
     return {
       kind: "reason",
       reason: err.reason,
@@ -456,7 +441,7 @@ function resolveFailoverClassificationFromErrorInternal(
     };
   }
   const signal = normalizeErrorSignal(err, providerHint);
-  const classification = classifyFailoverSignal(signal, options);
+  const classification = classifyFailoverSignal(signal);
   const nestedCandidates = getNestedErrorCandidates(err);
 
   if (!classification || classification.kind === "context_overflow") {
@@ -466,7 +451,6 @@ function resolveFailoverClassificationFromErrorInternal(
         seen,
         depth + 1,
         providerHint,
-        options,
       );
       if (nestedClassification) {
         return nestedClassification;
@@ -481,7 +465,6 @@ function resolveFailoverClassificationFromErrorInternal(
         signal.status,
         seen,
         depth + 1,
-        options,
       );
       if (shouldClearFormat === true) {
         return null;
@@ -508,7 +491,6 @@ function resolveFailoverClassificationFromErrorInternal(
 export function resolveFailoverClassificationFromError(
   err: unknown,
   providerHint?: string,
-  options?: FailoverClassificationOptions,
 ): FailoverClassification | null {
   if (
     isAgentHarnessPreflightError(err) ||
@@ -522,13 +504,7 @@ export function resolveFailoverClassificationFromError(
   if (!isFailoverError(err) && hasRuntimeCoordinationFailure(err)) {
     return null;
   }
-  return resolveFailoverClassificationFromErrorInternal(
-    err,
-    new Set<object>(),
-    0,
-    providerHint,
-    options,
-  );
+  return resolveFailoverClassificationFromErrorInternal(err, new Set<object>(), 0, providerHint);
 }
 
 export function resolveFailoverReasonFromError(
@@ -558,10 +534,7 @@ export function buildFailoverRemediationHint(err: unknown): string | undefined {
   return command ? `Re-authenticate with: ${command}` : undefined;
 }
 
-export function describeFailoverError(
-  err: unknown,
-  options?: FailoverClassificationOptions,
-): {
+export function describeFailoverError(err: unknown): {
   message: string;
   rawError?: string;
   timeout?: FailoverError["timeout"];
@@ -610,10 +583,7 @@ export function describeFailoverError(
   const message = signal.message ?? String(err);
   return {
     message,
-    reason:
-      failoverReasonFromClassification(
-        resolveFailoverClassificationFromError(err, undefined, options),
-      ) ?? undefined,
+    reason: resolveFailoverReasonFromError(err) ?? undefined,
     status: signal.status,
     code: signal.code,
     provider: signal.provider,

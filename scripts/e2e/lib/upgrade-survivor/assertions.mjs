@@ -410,7 +410,6 @@ async function seedState(packageRoot) {
     });
   }
   seedLegacySessionMetadata(stateDir);
-  sessionSourceFixture.seedLegacyFailureHistory(stateDir);
   sessionSourceFixture.recordLegacySessionSources(stateDir);
   seedLegacyExecApprovalPolicy(stateDir);
   if (scenario === "meeting-transcripts-sqlite") {
@@ -893,7 +892,6 @@ function assertStateSurvived() {
     fs.existsSync(path.join(stateDir, "agents", "main", "sessions", "legacy-session.json")),
     "legacy session file missing",
   );
-  sessionSourceFixture.assertLegacyFailureHistory(stateDir, stage);
   if (stage !== "baseline") {
     assertSessionMetadataMigrated(stateDir, stage);
   }
@@ -2242,7 +2240,6 @@ const commands = {
   },
   "assert-config": assertConfigSurvived,
   "assert-restart-serving-turn": ([file]) => assertRestartServingTurn(file),
-  "assert-saved-notice-history": sessionSourceFixture.assertLegacyFailureHistoryRpc,
   "assert-state": () => {
     assertStateSurvived();
     assertConfiguredPluginInstalls();

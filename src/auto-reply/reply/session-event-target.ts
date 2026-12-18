@@ -74,7 +74,6 @@ const targetScopes = resolveGlobalSingleton(
       SessionEventTarget,
       {
         env?: NodeJS.ProcessEnv;
-        physicalStorePath?: string;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
         permissionCeiling?: SessionPermissionMode;
@@ -194,14 +193,14 @@ export async function captureSessionEventTargetForHost(
       await import("../../config/sessions/session-entry-read-runtime.js");
     await readAgentDeletionJournalStatusInWorker(agentId, { env });
     const deletion = { agentId, isBlocked: prepareAgentDeletionBlocked(agentId, { env }) };
-    const { entry, physicalStorePath } = await withSessionEntryReadOnlyInWorker(
+    const entry = await withSessionEntryReadOnlyInWorker(
       { agentId, storePath, sessionKey, env },
       assertCaptureCurrent,
-      async (read, owner) => {
+      async (read) => {
         if (!read.ok) {
           throw read.error;
         }
-        return { entry: read.value, physicalStorePath: owner.scope?.storePath };
+        return read.value;
       },
     );
     let toolsAllow: ToolGrant | undefined;
@@ -311,7 +310,6 @@ export async function captureSessionEventTargetForHost(
         : undefined;
     targetScopes.set(target, {
       env,
-      physicalStorePath,
       operatorAuthority,
       operatorSource: options.operatorSource,
       permissionCeiling: options.permissionCeiling,
@@ -548,10 +546,6 @@ export function readSessionEventTargetEnvironment(
   target: SessionEventTarget,
 ): NodeJS.ProcessEnv | undefined {
   return targetScopes.get(target)?.env;
-}
-
-export function readSessionEventTargetPhysicalStorePath(target: SessionEventTarget) {
-  return targetScopes.get(target)?.physicalStorePath;
 }
 
 export function readSessionEventTargetOperatorAuthority(

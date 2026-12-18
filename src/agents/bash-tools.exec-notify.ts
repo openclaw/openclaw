@@ -9,13 +9,9 @@ import type {
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
-import {
-  readSessionEventTargetOperatorAuthority,
-  readSessionEventTargetPhysicalStorePath,
-} from "../auto-reply/reply/session-event-target.js";
+import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-storage-binding.js";
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
-import { matchesSessionTranscriptAddress } from "../config/sessions/transcript-store-identity.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
 import type {
@@ -560,16 +556,7 @@ async function notifyOnExit(
       !isSubagentSessionKey(sessionKey) &&
       original &&
       session.startedByRunId &&
-      original.identity.runId === session.startedByRunId &&
-      matchesSessionTranscriptAddress(original.identity, {
-        agentId,
-        sessionKey: eventSessionKey,
-        sessionId: target.sessionId,
-        storePath:
-          original.identity.storePath === target.storePath
-            ? target.storePath
-            : (readSessionEventTargetPhysicalStorePath(target) ?? target.storePath),
-      })
+      original.identity.runId === session.startedByRunId
         ? original.failedSourceReplyOwed
         : undefined;
     try {

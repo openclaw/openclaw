@@ -13,17 +13,15 @@ import {
 } from "./agent-runner-execution.test-support.js";
 
 const state = await setupAgentRunnerExecutionTestState();
-const userMessage = expect.stringMatching(/Choose a model from another provider.*tool settings/);
-const workspaceRepair = {
-  title: "The selected model cannot use this chat's workspace settings.",
-  description: "Choose a model from another provider that supports these settings.",
-  recoveries: ["choose_model"] as const,
-};
-const otherNotice = workspaceRepair.title + " " + workspaceRepair.description;
+const userMessage =
+  "OpenCode cannot run with this chat's tool restrictions. Choose a different model provider or update the tool settings.";
+const otherNotice = "Choose a runtime that supports this chat's workspace settings.";
+const recoveryAdvice =
+  "couldn't send this reply with the tools allowed in this chat. Use /model to choose a model from another provider, then ask again. To keep this model, ask an admin to review the chat's reply settings.";
 it.each([
   [false, true, "OpenCode", userMessage],
-  [true, true, "OpenCode", userMessage],
-  [true, true, undefined, userMessage],
+  [true, true, "OpenCode", `OpenCode ${recoveryAdvice}`],
+  [true, true, undefined, `The selected model ${recoveryAdvice}`],
   [true, false, undefined, otherNotice],
 ] as const)("retry %s, policy %s, runtime %s", async (retry, toolPolicy, label, notice) => {
   const error = toolPolicy
@@ -31,7 +29,7 @@ it.each([
     : new AgentHarnessPreflightError("private-diagnostic-canary", {
         cause: new Error("private-cause-canary 529 overloaded"),
         scope: "harness",
-        failurePresentation: workspaceRepair,
+        userMessage: otherNotice,
       });
   state.runEmbeddedAgentMock.mockRejectedValueOnce(error);
   state.isInternalMessageChannelMock.mockReturnValue(false);
@@ -47,11 +45,9 @@ it.each([
   params.resolvedVerboseLevel = "on";
   const executeAgentTurn = await getExecuteAgentTurnForTest();
   const terminalErrors: unknown[] = [];
-  const suppressions: unknown[] = [];
   const unsubscribe = onAgentRuntimeEvent((event) => {
     if (event.stream === "lifecycle" && event.data.phase === "error") {
       terminalErrors.push(resolveLifecycleFailureSummary(event));
-      suppressions.push(event.data.suppressErrorNotice);
     }
   });
   try {
@@ -60,7 +56,6 @@ it.each([
     expect(state.runEmbeddedAgentMock).toHaveBeenCalledOnce();
     expect(failMock).toHaveBeenCalledWith("run_failed", error);
     expect(terminalErrors).toEqual([notice]);
-    expect(suppressions).toEqual([false]);
     expect(result).toMatchObject({
       kind: "final",
       payload: {
@@ -69,9 +64,6 @@ it.each([
         ...(retry && toolPolicy && { isStatusNotice: true }),
       },
     });
-    if (result.kind === "final") {
-      expect(result.payload.text).not.toMatch(/OpenCode|private-/);
-    }
   } finally {
     unsubscribe();
   }
