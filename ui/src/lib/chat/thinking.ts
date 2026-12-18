@@ -45,7 +45,8 @@ export function resolveThinkingProfileForSession(
   const target = session?.model || session?.modelProvider ? session : defaults;
   const provider = target?.modelProvider ?? null;
   const model = target?.model ?? null;
-  const runtime = session?.agentRuntime?.id?.trim();
+  const sessionRuntime = session?.agentRuntime?.id?.trim();
+  const runtime = sessionRuntime === "auto" || sessionRuntime === "default" ? "" : sessionRuntime;
   const entry = catalog.find((candidate) => {
     const entryRuntime = candidate.agentRuntime?.id?.trim();
     return (
@@ -61,7 +62,6 @@ export function resolveThinkingProfileForSession(
     runtime && (entry?.agentRuntime?.id || entry?.runtimeChoices?.length)
       ? resolveModelRuntimeEntry(entry, runtime)
       : entry;
-  const sessionRuntime = session?.agentRuntime?.id?.trim();
   const defaultRuntime = defaults?.agentRuntime?.id?.trim();
   const candidates: Array<
     | Pick<
@@ -78,12 +78,17 @@ export function resolveThinkingProfileForSession(
       : undefined,
     catalogEntry,
   ];
-  const profile = candidates.find(
+  const profiles = candidates.filter(
     (candidate) =>
       candidate?.thinkingLevels !== undefined ||
       candidate?.thinkingOptions !== undefined ||
       candidate?.thinkingDefault !== undefined,
   );
+  const first = profiles[0];
+  const profile = first?.thinkingLevels?.some((level) => level.fallback)
+    ? (profiles.find((candidate) => candidate?.thinkingLevels?.every((level) => !level.fallback)) ??
+      first)
+    : first;
   if (!profile) {
     return undefined;
   }
@@ -95,7 +100,7 @@ export function resolveThinkingProfileForSession(
         id: normalizeThinkingOptionValue(label),
         label,
       })),
-    thinkingDefault: profile.thinkingDefault,
+    thinkingDefault: profile.thinkingDefault ?? first?.thinkingDefault,
     reasoning: catalogEntry?.reasoning,
   };
 }

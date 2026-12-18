@@ -248,3 +248,22 @@ it("offers only confirmed effort levels and keeps Ultra apart from them", () => 
     select({ session: { thinkingDefault: "medium", thinkingLevels: fallback } }).selection,
   ).toMatchObject({ source: "default", displayLabel: "Default" });
 });
+
+it("uses confirmed catalog levels over a startup fallback roster with an auto runtime", () => {
+  const entry = model({
+    agentRuntime: { id: "harness", source: "implicit" },
+    thinkingLevels: ["low", "medium", "high"].map((id) => ({ id, label: id })),
+    thinkingDefault: "medium",
+  });
+  const session = {
+    ...sessionFor(entry),
+    agentRuntime: { id: "auto", source: "implicit" as const },
+    thinkingLevels: [
+      { id: "high", label: "high", fallback: true },
+      { id: "ultra", label: "ultra" },
+    ],
+  };
+  const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
+  expect(state.options.map(({ value }) => value)).toEqual(["low", "medium", "high"]);
+  expect(state.defaultOnly).toBe(false);
+});
