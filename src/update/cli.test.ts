@@ -34,7 +34,7 @@ import { TRIAL_BUDGET_MS, writeLauncher } from "./launcher.js";
 import type { prepareUpdate } from "./run.js";
 import { createTrialPending, resolvePrefix, switchLink, writeTrial } from "./store.js";
 import * as releaseStore from "./store.js";
-import * as TargetModule from "./target.js";
+import type * as TargetModule from "./target.js";
 
 vi.mock("../version.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../version.js")>()),
@@ -78,10 +78,6 @@ vi.mock("../config/mutate.js", async (importOriginal) => ({
 vi.mock("../cli/update-cli/shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof UpdateCliShared>()),
   requestUpdateDowngradeConfirmation: confirmDowngrade,
-}));
-vi.mock("../cli/update-cli/update-command-git.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../cli/update-cli/update-command-git.js")>()),
-  inspectGitDryRunTargetSchemaVersions: async () => ({ version: packageTarget.version }),
 }));
 vi.mock("./target.js", async (importOriginal) => ({
   ...(await importOriginal<typeof TargetModule>()),
@@ -226,35 +222,42 @@ it("prepares a pinned commit locally from main without a tracking branch", async
   expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
-it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
-  const sha = "a".repeat(40);
-  packageTarget.version = "2000.1.1";
-  confirmDowngrade.mockResolvedValueOnce("confirmed");
-  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
-  await expect(
-    runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
-      sha,
-      timeoutMs: 5_000,
-    }),
-  ).rejects.toThrow("refused for the test");
-  expect(discovery).toHaveBeenCalledOnce();
-  expect(sent).toEqual([
-    {
-      target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
-      timeoutMs: expect.any(Number),
-    },
-  ]);
-  const { timeoutMs } = sent[0] as { timeoutMs: number };
-  expect(timeoutMs).toBeGreaterThan(0);
-  expect(timeoutMs).toBeLessThanOrEqual(5_000);
-  expect(validateUpdateRunParams(sent[0])).toBe(true);
-  expect(confirmDowngrade).toHaveBeenCalledWith(
-    expect.objectContaining({ currentVersion: VERSION, targetVersion: "2000.1.1", tag: sha }),
-  );
-});
+it.each(["2000.1.1", "2026.12.2"])(
+  "sends a resolved Git pin and its timeout through the Gateway protocol (version=%s)",
+  async (version) => {
+    const sha = "a".repeat(40);
+    packageTarget.version = version;
+    confirmDowngrade.mockResolvedValueOnce("confirmed");
+    const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
+    await expect(
+      runReleaseUpdateCli({
+        json: true,
+        restart: true,
+        runningRoot: root,
+        sha,
+        timeoutMs: 5_000,
+      }),
+    ).rejects.toThrow("refused for the test");
+    expect(discovery).toHaveBeenCalledOnce();
+    expect(sent).toEqual([
+      {
+        target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
+        timeoutMs: expect.any(Number),
+      },
+    ]);
+    const { timeoutMs } = sent[0] as { timeoutMs: number };
+    expect(timeoutMs).toBeGreaterThan(0);
+    expect(timeoutMs).toBeLessThanOrEqual(5_000);
+    expect(validateUpdateRunParams(sent[0])).toBe(true);
+    if (version === "2000.1.1") {
+      expect(confirmDowngrade).toHaveBeenCalledWith(
+        expect.objectContaining({ currentVersion: VERSION, targetVersion: version, tag: sha }),
+      );
+    } else {
+      expect(confirmDowngrade).not.toHaveBeenCalled();
+    }
+  },
+);
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
   const events: string[] = [];
@@ -1116,7 +1119,6 @@ it.each([
 ] as const)(
   "requires $kind downgrade consent before admission (yes=$yes, decision=$decision)",
   async ({ kind, yes, decision, code }) => {
-    const resolve = vi.spyOn(TargetModule, "resolveTarget");
     install.kind = kind;
     packageTarget.version = kind === "git" ? VERSION : "2000.1.1";
     if (kind === "git") {
@@ -1144,9 +1146,6 @@ it.each([
       expect(mutateConfig).not.toHaveBeenCalled();
       expect(prepared).toEqual([]);
       expect(sent).toEqual([]);
-      if (kind === "git") {
-        expect(resolve).not.toHaveBeenCalled();
-      }
       expect(json).toHaveBeenCalledWith({
         status: "skipped",
         reason: decision === "cancelled" ? "cancelled" : "downgrade-confirmation-required",
@@ -1155,44 +1154,65 @@ it.each([
   },
 );
 
-it("bounds downgrade consent by the overall update timeout", async () => {
-  vi.useFakeTimers();
-  install.kind = "package";
-  packageTarget.version = "2000.1.1";
-  const promptStarted = Promise.withResolvers<void>();
-  let signal: AbortSignal | undefined;
-  let finishPrompt: (() => void) | undefined;
-  confirmDowngrade.mockImplementationOnce((params) => {
-    signal = params.signal;
-    promptStarted.resolve();
-    return new Promise<"cancelled">((resolve) => {
-      finishPrompt = () => resolve("cancelled");
-      signal?.addEventListener("abort", finishPrompt, { once: true });
-    });
-  });
-  const outcome = runReleaseUpdateCli({
-    json: false,
-    restart: true,
-    runningRoot: root,
-    timeoutMs: 5_000,
-  }).then(
-    () => null,
-    (error: unknown) => error,
-  );
-  await promptStarted.promise;
-  try {
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(signal?.aborted).toBe(true);
-    expect(await outcome).toMatchObject({
-      message: expect.stringContaining("did not finish in time"),
-    });
-    expect(sent).toEqual([]);
-    expect(prepared).toEqual([]);
-  } finally {
-    finishPrompt?.();
-    await outcome;
-  }
-});
+it.each(["confirmation", "version inspection"] as const)(
+  "bounds downgrade %s by the overall update timeout",
+  async (stage) => {
+    vi.useFakeTimers();
+    install.kind = stage === "confirmation" ? "package" : "git";
+    packageTarget.version = "2000.1.1";
+    const started = Promise.withResolvers<void>();
+    let signal: AbortSignal | undefined;
+    let finish: (() => void) | undefined;
+    const waitForAbort = (incoming?: AbortSignal) => {
+      signal = incoming;
+      started.resolve();
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+        signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+    };
+    if (stage === "confirmation") {
+      confirmDowngrade.mockImplementationOnce(async (params) => {
+        await waitForAbort(params.signal);
+        return "cancelled";
+      });
+    } else {
+      vi.spyOn(installationIdentity, "readGitPinInstallation").mockImplementationOnce(
+        async (_root, _env, incoming) => {
+          await waitForAbort(incoming);
+          return { root, version: VERSION };
+        },
+      );
+    }
+    const outcome = runReleaseUpdateCli({
+      json: false,
+      restart: true,
+      runningRoot: root,
+      sha: stage === "version inspection" ? "a".repeat(40) : undefined,
+      timeoutMs: 5_000,
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    try {
+      const entered = await Promise.race([
+        started.promise.then(() => true),
+        outcome.then(() => false),
+      ]);
+      expect(entered).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(signal?.aborted).toBe(true);
+      expect(await outcome).toMatchObject({
+        message: expect.stringContaining("did not finish in time"),
+      });
+      expect(sent).toEqual([]);
+      expect(prepared).toEqual([]);
+    } finally {
+      finish?.();
+      await outcome;
+    }
+  },
+);
 
 it("prepares locally when the local Gateway has no usable credentials", async () => {
   missingCredentials.enabled = true;

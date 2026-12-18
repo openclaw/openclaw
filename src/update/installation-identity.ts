@@ -345,8 +345,14 @@ export function gitPinDowngradeRisk(
   return order === null ? null : order > 0;
 }
 
-export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEnv = process.env) {
+export async function readGitPinInstallation(
+  root: string,
+  env: NodeJS.ProcessEnv = process.env,
+  signal?: AbortSignal,
+) {
+  signal?.throwIfAborted();
   const installation = await inspectInstallationOwner(root, env, true);
+  signal?.throwIfAborted();
   if (!installation) {
     return undefined;
   }
@@ -359,10 +365,14 @@ export async function readGitPinInstallation(root: string, env: NodeJS.ProcessEn
   }
   const { confirmGatewayReachable } = await import("../cli/daemon-cli/restart-health-probe.js");
   const hello = owner.port
-    ? await confirmGatewayReachable({ port: owner.port, env, allowHttpVerification: false }).catch(
-        ignoreNonCleanupCommandError,
-      )
+    ? await confirmGatewayReachable({
+        port: owner.port,
+        env,
+        allowHttpVerification: false,
+        signal,
+      }).catch(ignoreNonCleanupCommandError)
     : undefined;
+  signal?.throwIfAborted();
   return { root: installation.root, version: hello?.gatewayVersion ?? null };
 }
 
