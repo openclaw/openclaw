@@ -296,7 +296,7 @@ it.each(["error", "waiting", "missing PDF"] as const)(
   },
 );
 
-it.each(["ordinary", "queue-only", "Goal"] as const)(
+it.each(["ordinary", "queue-only"] as const)(
   "settles a first %s submission when pending recovery becomes unavailable",
   async (kind) => {
     const lookup = createDeferred<{ status: "storage-failed" }>();
@@ -318,12 +318,7 @@ it.each(["ordinary", "queue-only", "Goal"] as const)(
     }
     const view = mount(transport);
     view.state.handleChatDraftChange("New live input", []);
-    const sending = view.state.handleSendChat(
-      undefined,
-      kind === "Goal"
-        ? { intent: { kind: "session-goal-start", version: 1, issuedAtMs: Date.now() } }
-        : {},
-    );
+    const sending = view.state.handleSendChat();
     await vi.waitFor(() => expect(read).toHaveBeenCalled());
     lookup.resolve({ status: "storage-failed" });
     await expect(sending).resolves.toBe(true);

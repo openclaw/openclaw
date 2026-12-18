@@ -14,7 +14,6 @@ import {
   releaseDisplacedChatAttachmentPayloads,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { goalEditAttachmentReads } from "./chat-goal-attachment-checkpoint.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type { ChatAttachmentRecoveryPolicy } from "./chat-send-contract.ts";
 import type {
@@ -207,7 +206,7 @@ export class ChatComposerPersistence {
       (policy === "known" && this.#canUseLiveAttachments(pending)) ||
       ((policy === "live" || policy === "copy") &&
         this.#durablePersistence.metadataUnavailable(scope) &&
-        this.#canUseLiveAttachments(pending, true))
+        this.#canUseLiveAttachments(pending))
     ) {
       return undefined;
     }
@@ -247,18 +246,17 @@ export class ChatComposerPersistence {
         (!unresolved ||
           (outcome === "unavailable" &&
             (policy === "live" || policy === "copy") &&
-            this.#canUseLiveAttachments(unresolved, true)))
+            this.#canUseLiveAttachments(unresolved)))
       );
     });
   }
 
-  #canUseLiveAttachments(pending: UnresolvedComposerAttachments, unavailable = false): boolean {
-    const goal = this.#getState()?.chatGoalDraftMode;
+  #canUseLiveAttachments(pending: UnresolvedComposerAttachments): boolean {
     return (
       pending.manifest === undefined &&
       pending.version === undefined &&
       !pending.restored &&
-      (!goal || (unavailable && (goal.action !== "edit" || goalEditAttachmentReads.has(goal))))
+      !this.#getState()?.chatGoalDraftMode
     );
   }
 
@@ -270,7 +268,7 @@ export class ChatComposerPersistence {
     }
     if (!pending.manifest) {
       return this.#durablePersistence.metadataUnavailable(scope) &&
-        this.#canUseLiveAttachments(pending, true)
+        this.#canUseLiveAttachments(pending)
         ? []
         : undefined;
     }
@@ -303,7 +301,7 @@ export class ChatComposerPersistence {
         (settled === true ||
           (settled === "unavailable" &&
             pending !== undefined &&
-            this.#canUseLiveAttachments(pending, true))) &&
+            this.#canUseLiveAttachments(pending))) &&
         this.#ready &&
         this.#getState() === state &&
         active !== null &&

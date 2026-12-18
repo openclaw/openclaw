@@ -283,7 +283,6 @@ const pendingRecoveryCases = [
   "commands without draft storage",
   "ordinary creation and durable reload",
   "ordinary creation with an unread Goal original",
-  "ordinary creation with a locally captured Goal during a storage outage",
   "file completed before metadata",
   "reserved original before preview",
   "Cancel before attachment metadata",
@@ -295,7 +294,6 @@ const pendingRecoveryCases = [
   "first file after a caption before callback reload",
   "known-empty draft before callback reload",
   "live attachment during a storage outage",
-  "live Goal attachment during a storage outage",
   "browser annotation before attachment metadata",
   "waiting annotations checkpointed by Edit Goal",
   "waiting annotations checkpointed by Edit Goal with later hidden",
@@ -306,9 +304,6 @@ const pendingRecoveryCases = [
   "accepted capture across no-peer eviction",
   "new selection during Send recovery",
   "ordinary copy during unknown metadata",
-  "restored unknown Goal after Cancel and reload",
-  "restored unknown Goal during storage recovery",
-  "restored unknown Goal after Cancel during storage recovery",
   "hidden Goal annotation card limit",
   "hidden Goal annotation context limit",
   "hidden Goal annotation metadata before preview",
@@ -720,58 +715,16 @@ it.each(pendingRecoveryCases)(
     }
     if (
       flow === "ordinary creation and durable reload" ||
-      flow === "ordinary creation with an unread Goal original" ||
-      flow === "ordinary creation with a locally captured Goal during a storage outage"
+      flow === "ordinary creation with an unread Goal original"
     ) {
-      const outage =
-        flow === "ordinary creation with a locally captured Goal during a storage outage";
       let source = first;
-      let restoreStorage: (() => void) | undefined;
-      if (outage) {
-        first.persistence.stop();
-        const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
-          throw new DOMException("Recovery unavailable", "UnknownError");
-        });
-        restoreStorage = () => blocked.mockRestore();
-        onTestFinished(() => restoreStorage?.());
-        source = open();
-        await source.persistence.restoring;
-      }
       const pasted = "original notes";
       const pastedUrl = "data:text/plain;base64," + btoa(pasted);
       source.state.chatAttachments = [
         { id: "original-card", mimeType: "text/plain", origin: "paste", dataUrl: pastedUrl },
       ];
       source.state.handleChatDraftChange("Review these notes");
-      let originalRead: (() => void) | undefined;
-      if (outage) {
-        const nativeRead: FileReader["readAsDataURL"] = Object.getOwnPropertyDescriptor(
-          FileReader.prototype,
-          "readAsDataURL",
-        )?.value;
-        const held = createDeferred<() => void>();
-        const reader = vi
-          .spyOn(FileReader.prototype, "readAsDataURL")
-          .mockImplementationOnce(function (this: FileReader, blob: Blob) {
-            held.resolve(() => nativeRead.call(this, blob));
-          });
-        onTestFinished(() => reader.mockRestore());
-        expect(
-          appendChatAttachmentFiles(
-            [new File(["pending original bytes"], "original.txt", { type: "text/plain" })],
-            source.owner.attachmentInputProps(source.state),
-          ),
-        ).toBe(1);
-        originalRead = await held.promise;
-        reader.mockRestore();
-      }
       enterGoal(source);
-      if (outage) {
-        const pending = source.owner.attachmentReads
-          .project(source.state.chatAttachments)
-          .find(({ state }) => state === "reading")!;
-        source.owner.attachmentReads.remove(pending);
-      }
       expect(
         appendChatAttachmentFiles(
           [new File(["added bytes"], "added.png", { type: "image/png" })],
@@ -860,22 +813,6 @@ it.each(pendingRecoveryCases)(
       expect(source.state.sessionKey).toBe(nextKey);
       const destination = source.persistence.durableScope!;
       expect(destination.scopeKey).not.toBe(scope.scopeKey);
-      if (outage) {
-        source.owner.setGoalDraftMode(null);
-        originalRead?.();
-        await expect.poll(() => source.owner.attachmentReads.pendingReads).toBe(0);
-        expect(source.state.chatMessage).toBe("Review these notes");
-        expect(
-          await Promise.all(
-            source.state.chatAttachments.map(async (attachment) =>
-              getChatAttachmentBlob(attachment)?.text(),
-            ),
-          ),
-        ).toEqual([pasted, "pending original bytes", "added bytes"]);
-        expect(new Set(source.state.chatAttachments.map(({ id }) => id)).size).toBe(3);
-        restoreStorage?.();
-        return;
-      }
       source.persistence.persistChangedState();
       await expect
         .poll(() => draftApi.readDurableComposerDraft(destination))
@@ -1282,63 +1219,6 @@ it.each(pendingRecoveryCases)(
       ).toContain("first waiting");
       return;
     }
-    if (
-      flow === "restored unknown Goal during storage recovery" ||
-      flow === "restored unknown Goal after Cancel during storage recovery" ||
-      flow === "restored unknown Goal after Cancel and reload"
-    ) {
-      first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
-      first.state.handleChatDraftChange("Original caption");
-      enterGoal(first);
-      await expect
-        .poll(() => draftApi.readDurableComposerDraft(scope))
-        .toMatchObject({
-          status: "found",
-          draft: { goalMode: { action: "edit" }, attachments: [expect.anything()] },
-        });
-      first.persistence.stop();
-      expect(
-        persistChatComposerState(first.state, first.state.sessionKey, {
-          draft: first.state.chatMessage,
-          goalMode: first.state.chatGoalDraftMode,
-          draftRevision: first.persistence.draftRevision + 1,
-        }),
-      ).toBe(true);
-      const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
-        throw new DOMException("Recovery unavailable", "UnknownError");
-      });
-      onTestFinished(() => blocked.mockRestore());
-      let view = open();
-      const reload = flow === "restored unknown Goal after Cancel and reload";
-      if (!reload) {
-        expect(
-          appendChatAttachmentFiles(
-            [new File(["added bytes"], "added.png", { type: "image/png" })],
-            view.owner.attachmentInputProps(view.state),
-          ),
-        ).toBe(1);
-      }
-      expect(await view.persistence.restoring).toBe("unavailable");
-      if (flow.includes("after Cancel")) {
-        view.owner.setGoalDraftMode(null);
-        if (reload) {
-          view.persistence.persistNow();
-          view.owner.dispose();
-          view = open();
-          expect(await view.persistence.restoring).toBe("unavailable");
-        }
-        expect(await view.persistence.waitForSubmissionAttachments("live")).toBe(false);
-        expect(await view.persistence.waitForSubmissionAttachments("copy")).toBe(false);
-      }
-      blocked.mockRestore();
-      view.persistence.persistChangedState();
-      await view.persistence.restoring;
-      await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
-      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
-        reload ? [original] : [original, added],
-      );
-      return;
-    }
     if (flow === "browser annotation before attachment metadata") {
       first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
       first.state.handleChatDraftChange("Original caption");
@@ -1388,21 +1268,13 @@ it.each(pendingRecoveryCases)(
       expect(toastHost.textContent).not.toContain(t("chat.composer.preparingAttachments"));
       return;
     }
-    if (
-      flow === "live attachment during a storage outage" ||
-      flow === "live Goal attachment during a storage outage"
-    ) {
+    if (flow === "live attachment during a storage outage") {
       first.persistence.stop();
       const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
         throw new DOMException("Recovery unavailable", "UnknownError");
       });
       onTestFinished(() => blocked.mockRestore());
       const view = open();
-      const goal = flow === "live Goal attachment during a storage outage";
-      if (goal) {
-        enterGoal(view);
-        expect(await view.persistence.restoring).toBe("unavailable");
-      }
       expect(
         appendChatAttachmentFiles(
           [new File(["added bytes"], "added.png", { type: "image/png" })],
@@ -1412,10 +1284,6 @@ it.each(pendingRecoveryCases)(
       await expect
         .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
         .toEqual([added]);
-      if (goal) {
-        view.owner.setGoalDraftMode(null);
-        expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([added]);
-      }
       view.state.handleChatDraftChange("Send available file");
       await handleSendChat(view.state);
       expect(request).toHaveBeenCalledWith(

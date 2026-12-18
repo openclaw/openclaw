@@ -333,7 +333,7 @@ async function submitChatDraft(
   if (goalObjective) {
     const goal = currentChatGoalSession(host)?.goal;
     const retention = goal && goal.status !== "complete" ? "all" : "none";
-    const recovered = afterAttachmentRecovery("live", retention);
+    const recovered = afterAttachmentRecovery(undefined, retention);
     if (recovered) {
       return recovered;
     }
