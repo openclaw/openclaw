@@ -765,9 +765,10 @@ describe("createVideoGenerateTool", () => {
     { key: "resolution", value: "720P" },
     { key: "audio", value: false },
     { key: "watermark", value: false },
+    { key: "durationSeconds", value: 8 },
   ] satisfies VideoResult["ignoredOverrides"];
   const warning =
-    "Ignored unsupported overrides for openai/sora-2: resolution=720P, audio=false, watermark=false.";
+    "Ignored unsupported overrides for openai/sora-2: resolution=720P, audio=false, watermark=false, durationSeconds=8.";
   it.each<{
     name: string;
     output: Partial<VideoResult>;
@@ -820,9 +821,20 @@ describe("createVideoGenerateTool", () => {
     {
       name: "ignored provider overrides",
       output: { provider: "openai", model: "sora-2", ignoredOverrides },
-      args: { size: "1280x720", resolution: "720P", audio: false, watermark: false },
-      details: { size: "1280x720", warning, ignoredOverrides },
-      absent: ["resolution", "audio", "watermark"],
+      args: {
+        size: "1280x720",
+        resolution: "720P",
+        durationSeconds: 8,
+        audio: false,
+        watermark: false,
+      },
+      details: {
+        size: "1280x720",
+        warning,
+        ignoredOverrides,
+        attachments: [expect.not.objectContaining({ durationMs: expect.anything() })],
+      },
+      absent: ["resolution", "audio", "watermark", "durationSeconds"],
       message: `Warning: ${warning}`,
     },
   ])("surfaces $name", async ({ output, args, details: expected, absent, message }) => {

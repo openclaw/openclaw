@@ -309,8 +309,14 @@ async function runVideoGeneration(
         inputImageCount,
         inputVideoCount,
       });
+      const supportsDuration =
+        modeCapabilities?.supportsDuration ?? activeProvider.capabilities.supportsDuration;
       const requestedDuration = params.durationSeconds;
-      if (typeof requestedDuration === "number" && Number.isFinite(requestedDuration)) {
+      if (
+        supportsDuration !== false &&
+        typeof requestedDuration === "number" &&
+        Number.isFinite(requestedDuration)
+      ) {
         const maxDuration =
           modeCapabilities?.maxDurationSeconds ?? activeProvider.capabilities.maxDurationSeconds;
         if (
@@ -351,10 +357,13 @@ async function runVideoGeneration(
         const requestedDurationSeconds = normalizeVideoGenerationDuration({
           durationSeconds: params.durationSeconds,
         });
-        const durationSeconds =
-          requestedDurationSeconds !== undefined && supportedDurations
-            ? selectSupportedVideoDuration(requestedDurationSeconds, supportedDurations)
-            : requestedDurationSeconds;
+        let durationSeconds = requestedDurationSeconds;
+        if (params.durationSeconds !== undefined && supportsDuration === false) {
+          ignoredOverrides.push({ key: "durationSeconds", value: params.durationSeconds });
+          durationSeconds = undefined;
+        } else if (durationSeconds !== undefined && supportedDurations) {
+          durationSeconds = selectSupportedVideoDuration(durationSeconds, supportedDurations);
+        }
         if (
           typeof requestedDurationSeconds === "number" &&
           typeof durationSeconds === "number" &&

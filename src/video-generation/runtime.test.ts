@@ -528,12 +528,20 @@ it.each([
 it("ignores unsupported optional overrides per provider", async () => {
   const requests = useCapturingProvider({
     id: "openai",
-    capabilities: { generate: { supportsSize: true } },
+    capabilities: {
+      generate: {
+        supportsSize: true,
+        supportsDuration: false,
+        maxDurationSeconds: 4,
+        supportedDurationSeconds: [4],
+      },
+    },
   });
   const result = await runGenerateVideo({
     size: "1280x720",
     aspectRatio: "16:9",
     resolution: "720P",
+    durationSeconds: 8,
     audio: false,
     watermark: false,
   });
@@ -541,6 +549,7 @@ it("ignores unsupported optional overrides per provider", async () => {
     size: "1280x720",
     aspectRatio: undefined,
     resolution: undefined,
+    durationSeconds: undefined,
     audio: undefined,
     watermark: undefined,
   });
@@ -549,5 +558,6 @@ it("ignores unsupported optional overrides per provider", async () => {
     { key: "resolution", value: "720P" },
     { key: "audio", value: false },
     { key: "watermark", value: false },
+    { key: "durationSeconds", value: 8 },
   ]);
 });
