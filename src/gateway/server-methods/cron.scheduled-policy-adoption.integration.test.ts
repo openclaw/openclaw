@@ -61,6 +61,14 @@ import { callCron, createHistoryJob, createReadService } from "./cron-read.test-
 import { cronAccountPolicy, requireRecord } from "./cron.validation.test-support.js";
 import type { GatewayClient } from "./types.js";
 
+// Keep Vitest's cold tool and executor transforms outside the trigger deadline.
+// The real tool construction, policy checks and script still run inside it.
+await Promise.all([
+  import("../../agents/core-coding-tools.js"),
+  import("../../agents/openclaw-tools.js"),
+  import("../../agents/code-mode-node.js"),
+]);
+
 const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
 const accountId = "work";
