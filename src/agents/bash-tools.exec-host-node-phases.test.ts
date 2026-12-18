@@ -302,13 +302,11 @@ function createDirectNodeRun(signal?: AbortSignal): DirectNodeRun {
       warnings: [],
       ...(signal ? { signal } : {}),
     },
+    invokeWaitMs: 35_000,
     target: {
       nodeId: "node-1",
       argv: ["tool", "--version"],
       env: undefined,
-      invokeDeadlineMs: 30_000,
-      invokeWaitMs: 35_000,
-      runTimeoutMs: 30_000,
       supportsSystemRunPrepare: true,
     },
   };

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { registerComposerEditor } from "../../../lib/composer-input.ts";
 import {
   adjustTextareaHeight,
   disconnectTextareaOverflowObserver,
@@ -6,6 +7,7 @@ import {
   observeTextareaOverflow,
   scheduleTextareaHeightAdjustment,
 } from "./chat-composer-dom.ts";
+import { subscribeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -105,3 +107,103 @@ it("remeasures a capped draft after replacement or a scheduled layout change", a
     textarea.remove();
   }
 });
+
+it("waits for delivered geometry instead of measuring a mounted field", async () => {
+  const textarea = document.createElement("textarea");
+  document.body.append(textarea);
+  const clientHeight = vi.fn(() => 36);
+  Object.defineProperty(textarea, "clientHeight", { get: clientHeight });
+  const rect = vi.spyOn(textarea, "getBoundingClientRect");
+  observeTextareaOverflow(textarea);
+  try {
+    expect(clientHeight).not.toHaveBeenCalled();
+    expect(rect).not.toHaveBeenCalled();
+    await new Promise(requestAnimationFrame);
+    expect(clientHeight).not.toHaveBeenCalled();
+    expect(rect).not.toHaveBeenCalled();
+  } finally {
+    disconnectTextareaOverflowObserver(textarea);
+    textarea.remove();
+  }
+});
+
+it.each([
+  { borderBoxSize: [], richEditor: false },
+  { borderBoxSize: [{ inlineSize: 320, blockSize: 36 }], richEditor: false },
+  { borderBoxSize: [{ inlineSize: 320, blockSize: 36 }], richEditor: true },
+])(
+  "uses the delivered field width instead of measuring in the resize callback (%j)",
+  async ({ borderBoxSize, richEditor }) => {
+    let deliver: ResizeObserverCallback | undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: ResizeObserverCallback) {
+          deliver ??= callback;
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const textarea = document.createElement("textarea");
+    document.body.append(textarea);
+    const editor = document.createElement("div");
+    const requestSync = vi.fn();
+    const stopEditor = richEditor
+      ? registerComposerEditor(textarea, {
+          element: editor,
+          focusElement: editor,
+          scrollElement: editor,
+          coordsAtPos: () => null,
+          isAtomicRange: () => false,
+          sync: vi.fn(),
+          requestSync,
+          focus: vi.fn(),
+          select: vi.fn(),
+          replace: vi.fn(),
+          replaceAll: vi.fn(),
+          undo: vi.fn(),
+        })
+      : undefined;
+    const thread = document.createElement("div");
+    const onLayout = vi.fn();
+    const unsubscribe = subscribeTranscriptScroll(thread, onLayout);
+    observeTextareaOverflow(textarea, () => thread);
+    try {
+      await new Promise(requestAnimationFrame);
+      const rect = vi.spyOn(textarea, "getBoundingClientRect");
+      const entry = { target: richEditor ? editor : textarea, borderBoxSize };
+      deliver?.([entry as unknown as ResizeObserverEntry], {} as ResizeObserver);
+      expect(rect).not.toHaveBeenCalled();
+      const frame = vi.spyOn(window, "requestAnimationFrame");
+      if (borderBoxSize.length) {
+        Object.defineProperties(editor, {
+          clientHeight: { value: 60 },
+          scrollHeight: { value: 84 },
+        });
+        onLayout.mockClear();
+        entry.borderBoxSize = [{ inlineSize: 180, blockSize: 60 }];
+        deliver?.([entry as unknown as ResizeObserverEntry], {} as ResizeObserver);
+        if (richEditor) {
+          expect(frame).not.toHaveBeenCalled();
+          expect(requestSync).not.toHaveBeenCalled();
+          expect(editor.hasAttribute("data-composer-overflow")).toBe(true);
+          expect(textarea.hasAttribute("data-composer-overflow")).toBe(true);
+          expect(onLayout).toHaveBeenCalledWith({ type: "composer-layout", changed: true });
+        } else {
+          expect(frame).toHaveBeenCalledOnce();
+          const cancelFrame = vi.spyOn(window, "cancelAnimationFrame");
+          disconnectTextareaOverflowObserver(textarea);
+          expect(cancelFrame).toHaveBeenCalledWith(frame.mock.results[0]?.value);
+        }
+      }
+    } finally {
+      disconnectTextareaOverflowObserver(textarea);
+      unsubscribe();
+      stopEditor?.();
+      textarea.remove();
+      vi.unstubAllGlobals();
+    }
+  },
+);

@@ -352,14 +352,18 @@ async function buildSnapshotBatch(
           assertCurrent: assertBuildCurrent,
           registries: configuredModelRegistries,
           ownedCatalogProviders: new Map(
-            groupCandidates.map((candidate) => [
-              candidate.input,
-              [
-                ...(candidate.inventoryOwner?.catalogInventory?.acquiredProviderIds ??
-                  candidate.inventoryOwner?.catalogInventory?.providers.keys() ??
-                  []),
-              ].toSorted(),
-            ]),
+            groupCandidates.map(({ input, inventoryOwner, seedInventory }) => {
+              const owned = new Set<string>();
+              for (const inventory of [inventoryOwner?.catalogInventory, seedInventory]) {
+                if (inventory) {
+                  for (const provider of inventory.acquiredProviderIds ??
+                    inventory.providers.keys()) {
+                    owned.add(provider);
+                  }
+                }
+              }
+              return [input, [...owned].toSorted()];
+            }),
           ),
         });
         runtimeRegistryCount += batch.registryCount;

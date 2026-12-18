@@ -4,6 +4,7 @@ export type SessionUsageTimePoint = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  cacheUnmeasuredInput?: number;
   totalTokens: number;
   cost: number;
   cumulativeTokens: number;

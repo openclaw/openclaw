@@ -16,13 +16,17 @@ import {
 } from "../agents/embedded-agent-runner/run-entry-terminal.js";
 import { resolveEmbeddedRunTerminal } from "../agents/embedded-agent-runner/run/terminal-resolution.js";
 import { makeTerminalInput } from "../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { resolveEmbeddedRunTerminalTimeout } from "../agents/embedded-agent-runner/run/terminal-timeout.js";
 import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { FailoverError } from "../agents/failover-error.js";
 import { renderAssistantRequestFailureCopy } from "../agents/failover/assistant-request-failure-copy.js";
 import { resolveReplyFailoverFacts } from "../agents/failover/request-error-facts.js";
 import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
-import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import {
+  buildEmbeddedRunnerAssistant,
+  makeEmbeddedRunnerAttempt,
+} from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   createAgentLifecycleTerminalBackstop,
   resolveAgentLifecycleTerminalMetadata,
@@ -142,6 +146,53 @@ function terminalHarness(id: string) {
 }
 
 describe("durable pre-reply run failure", () => {
+  it.each([true, false].flatMap((direct) => [true, false].map((history) => ({ direct, history }))))(
+    "preserves native timeout details through live=$direct and history=$history audiences",
+    async ({ direct, history }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct, history } } });
+        await seed();
+        const generic = "The request timed out.";
+        const notice =
+          generic +
+          "\n\nError details: Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+        const input = makeTerminalInput({
+          runParams: { ...target, runId },
+          attempt: makeEmbeddedRunnerAttempt({
+            terminal: { kind: "timeout", phase: "prompt", source: "runtime", aborted: true },
+            promptTimeoutOutcome: { message: notice, replayInvalid: true },
+          }),
+        });
+        const result = resolveEmbeddedRunTerminalTimeout({
+          ...input,
+          terminalPrepared: input.prepared,
+        });
+        assert(result);
+        expect(result.payloads?.at(-1)?.text).toBe(notice);
+        const { h, deliver, persisted } = terminalHarness(runId);
+        emitCommandResult(result, runId, deliver);
+        await persisted();
+        expect(h.chat().at(-1)?.[1]).toMatchObject({
+          state: "error",
+          errorMessage: direct ? notice : generic,
+        });
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, {
+            mode: "full",
+            reason: "native timeout details",
+          }),
+        );
+        const savedGeneric = renderAssistantRequestFailureCopy({ reason: "timeout" });
+        expect(visible.at(-1)).toMatchObject({
+          openclawRunError: {
+            runId,
+            summary: history ? savedGeneric + notice.slice(generic.length) : savedGeneric,
+          },
+        });
+      });
+    },
+  );
+
   it("keeps runner-produced mount timeout guidance in saved Chat", async () => {
     await withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
@@ -187,13 +238,18 @@ describe("durable pre-reply run failure", () => {
     { reason: "auth", recoveries: ["open_models"] },
     { reason: "tls_certificate", recoveries: [] },
     { reason: undefined, recoveries: ["retry"] },
+    { reason: "server_error", recoveries: ["retry"], history: false },
   ])(
     "amends only the wording of a $reason failure receipt after a rewrite",
-    async ({ reason, recoveries }) => {
+    async ({ reason, recoveries, history }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
-        setRuntimeConfigSnapshot({});
+        setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { history } } });
         await seed();
         const original = "Choose another model.";
+        const storedError =
+          history === false
+            ? "The AI service is having trouble. Please try again in a moment."
+            : error;
         const observation = reason && { provider: "openai", failoverReason: reason };
         await persistGatewaySessionLifecycleEvent({
           ...target,
@@ -211,7 +267,7 @@ describe("durable pre-reply run failure", () => {
         assert(isRecord(before));
         expect(before).toMatchObject({
           content: original,
-          details: { runId, error },
+          details: { runId, error: storedError },
         });
         if (!observation) {
           expect(before.details).not.toHaveProperty("presentation");
@@ -219,14 +275,24 @@ describe("durable pre-reply run failure", () => {
         const notice = "Please try this request again later.";
         const input = readActiveTranscriptEntryAnchor({ ...target, entryId: "user-turn" });
         assert(input);
-        await amendSessionFailureNotice(input, event, { runId, notice }, () => {});
+        const liveNotice =
+          history === false ? `${notice}\n\nError details: Provider refused` : notice;
+        expect(
+          await amendSessionFailureNotice(input, event, { runId, notice: liveNotice }, () => {}),
+        ).toBe(liveNotice);
         const presentation = { title: notice, recoveries };
         const originalCause = observation ? { cause: observation } : {};
         expect(await reports()).toEqual([
           expect.objectContaining({
             id: before.id,
             content: notice,
-            details: { runId, error, ...originalCause, summaryAsTitle: true, presentation },
+            details: {
+              runId,
+              error: storedError,
+              ...originalCause,
+              summaryAsTitle: true,
+              presentation,
+            },
           }),
         ]);
         const visible = projectChatDisplayMessages(

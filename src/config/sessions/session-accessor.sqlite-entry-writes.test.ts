@@ -11,7 +11,10 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { readPreparedSessionEntryChange } from "./session-accessor.sqlite-entry-cache-publication.js";
+import {
+  bindPreparedSessionEntryPublication,
+  readPreparedSessionEntryChange,
+} from "./session-accessor.sqlite-entry-cache-publication.js";
 import { readSessionEntryCache } from "./session-accessor.sqlite-entry-cache.js";
 import { readCommittedSessionEntryCache } from "./session-accessor.sqlite-entry-cache.test-support.js";
 import { writeSessionEntryPatchInDatabase } from "./session-accessor.sqlite-entry-mutation.js";
@@ -79,6 +82,28 @@ function patchEntry(
     options,
   });
 }
+
+it("reads a prepared entry without copying a sharing projection", () => {
+  const sessionKey = "agent:main:prepared-entry";
+  const entry: SessionEntry = {
+    sessionId: "prepared-entry",
+    updatedAt: 10,
+    inheritedToolAllow: ["read"],
+  };
+  const change = {};
+  bindPreparedSessionEntryPublication(change, {
+    kind: "metadata",
+    sharingChange: "changed",
+    prepared: {
+      source: { identity: "entry-db", incarnation: "first", filename: "db", birthtime: undefined },
+      entries: new Map([[sessionKey, entry]]),
+    },
+  });
+  using clone = vi.spyOn(globalThis, "structuredClone");
+  const publication = readPreparedSessionEntryChange(change, sessionKey);
+  expect(clone).not.toHaveBeenCalled();
+  expect(publication?.entry).toBe(entry);
+});
 
 it("publishes canonical side metadata through cold, warm, and field-only writes", () =>
   withEntryFixture("cache-metadata", async ({ scope, database, write: writeFields }) => {

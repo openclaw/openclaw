@@ -21,6 +21,7 @@ import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { resolveRawAssistantAnswerText } from "../../../shared/assistant-answer-text.js";
 import { readAssistantTextBlocksForPhase } from "../../../shared/chat-message-content.js";
 import { resolveProviderFailure } from "../../../shared/provider-failure-notice.js";
+import { stripProviderErrorDetails } from "../../../shared/provider-run-failure-presentation.js";
 import { sanitizeAssistantVisibleText } from "../../../shared/text/assistant-visible-text.js";
 import { trimTextPreservingCode } from "../../../shared/text/text-projection.js";
 import { extractTtsDirectiveFacts } from "../../../tts/directive-facts.js";
@@ -267,7 +268,7 @@ export function buildEmbeddedRunPayloads(params: {
       params.deferAssistantTimeoutError === true &&
       rawErrorMessage !== undefined &&
       isTimeoutErrorMessage(rawErrorMessage) &&
-      errorText === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
+      stripProviderErrorDetails(errorText ?? "") === SYNTHESIZED_TIMEOUT_ERROR_TEXT;
     if (errorText && !deferAssistantTimeoutError) {
       const failureFacts = resolveAssistantFailoverFacts(assistantForPayload, errorContext);
       const selectedError =
