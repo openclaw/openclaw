@@ -231,6 +231,7 @@ async function startPairedNodeSandbox(
     workdirRoots: backend.workdirRoots,
     buildExecSpec: backend.buildExecSpec.bind(backend),
     finalizeExec: backend.finalizeExec?.bind(backend),
+    placementNodeId: nodeConnection.nodeId,
   };
   const scopeKey = `agent:main:node-sandbox-${Math.random().toString(16).slice(2)}`;
   const exec = createExecTool({
@@ -452,6 +453,32 @@ it.skipIf(process.platform === "win32")(
       });
       expect(text(result)).toContain("marker=node-tools carrier=");
       expect(text(result)).not.toContain("pathPrepend");
+      await node.settled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "does not promote the Gateway's own PATH directories on the node",
+  async () => {
+    // The node admits a directory that is also on the Gateway's PATH, but the
+    // agent configured no prefix, so the node's own PATH must stay first.
+    const gatewayFirst = (process.env.PATH ?? "").split(path.delimiter)[0] ?? "";
+    const nodeFirst = tempDirs.make("node-sandbox-own-path-");
+    const nodePath = [nodeFirst, process.env.PATH ?? ""].join(path.delimiter);
+    const carrier = JSON.stringify({ pathPrepend: [gatewayFirst] });
+    vi.stubEnv(NODE_WORKER_EXECUTION_ENV, carrier);
+    vi.stubEnv("PATH", nodePath);
+    try {
+      const node = await startPairedNodeSandbox({
+        nodeEnv: { [NODE_WORKER_EXECUTION_ENV]: carrier },
+      });
+      const result = await node.exec.execute("exec-node-own-path", {
+        command: "printf 'path=%s' \"$PATH\"",
+      });
+      expect(text(result)).toContain(`path=${nodePath}`);
       await node.settled();
     } finally {
       vi.unstubAllEnvs();
