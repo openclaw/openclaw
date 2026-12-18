@@ -21,6 +21,10 @@ openclaw gateway restart --force
 openclaw gateway restart --wait 30s
 ```
 
+A plain `openclaw gateway restart` does not wait for active replies to finish. To let
+active work drain first, use `openclaw gateway restart --safe`. After changing the
+service environment, use the plain restart, because `--safe` does not pick up those changes.
+
 <Warning>
 Manual restart signals now use `SIGUSR2`. `SIGUSR1` starts Node's inspector and no longer restarts the Gateway. Update scripts that send the old signal; prefer `openclaw gateway restart` for service-aware restarts.
 </Warning>
