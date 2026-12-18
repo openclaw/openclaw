@@ -158,10 +158,10 @@ it.each(["general", "246", undefined])(
     const admit = (id: string) =>
       resolveDiscordGuildEntry({ guild: { id, name: "Ops" }, guildEntries: resolved.guildEntries });
     expect(admit("999")).toBeNull();
-    const admittedGuild = admit("145");
-    expect(channelKey ? admittedGuild?.channels?.["246"]?.tools : admittedGuild?.tools).toEqual(
-      denyExec,
-    );
+    expect(admit("145")).toMatchObject({
+      id: "145",
+      ...(channelKey ? { channels: { "246": { tools: denyExec } } } : { tools: denyExec }),
+    });
     expect(findDiscordGuildPolicyKey("work", "145")).toBeUndefined();
     const context = {
       accountId: "default",
