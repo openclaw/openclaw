@@ -1641,6 +1641,30 @@
     {
       "source": "/help/testing/writing-tests",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
+    },
+    {
+      "source": "/channels/discord/troubleshooting",
+      "destination": "/channels/troubleshooting#discord"
+    },
+    {
+      "source": "/channels/feishu/troubleshooting",
+      "destination": "/channels/troubleshooting#feishu"
+    },
+    {
+      "source": "/channels/imessage/troubleshooting",
+      "destination": "/channels/troubleshooting#imessage"
+    },
+    {
+      "source": "/channels/msteams/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#microsoft-teams"
+    },
+    {
+      "source": "/channels/slack/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#slack"
+    },
+    {
+      "source": "/channels/telegram/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#telegram"
     }
   ],
   "navigation": {
@@ -1825,7 +1849,6 @@
                       "channels/discord/voice-channels",
                       "channels/discord/voice-transcripts",
                       "channels/discord/voice-follow",
-                      "channels/discord/troubleshooting",
                       "channels/discord-activities"
                     ]
                   },
@@ -1841,7 +1864,6 @@
                       "channels/imessage/media",
                       "channels/imessage/rich-messages",
                       "channels/imessage/messaging",
-                      "channels/imessage/troubleshooting",
                       "channels/imessage-from-bluebubbles",
                       "announcements/bluebubbles-imessage"
                     ]
@@ -1872,8 +1894,7 @@
                       "channels/msteams/manifest-and-permissions",
                       "channels/msteams/configuration",
                       "channels/msteams/messaging",
-                      "channels/msteams/cards-and-actions",
-                      "channels/msteams/troubleshooting"
+                      "channels/msteams/cards-and-actions"
                     ]
                   },
                   "channels/signal",
@@ -1890,8 +1911,7 @@
                       "channels/slack/messaging",
                       "channels/slack/media",
                       "channels/slack/rich-messages",
-                      "channels/slack/events",
-                      "channels/slack/troubleshooting"
+                      "channels/slack/events"
                     ]
                   },
                   "channels/sms",
@@ -1907,8 +1927,7 @@
                       "channels/telegram/media",
                       "channels/telegram/events",
                       "channels/telegram/transports",
-                      "channels/telegram/mini-app",
-                      "channels/telegram/troubleshooting"
+                      "channels/telegram/mini-app"
                     ]
                   },
                   "channels/whatsapp",
@@ -1944,8 +1963,7 @@
                       "channels/feishu/advanced-configuration",
                       "channels/feishu/dynamic-agents",
                       "channels/feishu/messaging",
-                      "channels/feishu/configuration-reference",
-                      "channels/feishu/troubleshooting"
+                      "channels/feishu/configuration-reference"
                     ]
                   },
                   "channels/line",
@@ -1970,7 +1988,8 @@
                   "channels/broadcast-groups",
                   "channels/channel-routing",
                   "channels/location",
-                  "channels/troubleshooting"
+                  "channels/troubleshooting",
+                  "channels/troubleshooting-teams-slack-telegram"
                 ]
               }
             ]

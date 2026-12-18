@@ -30,7 +30,7 @@ OpenClaw connects to Discord as a bot over the official Discord gateway. DMs and
 - [Discord voice channels](/channels/discord/voice-channels) — realtime voice conversations, auto-join, and voice message attachments.
 - [Discord voice transcripts and meeting notes](/channels/discord/voice-transcripts) — continuous capture, transcript storage, and automatic notes.
 - [Follow users in Discord voice](/channels/discord/voice-follow) — make the bot join, move, and leave voice channels with selected users.
-- [Discord troubleshooting](/channels/discord/troubleshooting) — blocked messages, intent errors, gateway timeouts, bot loops, and STT drops.
+- [Discord troubleshooting](/channels/troubleshooting#discord) — blocked messages, intent errors, gateway timeouts, bot loops, and STT drops.
 
 ## Where each section moved
 
@@ -55,7 +55,7 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="meeting-notes" />[Meeting notes](/channels/discord/voice-transcripts#meeting-notes)
 - <a id="follow-users-in-voice" />[Follow users in voice](/channels/discord/voice-follow#follow-users-in-voice)
 - <a id="voice-messages" />[Voice messages](/channels/discord/voice-channels#voice-messages)
-- <a id="troubleshooting" />[Troubleshooting](/channels/discord/troubleshooting#troubleshooting)
+- <a id="troubleshooting" />[Troubleshooting](/channels/troubleshooting#discord)
 - <a id="recommended-set-up-a-guild-workspace" />[Recommended: Set up a guild workspace](/channels/discord/setup#recommended-set-up-a-guild-workspace)
 - <a id="create-a-discord-application-and-bot" />[Create a Discord application and bot](/channels/discord/setup#create-a-discord-application-and-bot)
 - <a id="enable-privileged-intents" />[Enable privileged intents](/channels/discord/setup#enable-privileged-intents)
@@ -99,16 +99,16 @@ Every section heading from the previous single-page version keeps its anchor her
 - <a id="outbound-mention-aliases" />[Outbound mention aliases](/channels/discord/messaging#outbound-mention-aliases)
 - <a id="presence-configuration" />[Presence configuration](/channels/discord/events#presence-configuration)
 - <a id="approvals-in-discord" />[Approvals in Discord](/channels/discord/rich-messages#approvals-in-discord)
-- <a id="used-disallowed-intents-or-bot-sees-no-guild-messages" />[Used disallowed intents or bot sees no guild messages](/channels/discord/troubleshooting#used-disallowed-intents-or-bot-sees-no-guild-messages)
-- <a id="guild-messages-blocked-unexpectedly" />[Guild messages blocked unexpectedly](/channels/discord/troubleshooting#guild-messages-blocked-unexpectedly)
-- <a id="require-mention-false-but-still-blocked" />[Require mention false but still blocked](/channels/discord/troubleshooting#require-mention-false-but-still-blocked)
-- <a id="long-running-discord-turns-or-duplicate-replies" />[Long-running Discord turns or duplicate replies](/channels/discord/troubleshooting#long-running-discord-turns-or-duplicate-replies)
-- <a id="gateway-metadata-lookup-timeout-warnings" />[Gateway metadata lookup timeout warnings](/channels/discord/troubleshooting#gateway-metadata-lookup-timeout-warnings)
-- <a id="gateway-ready-timeout-restarts" />[Gateway READY timeout restarts](/channels/discord/troubleshooting#gateway-ready-timeout-restarts)
-- <a id="permissions-audit-mismatches" />[Permissions audit mismatches](/channels/discord/troubleshooting#permissions-audit-mismatches)
-- <a id="dm-and-pairing-issues" />[DM and pairing issues](/channels/discord/troubleshooting#dm-and-pairing-issues)
-- <a id="bot-to-bot-loops" />[Bot to bot loops](/channels/discord/troubleshooting#bot-to-bot-loops)
-- <a id="voice-stt-drops-with-decryptionfailed" />[Voice STT drops with DecryptionFailed(...)](/channels/discord/troubleshooting#voice-stt-drops-with-decryptionfailed)
+- <a id="used-disallowed-intents-or-bot-sees-no-guild-messages" />[Used disallowed intents or bot sees no guild messages](/channels/troubleshooting#used-disallowed-intents-or-bot-sees-no-guild-messages)
+- <a id="guild-messages-blocked-unexpectedly" />[Guild messages blocked unexpectedly](/channels/troubleshooting#guild-messages-blocked-unexpectedly)
+- <a id="require-mention-false-but-still-blocked" />[Require mention false but still blocked](/channels/troubleshooting#guild-messages-blocked-unexpectedly)
+- <a id="long-running-discord-turns-or-duplicate-replies" />[Long-running Discord turns or duplicate replies](/channels/troubleshooting#long-running-discord-turns-or-duplicate-replies)
+- <a id="gateway-metadata-lookup-timeout-warnings" />[Gateway metadata lookup timeout warnings](/channels/troubleshooting#gateway-metadata-lookup-timeout-warnings)
+- <a id="gateway-ready-timeout-restarts" />[Gateway READY timeout restarts](/channels/troubleshooting#gateway-ready-timeout-restarts)
+- <a id="permissions-audit-mismatches" />[Permissions audit mismatches](/channels/troubleshooting#permissions-audit-mismatches)
+- <a id="dm-and-pairing-issues" />[DM and pairing issues](/channels/troubleshooting#dm-and-pairing-issues)
+- <a id="bot-to-bot-loops" />[Bot to bot loops](/channels/troubleshooting#bot-to-bot-loops)
+- <a id="voice-stt-drops-with-decryptionfailed" />[Voice STT drops with DecryptionFailed(...)](/channels/troubleshooting#voice-stt-drops-with-decryptionfailed)
 
 ## Configuration reference
 
