@@ -65,7 +65,6 @@ import {
   chatSendHoldReason,
   formatChatQueueAdmissionError,
   isChatResetCommand,
-  chatOfflineQueueStorageError,
   prependReplyQuote,
   annotationMessageContext,
 } from "./chat-send-support.ts";

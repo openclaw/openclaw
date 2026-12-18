@@ -519,7 +519,7 @@ describe("terminal retirement commit", () => {
       const [
         { storageTargetForComposer, subscribeStoredChatOutboxChanges },
         actions,
-        { readChatMessagesFromCache },
+        { readChatMessagesFromCache, cacheChatSessionSnapshot },
       ] = await Promise.all([
         import("../../lib/chat/outbox-store.ts"),
         import("./chat-send-actions.ts"),
@@ -529,6 +529,18 @@ describe("terminal retirement commit", () => {
       state.chatRunId = "active-run";
       state.chatError = "Existing warning";
       const targetSessionKey = visible ? state.sessionKey : "agent:main:other";
+      if (!visible) {
+        cacheChatSessionSnapshot(
+          state.chatMessagesBySession!,
+          state,
+          { sessionKey: targetSessionKey },
+          {
+            messages: [],
+            sessionId: "other-session",
+            pagination: { hasMore: false, completeSnapshot: true },
+          },
+        );
+      }
       const key = storageTargetForComposer(state).key;
       const originalGet = sessionStorage.getItem.bind(sessionStorage);
       const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {

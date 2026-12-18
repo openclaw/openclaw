@@ -4,7 +4,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type {
+  AgentsListResult,
+  GatewaySessionRow,
+  SessionsListResult,
+  SessionsPatchResult,
+} from "../../api/types.ts";
 import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
 import { peekChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -1140,66 +1145,94 @@ describe("handleSendChat", () => {
     ).not.toContainEqual(expect.objectContaining({ pendingRunId: rejectedRunId }));
   });
 
-  it("keeps waiting when a late picker barrier cannot be persisted", async () => {
-    const queuedText = "do not bypass the late picker";
-    const acknowledgment = createDeferred<unknown>();
-    const settingsUpdate = createDeferred<unknown>();
-    const barrierRejected = createDeferred();
-    let rejectedBarrier = false;
-    rejectStorageWritesWhen((_key, value) => {
-      if (
-        !rejectedBarrier &&
-        value.includes(`"text":"${queuedText}"`) &&
-        value.includes('"sendState":"failed"')
-      ) {
-        rejectedBarrier = true;
-        barrierRejected.resolve();
-        return true;
-      }
-      return false;
-    });
-    const host = makeChatHost({
-      currentSessionId: "picker-session",
-      requestHandlers: {
-        "chat.history": idleChatHistory(),
-        "chat.send": () => acknowledgment.promise,
-        "sessions.patch": () => settingsUpdate.promise,
-      },
-      chatMessage: queuedText,
-      chatQueue: [
-        queuedMessage("older-picker-barrier", "already delivered", {
-          sessionId: "picker-session",
-          sendAttempts: 1,
-          sendRunId: "older-picker-run",
-          sendState: "waiting-reconnect",
-          sessionKey: "agent:main",
-        }),
-      ],
-    });
-    admitHostQueueItems(host);
+  it.each([false, true])(
+    "keeps waiting after a refused late picker barrier (settings ready: %s)",
+    async (settingsReady) => {
+      const queuedText = "do not bypass the late picker";
+      const acknowledgment = createDeferred<unknown>();
+      const settingsUpdate = createDeferred<SessionsPatchResult | null>();
+      const barrierRejected = createDeferred();
+      let rejectedBarrier = false;
+      rejectStorageWritesWhen((_key, value) => {
+        if (
+          !rejectedBarrier &&
+          value.includes(`"text":"${queuedText}"`) &&
+          value.includes('"sendState":"failed"')
+        ) {
+          rejectedBarrier = true;
+          barrierRejected.resolve();
+          return true;
+        }
+        return false;
+      });
+      const host = makeChatHost({
+        currentSessionId: "picker-session",
+        requestHandlers: {
+          "chat.history": idleChatHistory(),
+          "chat.send": (params: unknown) =>
+            requireRecord(params, "late picker delivery").message === queuedText
+              ? sendAck(params, "confirmed late picker delivery", "ok", 1)
+              : acknowledgment.promise,
+          "sessions.patch": () => settingsUpdate.promise,
+        },
+        chatMessage: queuedText,
+        chatQueue: [
+          queuedMessage("older-picker-barrier", "already delivered", {
+            sessionId: "picker-session",
+            sendAttempts: 1,
+            sendRunId: "older-picker-run",
+            sendState: "waiting-reconnect",
+            sessionKey: "agent:main",
+          }),
+        ],
+      });
+      admitHostQueueItems(host);
 
-    const send = handleSendChat(host);
-    await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
-    const patch = patchChatSessionSettings(host, "agent:main", { model: "next" });
-    acknowledgment.resolve({ runId: "older-picker-run", status: "ok" });
+      const send = handleSendChat(host);
+      await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+      const patch = patchChatSessionSettings(host, "agent:main", { model: "next" });
+      onTestFinished(async () => {
+        acknowledgment.resolve({ runId: "older-picker-run", status: "ok" });
+        settingsUpdate.resolve(null);
+        await Promise.allSettled([patch, send]);
+      });
+      acknowledgment.resolve({ runId: "older-picker-run", status: "ok" });
 
-    await awaitGateBeforeSettlement(
-      barrierRejected.promise,
-      send,
-      "Chat send settled before rejecting the late picker barrier",
-    );
-    expect(rejectedBarrier).toBe(true);
-    expect(await raceWithMacrotask(send)).toBe("pending");
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      await awaitGateBeforeSettlement(
+        barrierRejected.promise,
+        send,
+        "Chat send settled before rejecting the late picker barrier",
+      );
+      expect(rejectedBarrier).toBe(true);
+      expect(await raceWithMacrotask(send)).toBe("pending");
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 
-    settingsUpdate.resolve(null);
-    await Promise.all([patch, send]);
-    await resumeStoredChatOutboxes(host);
+      expect(getPendingChatPickerPatch(host, "agent:main")).toBeDefined();
+      const savedId = host.chatQueue.find((item) => item.text === queuedText)?.id;
+      expect(savedId).toBeDefined();
+      settingsUpdate.resolve(
+        settingsReady
+          ? {
+              ok: true,
+              path: "synthetic-sessions",
+              key: "agent:main",
+              entry: { sessionId: "picker-session" },
+              resolved: { modelProvider: "test-provider", model: "next" },
+            }
+          : null,
+      );
+      const [, accepted] = await Promise.all([patch, send]);
+      expect(accepted).toBe(false);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(getPendingChatPickerPatch(host, "agent:main")).toBeUndefined();
+      expect(host.chatMessage).toBe(settingsReady ? "" : queuedText);
+      expect(host.chatQueue.map((item) => item.id)).toEqual(settingsReady ? [savedId] : []);
 
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-    expect(host.chatMessage).toBe(queuedText);
-    expect(host.chatQueue).toStrictEqual([]);
-  });
+      await resumeStoredChatOutboxes(host);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(settingsReady ? 2 : 1);
+      expect(host.chatQueue).toStrictEqual([]);
+    },
+  );
 
   it("does not gate a queued local command on an unrelated picker update", async () => {
     const settingsUpdate = createDeferred<boolean>();
@@ -1946,6 +1979,8 @@ describe("handleSendChat", () => {
 
       const draining = resumeStoredChatOutboxes(host);
       await waitForFast(() => expect(confirmConversationReset).toHaveBeenCalledOnce());
+      const storedKey = storageTargetForComposer(host).key;
+      const beforeReplacement = sessionStorage.getItem(storedKey);
       if (outcome === "route changed") {
         host.sessionKey = "agent:main:second";
       } else if (outcome === "Gateway replaced") {
@@ -1965,9 +2000,7 @@ describe("handleSendChat", () => {
           queue: [expect.objectContaining({ id: item.id, sendState: "waiting-idle" })],
         });
       } else {
-        expect(listStoredChatOutboxes(host)[0]?.queue[0]).toEqual(
-          expect.objectContaining({ id: item.id, localCommandName: "reset", sendState: "failed" }),
-        );
+        expect(sessionStorage.getItem(storedKey)).toBe(beforeReplacement);
       }
     },
   );
@@ -2545,12 +2578,6 @@ describe("handleSendChat", () => {
         },
       });
       admitHostQueueItems(host);
-      const beforeSibling = structuredClone(
-        expectDefined(
-          listStoredChatOutboxes(host)[0]?.queue.find((entry) => entry.id === sibling.id),
-          "unrelated sibling before clear",
-        ),
-      );
 
       await resumeStoredChatOutboxes(host);
 
@@ -2567,8 +2594,8 @@ describe("handleSendChat", () => {
           ([, params]) => requireRecord(params, "independent successor route").sessionKey,
         ),
       ).toEqual([provenance === "legacy" ? upper : lower]);
-      expect(sendsBeforeResume).toEqual([]);
-      expect(retained.queue.find((entry) => entry.id === sibling.id)).toEqual(beforeSibling);
+      expect(sendsBeforeResume).toEqual([sibling.text]);
+      expect(retained.queue.find((entry) => entry.id === sibling.id)).toBeUndefined();
       expect(retained.queue.find((entry) => entry.id === successor.id)).toMatchObject({
         sendState: "held",
         sendError: expect.stringContaining("preceding /clear"),

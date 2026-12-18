@@ -293,6 +293,7 @@ export async function settleDeliverySettings(
     routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
   let pendingSettings = options?.pendingSettings ?? readPending(host, route, item.agentId);
   let current = pendingSettings ? readQueuedMessageById(host, item.id) : item;
+  let barrierWriteFailed = false;
 
   while (pendingSettings && !consumed.has(pendingSettings)) {
     if (current?.sendState === "held") {
@@ -301,17 +302,20 @@ export async function settleDeliverySettings(
     if (current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
-        return reportStorageFailure();
+        // Keep the exact picker operation alive until its result can be reconciled.
+        // Returning here loses the intent guard when the settings registry settles.
+        barrierWriteFailed = true;
+        reportStorageFailure();
       }
     }
     const ready = await pendingSettings;
     consumed.add(pendingSettings);
     current = readQueuedMessageById(host, item.id);
     if (!current) {
-      return "failed";
+      return barrierWriteFailed ? "storage-failed" : "failed";
     }
     if (current.sendState === "held" || !sameQueuedDeliveryDestination(current, item)) {
-      return "pending";
+      return barrierWriteFailed ? "storage-failed" : "pending";
     }
     if (!ready) {
       const restored =
@@ -319,7 +323,7 @@ export async function settleDeliverySettings(
       if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
         return reportStorageFailure();
       }
-      return "failed";
+      return barrierWriteFailed ? "storage-failed" : "failed";
     }
     pendingSettings = readPending(host, route, current.agentId);
   }
@@ -329,5 +333,6 @@ export async function settleDeliverySettings(
   if (!current) {
     return reportStorageFailure();
   }
-  return deliver(current);
+  // A later pass may use the confirmed settings and saved state; this pass must stop on its write failure.
+  return barrierWriteFailed ? "storage-failed" : deliver(current);
 }
