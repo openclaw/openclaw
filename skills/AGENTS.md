@@ -11,3 +11,4 @@ maintainer workflows, follow [skill ownership](../.agents/skills/AGENTS.md).
 - Treat `requires` as an eligibility filter. Before adding a requirement,
   check which working paths it would hide. Describe optional tools alongside
   the steps that use them. Keep alternatives usable independently.
+- Follow the [source-comment rule](../AGENTS.md#design) in bundled skill helpers and tests.
