@@ -148,9 +148,10 @@ describe("Google transport thinking config", () => {
     ...[
       { reasoning: "low", expected: { includeThoughts: true, thinkingBudget: 2048 } },
       { reasoning: "adaptive", expected: { includeThoughts: true, thinkingBudget: -1 } },
+      { reasoning: "xhigh", expected: { includeThoughts: true, thinkingBudget: 24576 } },
     ].map(({ reasoning, expected }) => ({
       name: `configured Gemini 2.5 level map keeps the ${reasoning} budget`,
-      model: { id: "gemini-2.5-flash", thinkingLevelMap: { low: "low" } },
+      model: { id: "gemini-2.5-flash", thinkingLevelMap: { low: "low", xhigh: "high" } },
       options: { reasoning },
       expected,
     })),

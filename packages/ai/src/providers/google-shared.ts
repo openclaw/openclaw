@@ -275,7 +275,7 @@ function buildGoogleThinking(
     return { enabled: true, level: "XHIGH" };
   }
   const effort = (
-    clampedReasoning === "max" ? "high" : clampedReasoning
+    clampedReasoning === "max" || clampedReasoning === "xhigh" ? "high" : clampedReasoning
   ) as ClampedGoogleThinkingLevel;
 
   if (interactions || isGoogleThinkingLevelModel(model) || isGemma4Model(model)) {
