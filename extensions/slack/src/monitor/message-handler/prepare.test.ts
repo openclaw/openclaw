@@ -1293,7 +1293,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     ]);
     const read = prepared.readSupplementalContext;
     assert(read);
-    const options = { config: ctx.cfg, assertCurrent: () => {} };
+    const options = { assertCurrent: () => {} };
     history.mockRejectedValue(new WebAPIPlatformError({ ok: false, error: "internal_error" }));
     expect((await read(options)).InboundHistory).toEqual(prepared.ctxPayload.InboundHistory);
 
@@ -1328,9 +1328,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       admitted.abort(new Error("DM source revoked"));
       throw new WebAPIPlatformError({ ok: false, error: "internal_error" });
     });
-    await expect(
-      read({ config: ctx.cfg, assertCurrent: () => admitted.signal.throwIfAborted() }),
-    ).rejects.toThrow("DM source revoked");
+    await expect(read({ assertCurrent: () => admitted.signal.throwIfAborted() })).rejects.toThrow(
+      "DM source revoked",
+    );
   });
 
   it.each(["Deployment summary", undefined])(
@@ -1640,7 +1640,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     });
     const context =
       (await prepared.readSupplementalContext?.({
-        config: slackCtx.cfg,
         assertCurrent: () => {},
       })) ?? prepared.ctxPayload;
     expect(context.ThreadStarterBody).toContain("Corrected root text.");

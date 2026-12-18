@@ -1174,7 +1174,6 @@ describe("runPreparedReply media-only handling", () => {
       resetFollowupTurnTestState();
       const key = "agent:default:slack:channel:queued-thread";
       let starter: string | undefined = "starter message";
-      const admittedConfig = { agents: { defaults: { thinkingDefault: "high" as const } } };
       const sources: FollowupRun[] = [];
       for (let index = 0; index < (mode === "collect" ? 2 : 1); index += 1) {
         const params = baseParams({ isNewSession: false, sessionKey: key });
@@ -1187,15 +1186,13 @@ describe("runPreparedReply media-only handling", () => {
         await runPreparedReply({
           ...params,
           opts: {
-            readSupplementalContext: async ({ config, assertCurrent }) => {
+            readSupplementalContext: async ({ assertCurrent }) => {
               assertCurrent();
-              expect(config.agents?.defaults?.thinkingDefault).toBe("high");
               return { ThreadStarterBody: starter ? `${starter} ${index}` : undefined };
             },
           },
         });
         const source = requireRunReplyAgentCall(-1).followupRun;
-        source.readAdmissionConfig = () => admittedConfig;
         sources.push(source);
       }
       await replaceSessionEntry(

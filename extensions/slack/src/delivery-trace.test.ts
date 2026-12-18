@@ -694,16 +694,14 @@ describe("slack delivery trace goldens", () => {
       const admission = new AbortController();
       const assertCurrent = () => admission.signal.throwIfAborted();
       const read = turn.replyOptions?.readSupplementalContext;
-      submitted = (await read?.({ config, assertCurrent })) ?? turn.ctxPayload;
+      submitted = (await read?.({ assertCurrent })) ?? turn.ctxPayload;
       const reads = vi.mocked(client.conversations.replies).mock.calls.length;
       const installation = ctx.installationIdentity;
       ctx.installationIdentity = { ...installation };
-      await expect(read?.({ config, assertCurrent })).rejects.toThrow("Slack installation changed");
+      await expect(read?.({ assertCurrent })).rejects.toThrow("Slack installation changed");
       ctx.installationIdentity = installation;
       admission.abort(new Error("admitted source access revoked"));
-      await expect(read?.({ config, assertCurrent })).rejects.toThrow(
-        "admitted source access revoked",
-      );
+      await expect(read?.({ assertCurrent })).rejects.toThrow("admitted source access revoked");
       expect(vi.mocked(client.conversations.replies).mock.calls).toHaveLength(reads);
       const cancellation = new AbortController();
       vi.mocked(client.conversations.replies).mockImplementationOnce(async () => {
@@ -711,7 +709,7 @@ describe("slack delivery trace goldens", () => {
         return { ok: true, messages: [root, ...replies] };
       });
       await expect(
-        read?.({ config, assertCurrent: () => cancellation.signal.throwIfAborted() }),
+        read?.({ assertCurrent: () => cancellation.signal.throwIfAborted() }),
       ).rejects.toThrow("admitted turn cancelled");
       expect(vi.mocked(client.conversations.replies).mock.calls).toHaveLength(reads + 1);
       await turn.replyOptions?.turnAdoptionLifecycle?.onAdopted();

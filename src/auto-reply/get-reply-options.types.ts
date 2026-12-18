@@ -10,7 +10,6 @@ import type {
   SessionSourceCheck,
 } from "../config/sessions/session-source-authority.js";
 import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-anchor.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentCommandOutputEventFields } from "../infra/agent-activity-events.js";
 import type { AgentApprovalEventData } from "../infra/agent-events.types.js";
 import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
@@ -182,7 +181,6 @@ export type GroupHistorySnapshot = {
 
 export type GetReplyOptions = {
   readSupplementalContext?: (admission: {
-    config: OpenClawConfig;
     assertCurrent: () => void;
   }) => Promise<
     Pick<

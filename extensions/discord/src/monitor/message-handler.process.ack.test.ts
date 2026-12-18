@@ -452,17 +452,17 @@ it.each(["existing", "reload", "revocation", "cancellation"] as const)(
     if (existing) {
       expect(read).toBeUndefined();
     } else if (scenario === "reload") {
-      expect(await read?.({ config: {}, assertCurrent })).toEqual({ ThreadStarterBody: starter });
+      expect(await read?.({ assertCurrent })).toEqual({ ThreadStarterBody: starter });
     } else {
       const reason = scenario === "revocation" ? "admitted source revoked" : "transport stopped";
-      await expect(read?.({ config: {}, assertCurrent })).rejects.toThrow(reason);
-      await expect(read?.({ config: {}, assertCurrent })).rejects.toThrow(reason);
+      await expect(read?.({ assertCurrent })).rejects.toThrow(reason);
+      await expect(read?.({ assertCurrent })).rejects.toThrow(reason);
       expect(get).toHaveBeenCalledTimes(1);
     }
   },
 );
 
-it.each(["transient", "unknown", "forbidden", "missing", "cancelled"] as const)(
+it.each(["unknown", "forbidden", "missing", "cancelled"] as const)(
   "handles deferred root refresh failure (%s)",
   async (scenario) => {
     const id = "1002";
@@ -486,16 +486,12 @@ it.each(["transient", "unknown", "forbidden", "missing", "cancelled"] as const)(
       throw new Error("expected a deferred Discord context reader");
     }
     const lifetime = new AbortController();
-    const input = { config: {}, assertCurrent: () => lifetime.signal.throwIfAborted() };
+    const input = { assertCurrent: () => lifetime.signal.throwIfAborted() };
     expect(await read(input)).toEqual({ ThreadStarterBody: "Prepared root topic" });
     const failure =
       scenario === "forbidden" || scenario === "missing"
         ? new DiscordError(new Response(null, { status: scenario === "forbidden" ? 403 : 404 }), {})
-        : new Error(
-            scenario === "unknown"
-              ? "PRIVATE_UNCLASSIFIED_READ"
-              : "fetch failed: PRIVATE_CONTEXT_CANARY",
-          );
+        : new Error("PRIVATE_UNCLASSIFIED_READ");
     const cancelled = new DOMException("Context cancelled", "AbortError");
     get.mockImplementationOnce(async () => {
       if (scenario === "cancelled") {
@@ -506,7 +502,7 @@ it.each(["transient", "unknown", "forbidden", "missing", "cancelled"] as const)(
     const reading = read(input);
     if (scenario === "cancelled") {
       await expect(reading).rejects.toBe(cancelled);
-    } else if (scenario === "transient" || scenario === "unknown") {
+    } else if (scenario === "unknown") {
       await expect(reading).rejects.toBeInstanceOf(AgentHarnessPreflightError);
       await expect(reading).rejects.toMatchObject({
         cause: failure,

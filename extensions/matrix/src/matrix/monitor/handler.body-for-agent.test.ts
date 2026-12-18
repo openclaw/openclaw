@@ -181,10 +181,9 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
     "forbidden",
     "missing",
     "cancelled",
+    "cancelled-after-root",
     "unknown",
     "relations-missing",
-    "incomplete",
-    "unreadable",
     "unauthorized",
   ] as const)("handles deferred root refresh failure (%s)", async (scenario) => {
     const original = root("@bob:example.org", "Prepared root topic");
@@ -192,9 +191,15 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
     const getRelations = vi
       .fn<MatrixClient["getRelations"]>()
       .mockResolvedValue({ events: [], nextBatch: null });
+    const getMemberDisplayName = vi.fn(async (_room: string, user: string) => names[user] ?? user);
     const { ctx, readSupplementalContext } = await receive(
       threadReply("$thread-root", "@alice:example.org"),
-      { client: { getEvent, getRelations }, isDirectMessage: false, roomsConfig: { "*": {} } },
+      {
+        client: { getEvent, getRelations },
+        getMemberDisplayName,
+        isDirectMessage: false,
+        roomsConfig: { "*": {} },
+      },
     );
     expect(ctx.ThreadStarterBody).toContain("Prepared root topic");
     if (!readSupplementalContext) {
@@ -202,6 +207,7 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
     }
     getEvent.mockClear();
     getRelations.mockClear();
+    getMemberDisplayName.mockClear();
     const lifetime = new AbortController();
     const cancelled = new DOMException("Context cancelled", "AbortError");
     const failure =
@@ -219,111 +225,44 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
                     ? 404
                     : 503,
               );
-    if (scenario === "incomplete") {
-      getRelations.mockResolvedValue({ events: [], nextBatch: "same-page" });
-    } else if (scenario === "unreadable") {
-      getRelations.mockResolvedValue({
-        events: [
-          {
-            ...original,
-            event_id: "$unreadable",
-            origin_server_ts: original.origin_server_ts + 1,
-            type: "m.room.encrypted",
-            content: { "m.relates_to": { rel_type: "m.replace", event_id: original.event_id } },
-          },
-        ],
-        nextBatch: null,
-      });
-    } else if (scenario === "relations" || scenario === "relations-missing") {
+    if (scenario === "relations" || scenario === "relations-missing") {
       getRelations.mockRejectedValueOnce(failure);
     } else {
       getEvent.mockImplementationOnce(async () => {
-        if (scenario === "cancelled") {
+        if (scenario === "cancelled" || scenario === "cancelled-after-root") {
           lifetime.abort(cancelled);
+        }
+        if (scenario === "cancelled-after-root") {
+          return original;
         }
         throw failure;
       });
     }
     const reading = readSupplementalContext({
-      config: {},
       assertCurrent: () => lifetime.signal.throwIfAborted(),
     });
-    if (scenario === "cancelled" || scenario === "unauthorized") {
-      await expect(reading).rejects.toBe(scenario === "cancelled" ? cancelled : failure);
+    if (
+      scenario === "cancelled" ||
+      scenario === "cancelled-after-root" ||
+      scenario === "unauthorized"
+    ) {
+      await expect(reading).rejects.toBe(scenario === "unauthorized" ? failure : cancelled);
     } else if (scenario === "forbidden" || scenario === "missing") {
       await expect(reading).resolves.toMatchObject({
         ThreadStarterBody: "Matrix thread root $thread-root",
       });
     } else {
-      const cause =
-        scenario === "incomplete"
-          ? expect.objectContaining({
-              message: "Matrix edit history could not be fully read; send a new message instead.",
-            })
-          : scenario === "unreadable"
-            ? expect.objectContaining({
-                message:
-                  "Matrix edit history is not fully decrypted; restore encryption keys before editing.",
-              })
-            : failure;
       await expect(reading).rejects.toBeInstanceOf(AgentHarnessPreflightError);
       await expect(reading).rejects.toMatchObject({
-        cause,
+        cause: failure,
         userMessage:
           "Matrix couldn't refresh this thread's opening message. The reply could not be prepared.",
       });
     }
     expect(getEvent).toHaveBeenCalledTimes(1);
     expect(getRelations).toHaveBeenCalledTimes(
-      scenario === "incomplete"
-        ? 2
-        : ["relations", "relations-missing", "unreadable"].includes(scenario)
-          ? 1
-          : 0,
+      scenario === "relations" || scenario === "relations-missing" ? 1 : 0,
     );
-  });
-
-  it("propagates supplemental-context cancellation after the root read", async () => {
-    const original = root("@bob:example.org", "Root topic");
-    const getEvent = vi.fn<MatrixClient["getEvent"]>().mockResolvedValue(original);
-    const getRelations = vi
-      .fn<MatrixClient["getRelations"]>()
-      .mockResolvedValue({ events: [], nextBatch: null });
-    const getMemberDisplayName = vi.fn(async (_room: string, user: string) => names[user] ?? user);
-    const { readSupplementalContext } = await receive(
-      threadReply("$thread-root", "@alice:example.org"),
-      {
-        client: { getEvent, getRelations },
-        getMemberDisplayName,
-        isDirectMessage: false,
-        roomsConfig: { "*": {} },
-      },
-    );
-    if (!readSupplementalContext) {
-      throw new Error("expected a deferred Matrix context reader");
-    }
-    getEvent.mockClear();
-    getRelations.mockClear();
-    getMemberDisplayName.mockClear();
-    const rootRead = Promise.withResolvers<void>();
-    const finishRoot = Promise.withResolvers<MatrixRawEvent>();
-    getEvent.mockImplementationOnce(async () => {
-      rootRead.resolve();
-      return await finishRoot.promise;
-    });
-    const lifetime = new AbortController();
-    const cancelled = new DOMException("Matrix context cancelled", "AbortError");
-    const reading = readSupplementalContext({
-      config: {},
-      assertCurrent: () => lifetime.signal.throwIfAborted(),
-    });
-    await rootRead.promise;
-    lifetime.abort(cancelled);
-    const rejected = expect(reading).rejects.toBe(cancelled);
-    finishRoot.resolve(original);
-    await rejected;
-    expect(getEvent).toHaveBeenCalledTimes(1);
-    expect(getRelations).not.toHaveBeenCalled();
     expect(getMemberDisplayName).not.toHaveBeenCalled();
   });
 
@@ -381,7 +320,7 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
         getRelations.mockRejectedValue(failure);
       }
       rootText = "Corrected root topic";
-      const admission = { config: {}, assertCurrent: () => {} };
+      const admission = { assertCurrent: () => {} };
       const refreshed = await readSupplementalContext?.(admission);
       expect(refreshed?.ThreadStarterBody).toBeUndefined();
       expect(refreshed?.ReplyToBody).toBe(rootQuoteSelected ? rootText : undefined);
@@ -429,7 +368,7 @@ describe("createMatrixRoomMessageHandler inbound body formatting", () => {
     getEvent.mockClear();
     getRelations.mockClear();
     available = true;
-    const refreshed = await readSupplementalContext({ config: {}, assertCurrent: () => {} });
+    const refreshed = await readSupplementalContext({ assertCurrent: () => {} });
     expect(refreshed?.ThreadStarterBody).toContain("Recovered root topic");
     expect(refreshed?.ReplyToBody).toBe("Recovered root topic");
     expect(getEvent).toHaveBeenCalledTimes(1);

@@ -285,7 +285,7 @@ export async function preparePendingInboundContext(
       continue;
     }
     assertCurrent();
-    const context = await read({ config: run.run.config, assertCurrent });
+    const context = await read({ assertCurrent });
     assertCurrent();
     if (isFollowupRunAborted(source) || source.controllerInput?.retirementRequested) {
       continue;

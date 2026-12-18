@@ -75,7 +75,7 @@ Mutable supplemental text can be supplied with
 `replyOptions.readSupplementalContext`. Core awaits this read at admitted turn
 preparation, including collected queued requests and steering submission, then
 renders the returned history, thread, or quote fields as conversation data. The
-reader receives the admitted run’s `config` and `assertCurrent` lifetime guard.
+reader receives the admitted run’s `assertCurrent` lifetime guard.
 Use that guard across awaited reads; source access loss and cancellation belong
 to the admitted owner. Keep transport installation checks, but do not extend an
 ingress-only config identity check or compare global channel/access-group maps

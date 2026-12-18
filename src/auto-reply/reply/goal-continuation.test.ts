@@ -34,7 +34,6 @@ import {
   resumeParkedGoal,
 } from "./goal-continuation.js";
 import { entry, fixture, identity, normal, operations } from "./goal-continuation.test-support.js";
-import { preparePendingInboundContext } from "./queue/ambient-context.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import type { InternalFollowupRun } from "./queue/types.js";
 import { replyCallbackCustody } from "./reply-callback-custody.js";
@@ -346,13 +345,12 @@ describe("Goal queue custody", () => {
   it("queues hidden individual work without cloning the source turn's identity, lifecycle, or context reader", async () => {
     const f = fixture();
     const base: InternalFollowupRun = f.params.base;
-    const readSupplementalContext = vi.fn(async () => ({ text: "Previous external context" }));
     base.currentInboundContext = { text: "Previous external context" };
-    base.readSupplementalContext = readSupplementalContext;
+    base.readSupplementalContext = async () => ({ text: "Previous external context" });
     f.params.base.sourceTurnId = "accepted-source";
     f.params.base.turnAdoptionLifecycle = { onAdopted: () => {} };
     expect(await enqueueTurnSuccessor(f.params)).toBe(true);
-    const queued = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
+    const queued: InternalFollowupRun = vi.mocked(enqueueFollowupRun).mock.calls[0]![1];
     expect(queued.prompt).toContain("Advance");
     expect(queued.goalContinuation).toEqual(identity);
     expect(queued.sourceTurnId).toBeUndefined();
@@ -360,8 +358,7 @@ describe("Goal queue custody", () => {
     expect(queued.disableCollectBatching).toBe(true);
     expect(queued.run.suppressNextUserMessagePersistence).toBe(true);
     expect(queued.run.inputProvenance?.sourceTool).toBe("session_goal_continue");
-    await preparePendingInboundContext(queued, () => {});
-    expect(readSupplementalContext).not.toHaveBeenCalled();
+    expect(queued.readSupplementalContext).toBeUndefined();
     expect(queued.currentInboundContext).toBeUndefined();
     expect(vi.mocked(enqueueFollowupRun).mock.calls[0]!.slice(3, 6)).toEqual([
       "message-id",

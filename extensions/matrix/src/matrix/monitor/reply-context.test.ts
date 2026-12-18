@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { MatrixClient } from "../sdk.js";
 import { createMatrixEventContextResolver } from "./event-context.js";
 import {
   bundledReplacementContentCases,
@@ -87,7 +88,15 @@ describe("matrix reply and thread context", () => {
     const replacement = original.unsigned?.["m.relations"]?.["m.replace"];
     delete original.unsigned;
     const getEvent = vi.fn(async () => original);
-    const getRelations = vi.fn(async () => ({ events: [replacement], nextBatch: null }));
+    const getRelations = vi
+      .fn<
+        (...args: Parameters<MatrixClient["getRelations"]>) => Promise<{
+          events: unknown[];
+          nextBatch: string | null;
+        }>
+      >()
+      .mockResolvedValueOnce({ events: [], nextBatch: "second" })
+      .mockResolvedValue({ events: [replacement], nextBatch: null });
     const resolve = createMatrixEventContextResolver({
       kind: "thread",
       client: { getEvent, getRelations } as never,
@@ -101,11 +110,23 @@ describe("matrix reply and thread context", () => {
     expect(getEvent).toHaveBeenCalledTimes(1);
     expect(getRelations).not.toHaveBeenCalled();
 
-    const refreshed = await resolve({ ...input, refresh: true });
+    const lifetime = new AbortController();
+    const assertCurrent = () => lifetime.signal.throwIfAborted();
+    const refreshed = await resolve({ ...input, refresh: true, assertCurrent });
     expect(refreshed.summary).toBe("edited text");
     expect(refreshed.threadStarterBody).toContain("edited text");
     expect(refreshed.threadStarterBody).not.toContain("original text");
     expect(getEvent).toHaveBeenCalledTimes(2);
+    expect(getRelations).toHaveBeenCalledTimes(2);
+    expect(getRelations.mock.calls[1]?.[4]).toMatchObject({ from: "second" });
+
+    const cancelled = new DOMException("Matrix context cancelled", "AbortError");
+    getRelations.mockClear().mockImplementationOnce(async () => {
+      lifetime.abort(cancelled);
+      return { events: [], nextBatch: "second" };
+    });
+    await expect(resolve({ ...input, refresh: true, assertCurrent })).rejects.toBe(cancelled);
+    expect(getEvent).toHaveBeenCalledTimes(3);
     expect(getRelations).toHaveBeenCalledTimes(1);
   });
 

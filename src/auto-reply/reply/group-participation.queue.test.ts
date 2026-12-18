@@ -16,45 +16,27 @@ afterEach(async () => {
   await fixture.close();
 });
 
-it.each([
-  {
-    choice: "reply",
-    context: "no reader",
-    refresh: false,
-    supplemental: {},
-    expectedQuote: "Original thread opener.",
-  },
-  {
-    choice: "silent",
-    context: "no reader",
-    refresh: false,
-    supplemental: {},
-    expectedQuote: "Original thread opener.",
-  },
-  {
-    choice: "reply",
-    context: "edited quote",
-    refresh: true,
-    supplemental: { ReplyToBody: "Use port 8443." },
-    expectedQuote: "Use port 8443.",
-  },
-  {
-    choice: "silent",
-    context: "cleared quote",
-    refresh: true,
-    supplemental: { ReplyToBody: undefined },
-    expectedQuote: null,
-  },
-  {
-    choice: "reply",
-    context: "omitted quote field",
-    refresh: true,
-    supplemental: { ThreadStarterBody: "Updated thread starter." },
-    expectedQuote: "Original thread opener.",
-  },
-] as const)(
-  "assesses queued $choice using $context and settles its source",
-  async ({ choice, refresh, supplemental, expectedQuote }) => {
+it.each<
+  [
+    choice: "reply" | "silent",
+    scenario: string,
+    supplemental: { ReplyToBody?: string; ThreadStarterBody?: string } | undefined,
+    expectedQuote: string | null,
+  ]
+>([
+  ["reply", "no reader", undefined, "Original thread opener."],
+  ["silent", "no reader", undefined, "Original thread opener."],
+  ["reply", "edited quote", { ReplyToBody: "Use port 8443." }, "Use port 8443."],
+  ["silent", "cleared quote", { ReplyToBody: undefined }, null],
+  [
+    "reply",
+    "omitted quote field",
+    { ThreadStarterBody: "Updated thread starter." },
+    "Original thread opener.",
+  ],
+])(
+  "assesses queued %s using %s and settles its source",
+  async (choice, _scenario, supplemental, expectedQuote) => {
     const firstStarted = createDeferred();
     const releaseFirst = createDeferred();
     const queuedStarted = createDeferred();
@@ -79,7 +61,7 @@ it.each([
     const batches: QueuedFollowupReplyBatch[] = [];
     const onAdopted = vi.fn();
     const onAbandoned = vi.fn();
-    const readSupplementalContext = refresh ? vi.fn(async () => supplemental) : undefined;
+    const readSupplementalContext = supplemental ? vi.fn(async () => supplemental) : undefined;
     const first = fixture.reply("First question.", `first-${choice}`, "-10004", undefined, {
       WasMentioned: true,
     });

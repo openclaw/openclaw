@@ -5,7 +5,6 @@ import {
   readReplyOperationAcceptedUserReply,
 } from "../../sessions/reply-operation-accepted-reply.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
-import { preparePendingInboundContext } from "./queue/ambient-context.js";
 import { completeFollowupRunLifecycle, markFollowupRunEnqueued } from "./queue/lifecycle.js";
 import type { InternalFollowupRun } from "./queue/types.js";
 import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
@@ -49,12 +48,10 @@ it("does not share the client turn's turnAdoptionLifecycle or external context r
     replyOperationRunStates: receipts,
   });
 
-  const readSupplementalContext = vi.fn(async () => ({ text: "Previous external context" }));
   parent.currentInboundContext = { text: "Previous external context" };
-  parent.readSupplementalContext = readSupplementalContext;
+  parent.readSupplementalContext = async () => ({ text: "Previous external context" });
   const run = retry(parent);
-  await preparePendingInboundContext(run, () => {});
-  expect(readSupplementalContext).not.toHaveBeenCalled();
+  expect(run.readSupplementalContext).toBeUndefined();
   expect(run.currentInboundContext).toBeUndefined();
 
   expect(run).toMatchObject({

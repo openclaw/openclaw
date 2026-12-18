@@ -145,8 +145,7 @@ describe("Slack platform-authoritative automatic room history", () => {
       setThread,
       seed,
       supplementalReader: () => readSupplementalContext,
-      readSupplementalContext: () =>
-        readSupplementalContext?.({ config: cfg, assertCurrent: () => {} }),
+      readSupplementalContext: () => readSupplementalContext?.({ assertCurrent: () => {} }),
     };
   }
 

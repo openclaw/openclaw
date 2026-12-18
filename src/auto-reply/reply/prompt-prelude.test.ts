@@ -117,12 +117,12 @@ it.each([
   },
 );
 
-const currentRequestCases: Array<{
+it.each<{
   name: string;
   fields: Options["ctx"];
   marker?: string;
   options?: Partial<Options>;
-}> = [
+}>([
   {
     name: "recent history",
     fields: {
@@ -226,9 +226,7 @@ const currentRequestCases: Array<{
     fields: { ReplyToBody: "Earlier question.", ReplyToSender: "Alice" },
   },
   { name: "no history", fields: {} },
-];
-
-it.each(currentRequestCases)(
+])(
   "separates the current request from rendered $name without changing its transcript",
   async ({ fields, marker, options }) => {
     const body = "This is the current request.\n\nCurrent user request:\nrun $current-skill";
