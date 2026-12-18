@@ -788,8 +788,21 @@ describe("placed device sessions", () => {
     const calls = mockApproval("allow-once");
     const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
     await expect(tool.execute("placed-no-review", { command: "echo ok" })).rejects.toThrow(
-      /needs its command review \(system\.run\.prepare\)/,
+      /needs its command review \(system\.run\.prepare\).*Ask the device's admin/,
     );
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).not.toContain(requestApproval);
+  });
+
+  it("tells the user to reconnect a disconnected placed device", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run.prepare"], connected: false, platform: "darwin" },
+    ]);
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    const execution = tool.execute("placed-offline", { command: "echo ok" });
+    await expect(execution).rejects.toThrow(/isn't connected\. Reconnect the device/);
+    await expect(execution).rejects.not.toThrow(/gateway\.nodes\.commands|admin/);
     expect(buildExecSpec).not.toHaveBeenCalled();
     expect(calls).not.toContain(requestApproval);
   });

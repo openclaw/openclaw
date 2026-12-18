@@ -8,6 +8,7 @@ import { isPathInside } from "../infra/path-guards.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.node-host.js";
 import { getProcessSupervisor, type ManagedRun } from "../process/supervisor/index.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import type { NodeExecutionContext } from "../worker/node-execution-context.js";
 import {
   decodeNodeWorkerSandboxExecInput,
   encodeNodeWorkerSandboxExecMessage,
@@ -24,6 +25,20 @@ const MAX_PENDING_INPUT_MESSAGES = 64;
 
 type NodeSandboxExecPolicy = { security: ExecSecurity; isolation?: string };
 
+// A dedicated node's tool data and Git config reach placed commands as they
+// did worker tools; a managed GitHub identity keeps its own Git config.
+function nodeExecutionEnv(
+  context: NodeExecutionContext | undefined,
+  requested: Record<string, string>,
+): Record<string, string> {
+  const managedGit =
+    requested.GH_CONFIG_DIR !== undefined || requested.GIT_CONFIG_COUNT !== undefined;
+  return {
+    ...(context?.gitConfigFile && !managedGit ? { GIT_CONFIG_SYSTEM: context.gitConfigFile } : {}),
+    ...(context?.toolData ? { OPENCLAW_WORKER_TOOL_DATA: JSON.stringify(context.toolData) } : {}),
+  };
+}
+
 async function readNodeSandboxExecPolicy(
   agentId: string | undefined,
 ): Promise<NodeSandboxExecPolicy> {
@@ -37,7 +52,7 @@ async function readNodeSandboxExecPolicy(
 export async function runNodeWorkerSandboxExec(params: {
   paramsJSON?: string | null;
   io: OpenClawPluginNodeHostCommandIo;
-  workspace: Pick<NodeWorkerWorkspaceRuntime, "acquireManagedWorkspaceAsync">;
+  workspace: Pick<NodeWorkerWorkspaceRuntime, "acquireManagedWorkspaceAsync" | "executionContext">;
   readPolicy?: (
     agentId: string | undefined,
   ) => NodeSandboxExecPolicy | Promise<NodeSandboxExecPolicy>;
@@ -86,7 +101,11 @@ export async function runNodeWorkerSandboxExec(params: {
       io.signal.throwIfAborted();
       lease.processEnvironment?.assertCurrent();
     };
-    const requested = { ...sanitizeEnvVars(process.env).allowed, ...request.env };
+    const requested = {
+      ...sanitizeEnvVars(process.env).allowed,
+      ...request.env,
+      ...nodeExecutionEnv(params.workspace.executionContext, request.env),
+    };
     const env = lease.processEnvironment?.prepare(requested) ?? requested;
     const redact = lease.processEnvironment?.redactOutput;
     const emit = (type: "stdout" | "stderr", chunk: Buffer) => {

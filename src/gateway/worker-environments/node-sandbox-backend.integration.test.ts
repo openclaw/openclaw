@@ -25,6 +25,10 @@ import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspac
 import type { OpenClawPluginNodeHostCommandIo } from "../../plugins/types.node-host.js";
 import { assertionSucceeds } from "../../shared/assertion.js";
 import {
+  NODE_WORKER_EXECUTION_ENV,
+  parseNodeExecutionContext,
+} from "../../worker/node-execution-context.js";
+import {
   NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES,
   type NodeWorkerSandboxExecRequest,
 } from "../../worker/node-sandbox-exec-protocol.js";
@@ -53,9 +57,16 @@ type InvokeEvent = {
   payload: { id: string; command?: string; paramsJSON?: string | null; payloadJSON?: string };
 };
 
-async function startPairedNodeSandbox(options: { timeoutSec?: number } = {}) {
+async function startPairedNodeSandbox(
+  options: { timeoutSec?: number; nodeEnv?: NodeJS.ProcessEnv } = {},
+) {
   const root = tempDirs.make("node-sandbox-root-");
-  const workspace = new NodeWorkerWorkspaceRuntime({ root, env: { PATH: process.env.PATH } });
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH, ...options.nodeEnv };
+  const workspace = new NodeWorkerWorkspaceRuntime({
+    root,
+    env,
+    executionContext: parseNodeExecutionContext(env[NODE_WORKER_EXECUTION_ENV]),
+  });
   const prepared = await invokeNodeWorkerSupervisorCommand({
     command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
     paramsJSON: JSON.stringify({
@@ -387,6 +398,28 @@ it.skipIf(process.platform === "win32")(
     await expect(node.backend.runShellCommand({ script: "true" })).rejects.toThrow(
       "node-local exec policy is security=deny",
     );
+    await node.settled();
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "gives placed commands the dedicated node's tool data and Git config",
+  async () => {
+    const gitConfigFile = path.join(tempDirs.make("node-sandbox-git-"), "gitconfig");
+    const node = await startPairedNodeSandbox({
+      nodeEnv: {
+        [NODE_WORKER_EXECUTION_ENV]: JSON.stringify({
+          gitConfigFile,
+          toolData: { region: "test-1" },
+        }),
+      },
+    });
+
+    const result = await node.exec.execute("exec-node-execution", {
+      command: 'printf \'tool=%s git=%s\' "$OPENCLAW_WORKER_TOOL_DATA" "$GIT_CONFIG_SYSTEM"',
+    });
+
+    expect(text(result)).toContain(`tool={"region":"test-1"} git=${gitConfigFile}`);
     await node.settled();
   },
 );

@@ -173,7 +173,13 @@ export async function resolveNodeExecutionTarget(
     {
       ineligibleExact: (query, eligibleIds) =>
         placed
-          ? `exec on this device needs its command review (system.run.prepare), and ${query} isn't connected or the Gateway's node command policy doesn't allow it. Reconnect the device, or allow system.run.prepare for it in gateway.nodes.commands.`
+          ? nodes.some(
+              (node) =>
+                node.connected === true &&
+                node.nodeId === (resolvedBoundNodeId ?? resolvedRequestedNodeId),
+            )
+            ? `exec on this device needs its command review (system.run.prepare), which ${query} doesn't allow. Ask the device's admin to allow command review (system.run.prepare) for it.`
+            : `exec on this device needs it connected, and ${query} isn't connected. Reconnect the device, then retry.`
           : `exec host=node requires a connected node that supports system.run (${query} is not eligible; eligible node ids: ${eligibleIds}).`,
       nameResolveFailed: (reason, eligibleIds) =>
         `${reason} (eligible connected system.run node ids: ${eligibleIds})`,

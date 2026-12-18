@@ -195,6 +195,7 @@ export async function prepareNodeHostRuntime(params?: {
     ephemeral: params?.ephemeral,
     managedIdentityTransport,
     platformTrust,
+    executionContext,
     folders: config.nodeHost?.workerRuns?.folders,
   };
   let preparedWorkerWorkspace: NodeWorkerWorkspaceRuntime | undefined;
