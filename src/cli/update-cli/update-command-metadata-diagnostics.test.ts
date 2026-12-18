@@ -24,7 +24,10 @@ import * as commandRun from "./update-command-run.js";
 import { resolveUpdateCommandTarget } from "./update-command-target.js";
 import { updateCommand } from "./update-command.js";
 
-vi.mock("../../version.js", () => ({ VERSION: "2026.9.7" }));
+vi.mock(import("../../version.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  VERSION: "2026.9.7",
+}));
 
 const { fixture } = installFreshUpdateFixture();
 
@@ -386,6 +389,17 @@ it.each([
     expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject(expected);
   },
 );
+
+it.each(["stable", "beta"])("rejects --sha before looking up the %s package", async (channel) => {
+  await git(fixture.root, "init", "-q", "-b", "operator");
+  vi.mocked(commandRun.prepareUpdateCommand).mockRestore();
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(fixture.root);
+  await expect(
+    updateCommand({ dryRun: true, json: true, channel, sha: "a".repeat(40) }),
+  ).rejects.toThrow(`--sha cannot be used with --channel ${channel}`);
+  expect(updateCheck.resolveNpmChannelTag).not.toHaveBeenCalled();
+  expect(packageMetadata.fetchNpmPackageTargetStatus).not.toHaveBeenCalled();
+});
 
 it("previews a local SHA downgrade against the serving release on an untracked branch", async () => {
   await git(fixture.root, "init", "-q", "-b", "operator");

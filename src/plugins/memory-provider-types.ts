@@ -2,14 +2,9 @@ import type { ConversationRecallContext } from "../agents/conversation-recall.ty
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryProviderHandle } from "./memory-provider-runtime-types.js";
 
-export type MemoryAudience = Readonly<{
-  /** Verified requester of a direct invocation, independent of session ownership. */
-  requesterProfileId?: string;
-}> &
-  (
-    | { kind: "owner-private"; agentId: string }
-    | { kind: "conversation"; agentId: string; sessionKey: string; sessionId: string }
-  );
+export type MemoryAudience =
+  | { kind: "owner-private"; agentId: string }
+  | { kind: "conversation"; agentId: string; sessionKey: string; sessionId: string };
 
 export type MemoryCallerAuthority =
   | { kind: "operator"; scopes: readonly string[]; connId?: string }

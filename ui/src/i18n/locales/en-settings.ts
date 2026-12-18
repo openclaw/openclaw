@@ -2526,7 +2526,7 @@ const enSettings = {
       sessions:
         "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
       notes:
-        "Memory Core is still on. Some notes are outside the long-term and dated notes this import can copy. Keep Memory Core to search them.",
+        "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
       deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
       incomplete: "The import couldn’t finish. Try again when your agents are available.",
       restored: "Memory Core is back on. {reason} Your originals are safe.",
