@@ -352,6 +352,14 @@ it.each<[UnknownRecord, RegExp]>([
   [{ ...AGENT_TURN, fallbacks: [7] }, /fallbacks/],
   [{ ...AGENT_TURN, toolsAllow: "read" }, /toolsAllow/],
   [{ ...AGENT_TURN, allowUnsafeExternalContent: "yes" }, /allowUnsafeExternalContent/],
+  [{ text: "hi", lightContext: true, model: " " }, /model/],
+  [{ text: "hi", lightContext: true, thinking: false }, /thinking/],
+  [{ text: "hi", lightContext: true, fallbacks: [7] }, /fallbacks/],
+  [
+    { text: "hi", lightContext: true, allowUnsafeExternalContent: "yes" },
+    /allowUnsafeExternalContent/,
+  ],
+  [{ text: " report ", model: " ", thinking: " " }, /model/],
 ])("rejects explicitly invalid payload %j on create and update", (payload, match) => {
   const job = { ...AGENT_JOB, name: "edited", payload };
   expect(() => normalizeCronJobPatch(job)).toThrow(match);
@@ -418,7 +426,6 @@ it.each<[UnknownRecord, UnknownRecord]>([
     { message: 7, text: null },
   ],
   [{ outputMaxBytes: 0, toolBudget: -1 }, {}],
-  [{ text: " report ", model: " ", thinking: " " }, { text: "report" }],
 ])("normalizes partial payload %j", (input, expected) => {
   expect(normalizePatch({ payload: input }).payload).toStrictEqual(expected);
 });

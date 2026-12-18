@@ -82,12 +82,21 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
   if (typeof next.script === "string") {
     next.script = next.script.trim();
   }
+  // Text payloads only acquire the agentTurn kind further down, so the field guards below must
+  // judge the effective kind up front; otherwise an invalid field is deleted before the kind
+  // exists and the patch silently preserves the stored value.
+  const activeKind =
+    typeof next.kind === "string"
+      ? next.kind
+      : !("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)
+        ? "agentTurn"
+        : undefined;
   for (const field of ["model", "thinking"] as const) {
     if (field in next && next[field] !== null) {
       const value = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next[field]);
       if (value !== undefined) {
         next[field] = value;
-      } else if (next.kind === "agentTurn" && next[field] !== undefined) {
+      } else if (activeKind === "agentTurn" && next[field] !== undefined) {
         throw new Error(`agentTurn ${field} must be a non-empty string or null`);
       } else {
         delete next[field];
@@ -119,7 +128,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       } else if (
         field === "toolsAllow"
           ? next.toolsAllow !== undefined
-          : next.kind === "agentTurn" && next.fallbacks !== undefined
+          : activeKind === "agentTurn" && next.fallbacks !== undefined
       ) {
         throw new Error(
           field === "toolsAllow"
@@ -164,7 +173,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     "allowUnsafeExternalContent" in next &&
     typeof next.allowUnsafeExternalContent !== "boolean"
   ) {
-    if (next.kind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
+    if (activeKind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
       throw new Error("agentTurn allowUnsafeExternalContent must be a boolean");
     }
     delete next.allowUnsafeExternalContent;
