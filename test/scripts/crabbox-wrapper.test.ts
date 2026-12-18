@@ -1,4 +1,5 @@
 import {
+  execFileSync,
   spawn,
   spawnSync,
   type ChildProcess,
@@ -974,6 +975,7 @@ function expectIdleSourceMirror(
   const { key, id } = expectMirrorDirectories(syncRoot, repository, allocation);
   expect(lstatSync(source).isDirectory()).toBe(true);
   const receipt = readJson(path.join(allocation, "staging.json"));
+  expect(receipt.hold, "source mirror retained for unverified work").toBeUndefined();
   expect(receipt).toMatchObject({
     version: 2,
     id,
@@ -984,7 +986,6 @@ function expectIdleSourceMirror(
     state: users === "none" ? "prepared" : "preserved",
     mirror: { key, idle: true },
   });
-  expect(receipt.hold).toBeUndefined();
   expect(receipt.manifest).toBe(
     createHash("sha256")
       .update(readFileSync(path.join(allocation, "manifest.json")))
@@ -4978,6 +4979,18 @@ process.on("exit", () => {
       const fakeBin = makeFakeCrabbox(defaultProviderHelp);
       const home = path.join(root, "home");
       const nodeExecPath = resolveTestNodeExecPath();
+      if (scenario === "native-git-lifetime") {
+        const systemGit = execFileSync("/bin/sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        mkdirSync(home, { recursive: true });
+        writeFileSync(path.join(home, ".gitconfig"), '[filter "unrelated"]\n\tclean = cat\n');
+        // The native preparation probe intentionally clears Git environment overrides.
+        writeShellCommand(
+          path.join(fakeBin, "git"),
+          `export GIT_CONFIG_NOSYSTEM=1\nexport GIT_CONFIG_GLOBAL=/dev/null\nexec ${shellQuote(systemGit)} "$@"`,
+        );
+      }
       const env = {
         ...sourceFixtureEnv(home, path.join(root, "sync")),
         TMPDIR: root,
