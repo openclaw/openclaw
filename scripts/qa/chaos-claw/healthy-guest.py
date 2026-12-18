@@ -141,6 +141,75 @@ sys.stdout.buffer.write(p.read_bytes())
             need(data.startswith(b"\x89PNG\r\n\x1a\n"),"missing PNG header")
         (out/name).write_bytes(data)
 
+
+def allocation(cut):
+    # Read the mounted trial's space-info accounting, never another volume's.
+    # Separate counters are a prerequisite, not evidence of an allocator refusal.
+    start_ns = time.monotonic_ns()
+    data_root = Path("/sys/fs/btrfs") / fsid / "allocation"
+    need(output("findmnt","-nro","FSTYPE","-T",state)=="btrfs" and
+         output("findmnt","-nro","SOURCE","-T",state)==loop and
+         output("sudo","-n","losetup","-ln","-O","BACK-FILE",loop)==str(image) and
+         output("sudo","-n","blkid","-p","-s","UUID","-o","value",loop)==fsid,
+         "trial storage changed")
+    def counter(name):
+        value=(data_root/name).read_text(encoding="ascii").strip()
+        need(re.fullmatch("[0-9]+",value),"invalid space counter")
+        return int(value)
+    groups={}
+    for group,kind in (("data",1),("metadata",4)):
+        counters={field:counter(group+"/"+field) for field in
+                  ("flags","total_bytes","bytes_used","bytes_reserved","bytes_pinned",
+                   "bytes_may_use","bytes_readonly","disk_total","disk_used")}
+        need(counters["flags"]&7==kind and counters["total_bytes"]>0,
+             "separate data and metadata groups required")
+        groups[group]=counters
+    record("allocation-"+cut+".json",dict(attempt=trial,revision=head,cut=cut,
+           fsid=fsid,loop=loop,stateDev=str(state.stat().st_dev),groups=groups,
+           reserveSize=counter("global_rsv_size"),reserved=counter("global_rsv_reserved"),
+           begin=start_ns,end=time.monotonic_ns()))
+
+def reservation_format():
+    # Read just the kernel's public event field description. Do not enable a
+    # trace, read trace buffers, change permissions or assume producer semantics.
+    fmt="/sys/kernel/tracing/events/btrfs/btrfs_space_reservation/format"
+    result=subprocess.run(["sudo","-n","cat",fmt],stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL,timeout=5)
+    fields={}
+    if result.returncode==0:
+        for line in result.stdout.decode("ascii",errors="replace").splitlines():
+            m=re.search(r"field:([^;]+);[ \t]*offset:([0-9]+);[ \t]*size:([0-9]+);[ \t]*signed:([01]);",line)
+            if m:
+                field=re.search(r"\b(fsid|type|val|bytes|reserve)(?:\[\d+\])?$",m[1])
+                if field:
+                    fields[field[1]]=[int(v) for v in m.groups()[1:]]
+    record("reservation-format.json",dict(attempt=trial,kernel=os.uname().release,
+        formatHash=hashlib.sha256(result.stdout).hexdigest() if fields else None,
+        fields=fields,enabledByTrial=False,producerVerified=False))
+
+def verify_store():
+    # All chat processes have stopped. Read metadata only, under the fixture UID.
+    result=as_user("/usr/bin/python3","-I","-S","-c",r"""
+import os,stat,sys,pathlib,json
+state=pathlib.Path(sys.argv[1])
+db,=state.glob("*/state/agents/qa/agent/openclaw-agent.sqlite")
+if db.resolve(strict=True)!=db: sys.exit(2)
+with os.fdopen(os.open(db,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
+    st=os.fstat(f.fileno())
+    if not (stat.S_ISREG(st.st_mode) and st.st_size>0 and st.st_nlink==1 and
+            st.st_dev==state.stat().st_dev and os.path.samestat(db.lstat(),st)): sys.exit(3)
+    print(json.dumps({"mainFile":str(st.st_dev)+":"+str(st.st_ino),"bytes":st.st_size}))
+""",state,stdout=subprocess.PIPE)
+    seen=json.loads(result.stdout)
+    source=(out/"observation.json").read_bytes()
+    observed=json.loads(source)
+    need(set(seen)=={"mainFile","bytes"} and type(seen["bytes"]) is int and seen["bytes"]>0
+         and re.fullmatch(r"[0-9]+:[0-9]+",seen["mainFile"]) and
+         seen["mainFile"]==observed["mainFile"]==observed["read"]["mainFile"] and
+         observed["attempt"]==trial and observed["pin"]==head,"unbound post-close database")
+    record("store-after-close.json",dict(**seen,attempt=trial,fsid=fsid,
+           observationSha256=hashlib.sha256(source).hexdigest()))
+
 def cancel(*_):
     raise SystemExit("interrupted")
 signal.signal(signal.SIGTERM,cancel)
@@ -176,6 +245,8 @@ try:
     record("storage.json",dict(loop=loop,fsid=fsid,
            stateDev=str(state.stat().st_dev),evidenceDev=str(evidence.stat().st_dev),bytes=2147483648,
            backing="tmpfs",free=shutil.disk_usage(state).free))
+    allocation("initial")
+    reservation_format()
     root("chown",user+":"+user,state,home,evidence)
     root("chmod","700",state)
     root("chmod","755",home,evidence)
@@ -289,9 +360,13 @@ os.close(parent)
     verify_chrome()
     record("assets.json",{n:owned_digest(repo/n) for n in ["dist/index.js","dist/control-ui/index.html","dist/extensions/qa-lab/runtime-api.js","dist/extensions/qa-channel/runtime-api.js"]})
     need(not list(evidence.iterdir()),"reused evidence")
+    allocation("before")
     trial_result=stage("chat",221,[node,"--import","./scripts/tsx.mjs",str(qa/"one-chat-baseline.mts")],
-                        extra=dict(CC_HEAD=head,CC_ATTEMPT=trial,CC_STATE=str(state),CC_EVIDENCE=str(evidence)))
+                        extra=dict(OPENCLAW_QA_KEEP_TEMP="1",CC_HEAD=head,CC_ATTEMPT=trial,CC_STATE=str(state),CC_EVIDENCE=str(evidence)))
     capture()
+    allocation("after")
+    if trial_result.returncode==0:
+        verify_store()
     need((out/"answer.png").is_file() and trial_result.returncode==0 and re.findall(rb"^CC_ONE_CHAT_OBSERVED ([0-9a-f]{64})$",trial_result.stdout,re.M)==
          [sha(out/"terminal.json").encode()],"unconfirmed chat")
 finally:

@@ -9,6 +9,8 @@ def parse(data):
  def unique(pairs):
   d=dict(pairs);check(len(d)==len(pairs),"duplicate JSON field");return d
  return json.loads(data,object_pairs_hook=unique)
+# Hash the same member bytes the original receipt checks consume (not a second read).
+member_hashes={}
 def read(name):
  p=A/name
  with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as f:
@@ -17,6 +19,8 @@ def read(name):
   data=f.read(1048577);after=os.fstat(f.fileno())
   check(len(data)==st.st_size==after.st_size and st.st_mtime_ns==after.st_mtime_ns and
         (p.lstat().st_dev,p.lstat().st_ino)==(st.st_dev,st.st_ino),"artifact changed "+name)
+  digest=sha(data)
+  check(member_hashes.setdefault(name,digest)==digest,'changed member '+name)
   return data
 def js(name):return parse(read(name+".json"))
 scope=js("scope");trial=scope["attempt"];head=scope["revision"]
@@ -87,3 +91,130 @@ check(p.get('scope')=='debug-ledger-window-only' and p['before']==0 and
       isinstance(p['transportPromptDigest'],str) and re.fullmatch(r'[0-9a-f]{64}',p['transportPromptDigest']), 'observed ledger turn, not total provider calls')
 print("Healthy single-chat receipts agree:",scope['run'],head,trial,sha(ob),pic['sha256'])
 print("One observed mock ledger entry; final DOM match only. No history reconciliation, host disposal or fault-recovery claim.")
+
+
+# All samples are from the disposable trial alone. They describe different
+# instants; neither free counters nor their deltas qualify a failed write.
+prev_end=0
+for cut in ("initial","before","after"):
+ sample=js("allocation-"+cut)
+ check(sample["cut"]==cut and sample["attempt"]==trial and sample["revision"]==head and
+       sample["fsid"]==storage["fsid"] and sample["stateDev"]==storage["stateDev"] and
+       sample["loop"]==storage["loop"] and prev_end<sample["begin"]<=sample["end"],
+       "Btrfs placement or observation order")
+ prev_end=sample["end"]
+ for group,kind in (("data",1),("metadata",4)):
+  g=sample["groups"][group]
+  check(all(type(g[k]) is int and g[k]>=0 for k in
+        ("flags","total_bytes","bytes_used","bytes_reserved","bytes_pinned",
+         "bytes_may_use","bytes_readonly","disk_total","disk_used")) and
+        (g["flags"]&7)==kind and g["total_bytes"]>0, "separate Btrfs space groups")
+post=js("store-after-close")
+check(post["attempt"]==trial and post["fsid"]==storage["fsid"] and
+      post["mainFile"]==r["mainFile"]==o["mainFile"] and post["observationSha256"]==sha(ob) and
+      type(post["bytes"]) is int and post["bytes"]>0,"post-close database identity")
+check(js("mount-release")==dict(attempt=trial,unmounted=True,joined=True,detached=True),
+      "Btrfs release")
+
+# Append evidence only after ALL healthy gates above. An offline re-read stays read-only.
+def retain_known_cuts():
+ import shutil,subprocess,tempfile,uuid
+ env=os.environ
+ repo=pathlib.Path(env['GITHUB_WORKSPACE']).resolve(strict=True)
+ here=repo/'scripts/qa/chaos-claw'
+ check(pathlib.Path(__file__).resolve(strict=True)==here/'healthy-readback.py' and
+       env.get('RUNNER_ENVIRONMENT')=='github-hosted' and env.get('GITHUB_EVENT_NAME')=='workflow_dispatch' and
+       env.get('GITHUB_REPOSITORY')=='openclaw/openclaw' and
+       A==pathlib.Path(env['RUNNER_TEMP'])/'cc-healthy','trusted hosted readback scope')
+ job=read('job').decode('ascii').splitlines()
+ check(job==[str(scope['run']),env['GITHUB_RUN_ATTEMPT'],head,env['GITHUB_REF']] and
+       job[0]==env['GITHUB_RUN_ID'] and job[2]==env['GITHUB_SHA'],'run, attempt, commit and ref')
+ facts={}; missing=[]
+ def witness(logical, ok, why, *locators):
+  if not ok:
+   missing.append(logical)
+   return
+  facts[logical]={'why':why,'sources':list(locators)}
+ def obs(pointer):return 'observation.json#'+pointer
+ # This is a support for a documented observation, not a model of necessary physical writes.
+ state=storage.get('stateDev'); fsid=storage.get('fsid')
+ try: canonical_uuid=isinstance(fsid,str) and str(uuid.UUID(fsid))==fsid and uuid.UUID(fsid).int!=0
+ except ValueError: canonical_uuid=False
+ witness('volume/state-btrfs',canonical_uuid and storage.get('backing')=='tmpfs' and
+         type(storage.get('bytes')) is int and storage['bytes']>0 and isinstance(storage.get('loop'),str) and
+         re.fullmatch(r'/dev/loop[0-9]+',storage.get('loop','')) and
+         o['btrfsMagic']=='9123683e' and o['stateDev']==state!=o['evidenceDev'],
+         'Supervisor identified the mounted volume; the guest observed the Btrfs type and state device.',
+         'storage.json#/fsid','storage.json#/stateDev','storage.json#/loop','storage.json#/backing',
+         obs('/btrfsMagic'),obs('/stateDev'))
+ witness('store/sqlite-main',re.fullmatch(r'[0-9]+:[1-9][0-9]*',r['mainFile']) and
+         r['mainFile']==o['mainFile'] and r['mainFile'].partition(':')[0]==state,
+         'Fresh read selected the same main inode on the observed state device.',
+         obs('/mainFile'),obs('/read/mainFile'),obs('/read/connection'),'storage.json#/stateDev',
+         'store-after-close.json#/mainFile','store-after-close.json#/fsid')
+ by_id={n['event']:i for i,n in enumerate(path)}
+ lo=by_id[u['event']]; hi=by_id[v['event']]
+ witness('turn/keyed-input',c['inputKey']==o['run']+':user' and u['matchesRpc'] is True and
+         u['textDigest']==o['send']['inputDigest'] and p['inputEvent']==u['event'] and
+         p['inputSeq']==u['seq']==path[lo]['seq'] and u['onBranch'] is True,
+         'The exact RPC input, mock ledger and keyed active user row agree.',
+         obs('/send'),obs('/provider/inputEvent'),obs('/provider/inputSeq'),
+         obs('/read/control/inputKey'),obs('/read/control/inputs/0'),obs(f'/read/lineage/{lo}'))
+ witness('turn/visible-answer',o['domJoin']=='entry-id-and-content' and
+         o['domEntry']==v['event']==r['leaf'] and v['seq']==path[hi]['seq'] and
+         v['storedRun']==o['send']['run'] and v['textDigest']==o['renderDigest'] and
+         v['onBranch'] is True and z['lastRun']==v['storedRun'] and z['status']=='done',
+         'Visible DOM entry and content identify the same run-stamped durable answer at the leaf.',
+         obs('/domEntry'),obs('/renderDigest'),obs('/read/control/answers/0'),
+         obs('/read/leaf'),obs('/read/terminal'),obs(f'/read/lineage/{hi}'))
+ # Use the observed path slice, not a case-specific list of nodes or sequential event numbers.
+ # Interior names describe path position, NOT a message type or a claim of cross-run identity.
+ def role(i): return 'input' if i==lo else 'answer' if i==hi else 'interior-'+str(i-lo)
+ if not lo<hi: missing.append('active-input-to-answer-path')
+ for i in range(lo+1,hi+1):
+  a,b=path[i-1],path[i]
+  witness('edge/'+role(i-1)+'>'+role(i),b['parent']==a['event'] and
+          type(a['seq']) is int and type(b['seq']) is int and a['seq']<b['seq'] and
+          all(isinstance(n.get('eventDigest'),str) and re.fullmatch('[0-9a-f]{64}',n['eventDigest']) for n in (a,b)),
+          'The next active row names the preceding row as its parent.',
+          obs(f'/read/lineage/{i-1}'),obs(f'/read/lineage/{i}'))
+ if len(facts)>10: missing.append('planner-atom-bound')
+ # A missing join must not silently shrink the family to a stronger-looking support.
+ family=[] if missing else [sorted(facts)]
+ planner=here/'lineage-planner.ts'
+ pin='0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501'
+ check(planner.resolve(strict=True)==planner and sha(planner.read_bytes())==pin,'trusted planner bytes')
+ node=shutil.which('node');check(node and os.path.isabs(node),'trusted setup-node runtime')
+ # Static operator code only. No module paths, JS, or candidate actions from OUT.
+ glue="""import {readFileSync} from 'node:fs';
+ if(process.version!=='v24.24.0') throw Error('node pin');
+ const {structuralCuts}=await import(process.argv[1]);
+ process.stdout.write(JSON.stringify(structuralCuts(JSON.parse(readFileSync(0,'utf8')),false)));"""
+ result=subprocess.run([node,'--input-type=module','-e',glue,planner.as_uri()],cwd=repo,env={},
+                       input=json.dumps(family).encode(),stdout=subprocess.PIPE,check=True,timeout=5)
+ projection=parse(result.stdout)
+ report={'schema':'sr01-healthy-known-cuts-v1','fact':'mounted-chat/durable-visible-answer-on-state',
+         'run':job[0],'runAttempt':job[1],'commit':head,'trial':trial,'plannerSha256':pin,
+         'membersSha256':member_hashes,'witnesses':facts,'knownSupports':family,'structure':projection,
+         'cutReason':'Each cut intersects every recorded support; no member may be dropped. Unseen alternatives remain unknown.',
+         'missingJoins':missing,'admittedMenu':[],
+         'limits':['One snapshot and final DOM sample, not history reconciliation or physical causation.',
+                   'Post-close identity and volume counters do not prove continuous inode identity or reservation causation.',
+                   'No separate intervention admission or independently matched write target, syscall or metadata allocator receipt.']}
+ # Publish complete bytes once; do not overwrite an earlier projection or healthy receipt.
+ rawfd,tmpname=tempfile.mkstemp(dir=A,prefix='.known-cuts-')
+ tmp=pathlib.Path(tmpname)
+ try:
+  with os.fdopen(rawfd,'wb') as f:
+   f.write((json.dumps(report,sort_keys=True,allow_nan=False)+'\n').encode());f.flush();os.fsync(f.fileno())
+  os.link(tmp,A/'healthy-known-cuts.json')
+ finally: tmp.unlink()
+ fd=os.open(A,os.O_RDONLY|os.O_DIRECTORY)
+ try: os.fsync(fd)
+ finally: os.close(fd)
+
+ check(family and projection["scope"]=="known-only" and
+       sorted(projection["cuts"])==[[member] for member in family[0]],"incomplete or miscomputed known-path cuts")
+
+if os.environ.get('GITHUB_ACTIONS')=='true':
+ retain_known_cuts()
