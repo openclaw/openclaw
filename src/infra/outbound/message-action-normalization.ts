@@ -9,6 +9,8 @@ import type {
   ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
+import { readSnakeCaseParamRaw } from "../../param-key.js";
+import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   isDeliverableMessageChannel,
@@ -175,11 +177,13 @@ export function normalizeMessageActionInput(params: {
 
   if (
     action === "thread-list" &&
-    (explicitTarget || deliveryAliasTarget || normalizedArgs.pageToken != null) &&
+    (explicitTarget ||
+      deliveryAliasTarget ||
+      readSnakeCaseParamRaw(normalizedArgs, "pageToken") != null) &&
     (normalizedArgs.guildId != null ||
       normalizedArgs.guild_id != null ||
       normalizedArgs.channelId != null ||
-      normalizedArgs.includeArchived === true ||
+      readBooleanParam(normalizedArgs, "includeArchived") ||
       normalizedArgs.before != null)
   ) {
     throw new Error("Choose a conversation target and pageToken or guild filters for thread-list.");

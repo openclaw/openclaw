@@ -507,9 +507,10 @@ describe("runGatewayConversationList", () => {
     expect(saved).toBe(true);
   });
 
-  it.each(["none", "one", "different"])(
+  it.each(["none", "one", "different", "unresolved"])(
     "retries thread backfill with %s of the expected routes available",
     async (routes) => {
+      let unresolved = routes === "unresolved";
       const onRegistered = vi.fn(async () => {});
       const fixture = directoryFixture(
         "reef",
@@ -518,7 +519,7 @@ describe("runGatewayConversationList", () => {
             parent,
             entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
             resolve: ({ target }) =>
-              target.startsWith(parent + "/")
+              target.startsWith(parent + "/") && !(unresolved && target === "chat/11")
                 ? { target, threadId: target.split("/")[1]! }
                 : undefined,
             onRegistered,
@@ -527,9 +528,11 @@ describe("runGatewayConversationList", () => {
         async ({ target }) => outboundRoute("reef", target),
         "project",
       );
-      fixture.resolveRoute.mockResolvedValueOnce(
-        routes === "different" ? outboundRoute("reef", "chat/22") : null,
-      );
+      if (!unresolved) {
+        fixture.resolveRoute.mockResolvedValueOnce(
+          routes === "different" ? outboundRoute("reef", "chat/22") : null,
+        );
+      }
       if (routes === "none") {
         fixture.resolveRoute.mockResolvedValueOnce(null);
       }
@@ -540,6 +543,7 @@ describe("runGatewayConversationList", () => {
       );
       expect(onRegistered).not.toHaveBeenCalled();
 
+      unresolved = false;
       const retried = await fixture.run(options);
       expect(retried.threads?.hasMore).toBe(true);
       expect(retried.conversations[0]?.target).toBe("chat/11");

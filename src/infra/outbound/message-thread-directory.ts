@@ -55,8 +55,6 @@ export async function listKnownThreads(
         ? gateway.request<ConversationListResult>(options, {})
         : callGatewayLeastPrivilege<ConversationListResult>(options));
     } catch (error) {
-      // Older closed schemas only identify the rejected field in the validation message.
-      // Keep the RPC code and never retry without the requested scope.
       if (
         isGatewayProtocolResponseError(error) &&
         error.gatewayCode === ErrorCodes.INVALID_REQUEST &&

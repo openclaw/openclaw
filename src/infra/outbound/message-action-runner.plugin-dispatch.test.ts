@@ -127,7 +127,11 @@ describe("runMessageAction plugin dispatch", () => {
       { guildId: "123", target: "channel:456" },
       { channel_id: "456", target: "channel:456" },
       { guildId: "123", pageToken: "cursor" },
+      { guildId: "123", page_token: "cursor" },
+      { guild_id: "123", page_token: "cursor" },
       { target: "channel:456", includeArchived: true },
+      { target: "channel:456", include_archived: true },
+      { target: "channel:456", includeArchived: "true" },
       { target: "channel:456", before: "cursor" },
     ]) {
       await expect(
