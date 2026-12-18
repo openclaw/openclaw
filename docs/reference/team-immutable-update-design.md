@@ -176,7 +176,7 @@ The CLI entry is `src/cli/update-cli.ts` and `src/cli/update-cli/*`, rather than
 | Readiness and status           | `update-immutable-verification.ts` verifies readiness and generation/process identity. The immutable record projection exposes prepared/pending facts, safe failure codes, retained recovery commands, and optional historical Gateway verification to CLI and protocol status.                                              | Historical accepted/restored receipts are not live health or pending-update success. Model markers and broader application acceptance remain separate. |
 | Retention                      | Native transactions retain failed/unverified package/runtime backups and retire verified material through their owners. `update cleanup` has a separate, explicit migration-originals contract.                                                                                                                              | Permanent release-generation collection needs an owner-bound reference inventory. Do not repurpose migration cleanup as release-directory deletion.    |
 
-`docs/reference/RELEASING.md` already links an **unshipped** immutable-runtime
+`contributing/reference/RELEASING.md` already links an **unshipped** immutable-runtime
 proposal in
 `.agents/skills/release-openclaw-maintainer/references/validation.md`. Its key
 requirement applies here: resolve the generation before starting Node so lazy
@@ -495,7 +495,7 @@ automatic rollback of every migrated store.
 Existing published-driver coverage is in
 `scripts/e2e/published-driver-update-docker.sh` and
 `scripts/e2e/lib/upgrade-survivor/published-driver.mjs`, with release requirements
-in [Releasing](/reference/RELEASING). It invokes the installed published updater
+in [Releasing](https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md). It invokes the installed published updater
 against a pinned candidate and verifies durable outcome, candidate identity,
 service replacement, and readiness. That fixture uses a systemctl shim; it does
 not prove native systemd or btrfs. Its 1,125-second total cell budget is not a

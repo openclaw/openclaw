@@ -10,7 +10,7 @@ read_when:
 
 ## Extended-stable validation
 
-Use the admitted helper with [frozen C/Q/P identities and recovery rules](/reference/RELEASING#frozen-qualification-identity): C owns source/version/baselines; Q owns qualification and grant data (default C; assessed Q or its authorized ledger-only descendant via `--workflow-sha <Q>`); independently trusted P admits/verifies.
+Use the admitted helper with [frozen C/Q/P identities and recovery rules](../RELEASING.md#frozen-qualification-identity): C owns source/version/baselines; Q owns qualification and grant data (default C; assessed Q or its authorized ledger-only descendant via `--workflow-sha <Q>`); independently trusted P admits/verifies.
 
 ```bash
 VALIDATION_SHA="<exact-candidate-sha>"
@@ -34,7 +34,7 @@ pnpm ci:full-release \
 - After admission, immutable `release-ci/<Q-prefix>-<unique-id>` selects Q; `ref`/`expected_sha` select C; `target_context_ref` supplies context, not authority. Dispatch `--ref` requires branch/tag, not SHA. Never manually create transport refs or substitute moving main.
 - Publication requires admitted candidate-owned `rerun_group=all` evidence and the exact successful attempt; `release-publish/*` selects P, not Q. Follow the linked identity contract for product/qualification/tooling repairs, historical recovery, and diagnostic-only exclusions. Provider/approval/runner recovery preserves identities/inputs. Old targets still require package/installer/update/channel/live proof.
 
-**Changelog-only releases:** final notes at green Code SHA → same Release SHA, successful full parent, exact prepared artifacts; no extra commit/run. Later notes → commit Release SHA and run this helper. [Optional reuse](/reference/RELEASING#changelog-only-evidence-reuse) requires GitHub-proven descent, changed `CHANGELOG/YYYY.M.PATCH.md`, optional matching `CHANGELOG/records/YYYY.M.PATCH.md` additions/modifications, and only modifications to `CHANGELOG.md`. No renames, deletions, other releases, or docs edits. `split-changelog-release-v1` qualifies new package/image bytes; historical root-only receipts retain `changelog-only-release-v1`. Other changes require full Code validation.
+**Changelog-only releases:** final notes at green Code SHA → same Release SHA, successful full parent, exact prepared artifacts; no extra commit/run. Later notes → commit Release SHA and run this helper. [Optional reuse](../RELEASING.md#changelog-only-evidence-reuse) requires GitHub-proven descent, changed `CHANGELOG/YYYY.M.PATCH.md`, optional matching `CHANGELOG/records/YYYY.M.PATCH.md` additions/modifications, and only modifications to `CHANGELOG.md`. No renames, deletions, other releases, or docs edits. `split-changelog-release-v1` qualifies new package/image bytes; historical root-only receipts retain `changelog-only-release-v1`. Other changes require full Code validation.
 
 | Phase                    | Inputs                                                                                                                                             |
 | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -58,7 +58,7 @@ macOS keeps native validation/signing/notarization/promotion gates. Signing, not
 
 The Codex lane derives `codex_plugin_spec=npm:@openclaw/codex@<version>` from published specs; SHA/artifact runs pack `extensions/codex` at the selected ref. Explicit `codex_plugin_spec` supports `npm:`, `npm-pack:`, `git:`. It grants required Codex CLI install approval, runs CLI preflight and same-session OpenAI turns. Final proof: zero retries, medium thinking, visible progress without Codex `final`, randomized workspace reads, exact artifact write, explicit completion (v2026.7.1 progress-termination regression).
 
-**Telegram:** selected source QA, standalone npm, and Package Acceptance tests run; failures block unless the pinned [waiver policy](/reference/full-release-validation/evidence#release-tooling-waivers) grants that exact failure. Missing credentials/exhausted pools are not proof; preserve candidate identity, credential isolation, and lease cleanup.
+**Telegram:** selected source QA, standalone npm, and Package Acceptance tests run; failures block unless the pinned [waiver policy](evidence.md#release-tooling-waivers) grants that exact failure. Missing credentials/exhausted pools are not proof; preserve candidate identity, credential isolation, and lease cleanup.
 
 - Every beta-profile `all` run without soak—including `main`—automatically defers Package Acceptance Telegram E2E and records effective `skip_package_telegram_e2e=true` in inputs/summary as **not run**. Soak or explicit `rerun_group=package` selects Telegram by default. Explicit beta `-f skip_package_telegram_e2e=true` remains available; stable/full reject it; focused `rerun_group=npm-telegram` is unaffected.
 - Source QA requires C to remain a release-branch ancestor or equal its release tag. Build and execution admission independently check context, candidate version, signature/merge attribution, and live maintainer authority. Branch advancement neither selects a new C nor invalidates the old one.

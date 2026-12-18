@@ -11,7 +11,7 @@ read_when:
 
 Q (default C) tests C. Admitted P supplies `full-release-validation-state.mjs`
 for Release Decision, Diagnostic Drain, manifests, and final validation, applying
-[Q-owned grants](/reference/full-release-validation/evidence#release-tooling-waivers).
+[Q-owned grants](evidence.md#release-tooling-waivers).
 Publication requires successful FRV, including package qualification and Docker
 preparation—not just a passing product decision.
 
@@ -79,7 +79,7 @@ Docker producers:
   reviewed hash/path/count fails early, naming package, packed file, and `contentSha256`;
   inspect before updating `scripts/plugin-npm-security-scan.mts` on `main`.
 - Npm recovery (direct `OpenClaw NPM Release` preflight-only and FRV standalone):
-  follow [original-producer recovery](/reference/full-release-validation/continuation#continue-failed-child-jobs),
+  follow [original-producer recovery](continuation.md#continue-failed-child-jobs),
   preserving successful preparation/bytes and effective successful proof jobs. Failed
   or unfinished producers are ineligible; final publication requires producer success.
 - `docker-release-prepare.yml` builds/smokes both native architectures before approval, including mandatory
@@ -142,7 +142,7 @@ across collector attempts. States: `qualifying`, `blocked_diagnostics_running`,
   recovery with identical children, never test redispatch.
 - Persistent API failures are orchestration errors. Changed workflow path/title/ref,
   Tooling SHA, or run ID is provenance mismatch. Newer attempts require
-  [composite-attempt rules](/reference/full-release-validation/continuation).
+  [composite-attempt rules](continuation.md).
 - Selected performance must finish with successful artifact-only guard proving publisher
   skipped. Evidence records `controls.performanceReportPublication=artifact-only`; verifier
   and reuse require matching normalized child proof. Publication is allowed only for

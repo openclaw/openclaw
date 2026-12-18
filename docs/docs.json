@@ -576,7 +576,7 @@
     },
     {
       "source": "/RELEASING",
-      "destination": "/reference/RELEASING"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
     },
     {
       "source": "/agent",
@@ -860,7 +860,7 @@
     },
     {
       "source": "/mac/release",
-      "destination": "/reference/RELEASING"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
     },
     {
       "source": "/mac/remote",
@@ -1641,6 +1641,50 @@
     {
       "source": "/help/testing/writing-tests",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
+    },
+    {
+      "source": "/reference/RELEASING",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md"
+    },
+    {
+      "source": "/reference/full-release-validation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation.md"
+    },
+    {
+      "source": "/reference/full-release-validation/continuation",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/continuation.md"
+    },
+    {
+      "source": "/reference/full-release-validation/dispatch",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/dispatch.md"
+    },
+    {
+      "source": "/reference/full-release-validation/evidence",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/evidence.md"
+    },
+    {
+      "source": "/reference/full-release-validation/extended-stable",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/extended-stable.md"
+    },
+    {
+      "source": "/reference/full-release-validation/profiles",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/profiles.md"
+    },
+    {
+      "source": "/reference/full-release-validation/release-checks",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/release-checks.md"
+    },
+    {
+      "source": "/reference/full-release-validation/stages",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/full-release-validation/stages.md"
+    },
+    {
+      "source": "/reference/pull-request-review-flow",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md"
+    },
+    {
+      "source": "/reference/release-performance-sweep",
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/reference/release-performance-sweep.md"
     }
   ],
   "navigation": {
@@ -3561,8 +3605,7 @@
               {
                 "group": "Project and contributing",
                 "pages": [
-                  "reference/credits",
-                  "reference/pull-request-review-flow"
+                  "reference/credits"
                 ]
               }
             ]
@@ -3629,21 +3672,6 @@
               {
                 "group": "Release process",
                 "pages": [
-                  "reference/RELEASING",
-                  "reference/full-release-validation",
-                  {
-                    "group": "Full release validation",
-                    "pages": [
-                      "reference/full-release-validation/dispatch",
-                      "reference/full-release-validation/continuation",
-                      "reference/full-release-validation/extended-stable",
-                      "reference/full-release-validation/stages",
-                      "reference/full-release-validation/release-checks",
-                      "reference/full-release-validation/profiles",
-                      "reference/full-release-validation/evidence"
-                    ]
-                  },
-                  "reference/release-performance-sweep",
                   "gateway/security/dependency-locking"
                 ]
               }

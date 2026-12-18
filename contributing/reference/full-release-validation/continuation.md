@@ -78,7 +78,7 @@ qualification whose original admission included
 `publication_artifact_source_json`. Ordinary `reuse_evidence=true` (including
 with `rerun_group=all`) does not meet that requirement, and the selection cannot
 be added after admission. This is the pinned `--prepare-recovery` procedure,
-distinct from [`pnpm frv recover`](/reference/full-release-validation/evidence#receipt-backed-aggregate-recovery),
+distinct from [`pnpm frv recover`](evidence.md#receipt-backed-aggregate-recovery),
 which has its own evidence requirements.
 
 ```bash
@@ -183,7 +183,7 @@ tags, publishes, changes registries, or prepares candidates. Pre-attempt-aware
 plans require fresh all-group FRV; the controller neither reconstructs old state
 nor dispatches replacements.
 
-Follow [dispatch identity/admission/ref rules](/reference/full-release-validation/dispatch#retain-and-reconcile-the-root-request).
+Follow [dispatch identity/admission/ref rules](dispatch.md#retain-and-reconcile-the-root-request).
 Validation SHA = Code SHA (possibly Release SHA) or changelog-only Release SHA,
 not a third identity. Reject malformed/mismatched expected SHAs before children;
 all report Q. `-f reuse_evidence=false` forces fresh work. New publish defaults
@@ -235,7 +235,7 @@ these never run automatically on test outcomes.
 
 Readers preserve original plan digests and accept only empty `knownFlakyJobs`/
 `automaticRetries`. FRV must succeed under pinned
-[release-tooling policy](/reference/full-release-validation/evidence#release-tooling-waivers).
+[release-tooling policy](evidence.md#release-tooling-waivers).
 Older campaigns retain immutable tooling; strict tooling rejects retained
 `windows-node-ci` advisory evidence and retired candidate omissions/advisory
 allowances. Start fresh qualifying work: admit reviewed exact Q with C
