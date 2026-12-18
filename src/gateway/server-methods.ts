@@ -22,12 +22,7 @@ import {
   withArtifactPreservingStateReads,
   withLiveStateReads,
 } from "../state/artifact-preserving-state-reads.js";
-import { formatControlPlaneActor, resolveControlPlaneActor } from "./control-plane-audit.js";
-import {
-  consumeControlPlaneWriteBudget,
-  CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS,
-  CONTROL_PLANE_RATE_LIMIT_WINDOW_MS,
-} from "./control-plane-rate-limit.js";
+import { rejectControlPlaneWrite } from "./control-plane-rate-limit.js";
 import { errorShapeFromError } from "./error-shape.js";
 import { createExpectedProfileBinding } from "./expected-profile.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
@@ -135,31 +130,10 @@ export async function runWithGatewayRequestEnvelope<T>(
   fn: () => T | Promise<T>,
   options: GatewayRequestEnvelopeOptions<T>,
 ): Promise<T> {
-  const rejectRateLimitedControlPlaneWrite = (): ReturnType<typeof errorShape> | undefined => {
-    if (!options.methodRegistry.isControlPlaneWrite(method)) {
-      return undefined;
-    }
-    const budget = consumeControlPlaneWriteBudget({ client, method });
-    if (budget.allowed) {
-      return undefined;
-    }
-    const actor = resolveControlPlaneActor(client);
-    options.context.logGateway.warn(
-      `control-plane write rate-limited method=${method} ${formatControlPlaneActor(actor)} retryAfterMs=${budget.retryAfterMs} key=${budget.key}`,
-    );
-    return errorShape(
-      ErrorCodes.UNAVAILABLE,
-      `rate limit exceeded for ${method}; retry after ${Math.ceil(budget.retryAfterMs / 1000)}s`,
-      {
-        retryable: true,
-        retryAfterMs: budget.retryAfterMs,
-        details: {
-          method,
-          limit: `${CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS} per ${CONTROL_PLANE_RATE_LIMIT_WINDOW_MS / 1000}s`,
-        },
-      },
-    );
-  };
+  const rejectRateLimitedControlPlaneWrite = () =>
+    options.methodRegistry.isControlPlaneWrite(method)
+      ? rejectControlPlaneWrite({ client, method, context: options.context })
+      : undefined;
   const isSuspendPrepare = method === "gateway.suspend.prepare";
   const preAdmissionRateLimitError = isSuspendPrepare
     ? rejectRateLimitedControlPlaneWrite()

@@ -713,25 +713,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             }));
           }
           ({ intent } = await state({ operation: "apply", id: intent.id }));
-          if (intent.hash || intent.failure || intent.finished) {
-            return intent;
-          }
-          let saved;
-          try {
-            saved = await patchSettings(intent.baseHash, "knowledge");
-          } catch (error) {
-            if (!isDefinitiveConfigMutationRejection(error)) {
-              throw error;
-            }
-            return (
-              await state({
-                operation: "apply",
-                id: intent.id,
-                reason: t("memoryPage.upgrade.failed"),
-              })
-            ).intent;
-          }
-          return (await state({ operation: "apply", id: intent.id, hash: saved.hash })).intent;
+          return intent;
         },
         { canDispatch: () => current() && canDispatchPluginMutation(connection) },
       );

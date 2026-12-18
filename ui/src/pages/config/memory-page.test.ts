@@ -3,7 +3,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { configSnapshot } from "../../lib/config/config-snapshot.test-support.ts";
-import { configServerTransport } from "../../lib/config/config-suite.test-support.ts";
 import { setPluginEnabled, type PluginCatalogItem } from "../../lib/plugins/index.ts";
 import { createInertViewHost } from "../../plugins/control-ui-view.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -77,24 +76,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
   } | null = null;
   const readIntent = () => intent;
   let blocked: "paths" | null = null;
-  const deferredWrite = configServerTransport(
-    async () => ({
-      ok: false,
-      error: {
-        code: "UNAVAILABLE",
-        message: "Config saved but deferred",
-        details: {
-          persistedConfig: {
-            hash: "deferred",
-            config: { plugins: { slots: { memory: "knowledge" } } },
-          },
-          application: { status: "deferred" },
-        },
-      },
-    }),
-    () => crypto.randomUUID(),
-  );
-  deferredWrite.start();
+  const browserPatches: unknown[] = [];
   const patch = async (params: unknown) => {
     patches.push(params);
     if (patches.length === 1 && !(await save.promise)) {
@@ -107,9 +89,6 @@ it("waits for deferred application, then restores Memory Core at the saved revis
       configRevisionHash: `revision:${hash}`,
       appliedConfigHash: patches.length === 2 ? "revision:before" : `revision:${hash}`,
     };
-    if (patches.length === 2) {
-      return deferredWrite.request<{ hash: string }>("config.patch", params);
-    }
     return { hash };
   };
   const { context, element, publishPluginGeneration } = buildPage({
@@ -138,12 +117,16 @@ it("waits for deferred application, then restores Memory Core at the saved revis
             agentId: p.agentId,
             restore: null,
           };
-        } else if (p.operation === "apply" && intent) {
-          intent = {
-            ...intent,
-            ...(p.hash ? { hash: p.hash } : {}),
-            ...(p.reason && !intent.hash ? { failure: p.reason } : {}),
-          };
+        } else if (p.operation === "apply" && intent && !intent.hash && !intent.failure) {
+          try {
+            const saved = await patch({
+              baseHash: intent.baseHash,
+              raw: JSON.stringify({ plugins: { slots: { memory: "knowledge" } } }),
+            });
+            intent = { ...intent, hash: saved.hash };
+          } catch {
+            intent = { ...intent, failure: "Couldn’t confirm the switch" };
+          }
         } else if (p.operation === "failed" && intent) {
           intent = { ...intent, failure: p.reason };
         } else if (p.operation === "finish") {
@@ -155,6 +138,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
         return { blocked };
       }
       if (method === "config.patch") {
+        browserPatches.push(params);
         return patch(params);
       }
       return {};
@@ -220,6 +204,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
   expect(run).not.toHaveBeenCalled();
   expect(readIntent()?.failure).toBeUndefined();
   expect(patches).toHaveLength(2);
+  expect(browserPatches).toEqual([]);
   expect(patches[1]).toEqual({ baseHash: "hash-2", raw: JSON.stringify({ plugins: { slots } }) });
   context.runtimeConfig.state.configSnapshot = {
     ...configSnapshot({ plugins: { slots } }, "deferred"),
@@ -234,6 +219,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
     baseHash: "deferred",
     raw: JSON.stringify({ plugins: { slots: { memory: null } } }),
   });
+  expect(browserPatches).toEqual([patches[2]]);
   expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
   const running = deferred<void>();
   run.mockReturnValueOnce(running.promise);
@@ -248,7 +234,13 @@ it("waits for deferred application, then restores Memory Core at the saved revis
   await waitText(element, "Switch to Knowledge", false);
 });
 
-it.each(["complete", "config-changed", "session-reset", "action-missing"] as const)(
+it.each([
+  "complete",
+  "config-changed",
+  "config-failed",
+  "session-reset",
+  "action-missing",
+] as const)(
   "settles recovered switches on a new Memory page without overwriting newer settings (%s)",
   async (outcome) => {
     const pending = {
@@ -257,6 +249,9 @@ it.each(["complete", "config-changed", "session-reset", "action-missing"] as con
       baseHash: "before",
       hash: outcome === "config-changed" ? undefined : "switched",
       restore: null,
+      ...(outcome === "config-failed"
+        ? { failure: "The Knowledge settings could not be applied." }
+        : {}),
     };
     const operations: string[] = [];
     const calls: string[] = [];
@@ -299,7 +294,10 @@ it.each(["complete", "config-changed", "session-reset", "action-missing"] as con
                   },
           };
         }
-        if (method === "config.patch" && outcome === "action-missing") {
+        if (
+          method === "config.patch" &&
+          (outcome === "action-missing" || outcome === "config-failed")
+        ) {
           return { hash: "restored" };
         }
         if (method === "config.patch" && outcome === "session-reset") {
@@ -315,7 +313,7 @@ it.each(["complete", "config-changed", "session-reset", "action-missing"] as con
     page.context.runtimeConfig.state.configSnapshot = {
       ...configSnapshot(page.element.configObject, "switched"),
       configRevisionHash: "revision:switched",
-      appliedConfigHash: "revision:switched",
+      appliedConfigHash: outcome === "config-failed" ? "revision:before" : "revision:switched",
     };
     const signal = new AbortController().signal;
     Object.assign(page.context.plugins, {
@@ -344,14 +342,16 @@ it.each(["complete", "config-changed", "session-reset", "action-missing"] as con
     } else if (outcome === "config-changed") {
       await waitText(page.element, "newer settings were left unchanged");
       expect(run).not.toHaveBeenCalled();
-    } else if (outcome === "action-missing") {
+    } else if (outcome === "action-missing" || outcome === "config-failed") {
       await waitText(page.element, "Memory Core is back on");
       expect(run).not.toHaveBeenCalled();
     }
     await waitForSolid(() => expect(operations).toContain("finish"));
     await waitText(page.element, "Switching to Knowledge", false);
     expect(calls.filter((method) => method === "config.patch")).toHaveLength(
-      outcome === "session-reset" || outcome === "action-missing" ? 1 : 0,
+      outcome === "session-reset" || outcome === "action-missing" || outcome === "config-failed"
+        ? 1
+        : 0,
     );
     expect(page.context.navigate).not.toHaveBeenCalled();
   },

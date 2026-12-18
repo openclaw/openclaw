@@ -237,9 +237,13 @@ describe("policy writer response ownership", () => {
     });
   });
 
-  it.each(["success", "throw"] as const)(
-    "redacts a held %s response after a real profile merge despite the policy-close exception",
-    async (outcome) => {
+  it.each(
+    ["config.patch", "memory.knowledgeImport.state"].flatMap((method) =>
+      ["success", "throw"].map((outcome) => ({ method, outcome })),
+    ),
+  )(
+    "redacts a held $method $outcome response after a real profile merge despite the policy-close exception",
+    async ({ method, outcome }) => {
       await withOpenClawTestState({ scenario: "minimal" }, async () => {
         const source = ensureProfileForEmail("policy-source@example.test");
         const target = ensureProfileForEmail("policy-target@example.test");
@@ -260,7 +264,7 @@ describe("policy writer response ownership", () => {
               },
             },
             extraHandlers: {
-              "config.patch": async ({ respond }) => {
+              [method]: async ({ respond }) => {
                 holdGatewayPolicyResponse(respond);
                 await gate.wait();
                 if (outcome === "throw") {
@@ -271,7 +275,7 @@ describe("policy writer response ownership", () => {
             },
           }),
         );
-        const request = fixture.dispatch("bound-writer", "config.patch", source.id);
+        const request = fixture.dispatch("bound-writer", method, source.id);
         await gate.during(request, () => {
           linkEmail("policy-source@example.test", target.id);
           fixture.invalidate();

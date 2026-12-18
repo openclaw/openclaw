@@ -415,7 +415,6 @@ describe("memory-core plugin runtime registration", () => {
         return;
       }
       expect(registerGatewayMethod.mock.calls.map(([name]) => name).toSorted()).toEqual([
-        "memory.knowledgeImport.state",
         "memory.sessionBackfill.apply",
         "memory.sessionBackfill.apply.markdown",
         "memory.sessionBackfill.apply.markdown.owner",

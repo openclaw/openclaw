@@ -1,6 +1,8 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import type { GatewayClient } from "./server-methods/types.js";
+import { formatControlPlaneActor, resolveControlPlaneActor } from "./control-plane-audit.js";
+import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 
 export const CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS = 30;
 export const CONTROL_PLANE_RATE_LIMIT_WINDOW_MS = 60_000;
@@ -82,4 +84,32 @@ export function pruneStaleControlPlaneBuckets(nowMs = Date.now()): number {
     }
   }
   return pruned;
+}
+
+export function rejectControlPlaneWrite(params: {
+  client: GatewayClient | null;
+  method: string;
+  context: Pick<GatewayRequestContext, "logGateway">;
+}): ReturnType<typeof errorShape> | undefined {
+  const { client, method, context } = params;
+  const budget = consumeControlPlaneWriteBudget({ client, method });
+  if (budget.allowed) {
+    return undefined;
+  }
+  const actor = resolveControlPlaneActor(client);
+  context.logGateway.warn(
+    `control-plane write rate-limited method=${method} ${formatControlPlaneActor(actor)} retryAfterMs=${budget.retryAfterMs} key=${budget.key}`,
+  );
+  return errorShape(
+    ErrorCodes.UNAVAILABLE,
+    `rate limit exceeded for ${method}; retry after ${Math.ceil(budget.retryAfterMs / 1000)}s`,
+    {
+      retryable: true,
+      retryAfterMs: budget.retryAfterMs,
+      details: {
+        method,
+        limit: `${CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS} per ${CONTROL_PLANE_RATE_LIMIT_WINDOW_MS / 1000}s`,
+      },
+    },
+  );
 }

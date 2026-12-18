@@ -28,6 +28,7 @@ import {
   loadGatewayRuntimeConfigSchema,
   loadGatewayConfigRedactionHints,
 } from "../../config/runtime-schema.js";
+import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import { lookupConfigSchema } from "../../config/schema.js";
 import { projectRuntimeChangesOntoSource } from "../../config/source-value-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -60,6 +61,7 @@ import {
 import { resolveOperatorRoleSelfLockout } from "../operator-role-policy.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { SerializedJsonPayload } from "../serialized-json.js";
+import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { resolveBaseHashParam } from "./base-hash.js";
 import {
   assertNoDuplicateConfigPatchIds,
@@ -97,6 +99,7 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type {
   GatewayClient,
   GatewayRequestContext,
+  GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
   RespondFn,
 } from "./types.js";
@@ -303,6 +306,11 @@ function preparedSecretDegradationPayload(snapshot: PreparedSecretsRuntimeSnapsh
   return degradedSecretOwners.length > 0 ? { degradedSecretOwners } : {};
 }
 
+type ConfigPatchCommitObserver = (result: {
+  hash?: string;
+  application?: RuntimeConfigWriteApplicationStatus;
+}) => Promise<void>;
+
 async function commitConfigRestartWrite(params: {
   requestParams: unknown;
   mode: ConfigRestartWriteMode;
@@ -315,6 +323,7 @@ async function commitConfigRestartWrite(params: {
   uiHints: ConfigRedactionHints;
   preparedSecretsSnapshot: PreparedSecretsRuntimeSnapshot;
   summary?: boolean;
+  onCommitted?: ConfigPatchCommitObserver;
 }): Promise<void> {
   const { snapshot, writeOptions } = params.writeSnapshot;
   const { changedPaths, reloadPaths } = diffGatewayConfigPaths(
@@ -349,6 +358,20 @@ async function commitConfigRestartWrite(params: {
   if (!writeResult) {
     return;
   }
+  const application = writeResult.application ? await writeResult.application : undefined;
+  if (params.onCommitted) {
+    try {
+      await params.onCommitted({
+        ...(writeResult.hash
+          ? { hash: params.context.configRevisionProjector.projectRawHash(writeResult.hash) }
+          : {}),
+        application,
+      });
+    } catch (error) {
+      writeResult.queueFollowUp();
+      throw error;
+    }
+  }
   const persistedConfig = {
     ...(writeResult.hash
       ? { hash: params.context.configRevisionProjector.projectRawHash(writeResult.hash) }
@@ -356,9 +379,9 @@ async function commitConfigRestartWrite(params: {
     ...(!params.summary ? { config: redactConfigObject(writeResult.config, params.uiHints) } : {}),
   };
   if (
-    writeResult.application &&
+    application &&
     respondConfigWriteApplicationOutcome({
-      outcome: await writeResult.application,
+      outcome: application,
       mode: params.mode,
       client: params.client,
       respond: writeResult.reply,
@@ -479,6 +502,194 @@ async function commitGatewayConfigWriteOrRespond(
   }
 }
 
+export async function patchGatewayConfig(
+  options: GatewayRequestHandlerOptions,
+  patch?: {
+    params: GatewayRequestHandlerOptions["params"];
+    respond: RespondFn;
+    onCommitted: ConfigPatchCommitObserver;
+  },
+): Promise<void> {
+  const { client, context } = options;
+  const params = patch?.params ?? options.params;
+  const respond = patch?.respond ?? options.respond;
+  const authority = readGatewayRequestMutationAuthority(options);
+  if (!assertValidParams(params, validateConfigPatchParams, "config.patch", respond)) {
+    return;
+  }
+  const hashlessPatch = resolveBaseHashParam(params) === null;
+  const writeSnapshot = hashlessPatch
+    ? await readConfigFileSnapshotForWrite()
+    : await readConfigWriteSnapshotOrRespond(params, respond, context.configRevisionProjector);
+  if (!writeSnapshot) {
+    return;
+  }
+  const { snapshot, writeOptions } = writeSnapshot;
+  const modelIdNormalizationPolicies =
+    writeOptions.basePluginMetadataSnapshot?.owners.modelIdNormalizationPolicies;
+  if (!snapshot.valid) {
+    respond(
+      false,
+      undefined,
+      errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        `${summarizeConfigValidationIssues(snapshot.issues)}; fix (openclaw doctor) before patching`,
+        { details: { issues: snapshot.issues } },
+      ),
+    );
+    return;
+  }
+  const parsedRes = parseConfigJson5(params.raw);
+  if (!parsedRes.ok) {
+    respondError(respond, ErrorCodes.INVALID_REQUEST, parsedRes.error);
+    return;
+  }
+  if (!isRecord(parsedRes.parsed)) {
+    respondError(respond, ErrorCodes.INVALID_REQUEST, "config.patch raw must be an object");
+    return;
+  }
+  const normalizedPatch = normalizeSubmittedConfigModelRefs(
+    parsedRes.parsed as OpenClawConfig,
+    modelIdNormalizationPolicies,
+  );
+  if (hashlessPatch && !hasHashlessPatchLwwStructure(normalizedPatch)) {
+    respondError(
+      respond,
+      ErrorCodes.INVALID_REQUEST,
+      "config base hash required; re-run config.get and retry",
+    );
+    return;
+  }
+  const replacePaths = normalizeConfigPatchReplacePaths(params.replacePaths);
+  try {
+    assertNoDuplicateConfigPatchIds({
+      patch: normalizedPatch,
+      current: snapshot.config,
+      replacePaths,
+    });
+  } catch (error) {
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)));
+    return;
+  }
+  const sourceConfig = normalizeSubmittedConfigModelRefs(
+    snapshot.sourceConfig,
+    modelIdNormalizationPolicies,
+  );
+  const mergedSource = applyMergePatch(sourceConfig, normalizedPatch, {
+    mergeObjectArraysById: true,
+    replaceArrayPaths: replacePaths,
+  });
+  const uiHints = loadGatewayConfigRedactionHints();
+  const restoredMerge = restoreRedactedValues(mergedSource, snapshot.config, uiHints);
+  if (!restoredMerge.ok) {
+    respondError(
+      respond,
+      ErrorCodes.INVALID_REQUEST,
+      restoredMerge.humanReadableMessage ?? "invalid config",
+    );
+    return;
+  }
+  if (
+    rejectDestructiveArrayPatchWithoutIntent({
+      currentConfig: snapshot.config,
+      mergedConfig: applyMergePatch(
+        snapshot.config,
+        createMergePatch(sourceConfig, restoredMerge.result),
+      ),
+      patch: normalizedPatch,
+      replacePaths,
+      respond,
+    })
+  ) {
+    return;
+  }
+  const restoredChangedPaths = diffConfigLeafPaths(sourceConfig, restoredMerge.result);
+  if (hashlessPatch && !restoredChangedPaths.every(isHashlessPatchLwwPath)) {
+    const guardedPaths = restoredChangedPaths.filter((path) => !isHashlessPatchLwwPath(path));
+    respondError(
+      respond,
+      ErrorCodes.INVALID_REQUEST,
+      `config base hash required for ${guardedPaths.join(", ")}; re-run config.get and retry with baseHash`,
+    );
+    return;
+  }
+  const actor = resolveControlPlaneActor(client);
+  if (restoredChangedPaths.length === 0) {
+    context?.logGateway?.info(
+      `config.patch noop ${formatControlPlaneActor(actor)} (no changed paths)`,
+    );
+    respond(
+      true,
+      {
+        ok: true,
+        noop: true,
+        changedPaths: [],
+        path: resolveGatewayConfigPath(snapshot),
+        ...(params.response !== "summary"
+          ? { config: redactConfigObject(snapshot.config, uiHints) }
+          : {}),
+      },
+      undefined,
+    );
+    return;
+  }
+  const validatedSubmission = validateSubmittedConfigOrRespond({
+    candidate: restoredMerge.result,
+    pluginMetadataSnapshot: writeOptions.basePluginMetadataSnapshot,
+    respond,
+  });
+  if (!validatedSubmission) {
+    return;
+  }
+  const writeConfig = validatedSubmission.validationCandidate;
+  const validatedConfig = validatedSubmission.config;
+  if (hasSameCredentialInputs(sourceConfig, writeConfig)) {
+    copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
+  }
+  const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
+    config: validatedConfig,
+    respond,
+  });
+  if (!preparedSecretsSnapshot) {
+    return;
+  }
+  const allowedAgentRosterRemovals: string[] = [];
+  const sourceEntries = sourceConfig.agents?.entries;
+  const patchEntries = normalizedPatch.agents?.entries;
+  if (!hashlessPatch && sourceEntries && patchEntries) {
+    for (const [id, entry] of Object.entries(patchEntries)) {
+      if (entry === null && Object.hasOwn(sourceEntries, id)) {
+        allowedAgentRosterRemovals.push(id);
+      }
+    }
+  }
+  holdGatewayPolicyResponse(options.respond);
+  await commitConfigRestartWrite({
+    requestParams: params,
+    mode: "config.patch",
+    writeSnapshot: {
+      ...writeSnapshot,
+      writeOptions: {
+        ...writeOptions,
+        allowedAgentRosterRemovals,
+        assertBeforePublish: () => {
+          writeOptions.assertBeforePublish?.();
+          authority.assertCurrent();
+        },
+      },
+    },
+    writeConfig,
+    nextConfig: validatedConfig,
+    client,
+    context,
+    respond,
+    uiHints,
+    preparedSecretsSnapshot,
+    summary: params.response === "summary",
+    onCommitted: patch?.onCommitted,
+  });
+}
+
 export const configHandlers: GatewayRequestHandlers = {
   "config.get": async ({ params, respond, context, client, acceptsSerializedJson }) => {
     if (!assertValidParams(params, validateConfigGetParams, "config.get", respond)) {
@@ -578,182 +789,7 @@ export const configHandlers: GatewayRequestHandlers = {
       successDetails: preparedSecretDegradationPayload(preparedSecretsSnapshot),
     });
   },
-  "config.patch": async (options) => {
-    const { params, respond, client, context } = options;
-    const authority = readGatewayRequestMutationAuthority(options);
-    if (!assertValidParams(params, validateConfigPatchParams, "config.patch", respond)) {
-      return;
-    }
-    const hashlessPatch = resolveBaseHashParam(params) === null;
-    const writeSnapshot = hashlessPatch
-      ? await readConfigFileSnapshotForWrite()
-      : await readConfigWriteSnapshotOrRespond(params, respond, context.configRevisionProjector);
-    if (!writeSnapshot) {
-      return;
-    }
-    const { snapshot, writeOptions } = writeSnapshot;
-    const modelIdNormalizationPolicies =
-      writeOptions.basePluginMetadataSnapshot?.owners.modelIdNormalizationPolicies;
-    if (!snapshot.valid) {
-      respond(
-        false,
-        undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          `${summarizeConfigValidationIssues(snapshot.issues)}; fix (openclaw doctor) before patching`,
-          { details: { issues: snapshot.issues } },
-        ),
-      );
-      return;
-    }
-    const parsedRes = parseConfigJson5(params.raw);
-    if (!parsedRes.ok) {
-      respondError(respond, ErrorCodes.INVALID_REQUEST, parsedRes.error);
-      return;
-    }
-    if (!isRecord(parsedRes.parsed)) {
-      respondError(respond, ErrorCodes.INVALID_REQUEST, "config.patch raw must be an object");
-      return;
-    }
-    const normalizedPatch = normalizeSubmittedConfigModelRefs(
-      parsedRes.parsed as OpenClawConfig,
-      modelIdNormalizationPolicies,
-    );
-    if (hashlessPatch && !hasHashlessPatchLwwStructure(normalizedPatch)) {
-      respondError(
-        respond,
-        ErrorCodes.INVALID_REQUEST,
-        "config base hash required; re-run config.get and retry",
-      );
-      return;
-    }
-    const replacePaths = normalizeConfigPatchReplacePaths(params.replacePaths);
-    try {
-      assertNoDuplicateConfigPatchIds({
-        patch: normalizedPatch,
-        current: snapshot.config,
-        replacePaths,
-      });
-    } catch (error) {
-      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)));
-      return;
-    }
-    const sourceConfig = normalizeSubmittedConfigModelRefs(
-      snapshot.sourceConfig,
-      modelIdNormalizationPolicies,
-    );
-    const mergedSource = applyMergePatch(sourceConfig, normalizedPatch, {
-      mergeObjectArraysById: true,
-      replaceArrayPaths: replacePaths,
-    });
-    const uiHints = loadGatewayConfigRedactionHints();
-    const restoredMerge = restoreRedactedValues(mergedSource, snapshot.config, uiHints);
-    if (!restoredMerge.ok) {
-      respondError(
-        respond,
-        ErrorCodes.INVALID_REQUEST,
-        restoredMerge.humanReadableMessage ?? "invalid config",
-      );
-      return;
-    }
-    if (
-      rejectDestructiveArrayPatchWithoutIntent({
-        currentConfig: snapshot.config,
-        mergedConfig: applyMergePatch(
-          snapshot.config,
-          createMergePatch(sourceConfig, restoredMerge.result),
-        ),
-        patch: normalizedPatch,
-        replacePaths,
-        respond,
-      })
-    ) {
-      return;
-    }
-    const restoredChangedPaths = diffConfigLeafPaths(sourceConfig, restoredMerge.result);
-    if (hashlessPatch && !restoredChangedPaths.every(isHashlessPatchLwwPath)) {
-      const guardedPaths = restoredChangedPaths.filter((path) => !isHashlessPatchLwwPath(path));
-      respondError(
-        respond,
-        ErrorCodes.INVALID_REQUEST,
-        `config base hash required for ${guardedPaths.join(", ")}; re-run config.get and retry with baseHash`,
-      );
-      return;
-    }
-    const actor = resolveControlPlaneActor(client);
-    if (restoredChangedPaths.length === 0) {
-      context?.logGateway?.info(
-        `config.patch noop ${formatControlPlaneActor(actor)} (no changed paths)`,
-      );
-      respond(
-        true,
-        {
-          ok: true,
-          noop: true,
-          changedPaths: [],
-          path: resolveGatewayConfigPath(snapshot),
-          ...(params.response !== "summary"
-            ? { config: redactConfigObject(snapshot.config, uiHints) }
-            : {}),
-        },
-        undefined,
-      );
-      return;
-    }
-    const validatedSubmission = validateSubmittedConfigOrRespond({
-      candidate: restoredMerge.result,
-      pluginMetadataSnapshot: writeOptions.basePluginMetadataSnapshot,
-      respond,
-    });
-    if (!validatedSubmission) {
-      return;
-    }
-    const writeConfig = validatedSubmission.validationCandidate;
-    const validatedConfig = validatedSubmission.config;
-    if (hasSameCredentialInputs(sourceConfig, writeConfig)) {
-      copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
-    }
-    const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
-      config: validatedConfig,
-      respond,
-    });
-    if (!preparedSecretsSnapshot) {
-      return;
-    }
-    const allowedAgentRosterRemovals: string[] = [];
-    const sourceEntries = sourceConfig.agents?.entries;
-    const patchEntries = normalizedPatch.agents?.entries;
-    if (!hashlessPatch && sourceEntries && patchEntries) {
-      for (const [id, entry] of Object.entries(patchEntries)) {
-        if (entry === null && Object.hasOwn(sourceEntries, id)) {
-          allowedAgentRosterRemovals.push(id);
-        }
-      }
-    }
-    await commitConfigRestartWrite({
-      requestParams: params,
-      mode: "config.patch",
-      writeSnapshot: {
-        ...writeSnapshot,
-        writeOptions: {
-          ...writeOptions,
-          allowedAgentRosterRemovals,
-          assertBeforePublish: () => {
-            writeOptions.assertBeforePublish?.();
-            authority.assertCurrent();
-          },
-        },
-      },
-      writeConfig,
-      nextConfig: validatedConfig,
-      client,
-      context,
-      respond,
-      uiHints,
-      preparedSecretsSnapshot,
-      summary: params.response === "summary",
-    });
-  },
+  "config.patch": (options) => patchGatewayConfig(options),
   "config.apply": async ({ params, respond, client, context }) => {
     if (!assertValidParams(params, validateConfigApplyParams, "config.apply", respond)) {
       return;

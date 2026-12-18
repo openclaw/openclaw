@@ -11,6 +11,7 @@ export type GatewayPolicyClient = {
 const policyMethods = new Set([
   "config.set",
   "config.patch",
+  "memory.knowledgeImport.state",
   "config.apply",
   "secrets.reload",
   "secrets.store.set",

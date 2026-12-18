@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configFor, modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { invalidateGatewayRuntimeConfigSchema } from "../../config/runtime-schema.js";
+import type { RuntimeConfigWriteApplicationStatus } from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -15,7 +16,7 @@ import {
   startConfigWrite,
 } from "./config-invocations.test-support.js";
 import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
-import { configHandlers } from "./config.js";
+import { configHandlers, patchGatewayConfig } from "./config.js";
 import { createConfigHandlerHarness, createConfigWriteSnapshot } from "./config.test-helpers.js";
 import type { RespondFn } from "./types.js";
 
@@ -628,3 +629,90 @@ it.each([
     );
   },
 );
+
+it.each([
+  "failed",
+  "stopped",
+  "superseded",
+  "applied",
+  "restart-pending",
+  "applied-restart-required",
+  "unclaimed",
+  { status: "deferred", reason: "Busy", appliesWhen: "When idle" },
+] satisfies RuntimeConfigWriteApplicationStatus[])(
+  "exposes typed config application %j to the admitted owner before formatting",
+  async (application) => {
+    const harness = createConfigHandlerHarness({
+      method: "memory.knowledgeImport.state",
+      params: { operation: "prepare" },
+    });
+    const reply = vi.fn();
+    const onCommitted = vi.fn(async () => {
+      expect(reply).not.toHaveBeenCalled();
+    });
+    configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
+      async (
+        params: Parameters<typeof import("./config-write-flow.js").commitGatewayConfigWrite>[0],
+      ) => {
+        params.writeOptions.assertBeforePublish?.();
+        return {
+          path: "/tmp/openclaw.json",
+          config: params.nextConfig,
+          hash: "saved-hash",
+          application: Promise.resolve(application),
+          queueFollowUp: vi.fn(),
+          reply: replyWithBillingRouteWarnings(params.respond, []),
+        };
+      },
+    );
+    await patchGatewayConfig(harness.options, {
+      params: {
+        baseHash: "base-hash",
+        raw: JSON.stringify({ plugins: { slots: { memory: "knowledge" } } }),
+      },
+      respond: reply,
+      onCommitted,
+    });
+    expect(onCommitted).toHaveBeenCalledExactlyOnceWith({ hash: "saved-hash", application });
+    expect(reply).toHaveBeenCalledOnce();
+    expect(harness.respond).not.toHaveBeenCalled();
+    expect(harness.options.params).toEqual({ operation: "prepare" });
+    expect(harness.logGateway.info).toHaveBeenCalledWith(
+      expect.stringContaining("config.patch write"),
+    );
+    if (application === "failed") {
+      expect(reply.mock.calls[0]?.[2]?.details).not.toHaveProperty("application");
+    }
+  },
+);
+
+it("keeps the original admitted request guard when the switch calls config patch", async () => {
+  const abort = new AbortController();
+  const harness = createConfigHandlerHarness({
+    method: "memory.knowledgeImport.state",
+    params: { operation: "prepare" },
+    overrides: { signal: abort.signal },
+  });
+  const onCommitted = vi.fn();
+  configWriteMocks.commitGatewayConfigWrite.mockImplementationOnce(
+    async (
+      params: Parameters<typeof import("./config-write-flow.js").commitGatewayConfigWrite>[0],
+    ) => {
+      abort.abort(new Error("Stopped before publication"));
+      params.writeOptions.assertBeforePublish?.();
+      throw new Error("Publication guard was bypassed");
+    },
+  );
+  await expect(
+    patchGatewayConfig(harness.options, {
+      params: {
+        baseHash: "base-hash",
+        raw: JSON.stringify({ plugins: { slots: { memory: "knowledge" } } }),
+      },
+      respond: vi.fn(),
+      onCommitted,
+    }),
+  ).rejects.toThrow("Stopped before publication");
+  expect(onCommitted).not.toHaveBeenCalled();
+  expect(storedHash).toBe("base-hash");
+});

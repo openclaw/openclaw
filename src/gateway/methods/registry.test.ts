@@ -168,6 +168,13 @@ describe("gateway method registry", () => {
       core("aux.approvals", { scope: "operator.approvals", owner: { kind: "aux", area: "test" } }),
     ]);
     expect(registry.getScope("config.get")).toBe(READ_SCOPE);
+    expect(registry.getScope("memory.knowledgeImport.state")).toBe(ADMIN_SCOPE);
+    expect(registry.requiresAuthenticatedProfile("memory.knowledgeImport.state")).toBe(true);
+    expect(registry.isControlPlaneWrite("memory.knowledgeImport.state")).toBe(false);
+    expect(registry.listAdvertisedMethods()).toContain("memory.knowledgeImport.state");
+    expect(
+      registry.descriptors().find((entry) => entry.name === "memory.knowledgeImport.state")?.owner,
+    ).toEqual({ kind: "core", area: "memory-search" });
     expect(registry.getScope("aux.approvals")).toBe("operator.approvals");
     expect(registry.isControlPlaneWrite("templates.add.apply")).toBe(true);
     expect(registry.getScope("templates.add.status")).toBe(ADMIN_SCOPE);
