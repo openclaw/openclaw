@@ -8,6 +8,7 @@ import { createOperationalRunInstanceRef } from "../../agents/admitted-run-conte
 import { createOpenClawCodingToolsInternal } from "../../agents/agent-tools.js";
 import { resolveConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { prepareCoreToolPolicy } from "../../agents/prepared-tool-surface.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
@@ -116,13 +117,7 @@ describe("worker session tool topology", () => {
               githubPublicationAvailable: false,
               additionalInheritedToolNamesRef,
               wrapBeforeToolCallHook: false,
-              toolConstructionPlan: {
-                includeBaseCodingTools: false,
-                includeShellTools: false,
-                includeChannelTools: false,
-                includeOpenClawTools: true,
-                includePluginTools: false,
-              },
+              toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
               conversationCapabilityProfile: resolveConversationCapabilityProfile({
                 config,
                 sessionKey: SOURCE.sessionKey,

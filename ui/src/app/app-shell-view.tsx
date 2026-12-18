@@ -34,6 +34,7 @@ import { DevicePairSetup } from "./app-shell-device-pair-setup.tsx";
 import { ShellDocks } from "./app-shell-docks.tsx";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
+import { loadDragPreview, previewDrag } from "./drag-preview.ts";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
 import {
   beginNativeWindowDrag,
@@ -143,6 +144,8 @@ export function ApplicationShell(props: {
   );
   const shellConnectionStatus = createMemo(() => view().shellConnectionStatus);
   function SidebarDivider() {
+    let pendingWidth: number | undefined;
+    const [previewWidth, setPreviewWidth] = createSignal<number>();
     const [resize, setResize] = createSignal(0);
     onSettled(() => observeWindowResize(window, () => setResize((revision) => revision + 1)));
     const width = createMemo(() => {
@@ -153,16 +156,38 @@ export function ApplicationShell(props: {
       <resizable-divider
         class="sidebar-resizer"
         prop:label={t("nav.resize")}
-        prop:measureSize={() => view().shellWidth}
+        prop:measureSize={width}
         prop:splitRatio={view().expandedNavWidth / width()}
         prop:minRatio={(NAV_WIDTH_MIN + view().railWidth) / width()}
         prop:maxRatio={(NAV_WIDTH_MAX + view().railWidth) / width()}
-        aria-valuetext={`${view().expandedNavWidth} pixels`}
-        onResize-start={() => setNavResizing(true)}
-        onResize-end={() => setNavResizing(false)}
-        onResize={(event: CustomEvent<{ splitRatio: number }>) =>
-          props.host.resizeNavigation(event.detail.splitRatio)
-        }
+        aria-valuetext={`${previewWidth() ?? view().expandedNavWidth} pixels`}
+        onResize-start={() => {
+          void loadDragPreview();
+          setNavResizing(true);
+        }}
+        onResize={(event: CustomEvent<{ splitRatio: number }>) => {
+          pendingWidth = Math.round(event.detail.splitRatio * width());
+          setPreviewWidth(pendingWidth);
+          previewDrag({ nav: pendingWidth });
+        }}
+        onResize-end={() => {
+          if (pendingWidth !== undefined) {
+            const { context, railWidth } = view();
+            const navWidth = pendingWidth - railWidth;
+            pendingWidth = undefined;
+            if (navWidth !== context.navigation.snapshot.navWidth) {
+              context.navigation.update({ navWidth });
+            }
+          }
+          onSettled(() => {
+            setPreviewWidth(undefined);
+            previewDrag({ nav: undefined });
+            if (navResizing()) {
+              props.host.shellElement?.getBoundingClientRect();
+              setNavResizing(false);
+            }
+          });
+        }}
       />
     );
   }

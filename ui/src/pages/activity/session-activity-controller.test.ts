@@ -395,15 +395,22 @@ describe("Activity recap generation", () => {
     const { agentId } = unrelated;
     const readAgent = vi.fn(() => agentId);
     Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    const stringify = vi.spyOn(JSON, "stringify");
     let readsAtDispatch = -1;
+    let targetKeys = -1;
     request.mockImplementationOnce(async () => {
       readsAtDispatch = readAgent.mock.calls.length;
+      targetKeys = stringify.mock.calls.filter(
+        ([value]) => Array.isArray(value) && value[0] === target.agentId && value[1] === target.key,
+      ).length;
+      stringify.mockRestore();
       return updating(target);
     });
     held.resolve({ sessions: [] });
     await waitForSummary(20, "updating");
 
     expect(readsAtDispatch).toBe(0);
+    expect(targetKeys).toBe(2);
     expectEnsure(target);
     expect(controller.result!.sessions[21]).toEqual(other);
   });

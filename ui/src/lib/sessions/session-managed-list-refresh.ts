@@ -18,6 +18,7 @@ import {
   isSameSessionListQuery,
   prepareSessionRefreshOptions,
   queuedSessionRefreshCompletion,
+  retainSessionPaginationWindow,
   sessionListReadNeedsEventRefresh,
   negotiatedSessionList,
   type ManagedSessionList,
@@ -136,8 +137,10 @@ export function createSessionManagedListRefresh(
   let primaryRetryAttempt = 0;
   const readIsCurrent = (read: SessionListRead) =>
     managedLists.get(read.entry.key) === read.entry && host.connection.isCurrent(read.scope);
+  const ownsManagedRead = (read: SessionListRead) =>
+    readIsCurrent(read) && read.revision === read.entry.readRevision;
   const managedIsCurrent = (read: SessionListRead) =>
-    readIsCurrent(read) &&
+    ownsManagedRead(read) &&
     (!read.params.pageSize ||
       (read.generation === read.entry.readGeneration &&
         isPageActive() &&
@@ -186,7 +189,9 @@ export function createSessionManagedListRefresh(
     const totalCount =
       response.totalCount ?? (appending ? entry.snapshot.pagination?.totalCount : undefined);
     const pageEnd = (response.offset ?? requestParams.offset ?? 0) + response.sessions.length;
-    const hasMore = response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount);
+    const hasMore =
+      response.nextOffset !== null &&
+      (response.hasMore ?? (totalCount !== undefined && pageEnd < totalCount));
     const pagination = {
       prefixSampledAt: !requestParams.offset ? response.ts : undefined,
       count: receivedKeys.size,
@@ -196,7 +201,13 @@ export function createSessionManagedListRefresh(
     };
     const decorated = host.decorate(nextResult, entry);
     if (decorated) {
-      entry.retainedLimit = Math.max(entry.retainedLimit, decorated.sessions.length);
+      entry.retainedLimit = retainSessionPaginationWindow(
+        { ...entry.scope, limit: entry.retainedLimit },
+        requestParams.offset,
+        response,
+        decorated,
+        host.snapshot(),
+      ).limit;
     }
     const notifyObserved = observations.stageObservedRows(
       observed?.sessions ?? [],
@@ -205,6 +216,9 @@ export function createSessionManagedListRefresh(
       undefined,
       false,
     );
+    if (!next.append) {
+      entry.failedReplacement = false;
+    }
     entry.receivedKeys = receivedKeys;
     entry.connectionEpoch = read.scope.epoch;
     entry.startupRetryAttempt = 0;
@@ -273,7 +287,10 @@ export function createSessionManagedListRefresh(
       }
     } catch (error) {
       failure = { error };
-      if (readIsCurrent(read) && read.managed) {
+      if (read.managed && ownsManagedRead(read)) {
+        if (!read.managed.refresh.append) {
+          entry.failedReplacement = true;
+        }
         if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
           entry.deniedConnectionEpoch = read.scope.epoch;
         }
@@ -535,11 +552,28 @@ export function createSessionManagedListRefresh(
 
   const refreshManaged = (
     entry: ManagedSessionList,
-    refresh: ManagedSessionListRefresh,
+    request: ManagedSessionListRefresh,
   ): Promise<void> => {
+    let refresh = request;
     const scope = host.connection.capture();
     if (!scope || (refresh.background && entry.deniedConnectionEpoch === scope.epoch)) {
       return Promise.resolve();
+    }
+    if (entry.pending && entry.readRevision === 0 && !refresh.background) {
+      refresh = { append: false, invalidated: true };
+    } else if (refresh.append && refresh.offset === undefined) {
+      if (entry.pending) {
+        return entry.pending;
+      }
+      const { pagination, result } = entry.snapshot;
+      const page = pagination ?? result;
+      if (!page || entry.failedReplacement) {
+        refresh = { append: false };
+      } else if (page.hasMore && page.nextOffset !== null) {
+        refresh = { append: true, offset: page.nextOffset ?? result?.sessions.length };
+      } else {
+        return Promise.resolve();
+      }
     }
     if (entry.pending) {
       if (refresh.append && !entry.snapshot.loading && !entry.queued) {
