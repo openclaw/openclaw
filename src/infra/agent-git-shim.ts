@@ -257,19 +257,26 @@ $remote_settings
 "
       case $remote_settings in *'.partialclonefilter blob:none
 '*) ;; *) return 1 ;; esac ;;
-    detached_move)
+    branch_destination)
+      destination=$("$git" "$@" check-ref-format --branch "$branch_name" 2>/dev/null) || return 1
+      case $branch_mode in
+        -C|-B|--force-create) return 0 ;;
+      esac
+      ! "$git" "$@" show-ref --verify --quiet -- "refs/heads/$destination" 2>/dev/null ;;
+    branch_move|detached_move)
       # Leaving a detached HEAD can walk every ref to warn about unreachable commits.
       current=$(GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= "$git" "$@" rev-parse --revs-only HEAD --symbolic-full-name HEAD -- 2>/dev/null) || return 1
+      case $current in *'
+HEAD') ;; *) return 1 ;; esac
+      if [ "$query" = branch_move ]; then
+        "$git" "$@" check-ref-format --allow-onelevel "$branch_tip" >/dev/null 2>&1 || return 1
+        checkout_target=$(query_repository resolve "$@") || return 1
+      fi
       case $checkout_target in
         *[A-F]*) checkout_target=$(printf '%s' "$checkout_target" | command -p tr ABCDEF abcdef) || return 1 ;;
       esac
-      case $current in
-        "$checkout_target
-HEAD") return 1 ;;
-        *'
-HEAD') return 0 ;;
-        *) return 1 ;;
-      esac ;;
+      [ "$current" != "$checkout_target
+HEAD" ] ;;
     checkout_blobs)
       legacy_promisor=\${remote_settings##*'
 extensions.partialclone '}
@@ -1110,9 +1117,7 @@ branch_start() {
   esac
   case $3 in ''|-*) return 1 ;; esac
   case $4 in ''|-*|HEAD|@) return 1 ;; esac
-  "$git" check-ref-format --branch "$3" >/dev/null 2>&1 || return 1
-  "$git" check-ref-format --allow-onelevel "$4" >/dev/null 2>&1 || return 1
-  revision=$4^{commit}
+  branch_mode=$2 branch_name=$3 branch_tip=$4 revision=$4^{commit}
 }
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
@@ -1221,8 +1226,8 @@ if ! is_probe "$@"; then
       prepare_commits "$@" || exit 2
     fi
     # Preparation may have fetched the start commit. Leave unknown names to Git without waiting.
-    if branch_start "$@" && checkout_target=$(query_repository resolve "$@") &&
-        query_repository detached_move "$@" && shared_blobless_repository "$@"; then
+    if branch_start "$@" && query_repository branch_move "$@" &&
+        shared_blobless_repository "$@" && query_repository branch_destination "$@"; then
       ${SHARED_PACK_DEFAULTS}
       pace_shared_walk "$@"
     fi

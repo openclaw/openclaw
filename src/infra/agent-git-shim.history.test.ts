@@ -477,6 +477,7 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
     for (const [name, start, error] of [
       ["invalid", "unknown-start", "unknown-start"],
       ["bad..name", "from+oid", "bad..name"],
+      ["attached", "from+oid", "attached"],
     ] as const) {
       const trace = path.join(root, name + ".json");
       const invalid = await invoke(["switch", "-c", name, start], linked, {
@@ -487,6 +488,11 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
       expect(invalid.stderr).toContain(error);
       expect(await fs.readFile(trace, "utf8")).not.toContain("OPENCLAW_GIT_LOG_ACTIVE");
     }
+    await check(["switch", "-C", "attached", head], "held");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "-C", "@{-1}", head], "held");
+    expect(git(linked, ["branch", "--show-current"]).trim()).toBe("attached");
+    git(linked, ["switch", "--detach", parent]);
     await check(["switch", "-c", "implicit"], "free");
   }),
 );
