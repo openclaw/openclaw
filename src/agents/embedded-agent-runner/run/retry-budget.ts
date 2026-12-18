@@ -29,8 +29,11 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
   }
 }
 
-export type ProviderRetryState = {
+export type RunModelWorkState = {
   hasModelWork: boolean;
+};
+
+export type ProviderRetryState = RunModelWorkState & {
   transientRetryCount: number;
   outputLimitRetryCount: number;
   rateLimitSeen: boolean;

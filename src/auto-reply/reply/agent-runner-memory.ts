@@ -390,6 +390,7 @@ export async function runMemoryFlushIfNeeded(
           onRetryWait: deferredLifecycle.beginRetryWait,
           assistantErrorTranscript: runOptions.assistantErrorTranscript,
           authProfileFailurePolicy: runOptions.authProfileFailurePolicy,
+          modelWorkState: runOptions.modelWorkState,
           contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
           onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
         });

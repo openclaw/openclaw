@@ -408,6 +408,7 @@ export function createCronPromptExecutor(
             fastModeAutoProgressState,
             isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
             modelRoutingProvenance: runOptions.modelRoutingProvenance,
+            modelWorkState: runOptions.modelWorkState,
             contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
             onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
             userTurnTranscriptRecorder,

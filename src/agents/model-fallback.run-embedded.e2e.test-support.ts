@@ -98,6 +98,7 @@ export async function createEmbeddedFallbackEntryRunner() {
             model,
             modelRoutingProvenance: attemptOptions.modelRoutingProvenance,
             isFinalFallbackAttempt: attemptOptions.isFinalFallbackAttempt,
+            modelWorkState: attemptOptions.modelWorkState,
             contextEngineLogicalTurnLease: attemptOptions.contextEngineLogicalTurnLease,
             onContextEngineTurnCandidate: attemptOptions.onContextEngineTurnCandidate,
           });

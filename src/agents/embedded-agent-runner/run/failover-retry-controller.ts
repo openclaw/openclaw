@@ -136,6 +136,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
   let attemptedAuth: ReturnType<PreparedRuntime["getApiKeyInfo"]> = null;
   let rateLimitProfileRotations = 0;
   const retries = input.retryState ?? createProviderRetryState();
+  const modelWorkState = params.modelWorkState ?? retries;
   const hasFallback = fallbackConfigured && params.isFinalFallbackAttempt !== true;
   if (!hasFallback) {
     retries.sharedTpmFallback = false;
@@ -288,7 +289,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       providerRequestTimeoutExplicit = attempt.providerRequestTimeoutExplicit === true;
       rateLimitRetriesExhausted = undefined;
       connectionFailureFallback = false;
-      retries.hasModelWork ||= Boolean(
+      modelWorkState.hasModelWork ||= Boolean(
         attempt.hasSuccessfulModelResponse ||
         attempt.assistantTexts?.length ||
         attempt.toolMetas?.length ||
@@ -454,7 +455,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
         params.isFinalFallbackAttempt === false &&
         retry.failoverEligible === true &&
         retry.connectionFailureReplaySafe === true &&
-        !retries.hasModelWork &&
+        !modelWorkState.hasModelWork &&
         retry.reason === "timeout" &&
         isConnectionFailureCode(retry.code) &&
         params.retryConnectionErrors === undefined &&

@@ -6,6 +6,7 @@ import type {
 } from "./embedded-agent-runner/run/types.js";
 import { resetFallbackSkipCacheForTest } from "./fallback-skip-cache.test-support.js";
 import { AgentHarnessModelRequestPolicyError } from "./harness/errors.js";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import type { ModelFallbackStepFields } from "./model-fallback-observation.js";
 import { createFallbackE2eMocks } from "./model-fallback.e2e.test-support.js";
 import { createModelFallbackAttemptMocks } from "./model-fallback.run-embedded.attempts.test-support.js";
@@ -190,6 +191,91 @@ it.each(["persistent", "brief"] as const)(
     });
   },
 );
+
+it("preserves recovery across fallback candidates after replay-safe work and resets next turn", async () => {
+  await withModelFallbackWorkspace(async (workspace) => {
+    const cfg = makeModelFallbackConfig();
+    cfg.agents!.defaults!.model = {
+      primary: "openai/mock-1",
+      fallbacks: ["groq/mock-2", "groq/mock-3"],
+    };
+    cfg.auth = { order: { openai: ["openai:p1"] } };
+    cfg.models!.providers!.groq!.models.push(
+      modelDefinition("mock-3", {
+        name: "Mock 3",
+        reasoning: false,
+        contextWindow: 16_000,
+        maxTokens: 2048,
+      }),
+    );
+    await writeFallbackMultiProfileAuthStore(workspace.agentDir);
+    let priorWork = true;
+    let backupRequests = 0;
+    runEmbeddedAttemptMock.mockImplementation(async ({ provider, modelId }) => {
+      const primary = provider === "openai";
+      const backup = modelId === "mock-2";
+      if (backup) {
+        backupRequests += 1;
+      }
+      const failed = primary || (backup && backupRequests < 4);
+      const text = backup ? "Backup recovered" : "Last fallback answered";
+      return makeEmbeddedRunnerAttempt({
+        ...(primary ? { providerRetryMaxRetries: 0 } : {}),
+        toolMetas: primary && priorWork ? [{ toolName: "read", replaySafe: true }] : [],
+        lastAssistant: buildEmbeddedRunnerAssistant({
+          provider,
+          model: modelId,
+          stopReason: failed ? "error" : "stop",
+          content: failed ? [] : [{ type: "text", text }],
+          ...(primary
+            ? { errorMessage: "503 service unavailable" }
+            : failed
+              ? {
+                  errorMessage: "Connection error.",
+                  errorCode: "ECONNREFUSED",
+                  diagnostics: [
+                    {
+                      type: "provider_transport_failure",
+                      timestamp: Date.now(),
+                      error: { message: "connect ECONNREFUSED" },
+                      details: { eventsEmitted: false, phase: "before_message_stream_start" },
+                    },
+                  ],
+                }
+              : {}),
+        }),
+        assistantTexts: failed ? [] : [text],
+      });
+    });
+    const first = await runEntryGuard(workspace, "cross-candidate-work", {
+      config: cfg,
+      timeoutMs: 60_000,
+    });
+    expect(runEmbeddedAttemptMock.mock.calls.map(([p]) => [p.provider, p.modelId])).toEqual([
+      ["openai", "mock-1"],
+      ["groq", "mock-2"],
+      ["groq", "mock-2"],
+      ["groq", "mock-2"],
+      ["groq", "mock-2"],
+    ]);
+    expect(first.result.payloads?.[0]?.text).toBe("Backup recovered");
+    priorWork = false;
+    backupRequests = 0;
+    runEmbeddedAttemptMock.mockClear();
+    const next = await runEntryGuard(workspace, "cross-candidate-work", {
+      config: cfg,
+      timeoutMs: 60_000,
+    });
+    expect(runEmbeddedAttemptMock.mock.calls.map(([p]) => [p.provider, p.modelId])).toEqual([
+      ["openai", "mock-1"],
+      ["groq", "mock-2"],
+      ["groq", "mock-2"],
+      ["groq", "mock-2"],
+      ["groq", "mock-3"],
+    ]);
+    expect(next.result.payloads?.[0]?.text).toBe("Last fallback answered");
+  });
+});
 
 const { mockPrimaryFailureThenFallbackSuccess, mockPrimaryErrorThenFallbackSuccess } =
   createModelFallbackAttemptMocks(runEmbeddedAttemptMock);
