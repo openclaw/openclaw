@@ -46,16 +46,16 @@ in an explicit `openclaw doctor` run, explicit verification, backups, and copies
 One exception: Doctor repair, including the pass inside an update, checks a store
 already recorded as damaged before it clears the quarantine.
 
-| When                                                     | Check                                                                                                                                                                                  |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Agent startup with a current schema                      | SQLite WAL recovery, schema and ownership checks, and bounded header checks. No integrity or foreign-key scan.                                                                         |
-| Startup that needs a schema or index repair              | Schema validation and repair. No integrity or quick check.                                                                                                                             |
-| Ordinary open or reopen of a current schema              | Bounded admission. Full verification is recorded as `deferred` / `pending`; nothing schedules it.                                                                                      |
-| Another live process already admitted the same file      | On Linux, macOS, and Windows, reuse that admission when PID, start time, and lease provenance (host, boot, platform, build, inode) match. Schema checks still run.                     |
-| Automatic and update migrations                          | Targeted checks only, no whole-file scan.                                                                                                                                              |
-| Explicit `openclaw doctor` before a migration or repair  | Whole-database quick check, full check of affected tables, and foreign-key, schema, and index checks. An agent schema version step checks only the schema catalog and declared tables. |
-| `openclaw doctor --fix --full-integrity-check`           | Full integrity checks of every table and index during migration.                                                                                                                       |
-| Explicit verification, Doctor recovery, and compaction   | Full checks before the database is accepted or rewritten.                                                                                                                              |
+| When                                                    | Check                                                                                                                                                                                  |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Agent startup with a current schema                     | SQLite WAL recovery, schema and ownership checks, and bounded header checks. No integrity or foreign-key scan.                                                                         |
+| Startup that needs a schema or index repair             | Schema validation and repair. No integrity or quick check.                                                                                                                             |
+| Ordinary open or reopen of a current schema             | Bounded admission. Full verification is recorded as `deferred` / `pending`; nothing schedules it.                                                                                      |
+| Another live process already admitted the same file     | On Linux, macOS, and Windows, reuse that admission when PID, start time, and lease provenance (host, boot, platform, build, inode) match. Schema checks still run.                     |
+| Automatic and update migrations                         | Targeted checks only, no whole-file scan.                                                                                                                                              |
+| Explicit `openclaw doctor` before a migration or repair | Whole-database quick check, full check of affected tables, and foreign-key, schema, and index checks. An agent schema version step checks only the schema catalog and declared tables. |
+| `openclaw doctor --fix --full-integrity-check`          | Full integrity checks of every table and index during migration.                                                                                                                       |
+| Explicit verification, Doctor recovery, and compaction  | Full checks before the database is accepted or rewritten.                                                                                                                              |
 
 Bounded admission is not a full integrity verdict. Damaged pages that no request
 has read can exist while the Gateway runs. Recorded corruption never receives
