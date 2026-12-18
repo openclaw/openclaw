@@ -96,7 +96,7 @@ async function patchModel(
       [
         [
           "sessions.patch",
-          "write",
+          "dynamic",
           "sessions",
           expectDefined(sessionMutationHandlers["sessions.patch"], "patch handler"),
         ],
@@ -105,7 +105,7 @@ async function patchModel(
     ),
     createSessionMutationTestContext(cfg),
   );
-  context.loadGatewayModelCatalogSnapshot = async ({ agentId }) => ({
+  context.loadGatewayModelCatalogSnapshot = async ({ agentId = "main" } = {}) => ({
     agentId,
     agentDir: state.agentDir(agentId),
     workspaceDir: state.workspaceDir,
@@ -122,7 +122,7 @@ async function patchModel(
   );
 }
 
-it.each([false, true])(
+it.for([false, true])(
   "uses current child provenance after accounting refreshes a waiting host continuation (explicit same-model assignment=%s)",
   (assigned, { onTestFinished, signal }) =>
     runEventFixture("child-fallback-accounting", onTestFinished, async (state) => {
