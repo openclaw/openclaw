@@ -36,9 +36,11 @@ enum ChatSideChat {
 @MainActor
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
+    let key: String
     let model: OpenClawChatViewModel
 
     init(key: String, appModel: NodeAppModel) {
+        self.key = key
         let store = appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
         self.model = OpenClawChatViewModel(
@@ -74,6 +76,7 @@ struct ChatSideChatSheet: View {
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
+                sideChatKey: self.visit.key,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
                 showsAssistantAvatars: false,

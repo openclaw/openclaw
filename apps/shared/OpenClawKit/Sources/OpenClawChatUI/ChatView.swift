@@ -84,6 +84,7 @@ public struct OpenClawChatView: View {
     #endif
     private let showsSessionSwitcher: Bool
     private let loadsOnAppear: Bool
+    private let sideChatKey: String?
     private let drawsBackground: Bool
     private let style: Style
     private let markdownVariant: ChatMarkdownVariant
@@ -124,6 +125,7 @@ public struct OpenClawChatView: View {
         viewModel: OpenClawChatViewModel,
         resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)? = nil,
         loadsOnAppear: Bool = true,
+        sideChatKey: String? = nil,
         drawsBackground: Bool = true,
         showsSessionSwitcher: Bool = false,
         style: Style = .standard,
@@ -156,6 +158,7 @@ public struct OpenClawChatView: View {
         self.viewModel = viewModel
         self.resolveComposerModel = resolveComposerModel
         self.loadsOnAppear = loadsOnAppear
+        self.sideChatKey = sideChatKey
         self.drawsBackground = drawsBackground
         self.showsSessionSwitcher = showsSessionSwitcher
         self.style = style
@@ -1516,7 +1519,8 @@ extension OpenClawChatView {
 
     #if os(iOS)
     private var hasSideContext: Bool {
-        self.viewModel.activeSessionEntry()?.createdSurface == "side-chat" &&
+        (self.sideChatKey == self.viewModel.sessionKey ||
+            self.viewModel.activeSessionEntry()?.createdSurface == "side-chat") &&
             self.readerPresentationMessages.contains(where: \.isInheritedContext)
     }
 
