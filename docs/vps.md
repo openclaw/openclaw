@@ -26,6 +26,7 @@ tuning that applies everywhere.
   <Card title="Hostinger" href="/install/hostinger">VPS with one-click setup</Card>
   <Card title="Northflank" href="/install/northflank">One-click, browser setup</Card>
   <Card title="Oracle Cloud" href="/install/oracle">Always Free ARM tier</Card>
+  <Card title="PC Place" href="/install/pc-place">Always-on VM with a desktop to watch the browser</Card>
   <Card title="Railway" href="/install/railway">One-click, browser setup</Card>
   <Card title="Render" href="/install/render">Managed web service</Card>
   <Card title="Raspberry Pi" href="/install/raspberry-pi">ARM self-hosted</Card>
