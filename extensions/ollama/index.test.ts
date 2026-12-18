@@ -1169,6 +1169,31 @@ describe("ollama plugin", () => {
     },
   );
 
+  it("uses an exact tag ahead of an earlier latest alias", async () => {
+    const provider = registerProvider();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 70_000_000_000 },
+      { ...buildOllamaModelDefinition("local"), parameterCount: 8_000_000_000 },
+    ]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toMatchObject({
+      id: "local",
+      parameterCount: 8_000_000_000,
+    });
+    expect(showMock).not.toHaveBeenCalled();
+  });
+
+  it("does not use a latest alias as evidence that the requested ID supports chat", async () => {
+    const provider = registerProvider();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 8_000_000_000 },
+    ]);
+    mockShow(["embedding"]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toBeUndefined();
+    expect(showMock).toHaveBeenCalledOnce();
+  });
+
   it("retains a requested model's declared size when show has no other metadata", async () => {
     const provider = registerProvider();
     vi.stubEnv("OLLAMA_API_KEY", "ollama-local");

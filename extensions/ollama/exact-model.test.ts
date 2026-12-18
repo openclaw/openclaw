@@ -69,3 +69,62 @@ it.each(["catalog", "runtime"] as const)(
     );
   },
 );
+
+it.each([
+  ["custom-4b", "custom-4b:latest", undefined, 70_000_000_000],
+  ["custom-4b:latest", "custom-4b", undefined, 70_000_000_000],
+  ["custom-4b", "custom-4b:latest", 6_000_000_000, 6_000_000_000],
+  ["custom-4b:other", "custom-4b:latest", undefined, undefined],
+  ["custom-4b", "custom-4b:other", undefined, undefined],
+] as const)(
+  "keeps the requested ID %s and resolves size against %s (show count %s)",
+  async (requested, listed, reported, expected) => {
+    const provider = expectDefined(
+      capturePluginRegistration(plugin).providers.find((p) => p.id === "ollama"),
+      "Ollama provider",
+    );
+    const shown: string[] = [];
+    await withServer(
+      (req, res) => {
+        res.setHeader("Content-Type", "application/json");
+        if (req.url === "/api/tags") {
+          res.end(
+            JSON.stringify({ models: [{ name: listed, details: { parameter_size: "70B" } }] }),
+          );
+          return;
+        }
+        if (req.url !== "/api/show") {
+          res.writeHead(404).end();
+          return;
+        }
+        let body = "";
+        req.setEncoding("utf8");
+        req.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        req.on("end", () => {
+          const { model }: { model: string } = JSON.parse(body);
+          shown.push(model);
+          res.end(
+            JSON.stringify({
+              capabilities: ["completion"],
+              model_info: {
+                "model.context_length": 8192,
+                "general.parameter_count": model === requested ? reported : undefined,
+              },
+            }),
+          );
+        });
+      },
+      async (baseUrl) => {
+        const config = {
+          models: { providers: { ollama: { baseUrl, apiKey: "ollama-local", models: [] } } },
+        };
+        const model = await provider.prepareDynamicModel?.(dynamicContext(requested, config));
+        expect(shown).toContain(requested);
+        expect(model).toMatchObject({ id: requested, baseUrl, contextWindow: 8192 });
+        expect(model?.parameterCount).toBe(expected);
+      },
+    );
+  },
+);
