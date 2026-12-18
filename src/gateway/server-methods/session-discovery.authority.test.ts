@@ -27,9 +27,8 @@ const { discovery } = vi.hoisted(() => ({ discovery: vi.fn(async () => {}) }));
 vi.mock("../../agents/exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
 }));
-vi.mock("../../skills/discovery/chat-commands.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../skills/discovery/chat-commands.js")>()),
-  prepareSkillCommandsForWorkspace: vi.fn(async () => {
+vi.mock("../../skills/discovery/chat-commands.js", () => ({
+  prepareSkillCommandsForAgents: vi.fn(async () => {
     await discovery();
     return [];
   }),

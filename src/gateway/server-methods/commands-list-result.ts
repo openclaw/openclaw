@@ -16,7 +16,6 @@ import {
   COMMAND_LIST_MAX_ITEMS,
   COMMAND_NAME_MAX_LENGTH,
 } from "../../../packages/gateway-protocol/src/schema/commands.js";
-import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   listChatCommandsForConfig,
   supportsNativeProvider,
@@ -29,14 +28,11 @@ import {
   getPluginCommandEntrySpecsFromRegistrations,
 } from "../../plugins/command-specs.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
-import {
-  prepareSkillCommandsForAgents,
-  prepareSkillCommandsForWorkspace,
-} from "../../skills/discovery/chat-commands.js";
+import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 
 export async function buildCommandsListResult(params: {
-  sessionEntry?: Parameters<typeof prepareSkillCommandsForWorkspace>[0]["sessionEntry"];
+  sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
   sessionKey?: string;
   cfg: OpenClawConfig;
   agentId: string;
@@ -50,22 +46,13 @@ export async function buildCommandsListResult(params: {
   const nameSurface = scopeFilter === "text" ? "text" : "native";
   const provider = normalizeOptionalLowercaseString(params.provider);
 
-  const skillCommands = params.sessionEntry
-    ? await prepareSkillCommandsForWorkspace({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
-        sessionEntry: params.sessionEntry,
-        sessionKey: params.sessionKey,
-        ...params.projectSkillRoot,
-      })
-    : await prepareSkillCommandsForAgents({
-        cfg: params.cfg,
-        agentIds: [params.agentId],
-        sessionEntry: params.sessionEntry,
-        sessionKey: params.sessionKey,
-        ...params.projectSkillRoot,
-      });
+  const skillCommands = await prepareSkillCommandsForAgents({
+    cfg: params.cfg,
+    agentIds: [params.agentId],
+    sessionEntry: params.sessionEntry,
+    sessionKey: params.sessionKey,
+    ...params.projectSkillRoot,
+  });
   const chatCommands = listChatCommandsForConfig(params.cfg, { skillCommands });
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
 

@@ -164,9 +164,15 @@ describe("new-session composer keyboard submission", () => {
     typeDraft(getComposerTextarea(composer), "/guide_f");
     expect(request).toHaveBeenCalledOnce();
 
-    request.mockResolvedValue({ commands: [skillEntry("guide_next")] } satisfies CommandsListResult);
+    const next = createDeferred<CommandsListResult>();
+    request.mockResolvedValue({
+      commands: [skillEntry("guide_next")],
+    } satisfies CommandsListResult);
+    request.mockReturnValueOnce(next.promise);
     rerenderForDraftRoute("draft:two", "/guide");
     typeDraft(getComposerTextarea(composer), "/guide");
+    expect(menu()).not.toContain("/guide_first");
+    next.resolve({ commands: [skillEntry("guide_next")] });
     await waitForSolid(() => expect(menu()).toContain("/guide_next"));
     expect(menu()).not.toContain("/guide_first");
     expect(request).toHaveBeenCalledTimes(2);

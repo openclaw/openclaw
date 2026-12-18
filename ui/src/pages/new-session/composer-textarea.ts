@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { buildFallbackSlashCommands, replaceSlashCommands } from "../../lib/chat/commands.ts";
 import type { HumanMentionInput } from "../../lib/chat/human-mentions.ts";
 import {
   invalidateSessionSlashCommands,
@@ -72,6 +73,9 @@ export function createNewSessionComposerTextarea() {
       skillCommandAgentId = scope.agentId.trim();
       skillCommandDraftOwnerKey = scope.draftOwnerKey;
       skillCommandProjectId = scope.commandProjectId?.trim() ?? "";
+      if (client) {
+        replaceSlashCommands(buildFallbackSlashCommands());
+      }
       control.emojiMenu.close();
       control.skillMenu.reset();
       control.slashMenu.dispose();
