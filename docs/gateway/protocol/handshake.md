@@ -316,6 +316,9 @@ infer support from the protocol version or method list. Examples:
 Declare optional capabilities in `connect.params.caps`. Older Gateways ignore
 unsupported capability declarations.
 
+Offer `long-operation-receipts-v1` only if the client waits for the final response
+after a [long-operation receipt](/gateway/protocol/transport#long-operation-receipts).
+
 | Capability                 | Effect                                                                                                                                                                                 |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `hello-health-on-demand`   | Sends `snapshot.health: {}` instead of cached health; required snapshot fields, version counters, health RPCs, and events remain.                                                      |
