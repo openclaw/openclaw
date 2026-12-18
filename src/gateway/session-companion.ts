@@ -1,14 +1,11 @@
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/schema/sessions.js";
 import { resolveSessionAgentId } from "../agents/agent-scope.js";
-import { resolveSimpleCompletionSelectionForAgent } from "../agents/simple-completion-selection.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
-import {
-  createSessionCompanionAskRuntime,
-  type SessionCompanionAskDeps,
-} from "./session-companion-ask.js";
-import { resolveSessionCompanionRoute } from "./session-companion-policy.js";
+import { createSessionCompanionAskRuntime } from "./session-companion-ask.js";
 import {
   sessionCompanionScopePrefix,
   sessionCompanionThreadKey,
@@ -27,56 +24,49 @@ export type SessionCompanionService = {
   dispose: () => void;
 };
 
-type SessionCompanionDeps = SessionCompanionAskDeps & {
-  scheduler: GatewayScheduler;
-};
-
 const SESSION_COMPANION_IDLE_TTL_MS = 2 * 60 * 60_000;
 const SESSION_COMPANION_SWEEP_INTERVAL_MS = 10 * 60_000;
 
-export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompanionService {
+export function createSessionCompanion(deps: {
+  getConfig: () => OpenClawConfig;
+  scheduler: GatewayScheduler;
+}): SessionCompanionService {
   const { scheduler } = deps;
   const threads = new Map<string, SessionCompanionThread>();
-  let disposed = false;
   const askRuntime = createSessionCompanionAskRuntime({
-    ...deps,
+    getConfig: deps.getConfig,
     now: () => scheduler.now(),
     threads,
-    isDisposed: () => disposed,
   });
 
-  const resetThread = (key: string, cancellation: "backing-session-revoked" | "explicit-reset") => {
-    askRuntime.cancel(key, cancellation);
-    threads.delete(key);
-  };
   const revokeSession = (
     sessionKey: string,
     agentId: string,
     matches: (thread: SessionCompanionThread | undefined) => boolean = () => true,
   ) => {
     const prefix = sessionCompanionScopePrefix(sessionKey, agentId);
-    const keys = new Set([...threads.keys(), ...askRuntime.activeKeys()]);
-    for (const key of keys) {
+    for (const key of new Set([...threads.keys(), ...askRuntime.activeKeys()])) {
       if (key.startsWith(prefix) && matches(threads.get(key))) {
-        resetThread(key, "backing-session-revoked");
-      }
-    }
-  };
-
-  const sweep = () => {
-    const cutoff = scheduler.now() - SESSION_COMPANION_IDLE_TTL_MS;
-    for (const [key, thread] of threads) {
-      if (!thread.busy && thread.lastUsedAt <= cutoff) {
+        askRuntime.cancel(key, "revoked");
         threads.delete(key);
       }
     }
   };
+
   const sweepJob = scheduler.schedule({
     id: "session-companion-sweep",
     atMs: scheduler.now() + SESSION_COMPANION_SWEEP_INTERVAL_MS,
     everyMs: SESSION_COMPANION_SWEEP_INTERVAL_MS,
     phase: "maintenance",
-    run: sweep,
+    run: () => {
+      const cutoff = scheduler.now() - SESSION_COMPANION_IDLE_TTL_MS;
+      const running = new Set(askRuntime.activeKeys());
+      for (const [key, thread] of threads) {
+        if (!running.has(key) && thread.lastUsedAt <= cutoff) {
+          threads.delete(key);
+        }
+      }
+    },
   });
   const unsubscribeReset = onGatewaySessionReset((sessionKey, suppliedAgentId) => {
     let agentId = suppliedAgentId;
@@ -96,27 +86,21 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
       revokeSession(
         sessionKey,
         mutation.agentId,
-        (thread) => thread?.context.sessionId === previousSessionId,
+        (thread) => thread?.sessionId === previousSessionId,
       );
     }
   });
-
-  const resolveDefaultModel = (agentId: string, entry?: SessionEntry) => {
-    const cfg = deps.getConfig();
-    const { modelRef } = resolveSessionCompanionRoute(cfg, agentId, entry);
-    const selection = modelRef
-      ? resolveSimpleCompletionSelectionForAgent({ cfg, agentId, modelRef })
-      : null;
-    return selection ? { defaultModel: `${selection.provider}/${selection.modelId}` } : {};
-  };
 
   return {
     ask: askRuntime.ask,
     state(target) {
       const agentId = target.agentId.trim();
-      const key = sessionCompanionThreadKey(target.sessionKey.trim(), agentId, target.ownerId);
-      const thread = threads.get(key);
-      const defaults = resolveDefaultModel(agentId, target.entry);
+      const thread = threads.get(
+        sessionCompanionThreadKey(target.sessionKey.trim(), agentId, target.ownerId),
+      );
+      const model = resolveSessionModelRef(deps.getConfig(), target.entry, agentId);
+      const defaults = model ? { defaultModel: `${model.provider}/${model.model}` } : {};
+      // Reset and delete clear the thread; the next ask restarts it if the session was replaced.
       if (!thread) {
         return { exchanges: [], ...defaults };
       }
@@ -134,12 +118,12 @@ export function createSessionCompanion(deps: SessionCompanionDeps): SessionCompa
         if (target.cancelAskId) {
           return askRuntime.cancel(key, "stopped", target.cancelAskId);
         }
-        resetThread(key, "explicit-reset");
+        askRuntime.cancel(key, "explicit-reset");
+        threads.delete(key);
       }
       return true;
     },
     dispose() {
-      disposed = true;
       sweepJob.cancel();
       unsubscribeReset();
       unsubscribeIdentity();

@@ -24,6 +24,7 @@ import {
   buildSessionListParams,
   DEFAULT_SESSION_LIST_QUERY,
   normalizeManagedSessionListQuery,
+  supportsWorkerKeyFilter,
   type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
@@ -107,20 +108,12 @@ export function canApplySessionListSnapshot(
     !parsed ||
     options.archivedFilter === "snoozed" ||
     !isPrimarySessionListQuery({
-      ...options,
-      archivedFilter: "active",
-      excludeSubagents: false,
-      includeDerivedTitles: true,
-      includeLastMessage: true,
-      includeGlobal: true,
-      includeUnknown: true,
-      hasBoard: undefined,
-      boardFace: undefined,
-      spawnedBy: undefined,
-      subagentView: undefined,
-      includeOwnerSessionCounts: false,
-      involvingMe: false,
-      ownerId: undefined,
+      backgroundOnly: options.backgroundOnly,
+      configuredAgentsOnly: options.configuredAgentsOnly,
+      activeMinutes: options.activeMinutes,
+      group: options.group,
+      search: options.search,
+      excludeDock: options.excludeDock,
       excludeCron: countsOnly ? false : options.excludeCron,
       excludeSystem: countsOnly ? false : options.excludeSystem,
     })
@@ -217,7 +210,9 @@ export function canApplySessionListSnapshot(
     if (!existing && matchesSidebarDestination(options, source.sidebarParentKey)) {
       return false;
     }
-    const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
+    const subagentExcluded =
+      (options.excludeSubagents === true || options.excludeSubagentKeys === true) &&
+      isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
@@ -672,7 +667,7 @@ export function sessionListsNeedingEventRefresh(
   matches: ReturnType<typeof sessionListEventMatcher>,
   observedRow: SessionListRowLookup,
   connectionEpoch: number | null,
-  viewerProfileId?: string,
+  gateway: SessionGateway["snapshot"],
 ): Set<ManagedSessionList> {
   const invalidated = new Set<ManagedSessionList>();
   for (const entry of lists) {
@@ -684,10 +679,10 @@ export function sessionListsNeedingEventRefresh(
         !canApplySessionListSnapshot(
           entry.snapshot.result,
           payload,
-          entry.scope,
+          negotiatedSessionList(entry.scope, gateway),
           "updatedAt",
           observedRow,
-          viewerProfileId,
+          gateway.selfUser?.id,
         ))
     ) {
       invalidated.add(entry);
@@ -732,6 +727,21 @@ export function sessionListReadNeedsEventRefresh(
   );
 }
 
+export function negotiatedSessionList<
+  T extends { excludeSubagentKeys?: boolean; excludeCronKeys?: boolean },
+>(options: T, gateway: SessionGateway["snapshot"]) {
+  if (
+    (options.excludeSubagentKeys === undefined && options.excludeCronKeys === undefined) ||
+    supportsWorkerKeyFilter(gateway)
+  ) {
+    return options;
+  }
+  const copy = { ...options };
+  delete copy.excludeSubagentKeys;
+  delete copy.excludeCronKeys;
+  return copy;
+}
+
 export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   if (
     options.backgroundOnly ||
@@ -755,7 +765,9 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     query.involvingMe !== true &&
     query.includeOwnerSessionCounts !== true &&
     query.excludeSubagents !== true &&
+    query.excludeSubagentKeys !== true &&
     query.excludeCron !== true &&
+    query.excludeCronKeys !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&
     query.includeGlobal === true &&

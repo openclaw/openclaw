@@ -1,9 +1,22 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import module, { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveConfiguredModulesDir } from "./tsx-cli-shim.mjs";
+
+const sharedPrefix = "shared-pr-tooling-";
+// Present only in installs this resolver published; its mtime records the last use.
+const sharedMarker = ".openclaw-shared-tooling";
 
 function isWithin(root, target) {
   const rel = relative(root, target);
@@ -114,35 +127,39 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     }
     root = resolve(canonical, requested || ".");
     root = realpathSync(root);
-    if (requested) {
-      const inside = git(root, ["rev-parse", "--is-inside-work-tree"]);
-      const top = git(root, ["rev-parse", "--show-toplevel"]);
+    // A donor supplies executable packages, so it must be a full checkout of this repository.
+    const qualify = (donor) => {
+      const inside = git(donor, ["rev-parse", "--is-inside-work-tree"]);
+      const top = git(donor, ["rev-parse", "--show-toplevel"]);
       if (
         inside.status !== 0 ||
         inside.stdout.trim() !== "true" ||
         top.status !== 0 ||
-        realpathSync(top.stdout.trim()) !== root
+        realpathSync(top.stdout.trim()) !== donor
       ) {
         throw new Error("Not a repository top level.");
       }
-      const sparse = git(root, ["config", "--bool", "--get", "core.sparseCheckout"]);
+      const sparse = git(donor, ["config", "--bool", "--get", "core.sparseCheckout"]);
       if (sparse.status !== 0 && sparse.status !== 1) {
         throw new Error("Cannot read core.sparseCheckout.");
       }
       if (sparse.stdout.trim() === "true") {
         throw new Error("Sparse checkout.");
       }
-      const origin = git(root, ["remote", "get-url", "origin"]);
+      const origin = git(donor, ["remote", "get-url", "origin"]);
       const checkoutOrigin = git(checkout, ["remote", "get-url", "origin"]);
       if (origin.status !== 0 || checkoutOrigin.status !== 0) {
         throw new Error("Cannot identify origin repository.");
       }
       if (
-        repository(origin.stdout.trim(), root) !==
+        repository(origin.stdout.trim(), donor) !==
         repository(checkoutOrigin.stdout.trim(), checkout)
       ) {
         throw new Error("Different repository.");
       }
+    };
+    if (requested) {
+      qualify(root);
     }
     const lockPath = join(checkout, "pnpm-lock.yaml");
     if (
@@ -154,12 +171,12 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         "./pnpm-lockfile-documents.mjs",
       );
       const lock = readFileSync(lockPath, "utf8");
+      const dependencies = pnpmLockfileDocuments(lock).dependencies;
       const matches = (directory) => {
         const installed = join(directory, "node_modules/.pnpm/lock.yaml");
         return (
           statSync(installed, { throwIfNoEntry: false })?.isFile() &&
-          pnpmLockfileDocuments(readFileSync(installed, "utf8")).dependencies ===
-            pnpmLockfileDocuments(lock).dependencies
+          pnpmLockfileDocuments(readFileSync(installed, "utf8")).dependencies === dependencies
         );
       };
       if (!matches(root)) {
@@ -169,26 +186,81 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         if (base.status !== 0 || sourceLock.status !== 0 || sourceLock.stdout !== lock) {
           throw new Error("Changed lockfile requires an independently installed checkout.");
         }
-        const replacement = mkdtempSync(join(dirname(canonical), "shared-pr-tooling-"));
-        const created = git(
-          canonical,
-          ["worktree", "add", "--detach", replacement, revision],
-          120_000,
+        // One shared install per dependency set: checkouts on different main bases reuse
+        // each other's install instead of creating a new full install on every switch.
+        const parent = dirname(canonical);
+        const keyed = join(
+          parent,
+          // Keyed by checkout too, so another clone in the same parent never adopts this one's install.
+          `${sharedPrefix}${createHash("sha256").update(`${canonical}\0${dependencies}`).digest("hex").slice(0, 16)}`,
         );
-        if (created.status !== 0) {
-          throw new Error(`Cannot prepare shared tooling at ${replacement}: ${created.stderr}`);
+        // Published by this resolver for this checkout: a real (non-symlinked) worktree of the
+        // same repository database, carrying the marker written only after a verified install.
+        const commonDir = realpathSync(common.stdout.trim());
+        const owned = (directory) => {
+          if (
+            !statSync(join(directory, sharedMarker), { throwIfNoEntry: false }) ||
+            realpathSync(directory) !== directory
+          ) {
+            return false;
+          }
+          const shared = git(directory, [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-common-dir",
+          ]);
+          return shared.status === 0 && realpathSync(shared.stdout.trim()) === commonDir;
+        };
+        const published = () => {
+          if (!matches(keyed) || !owned(keyed)) {
+            return false;
+          }
+          qualify(keyed);
+          return true;
+        };
+        if (!published()) {
+          // Install beside the published path so a concurrent launch never sees a partial tree.
+          const staging = mkdtempSync(join(parent, `${sharedPrefix}staging-`));
+          const remove = (directory) =>
+            git(canonical, ["worktree", "remove", "--force", directory], 600_000);
+          const created = git(
+            canonical,
+            ["worktree", "add", "--detach", staging, revision],
+            120_000,
+          );
+          if (created.status !== 0) {
+            remove(staging);
+            throw new Error(`Cannot prepare shared tooling at ${staging}: ${created.stderr}`);
+          }
+          console.error(`[${consumer}] installing matching shared tooling at ${keyed}`);
+          const installed = spawnSync(
+            "pnpm",
+            ["install", "--frozen-lockfile", "--prefer-offline"],
+            { cwd: staging, env: gitEnv, stdio: ["ignore", 2, 2], timeout: 600_000 },
+          );
+          if (installed.status !== 0 || !matches(staging)) {
+            remove(staging);
+            throw new Error("Shared tooling installation failed.");
+          }
+          writeFileSync(join(staging, sharedMarker), "");
+          // rename() refuses an occupied destination, unlike `git worktree move`, which nests.
+          try {
+            renameSync(staging, keyed);
+          } catch {
+            remove(staging);
+            // A concurrent launch may have published this dependency set first; use theirs.
+            if (!published()) {
+              throw new Error(
+                `Shared tooling at ${keyed} is unusable. Remove it with git worktree remove --force ${keyed}.`,
+              );
+            }
+          }
+          const repaired = git(canonical, ["worktree", "repair", keyed], 60_000);
+          if (repaired.status !== 0) {
+            throw new Error(`Cannot register shared tooling at ${keyed}: ${repaired.stderr}`);
+          }
         }
-        console.error(`[${consumer}] installing matching shared tooling at ${replacement}`);
-        const installed = spawnSync("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], {
-          cwd: replacement,
-          env: gitEnv,
-          stdio: ["ignore", 2, 2],
-          timeout: 600_000,
-        });
-        if (installed.status !== 0 || !matches(replacement)) {
-          throw new Error(`Shared tooling installation failed; retained at ${replacement}.`);
-        }
-        root = replacement;
+        root = keyed;
         if (!process.env.OPENCLAW_PR_TOOLING_ROOT) {
           const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
           if (selected.status !== 0) {
@@ -201,6 +273,11 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     }
     if (!statSync(join(root, "node_modules"), { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error("Missing node_modules.");
+    }
+    if (statSync(join(root, sharedMarker), { throwIfNoEntry: false })) {
+      // Records last use so operators can retire unused installs (see pr-tooling docs).
+      const now = new Date();
+      utimesSync(join(root, sharedMarker), now, now);
     }
   } catch (error) {
     throw new Error(

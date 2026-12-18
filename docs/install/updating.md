@@ -476,7 +476,7 @@ previous release, not manual edits made to the new one.
 
 Update, Doctor, service lifecycle, migration, and plugin-loading changes must
 keep these invariants. Implementation details and rationale are
-[optional background](/install/updating/implementation-background), not required reading.
+[optional background](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md), not required reading.
 
 - **One update owner.** `src/update/` owns Git and global npm, pnpm, and Bun
   release updates; Gateway `update.run` and `openclaw update` use that owner.
@@ -612,24 +612,24 @@ keep these invariants. Implementation details and rationale are
 
 ### Release updates
 
-See [Release updates](/install/updating/implementation-background#release-updates) in the optional background.
+See [Release updates](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#release-updates) in the optional background.
 
 ### Uncovered database paths
 
-See [Uncovered database paths](/install/updating/implementation-background#uncovered-database-paths) in the optional background.
+See [Uncovered database paths](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#uncovered-database-paths) in the optional background.
 
 ### Proof for update changes
 
-See [Proof for update changes](/install/updating/implementation-background#proof-for-update-changes) in the optional background.
+See [Proof for update changes](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#proof-for-update-changes) in the optional background.
 
 ### Recorded contract notes
 
-See [Recorded contract notes](/install/updating/implementation-background#recorded-contract-notes) in the optional background.
+See [Recorded contract notes](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#recorded-contract-notes) in the optional background.
 
 ### Migration integrity checks
 
 For migration integrity coverage and the installed-updater boundary, see
-[migration integrity checks](/install/updating/implementation-background#migration-integrity-checks).
+[migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
 ## Retired tenant-container management
 

@@ -138,6 +138,19 @@ describe("passive native turn items", () => {
 });
 
 describe("Codex thread response validators", () => {
+  it("validates the optional dynamic tool isolation flag on thread start", () => {
+    const response = makeMinimalResponse();
+    expect(assertCodexThreadStartResponse(response)).toMatchObject(response);
+    for (const isolatedDynamicTools of [false, true]) {
+      expect(assertCodexThreadStartResponse({ ...response, isolatedDynamicTools })).toMatchObject({
+        isolatedDynamicTools,
+      });
+    }
+    expect(() =>
+      assertCodexThreadStartResponse({ ...response, isolatedDynamicTools: "false" }),
+    ).toThrow("Invalid Codex app-server");
+  });
+
   it.each([
     { label: "start", assertResponse: assertCodexThreadStartResponse },
     { label: "resume", assertResponse: assertCodexThreadResumeResponse },
