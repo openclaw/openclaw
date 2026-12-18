@@ -59,6 +59,7 @@ export function createFastModeUnsupportedModels(params: {
         },
       ));
   return {
+    live,
     ready: () =>
       load().then((readable) => {
         for (const modelId of unsaved) {

@@ -584,6 +584,12 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
   setLearnedFastModeUnsupported(fastModeUnsupported);
   api.registerProvider({
     ...buildAnthropicProvider(),
+    resolveFastModeSupport: (ctx) => {
+      if (fastModeUnsupported.live()) {
+        setLearnedFastModeUnsupported(fastModeUnsupported);
+      }
+      return resolveFastModeSupport(ctx);
+    },
     wrapStreamFn: (ctx) => {
       const loadStream = createLazyRuntimeSurface(loadStreamRuntime, (runtime) =>
         runtime.createAnthropicClaudeCodeIdentityWrapper(

@@ -139,3 +139,20 @@ it("does not let a warmed registration that retired take over from a live one", 
   await vi.waitFor(() => expect(stored).toEqual(["claude-fable-5-3"]));
   expect(warmed.warn).not.toHaveBeenCalled();
 });
+
+it("reads stored fast-mode answers through the live registration for a model list", async () => {
+  const live = register(["claude-opus-5-2"]);
+  const prepared = register([]);
+  prepared.retire();
+  const context = {
+    provider: "anthropic",
+    modelId: "claude-opus-5-2",
+    api: "anthropic-messages",
+    authMode: "api_key",
+    requestCapabilities: { endpointClass: "anthropic-public", allowsAnthropicServiceTier: true },
+  } as const;
+
+  live.provider.resolveFastModeSupport!(context);
+  await vi.waitFor(() => expect(live.provider.resolveFastModeSupport!(context)).toBe(false));
+  expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
+});
