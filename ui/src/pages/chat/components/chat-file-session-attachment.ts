@@ -161,11 +161,14 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
       sameIdentity(currentScope, readIdentity(props)) &&
       enabled();
     const reads = chat.attachmentReads ?? new ChatAttachmentReadLifecycle(() => {});
-    const entry = reads.beginAcquisition({
-      ...chat,
-      getAttachments: () => currentAttachments(chat),
-      onAttachmentsChange: chat.onAttachmentsChange!,
-    });
+    const entry = reads.beginAcquisition(
+      {
+        ...chat,
+        getAttachments: () => currentAttachments(chat),
+        onAttachmentsChange: chat.onAttachmentsChange!,
+      },
+      signal,
+    );
     const stagedBytes = () =>
       reads.stagedBytes(currentAttachments(chat), chat.attachmentLimits, entry.attachment.id);
     let completed = false;
@@ -182,7 +185,6 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
       signal,
       "abort",
       () => {
-        reads.remove(entry);
         release();
         admitted.retired.resolve();
         if (request === admitted) {
@@ -260,11 +262,11 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
           showToast({ message: formatUiError(error), severity: "error" });
         }
       } finally {
+        if (!completed) {
+          controller.abort();
+        }
         stopAbort();
         release();
-        if (!completed) {
-          reads.remove(entry);
-        }
         if (request === admitted) {
           request = null;
         }

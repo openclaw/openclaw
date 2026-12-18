@@ -6,6 +6,7 @@ import {
 
 export type AttachmentReadSelection = {
   file?: File;
+  acquisitionSignal?: AbortSignal;
   reservedBytes?: number;
   browserAnnotation?: ChatAttachment["browserAnnotation"];
 };

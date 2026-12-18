@@ -55,6 +55,14 @@ export type ChatAttachmentRead = {
   cancel?: () => void;
 };
 
+function canResumeSelection(
+  selection: AttachmentReadSelection | undefined,
+): selection is AttachmentReadSelection {
+  return Boolean(
+    selection?.file || (selection?.acquisitionSignal && !selection.acquisitionSignal.aborted),
+  );
+}
+
 export class ChatAttachmentReadLifecycle {
   pendingReads = 0;
   revision = 0;
@@ -182,7 +190,7 @@ export class ChatAttachmentReadLifecycle {
       current.delete(id);
       if (entry) {
         entries.push(entry);
-      } else if (selection) {
+      } else if (canResumeSelection(selection)) {
         entries.push({
           attachment: this.newAttachment(selection, id),
           state: "waiting",
@@ -335,16 +343,31 @@ export class ChatAttachmentReadLifecycle {
     }
   }
 
-  beginAcquisition(destination: ChatAttachmentReadDestination): ChatAttachmentRead {
+  private bindAcquisition(entry: ChatAttachmentRead): void {
+    const signal = entry.selection?.acquisitionSignal;
+    if (!signal || entry.selection?.file) {
+      return;
+    }
+    entry.cancel = listen(signal, "abort", () => this.remove(entry), {
+      once: true,
+      signal: this.readSignal,
+    });
+  }
+
+  beginAcquisition(
+    destination: ChatAttachmentReadDestination,
+    acquisitionSignal: AbortSignal,
+  ): ChatAttachmentRead {
     this.ownerDestination ??= destination;
     this.project(destination.getAttachments());
-    const selection: AttachmentReadSelection = {};
+    const selection: AttachmentReadSelection = { acquisitionSignal };
     const entry: ChatAttachmentRead = {
       attachment: this.newAttachment(selection),
       state: "reading",
       selection,
     };
     this.entries.push(entry);
+    this.bindAcquisition(entry);
     this.notify();
     return entry;
   }
@@ -356,6 +379,8 @@ export class ChatAttachmentReadLifecycle {
     entry.selection.file = file;
     for (const current of this.entries) {
       if (current.selection === entry.selection) {
+        current.cancel?.();
+        current.cancel = undefined;
         current.attachment = this.newAttachment(entry.selection, current.attachment.id);
         if (current.state === "reading") {
           current.state = "waiting";
@@ -415,11 +440,17 @@ export class ChatAttachmentReadLifecycle {
       if (current.has(id)) {
         return select(id);
       }
-      if (!selection || !uploadsEnabled(props.uploadConfig)) {
+      if (!canResumeSelection(selection) || !uploadsEnabled(props.uploadConfig)) {
         return [];
       }
       restored += 1;
-      return { attachment: this.newAttachment(selection, id), state: "waiting", selection };
+      const entry: ChatAttachmentRead = {
+        attachment: this.newAttachment(selection, id),
+        state: "waiting",
+        selection,
+      };
+      this.bindAcquisition(entry);
+      return entry;
     });
     this.entries = [
       ...attachments.filter(({ id }) => originals.has(id)).flatMap(({ id }) => select(id)),

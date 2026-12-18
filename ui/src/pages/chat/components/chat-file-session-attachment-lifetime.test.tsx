@@ -8,6 +8,7 @@ import { getChatAttachmentDataUrl } from "../attachment-payload-store.ts";
 import { createComposerProps, resetComposerFixture } from "../chat-composer.test-support.ts";
 import { createTestChatPane, getPaneTestRuntime } from "../chat-pane.test-support.ts";
 import { removeDraftAttachment } from "./chat-attachment-draft.ts";
+import { appendChatAttachmentFiles } from "./chat-attachments.ts";
 import type { ChatComposerProps } from "./chat-composer-types.ts";
 import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
 import "./chat-detail-panel.tsx";
@@ -106,6 +107,61 @@ it.each(["content", "destination", "reparent"] as const)(
       expect(observation.balance).toBe(0);
     });
     expect(fetcher).toHaveBeenCalledTimes(retained ? 1 : 0);
+  },
+);
+
+it.each(["before", "after"] as const)(
+  "settles a sidebar acquisition retired %s Goal Cancel without reviving it",
+  async (retirement) => {
+    const { pane, state } = createTestChatPane({
+      client: createTestGatewayClient(async () => ({})),
+    });
+    const owner = getPaneTestRuntime(pane).chatState;
+    onTestFinished(() => owner.dispose());
+    const original = "data:text/plain;base64," + btoa("Original file");
+    state.chatAttachments = [{ id: "original", mimeType: "text/plain", dataUrl: original }];
+    state.handleChatDraftChange("Original caption");
+    const props = owner.attachmentInputProps(state);
+    const { panel, finish, held, fetcher, observation } = await startHeldTransfer(props);
+    onTestFinished(finish);
+    owner.setGoalDraftMode({
+      action: "edit",
+      goalId: "goal",
+      previousDraft: { chatMessage: "Original caption" },
+    });
+    if (retirement === "after") {
+      const acquisition = owner.attachmentReads
+        .project(state.chatAttachments)
+        .find(({ state: readState }) => readState === "reading")!;
+      owner.attachmentReads.remove(acquisition);
+      owner.setGoalDraftMode(null);
+    }
+    panel.content = { kind: "markdown", content: "Replacement preview" };
+    await panel.updateComplete;
+    expect(observation.signal?.aborted).toBe(true);
+    if (retirement === "before") {
+      owner.setGoalDraftMode(null);
+    }
+    expect(state.chatMessage).toBe("Original caption");
+    expect(owner.attachmentReads.pendingReads).toBe(0);
+    expect(owner.attachmentReads.project(state.chatAttachments)).toMatchObject([
+      { state: "ready", attachment: { id: "original" } },
+    ]);
+    expect(
+      appendChatAttachmentFiles(
+        [new File(["Later file"], "later.txt", { type: "text/plain" })],
+        props,
+      ),
+    ).toBe(1);
+    const expected = [original, "data:text/plain;base64," + btoa("Later file")];
+    await waitForSolid(() =>
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expected),
+    );
+    finish();
+    await held.promise;
+    await Promise.resolve();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(expected);
   },
 );
 
