@@ -78,7 +78,9 @@ describe("protocol package output preservation", () => {
       const schema = path.join(pkg, "protocol.schema.json");
       const rename = fs.rename;
       const spy = vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
-        if (from === schema && failBackup) throw new Error("backup failed");
+        if (from === schema && failBackup) {
+          throw new Error("backup failed");
+        }
         return rename(from, to);
       });
       try {
@@ -95,7 +97,7 @@ describe("protocol package output preservation", () => {
         expect(await fs.readFile(schema, "utf8")).toBe("original schema");
         expect(await fs.readFile(path.join(dist, "original"), "utf8")).toBe("old");
         expect(path.dirname(path.dirname(String(spy.mock.calls[0]?.[1])))).toBe(pkg);
-        expect((await fs.readdir(pkg)).sort()).toEqual(["dist", "protocol.schema.json"]);
+        expect((await fs.readdir(pkg)).toSorted()).toEqual(["dist", "protocol.schema.json"]);
       } finally {
         spy.mockRestore();
         await fs.rm(root, { recursive: true, force: true });
