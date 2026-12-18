@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { TranscriptDisplayPosition } from "../chat/transcript-display-position.js";
 import type { PendingTurnBoundary } from "../config/sessions/session-history-types.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { isPendingAssistantError } from "./chat-display-projection.core.js";
 import {
   createCurrentUserProfileMessageProjector,
@@ -126,7 +127,10 @@ export function projectSessionMessagePayload(params: {
       ...(isPendingAssistantError(rawMessage) ? { deferredAssistantError: true as const } : {}),
     };
   }
-  if (readChatHistoryReplyMessageId(message)) {
+  if (
+    readChatHistoryReplyMessageId(message) ||
+    (messageRunId && isOpenClawDeliveryMirrorAssistantMessage(rawMessage))
+  ) {
     return { projectionState, requiresHistoryReset: true };
   }
   const projectCurrentUserProfile =

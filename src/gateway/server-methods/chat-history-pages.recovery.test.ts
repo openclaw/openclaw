@@ -604,6 +604,22 @@ describe("historical page recovery context", () => {
     );
   });
 
+  it("keeps activity when a large result puts delivery beyond the history budget", async () => {
+    await withTranscript(
+      [
+        ["reply", { ...answer, provider: "openclaw", model: "delivery-mirror" }],
+        ["large", toolResult("read", "read", "x".repeat(4096))],
+        ["call", { ...answer, stopReason: "toolUse", content: "Checking the notes." }],
+        ["end", { ...answer, content: "NO_REPLY" }],
+      ],
+      async ({ read }) => {
+        const page = await read({ offset: 1, maxHistoryBytes: 1024 });
+        expect(page.messages.map(readChatHistoryMessageId)).toEqual(["call"]);
+        expect(page.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
+      },
+    );
+  });
+
   it("retires nested activity across a steer when the same run finishes silently", async () => {
     const steer = { ...user, __openclaw: { steerTargetRunId: "run" } };
     const end = { ...answer, content: "NO_REPLY", __openclaw: { runId: "run" } };

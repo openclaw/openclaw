@@ -178,7 +178,7 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
 
 export function markSilentTurnActivity(
   messages: unknown[],
-  earlier?: ChatTurnVisibility,
+  keepActivityFor?: ReadonlySet<string>,
 ): unknown[] {
   if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
     return messages;
@@ -189,8 +189,9 @@ export function markSilentTurnActivity(
   }
   return mapChatDisplayMessages(messages, (message) => {
     const runId = chatTurnRunId(message);
-    return turns.outcome(runId) === "silent" &&
-      earlier?.outcome(runId) !== "visible" &&
+    return runId &&
+      turns.outcome(runId) === "silent" &&
+      !keepActivityFor?.has(runId) &&
       isChatTurnActivity(message)
       ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
       : message;

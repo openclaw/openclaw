@@ -240,7 +240,7 @@ function isNewHistoryTurn(message: unknown): boolean {
   return Boolean(row && isChatHistoryRecoveryUserBoundary(row) && !isSteeredTurnInput(row));
 }
 
-type ChatHistoryRecoveryContext = { newer: unknown[]; earlier?: ChatTurnVisibility };
+type ChatHistoryRecoveryContext = { newer: unknown[]; keepActivityFor?: Set<string> };
 
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
@@ -293,9 +293,16 @@ export async function readChatHistoryRecoveryContext(params: {
     const recovery =
       forward && params.assistantErrorPending ? params.createRecovery(params.messages) : undefined;
     let anchorId = readChatHistoryMessageId(params.messages.at(forward ? -1 : 0));
-    while (anchorId && scannedMessages < SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES) {
+    while (anchorId) {
       if (!recovery?.pending && runs.every((id) => turns.outcome(id) === "visible")) {
         break;
+      }
+      if (
+        scannedMessages >= SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES ||
+        scannedBytes > params.maxBytes
+      ) {
+        context.keepActivityFor = forward ? new Set([...firstRuns, ...lastRuns]) : firstRuns;
+        return context;
       }
       const page = await readAdjacentChatHistoryMessages({
         ...params,
@@ -314,7 +321,7 @@ export async function readChatHistoryRecoveryContext(params: {
         scannedMessages++;
         scannedBytes += Buffer.byteLength(JSON.stringify(message), "utf8");
         if (scannedBytes > params.maxBytes) {
-          return context;
+          break;
         }
         anchorId = readChatHistoryMessageId(message);
         if (forward) {
@@ -330,7 +337,7 @@ export async function readChatHistoryRecoveryContext(params: {
         const runId = chatTurnRunId(message);
         turns.observe(runId, message);
         if (!forward && runId && firstRuns.has(runId) && turns.outcome(runId) === "visible") {
-          context.earlier = turns;
+          (context.keepActivityFor ??= new Set()).add(runId);
         }
       }
       recovery?.append(context.newer.slice(start));
@@ -464,7 +471,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
           ? { resolveCurrentUserProfileDisplay }
           : {}),
         turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
-        earlierTurns: recoveryContext?.earlier,
+        keepActivityFor: recoveryContext?.keepActivityFor,
       },
     );
     if (newerContext.length > 0) {
@@ -510,7 +517,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       readOnly: params.readOnly,
       sessionStartedAt,
     });
-    if (!context.newer.length && !context.earlier) {
+    if (!context.newer.length && !context.keepActivityFor) {
       return result;
     }
     return project(rawMessages, overreadContextMessage, true, context);
