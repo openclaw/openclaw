@@ -6,8 +6,8 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { agentProcessTestEntrypoints } from "../../process-runtime.test-support.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 
 describe("createEmbeddedAttemptTranscriptLifecycle", () => {
@@ -15,7 +15,7 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
   it("preserves reentrant writes across attempts and isolates their cleanup", async () => {
     const first = createEmbeddedAttemptTranscriptLifecycle({});
     const second = createEmbeddedAttemptTranscriptLifecycle({});
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const order: string[] = [];
     const write = first.withTranscriptWrite(async () => {
       await gate.hold();

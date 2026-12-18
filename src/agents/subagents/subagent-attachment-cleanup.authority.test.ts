@@ -1,6 +1,6 @@
 import type { RootRemoveOptions } from "@openclaw/fs-safe/root";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { cleanupMaterializedSubagentAttachments } from "./subagent-attachment-cleanup.js";
 
 const mocks = vi.hoisted(() => ({ root: vi.fn() }));
@@ -39,7 +39,7 @@ it("does not admit attachment removal after its original owner loses cleanup aut
 it.each([true, false])(
   "rechecks attachment cleanup authority at the maintained mutation boundary (current=%s)",
   async (remainsCurrent) => {
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const mutate = vi.fn();
     let current = true;
     const remove = vi.fn(async (_path: string, options: RootRemoveOptions = {}) => {

@@ -1,5 +1,5 @@
 // oxfmt-ignore
-import { waitForGate } from "../../test-helpers/async-gate.js";
+import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../../test/helpers/promise.js";
@@ -10,6 +10,7 @@ import { prepareLeaseFacts } from "../../../config/sessions/session-delivery-gen
 import { createDeferredCore } from "../../../shared/deferred.js";
 import type { OpenClawAgentDatabaseExecution } from "../../../state/openclaw-agent-execution-contract.js";
 import * as executionOwner from "../../../state/openclaw-agent-execution.js";
+import { waitForGate } from "../../entered-gate.test-support.js";
 import {
   prepareSubagentKillSession,
   type SubagentKillSession,
@@ -18,7 +19,6 @@ import {
   controlMetadataProducer,
   holdControlSessionPublication,
 } from "./subagent-control.fixtures.test-support.js";
-import { useSubagentControlFixture } from "./subagent-control.test-support.js";
 import { writeSubagentSessionEntry } from "./subagent-registry.persistence.test-support.js";
 
 const fixture = useSubagentControlFixture();

@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestCheckpoint, createTestGate } from "../../test-helpers/async-gate.js";
 import "./subagent-registry.mocks.shared.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
 
@@ -44,6 +43,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-d
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { ensureGatewayOwnerProfile } from "../../../state/user-profiles.js";
 import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
+import { createTestCheckpoint, createEnteredGate } from "../../entered-gate.test-support.js";
 import * as output from "../announce/subagent-announce-output.js";
 import * as announceRuntime from "../announce/subagent-announce.runtime.js";
 import { withUnreadableReceipt } from "./subagent-announcement.test-support.js";
@@ -567,7 +567,7 @@ describe("late command completion", () => {
       const { target, original } = f;
       const fullReport = "Detailed tainted execution result. ".repeat(200).trim();
       const reached = createTestCheckpoint();
-      const retryingGate = createTestGate();
+      const retryingGate = createEnteredGate();
       const writes: NonNullable<ReturnType<typeof writtenCorrection>>[] = [];
       let injected = false;
       const select: Parameters<typeof withUnreadableReceipt>[4] = (command) => {

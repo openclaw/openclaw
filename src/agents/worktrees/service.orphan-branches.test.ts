@@ -8,7 +8,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { withWorktreeAllocationLease } from "./allocation.js";
 import { collectOrphanWorktreeBranches } from "./orphan-branches.js";
 import { reservePendingWorktree } from "./pending-slots.js";
@@ -176,7 +176,7 @@ describe("managed orphan branch cleanup", () => {
 
   it("revalidates caller authority after awaited Git admission", async () => {
     await git(repo, "branch", "openclaw/late");
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (...args) => {
       if (args[1][0] === "branch" && args[1][1] === "-D") {

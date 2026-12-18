@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { assert, beforeEach, expect, it, vi } from "vitest";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { useWorktreeStateRoots } from "./state-fixture.test-support.js";
 import { collectWorktreeTemplates, prepareWorktreeTemplate } from "./template-cache.js";
 import {
@@ -65,10 +65,10 @@ const collect = () => collectWorktreeTemplates(env, 0, guard);
 
 it("does not hold template publication while maintenance waits for IO capacity", async () => {
   await (await prepare("a")).release();
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const cleanup = collectWorktreeTemplates(env, Date.now() + 60_000, {
     ...guard,
-    beforeRemoval: gate.handler,
+    beforeRemoval: gate.wait,
   });
   await gate.entered;
   try {

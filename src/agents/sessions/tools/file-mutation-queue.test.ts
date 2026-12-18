@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { withFileMutationQueueKeysResolution } from "./file-mutation-queue.js";
 
 it("reserves files in source-call order without holding admission while a file operation runs", async () => {
@@ -37,13 +37,13 @@ it("reserves files in source-call order without holding admission while a file o
 
 it("cancels and bounds queued waits without admitting them past a running holder", async () => {
   vi.useFakeTimers();
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const finishWriter = createDeferred();
   const events: string[] = [];
   const pending: Promise<unknown>[] = [];
   const queue = (key: string, task: () => Promise<void>, signal?: AbortSignal) =>
     withFileMutationQueueKeysResolution(Promise.resolve([key]), task, signal);
-  const holder = queue("busy-file", gate.handler);
+  const holder = queue("busy-file", gate.wait);
   try {
     await gate.entered;
     await vi.advanceTimersByTimeAsync(1_000);

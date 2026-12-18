@@ -5,7 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
 import * as sqliteRead from "./sqlite-read.js";
 import {
@@ -82,7 +82,7 @@ it.each(["fresh", "database-close", "owner-change"] as const)(
 it("keeps concurrent and nested async scopes separate, including callback rejection", async () => {
   const first = root("legacy-main");
   const second = root("legacy-main");
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const runSecond = (fail = false) =>
     second.run(async () => {
       await Promise.resolve();

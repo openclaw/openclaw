@@ -21,7 +21,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
 import { resolveBootstrapFilesForPreparation as bootstrap } from "./bootstrap-files.js";
-import { waitForGate } from "./test-helpers/async-gate.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 import { assertConfiguredWorkspaceStateReady as assertReady } from "./workspace-state-dirs.js";
 import * as workspaceGuard from "./workspace-state-guard.js";
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";

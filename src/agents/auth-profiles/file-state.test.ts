@@ -14,7 +14,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
 } from "../../state/openclaw-state-db-cache.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   authProfileSourceExists,
   captureAuthProfileFileIdentityAsync,
@@ -469,7 +469,7 @@ it.each(["publish", "retire"] as const)(
   "settles cold file admission against an overtaking owner %s",
   async (action) => {
     const { databasePath } = fixture();
-    const enteredGate = createTestGate();
+    const enteredGate = createEnteredGate();
     const original = fs.promises.stat;
     vi.spyOn(fs.promises, "stat").mockImplementationOnce(async (...args) => {
       const result = await original(...args).then(

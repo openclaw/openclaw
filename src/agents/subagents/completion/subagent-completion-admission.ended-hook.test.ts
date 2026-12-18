@@ -7,7 +7,7 @@ import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-import { createTestCheckpoint, createTestGate } from "../../test-helpers/async-gate.js";
+import { createTestCheckpoint, createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRegistryContextCleanup } from "../registry/subagent-registry-context-cleanup.js";
 import * as registryDeps from "../registry/subagent-registry-deps.js";
 import { subagentRegistryLog } from "../registry/subagent-registry-lifecycle-log.js";
@@ -55,7 +55,7 @@ it.each(["transition", "complete"] as const)(
         isEndedHookOwnerCurrent: (entry) =>
           isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry),
       });
-      const acknowledgementGate = createTestGate();
+      const acknowledgementGate = createEnteredGate();
       const worker = probe.command(stateWorker, async (command, executeOptions, scope) => {
         const receipt = await scope.execute(command, executeOptions);
         if (command.type === "sessionDelivery.mutateSubagentCompletion") {

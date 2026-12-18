@@ -3,7 +3,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 
 type ProcessOptions = { env?: NodeJS.ProcessEnv; beforeRun?: () => void };
@@ -89,7 +89,7 @@ it("isolates copied metadata per Windows process and keeps views until in-flight
   await fs.writeFile(path.join(fixture.common, "packed-refs"), "first");
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   const links = vi.spyOn(fs, "symlink");
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   let saved: WorktreeGitPolicy | undefined;
   let finished = false;
   try {

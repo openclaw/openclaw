@@ -10,7 +10,7 @@ import {
   toolBlock,
   type TestAssistant,
 } from "./embedded-agent-subscribe.provider-events.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 type Options = Omit<Parameters<typeof createSubscribedSessionHarness>[0], "runId">;
 function commentaryHarness(options: Options) {
@@ -23,7 +23,7 @@ function commentaryHarness(options: Options) {
       return gateway.handler(event);
     }
   });
-  const finishingGate = createTestGate();
+  const finishingGate = createEnteredGate();
   const source = createSubscribedSessionHarness({
     runId: "run",
     ...options,

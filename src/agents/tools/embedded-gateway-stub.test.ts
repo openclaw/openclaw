@@ -7,7 +7,7 @@ import {
 } from "../../gateway/chat-history-page-cursor.js";
 import { prepareChatHistoryResponsePage } from "../../gateway/chat-history-response-page.js";
 import type { SessionRowProjection } from "../../gateway/session-row-projection.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   bindEmbeddedSessionRowProjection,
   createEmbeddedCallGateway,
@@ -144,10 +144,10 @@ it.each([
 });
 
 it("rejects a host replacement while session resolution prepares rows", async () => {
-  const preparingGate = createTestGate();
+  const preparingGate = createEnteredGate();
   const prepare = vi
     .spyOn(projection, "ensureMaterialized")
-    .mockImplementationOnce(preparingGate.handler);
+    .mockImplementationOnce(preparingGate.wait);
   runtime.resolveSessionKeyFromResolveParams.mockReturnValue(resolved);
   const pending = request("sessions.resolve", { sessionId: "sess-main" });
   const settled = Promise.allSettled([pending]);

@@ -10,11 +10,11 @@ import {
   interruptSessionControllerEffects,
 } from "../../sessions/session-controller.lifecycle.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
 } from "../run-termination.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   deliverFinal,
   matrixPlugin,
@@ -54,7 +54,7 @@ it.each([false, true])("yielded settle final after requester reset=%s", async (r
     const marker = await persistMarker(target, entry, payloads);
     expect(marker.pendingFinalDeliveryMarkerPersisted).toBe(true);
 
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const writes: string[] = [];
     let hold = true;
     const plugin = matrixPlugin(

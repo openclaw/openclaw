@@ -24,7 +24,7 @@ import * as entryReader from "../../../config/sessions/session-entry-read-runtim
 import type { SessionAcpMeta } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 
 it("resolves resume ownership off-thread, preserving backend, order, and lifecycle fences", async () => {
   await withOpenClawTestState({ scenario: "minimal", label: "acp-resume" }, async (state) => {
@@ -256,7 +256,7 @@ it("resolves resume ownership off-thread, preserving backend, order, and lifecyc
         cancel: async () => {},
         close: async () => {},
       };
-      const preparedGate = createTestGate();
+      const preparedGate = createEnteredGate();
       const runtimeHandles = new ManagerRuntimeHandleCache();
       const retained: { revalidateResume?: () => Promise<() => void> } = {};
       const operation = withAcpResumeSessionAuthorization(authorization, (revalidateResume) => {

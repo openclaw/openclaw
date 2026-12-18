@@ -19,7 +19,7 @@ import {
 } from "../../config/sessions/transcript-write-context.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { textAssistant } from "../test-helpers/sparse-transcript.test-support.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
@@ -276,7 +276,7 @@ it.each(["lifecycle", "writer", "metadata", "guarded-target", "successor-writer"
     const branchSourceId = manager.getSessionId();
     const beforeBranch = managerState(manager);
     const writerChanged = change === "writer" || change === "successor-writer";
-    const ownerChangeStartedGate = createTestGate();
+    const ownerChangeStartedGate = createEnteredGate();
     const ownerChange = updateSessionEntry(scope, async () => {
       await ownerChangeStartedGate.hold();
       return change === "lifecycle"

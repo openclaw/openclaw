@@ -21,6 +21,7 @@ import {
   attachCompactionAccountingRecorder,
   readCompactionAccountingRecorder,
 } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   participationAllowsTool,
   type BoundParticipationCeiling,
@@ -33,7 +34,6 @@ import {
 } from "../sessions/session-manager-message-anchor.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   finalizeAcceptedContextEngineTurn,
   type ContextEngineTurnAttemptFacts,
@@ -169,7 +169,7 @@ it.each([
         const commitTurn = vi.fn<NonNullable<ContextEngine["commitTurn"]>>(async () => {
           throw new Error("hold persisted turn");
         });
-        const gate = createTestGate();
+        const gate = createEnteredGate();
         let maintenanceContext: ContextEngineRuntimeContext | undefined;
         let settledCeiling: BoundParticipationCeiling | undefined;
         const maintain = vi.fn<NonNullable<ContextEngine["maintain"]>>(async (params) => {

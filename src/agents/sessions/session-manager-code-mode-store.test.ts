@@ -10,7 +10,7 @@ import {
   createCodeModeSessionStoreAccess,
   disposeCodeModeSessionStore,
 } from "../code-mode-session-store.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { ToolSearchCatalogRef } from "../tool-search-types.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { SessionManager } from "./session-manager.js";
@@ -77,7 +77,7 @@ it.each(["durable", "incognito"])(
         const reopen = vi.spyOn(SessionManager, "openAsync");
         restoreRead = () => reopen.mockRestore();
         const resumed = bind(selected);
-        const gate = createTestGate();
+        const gate = createEnteredGate();
         let waitForAdmission = true;
         bindCodeModeSessionStore(resumed.owner, selected, async (operation) => {
           if (waitForAdmission) {

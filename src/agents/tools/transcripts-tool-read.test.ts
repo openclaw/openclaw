@@ -12,7 +12,7 @@ import type { TranscriptSourceProvider } from "../../transcripts/provider-types.
 import { type TranscriptsStore, transcriptSessionSelector } from "../../transcripts/store.js";
 import { summarizeTranscripts } from "../../transcripts/summary.js";
 import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createTranscriptsTool } from "./transcripts-tool.js";
 import { useTranscriptTestState } from "./transcripts-tool.test-support.js";
 
@@ -150,7 +150,7 @@ describe("transcripts read actions", () => {
   it("rejects notes rewritten while active source authorization is pending", async () => {
     await writeNotes("Authorized notes");
     registerActiveCapture();
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const authorize = vi.fn<Authorize>(async ({ source }) => {
       if (source.guildId !== "team") {
         return { ok: false, error: "denied" };

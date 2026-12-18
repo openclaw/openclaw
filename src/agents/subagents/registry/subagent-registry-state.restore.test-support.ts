@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { sessionChanges } from "../../../sessions/session-row-changes.js";
 import * as stateReads from "../../../state/openclaw-state-db-readonly.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "./subagent-registry-persistence.js";
 import { persistRegistryFixture } from "./subagent-registry-state.fixture.test-support.js";
@@ -59,7 +59,7 @@ export function registerSubagentRestoreCacheCases(params: {
       const entry = createRun("retained");
       const canonical = new Map([[entry.runId, entry]]);
       persistRegistryFixture(canonical);
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       let reads = 0;
       vi.mocked(stateReads.executeExistingOpenClawStateRead).mockImplementation(
         async (_options, command, options) => {

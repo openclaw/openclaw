@@ -30,6 +30,7 @@ import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { removePersistedPluginModelCatalogCredentials } from "./plugin-model-catalog-credentials.js";
 import * as pluginModelCatalogExecution from "./plugin-model-catalog-execution.js";
 import {
@@ -41,7 +42,6 @@ import {
   repairPersistedPluginModelCatalogs,
   replacePersistedPluginModelCatalogs,
 } from "./plugin-model-catalog.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 const tempDirs: string[] = [];
 
@@ -283,7 +283,7 @@ describe("SQLite-backed plugin model catalogs", () => {
     const removedKey = "synthetic-uncommitted-credential";
     await replaceCatalogs({ zai: catalogContents("zai") });
     const databasePath = resolveAuthProfileDatabasePath(agentDir);
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const waiting = createDeferredCore();
     const publishing = pluginModelCatalogExecution.withPluginModelCatalogWorker(
       { agentId: resolveAuthProfileDatabaseOwnerId(agentDir), path: databasePath },

@@ -25,7 +25,7 @@ import {
   testing as embeddedRunsTesting,
   steerTestSessionTurn,
 } from "../embedded-agent-runner/runs.test-support.js";
-import { createTestCheckpoint } from "../test-helpers/async-gate.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,

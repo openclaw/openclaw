@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
@@ -103,7 +103,7 @@ describe("public SDK compaction adapter", () => {
     "does not publish after %s while the prepared summary awaits",
     async (mode) => {
       const f = await fixture();
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       let active = true;
       f.session[agentSessionSetContextReplacementHook](undefined, () => {
         if (!active) {

@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
@@ -22,7 +22,7 @@ import {
 } from "../../state/openclaw-state-db.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createManagedWorktreeOwnerPolicy } from "./owner-protection.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService } from "./service.js";
@@ -339,12 +339,12 @@ it("cancels queued cleanup before the preceding session mutation finishes", asyn
   const sessionId = "queued-cleanup-session";
   ownerEntry({ sessionId, updatedAt: 1, archivedAt: 1 });
   const cfg = { session: { store: "/worktree-cleanup-policy/sessions.json" } };
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const blocker = lifecycle.runSessionMutation({
     policy: "wait",
     scope: resolveSessionStorePathCore(cfg.session.store, { agentId: "main" }),
     identities: [key, sessionId],
-    run: gate.handler,
+    run: gate.wait,
   });
   const remove = vi.fn(async () => {});
   const abort = new AbortController();

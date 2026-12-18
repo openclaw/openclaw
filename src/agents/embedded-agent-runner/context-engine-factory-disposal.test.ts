@@ -12,8 +12,8 @@ import {
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { createMaintenanceEngine } from "./context-engine-maintenance.fixtures.test-support.js";
 import { runContextEngineMaintenance } from "./context-engine-maintenance.js";
 import { log } from "./logger.js";
@@ -28,8 +28,8 @@ it.for([
   const db = new DatabaseSync(":memory:");
   db.exec("CREATE TABLE answer(value INTEGER); INSERT INTO answer VALUES (42)");
   const context = new AsyncLocalStorage<string>();
-  const activeGate = createTestGate();
-  const releaseGate = createTestGate();
+  const activeGate = createEnteredGate();
+  const releaseGate = createEnteredGate();
   const failure = new Error("fixture resource release failed");
   const warn = vi.spyOn(log, "warn").mockImplementation(() => {});
   const completedCleanup = new Set<string>();

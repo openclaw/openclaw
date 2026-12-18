@@ -14,10 +14,10 @@ import { runAgentLoop, type AgentEvent } from "../plugin-sdk/agent-core.js";
 import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./embedded-agent-runner/run/failover-retry-controller.js";
 import { createSubscribedSessionHarness as subscribe } from "./embedded-agent-subscribe.e2e-harness.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { recordSessionModelUsage } from "./sessions/session-model-usage.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { makeZeroUsageSnapshot } from "./usage.js";
 
@@ -282,7 +282,7 @@ it.each(["error", "stop"] as const)(
 );
 
 it("accounts queued message_end delivery across a retry", async () => {
-  const deliveryGate = createTestGate();
+  const deliveryGate = createEnteredGate();
   const secondCompleted = createDeferred();
   const admittedUsage: HistoryUsage[] = [];
   const onAgentEvent = vi.fn();

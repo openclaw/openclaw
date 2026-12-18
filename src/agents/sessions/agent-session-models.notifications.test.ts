@@ -1,8 +1,8 @@
 import { setImmediate } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { hasModelFallbackStop } from "../failover-error.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   createModelSelectionSession,
   registerAgentSessionLoopTestLifecycle,
@@ -118,7 +118,7 @@ describe("metadata notifications after publication", () => {
   });
 
   it("joins both started hooks and retains both notification failures", async () => {
-    const modelHookGate = createTestGate();
+    const modelHookGate = createEnteredGate();
     const failures: Error[] = [];
     const fixture = await createNotificationSession({
       reasoning: false,
@@ -188,8 +188,8 @@ describe("metadata notifications after publication", () => {
       defaultModel: settingsManager.getGlobalSettings().defaultModel,
       defaultThinking: settingsManager.getDefaultThinkingLevel(),
     };
-    const gate = createTestGate();
-    const held = withSessionManagerWrite(sessionManager, gate.handler);
+    const gate = createEnteredGate();
+    const held = withSessionManagerWrite(sessionManager, gate.wait);
     await gate.entered;
     let settled = false;
     const change = extensionRuntime.setModel(plainModel).catch((error: unknown) => error);

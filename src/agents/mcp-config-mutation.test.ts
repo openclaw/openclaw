@@ -11,6 +11,7 @@ import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { closeStateDatabaseForTest as closeState } from "../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   setConfiguredMcpServer as setServer,
   unsetConfiguredMcpServer as unsetServer,
@@ -21,7 +22,6 @@ import { withMcpLifecycleLease } from "./mcp-lifecycle-lease.js";
 import { operatorMcpOAuthIdentity, requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { seedMcpOAuthStoreForTest } from "./mcp-oauth.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 const SERVER_URL = "https://mcp.example.com/rpc";
 const PER_REQUESTER_SERVER = {
@@ -247,7 +247,7 @@ it.each([
   },
 );
 it("waits for active Template ownership reconciliation before an ordinary mutation", async () => {
-  const leaseGate = createTestGate();
+  const leaseGate = createEnteredGate();
   const order: string[] = [];
   using set = vi.spyOn(mcpConfigInternal, "set").mockImplementation(async () => ({
     ok: true,

@@ -10,8 +10,8 @@ import {
   wrapToolWithBeforeToolCallHook as wrap,
 } from "./agent-tools.before-tool-call.wrapper.js";
 import * as metadata from "./before-tool-call-metadata.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 import type { AnyAgentTool } from "./tools/common.js";
 import {
   getGatewayToolCallerIdentity as callerIdentity,
@@ -39,7 +39,7 @@ const expectRetired = (result: Promise<unknown>) =>
   expect(result).rejects.toThrow("reloaded or disabled");
 
 it.each(["execute", "prepare"] as const)("cancels guarded %s", async (phase) => {
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const controller = new AbortController();
   const owner = createOwner("wrapped-authority");
   const source = createTool();

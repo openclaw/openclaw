@@ -31,8 +31,8 @@ import {
   type AgentHarnessCompletionCustody,
 } from "../../agent-harness-completion-custody.js";
 import { createAgentHarnessCompletionScope } from "../../agent-harness-completion-scope.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { loadRequesterSessionEntry } from "./subagent-announce-delivery.runtime.js";
 import { sendSubagentAnnounceDirectly } from "./subagent-announce-direct-delivery.js";
@@ -140,7 +140,7 @@ describe("selected incognito announcement requester", () => {
         sessionId,
         ...(closed ? { lifecycleRevision: "original" } : {}),
       });
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       const injected: string[] = [];
       const target = captureSessionTarget({
         storeScope: actor.path,

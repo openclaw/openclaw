@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createOwnedTestInstance } from "../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   cfg: {} as OpenClawConfig,
@@ -64,7 +64,7 @@ describe("persistStickyModelSelection", () => {
     const instance = createOwnedTestInstance("sticky-model-validation");
     const invocation = new PluginInvocationScope(instance.owner!.registry!, [instance]);
     const validatePluginConfig = instance.wrap(() => true);
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     let write: Promise<unknown> | undefined;
     mocks.mutateConfigFileWithRetry.mockImplementation(({ mutate }) => {
       write = (async () => {

@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import * as writerQueue from "../shared/store-writer-queue.js";
 import type { OpenClawTestState } from "../test-utils/openclaw-test-state.js";
-import { createTestCheckpoint, createTestGate } from "./test-helpers/async-gate.js";
+import { createTestCheckpoint, createEnteredGate } from "./entered-gate.test-support.js";
 import * as workspaceBootstrap from "./workspace-bootstrap-publish.js";
 import { holdWorkspacePreparationSnapshot } from "./workspace-preparation-queue.test-support.js";
 import { runWorkspacePreparation } from "./workspace-preparation.js";
@@ -57,8 +57,8 @@ export function registerWorkspacePreparationTests({
             ),
           ),
         );
-        const discoveryGate = createTestGate();
-        const workGate = createTestGate();
+        const discoveryGate = createEnteredGate();
+        const workGate = createEnteredGate();
         const failure = new Error("Discovery failed");
         let firstCapture = true;
         using _ = vi

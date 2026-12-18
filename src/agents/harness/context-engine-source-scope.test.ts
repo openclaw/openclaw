@@ -2,7 +2,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { resolveSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   assembleHarnessContextEngine,
   bootstrapHarnessContextEngine,
@@ -209,8 +209,8 @@ describe("harness context engine source scopes", () => {
         sessionKey: sessionParams.sessionKey,
         activeMessagePosition: 0,
       };
-      const consumerGate = createTestGate();
-      const releaseGate = createTestGate();
+      const consumerGate = createEnteredGate();
+      const releaseGate = createEnteredGate();
       const events: string[] = [];
       const { prepared, run: runOperation } = sourceFixture(
         {

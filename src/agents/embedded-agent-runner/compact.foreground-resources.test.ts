@@ -19,10 +19,10 @@ import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { closePreparedModelRuntimeSnapshots } from "../prepared-model-runtime.lifecycle.js";
 import { waitForSessionMaintenance } from "../session-maintenance/coordinator.js";
 import { SessionManager } from "../sessions/session-manager.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { compactQueuedEmbeddedAgentSession as compactEmbeddedAgentSession } from "./compact.queued.js";
 import { createCompactionResourceProvider } from "./compact.resources.test-support.js";
 
@@ -117,7 +117,7 @@ it.for([
       const entered = createDeferredCore();
       const resume = createDeferredCore();
       const disposalEntered = createDeferredCore();
-      const cleanupTailGate = createTestGate();
+      const cleanupTailGate = createEnteredGate();
       const closed = createDeferredCore();
       const stopFactory = createDeferredCore();
       const forceDisposal = createDeferredCore();

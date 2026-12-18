@@ -13,10 +13,10 @@ import { withSessionTurn } from "../../../sessions/session-controller.admission.
 import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
 import { AsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { taskCompletionEvents } from "../../subagent-test-fixtures.test-helpers.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { deliverCompletionDirect } from "./subagent-announce-completion-delivery.js";
 
 vi.mock("../../../infra/outbound/message.js", async (importOriginal) => ({
@@ -42,7 +42,7 @@ it("settles child delivery and records its result during the requester turn", ({
     };
     const manager = await SessionManager.openAsync(target, state.workspaceDir);
     const wakeId = await manager.appendMessageAsync(wake);
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const turn = withSessionTurn(target, async () => {
       await gate.hold();
       const requester = await SessionManager.openAsync(target, state.workspaceDir);

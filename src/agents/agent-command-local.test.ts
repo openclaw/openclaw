@@ -22,7 +22,7 @@ import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generatio
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import {
   createGatewaySchedulerClock,
-  createTestGatewayScheduler,
+  createEnteredGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import {
   createOpenClawTestState,
@@ -46,8 +46,8 @@ import {
 } from "./cli-runner/cli-run-settlement.js";
 import type { AgentCommandOpts } from "./command/types.js";
 import { bindActiveOperatorTurnAuthority } from "./cron-creator-authority-context.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 const mocks = vi.hoisted(() => {
   const scheduler: { clock?: GatewaySchedulerClock } = {};
@@ -131,7 +131,7 @@ function acquireMcpRuntime(sessionId: string) {
 }
 
 function createHost(schedulerClock = clock.clock) {
-  const scheduler = createTestGatewayScheduler(schedulerClock);
+  const scheduler = createEnteredGatewayScheduler(schedulerClock);
   const host = new LegacyPluginSdkResourceHost();
   host.bindScheduler(scheduler);
   return { scheduler, host };
@@ -185,7 +185,7 @@ describe("runLocalAgentCommand MCP transport settlement", () => {
     const commandPeer = await createMcpPeer("command");
     const survivorClock = createGatewaySchedulerClock();
     const { scheduler, host } = createHost(survivorClock.clock);
-    const closeGate = createTestGate();
+    const closeGate = createEnteredGate();
     const closeTransport = commandPeer.transport.close.bind(commandPeer.transport);
     vi.spyOn(commandPeer.transport, "close").mockImplementationOnce(async () => {
       await closeGate.hold();
@@ -290,7 +290,7 @@ describe("runLocalAgentCommand resource lifetime", () => {
   ])(
     "joins owned resources after $outcome (cleanup failure=$cleanupFails) and cancels their scheduled work",
     async ({ outcome, cleanupFails }) => {
-      const releaseGate = createTestGate();
+      const releaseGate = createEnteredGate();
       const failure = new Error(outcome);
       const cleanupFailure = new Error("resource release failed");
       const maintenance = vi.fn();

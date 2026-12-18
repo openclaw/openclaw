@@ -56,7 +56,7 @@ import {
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
-import { createTestGate, waitForGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
 import {
   sessionManagerOpenTranscriptCohort,
   sessionManagerReloadTranscriptCohort,
@@ -439,7 +439,7 @@ it("replays a durable current turn and rejects it after a rewrite", () =>
 it("retains the full-context read owner until an awaited consumer settles", () =>
   withTranscriptState("full-context-close", async ({ scope: target }) => {
     await seedUser(target);
-    const consumingGate = createTestGate();
+    const consumingGate = createEnteredGate();
     const disclose = vi.fn();
     let retained: Iterable<unknown> | undefined;
     const pending = SessionManager.readSessionContextAsync(target, async (messages) => {
@@ -930,8 +930,8 @@ it("allows a queued writer to finish during an unbounded admitted context read",
   withSessionState("unbounded-context", async ({ scope }) => {
     const { source } = await seedUser(scope);
     await withSelectedTranscriptReader(scope, async () => {
-      const scannedGate = createTestGate();
-      const spy = afterModelRead(scannedGate.handler);
+      const scannedGate = createEnteredGate();
+      const spy = afterModelRead(scannedGate.wait);
       const pending = SessionManager.openModelContextAsync(scope);
       let writer: ReturnType<SessionManager["appendMessageAsync"]> | undefined;
       try {

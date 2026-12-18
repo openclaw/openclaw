@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeyResolution,
@@ -72,11 +72,11 @@ async function expectReadText(
 }
 
 async function queuedRead(tempDir: string, writePath: string, readPath: string, content: string) {
-  const blockerGate = createTestGate();
+  const blockerGate = createEnteredGate();
   const readAccess = vi.fn(async (absolutePath: string) => await fs.access(absolutePath));
   const blocker = withFileMutationQueueKeyResolution(
     resolveFileMutationQueueKey(writePath),
-    blockerGate.handler,
+    blockerGate.wait,
   );
   await blockerGate.entered;
   const writeResult = createWriteTool(tempDir).execute(

@@ -5,7 +5,7 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { createOwnedTestInstance } from "../../plugins/plugin-instance.test-support.js";
 import { PluginInvocationScope } from "../../plugins/plugin-invocation-scope.js";
 import { forceFullGc } from "../../test-utils/retention.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 const log = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock("../../logging/subsystem.js", () => ({ createSubsystemLogger: () => log }));
 import { runAgentEndSideEffectsAsync } from "./agent-end-side-effects.js";
@@ -72,7 +72,7 @@ describe("agent harness lifecycle hook helpers", () => {
   it.each(["agent_end", "before_agent_finalize"] as const)(
     "releases hydrated message-loader state while %s is still running",
     async (hook) => {
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       let receivedMessages: unknown[] | undefined;
       const dispatch = async (event: { messages: unknown[] }) => {
         receivedMessages = event.messages;

@@ -12,7 +12,7 @@ import {
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
-import { createTestCheckpoint } from "./test-helpers/async-gate.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 
 describe("headless Code Mode cancellation", () => {
   afterEach(async () => {

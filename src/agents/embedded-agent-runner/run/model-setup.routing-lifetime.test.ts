@@ -5,9 +5,9 @@ import {
   closeAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../../admitted-run-context.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { ensureSelectedAgentHarnessPlugin } from "../../harness/runtime-plugin.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { createModelOwnershipFixture as createFixture } from "./model-setup.ownership.test-support.js";
 
 // mock-isolation: Installation is outside this boundary; routing, admission, and fallback stay real.
@@ -63,7 +63,7 @@ describe("routing result lifetime", () => {
       fixture.runParams.preparedRunAdmission = undefined;
       fixture.runParams.admittedRunContext = await incoming.admit("embedded");
     }
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const { runner } = createHookRunnerWithRegistry([
       {
         hookName: "before_model_resolve",

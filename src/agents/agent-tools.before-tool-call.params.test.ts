@@ -10,11 +10,11 @@ import type { PluginHookBeforeToolCallEvent } from "../plugins/types.js";
 import { mergeParamsWithApprovalOverrides } from "./agent-tools.before-tool-call.approval.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { resetAdjustedParamsByToolCallIdForTests } from "./agent-tools.before-tool-call.state.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   SWARM_CODE_MODE_IDEMPOTENCY_KEY,
   SWARM_CODE_MODE_REQUEST_FINGERPRINT,
 } from "./subagents/swarm/swarm-code-mode.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 import { collectToolAuditEvents } from "./tool-attempt-events.test-support.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
@@ -140,7 +140,7 @@ it("pairs overlapping attempts by attemptId, skips vetoes, and excludes params/e
     },
   });
   initializeGlobalHookRunner(audit.registry);
-  const startedGate = createTestGate();
+  const startedGate = createEnteredGate();
   const details = Object.defineProperty({}, "errorCode", { get: () => expect.fail("unreadable") });
   const tool = wrapToolWithBeforeToolCallHook(
     {

@@ -42,12 +42,12 @@ import {
 import { createToolTurnHandoff } from "../../agent-tools.abort.js";
 import { addSession, deleteSession, markExited } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { isRecordedModelFallbackStop } from "../../model-fallback-stop.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { trackInFlightExecWork } from "../../tool-search-scheduling.js";
 
@@ -788,7 +788,7 @@ describe("runEmbeddedAttemptSettledPhase", () => {
         await waitForSessionTranscriptProjection(replacement);
         const replacementBefore = await loadTranscriptEvents(replacement);
         const replacementMessages = replacementManager.buildSessionContext().messages;
-        const committedGate = createTestGate();
+        const committedGate = createEnteredGate();
         const cancellation = new Error("image note owner cancelled before commit");
         let noteInFlight = false;
         let interceptedNotes = 0;

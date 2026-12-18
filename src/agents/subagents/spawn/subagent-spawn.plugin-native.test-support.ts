@@ -16,7 +16,7 @@ import {
   readAdmittedRunOperatorAuthority,
   resolvePreparedRunAdmission,
 } from "../../admitted-run-context.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import * as collector from "../../tools/agents-wait-tool.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import * as registry from "../registry/subagent-registry.js";
@@ -91,7 +91,7 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
             ...requested,
             context: "isolated" as const,
           };
-          const gate = createTestGate();
+          const gate = createEnteredGate();
           const beforeSpawn = vi.fn(async (event: { toolName: string }) => {
             if (event.toolName === "sessions_spawn") {
               await gate.hold();
@@ -158,7 +158,7 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
           }
           const closing = new AbortController();
           const closingNative = makeNative("native-test", "parent-session", closing.signal);
-          const metadataGate = createTestGate();
+          const metadataGate = createEnteredGate();
           const closingMetadata = vi
             .spyOn(subagentSessionReconciliation, "loadSubagentSessionEntry")
             .mockImplementationOnce(async () => {
@@ -261,7 +261,7 @@ export function registerNativePluginSpawnCases(options: NativePluginSpawnTestOpt
         "parent session",
       );
       await holdNativeCapacity(bound, "host-capacity");
-      const modelGate = createTestGate();
+      const modelGate = createEnteredGate();
       runEmbeddedAgent.mockImplementationOnce(async (params) => {
         const admitted = await resolvePreparedRunAdmission({
           runId: params.runId,

@@ -1,13 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import "../../test-utils/prepare-compiled-subprocesses.js";
 
 it.for(["visible", "native"] as const)(
   "keeps spawn runtimes cold and honors cancellation during the shared %s import",
   async (stage, { signal }) => {
     vi.resetModules();
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     let suspend = false;
     const spawn = vi
       .fn<typeof import("../subagents/spawn/subagent-spawn.js").spawnSubagentDirect>()

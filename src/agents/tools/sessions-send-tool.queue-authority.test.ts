@@ -24,7 +24,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { createEnteredGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
@@ -40,6 +40,7 @@ import type {
   EmbeddedAgentQueueMessageOptions,
 } from "../embedded-agent-runner/runs.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createSessionsSendTestCaller,
   setSessionsSendTestActiveRun,
@@ -54,7 +55,6 @@ import {
 } from "../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { withPreparedSessionCapabilityRead } from "../subagents/spawn/subagent-session-store.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
@@ -119,7 +119,7 @@ describe("sessions_send direct queue source authority", () => {
         guardSessionManager(manager);
         const { session } = await createTestSession({ sessionManager: manager });
         const queued = vi.spyOn(session.agent, "admitSteeringMessage");
-        const preparationGate = createTestGate();
+        const preparationGate = createEnteredGate();
         const acceptedInput = createDeferredCore();
         const queueMessage = async (
           text: string,
@@ -179,7 +179,7 @@ describe("sessions_send direct queue source authority", () => {
             }
             return { key: sessionKey, agentId: targetAgentId };
           });
-        const scheduler = createTestGatewayScheduler();
+        const scheduler = createEnteredGatewayScheduler();
         const questions = new QuestionManager(scheduler);
         const unregisterClosed = registerAgentRunDelegatedAuthorityClosedHandler((closed) =>
           questions.cancelClosedAuthorities(closed.operationalRunInstance),

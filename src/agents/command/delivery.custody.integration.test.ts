@@ -13,7 +13,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../p
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { resolveSourceReplyDelivery } from "../embedded-agent-runner/delivery-evidence.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { deliverAgentCommandResult } from "./delivery.js";
 import { persistMarker, runtime } from "./delivery.test-support.js";
 
@@ -65,7 +65,7 @@ it("rechecks live source authority when marker planning yields before its worker
     const entry = { sessionId: "marker-race", updatedAt: 1 };
     await replaceSessionEntry(target, entry);
     const read = () => loadExactSessionEntry({ ...target, readConsistency: "latest" })?.entry;
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     let current = true;
     const commit = replacementWorker.commitSessionEntryReplacementsInWorker;
     const committing = vi

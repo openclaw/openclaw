@@ -30,12 +30,12 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { getSessionMcpRequestSignal } from "../agent-bundle-mcp-request-context.js";
 import { makeModel } from "../embedded-agent-runner/model.test-harness.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as modelAuth from "../model-auth.js";
 import * as preparedRuntime from "../prepared-model-runtime.js";
 import { closePreparedModelRuntimeSnapshots } from "../prepared-model-runtime.lifecycle.js";
 import { closeEphemeralPreparedModelRuntimeResources } from "../prepared-model-runtime.resources.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { FAKE_PDF_MEDIA, requirePdfTool, stubPdfInput } from "./pdf-tool.test-support.js";
 
 type Connection = {
@@ -373,7 +373,7 @@ it.each(["result", "late-rejection"] as const)(
       state.holdCreation = mode === "late-rejection";
       state.reject = mode === "late-rejection";
       state.watchCancellation = true;
-      const downloadGate = createTestGate();
+      const downloadGate = createEnteredGate();
       vi.mocked(webMedia.loadWebMediaRaw).mockImplementationOnce(async () => {
         await downloadGate.hold();
         return FAKE_PDF_MEDIA;

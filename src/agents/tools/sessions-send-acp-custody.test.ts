@@ -22,12 +22,12 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createOperationalRunInstanceRef } from "../admitted-run-context.js";
 import { sanitizeAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { refreshPreparedModelRuntimeSnapshots } from "../prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../prepared-model-runtime.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { readFollowupRequest } from "../subagents/completion/session-followup-completion.js";
 import type { FollowupCompletionOwner } from "../subagents/completion/session-followup-completion.types.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 
@@ -163,7 +163,7 @@ it.each(["allowed", "revoked", "replaced"] as const)(
         if (!source || !origin) {
           throw new Error("Expected parent operator authority");
         }
-        const childGate = createTestGate();
+        const childGate = createEnteredGate();
         const finished = createDeferredCore();
         const admissions: string[] = [];
         let completion: FollowupCompletionOwner | undefined;

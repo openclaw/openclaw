@@ -17,8 +17,8 @@ import {
   decisionEnv,
   decisionOptions,
 } from "./decision-inference.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 const traceKey = Symbol.for("openclaw.test.liquid-ai-decision-path");
 afterEach(async () => {
@@ -289,8 +289,8 @@ export default {
             expect(arrivals).toBe(1);
             if (authSource === "exchange") {
               expect(exchange).toHaveBeenCalledOnce();
-              const gate = createTestGate();
-              exchangeGate = gate.handler;
+              const gate = createEnteredGate();
+              exchangeGate = gate.wait;
               const pending = runtime.evaluateV2(batch, options());
               let settled = false;
               const settlement = pending.then(

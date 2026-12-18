@@ -13,7 +13,7 @@ import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db-c
 import { openTrackedStateDatabase } from "../../state/openclaw-state-db-handle.js";
 import * as rootContext from "../../state/openclaw-state-worker-context.js";
 import * as sharedWorker from "../../state/openclaw-state-worker-store.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { authProfileFileChanges } from "./file-state.js";
 import { runtimeAuthProfileRowsCache } from "./runtime-persisted-rows.js";
 import { noteRuntimeAuthProfileStorePersistedMutation } from "./runtime-snapshots.js";
@@ -186,7 +186,7 @@ describe("prepared auth profile row reads", () => {
     expect(child.read).not.toHaveBeenCalled();
   });
   it("retains revocation while cold identity admission is pending", async () => {
-    const enteredGate = createTestGate();
+    const enteredGate = createEnteredGate();
     const stat = fs.promises.stat;
     vi.spyOn(fs.promises, "stat").mockImplementation(async (...args) => {
       if (String(args[0]) === databasePath) {

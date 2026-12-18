@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTestGate } from "../../test-helpers/async-gate.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 
 // oxfmt-ignore
 import { makeRegistryRun, useSubagentRegistryFixture } from "./subagent-registry-live.test-support.js";
@@ -131,7 +131,7 @@ describe("subagent steer cleanup", () => {
       if (!parent) {
         throw new Error("expected an admitted replacement parent");
       }
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       const blocker = patchSessionEntryCore(
         visible,
         async () => {

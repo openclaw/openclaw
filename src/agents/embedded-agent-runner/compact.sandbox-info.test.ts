@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   buildConfiguredAgentSystemPromptMock,
   loadCompactHooksHarness,
@@ -141,7 +141,7 @@ it("refuses sandbox metadata publication after cancellation during machine-name 
     throw new Error("Expected the existing external machine-name harness boundary");
   }
   const { buildInfo } = reporting;
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const controller = new AbortController();
   const reason = new Error("synthetic cancellation before compaction sandbox metadata");
   const owner = new AsyncWorkScope();

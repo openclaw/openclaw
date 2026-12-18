@@ -8,11 +8,11 @@ import { describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../../test/helpers/promise.js";
 import { createSessionControllerWatchdog } from "../../../sessions/session-controller.watchdog.js";
 import { reserveTestPortListener } from "../../../test-utils/port-claims.js";
-import { resolveFailoverReasonFromError } from "../../failover-error.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import "../../../llm/ai-transport-host.js";
+import { resolveFailoverReasonFromError } from "../../failover-error.js";
 import type { StreamFn } from "../../runtime/index.js";
 import { completionModel } from "../../simple-completion.test-support.js";
-import { createTestCheckpoint } from "../../test-helpers/async-gate.js";
 import { createRetryController } from "./failover-retry-controller.test-support.js";
 import { streamWithIdleTimeout } from "./llm-idle-timeout.js";
 

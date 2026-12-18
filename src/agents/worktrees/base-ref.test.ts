@@ -22,7 +22,11 @@ import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
-import { createTestCheckpoint, createTestGate, waitForGate } from "../test-helpers/async-gate.js";
+import {
+  createTestCheckpoint,
+  createEnteredGate,
+  waitForGate,
+} from "../entered-gate.test-support.js";
 import {
   resolveWorktreeBase,
   withWorktreeBasePreparation,
@@ -446,7 +450,7 @@ describe("worktree default-base preparation", () => {
         await git(clone, "update-ref", "-d", "refs/remotes/origin/main");
       }
       const shallow = await fs.readFile(path.join(clone, ".git/shallow"), "utf8");
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       const admission = trackBaseLookupCallers(linked, 2);
       const execute = gitExec.executeGitCommand;
       let fetches = 0;
@@ -709,8 +713,8 @@ describe("worktree default-base preparation", () => {
     vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
       ms === 10 ? deadline.signal : timeout(ms),
     );
-    const gate = createTestGate();
-    const replacementGate = createTestGate();
+    const gate = createEnteredGate();
+    const replacementGate = createEnteredGate();
     const execute = gitExec.executeGitCommand;
     let discoveries = 0;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
@@ -761,7 +765,7 @@ describe("worktree default-base preparation", () => {
       const localHead = await git(repo, "rev-parse", "HEAD");
       const remoteHead = await createChildCommit();
       await createRemote(remoteHead);
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       const releaseLate = createDeferred();
       const owner = new AbortController();
       const follower = new AbortController();

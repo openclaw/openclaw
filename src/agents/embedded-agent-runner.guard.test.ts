@@ -27,11 +27,11 @@ import {
   getSteeringRuntimeContext,
 } from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { flushPendingToolResultsAfterIdle } from "./embedded-agent-runner/wait-for-idle-before-flush.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 import { textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
 
 const text = (value: string) => [{ type: "text" as const, text: value }];
@@ -207,7 +207,7 @@ describe("guardSessionManager integration", () => {
 
   it("keeps accepted writes bound to their run while the manager is rebound", async () => {
     const manager = SessionManager.inMemory();
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const append = manager.appendMessageWithTranscriptAnchorAsync.bind(manager);
     vi.spyOn(manager, "appendMessageWithTranscriptAnchorAsync").mockImplementationOnce(
       async (...args) => {

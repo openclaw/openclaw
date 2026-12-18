@@ -34,9 +34,9 @@ import {
   resetCodeModeTestState,
   resultDetails,
 } from "./code-mode.test-support.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { Agent, type AgentToolResult } from "./runtime/index.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
-import { createTestCheckpoint } from "./test-helpers/async-gate.js";
 import { toolSearchTestModel } from "./tool-search-loop.test-support.js";
 import type { ToolSearchCatalogRef } from "./tool-search-types.js";
 import {

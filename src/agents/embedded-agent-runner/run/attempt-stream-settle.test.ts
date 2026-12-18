@@ -7,6 +7,7 @@ import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/gener
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -15,7 +16,6 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/index.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { serializeCacheTtlToolResultProjections } from "../cache-ttl-checkpoint.js";
 import { readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
@@ -226,14 +226,14 @@ describe("settleEmbeddedAttemptStream liveness", () => {
                 .spyOn(sessionManager, "appendCustomEntryAsync")
                 .mockRejectedValue(new Error("synthetic storage failure"))
             : undefined;
-        const gate = createTestGate();
+        const gate = createEnteredGate();
         let heldWriter: Promise<void> | undefined;
         let settlement: ReturnType<typeof settleEmbeddedAttemptStream> | undefined;
         try {
           if (scenario === "aborted during admission") {
             heldWriter = runOpenClawAgentWorkerWrite(
               { agentId: target.agentId, path: target.storePath },
-              gate.handler,
+              gate.wait,
             );
             await gate.entered;
           }

@@ -40,7 +40,7 @@ import {
 } from "../../auth-profiles/store-runtime.js";
 import { withAuthProfileStoreAgentDir } from "../../auth-profiles/store.js";
 import type { AuthProfileStore } from "../../auth-profiles/types.js";
-import { createTestCheckpoint } from "../../test-helpers/async-gate.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { createRetryController } from "./failover-retry-controller.test-support.js";
 
 const saveStore = (store: AuthProfileStore, agentDir?: string) =>

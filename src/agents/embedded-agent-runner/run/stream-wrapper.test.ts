@@ -6,9 +6,9 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "../../../plugins/runtime/gateway-request-scope.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { MutableAssistantMessageEventStream } from "../../stream-compat.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
 
 describe.each(["native", "plugin"] as const)("%s stream event transforms", (kind) => {
@@ -74,7 +74,7 @@ describe.each(["native", "plugin"] as const)("%s stream event transforms", (kind
 
   it("awaits asynchronous transforms in registration order before exposing the event", async () => {
     const stream = createStream();
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const calls: string[] = [];
     wrapStreamObjectEvents(stream, () => {
       calls.push("first");

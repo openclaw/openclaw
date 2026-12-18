@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
-import type { PendingBridgeRequest } from "./code-mode-worker-types.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import type { PendingBridgeRequest } from "./code-mode-worker-types.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 type Registry = typeof import("./subagents/registry/subagent-registry.js");
@@ -9,7 +9,7 @@ type Publication = typeof import("./subagents/registry/subagent-registry-publica
 
 it("fences swarm effects after owner or policy loss during a shared runtime import", async () => {
   vi.resetModules();
-  const enteredGate = createTestGate();
+  const enteredGate = createEnteredGate();
   const bridgeCalls: Promise<void>[] = [];
   const cleanups: Array<() => Promise<void>> = [];
   const lookup = vi.fn<Registry["resolveSwarmLaunchReplay"]>();

@@ -31,6 +31,7 @@ import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { observeMediaGenerationSettlement } from "../media-generation-activity.observer.test-support.js";
 import {
   admitMediaHandle,
@@ -40,7 +41,6 @@ import * as taskRuntime from "../media-generation-task-status.js";
 import { prepareWorkspaceBuildGroup } from "../prepared-model-runtime.facts.js";
 import { discardPreparedPluginGeneration } from "../prepared-model-runtime.plugin-lifetime.js";
 import * as announcements from "../subagents/announce/subagent-announce-delivery.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { runWithAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { createImageGenerateTool } from "./image-generate-tool.js";
 import {
@@ -394,7 +394,7 @@ describe.each(["image", "music", "video"] as const)(
     }[kind];
     it("waits for the captured workspace before reading a generation reference", async () => {
       const fixture = createNativeFixture(kind, true);
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       await fixture.withEnvironment(async () => {
         const first = await acquirePluginRegistryForInspection({ config: fixture.config });
         const prepared = await prepareSnapshot(fixture, first.registry);
@@ -504,7 +504,7 @@ describe.each(["image", "music", "video"] as const)(
       "refuses generation when the prepared owner releases during %s",
       async (pause) => {
         const fixture = createNativeFixture(kind, true);
-        const preflightGate = createTestGate();
+        const preflightGate = createEnteredGate();
         await fixture.withEnvironment(async () => {
           const first = await acquirePluginRegistryForInspection({ config: fixture.config });
           const referencePath = path.join(fixture.dir, "reference.png");
@@ -600,8 +600,8 @@ describe.each(["image", "music", "video"] as const)(
         phase === "rollback" ? 2 : 1,
         phase === "lookup",
       );
-      const saveGate = createTestGate();
-      const rollbackGate = createTestGate();
+      const saveGate = createEnteredGate();
+      const rollbackGate = createEnteredGate();
       let completion: Promise<void> | undefined;
       await fixture.withEnvironment(async () => {
         const first = await acquirePluginRegistryForInspection({ config: fixture.config });

@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { AVATAR_MAX_DATA_URL_CHARS } from "../shared/avatar-limits.js";
 import { AVATAR_MAX_BYTES } from "../shared/avatar-policy.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   localAgentAvatarRevision,
   prepareLocalAgentAvatarFile,
@@ -14,7 +15,6 @@ import {
   resolveAgentAvatarUrlFromSource,
   type LocalAgentAvatarRead,
 } from "./identity-avatar-file.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 const pool = vi.hoisted(() => ({ run: vi.fn(), close: vi.fn(async () => {}) }));
 vi.mock("../infra/worker-task-pool.js", () => ({
@@ -120,7 +120,7 @@ it("reuses a cached avatar without synchronous filesystem calls on the request t
 it("does not submit new worker work when shutdown overlaps asynchronous freshness checks", async () => {
   const { prepare } = createWorkspace("original");
   await prepare();
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   vi.spyOn(fs.promises, "stat").mockImplementationOnce(async () => {
     await gate.hold();
     throw new Error("file no longer available");
@@ -208,7 +208,7 @@ it.each(["changed", "unchanged"])(
     const { write, prepare, file } = createWorkspace();
     sources.forEach((source) => write(source, body));
     await prepare(sources[0]!);
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     if (change === "changed") {
       write(sources[0]!, Buffer.alloc(AVATAR_MAX_BYTES, 1));
       pool.run.mockImplementationOnce(async (input: LocalAgentAvatarRead) => {

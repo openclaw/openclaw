@@ -62,7 +62,7 @@ import {
   withAgentDeletion as withAgentDeletionRuntime,
   type AgentLifecycleBinding,
 } from "./agent-lifecycle-registry.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 const tempDirs: string[] = [];
 let options: ReturnType<typeof createOptions>;
@@ -462,7 +462,7 @@ describe("agent lifecycle registry", () => {
       await withAgentDeletion(async (begin) => {
         const deletion = await begin(createEntry());
         const execute = stateWorker.runOpenClawStateWorkerOperation;
-        const gate = createTestGate();
+        const gate = createEnteredGate();
         const heldRead = vi
           .spyOn(stateWorker, "runOpenClawStateWorkerOperation")
           .mockImplementationOnce(async (...args) => {

@@ -21,7 +21,7 @@ import * as stateLease from "../../state/openclaw-state-lease.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
 import * as worktreeRunLease from "./run-lease.js";
 import { ManagedWorktreeService, WorktreeSnapshotError } from "./service.js";
@@ -326,7 +326,7 @@ describe("ManagedWorktreeService diagnostics", () => {
 
     it("attributes admission, body and finalization without completing early", async () => {
       const worktree = await materialize("private-removal");
-      const finalizeGate = createTestGate();
+      const finalizeGate = createEnteredGate();
       let callbackResult: unknown;
       const acquire = stateLease.withOpenClawStateLeaseAsync;
       vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(async (...args) => {

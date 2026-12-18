@@ -3,8 +3,8 @@ import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import {
   mockedRunEmbeddedAttempt,
@@ -23,7 +23,7 @@ it.each(["completion", "abort"] as const)(
     resetSharedRunIntegrationHarnessMocks();
     const session = await createSharedRunIntegrationSession();
     onTestFinished(() => session.cleanup());
-    const firstWaitGate = createTestGate();
+    const firstWaitGate = createEnteredGate();
     const delivered: string[] = [];
     mockedRunEmbeddedAttempt.mockImplementationOnce(async (attempt) => {
       const firstSource = createAssistantMessageEventStream();

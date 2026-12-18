@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createOAuthRefreshError } from "../../shared/oauth-refresh-outcome.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import { expectTerminal, useOAuthCoordinationFixture } from "./oauth-coordination.test-support.js";
 import { createOAuthManager } from "./oauth-manager.js";
@@ -81,7 +81,7 @@ describe("OAuth refresh failure ownership", () => {
       saveAuthProfileStore({ version: 1, profiles: { [profileId]: credential } }, dir);
     }
     const release = createDeferredCore();
-    const secondGate = createTestGate();
+    const secondGate = createEnteredGate();
     const admissions = [
       createDeferredCore(),
       createDeferredCore(),

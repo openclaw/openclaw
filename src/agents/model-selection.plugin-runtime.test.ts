@@ -3,7 +3,7 @@ import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import { waitForGate } from "./test-helpers/async-gate.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const normalizeProviderModelIdWithPluginMock = vi.fn();
 

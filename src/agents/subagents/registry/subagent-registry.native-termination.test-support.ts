@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it } from "vitest";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import type { SubagentRegistryHarness } from "../../subagent-test-fixtures.test-helpers.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import type { createSubagentRegistryMockState } from "./subagent-registry.mock-state.test-support.js";
 
 type Fixture = {
@@ -34,7 +34,7 @@ export function registerSupersededNativeTimingTest({
       mocks.applySessionEntryExactReplacements.getMockImplementation(),
       "session replacement owner",
     );
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     mocks.applySessionEntryExactReplacements.mockImplementationOnce(async (params) => {
       await gate.hold();
       return apply(params);

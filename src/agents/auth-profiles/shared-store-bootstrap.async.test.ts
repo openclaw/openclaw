@@ -13,7 +13,7 @@ import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import * as workerStore from "../../state/openclaw-state-worker-store.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
 import * as paths from "./path-resolve.js";
 import { SHARED_AUTH_STORE_STATE_KEY } from "./path-resolve.js";
@@ -183,7 +183,7 @@ it("prepares a cold shared auth write without synchronous source metadata", asyn
 
 it("keeps the event loop responsive and refuses revoked authority while source admission waits", async () => {
   await prepareActor();
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const access = fs.promises.access;
   let probes = 0;
   let revoked = false;

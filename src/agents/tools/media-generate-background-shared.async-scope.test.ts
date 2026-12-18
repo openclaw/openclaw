@@ -1,13 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import "../../test-utils/prepare-compiled-subprocesses.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import {
   AsyncWorkScope,
   getAsyncWorkSignal,
   trackAsyncWork,
 } from "../../shared/async-work-scope.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 
 describe("lazy media generation scheduler loading", () => {
   afterEach(() => {
@@ -17,7 +17,7 @@ describe("lazy media generation scheduler loading", () => {
   it("detaches completion work without bypassing cancellation for ordinary owned work", async () => {
     vi.resetModules();
     const schedulerReady = createDeferred();
-    const backgroundGate = createTestGate();
+    const backgroundGate = createEnteredGate();
     const ownedStarted = createDeferred();
     const parent = new AsyncWorkScope();
     const requestContext = new AsyncLocalStorage<string>();

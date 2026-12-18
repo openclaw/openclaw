@@ -22,10 +22,10 @@ import {
   resetCodeModeTestState,
   resultDetails,
 } from "./code-mode.test-support.js";
+import { createTestCheckpoint, createEnteredGate } from "./entered-gate.test-support.js";
 import { Agent } from "./runtime/index.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
-import { createTestCheckpoint, createTestGate } from "./test-helpers/async-gate.js";
 import { runWithToolResultDelivery } from "./tool-result-limits.js";
 import { singleToolCallStreamFn, toolSearchTestModel } from "./tool-search-loop.test-support.js";
 import {
@@ -53,7 +53,7 @@ it.each(["node", "quickjs"] as const)(
   async (executor) => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const harness = createSubscribedCodeModeHarness({ name: "github-deadline", executor });
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const request = vi.spyOn(gateway, "callInProcessGatewayTool").mockImplementation(async () => {
       await gate.hold();
       return { status: "requested", requestId: "synthetic-publication" };

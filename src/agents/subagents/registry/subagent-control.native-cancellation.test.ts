@@ -1,5 +1,5 @@
 // oxfmt-ignore
-import { createTestCheckpoint } from "../../test-helpers/async-gate.js";
+import { installSpawnBoundaryFixture } from "../spawn/subagent-spawn.production-boundary.fixture.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
@@ -26,10 +26,10 @@ import {
   requestRpcSourceCancellation,
 } from "../../../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.test-support.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { createSubagentsTool } from "../../tools/subagents-tool.js";
 import { collectFailure } from "../spawn/subagent-spawn.fixtures.test-support.js";
-import { installSpawnBoundaryFixture } from "../spawn/subagent-spawn.production-boundary.fixture.test-support.js";
 import * as nativeControl from "./subagent-control.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";

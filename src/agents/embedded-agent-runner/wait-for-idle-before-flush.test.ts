@@ -12,6 +12,7 @@ import {
 import { createDeferredCore } from "../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
@@ -20,7 +21,6 @@ import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import { convertToLlm } from "../sessions/messages.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { transformTransportMessages } from "../transport-message-transform.js";
 import { cleanupEmbeddedAttemptResources } from "./run/attempt-subscription-cleanup.js";
@@ -58,12 +58,12 @@ it.each(["retargeted", "empty", "cancel-during-idle", "cancel-during-write"] as 
     }
     const before = loadTranscriptEventsSync(target);
     const replacementBefore = loadTranscriptEventsSync(replacement);
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const idle = createDeferredCore();
     const cancellation = new AbortController();
     const heldWriter = runOpenClawAgentWorkerWrite(
       toDatabaseOptions(resolveSqliteReadScope(target)),
-      gate.handler,
+      gate.wait,
     );
     let flush: Promise<void> | undefined;
     const settled = vi.fn();

@@ -18,13 +18,13 @@ import {
   runOpenClawAgentWriteAdmission,
 } from "../../../state/openclaw-agent-write-admission.js";
 import { withStateDirEnv } from "../../../test-helpers/state-dir-env.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { installSessionToolResultGuard } from "../../session-tool-result-guard.js";
 import {
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 
 const mocks = vi.hoisted(() => ({
   clearActiveRun: vi.fn(),
@@ -119,9 +119,9 @@ describe("nested tool activity ownership", () => {
             yieldDetected: false,
           }),
         });
-        const gate = createTestGate();
+        const gate = createEnteredGate();
         const databaseOptions = toDatabaseOptions(resolveSqliteReadScope(target));
-        const held = runOpenClawAgentWorkerWrite(databaseOptions, gate.handler);
+        const held = runOpenClawAgentWorkerWrite(databaseOptions, gate.wait);
         let execution: Promise<unknown> | undefined;
         try {
           await gate.entered;

@@ -15,8 +15,8 @@ import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-d
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { forbidMainThreadSql } from "../../../test-utils/main-thread-sql-spies.test-support.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteOutcomeKnown,
@@ -435,7 +435,7 @@ it("settles a requester cohort after concurrently admitted children complete", a
       armRequesterWake(input, ids);
       seedSubagentCompletionOwner({ subagent: input.subagent, databaseOptions: { database } });
     }
-    const acknowledgedGate = createTestGate();
+    const acknowledgedGate = createEnteredGate();
     let held = false;
     using _ = probe.command(stateWorker, async (command, executeOptions, scope) => {
       const receipt = await scope.execute(command, executeOptions);

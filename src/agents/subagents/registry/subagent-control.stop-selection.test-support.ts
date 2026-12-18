@@ -20,11 +20,11 @@ import {
   setActivePluginRegistry,
 } from "../../../plugins/runtime.js";
 import { captureExecRequestCancellation } from "../../bash-process-control.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import {
   createSubagentRunRecord,
   type SubagentRunRecordOverrides,
 } from "../../subagent-test-fixtures.test-helpers.js";
-import { createTestCheckpoint } from "../../test-helpers/async-gate.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { startControlProducer } from "./subagent-control-native.test-support.js";
 import {

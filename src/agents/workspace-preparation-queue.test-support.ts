@@ -1,13 +1,13 @@
 import path from "node:path";
 import { expect, vi } from "vitest";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as workspaceState from "./workspace-state-store.js";
 
 export function holdWorkspacePreparationSnapshot(directories: string | readonly string[]) {
   const paths = new Set(
     (typeof directories === "string" ? [directories] : directories).map((dir) => path.resolve(dir)),
   );
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const calls: Promise<unknown>[] = [];
   const overlappingReads: string[] = [];
   const readSnapshot = workspaceState.readWorkspaceStateSnapshot;

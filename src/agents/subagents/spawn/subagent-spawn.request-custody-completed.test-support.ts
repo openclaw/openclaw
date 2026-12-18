@@ -43,8 +43,8 @@ import {
   waitForExecSession,
   type ProcessSession,
 } from "../../bash-process-registry.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { createLazyExecTool } from "../../lazy-exec-tool.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import {
   killAllControlledSubagentRuns,
   killSubagentRunAdmin,
@@ -204,7 +204,7 @@ export function registerCompletedRequestCustodySpawnCases(options: RequestCustod
       const commandReady = createDeferred<ProcessSession>();
       void commandReady.promise.catch(() => undefined);
       const completeModel = createDeferred();
-      const cleanupGate = createTestGate();
+      const cleanupGate = createEnteredGate();
       const terminal = createDeferred<SubagentRunRecord>();
       let childRunId: string | undefined;
       let childSessionKey: string | undefined;

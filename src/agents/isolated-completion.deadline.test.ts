@@ -5,6 +5,7 @@ import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-l
 import { runIsolatedAgentRuntimeCompletion } from "../plugins/runtime/runtime-llm-isolated.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import {
   isolatedReply as assistantResult,
   isolatedErrorReply,
@@ -18,7 +19,6 @@ import {
   resetIsolatedCompletionTestState,
   runIsolatedCompletion,
 } from "./isolated-completion.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 const timedOut = {
   name: "IsolatedCompletionError",
@@ -158,7 +158,7 @@ it.each([
 it.each(["cli", "v1", "v2", "v2-native"] as const)(
   "bounds stalled %s auth without releasing its runtime or dispatching late",
   async (runtime) => {
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const dispatch = vi.fn(async () => assistantResult());
     const block = async () => {
       await gate.hold();
@@ -316,7 +316,7 @@ it("charges native auth preparation before rotating profiles within the remainin
 it.each(["core", "plugin"] as const)(
   "preserves %s caller cancellation while blocked preparation drains",
   async (entry) => {
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const controller = new AbortController();
     const reason = new Error("caller canceled");
     const prepare = mocks.prepareSimpleCompletionModel.getMockImplementation()!;

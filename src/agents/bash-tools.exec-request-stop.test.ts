@@ -1,5 +1,5 @@
-import fs from "node:fs/promises";
 import "../test-utils/prepare-compiled-subprocesses.js";
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, test, vi } from "vitest";
@@ -44,7 +44,7 @@ import {
 } from "./bash-tools.lifecycle.test-support.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 // mock-isolation: Only model inference is synthetic; Stop, reply admission and processes are real.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
@@ -124,7 +124,7 @@ test.for([
             context: { channel: "telegram", to: "synthetic-stop-target" },
           }),
         });
-        const modelGate = createTestGate();
+        const modelGate = createEnteredGate();
         const completionCreated =
           createDeferred<ReturnType<typeof sessionEvents.enqueueSessionEventForHost>>();
         const enqueue = sessionEvents.enqueueSessionEventForHost;

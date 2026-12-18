@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createWorktreeCapacityOwner } from "./capacity-owner.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
@@ -213,9 +213,9 @@ it("admits the first waiter before the next purge and shares the scan across ind
   inventory.pendingCount = 1;
   inventory.live.add("left-source");
   inventory.live.add("right-source");
-  const scannedGate = createTestGate();
-  inventory.beforeScan = scannedGate.handler;
-  const secondGate = createTestGate();
+  const scannedGate = createEnteredGate();
+  inventory.beforeScan = scannedGate.wait;
+  const secondGate = createEnteredGate();
   inventory.beforeEvict = async (id) => {
     if (id === "second-idle") {
       await secondGate.hold();

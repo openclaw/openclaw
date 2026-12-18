@@ -14,9 +14,9 @@ import {
   startGatewayDiagnosticHeartbeat,
 } from "../../logging/diagnostic.js";
 import { resetDiagnosticStateForTest } from "../../logging/diagnostic.test-support.js";
-import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { createEnteredGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { buildPreparedCliRunContext } from "../cli-runner.test-helpers.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
 import { wrapPreparedCliRunWithTestAdmission } from "./execute.test-support.js";
 
@@ -39,7 +39,7 @@ it("keeps background work alive through model recovery and releases its allowanc
   vi.setSystemTime(Date.parse("2026-08-04T00:00:00Z"));
   const recoverStuckSession = vi.fn();
   startGatewayDiagnosticHeartbeat(
-    createTestGatewayScheduler("fake-timers"),
+    createEnteredGatewayScheduler("fake-timers"),
     { diagnostics: { enabled: true } },
     { recoverStuckSession },
   );
@@ -117,7 +117,7 @@ it("emits transformed completed replies while the native continuation remains ac
   });
   context.backendResolved.bundleMcp = false;
   context.backendResolved.textTransforms = { output: [{ from: /PRIVATE_MARKER/g, to: "answer" }] };
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const replies: string[] = [];
   const { onAgentEventForRun } = await import("../../infra/agent-events.js");
   const unsubscribe = onAgentEventForRun(context.params.runId, (event) => {

@@ -25,7 +25,11 @@ import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { withMockedPlatform, withRestoredMocks } from "../../test-utils/vitest-spies.js";
-import { createTestCheckpoint, createTestGate, waitForGate } from "../test-helpers/async-gate.js";
+import {
+  createTestCheckpoint,
+  createEnteredGate,
+  waitForGate,
+} from "../entered-gate.test-support.js";
 import {
   noteCommittedSharedAuthStoreOwnership,
   resolveSharedAuthStoreOwnership,
@@ -95,7 +99,7 @@ it.for(["current", "relocated", "closed"] as const)(
         const pathname = openOpenClawAgentDatabase(options).path;
         closeOpenClawAgentDatabasesForTest(state.env.OPENCLAW_STATE_DIR);
         revokeSqliteDatabaseAdmissionsForPath(pathname);
-        const gate = createTestGate();
+        const gate = createEnteredGate();
         const prepare = sqliteRead.prepareAgentAuthProfileRowsRead;
         let reading = false;
         let joined = false;
@@ -198,10 +202,10 @@ it.each(["local", "legacy-shared"] as const)(
         const agentDir = state.agentDir(agentId);
         const store = createPersistedSnapshot(agentDir);
         const database = openOpenClawAgentDatabase({ agentId });
-        const gate = createTestGate();
+        const gate = createEnteredGate();
         const reservation = runOpenClawAgentWorkerWrite(
           { agentId, path: database.path },
-          gate.handler,
+          gate.wait,
         );
         await gate.entered;
         let settled = false;
@@ -526,10 +530,10 @@ it.each(["raw", "precloned"] as const)(
               input === "precloned" ? configEnvVars.cloneEnvWithPlatformSemantics(rawEnv) : rawEnv;
             const originalEntries = Object.entries(inputEnv);
             const scope = { kind: "agent-dir" as const, agentDir, env: inputEnv };
-            const gate = createTestGate();
+            const gate = createEnteredGate();
             const reservation = runOpenClawAgentWorkerWrite(
               { agentId: "voice", path: database.path },
-              gate.handler,
+              gate.wait,
             );
             void reservation.catch(() => {});
             let writing: Promise<AuthProfileStore | null> | undefined;

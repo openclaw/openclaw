@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 const loaders = vi.hoisted(() => ({
   loadPluginRegistryHandle: vi.fn(),
@@ -256,7 +256,7 @@ describe("prepared channel runtime ownership", () => {
     async (change) => {
       const owners = prepareOwners();
       const { gateway, live, selected } = owners;
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       const inspected = inspection(selected);
       loaders.acquirePluginRegistryForInspection.mockImplementation(async () => {
         await gate.hold();

@@ -25,11 +25,11 @@ import { appendAttemptCacheTtlIfNeeded } from "../embedded-agent-runner/run/atte
 import { prepareEmbeddedAttemptTranscriptLifecycle } from "../embedded-agent-runner/run/attempt-transcript-lifecycle-prepare.js";
 import { createEmbeddedRunHandle } from "../embedded-agent-runner/runs.test-support.js";
 import { createToolResultPromptProjectionState } from "../embedded-agent-runner/session-prompt-state.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { AgentEvent } from "../runtime/index.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -340,7 +340,7 @@ it("keeps the active turn and all steers after an earlier steer receipt rewrites
         async throwIfFiredAfterPrepCleanup() {},
       },
     });
-    const toolGate = createTestGate();
+    const toolGate = createEnteredGate();
     const requests: Context["messages"][] = [];
     const words = ["W0XYZ", "W1XYZ", "W2XYZ", "W3XYZ", "W4XYZ"];
     const inputs = words.map((word, index) => ({

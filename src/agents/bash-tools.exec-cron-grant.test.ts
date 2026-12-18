@@ -43,14 +43,14 @@ import {
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureEnv } from "../test-utils/env.js";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { createEnteredGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import * as cronGrant from "./bash-tools.exec-cron-grant.js";
 import { runExecFixture } from "./bash-tools.exec-fixture.test-support.js";
 import { processGatewayAllowlist } from "./bash-tools.exec-host-gateway.js";
 import { createExecTool } from "./bash-tools.exec-run.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureSecurityEvents } from "./test-helpers/security-events.js";
 
 const commitExecAuthorizationMock = vi.hoisted(() =>
@@ -254,7 +254,7 @@ async function prepareCronRun(
   const revision = resolveCronJobConfigRevision(job);
   const receipt = claimCronRunReceiptForTest(CRON_STORE_KEY, job, Date.now());
   const state = createCronServiceState({
-    scheduler: createTestGatewayScheduler(),
+    scheduler: createEnteredGatewayScheduler(),
     storePath: CRON_STORE_KEY,
     cronEnabled: true,
     log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -580,7 +580,7 @@ it("denies native execution when a committed grant expires before its consume re
 }) => {
   const expiresAtMs = 4_000_000_000_000;
   await prepareCronRun(true, expiresAtMs);
-  const replyGate = createTestGate();
+  const replyGate = createEnteredGate();
   const prepare = cronGrant.prepareCronStandingGrantConsumption;
   const delayedReply = vi
     .spyOn(cronGrant, "prepareCronStandingGrantConsumption")

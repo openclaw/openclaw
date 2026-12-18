@@ -7,7 +7,7 @@ import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-d
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { createCliRunnerPrepareFixture } from "./cli-runner.test-helpers.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 it("drains owned agent resources before removing preparation directories and preserves unrelated state", async () => {
   const fixture = createCliRunnerPrepareFixture(async () => {
@@ -19,7 +19,7 @@ it("drains owned agent resources before removing preparation directories and pre
     dir,
     database: openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: dir } }),
   }));
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   let resourceClosed = false;
   const unregister = registerOpenClawAgentDatabaseAsyncResource({
     agentId: "main",

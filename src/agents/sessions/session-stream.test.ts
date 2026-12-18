@@ -1,7 +1,7 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Context, Model, SimpleStreamOptions } from "../../llm/types.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
 import { createSessionStreamFn } from "./session-stream.js";
@@ -51,7 +51,7 @@ it.each(["abort", "closed owner", "credential failure"] as const)(
   "does not dispatch after %s while credentials are pending",
   async (failure) => {
     const { registry, authStorage, providerIo } = createRegistry();
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     vi.spyOn(authStorage, "getApiKey").mockImplementationOnce(async () => {
       await gate.hold();
       if (failure === "credential failure") {

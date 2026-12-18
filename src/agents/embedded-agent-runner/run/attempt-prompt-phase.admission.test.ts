@@ -5,8 +5,8 @@ import { upsertSessionEntryCore } from "../../../config/sessions/session-accesso
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { runOpenClawAgentWorkerWrite } from "../../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { createToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
@@ -41,9 +41,9 @@ it.each([false, true])(
       content: [{ type: "text", text: "bounded result" }],
     });
     input.prepared.sessionRuntime.toolResultPromptProjectionState = projection;
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const requested = createDeferredCore();
-    const worker = runOpenClawAgentWorkerWrite({ agentId: scope.agentId }, gate.handler);
+    const worker = runOpenClawAgentWorkerWrite({ agentId: scope.agentId }, gate.wait);
     await gate.entered;
     let dispatched = false;
     mocks.submitPrompt.mockImplementation(async (submission: PromptSubmissionCall) => {

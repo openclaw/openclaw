@@ -49,8 +49,8 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { drainSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   deliverFinal,
   matrixPlugin,
@@ -223,7 +223,7 @@ it.each(
       commandOwnerReference: owner.recoveryReference ?? null,
     });
     expect(marker.pendingFinalDeliveryMarkerPersisted).toBe(true);
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const writes: string[] = [];
     let held = true;
     const hold = async () => {

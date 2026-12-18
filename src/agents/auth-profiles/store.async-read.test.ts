@@ -14,7 +14,7 @@ import {
 import { revokeAgentDatabaseResources } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { captureAuthProfileCredentialAuthority } from "../../state/user-model-account-authority.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as fileState from "./file-state.js";
 import * as migration from "./legacy-source-diagnostic.js";
 import { noteCommittedSharedAuthStoreOwnership } from "./path-resolve.js";
@@ -457,7 +457,7 @@ it("does not publish a migration refusal after its reader retires during metadat
   const legacyPath = path.join(agentDir, "auth-profiles.json");
   fs.writeFileSync(legacyPath, JSON.stringify(customStore("custom:legacy")));
   reader.read.mockResolvedValue(readableRows());
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const read = fs.promises.readFile;
   vi.spyOn(fs.promises, "readFile").mockImplementation(async (...args) => {
     if (args[0] === legacyPath) {
@@ -493,7 +493,7 @@ it("refuses a cold runtime read retired during registry discovery", async () => 
   const { root, agentDir, load } = setupWorker("registry-retirement");
   reader.read.mockResolvedValue(readableRows(customStore("custom:account")));
   const admission = vi.spyOn(fileState, "captureAuthProfileFileIdentityAsync");
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const realpath = fs.promises.realpath;
   vi.spyOn(fs.promises, "realpath").mockImplementation(async (...args) => {
     if (String(args[0]) === agentDir) {

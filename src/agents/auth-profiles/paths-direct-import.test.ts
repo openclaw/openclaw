@@ -12,7 +12,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createApiKeyCredential,
   createAuthProfileStoreFixture,
@@ -95,7 +95,7 @@ it("does not invoke a withdrawn model build after its display worker read", asyn
   await state.writeAuthProfiles({ version: 1, profiles: {} });
   await agentDb.closeOpenClawAgentDatabasesAsync(state.stateDir);
   closeAuthProfileReadPool();
-  const enteredGate = createTestGate();
+  const enteredGate = createEnteredGate();
   const original = sqliteRead.prepareAgentAuthProfileRowsRead;
   using _ = vi
     .spyOn(sqliteRead, "prepareAgentAuthProfileRowsRead")

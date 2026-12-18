@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { resetPreparedModelCatalogStateForTest } from "./prepared-model-runtime.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 // mock-isolation: Resetting unloaded owners must never initialize the catalog runtime.
 vi.mock("./model-catalog.js", () => {
@@ -38,7 +38,7 @@ it("leaves unloaded model owners unloaded during fixture reset", async () => {
 });
 
 it("joins the loaded runtime before clearing the catalog builder", async () => {
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const cleared: string[] = [];
   globals[runtimeKey] = {
     resetPreparedModelRuntimeSnapshotsForTest: async () => {

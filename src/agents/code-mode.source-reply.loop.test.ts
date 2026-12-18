@@ -19,6 +19,7 @@ import {
 } from "./code-mode.test-support.js";
 import { installMessageToolTerminalHook } from "./embedded-agent-runner/run/message-tool-terminal.js";
 import { recordEmbeddedToolReceipt } from "./embedded-agent-runner/tool-send-receipts.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 import { Agent } from "./runtime/index.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { createReadTool } from "./sessions/tools/read.js";
@@ -27,7 +28,6 @@ import {
   makeAgentUserMessage,
 } from "./test-helpers/agent-message-fixtures.js";
 import { createQueuedAssistantStream } from "./test-helpers/assistant-event-stream.test-support.js";
-import { waitForGate } from "./test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 import { jsonResult } from "./tools/common.js";

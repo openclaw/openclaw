@@ -5,7 +5,7 @@ import {
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   captureNativeSessionGenerationAuthority,
   reclaimNativeSessionGeneration,
@@ -53,7 +53,7 @@ describe("native session binding generation", () => {
     ),
   )("fences released $entry callbacks after an awaited $mutation", async ({ entry, mutation }) => {
     let bindingSessionId = "session-previous";
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const mutate = async (assertCurrent: () => void) => {
       await gate.hold();
       assertCurrent();

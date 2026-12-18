@@ -39,6 +39,7 @@ import {
 } from "./auth-profiles/sqlite.js";
 import { withEnvOnlyAuthProfileStore } from "./auth-profiles/store.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { modelDefinition, providerConfig } from "./model-auth.fixtures.test-support.js";
 import { formatModelCatalogAuthLabel } from "./model-catalog-auth-labels.js";
 import { withPreparedModelCatalogOwner } from "./prepared-model-catalog.js";
@@ -49,7 +50,6 @@ import {
 import { acquireReadOnlyPreparedModelRuntime } from "./prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 import type { PreparedModelRuntimeInput } from "./prepared-model-runtime.types.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 type RuntimeLease = Awaited<ReturnType<typeof acquireReadOnlyPreparedModelRuntime>>;
 
@@ -198,7 +198,7 @@ module.exports = {
         async () => {
           await resetPreparedModelRuntimeSnapshotsForTest();
           clearPluginMetadataLifecycleCaches();
-          const enteredGate = createTestGate();
+          const enteredGate = createEnteredGate();
           const failure = new Error("catalog projection failed");
           let first: RuntimeLease | undefined;
           let replacement: typeof first;
@@ -390,7 +390,7 @@ it.each(["explicit root", "ambient changes after capture"] as const)(
           await closeOpenClawAgentDatabasesAsync(ambient.stateDir);
           await closeOpenClawAgentDatabasesAsync(selected.stateDir);
           const hold = scenario === "ambient changes after capture";
-          const enteredGate = createTestGate();
+          const enteredGate = createEnteredGate();
           const readShared = authRows.readSharedAuthProfileRows;
           const selectedSharedPath = resolveSharedAuthStorePath(selected.env);
           let held = false;

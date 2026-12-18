@@ -6,11 +6,11 @@ import { withOpenClawStateDatabaseReadSnapshot } from "../../../state/openclaw-s
 import { openOpenClawStateDatabase } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import {
   createSubagentRunRecord,
   configureMockSubagentRegistryPersistence,
 } from "../../subagent-test-fixtures.test-helpers.js";
-import { createTestCheckpoint } from "../../test-helpers/async-gate.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import type { PreparedSubagentRunsRead } from "./subagent-registry-read-snapshot.js";
 import {

@@ -3,7 +3,7 @@ import { withTestTimeout } from "../../../test/helpers/promise.js";
 import { drainFileLockStateForTest } from "../../infra/file-lock.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { createOAuthManager } from "./oauth-manager.js";
 import { mockOAuthProviderOperations } from "./oauth-native-provider.test-support.js";
 import * as profileLocks from "./oauth-profile-lock.js";
@@ -37,10 +37,10 @@ it("cancels credential observation while the profile lock remains held", async (
         refreshCredential,
       });
       const manager = createOAuthManager();
-      const heldGate = createTestGate();
+      const heldGate = createEnteredGate();
       const entering = createDeferredCore();
       const withLock = profileLocks.withOAuthProfileLock;
-      const holder = withLock({ provider: credential.provider, profileId }, heldGate.handler);
+      const holder = withLock({ provider: credential.provider, profileId }, heldGate.wait);
       const work: Promise<unknown>[] = [holder];
       const controller = new AbortController();
       const reason = new Error("credential caller cancelled before claim");

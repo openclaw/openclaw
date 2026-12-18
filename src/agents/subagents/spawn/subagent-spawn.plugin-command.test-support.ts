@@ -19,7 +19,7 @@ import type { PluginCommandContext } from "../../../plugins/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { resolveAgentWorkspaceDir } from "../../agent-scope.js";
-import { createTestCheckpoint } from "../../test-helpers/async-gate.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { sessionReader } from "./subagent-spawn.fixtures.test-support.js";

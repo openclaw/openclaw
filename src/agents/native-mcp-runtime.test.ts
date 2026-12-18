@@ -8,6 +8,7 @@ import {
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
+import { createEnteredGate, waitForGate } from "./entered-gate.test-support.js";
 import {
   acquireNativeMcpServer,
   type NativeMcpClientContext,
@@ -22,7 +23,6 @@ import {
   processId,
   writeNativeMcpFixture,
 } from "./native-mcp-runtime.test-support.js";
-import { createTestGate, waitForGate } from "./test-helpers/async-gate.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 let receipts: FixtureReceiptChannel;
@@ -250,7 +250,7 @@ describe("private MCP projection operations at the session owner", () => {
     signal,
   }) => {
     const { runtime, file, acquire } = await fixture();
-    const samplingRequestedGate = createTestGate();
+    const samplingRequestedGate = createEnteredGate();
     let revoked = false;
     let waiting = false;
     const base = context();

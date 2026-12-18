@@ -1,18 +1,18 @@
 import { expect, it, vi } from "vitest";
-import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { createEnteredGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { startMcpLifecycleServer } from "./agent-bundle-mcp-lifecycle.test-support.js";
 import { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.js";
 import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
 import { refreshMcpCatalog, snapshotMcpTools } from "./agent-bundle-mcp-recovery.test-support.js";
 import type { BundleMcpToolRuntime } from "./agent-bundle-mcp-types.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 
 it.for(["none", "name", "schema"] as const)(
   "keeps a subagent's first-send snapshot while refresh is held (change=%s)",
   async (change, { signal }) => {
-    const scheduler = createTestGatewayScheduler();
+    const scheduler = createEnteredGatewayScheduler();
     const manager = createSessionMcpRuntimeManager({ scheduler });
-    const refreshingGate = createTestGate();
+    const refreshingGate = createEnteredGate();
     let lists = 0;
     const serverOptions = {
       toolName: "probe",
@@ -92,9 +92,9 @@ it.for(["none", "name", "schema"] as const)(
 it.for(["endpoint", "headers", "agentDir"] as const)(
   "does not reuse a catalog across a changed %s",
   async (change) => {
-    const scheduler = createTestGatewayScheduler();
+    const scheduler = createEnteredGatewayScheduler();
     const manager = createSessionMcpRuntimeManager({ scheduler });
-    const listingGate = createTestGate();
+    const listingGate = createEnteredGate();
     let lists = 0;
     const server = await startMcpLifecycleServer({
       toolName: "probe",
@@ -154,9 +154,9 @@ it.for(["endpoint", "headers", "agentDir"] as const)(
 );
 
 it("bounds a first-ever hung listing and keeps its diagnostic alongside healthy tools", async () => {
-  const scheduler = createTestGatewayScheduler();
+  const scheduler = createEnteredGatewayScheduler();
   const manager = createSessionMcpRuntimeManager({ scheduler });
-  const listedGate = createTestGate();
+  const listedGate = createEnteredGate();
   const server = await startMcpLifecycleServer({
     toolName: "probe",
     text: () => "called",

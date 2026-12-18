@@ -18,8 +18,8 @@ import {
   runUntilCompleted,
   testing,
 } from "./code-mode.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult } from "./tools/common.js";
 
@@ -48,8 +48,8 @@ it("retains command admission through Code Mode disposal, not detached external 
       sessionKey: target.sessionKey,
       runId: successorRunId,
     });
-    const rawGate = createTestGate();
-    const cleanupGate = createTestGate();
+    const rawGate = createEnteredGate();
+    const cleanupGate = createEnteredGate();
     const waiting = createDeferred();
     const successorPrepared = createDeferred();
     const events: string[] = [];

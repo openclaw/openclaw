@@ -20,7 +20,11 @@ import {
   runOpenClawStateWriteTransaction,
 } from "../../state/openclaw-state-db.js";
 import * as stateLease from "../../state/openclaw-state-lease.js";
-import { createTestCheckpoint, createTestGate, waitForGate } from "../test-helpers/async-gate.js";
+import {
+  createTestCheckpoint,
+  createEnteredGate,
+  waitForGate,
+} from "../entered-gate.test-support.js";
 import { WORKTREE_CREATE_LEASE_SCOPE, WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
 import {
   WorktreeCapacityContentionError,
@@ -152,11 +156,11 @@ describe("managed worktree pending slots", () => {
   });
 
   async function holdLease(scope: string, key: string) {
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const holder = stateLease.withOpenClawStateLeaseAsync(
       { scope, key, leaseMs: 60_000, waitMs: 0 },
       captureWorktreeRunEndContext(env),
-      gate.handler,
+      gate.wait,
     );
     await gate.waitForEntry(holder, "Holder did not acquire its lease");
     return async () => {
@@ -276,7 +280,7 @@ describe("managed worktree pending slots", () => {
   });
 
   it("keeps Git name discovery outside capacity admission", async ({ signal }) => {
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
       if (args[0] === "show-ref" || args[0] === "for-each-ref") {
@@ -346,9 +350,9 @@ describe("managed worktree pending slots", () => {
         withRollback: selected.withRollback,
       });
     };
-    const heldGate = createTestGate();
+    const heldGate = createEnteredGate();
     const commonDir = await requireGit(repoRoot, ["rev-parse", "--git-common-dir"]);
-    const predecessor = gitExec.enqueueGitRefMutation(repoRoot, commonDir, heldGate.handler);
+    const predecessor = gitExec.enqueueGitRefMutation(repoRoot, commonDir, heldGate.wait);
     const operations: Promise<unknown>[] = [predecessor];
     try {
       await withinTest(heldGate.entered, signal);
@@ -449,7 +453,7 @@ describe("managed worktree pending slots", () => {
         withRollback: selected!.withRollback,
       };
       const creating = service.createWithOutcome(params);
-      const sourceGate = createTestGate();
+      const sourceGate = createEnteredGate();
       let holder: Promise<void> | undefined;
       let continued: ReturnType<typeof holdPastProjectDeadline> | undefined;
       try {
@@ -506,8 +510,8 @@ describe("managed worktree pending slots", () => {
         signal: caller.signal,
       });
       expect(selected).toBeDefined();
-      const gate = createTestGate();
-      const holder = selected!.withCurrent(gate.handler);
+      const gate = createEnteredGate();
+      const holder = selected!.withCurrent(gate.wait);
       await gate.entered;
       let clock = 0;
       vi.spyOn(performance, "now").mockImplementation(() => clock);
@@ -680,7 +684,7 @@ describe("managed worktree pending slots", () => {
   );
 
   it("lets a queued owner retry after the original creation rolls back", async ({ signal }) => {
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const waiting = createTestCheckpoint();
     const retrySettled = createDeferred();
     const failure = new Error("synthetic first materialization failure");
@@ -754,7 +758,7 @@ describe("managed worktree pending slots", () => {
     "recovers a creator that dies while a %s contender waits for custody",
     async (contention, { signal }) => {
       config.worktreeMaxCount = 1;
-      const gate = createTestGate();
+      const gate = createEnteredGate();
       const failure = new CommandProcessCleanupError();
       const execute = gitExec.executeGitCommand;
       let firstMaterialization = true;

@@ -16,8 +16,8 @@ import { captureReplyMessageJoinObservation } from "../../sessions/session-contr
 import { testing as replyTesting } from "../../sessions/session-controller.test-support.js";
 import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createEmbeddedRunHandle, testing } from "../embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as requesterOrigin from "../requester-origin.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import {
   getGatewayToolCallerIdentity,
   withoutGatewayToolCallerIdentity,
@@ -308,7 +308,7 @@ describe("host-prepared embedded tool authority", () => {
             });
             const releaseHandle = publish(handle);
             const target = captureCurrentReplyMessageInjectionTarget(sessionKey)!;
-            const gate = createTestGate();
+            const gate = createEnteredGate();
             const project = operation.projectToolAuthorityFingerprintAsync;
             vi.spyOn(operation, "projectToolAuthorityFingerprintAsync").mockImplementation(
               async (overlay) => {

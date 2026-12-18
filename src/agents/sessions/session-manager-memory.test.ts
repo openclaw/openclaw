@@ -6,7 +6,7 @@ import { createMemorySessionActorOwner } from "../../config/sessions/session-act
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import type { InitialSessionTranscriptWriter } from "../../config/sessions/session-transcript-writer.types.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { assistantText, expectCancelledReads } from "./session-manager-fixtures.test-support.js";
 import { readSessionManagerModelContextAsync } from "./session-manager-incognito.js";
 import { withSessionMetadataWorker } from "./session-manager-metadata-runtime.js";
@@ -187,7 +187,7 @@ it("keeps a completed-turn snapshot while a later rewrite invalidates its anchor
 
 it("drains accepted manager work on release while preserving manager-local order", async () => {
   const { actor, run, manager } = await fixture("release");
-  const gate = createTestGate();
+  const gate = createEnteredGate();
   const writing = run(() =>
     withSessionManagerWrite(manager, async () => {
       await gate.hold();

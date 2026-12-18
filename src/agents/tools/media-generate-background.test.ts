@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 vi.mock("../media-generation-activity.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../media-generation-activity.js")>();
   const { observeMediaActivity } =
@@ -351,7 +351,7 @@ it.each(["admission", "generation"] as const)(
   async (phase) => {
     const error = new Error(phase);
     const cleanupError = new Error("cleanup failed");
-    const cleanupGate = createTestGate();
+    const cleanupGate = createEnteredGate();
     const release = vi.fn(async () => {
       await cleanupGate.hold();
       throw cleanupError;

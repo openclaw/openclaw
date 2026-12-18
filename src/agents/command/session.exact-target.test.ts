@@ -16,7 +16,7 @@ import {
   resolveIncognitoOpenClawAgentSqlitePath,
 } from "../../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { createTestCheckpoint } from "../test-helpers/async-gate.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   resolveSession,
   resolveSessionKeyForRequestCore,

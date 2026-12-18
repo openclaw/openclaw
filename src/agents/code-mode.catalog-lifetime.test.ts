@@ -12,7 +12,7 @@ import {
   resetCodeModeTestState,
   testing,
 } from "./code-mode.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { clearToolSearchCatalog } from "./tool-search.js";
 import { jsonResult } from "./tools/common.js";
 
@@ -42,7 +42,7 @@ it("keeps the suspension limit while required observers collect existing process
   const observer = createProcessTool({ scopeKey });
   const launched = vi.spyOn(shell, "execute");
   const observed = vi.spyOn(observer, "execute");
-  const enteredGate = createTestGate();
+  const enteredGate = createEnteredGate();
   const aborted = vi.fn();
   const gate = pluginToolWithExecute(
     "capacity_gate",

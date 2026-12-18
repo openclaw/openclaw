@@ -6,7 +6,7 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { bindSessionMcpStoreOwner } from "../config/sessions/session-mcp-store-admission.js";
 import {
   createGatewaySchedulerClock,
-  createTestGatewayScheduler,
+  createEnteredGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
 import { startCatalogRecoveryMcpServer } from "./agent-bundle-mcp-catalog-recovery.test-support.js";
 import { createSessionMcpRuntimeManager } from "./agent-bundle-mcp-manager.js";
@@ -15,7 +15,7 @@ import {
   makeManagerRuntime,
   unopenedMcpConfig,
 } from "./agent-bundle-mcp-manager.test-support.js";
-import { waitForGate } from "./test-helpers/async-gate.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 
 const tempDirTracker = useAutoCleanupTempDirTracker(afterEach);
 type RuntimeParams = Parameters<ReturnType<typeof createSessionMcpRuntimeManager>["acquire"]>[0];
@@ -28,7 +28,7 @@ async function verifyPendingDisposal(
     holdTermination: terminate.promise,
   });
   const clock = createGatewaySchedulerClock(Date.now());
-  const scheduler = createTestGatewayScheduler(clock.clock);
+  const scheduler = createEnteredGatewayScheduler(clock.clock);
   const manager = createSessionMcpRuntimeManager({ scheduler });
   const params: RuntimeParams = {
     sessionId: "idle-empty-successor",
@@ -128,7 +128,7 @@ it.for(["success", "failure"] as const)(
     const original = { started: createDeferred(), finish: createDeferred() };
     const successor = { started: createDeferred(), finish: createDeferred() };
     let current = original;
-    const scheduler = createTestGatewayScheduler();
+    const scheduler = createEnteredGatewayScheduler();
     const manager = createFixtureManager({
       scheduler,
       createRuntime: async (input) => {

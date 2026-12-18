@@ -5,12 +5,12 @@ import { QuestionManager } from "../../gateway/question-manager.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   createGatewaySchedulerClock,
-  createTestGatewayScheduler,
+  createEnteredGatewayScheduler,
 } from "../../test-utils/gateway-scheduler-clock.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { AgentHarnessQuestionGatewayCall as GatewayCall } from "../harness/gateway-question-dispatch.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
 import { createAskUserTool } from "../tools/ask-user-tool.js";
 import { persistAgentSessionMessage } from "./agent-session-transcript.js";
 import { withSessionState } from "./session-manager-fixtures.test-support.js";
@@ -38,7 +38,7 @@ for (const outcome of ["timeout", "answer"] as const) {
         const callId = await persist(call);
         assert(callId);
         const clock = createGatewaySchedulerClock(Date.now());
-        const scheduler = createTestGatewayScheduler(clock.clock);
+        const scheduler = createEnteredGatewayScheduler(clock.clock);
         const questions = new QuestionManager(scheduler);
         const waiting = createDeferredCore();
         let questionId = "";
@@ -56,7 +56,7 @@ for (const outcome of ["timeout", "answer"] as const) {
         };
         const tool = createAskUserTool({ sessionKey: target.sessionKey, gatewayCall });
         const pending = tool.execute("ask", args);
-        const rewriteGate = createTestGate();
+        const rewriteGate = createEnteredGate();
         const withWorker = metadataRuntime.withSessionMetadataWorker;
         const blocker =
           mutation === "own-in-flight"

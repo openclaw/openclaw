@@ -8,9 +8,9 @@ import {
 } from "../../../infra/diagnostic-events.js";
 import { fixtureCatalog, staticRuntime } from "../../agent-bundle-mcp-fixture.test-support.js";
 import type { SessionMcpRuntime } from "../../agent-bundle-mcp-types.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { Agent, type AgentMessage } from "../../runtime/index.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { createTestGate } from "../../test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import {
   createAgentBackedAttemptSession,
@@ -51,7 +51,7 @@ afterEach(async () => cleanupTempPaths(tempPaths));
 it.each([false, true])(
   "configured MCP delivers the result with one lifecycle, cataloged=%s",
   async (cataloged) => {
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const marker = "configured-mcp-result";
     const toolName = "silent__delayed_local";
     const callable = cataloged ? "dispatch_action" : toolName;

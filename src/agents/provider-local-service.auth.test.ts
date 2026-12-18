@@ -10,6 +10,7 @@ import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as localServiceProcess from "./provider-local-service-process.js";
 import {
   attachModelProviderLocalService,
@@ -19,7 +20,6 @@ import {
 } from "./provider-local-service.js";
 import { hasManagedProviderLocalServices } from "./provider-runtime-lifecycle.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 const retired = "fixture credential owner retired";
@@ -260,10 +260,10 @@ describe("local service credential authority", () => {
     const { state, model, acquire } = fixture;
     const firstLease = await acquire();
     const pid = currentPid();
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     const target = attachModelProviderRuntimePluginHandle(model, {
       plugin: {
-        reconcileLocalService: gate.handler,
+        reconcileLocalService: gate.wait,
       },
     } as never);
     const pending = buildGuardedModelFetch(target)(`${target.baseUrl}/chat/completions`, {

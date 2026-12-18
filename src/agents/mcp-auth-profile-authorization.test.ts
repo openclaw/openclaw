@@ -31,9 +31,9 @@ import {
 } from "./auth-profiles/store.js";
 import type { OAuthCredential } from "./auth-profiles/types.js";
 import { persistAuthProfileBatch } from "./auth-profiles/upsert-with-lock.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { captureMcpAuthProfileAuthorization as captureMcp } from "./mcp-auth-profile-authorization.js";
 import { mcpImportRuntimeEntrypoints } from "./mcp-import-runtime.test-support.js";
-import { createTestGate } from "./test-helpers/async-gate.js";
 
 const { seedRoot, apiKey } = createAuthOwnerTestFixtures();
 afterEach(() => vi.restoreAllMocks());
@@ -220,7 +220,7 @@ it("keeps the same lifetime through the real refresh owner's claim and settlemen
     };
     await persistAuthProfileBatch({ profiles: [{ profileId: "fixture:oauth", credential }] });
     const authority = await root.capture("fixture:oauth", root.agentDir, true);
-    const gate = createTestGate();
+    const gate = createEnteredGate();
     mockOAuthProviderOperations({
       refreshCredential: async () => {
         await gate.hold();

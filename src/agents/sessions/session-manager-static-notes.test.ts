@@ -39,7 +39,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { createTestGate } from "../test-helpers/async-gate.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import type { BashExecutionMessage, CustomMessage } from "./messages.js";
 import { appendSessionTranscriptNote as appendNote } from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
@@ -228,7 +228,7 @@ it.each(["agent", "shared-state"] as const)(
       SessionManager.open(target).appendMessage(makeUserMessage("seed", 1));
       await waitForSessionTranscriptProjection(target);
       const before = await readEvents(target);
-      const enteredGate = createTestGate();
+      const enteredGate = createEnteredGate();
       const revoked = createDeferredCore();
       let collectEarlyResources = true;
       const watchRevoke = <R extends { path: string; revoke(): void }>(resource: R): R => {
@@ -340,7 +340,7 @@ it.each(["canonical", "custom-family"] as const)(
         layout === "custom-family" ? state.path("shared.sqlite") : target.storePath;
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
       await waitForSessionTranscriptProjection(target);
-      const enteredGate = createTestGate();
+      const enteredGate = createEnteredGate();
       const queued = createDeferredCore();
       const prepare = transcriptScope.prepareSqliteTranscriptReadScope;
       const preparation = vi
@@ -433,7 +433,7 @@ it("captures static note inputs before waiting and retains FIFO custody through 
     const originalNote = structuredClone(note);
     const config = { logging: { redactPatterns: ["CAPTURED_PRIVATE"] } };
     const originalConfig = structuredClone(config);
-    const committedGate = createTestGate();
+    const committedGate = createEnteredGate();
     const queued = createDeferredCore();
     let commands = 0;
     let admissions = 0;
