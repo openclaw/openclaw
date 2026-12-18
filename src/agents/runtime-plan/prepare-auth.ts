@@ -234,7 +234,8 @@ export function resolveAgentRuntimeAuthPreparation(
     profileProviders.every(
       (profileProvider) =>
         normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
-        normalizeProviderId(profileProvider) !== normalizeProviderId(authProfileSelectionProvider) &&
+        normalizeProviderId(profileProvider) !==
+          normalizeProviderId(authProfileSelectionProvider) &&
         resolveProviderIdForAuth(profileProvider, { ...input, storedCredential: true }) !==
           resolveProviderIdForAuth(authProfileSelectionProvider, input),
     )
