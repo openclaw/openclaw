@@ -815,6 +815,29 @@ it("refuses inherited conversation and endpointing settings even when modes agre
   }
 });
 
+it("projects the inline synthesis prompt only for its declared wire model", async () => {
+  const wireModelId = "voice-design";
+  const prompt = { text: "  Speak clearly.\nKeep the pause.  " };
+  const binding = { ...sources[0][2], wireModelId, voice: false, prompt: true } as const;
+  const appliesTo = {
+    providers: ["openai"],
+    runtimes: ["embedded"],
+    tasks: ["speech-synthesis"],
+    modelIds: [{ exact: wireModelId }],
+  };
+  const generate = (modelIds = appliesTo.modelIds, text = prompt.text) =>
+    generateAudio(
+      { speech: { appliesTo: { ...appliesTo, modelIds }, spec: speechSpec({ prompt: { text } }) } },
+      [["OPENAI_SPEECH", speechSource, binding]],
+    );
+  const outputs = await generate();
+  expect(outputs.get(speechSource.replace(".yml", ".generated.ts"))).toContain(
+    JSON.stringify(prompt.text),
+  );
+  await expect(generate([{ exact: "sibling" }])).rejects.toThrow("applicability");
+  await expect(generate(appliesTo.modelIds, " ")).rejects.toThrow();
+});
+
 it("rejects duplicate profile entries", async () => {
   await expect(generateAudio({}, [sources[0], sources[0]])).rejects.toThrow("Duplicate profile");
 });
