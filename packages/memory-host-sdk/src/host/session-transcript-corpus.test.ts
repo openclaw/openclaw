@@ -104,10 +104,12 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       using prepare = vi.spyOn(agentExecution, "prepareOpenClawAgentDatabaseExecution");
       let admittedBeforeStop = 0;
       using discovery = vi.spyOn(fs, "readdir").mockImplementationOnce(async (...args) => {
-        const entries = await readdir(...args);
-        admittedBeforeStop = prepare.mock.calls.length;
-        controller.abort(reason);
-        return entries;
+        try {
+          return await readdir(...args);
+        } finally {
+          admittedBeforeStop = prepare.mock.calls.length;
+          controller.abort(reason);
+        }
       });
       await expect(
         listCorpus("main", { includeContentRevision: false }, controller.signal),

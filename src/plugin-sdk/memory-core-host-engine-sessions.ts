@@ -93,6 +93,7 @@ export const buildSessionEntry: (
 export const listSessionTranscriptCorpusEntriesForAgent: (
   agentId: string,
   options?: Parameters<typeof listSessionTranscriptCorpusEntriesFromHost>[1],
+  signal?: Parameters<typeof listSessionTranscriptCorpusEntriesFromHost>[2],
 ) => ReturnType<typeof listSessionTranscriptCorpusEntriesFromHost> =
   listSessionTranscriptCorpusEntriesFromHost;
 export const readSessionResetRecallCutoff: (

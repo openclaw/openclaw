@@ -66,15 +66,19 @@ it("refuses a queued session export before admitting its worker input", async ()
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const admitted = vi.fn();
-  vi.mocked(WorkerTaskPool.prototype.run).mockImplementationOnce(async (prepare) => {
+  const controller = new AbortController();
+  const reason = new Error("queued export stopped");
+  vi.spyOn(WorkerTaskPool.prototype, "run").mockImplementationOnce(async (prepare, options) => {
     entered.resolve();
     await release.promise;
     const input = typeof prepare === "function" ? await prepare() : prepare;
     admitted(input);
+    await options?.onRequest?.(
+      { kind: "session-entries", index: 0, value: { summary: null } },
+      controller.signal,
+    );
     return { ok: true, value: { entries: [] } };
   });
-  const controller = new AbortController();
-  const reason = new Error("queued export stopped");
   const pending = streamSessionEntriesInWorker(
     [{ absPath: target.sessionKey, options: target, pages: true, messages: false }],
     async () => {},

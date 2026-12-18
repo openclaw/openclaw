@@ -293,7 +293,7 @@ describe("cold transcript storage workers", () => {
     vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
       async <Result>(...args: Parameters<typeof restore<Result>>) => {
         const result = await restore<Result>(...args);
-        if (args[0].diagnostics?.kind === "cold-restore") {
+        if ("diagnostics" in args[0] && args[0].diagnostics?.kind === "cold-restore") {
           controller.abort(reason);
         }
         return result;

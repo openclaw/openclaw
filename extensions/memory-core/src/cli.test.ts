@@ -829,6 +829,7 @@ it.each(["index", "status --index"])(
   async (command) => {
     const { runMemoryIndex, runMemoryStatus } = await import("./cli.runtime.js");
     getRuntimeConfig.mockClear();
+    getMemorySearchManager.mockResolvedValue({ manager: null });
     const signal = AbortSignal.abort(new Error("Command cancelled during runtime loading"));
     if (command === "index") {
       await runMemoryIndex({}, undefined, signal);

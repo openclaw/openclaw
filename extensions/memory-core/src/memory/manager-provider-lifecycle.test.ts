@@ -274,6 +274,8 @@ describe("memory index", () => {
 
   it("reinitializes for an uncancelled sync sharing a cancelled probe's setup", async () => {
     const { manager, fields } = await syncedManager({ provider: "openai" });
+    const providerId = fields.provider?.id;
+    assert.ok(providerId, "Expected the initialized fixture provider");
     const releaseProviderClose = holdProviderClose();
     fields.resetProviderInitializationForRetry();
     const joined = createDeferred<void>();
@@ -299,7 +301,7 @@ describe("memory index", () => {
       await expect(sync).resolves.toBeUndefined();
       expect(manager.getCachedEmbeddingAvailability()).toBeNull();
       expect(await manager.statusAsync()).toMatchObject({
-        provider: "openai",
+        provider: providerId,
         custom: { providerState: { mode: "active" } },
       });
       expect(await manager.search("zebra")).toEqual(

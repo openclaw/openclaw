@@ -20,7 +20,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./test-runtime-mocks.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
-import type { MemoryIndexReadCommand } from "./manager-index-read.js";
 import type { MemoryIndexManager } from "./manager.js";
 import { isolateMemoryManagerTestConfig } from "./test-config-helpers.js";
 
@@ -125,10 +124,11 @@ describe("large memory rebuild boundary", () => {
         ).join("\n"),
       );
       const m = await open(cacheEnabled);
-      const harness = m as unknown as { db: DatabaseSync };
+      const harness = m as unknown as {
+        db: DatabaseSync;
+        publishedDatabase: MemoryIndexDatabase;
+      };
       const pages: number[] = [];
-      const read = MemoryIndexDatabase.prototype.read;
-      const reads = vi.spyOn(MemoryIndexDatabase.prototype, "read");
       const before = process.memoryUsage();
       await m.sync({ reason: "cli", force: true });
       const first = fingerprint(harness.db);
@@ -143,16 +143,15 @@ describe("large memory rebuild boundary", () => {
         expect(Buffer.from(row.embedding).equals(expected)).toBe(true);
       }
       calls = 0;
+      const database = harness.publishedDatabase;
+      const read = database.read.bind(database);
+      const reads = vi.spyOn(database, "read");
       if (cacheEnabled) {
         const controller = new AbortController();
         const reason = new Error("cache reuse stopped after first page");
         let cachePages = 0;
-        reads.mockImplementation(async function <Command extends MemoryIndexReadCommand>(
-          this: MemoryIndexDatabase,
-          ...args: Parameters<typeof read<Command>>
-        ) {
-          const readCommand = read.bind(this);
-          const result = await readCommand<Command>(...args);
+        reads.mockImplementation(async (...args) => {
+          const result = await read(...args);
           if (args[0].type === "cache.read") {
             cachePages++;
             controller.abort(reason);

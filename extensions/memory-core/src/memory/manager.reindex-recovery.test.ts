@@ -220,7 +220,7 @@ describe("memory manager reindex recovery", () => {
     const controller = new AbortController();
     const cancelled = new Error("Indexing cancelled");
     const admissions: string[] = [];
-    const openShadow = MemoryIndexDatabase.openShadow;
+    const openShadow = MemoryIndexDatabase.openShadow.bind(MemoryIndexDatabase);
     const opens = vi.spyOn(MemoryIndexDatabase, "openShadow");
     const schemas = vi.spyOn(MemoryIndexDatabase.prototype, "admitSchema");
     if (phase === "shadow cleanup") {
