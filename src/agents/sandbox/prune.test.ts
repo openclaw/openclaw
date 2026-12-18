@@ -279,6 +279,47 @@ describe("maybePruneSandboxes", () => {
     );
   });
 
+  it.each(["pending", "failed"])(
+    "retains unverified legacy private runtimes when workspace repair is %s",
+    async (outcome) => {
+      const legacy = entry("legacy-private-expired", "main", {
+        workspaceLayoutVersion: undefined,
+      });
+      const idle = entry("legacy-private-idle", "main", {
+        workspaceLayoutVersion: undefined,
+        lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+      });
+      const current = entry("current-private-expired");
+      const browser = { ...browserEntry(), workspaceLayoutVersion: undefined };
+      registryMocks.readRegistry.mockResolvedValue({ entries: [legacy, idle, current] });
+      registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+      const repair = vi.spyOn(
+        await import("./workspace-layout.js"),
+        "runSharedSandboxWorkspaceRepair",
+      );
+      if (outcome === "failed") {
+        repair.mockRejectedValue(new Error("workspace repair is unavailable"));
+      } else {
+        repair.mockResolvedValue({
+          pending: true,
+          repaired: 1,
+          warnings: [],
+          registryMayHaveChanged: true,
+        });
+      }
+      try {
+        await maybePruneSandboxes(pruneConfig);
+      } finally {
+        repair.mockRestore();
+      }
+      expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ entry: current }),
+      );
+      expect(backendMocks.stopRuntime).not.toHaveBeenCalled();
+      expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "keeps scheduled pruning bound to its captured state alias",
     async () => {

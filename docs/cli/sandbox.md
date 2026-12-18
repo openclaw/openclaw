@@ -111,8 +111,8 @@ owner.
 
 Retained runtimes are excluded from normal use. Once the replacement workspace is
 ready, the configured sandbox pruning policy governs their eventual removal.
-Ordinary private runtimes keep that pruning policy; an unfinished recovery keeps
-its original generation protected.
+Ordinary private runtimes resume that pruning policy after workspace preparation
+establishes separation; an unfinished recovery keeps its original generation protected.
 Recover any container-only files you need before that cleanup; external Docker or
 Podman pruning can also remove stopped containers. Interrupted preparation resumes
 on retry. Only a relevant runtime whose ownership, engine, or safe stopping cannot

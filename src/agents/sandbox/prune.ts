@@ -36,13 +36,13 @@ import { captureSandboxStateOwner } from "./state-owner.js";
 const IDLE_STOP_MS = 15 * 60 * 1000;
 const MAX_IDLE_STOPS_PER_PASS = 32;
 
-function needsLegacyWorkspaceRecovery(entry: SandboxRegistryEntry): boolean {
+function isLegacyContainerRuntime(entry: SandboxRegistryEntry): boolean {
   const backend = entry.backendId ?? "docker";
-  return (
-    entry.workspaceLayoutVersion !== 1 &&
-    entry.sessionKey === "shared" &&
-    (backend === "docker" || backend === "podman")
-  );
+  return entry.workspaceLayoutVersion !== 1 && (backend === "docker" || backend === "podman");
+}
+
+function needsLegacyWorkspaceRecovery(entry: SandboxRegistryEntry): boolean {
+  return entry.sessionKey === "shared" && isLegacyContainerRuntime(entry);
 }
 
 function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): boolean {
@@ -59,6 +59,7 @@ function shouldStopIdleContainer(entry: SandboxRegistryEntry, now: number): bool
 
 async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(params: {
   kind: "container" | "browser";
+  legacyPruningReady: boolean;
   config: OpenClawConfig;
   assertCurrent?: () => void;
   entries: TEntry[];
@@ -86,7 +87,10 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
     : 0;
   for (let offset = 0; offset < params.entries.length; offset++) {
     const entry = params.entries[(start + offset) % params.entries.length]!;
-    if (needsLegacyWorkspaceRecovery(entry)) {
+    if (
+      needsLegacyWorkspaceRecovery(entry) ||
+      (!params.legacyPruningReady && isLegacyContainerRuntime(entry))
+    ) {
       continue;
     }
     const prune = {
@@ -108,10 +112,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
       phases.mark("attempt.setup.sandbox.prune.retire");
       await withSandboxRuntimePrune(entry, async (assertPruneCurrent) => {
         if (
-          entry.workspaceLayoutVersion !== 1 &&
-          (entry.backendId === undefined ||
-            entry.backendId === "docker" ||
-            entry.backendId === "podman") &&
+          isLegacyContainerRuntime(entry) &&
           (await readSharedWorkspaceMigrations(undefined, false, { current: true })).some(
             (migration) =>
               migration.kind === params.kind &&
@@ -146,12 +147,14 @@ async function pruneSandboxContainers(
   guard: WorkspaceStateGuard,
   entries: SandboxRegistryEntry[],
   cursor: SandboxPruneCursor,
+  legacyPruningReady: boolean,
 ) {
   const assertCurrent = guard.beforeLegacyApply;
   let idleStops = 0;
   let dockerMissing = false;
   await pruneSandboxRegistryEntries({
     kind: "container",
+    legacyPruningReady,
     config,
     assertCurrent,
     entries,
@@ -262,11 +265,13 @@ async function pruneSandboxContainers(
 
 async function pruneSandboxBrowsers(
   config: OpenClawConfig,
+  legacyPruningReady: boolean,
   assertCurrent?: () => void,
   guard?: WorkspaceStateGuard,
 ) {
   await pruneSandboxRegistryEntries({
     kind: "browser",
+    legacyPruningReady,
     config,
     assertCurrent,
     entries: (await readBrowserRegistry()).entries,
@@ -382,6 +387,7 @@ async function pruneSandboxes(
     const { entries: initialEntries } = await readRegistry();
     const { runSharedSandboxWorkspaceRepair } = await import("./workspace-layout.js");
     let registryMayHaveChanged = true;
+    let legacyPruningReady = false;
     try {
       const workspaceRepair = await runSharedSandboxWorkspaceRepair({
         config: currentConfig,
@@ -394,6 +400,7 @@ async function pruneSandboxes(
         cursor,
       });
       registryMayHaveChanged = workspaceRepair.registryMayHaveChanged;
+      legacyPruningReady = !workspaceRepair.pending;
       for (const warning of workspaceRepair.warnings) {
         defaultRuntime.error?.(`${warning} Run openclaw doctor --fix to retry.`);
       }
@@ -423,10 +430,11 @@ async function pruneSandboxes(
       { ...prepared, assertHost, beforeLegacyApply: assertCurrent },
       entries,
       cursor,
+      legacyPruningReady,
     );
     assertCurrent?.();
     phases.mark("attempt.setup.sandbox.prune.browsers");
-    await pruneSandboxBrowsers(currentConfig, assertCurrent, prepared);
+    await pruneSandboxBrowsers(currentConfig, legacyPruningReady, assertCurrent, prepared);
     assertCurrent?.();
   } catch (error) {
     assertCurrent?.();
