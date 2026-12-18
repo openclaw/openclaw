@@ -167,8 +167,7 @@ export function resolveGitReleaseEntrypointForForwardingTree(
     if (!launcher || !fs.existsSync(launcher)) {
       continue;
     }
-    const releases = path.join(fs.realpathSync(path.dirname(launcher)), "releases");
-    if (root.startsWith(releases + path.sep)) {
+    if (root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
       return null;
     }
     checkDeadline?.();
