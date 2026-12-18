@@ -144,7 +144,10 @@ async function runVideoGeneration(
   };
 
   return runMediaGenerationCandidates({
-    request: params,
+    request: {
+      ...params,
+      autoProviderFallback: params.autoProviderFallback ?? "when-unconfigured",
+    },
     listProviders,
     getProviderEnvVars: deps.getProviderEnvVars,
     capability: "video",

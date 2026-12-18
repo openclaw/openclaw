@@ -84,7 +84,6 @@ export function registerVideoCapabilityCommands(capability: Command): void {
           agentDir,
           prompt,
           modelOverride: model,
-          autoProviderFallback: "when-unconfigured",
           size: opts.size as string | undefined,
           aspectRatio: opts.aspectRatio as string | undefined,
           resolution,

@@ -93,6 +93,29 @@ function useCapturingProvider(
   return requests;
 }
 
+it("requires a unique saved or requested name even without a configured primary", async () => {
+  const requests = useCapturingProvider({ models: ["shared"] });
+  providers.push(rejectingProvider("other", { models: ["shared"] }));
+  for (const params of [{ cfg: videoConfig("shared") }, { cfg: {}, modelOverride: "shared" }]) {
+    await expect(runGenerateVideo(params)).rejects.toThrow("video-plugin/shared or other/shared");
+  }
+  expect(requests).toEqual([]);
+  await runGenerateVideo({ cfg: videoConfig("video-plugin/shared") });
+  expect(requests).toHaveLength(1);
+});
+
+it("does not append another credentialed provider to a saved model", async () => {
+  const requests = useCapturingProvider({
+    defaultModel: "alt",
+    isConfiguredAsync: async () => true,
+  });
+  providers.push(rejectingProvider("other"));
+  await expect(runGenerateVideo({ cfg: videoConfig("other/primary") })).rejects.toThrow(
+    "should not be called",
+  );
+  expect(requests).toEqual([]);
+});
+
 it("reports an ignored size when the model accepts the requested ratio directly", async () => {
   const requests = useCapturingProvider({
     capabilities: { generate: { supportsAspectRatio: true, aspectRatios: ["16:9", "9:16"] } },
