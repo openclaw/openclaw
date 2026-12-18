@@ -25,7 +25,6 @@ type Restoration = {
   turnOrder: Map<string, readonly Pending[]>;
   workerPaths: Map<string, Map<string, string>>;
   retired: Map<string, Set<string>>;
-  acknowledged: Map<string, Pending>;
   custody: AgentHarnessCompletionCustody;
   attempt: number;
   refresh: boolean;
@@ -138,7 +137,7 @@ function savedSuccessor(
   assignment: Pending,
   recovery: ThreadRecovery | undefined,
   rows: readonly Pending[],
-  acknowledged: ReadonlyMap<string, Pending> | undefined,
+  acknowledged: readonly Pending[],
   cached: readonly Pending[] = [],
 ): { supersededBy: Pending; interruptedTurnId: string; consumedSuccessor?: true } | undefined {
   const start = assignment.nativeTurnId ?? recovery?.confirmedInitialTurnId;
@@ -157,11 +156,11 @@ function savedSuccessor(
     const matches = (row: Pending) =>
       row.nativeTurnId === id && row.runId !== assignment.runId && sameWorker(row, assignment);
     const live = rows.find(matches);
-    if (!live && acknowledged?.size) {
+    if (!live) {
       // Detached delivery can commit while another turn is missing. Only a
       // confirmed consume at the end of the chain settles that turn. An
       // intermediate interruption can still lead to a different answer.
-      const delivered = [...acknowledged.values()].find(matches);
+      const delivered = acknowledged.find(matches);
       if (delivered) {
         if (id !== recovery.nativeTurnId) {
           continue;
@@ -274,12 +273,9 @@ function findPendingAssignment(
 
 export class CodexNativeSubagentAssignmentInventory {
   private readonly restorations = new Map<ParentState, Restoration>();
-  // A scan can hand a missing turn to ordinary polling. Its order and any
-  // consumed successor still belong to this parent until the peer settles.
-  private readonly verifiedTurns = new WeakMap<
-    ParentState,
-    Pick<Restoration, "turnOrder" | "acknowledged">
-  >();
+  // A scan can hand a missing turn to ordinary polling. Keep its
+  // observed order through that handoff while the parent remains live.
+  private readonly verifiedTurns = new WeakMap<ParentState, Restoration["turnOrder"]>();
   private readonly writes = new Map<ParentState, Promise<void>>();
   private readonly snapshots = new WeakMap<ChildState, { key: string; assignment: Pending }>();
   private readonly acknowledged = new WeakSet<ChildState>();
@@ -435,15 +431,9 @@ export class CodexNativeSubagentAssignmentInventory {
     const observedTurnId = consumed && !assignment.nativeTurnId ? child.nativeTurnId : undefined;
     void this.enqueue(state, async () => {
       const assertCurrent = () => this.dependencies.assertCurrent(state);
-      let saved = assignment;
-      let applied = await store.consume(saved, assertCurrent);
-      if (!applied && observedTurnId) {
-        saved = { ...saved, nativeTurnId: observedTurnId };
-        applied = await store.consume(saved, assertCurrent);
-      }
-
-      if (consumed && applied) {
-        this.restorations.get(state)?.acknowledged.set(saved.runId, saved);
+      const reason = consumed ? ({ acknowledge: true } as const) : undefined;
+      if (!(await store.consume(assignment, assertCurrent, reason)) && observedTurnId) {
+        await store.consume({ ...assignment, nativeTurnId: observedTurnId }, assertCurrent, reason);
       }
     });
   }
@@ -502,10 +492,11 @@ export class CodexNativeSubagentAssignmentInventory {
       if (!assignment || !state.assignmentStore || this.acknowledged.has(child)) {
         return;
       }
-      if (!(await state.assignmentStore.consume(assignment, assertAdmission))) {
+      if (
+        !(await state.assignmentStore.consume(assignment, assertAdmission, { acknowledge: true }))
+      ) {
         throw new Error("Native assignment was not acknowledged.");
       }
-      this.restorations.get(state)?.acknowledged.set(assignment.runId, assignment);
       this.acknowledged.add(child);
       assertAdmission();
     });
@@ -578,7 +569,10 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!assignment || !state.assignmentStore) {
       return false;
     }
-    const rows = await state.assignmentStore.read(child.childThreadId);
+    const acknowledged: Pending[] = [];
+    const rows = await state.assignmentStore.read(child.childThreadId, (row) =>
+      acknowledged.push(row),
+    );
     if (
       !this.dependencies.isCurrent(state) ||
       child.nativeTurnId !== assignment.nativeTurnId ||
@@ -586,7 +580,7 @@ export class CodexNativeSubagentAssignmentInventory {
     ) {
       return true;
     }
-    if (!savedSuccessor(assignment, recovery, rows, this.verifiedTurns.get(state)?.acknowledged)) {
+    if (!savedSuccessor(assignment, recovery, rows, acknowledged)) {
       return false;
     }
     void this.restore(state, child);
@@ -609,16 +603,12 @@ export class CodexNativeSubagentAssignmentInventory {
         custody: owner.completionCustody.retain(),
         attempt: 0,
         refresh: true,
-        turnOrder: this.verifiedTurns.get(state)?.turnOrder ?? new Map(),
+        turnOrder: this.verifiedTurns.get(state) ?? new Map(),
         workerPaths: new Map(),
         retired: new Map(),
-        acknowledged: this.verifiedTurns.get(state)?.acknowledged ?? new Map(),
         writeRevision: 0,
       };
-      this.verifiedTurns.set(state, {
-        turnOrder: batch.turnOrder,
-        acknowledged: batch.acknowledged,
-      });
+      this.verifiedTurns.set(state, batch.turnOrder);
       this.restorations.set(state, batch);
     }
     batch.refresh = true;
@@ -742,11 +732,6 @@ export class CodexNativeSubagentAssignmentInventory {
             batch,
           );
         const savedRows = ordered(assignments);
-        for (const [id, entry] of batch.acknowledged) {
-          if (!savedRows.some((row) => row.runId !== id && sameWorker(row, entry))) {
-            batch.acknowledged.delete(id);
-          }
-        }
         if (!priorFailures) {
           for (const [id, proof] of batch.turnOrder) {
             const remaining = proof.filter((entry) => findPendingAssignment(savedRows, entry));
@@ -859,7 +844,8 @@ export class CodexNativeSubagentAssignmentInventory {
             }
           }
           const revision = batch.writeRevision;
-          const pending = await store.read();
+          const acknowledged: Pending[] = [];
+          const pending = await store.read(undefined, (row) => acknowledged.push(row));
           if (!active()) {
             return;
           }
@@ -885,7 +871,7 @@ export class CodexNativeSubagentAssignmentInventory {
               : undefined;
           const retirement = alias
             ? undefined
-            : savedSuccessor(saved, recovery, pending, batch.acknowledged, worker);
+            : savedSuccessor(saved, recovery, pending, acknowledged, worker);
           const successor = alias ?? retirement?.supersededBy;
           if (successor) {
             if (

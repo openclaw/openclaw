@@ -31,6 +31,7 @@ export type CodexNativeSubagentBindingMutation =
       owner: CodexNativeSubagentHistoryOwner;
       assignment: CodexNativeSubagentPendingAssignment;
       undelivered?: true;
+      acknowledge?: true;
       supersededBy?: CodexNativeSubagentPendingAssignment;
       interruptedTurnId?: string;
       consumedSuccessor?: true;
@@ -74,7 +75,7 @@ export function mutateNativeSubagentBinding({
     return { result: false };
   }
   if (isAssignment) {
-    const { supersededBy, interruptedTurnId, consumedSuccessor } =
+    const { supersededBy, interruptedTurnId, consumedSuccessor, acknowledge } =
       mutation.kind === "consume-native-subagent-assignment" ? mutation : {};
     const changed = mutateNativePendingAssignments({
       firstTurn:
@@ -82,6 +83,8 @@ export function mutateNativeSubagentBinding({
       supersededBy,
       interruptedTurnId,
       consumedSuccessor,
+      acknowledge,
+      acknowledgements: current.nativeSubagentAcknowledgements,
       current: current.nativeSubagentAssignments,
       owner: mutation.owner,
       assignment: mutation.assignment,
@@ -95,7 +98,11 @@ export function mutateNativeSubagentBinding({
           changed.absent === true,
       };
     }
-    const { nativeSubagentAssignments: _previous, ...bindingOwner } = current;
+    const {
+      nativeSubagentAssignments: _previous,
+      nativeSubagentAcknowledgements: _acknowledgements,
+      ...bindingOwner
+    } = current;
     const retired = changed.consumed;
     if (retired && supersededBy) {
       if (retired.submission && bindingOwner.nativeSubagentSubmissions !== undefined) {
@@ -158,6 +165,9 @@ export function mutateNativeSubagentBinding({
       next: {
         ...bindingOwner,
         ...(changed.next ? { nativeSubagentAssignments: changed.next } : {}),
+        ...(changed.acknowledgements
+          ? { nativeSubagentAcknowledgements: changed.acknowledgements }
+          : {}),
       },
     };
   }

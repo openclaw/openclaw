@@ -2404,6 +2404,85 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each([
+    "earlier first",
+    "recorded first",
+    "rotated",
+    "completed",
+    "intervening",
+    "unrelated",
+  ] as const)(
+    "checks delivery in SQLite after a restart with missing peer history (%s)",
+    async (mode) => {
+      const f = await fixture({ sqlite: true });
+      const { second, recorded } = initialAndRecorded(f);
+      const earlier = {
+        ...second,
+        runId: "codex-thread:child-thread:turn:earlier",
+        nativeTurnId: "earlier",
+      };
+      for (const row of mode === "earlier first" ? [earlier, recorded] : [recorded, earlier]) {
+        expect(await f.record(row)).toBe(true);
+      }
+      const acknowledgements = () => {
+        const row = f.state.lookup(bindingStoreKey(f.identity));
+        assert(row?.state === "active");
+        return row.nativeSubagentAcknowledgements;
+      };
+      const client = createClient();
+      client.setThreadRead("child-thread", emptyHistory());
+      const parent = await f.settle(client);
+      await vi.advanceTimersByTimeAsync(0);
+      parent.closeCaller();
+      client.close();
+      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([
+        recorded.runId,
+      ]);
+      expect(await f.assignments()).toEqual([earlier]);
+      expect(acknowledgements()).toEqual({ version: 1, assignments: [second] });
+
+      const owner = mode === "rotated" ? f.historyOwner("rotated-parent") : f.historyOwner();
+      if (mode === "rotated") {
+        expect(await f.rotate(owner.parentThreadId)).toBe(true);
+      }
+      const fresh = createClient();
+      const earlierHistory =
+        mode === "completed"
+          ? finalHistory(earlier.nativeTurnId, "Earlier")
+          : threadRead({ turnId: earlier.nativeTurnId, status: "interrupted" });
+      const saved = finalHistory(second.nativeTurnId, recorded.recordedCompletion.result);
+      const other = finalHistory("other", "Other");
+      fresh.setThreadRead(
+        "child-thread",
+        mode === "unrelated"
+          ? prependHistory(prependHistory(other, earlierHistory), saved)
+          : mode === "intervening"
+            ? prependHistory(saved, prependHistory(other, earlierHistory))
+            : prependHistory(saved, earlierHistory),
+      );
+      const reopened = await f.register(fresh, owner, undefined, undefined, {
+        bindingStore: f.newBindingStore(),
+      });
+      await reopened.ready;
+      await reopened.unregister();
+      await vi.advanceTimersByTimeAsync(0);
+      reopened.closeCaller();
+      fresh.close();
+      const extra =
+        mode === "completed"
+          ? "Earlier"
+          : mode === "intervening" || mode === "unrelated"
+            ? "Other"
+            : undefined;
+      expect(f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result])).toEqual([
+        [recorded.runId, recorded.recordedCompletion.result],
+        ...(extra ? [[earlier.runId, extra]] : []),
+      ]);
+      expect(await f.assignments(owner)).toEqual([]);
+      expect(acknowledgements()).toBeUndefined();
+    },
+  );
+
   it.each(["absent", "replacement", "unrelated", "intervening"] as const)(
     "rechecks an acknowledged successor against the current turn and binding (%s)",
     async (mode) => {
@@ -4984,6 +5063,80 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(await f.assignments()).toEqual([]);
     expect(await f.submissions()).toEqual([]);
   });
+
+  it.each(["retire", "replaced", "adopted"] as const)(
+    "rechecks a scoped delivery acknowledgement in the binding write (%s)",
+    async (mode) => {
+      const f = await fixture({ sqlite: true });
+      const { first, second, recorded } = initialAndRecorded(f);
+      const original = { ...first, nativeTurnId: "first-turn" };
+      expect(await f.record(original)).toBe(true);
+      expect(await f.record(recorded)).toBe(true);
+      const logicalIdentity = { ...f.identity, sessionId: "logical-parent" };
+      const owner = { ...first.owner, sessionId: logicalIdentity.sessionId };
+      const scoped = scopeCodexRunBindingStore({
+        bindingStore: f.newBindingStore(),
+        logicalIdentity,
+        physicalIdentity: f.identity,
+      });
+      const consume = () =>
+        scoped.mutate(
+          logicalIdentity,
+          {
+            kind: "consume-native-subagent-assignment",
+            owner,
+            assignment: { ...original, owner },
+            supersededBy: { ...second, owner },
+            consumedSuccessor: true,
+            interruptedTurnId: original.nativeTurnId,
+          },
+          () => {},
+        );
+      expect(
+        await scoped.mutate(
+          logicalIdentity,
+          {
+            kind: "consume-native-subagent-assignment",
+            owner,
+            assignment: { ...recorded, owner },
+            acknowledge: true,
+          },
+          () => {},
+        ),
+      ).toBe(true);
+      const seen: unknown[] = [];
+      expect(
+        await scoped.readNativeSubagentAssignments?.(
+          logicalIdentity,
+          owner,
+          first.childThreadId,
+          (entry) => seen.push(entry),
+        ),
+      ).toEqual([{ ...original, owner }]);
+      expect(seen).toEqual([{ ...second, owner }]);
+      if (mode === "adopted") {
+        await f.store.adoptSessionGeneration(
+          { ...f.identity, sessionId: "new-session" },
+          f.identity.sessionId,
+          () => {},
+        );
+      } else if (mode === "replaced") {
+        expect(await f.record({ ...second, nativeTurnId: "replacement" })).toBe(true);
+      }
+      expect(await consume()).toBe(mode === "retire");
+      const latest = f.state.lookup(bindingStoreKey(f.identity));
+      assert(latest?.state === "active");
+      expect(latest.nativeSubagentAcknowledgements).toBeUndefined();
+      if (mode === "replaced") {
+        expect(await f.assignments()).toEqual([
+          original,
+          { ...second, nativeTurnId: "replacement" },
+        ]);
+      } else {
+        expect(latest.nativeSubagentAssignments).toBeUndefined();
+      }
+    },
+  );
 
   it.each(["bind", "retire"] as const)(
     "maps the paired assignment owner in a scoped %s",

@@ -47,18 +47,19 @@ export function scopeCodexRunBindingStore(params: {
         mapHistoryOwner(identity, owner),
       ),
     readMany: (identities) => params.bindingStore.readMany(identities.map(mapIdentity)),
-    readNativeSubagentAssignments: async (identity, owner, childThreadId) =>
-      (
-        (await params.bindingStore.readNativeSubagentAssignments?.(
-          mapIdentity(identity),
-          mapHistoryOwner(identity, owner),
-          childThreadId,
-        )) ?? []
-      ).map((assignment) =>
-        Object.assign({}, assignment, {
-          owner: { ...assignment.owner, sessionId: owner.sessionId },
-        }),
-      ),
+    readNativeSubagentAssignments: async (identity, owner, childThreadId, onAcknowledged) => {
+      const restore = (row: CodexNativeSubagentPendingAssignment) => ({
+        ...row,
+        owner: { ...row.owner, sessionId: owner.sessionId },
+      });
+      const rows = await params.bindingStore.readNativeSubagentAssignments?.(
+        mapIdentity(identity),
+        mapHistoryOwner(identity, owner),
+        childThreadId,
+        onAcknowledged && ((entry) => onAcknowledged(restore(entry))),
+      );
+      return (rows ?? []).map(restore);
+    },
     readNativeSubagentSubmissions: (identity, owner) =>
       params.bindingStore.readNativeSubagentSubmissions(
         mapIdentity(identity),

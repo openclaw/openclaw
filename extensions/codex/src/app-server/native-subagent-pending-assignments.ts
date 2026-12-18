@@ -63,7 +63,10 @@ export type CodexNativeSubagentPendingAssignment = z.infer<typeof assignmentSche
 export type CodexNativeSubagentAssignmentStore = {
   assertCurrent(): void;
   assertCurrentAsync(): Promise<void>;
-  read(childThreadId?: string): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
+  read(
+    childThreadId?: string,
+    onAcknowledged?: (entry: CodexNativeSubagentPendingAssignment) => void,
+  ): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
   record(
     assignment: CodexNativeSubagentPendingAssignment,
     assertCurrent: () => void,
@@ -74,6 +77,7 @@ export type CodexNativeSubagentAssignmentStore = {
     assertCurrent: () => void,
     reason?:
       | { status: "succeeded" | "failed" | "cancelled" }
+      | { acknowledge: true }
       | {
           supersededBy: CodexNativeSubagentPendingAssignment;
           interruptedTurnId: string;
@@ -186,14 +190,33 @@ function assignmentInventory(value: unknown, recovery?: { childThreadId?: string
       kept.set(index, rows[index]);
     }
   });
-  return { inventory: { version: 1 as const, assignments }, kept };
+  return { inventory: { version: 1 as const, assignments }, kept, blocked };
 }
 
 export function readNativePendingAssignments(
   value: unknown,
-  recovery?: { childThreadId?: string },
+  recovery?: {
+    childThreadId?: string;
+    acknowledgements?: unknown;
+    onAcknowledged?: (row: CodexNativeSubagentPendingAssignment) => void;
+  },
 ) {
-  return value === undefined ? undefined : assignmentInventory(value, recovery).inventory;
+  if (value === undefined) {
+    return undefined;
+  }
+  const { inventory } = assignmentInventory(value, recovery);
+  if (recovery?.acknowledgements !== undefined) {
+    const saved = assignmentInventory(recovery.acknowledgements, recovery);
+    // A damaged acknowledgement makes just this worker ambiguous. Do not
+    // replay a successor because the record of its delivery is unreadable.
+    inventory.assignments = inventory.assignments.filter(
+      (row) => !saved.blocked.has(row.childThreadId),
+    );
+    for (const entry of saved.inventory.assignments) {
+      recovery.onAcknowledged?.(entry);
+    }
+  }
+  return inventory;
 }
 
 function mergeNativeAssignmentMetadata(
@@ -260,7 +283,20 @@ function mergeNativePendingAssignments(entries: CodexNativeSubagentPendingAssign
   return assignments;
 }
 
+function storedInventory(
+  next: CodexNativeSubagentPendingAssignment[],
+  kept?: Map<number, unknown>,
+) {
+  const updated: unknown[] = [...next];
+  for (const [index, raw] of kept ?? []) {
+    updated.splice(index, 0, raw);
+  }
+  return updated.length ? { version: 1 as const, assignments: updated } : undefined;
+}
+
 export function mutateNativePendingAssignments(params: {
+  acknowledgements?: unknown;
+  acknowledge?: true;
   current: unknown;
   owner: CodexNativeSubagentHistoryOwner;
   assignment: CodexNativeSubagentPendingAssignment;
@@ -318,6 +354,11 @@ export function mutateNativePendingAssignments(params: {
     }
     assignment = { ...assignment, nativeTurnId: first.nativeTurnId };
   }
+  const saved =
+    params.acknowledgements === undefined
+      ? undefined
+      : assignmentInventory(params.acknowledgements, { childThreadId: assignment.childThreadId });
+  const acknowledgements = saved?.inventory.assignments ?? [];
   const successor = params.supersededBy;
   if (
     successor &&
@@ -333,7 +374,8 @@ export function mutateNativePendingAssignments(params: {
       assignment.recordedCompletion ||
       !isDeepStrictEqual(existing, assignment) ||
       (params.consumedSuccessor
-        ? assignments.some(
+        ? !acknowledgements.some((entry) => isDeepStrictEqual(entry, successor)) ||
+          assignments.some(
             (entry) =>
               entry.runId === successor.runId ||
               (entry.childThreadId === successor.childThreadId &&
@@ -365,13 +407,27 @@ export function mutateNativePendingAssignments(params: {
       assignments.map((entry) => (entry === existing ? assignment : entry)),
     );
   }
-  const updated: unknown[] = current?.kept ? [...next] : next;
-  for (const [index, raw] of current?.kept ?? []) {
-    updated.splice(index, 0, raw);
+  // A recorded reply can be delivered before the interrupted peer's
+  // history is readable. Keep only the delivered identity, in the same
+  // binding write, until the last unresolved peer leaves this worker.
+  if (params.acknowledge && params.consume && existing?.nativeTurnId) {
+    const { runId, childThreadId, nativeTurnId, nativeParentThreadId, owner } = existing;
+    acknowledgements.push({ runId, childThreadId, nativeTurnId, nativeParentThreadId, owner });
   }
+  const retained = acknowledgements.filter(
+    (ack) =>
+      !next.some((row) => row.runId === ack.runId || row.nativeTurnId === ack.nativeTurnId) &&
+      next.some(
+        (row) =>
+          !row.recordedCompletion &&
+          row.nativeParentThreadId === ack.nativeParentThreadId &&
+          isDeepStrictEqual(row.owner, ack.owner),
+      ),
+  );
   return {
     applied: true,
-    next: updated.length ? { version: 1 as const, assignments: updated } : undefined,
+    next: storedInventory(next, current?.kept),
+    acknowledgements: storedInventory(retained, saved?.kept),
     consumed: params.consume ? existing : undefined,
   };
 }
