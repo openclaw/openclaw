@@ -13,7 +13,7 @@ import {
   resolveDefaultAgentId,
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope.js";
-import { DEFAULT_PROVIDER, resolveNativeOwnedRuntimeModel } from "../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
@@ -342,6 +342,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
   const loadModelModules = () =>
     Promise.all([
       import("../agents/embedded-agent-runner/model.js"),
+      import("../agents/native-owned-model.js"),
       import("../agents/prepared-model-runtime.js"),
       import("../agents/harness/availability.js"),
       import("../agents/harness/support.js"),
@@ -364,8 +365,14 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
       ref.agentId ?? tryResolveLegacyCompatibilityAgentId(config) ?? resolveDefaultAgentId(config);
     const agentDir = resolveAgentDir(config, targetAgentId);
     const workspaceDir = resolveAgentWorkspaceDir(config, targetAgentId);
-    const [modelRuntime, preparedRuntime, harnessAvailability, harnessSupport, registryScope] =
-      await (modelModules ??= loadModelModules());
+    const [
+      modelRuntime,
+      nativeModel,
+      preparedRuntime,
+      harnessAvailability,
+      harnessSupport,
+      registryScope,
+    ] = await (modelModules ??= loadModelModules());
     await loadPinnedRuntimeConfigAsync(async () => ({ config }));
 
     await using lease = await preparedRuntime.acquireReadOnlyPreparedModelRuntime(
@@ -406,7 +413,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         )
       : undefined;
     if (
-      resolveNativeOwnedRuntimeModel({
+      nativeModel.resolveNativeOwnedRuntimeModel({
         catalog: lease.snapshot.modelCatalog,
         provider,
         modelId: model,
