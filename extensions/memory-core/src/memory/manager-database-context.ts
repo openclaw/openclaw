@@ -170,12 +170,7 @@ export class MemoryIndexDatabase {
     );
     let db: DatabaseSync | undefined;
     try {
-      signal?.throwIfAborted();
-      const connection = await store.execute(
-        { type: "connection.inspect", input: undefined },
-        { signal },
-      );
-      signal?.throwIfAborted();
+      const connection = await store.execute({ type: "connection.inspect", input: undefined });
       assertMemoryShadowIdentity(filename, connection.fileIdentity);
       db = openNodeSqliteDatabase(filename, { readOnly: true, allowExtension });
       const database = new MemoryIndexDatabase(db);

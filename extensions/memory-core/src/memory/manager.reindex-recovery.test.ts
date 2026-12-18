@@ -233,7 +233,6 @@ describe("memory manager reindex recovery", () => {
     // oxlint-disable-next-line typescript/unbound-method -- Invoked with the intercepted database owner.
     const writeMetadata = MemoryIndexDatabase.prototype.writeMetadata;
     const metadata = vi.spyOn(MemoryIndexDatabase.prototype, "writeMetadata");
-    const openShadow = MemoryIndexDatabase.openShadow.bind(MemoryIndexDatabase);
     const opens = vi.spyOn(MemoryIndexDatabase, "openShadow");
     const schemas = vi.spyOn(MemoryIndexDatabase.prototype, "admitSchema");
     if (phase === "shadow cleanup") {
@@ -245,10 +244,11 @@ describe("memory manager reindex recovery", () => {
         },
       );
     } else if (phase === "shadow open") {
-      opens.mockImplementationOnce(async (...args) => {
-        const shadow = await openShadow(...args);
+      const open = sqliteRuntime.openSqliteWorkerStore;
+      vi.spyOn(sqliteRuntime, "openSqliteWorkerStore").mockImplementationOnce(async (...args) => {
+        const store = await open(...args);
         controller.abort(cancelled);
-        return shadow;
+        return store;
       });
     }
     if (phase === "metadata admission") {
