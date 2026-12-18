@@ -3,6 +3,7 @@ import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
 import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
 import {
+  createDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
   isValidDiagnosticSpanId,
   isValidDiagnosticTraceFlags,
@@ -192,6 +193,7 @@ export type LifecycleDiagnosticOperation = {
   readonly acquiredAt: number;
   hasSlowWaiter: boolean;
   phase: Phase;
+  run<T>(callback: () => T): T;
   hold(): void;
   mark(phase: Phase): void;
   wait(kind: QueueKind, currentHolder: () => LifecycleDiagnosticOperation | undefined): () => void;
@@ -211,7 +213,9 @@ export function createLifecycleDiagnosticOperation(params: {
     }
     const identities = params.identities();
     const current = state();
-    const trace = getActiveDiagnosticTraceContext();
+    // Mutations can start from internal callers without an ingress trace. Give those
+    // operations a stable scope so nested receipts can be joined to a slow warning.
+    const trace = getActiveDiagnosticTraceContext() ?? createDiagnosticTraceContext();
     const startedAt = performance.now();
     let phaseStartedAt = startedAt;
     let acquiredAt = startedAt;
@@ -240,6 +244,9 @@ export function createLifecycleDiagnosticOperation(params: {
       },
       hasSlowWaiter: false,
       phase: "admission",
+      run(callback) {
+        return runWithDiagnosticTraceContext(trace, callback);
+      },
       hold() {
         if (holderAttempted || finished) {
           return;
