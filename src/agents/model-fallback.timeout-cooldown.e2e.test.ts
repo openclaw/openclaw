@@ -227,6 +227,7 @@ it.each(["embedded", "cli", "cli-thinking", "cli-thinking-tokens"] as const)(
       await writeFallbackMultiProfileAuthStore(workspace.agentDir);
       let priorWork = true;
       let backupRequests = 0;
+      const cliPhases: string[] = [];
       const options: Parameters<typeof runEmbeddedEntryFallback>[2] = {
         config: cfg,
         primaryProvider,
@@ -257,7 +258,10 @@ it.each(["embedded", "cli", "cli-thinking", "cli-thinking-tokens"] as const)(
             }),
             { disableTools: false, bootstrapPromptWarningSignaturesSeen: [] },
           );
-          context.params.onExecutionPhase = common.onExecutionPhase;
+          context.params.onExecutionPhase = (info) => {
+            cliPhases.push(info.phase);
+            common.onExecutionPhase(info);
+          };
           supervisorSpawnMock.mockImplementationOnce(async (input) => {
             if (input.mode === "child") {
               input.onInputSubmitted?.();
@@ -328,7 +332,11 @@ it.each(["embedded", "cli", "cli-thinking", "cli-thinking-tokens"] as const)(
       priorWork = false;
       backupRequests = 0;
       runEmbeddedAttemptMock.mockClear();
+      cliPhases.length = 0;
       const next = await runEntryGuard(workspace, "cross-candidate-work", options);
+      if (source === "cli") {
+        expect(cliPhases).toContain("model_call_started");
+      }
       expect(backupRequests).toBe(3);
       expect(next.result.payloads?.[0]?.text).toBe("Last fallback answered");
     });
