@@ -19,12 +19,14 @@ import {
   writeStoredOutboxStore,
 } from "../../lib/chat/outbox-store.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { loadCapturedChatComposerState } from "./composer-draft-storage.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import { prepareOutboxPayload } from "./outbox-payloads.ts";
 
 useChatSendBrowserFixture();
 
@@ -374,3 +376,262 @@ it.each(["getItem", "setItem"] as const)(
     expect(JSON.stringify(readProjectedOutboxStore(sessionStorage, target))).toBe(snapshot);
   },
 );
+
+function seedFieldlessRecovery(extra: Partial<ChatQueueItem> = {}) {
+  const host = moveHost();
+  const target = storageTargetForComposer(host);
+  const source = "agent:main:saved-command";
+  const item: ChatQueueItem = {
+    id: "fieldless",
+    text: "Saved input",
+    createdAt: 1,
+    sessionKey: source,
+    agentId: "main",
+    sendState: "failed",
+    sendAttempts: 0,
+    ...extra,
+  };
+  const store = readStoredOutboxStore(sessionStorage, target);
+  store.recovery.fieldless = {
+    sourceVersion: 4,
+    sourceScopeKey: storedChatOutboxScopeKey({ sessionKey: source, agentId: "main" }),
+    session: { updatedAt: 1, queue: [item] },
+  };
+  writeStoredOutboxStore(sessionStorage, target, store);
+  return { host, target, source, entry: readChatOutboxRecovery(host).entries[0]! };
+}
+
+it.each([
+  { label: "command", extra: { localCommandName: "compact", localCommandArgs: "" } },
+  { label: "intent", extra: { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } } },
+  { label: "steer", extra: { queueMode: "steer" } },
+] satisfies Array<{ label: string; extra: Partial<ChatQueueItem> }>)(
+  "keeps a fieldless unbound $label in its original conversation",
+  async ({ extra }) => {
+    const { host, target, entry } = seedFieldlessRecovery(extra);
+    const before = sessionStorage.getItem(target.key);
+    const destination = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: "global",
+      agentId: "main",
+    });
+    expect(destination).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
+    expect(sessionStorage.getItem(target.key)).toBe(before);
+    expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await retryQueuedChatMessage(host, "fieldless", { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toEqual([]);
+    expect(requestCalls(host.request, "sessions.compact")).toEqual([]);
+  },
+);
+
+it.each([
+  { localCommandName: "compact", localCommandArgs: "" },
+  { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } },
+  { queueMode: "steer" },
+] satisfies Partial<ChatQueueItem>[])(
+  "preserves a fieldless restricted input in the same conversation (%j)",
+  (extra) => {
+    const { host, source, entry } = seedFieldlessRecovery(extra);
+    const destination = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: source,
+      agentId: "main",
+    });
+    expect(destination).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+    const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
+    expect(saved).toMatchObject({ sessionKey: source, ...extra });
+    expect(saved.routingSessionKey).toBeUndefined();
+    expect(saved.sessionId).toBeUndefined();
+    expect(saved.sendRunId).toBeUndefined();
+  },
+);
+
+it("still admits an ordinary fieldless input to its confirmed new conversation", async () => {
+  const { host, entry } = seedFieldlessRecovery();
+  const destination = captureChatOutboxRecoveryDestination(host, {
+    sessionKey: "global",
+    agentId: "main",
+  });
+  expect(destination).not.toBeNull();
+  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await retryQueuedChatMessage(host, "fieldless", { source: "user" });
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+    sessionKey: "global",
+    sessionId: "current-physical",
+    message: "Saved input",
+  });
+});
+
+async function fullRecoveryWithPendingMove(secondPending = false) {
+  const { host, target, sourceKey } = pendingMove("global");
+  const store = readStoredOutboxStore(sessionStorage, target);
+  const pending = store.sessions[sourceKey]!;
+  const invalid = pending.queue![0]!;
+  invalid.attachments = [
+    {
+      id: "retained-file",
+      mimeType: "text/plain",
+      fileName: "retained.txt",
+      dataUrl: "data:text/plain;base64,Y2FwYWNpdHkgcmVjb3ZlcnkgYnl0ZXM=",
+    },
+  ];
+  const payload = await prepareOutboxPayload(host, invalid);
+  expect(payload.status).toBe("ready");
+  if (payload.status !== "ready") {
+    throw new Error("Expected saved attachment payload");
+  }
+  Object.assign(invalid, payload.update);
+  invalid.attachments = invalid.attachments.map(({ dataUrl: _dataUrl, ...metadata }) => metadata);
+  pending.queue = [invalid];
+  if (secondPending) {
+    const { attachmentPayload: _payload, attachments: _attachments, ...second } = invalid;
+    store.sessions[storedChatOutboxScopeKey({ sessionKey: "main" })] = {
+      awaitingDefaults: true,
+      updatedAt: 3,
+      queue: [{ ...second, id: "second-pending", sessionKey: "main", agentId: "main" }],
+    };
+  }
+  store.recovery = Object.fromEntries(
+    Array.from({ length: 80 }, (_, index) => [
+      `saved-${index}`,
+      {
+        sourceVersion: 4 as const,
+        sourceScopeKey: storedChatOutboxScopeKey({
+          sessionKey: "agent:main:previous",
+          agentId: "main",
+        }),
+        session: { updatedAt: index, draft: `Saved draft ${index}` },
+      },
+    ]),
+  );
+  writeStoredOutboxStore(sessionStorage, target, store);
+  const entry = readChatOutboxRecovery(host).entries.find((item) => item.id === "saved-0")!;
+  return { host, target, entry, invalid };
+}
+
+it.each([false, true])(
+  "checks recovery capacity after consuming the selected receipt (extra pending: %s)",
+  async (secondPending) => {
+    const { host, target, entry, invalid } = await fullRecoveryWithPendingMove(secondPending);
+    const before = sessionStorage.getItem(target.key);
+    const destination = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: "global",
+      agentId: "main",
+    });
+    expect(destination).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe(
+      secondPending ? "storage-failed" : "restored",
+    );
+    if (secondPending) {
+      expect(sessionStorage.getItem(target.key)).toBe(before);
+    } else {
+      reloadStorage();
+      const reopened = moveHost();
+      const entries = readChatOutboxRecovery(reopened).entries;
+      expect(entries).toHaveLength(80);
+      expect(entries.some((item) => item.id === entry.id)).toBe(false);
+      const retained = entries.flatMap((item) => item.session.queue ?? []);
+      expect(retained).toEqual([invalid]);
+      const payload = await prepareOutboxPayload(reopened, retained[0]!, "handoff");
+      expect(payload.status).toBe("ready");
+      if (payload.status !== "ready") {
+        throw new Error("Expected retained attachment bytes");
+      }
+      expect(getChatAttachmentDataUrl(payload.update.attachments![0]!)).toBe(
+        "data:text/plain;base64,Y2FwYWNpdHkgcmVjb3ZlcnkgYnl0ZXM=",
+      );
+    }
+  },
+);
+
+it("consumes an identical regenerated receipt once when another pending move needs its slot", () => {
+  const { host, target, sourceKey } = pendingMove("global");
+  const pending = structuredClone(
+    readStoredOutboxStore(sessionStorage, target).sessions[sourceKey]!,
+  );
+  pending.queue = [pending.queue![0]!];
+  listStoredChatOutboxes(host);
+  const selected = readChatOutboxRecovery(host).entries[0]!;
+  expect(selected).toBeDefined();
+  const store = readStoredOutboxStore(sessionStorage, target);
+  store.sessions = {
+    [sourceKey]: pending,
+    [storedChatOutboxScopeKey({ sessionKey: "main" })]: {
+      awaitingDefaults: true,
+      updatedAt: 3,
+      queue: [{ ...pending.queue[0]!, id: "other-pending", sessionKey: "main", agentId: "main" }],
+    },
+  };
+  for (let index = 0; index < 79; index += 1) {
+    store.recovery[`retained-${index}`] = {
+      sourceVersion: 4,
+      sourceScopeKey: sourceKey,
+      session: { updatedAt: index, draft: `Retained draft ${index}` },
+    };
+  }
+  writeStoredOutboxStore(sessionStorage, target, store);
+  const destination = captureChatOutboxRecoveryDestination(host, {
+    sessionKey: "agent:main:restored",
+    agentId: "main",
+  });
+  expect(destination).not.toBeNull();
+  expect(restoreChatOutboxRecovery(host, selected, destination!)).toBe("restored");
+  reloadStorage();
+  const reopened = moveHost();
+  const recovery = readChatOutboxRecovery(reopened).entries;
+  expect(recovery).toHaveLength(80);
+  expect(recovery.some((entry) => entry.id === selected.id)).toBe(false);
+  expect(recovery.flatMap((entry) => entry.session.queue ?? []).map((item) => item.id)).toEqual([
+    "other-pending",
+  ]);
+  expect(listStoredChatOutboxes(reopened).flatMap((entry) => entry.queue)).toMatchObject([
+    { id: "rejected", routingSessionKey: "agent:main:restored", sendAttempts: 0 },
+  ]);
+});
+
+it("retains the selected receipt and pending source when the final restore write fails", async () => {
+  const { host, target, entry } = await fullRecoveryWithPendingMove();
+  const before = sessionStorage.getItem(target.key);
+  const destination = captureChatOutboxRecoveryDestination(host, {
+    sessionKey: "global",
+    agentId: "main",
+  });
+  expect(destination).not.toBeNull();
+  vi.spyOn(sessionStorage, "setItem").mockImplementationOnce(() => {
+    throw new Error("Storage unavailable");
+  });
+  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("storage-failed");
+  expect(sessionStorage.getItem(target.key)).toBe(before);
+  expect(readChatOutboxRecovery(host).entries).toContainEqual(entry);
+});
+
+it("rejects a restore when pending resolution fills the captured destination", () => {
+  const { host, target, entry } = seedFieldlessRecovery();
+  const destination = captureChatOutboxRecoveryDestination(host, {
+    sessionKey: "global",
+    agentId: "main",
+  });
+  const store = readStoredOutboxStore(sessionStorage, target);
+  store.sessions[storedChatOutboxScopeKey({ sessionKey: "global" })] = {
+    awaitingDefaults: true,
+    updatedAt: 2,
+    queue: [
+      {
+        id: "arrived",
+        text: "New pending input",
+        createdAt: 2,
+        sessionKey: "global",
+        agentId: "main",
+      },
+    ],
+  };
+  writeStoredOutboxStore(sessionStorage, target, store);
+  const before = sessionStorage.getItem(target.key);
+  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
+  expect(sessionStorage.getItem(target.key)).toBe(before);
+  expect(readChatOutboxRecovery(host).entries).toContainEqual(entry);
+});
