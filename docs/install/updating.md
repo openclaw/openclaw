@@ -1200,6 +1200,16 @@ runtimes, the `PATH` executable, and the inspected Gateway installation root. A 
 definition or `--no-restart` still requires its pinned runtime to be compatible;
 changing the shell's Node alone does not change that service. The updater keeps the
 requested OpenClaw target and does not select another release automatically.
+During a package update that refreshes the Gateway service and allows a
+restart, OpenClaw can reuse a security patch already selected by its private
+installer. The updater must be running that patched Node from the same
+installation and major version as the service. This applies during conversion to
+the release launcher and during package recovery with a verified fallback.
+Explicit runtime pins, user-managed Node, previews and `--no-restart` keep
+their existing behavior. If a compatible Node remains below the recommended
+patch level, upgrade it and restart the affected processes. OpenClaw does
+not download a runtime just to clear a warning.
+
 Later runtime capability checks can still produce `node-runtime-preflight`.
 This selection repair must be present in the installed updater. A 2026.10.7
 driver that refuses before staging cannot obtain it from a newer candidate;
