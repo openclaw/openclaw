@@ -19,7 +19,6 @@ import { isChatHistoryResponsePageByteLimited } from "./chat-history-response-pa
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import {
   dropChatHistoryOverreadContextMessage,
-  hasPendingChatTurnActivity,
   readChatHistoryAnchorPage,
   readChatHistoryMessageId,
   readChatHistoryRecoveryContext,
@@ -168,13 +167,10 @@ export async function readChatHistoryPageKernel(
     const projection = project(localMessages);
     let projected = projection.messages;
     const newestPageSeq = readSequence(localMessages.at(-1));
-    if (
-      (direction === "older" || readPage.offset > 0) &&
-      newestPageSeq !== undefined &&
-      (projection.assistantErrorPending || hasPendingChatTurnActivity(localMessages))
-    ) {
+    if ((direction === "older" || readPage.offset > 0) && newestPageSeq !== undefined) {
       const recoveryContext = await readChatHistoryRecoveryContext({
         messages: localMessages,
+        assistantErrorPending: projection.assistantErrorPending,
         createRecovery: (messages) => {
           const recovery = createChatHistoryRecoveryProjection({
             maxChars: effectiveMaxChars,

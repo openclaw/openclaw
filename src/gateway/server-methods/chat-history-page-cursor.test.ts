@@ -197,13 +197,21 @@ it.each(["anchor", "tail", "offset"] as const)(
 it("keeps silent turn activity hidden when the ending falls on the next page", async () => {
   await withHistoryState(async () => {
     const run = { __openclaw: { runId: "background" } };
+    const other = { __openclaw: { runId: "other" } };
+    const intervening = [
+      ...Array.from({ length: 99 }, () =>
+        makeMessage("Checking another feed.", { ...other, stopReason: "toolUse" }),
+      ),
+      makeMessage("Other feed checked.", { ...other, stopReason: "stop" }),
+    ];
     const { read } = await seedHistory([
       makeMessage("Checking the reader.", { ...run, stopReason: "toolUse" }),
-      makeMessage("New reply", { __openclaw: { runId: "other" }, stopReason: "stop" }),
+      makeMessage("New reply", { __openclaw: { runId: "reply" }, stopReason: "stop" }),
+      ...intervening,
       makeMessage("NO_REPLY", { ...run, stopReason: "stop" }),
       makeMessage("New post"),
     ]);
-    for (const selector of [{ offset: 2 }, { messageId: "message-0" }]) {
+    for (const selector of [{ offset: intervening.length + 2 }, { messageId: "message-0" }]) {
       const page = await read({ ...selector, limit: 2 });
       expect(page.messages).toMatchObject([
         { __openclaw: { id: "message-0", silentTurnActivity: true } },

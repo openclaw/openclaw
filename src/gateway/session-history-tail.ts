@@ -237,24 +237,9 @@ function isNewHistoryTurn(message: unknown): boolean {
   return Boolean(row && isChatHistoryRecoveryUserBoundary(row) && !isSteeredTurnInput(row));
 }
 
-export function hasPendingChatTurnActivity(messages: unknown[]): boolean {
-  const turns = new ChatTurnVisibility();
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (isNewHistoryTurn(message)) {
-      break;
-    }
-    const runId = chatTurnRunId(message);
-    if (runId && !turns.outcome(runId) && isChatTurnActivity(message)) {
-      return true;
-    }
-    turns.observeRun(message);
-  }
-  return false;
-}
-
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
+  assistantErrorPending: boolean;
   createRecovery: (messages: unknown[]) => {
     append: (messages: unknown[]) => void;
     readonly pending: boolean;
@@ -267,6 +252,24 @@ export async function readChatHistoryRecoveryContext(params: {
   readOnly?: boolean;
   sessionStartedAt?: number;
 }): Promise<unknown[]> {
+  const turns = new ChatTurnVisibility();
+  const activityRuns = new Set<string>();
+  for (let index = params.messages.length - 1; index >= 0; index--) {
+    const message = params.messages[index];
+    if (isNewHistoryTurn(message)) {
+      break;
+    }
+    const runId = chatTurnRunId(message);
+    if (runId && isChatTurnActivity(message)) {
+      activityRuns.add(runId);
+    } else {
+      turns.observe(runId, message);
+    }
+  }
+  const pendingRuns = [...activityRuns].filter((runId) => !turns.outcome(runId));
+  if (!params.assistantErrorPending && pendingRuns.length === 0) {
+    return [];
+  }
   const context: unknown[] = [];
   const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
   let recovery: ReturnType<typeof params.createRecovery> | undefined;
@@ -303,6 +306,9 @@ export async function readChatHistoryRecoveryContext(params: {
         continue;
       }
       context.push(message);
+      if (pendingRuns.length) {
+        turns.observeRun(message);
+      }
       if (isNewHistoryTurn(message)) {
         boundaryReached = true;
         break;
@@ -312,9 +318,8 @@ export async function readChatHistoryRecoveryContext(params: {
       break;
     }
     recovery ??= params.createRecovery(params.messages);
-    const chunk = context.slice(previousContextLength);
-    recovery.append(chunk);
-    if (!recovery.pending && !hasPendingChatTurnActivity(chunk)) {
+    recovery.append(context.slice(previousContextLength));
+    if (!recovery.pending && pendingRuns.every((runId) => turns.outcome(runId))) {
       break;
     }
   }
@@ -464,16 +469,12 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   };
   const projectWindow = async () => {
     const result = project();
-    if (
-      recoveryContext !== undefined ||
-      newestPageSeq === undefined ||
-      (!result.projection.assistantErrorPending &&
-        !hasPendingChatTurnActivity(result.filteredRawMessages))
-    ) {
+    if (recoveryContext !== undefined || newestPageSeq === undefined) {
       return result;
     }
-    recoveryContext = await readChatHistoryRecoveryContext({
+    const context = await readChatHistoryRecoveryContext({
       messages: result.filteredRawMessages,
+      assistantErrorPending: result.projection.assistantErrorPending,
       createRecovery: (messages) => {
         const recovery = createChatHistoryRecoveryProjection({
           subagentCoordination: params.readers.subagentCoordination,
@@ -490,6 +491,10 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       readOnly: params.readOnly,
       sessionStartedAt,
     });
+    if (!context.length) {
+      return result;
+    }
+    recoveryContext = context;
     return project();
   };
   let result = await projectWindow();
