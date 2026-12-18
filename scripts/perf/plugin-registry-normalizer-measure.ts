@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { normalizePluginsConfigWithResolverCore } from "../../src/plugins/config-normalization-shared.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -89,8 +89,7 @@ try {
   observer.disconnect();
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   }
   global.gc();
   console.log(

@@ -1,5 +1,18 @@
 import fs from "node:fs";
 import { zstdDecompressSync } from "node:zlib";
+import { resolveSessionArchiveReadPathPrefix } from "../../src/config/sessions/archive-compression.js";
+import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../../src/config/sessions/transcript-file-names.js";
+
+export function resolveSessionArchiveReadPath(
+  filePath: string,
+  sourceStat: Pick<fs.Stats, "size" | "mtimeMs">,
+  cacheDir?: string,
+): string {
+  if (!filePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+    return filePath;
+  }
+  return `${resolveSessionArchiveReadPathPrefix(filePath, cacheDir)}${sourceStat.size}-${Math.trunc(sourceStat.mtimeMs)}.jsonl`;
+}
 
 export function readSessionArchiveText(filePath: string): string {
   const bytes = fs.readFileSync(filePath);

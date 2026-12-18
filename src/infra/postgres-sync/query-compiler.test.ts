@@ -5,12 +5,13 @@ import {
   compileSqliteQueryBindings,
   encodeSqliteStringSet,
   getNodeSqliteKysely,
+  sqliteNumberSet,
   sqliteStringSet,
   sqliteStringSetEntries,
 } from "../kysely-sync.js";
 import { OpenClawPostgresDialect, sqliteStringSetFragments } from "../sql-query-compiler.js";
 
-type Tables = { items: { id: string; name: string } };
+type Tables = { items: { id: string; seq: number; name: string } };
 const postgres = new Kysely<Tables>({
   dialect: new OpenClawPostgresDialect({
     pool: async () => {
@@ -141,8 +142,35 @@ describe("PostgreSQL string-set compilation", () => {
         'select * from json_each(?) as "entry"',
         ['["a",null]'],
       );
+      expectQuery(
+        sqlite
+          .selectFrom("items")
+          .selectAll()
+          .where("seq", "in", sqliteNumberSet([1, 2, 3])),
+        'select * from "items" where "seq" in (SELECT value FROM json_each(?))',
+        ["[1,2,3]"],
+      );
     } finally {
       connection.close();
     }
+  });
+
+  it("lowers integer sets to bigint[] for IN and bigint json_array_elements_text for raw/NOT IN", () => {
+    expectQuery(
+      items().where("seq", "in", sqliteNumberSet([1, 2, 3])),
+      'select * from "items" where "seq" = ANY($1::bigint[])',
+      ["{1,2,3}"],
+    );
+    expectQuery(
+      items().where("seq", "not in", sqliteNumberSet([4, 5])),
+      'select * from "items" where "seq" not in (SELECT value::bigint FROM json_array_elements_text($1::json) AS value)',
+      ["[4,5]"],
+    );
+    // kysely-allow-raw: Verify opaque raw integer set lowering in CASE/IN expressions.
+    const opaque = sql`seq IN ${sqliteNumberSet([7, 8])}`.compile(postgres);
+    expect([opaque.sql, opaque.parameters]).toEqual([
+      "seq IN (SELECT value::bigint FROM json_array_elements_text($1::json) AS value)",
+      ["[7,8]"],
+    ]);
   });
 });

@@ -298,7 +298,7 @@ For one account, use `channels.whatsapp.accounts.<id>.pluginHooks.messageReceive
 
     To process all allowed messages in a group, set `groups["<group-id>"].requireMention: false` in the map that already applies to the account. If you create a new account map, copy the inherited map first so other groups stay admitted; with no prior map, add `"*": {}`.
 
-    Quoting or replying satisfies mention gating only. It does **not** authorize the sender: with `groupPolicy: "allowlist"`, non-allowlisted senders stay blocked.
+    Quoting or replying satisfies mention gating only. It does **not** authorize the sender: with `groupPolicy: "allowlist"`, non-allowlisted senders stay blocked even when replying to an allowlisted user's message.
 
     [`/activation mention` or `/activation always`](/channels/groups#activation-owner-only) sets session state, which takes precedence over config. Named accounts use only their own activation.
 
@@ -375,15 +375,15 @@ Self-chat safeguards skip read receipts, suppress native self-mention triggers, 
   </Accordion>
 
   <Accordion title="Pending group history injection">
-    Unprocessed group messages are included as context when the bot is mentioned. Each message is included once; edits made before the bot reads a message use the corrected text. Unread history stays available when a mention is refused or dropped. To get a reply to an edit after the bot has used the original, send a new message mentioning the bot.
+    Unprocessed group messages are included as context when the bot is mentioned. Each mention receives only unread context, not history already assigned to another reply. Sender edits update pending context and native quotes until each queued question starts; withdrawals remove pending quoted text. Unread history stays available when a mention is refused or dropped. To get a reply to an edit, @mention the bot while the original is pending; otherwise send a new mentioned message. Edits do not rewrite completed turns.
 
-    With `followup` queueing, a mention still waiting to start keeps its group context across a graceful Gateway restart.
+    With `followup` queueing, pending questions keep their group context and quote corrections across a graceful Gateway restart. Finish pending questions before downgrading: older builds can discard saved quote corrections. Broadcast history is not repeated in later rounds or replayed per agent after restart.
 
     Shared contact cards appear in pending history as untrusted JSON (name and phone numbers) beside the contact placeholder. To ask about one, mention the assistant or quote the card.
 
     - default limit: `50`
     - config: `channels.whatsapp.historyLimit`, fallback `messages.groupChat.historyLimit`
-    - `0` disables
+    - `0` excludes earlier unquoted messages
 
     Injection markers: `[Chat messages since your last reply - for context]` and `[Current message - respond to this]`.
 

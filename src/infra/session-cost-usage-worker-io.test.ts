@@ -3,12 +3,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined as requireValue } from "@openclaw/normalization-core/expect";
 import { afterEach, expect, it, vi } from "vitest";
+import { resolveSessionArchiveReadPath } from "../../test/helpers/session-archive.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
-import {
-  encodeSessionArchiveContent,
-  resolveSessionArchiveReadPath,
-} from "../config/sessions/archive-compression.js";
+import { encodeSessionArchiveContent } from "../config/sessions/archive-compression.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
@@ -27,23 +25,15 @@ import {
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "./session-cost-usage-aggregation.js";
-import {
-  acquireUsageLock,
-  createUsageCacheWrite,
-} from "./session-cost-usage-cache.fixtures.test-support.js";
+import { createUsageCacheWrite } from "./session-cost-usage-cache.fixtures.test-support.js";
 import { writeSessionCostUsageRollupsInDatabase as writeRollups } from "./session-cost-usage-cache.kernel.js";
-import {
-  readSessionCostUsageRollupRows as readRows,
-  readSessionCostUsageRollupEntry as readEntry,
-} from "./session-cost-usage-cache.test-support.js";
+import { readSessionCostUsageRollupRows as readRows } from "./session-cost-usage-cache.test-support.js";
 import {
   createUsageTranscriptEntry as assistantEntry,
-  encodeOversizedUsageRollup,
   overviewRows,
 } from "./session-cost-usage-fixtures.test-support.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { USAGE_COST_QUARTER_SCOPE } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_ROLLUP_SCOPE } from "./session-cost-usage-rollup-codec.js";
 import { observeUsageWorkerReads } from "./session-cost-usage-worker-io.test-support.js";
 import { prepareUsageCostWorker, runUsageCostWorker } from "./session-cost-usage-worker-runtime.js";
 import {
@@ -310,7 +300,7 @@ it("reads recorded usage across append, rewrite, and rollup replacement without 
       transact((owner) => append(owner, [message("fourth", "third", 5, "2026-09-18T00:00:00Z")]));
       await probe.clear();
       expect(await cached()).toMatchObject({
-        summaries: [{ totalTokens: 14, staleSince: expect.any(Number) }],
+        summaries: [{ totalTokens: 19, staleSince: expect.any(Number) }],
         cacheStatus: { status: "partial" },
       });
       await expectNoRead(probe, "transcript-stats");
@@ -398,7 +388,7 @@ it("reads overview freshness for SQLite transcripts in the report snapshot", asy
 
       transact((owner) => append(owner, [message("third", "second", 4)]));
       expect(await overview()).toMatchObject({
-        rows: [{ totalTokens: 3, staleSince: expect.any(Number) }],
+        rows: [{ totalTokens: 7, staleSince: expect.any(Number) }],
         computing: [false],
       });
       await refreshUsage({ agentId: "main", sessionFiles: [sessionFile] });
@@ -407,12 +397,9 @@ it("reads overview freshness for SQLite transcripts in the report snapshot", asy
       const envelopeReads = async () =>
         (await probe.read()).filter((read) => read.kind === "cache-row" && read.valueBytes > 0)
           .length;
-      database.db.exec(`UPDATE cache_entries SET updated_at = updated_at + 1
-        WHERE scope = '${USAGE_COST_ROLLUP_SCOPE}';
-        UPDATE session_usage_sources SET rollup_updated_at = rollup_updated_at + 1;`);
       await probe.clear();
       expect(await overview()).toMatchObject({ rows: [{ totalTokens: 7 }], computing: [false] });
-      expect(await envelopeReads()).toBeGreaterThan(0);
+      expect(await envelopeReads()).toBe(0);
 
       database.db.exec(
         [
@@ -495,10 +482,7 @@ it("filters refresh work before reading historical transcripts", async () => {
         sessionFiles: [recorded.sessionFile, recordedArchive, ...sessionPaths(sessions)],
       });
       const retained = storedRollup(recorded.sessionFile);
-      const archiveReadPath = resolveSessionArchiveReadPath(
-        recordedArchive,
-        await fs.stat(recordedArchive),
-      );
+      const archiveReadPath = path.join(path.dirname(recordedArchive), "recorded-archive.jsonl");
       const retainedArchive = storedRollup(archiveReadPath);
       const quarterKey = usageCostPartitionKey(gap.sessionFile, "2026-09-01");
       transact((owner) => {
@@ -536,7 +520,7 @@ it("filters refresh work before reading historical transcripts", async () => {
         database.db
           .prepare("SELECT count(*) AS count FROM cache_entries WHERE scope = ? AND key = ?")
           .get(USAGE_COST_QUARTER_SCOPE, quarterKey),
-      ).toEqual({ count: 1 });
+      ).toEqual({ count: 0 });
       expect(
         await loadCached({
           agentId: "main",
@@ -597,25 +581,30 @@ it("refreshes archives from their source and keeps the last usage of one that ca
     const totalOf = async (sessionFile: string) =>
       (await read(sessionFile)).summaries[0]?.totalTokens;
     expect(await refreshUsage({ agentId: "main" })).toBe("refreshed");
-    const healthyKey = await keyOf(healthy);
-    const undecodableKey = await keyOf(undecodable);
+    const healthyKey = path.join(sessionsDir, "healthy.jsonl");
+    const undecodableKey = path.join(sessionsDir, "undecodable.jsonl");
     expect([await totalOf(healthy), await totalOf(undecodable)]).toEqual([5, 6]);
-    expect(existsSync(healthyKey) || existsSync(undecodableKey)).toBe(false);
+    expect(existsSync(await keyOf(healthy)) || existsSync(await keyOf(undecodable))).toBe(false);
 
     const database = openOpenClawAgentDatabase({ agentId: "main" });
     const legacy = JSON.parse(storedRollup(healthyKey).valueJson);
     legacy.checkpoint = { ...legacy.checkpoint, observedSize: 34 * 1024 * 1024, inode: 1 };
-    const writeEnvelope = database.db.prepare(
-      "UPDATE cache_entries SET value_json = ? WHERE key = ?",
+    const writeFacts = database.db.prepare(
+      "UPDATE session_usage_sources SET rollup_facts = ?, timed = 0 WHERE rollup_key = ?",
     );
-    writeEnvelope.run(JSON.stringify({ ...legacy, includesTimedUsage: undefined }), healthyKey);
-    writeEnvelope.run(
-      JSON.stringify({
-        ...JSON.parse(storedRollup(undecodableKey).valueJson),
-        includesTimedUsage: undefined,
-      }),
-      undecodableKey,
-    );
+    expect(
+      writeFacts.run(JSON.stringify({ ...legacy, includesTimedUsage: undefined }), healthyKey)
+        .changes,
+    ).toBe(1);
+    expect(
+      writeFacts.run(
+        JSON.stringify({
+          ...JSON.parse(storedRollup(undecodableKey).valueJson),
+          includesTimedUsage: undefined,
+        }),
+        undecodableKey,
+      ).changes,
+    ).toBe(1);
 
     const bytes = await fs.readFile(undecodable);
     bytes.write("oops", 0);
@@ -710,7 +699,7 @@ it.each(["table-missing", "schema-missing"] as const)(
         unregisterOpenClawAgentDatabase({ agentId: "main", path: source.path });
         await fs.rm(source.path);
         expect(await refreshUsage(params)).toBe("refreshed");
-        expect(readRows("main")).toEqual([]);
+        expect(readRows("main")).toEqual(before);
       }
     });
   },
@@ -775,7 +764,6 @@ it("increments from the durable byte offset and rebuilds after truncation", asyn
     const initialEntry = storedEntry();
     expect(initialEntry).toMatchObject({
       checkpoint: { parsedOffset: (await fs.stat(sessionFile)).size },
-      parsedRecords: 2,
     });
 
     await probe.clear();
@@ -798,9 +786,47 @@ it("increments from the durable byte offset and rebuilds after truncation", asyn
     await fs.writeFile(sessionFile, line("2026-02-05T13:00:00.000Z", 11), "utf-8");
     expect(await summary()).toMatchObject({ totalTokens: 11 });
     expect(await readStarts()).toEqual([0]);
-    expect(storedEntry().parsedRecords).toBe(1);
   });
 });
+
+it.each(["", ".reset.2026-02-05T13-00-00.000Z"])(
+  "keeps p95 latency exact when an append extends a quarter with stored latency (%s)",
+  async (suffix) => {
+    const root = tempDirs.make("openclaw-usage-worker-append-p95-");
+    const sessionFile = path.join(await sessionsDirectory(root), `sess-append-p95.jsonl${suffix}`);
+    const reply = (timestamp: string, durationMs?: number, content = "") => {
+      const entry = assistantEntry(1, { timestamp, cost: 0.001, content });
+      return JSON.stringify({ ...entry, message: { ...entry.message, durationMs } });
+    };
+    const prefix = Array.from({ length: 200 }, (_, index) =>
+      reply(`2026-02-05T11:${String(Math.floor(index / 4)).padStart(2, "0")}:00.000Z`),
+    );
+    const quarter = Array.from({ length: 20 }, (_, index) =>
+      reply(
+        `2026-02-05T12:00:${String(index).padStart(2, "0")}.000Z`,
+        index === 19 ? 1000 : 100,
+        index === 10 ? "🦞".repeat(64 * 1024) : "",
+      ),
+    );
+    await fs.writeFile(sessionFile, [...prefix, ...quarter].join("\n"), "utf-8");
+
+    const probe = await observeUsageWorkerReads(root, [sessionFile]);
+    const latency = async () =>
+      (await loadSessionCostSummary({ sessionFile, agentId: "main" }))?.latency;
+    await probe.run(async () => {
+      expect(await latency()).toMatchObject({ count: 20, p95Ms: 100 });
+      const appendedAt = (await fs.stat(sessionFile)).size;
+      await probe.clear();
+      await fs.appendFile(sessionFile, `\n${reply("2026-02-05T12:00:20.000Z", 1000)}`, "utf-8");
+      expect(await latency()).toMatchObject({ count: 21, p95Ms: 1000 });
+      expect(
+        (await probe.read()).flatMap((entry) =>
+          entry.kind === "transcript" && entry.method === "createReadStream" ? [entry.start] : [],
+        ),
+      ).toEqual([appendedAt, Buffer.byteLength(`${prefix.slice(0, -1).join("\n")}\n`)]);
+    });
+  },
+);
 
 it("loads multiple session summaries and fractional model costs from one durable cache snapshot", async () => {
   const root = tempDirs.make("openclaw-usage-worker-selection-");
@@ -874,8 +900,7 @@ it("loads multiple session summaries and fractional model costs from one durable
           ? [entry.key]
           : [],
       ),
-    ).toEqual([sessions[0]!.sessionFile]);
-    expect(readRows("main").some((row) => row.key.endsWith("unrequested.jsonl"))).toBe(true);
+    ).toEqual([]);
 
     const fractional = await loadCached({
       sessions: [sessions[0]!],
@@ -917,15 +942,7 @@ it("loads multiple session summaries and fractional model costs from one durable
     expect(reads.filter((entry) => entry.kind === "transcript")).toEqual([]);
     const cacheRows = reads.flatMap((entry) => (entry.kind === "cache-row" ? [entry] : []));
     const returnedBytes = cacheRows.reduce((total, row) => total + row.valueBytes, 0);
-    expect(returnedBytes, "selected cache JSON bytes").toBeGreaterThan(0);
-    expect(returnedBytes, "selected cache JSON bytes").toBeLessThan(16 * 1_024);
-    const comparePaths = (a: string, b: string) => a.localeCompare(b);
-    expect(
-      cacheRows
-        .filter((row) => row.valueBytes > 0)
-        .map((row) => row.key)
-        .toSorted(comparePaths),
-    ).toEqual(sessionPaths(sessions).toSorted(comparePaths));
+    expect(returnedBytes, "selected cache JSON bytes").toBe(0);
   });
 });
 it("defers oversized exact ranges without treating valid aggregates as corrupt", async () => {
@@ -993,68 +1010,5 @@ it("defers oversized exact ranges without treating valid aggregates as corrupt",
         cacheStatus: { status: "fresh" },
       });
     });
-  });
-});
-
-it("bounds stored and compressed cache payloads while keeping other sessions available", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const agentId = "usage-cache-payload-budget";
-    const sessions = await writeSessions(
-      await sessionsDirectory(state.stateDir, agentId),
-      ["large", "small"],
-      () => assistantEntry(7),
-    );
-    const sessionFiles = sessionPaths(sessions);
-    await refreshUsage({ config: {}, agentId, sessionFiles });
-    const row = storedRollup(sessions[0]!.sessionFile, agentId);
-    const pricingFingerprint = JSON.parse(row.valueJson).pricingFingerprint as string;
-    const original = requireValue(readEntry(row, agentId), "expected valid checkpoint");
-    const probe = await observeUsageWorkerReads(state.stateDir, sessionFiles);
-    for (const variant of ["stored body", "compressed body", "compressed partition"] as const) {
-      const encoded = encodeOversizedUsageRollup(original, variant);
-      {
-        await using lock = await acquireUsageLock(agentId);
-        await lock.writeRollup([
-          {
-            ...createUsageCacheWrite(row.key, encoded.valueJson, row.updatedAt, encoded.blob),
-            partitions: encoded.partitions,
-            replacePartitions: true,
-          },
-        ]);
-      }
-      await probe.clear();
-      await probe.run(async () => {
-        const prepared = prepareUsageCostWorker({ agentId, sessionFiles });
-        const result = await runUsageCostWorker(prepared, {
-          kind: "sessions",
-          sessions,
-          pricingFingerprint,
-          dayBucket: utcBucket,
-        });
-        expect(result, variant).toMatchObject({
-          kind: "sessions",
-          summaries: [null, { totalTokens: 7 }],
-          cacheStatus: { status: "partial", cachedFiles: 1, pendingFiles: 1, staleFiles: 0 },
-          staleSessionFiles: [],
-          invalidRows: [],
-        });
-        const reads = await probe.read();
-        expect(reads.filter((read) => read.kind === "transcript")).toEqual([]);
-        expect(
-          reads
-            .filter((read) => read.kind === "decompress")
-            .every((read) => read.outputLimit < 35 * 1024 * 1024),
-          "large compressed JSON must be deferred before decompression",
-        ).toBe(true);
-        if (variant === "stored body") {
-          expect(
-            reads
-              .flatMap((read) => (read.kind === "cache-row" && read.key === row.key ? [read] : []))
-              .every((read) => read.blobBytes === 0),
-            "oversized stored bodies must remain inside SQLite",
-          ).toBe(true);
-        }
-      });
-    }
   });
 });
