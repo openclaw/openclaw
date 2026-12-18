@@ -189,6 +189,7 @@ export async function inspectGatewayRestart(params: {
       readActiveGatewayLockIdentity({
         env,
         includeEmbedded: true,
+        includeMaintenance: true,
         requireInspection: true,
         timeoutMs: remainingTimeoutMs(),
         signal,

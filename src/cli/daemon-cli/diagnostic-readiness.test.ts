@@ -367,7 +367,12 @@ it.each(missingServiceCases)(
   "waits for startup migration to hand off to a foreground Gateway with %s",
   async (_name, platformAbsent, serviceMode, readyAtMs, timeoutMs) => {
     missingService(platformAbsent);
-    readActiveGatewayLockIdentity.mockImplementation(async () => legacyOwner(8000));
+    readActiveGatewayLockIdentity.mockImplementation(
+      async (options?: { includeMaintenance?: boolean }) => ({
+        ...legacyOwner(8000),
+        role: options?.includeMaintenance ? "sqlite-maintenance" : "agent-embedded",
+      }),
+    );
     readGatewayOwnerLease.mockImplementation(() =>
       monotonicClock.nowMs < readyAtMs ? undefined : foregroundOwner("migrated-owner"),
     );
