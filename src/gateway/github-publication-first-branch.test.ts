@@ -354,6 +354,51 @@ describe("first publication of a generated fallback branch", () => {
     expect(f.pulls).toHaveLength(0);
   });
 
+  it("classifies a 504 create with an empty lookup as unavailable", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    overrideCommands((args) =>
+      args.includes("POST")
+        ? { ...commandResult("", 1), stderr: Buffer.from("Gateway Timeout (HTTP 504)") }
+        : undefined,
+    );
+    const result = await f.publish("timed-out-create-empty-lookup");
+    const side = process.env.PROOF_SIDE === "base" ? "base" : "candidate";
+    const code = result.status === "failed" ? result.code : null;
+    if (process.env.OPENCLAW_PUBLICATION_PROOF === "1") {
+      process.stdout.write(
+        `PUBLICATION_PROOF_RESULT=${JSON.stringify({ side, status: result.status, code })}\n`,
+      );
+    }
+    expect(f.pulls).toHaveLength(0);
+    expect(result).toMatchObject({
+      status: "failed",
+      code: side === "base" ? "github_rejected" : "unavailable",
+      nextAction: expect.stringContaining("HTTP 504"),
+    });
+  });
+
+  it("keeps a malformed create response pending when reconciliation is unavailable", async () => {
+    const f = await fallbackSession({ displayName: TITLE });
+    let sentCreate = false;
+    overrideCommands((args) => {
+      if (sentCreate && args.some((arg) => arg.includes("pulls?head="))) {
+        return {
+          ...commandResult("", 1),
+          stderr: Buffer.from("API rate limit exceeded (HTTP 403)"),
+        };
+      }
+      if (args.includes("POST")) {
+        sentCreate = true;
+        return commandResult("{}");
+      }
+      return undefined;
+    });
+    expect(await f.publish("malformed-create-unavailable-lookup")).toMatchObject({
+      status: "publishing",
+    });
+    expect(f.pulls).toHaveLength(0);
+  });
+
   it("replays a failed first publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
     f.github.refuseCreate = true;
