@@ -46,16 +46,9 @@ export async function retireStandaloneGitWrapper(params: {
     let stat;
     let contents: string;
     try {
-      stat = await fs.lstat(wrapperPath, { bigint: true }).catch((error: unknown) => {
-        if (isMissingPathError(error)) {
-          return undefined;
-        }
-        throw error;
-      });
+      stat = await fs.lstat(wrapperPath, { bigint: true });
       if (
-        !stat ||
         !stat.isFile() ||
-        stat.isSymbolicLink() ||
         stat.size > 4096n ||
         (platform !== "win32" && (stat.mode & 0o111n) === 0n)
       ) {
@@ -63,6 +56,9 @@ export async function retireStandaloneGitWrapper(params: {
       }
       contents = await fs.readFile(wrapperPath, "utf8");
     } catch (error) {
+      if (isMissingPathError(error)) {
+        continue;
+      }
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
     }
     const lines = contents.trimEnd().split(/\r?\n/u);
