@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
@@ -9,7 +10,6 @@ import {
   type ModelCandidate,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
-import { modelKey } from "./model-ref-shared.js";
 
 const IDLE_WINDOW_MS = 10 * 60_000;
 const HARD_CAP_MS = 30 * 60_000;
@@ -53,11 +53,15 @@ export function takeStickySessionFallback(
   const entry = stickyFallbacks.get(sessionId);
   stickyFallbacks.delete(sessionId);
   const requested = candidates.find((candidate) => candidate.routeOrigin === "requested");
-  const requestedKey = requested ? modelKey(requested.provider, requested.model) : undefined;
+  // Candidate IDs are already resolved. Collapsing a leading provider here
+  // can move a failure or a previous winner to a different model.
+  const requestedKey = requested
+    ? buildModelCatalogRef(requested.provider, requested.model)
+    : undefined;
   const now = Date.now();
   const stickyIndex =
     entry &&
-    requestedKey === modelKey(entry.requested.provider, entry.requested.model) &&
+    requestedKey === buildModelCatalogRef(entry.requested.provider, entry.requested.model) &&
     (entry.cause === "refusal"
       ? params.stickyRefusalFallback === true
       : now - entry.lastUsedAtMs <= IDLE_WINDOW_MS && now - entry.stuckAtMs <= HARD_CAP_MS)
@@ -71,7 +75,7 @@ export function takeStickySessionFallback(
     skippedAttempt = {
       provider: requested.provider,
       model: requested.model,
-      error: `Trying ${modelKey(stickyCandidate.provider, stickyCandidate.model)} first after ${refusal ? `the ${PROVIDER_REFUSAL_FAILOVER_LABEL} this session` : "a recent rate limit in this session"}`,
+      error: `Trying ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} first after ${refusal ? `the ${PROVIDER_REFUSAL_FAILOVER_LABEL} this session` : "a recent rate limit in this session"}`,
       reason: refusal ? "unknown" : "rate_limit",
       code: MODEL_FALLBACK_SKIPPED_CODE,
     };
@@ -81,7 +85,7 @@ export function takeStickySessionFallback(
       ...candidates.slice(stickyIndex + 1),
     ];
     log.info(
-      `Session ${sessionId}: trying sticky ${entry.cause} fallback ${modelKey(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
+      `Session ${sessionId}: trying sticky ${entry.cause} fallback ${buildModelCatalogRef(stickyCandidate.provider, stickyCandidate.model)} before ${requestedKey}`,
     );
   }
   return {
@@ -94,7 +98,8 @@ export function takeStickySessionFallback(
       const reuseSticky = stickyCandidate && routeKey(winner) === routeKey(stickyCandidate);
       const requestedFailures = attempts.filter(
         (attempt) =>
-          attempt !== skippedAttempt && modelKey(attempt.provider, attempt.model) === requestedKey,
+          attempt !== skippedAttempt &&
+          buildModelCatalogRef(attempt.provider, attempt.model) === requestedKey,
       );
       const cause = requestedFailures.some((attempt) => isProviderRefusalFailoverCode(attempt.code))
         ? "refusal"

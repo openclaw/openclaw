@@ -14,7 +14,7 @@ import type { InstalledSkill } from "../../src/agents/installed-skill-catalog.js
 import { prepareSkillBundle } from "../../src/skills/library/bundle.js";
 import { loadSingleSkillDirectory } from "../../src/skills/loading/local-loader.js";
 import type { Skill } from "../../src/skills/loading/skill-contract.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -367,11 +367,7 @@ await yieldTurn();
 const profiler = values.allocations ? new inspector.Session() : undefined;
 profiler?.connect();
 if (profiler) {
-  await profiler.post("HeapProfiler.startSampling", {
-    samplingInterval: 16_384,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startConnectedHeapSampling(profiler, 16_384);
 }
 const gc: Array<{ kind: number; duration: number }> = [];
 const observer = new PerformanceObserver((list) => {
