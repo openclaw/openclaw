@@ -224,15 +224,18 @@ it("answers one question per thread, stops only the named ask, then permits retr
   await expect(ask("Retry?")).resolves.toMatchObject({ answer: "Forked answer." });
 });
 
-it("times out after the Side chat limit as a retryable error", async () => {
+it("times out after the Side chat limit even when the fork stalls and ignores abort", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { ask } = createHarness();
-  runSessionSideFork.mockImplementationOnce(untilAborted);
+  // A fork stuck before it watches the signal, such as during runtime acquisition.
+  runSessionSideFork.mockImplementationOnce(() => new Promise<never>(() => {}));
   const pending = ask("Slow?");
   const settled = expect(pending).rejects.toBeInstanceOf(SessionCompanionAskError);
   await vi.advanceTimersByTimeAsync(SESSION_COMPANION_MAX_MS);
   await settled;
   await expect(pending).rejects.toMatchObject({ reason: "timeout" });
+  // The thread is free again rather than stuck busy behind the stalled fork.
+  await expect(ask("Retry?")).resolves.toMatchObject({ answer: "Forked answer." });
 });
 
 it("starts a fresh thread when the session is replaced", async () => {

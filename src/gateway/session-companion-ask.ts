@@ -203,33 +203,38 @@ export function createSessionCompanionAskRuntime(params: {
         );
       }
       assertCurrent();
-      const result = await sideFork.runSessionSideFork({
-        owner: "side-chat",
-        concurrentOwner: true,
-        readOnly: true,
-        ...(request.model ? { explicitModel: true } : {}),
-        prompt: { sideQuestion },
-        question: sideQuestion,
-        tools: [],
-        optionalTools: request.readOnlyViewer ? [] : listReadOnlyCoreToolIds(),
-        requester: { senderIsOwner: request.operatorAuthority?.grant.owner === true },
-        cfg,
-        agentId,
-        agentDir: resolveAgentDir(cfg, agentId),
-        provider: model.provider,
-        model: model.model,
-        ...(input.images.length ? { images: input.images } : {}),
-        sessionEntry: entry,
-        sessionKey,
-        storePath: request.storePath,
-        isNewSession: false,
-        resolvedThinkLevel: normalizeThinkLevel(entry.thinkingLevel),
-        resolvedReasoningLevel: "off",
-        allowGatewaySubagentBinding: true,
-        assertCurrent,
-        operatorAuthority: request.operatorAuthority,
-        opts: { abortSignal: signal, timeoutOverrideMs: SESSION_COMPANION_MAX_MS },
-      });
+      // Stop and the timeout must settle even when the fork stalls before it watches the signal
+      // (for example while acquiring the prepared runtime); a late answer is then dropped.
+      const result = await racePromiseWithAbortSignal(
+        sideFork.runSessionSideFork({
+          owner: "side-chat",
+          concurrentOwner: true,
+          readOnly: true,
+          ...(request.model ? { explicitModel: true } : {}),
+          prompt: { sideQuestion },
+          question: sideQuestion,
+          tools: [],
+          optionalTools: request.readOnlyViewer ? [] : listReadOnlyCoreToolIds(),
+          requester: { senderIsOwner: request.operatorAuthority?.grant.owner === true },
+          cfg,
+          agentId,
+          agentDir: resolveAgentDir(cfg, agentId),
+          provider: model.provider,
+          model: model.model,
+          ...(input.images.length ? { images: input.images } : {}),
+          sessionEntry: entry,
+          sessionKey,
+          storePath: request.storePath,
+          isNewSession: false,
+          resolvedThinkLevel: normalizeThinkLevel(entry.thinkingLevel),
+          resolvedReasoningLevel: "off",
+          allowGatewaySubagentBinding: true,
+          assertCurrent,
+          operatorAuthority: request.operatorAuthority,
+          opts: { abortSignal: signal, timeoutOverrideMs: SESSION_COMPANION_MAX_MS },
+        }),
+        signal,
+      );
       assertCurrent();
       if (params.threads.get(threadKey) !== thread) {
         throw new SessionCompanionAskError(
