@@ -778,14 +778,11 @@ export function createOpenClawIdService(params: {
   };
 
   const accountUnlinkUrl = (channel: Channel | undefined, clawId: string) => {
-    const origin = params.v2?.ceremony?.loaderOrigin;
-    if (channel !== "local_operator" || !origin) {
+    const domain = params.getConfig()?.loaderDomain;
+    if (channel !== "local_operator" || !domain) {
       return undefined;
     }
-    const url = new URL("/", origin);
-    if (url.protocol !== "https:") {
-      return undefined;
-    }
+    const url = new URL(`https://claws.${domain}/`);
     url.searchParams.set("unlink", clawId);
     return url.href;
   };

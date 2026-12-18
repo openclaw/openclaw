@@ -2011,6 +2011,7 @@ function liveFixture(stateDir: string) {
         enabled: true,
         relayUrl: "https://relay.example.test",
         discoveryUrl: discovery ? "https://example.test" : undefined,
+        loaderDomain: "example.test",
       }),
       log: { info: vi.fn(), warn: vi.fn() },
     });
@@ -2193,6 +2194,22 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
   let service = f.open();
   try {
     const { api } = await enrollFirstOwner(f, service);
+    const accountUnlinkUrl = "https://claws.example.test/?unlink=example";
+    expect(await service.linkSummary("local_operator")).toMatchObject({
+      version: 2,
+      linked: true,
+      accountUnlinkUrl,
+    });
+    expect(await service.linkSummary("tunnel")).not.toMatchObject({ accountUnlinkUrl });
+    expect(await service.unlink.preview("local_operator")).toEqual({ accountUnlinkUrl });
+    expect(await service.unlink.preview("tunnel")).toMatchObject({
+      ok: false,
+      code: "not_local_operator",
+    });
+    expect(await service.unlink.run("local_operator", f.identity.clawId)).toMatchObject({
+      ok: false,
+      code: "not_available",
+    });
     await expect(api.retire(f.identity.clawId)).rejects.toThrow("not retired");
     expect(api.status()).toBeDefined();
     await service.stop();
