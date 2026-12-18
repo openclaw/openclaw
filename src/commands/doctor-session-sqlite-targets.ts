@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
+import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
@@ -220,9 +222,11 @@ export function resolveDoctorSessionSqliteTargets(params: {
     params.mode === "recover" ||
     (discoversHistory && strictAgentId !== undefined)
   ) {
-    const candidates = resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, {
-      env: params.env,
-    });
+    const candidates = withNativeAgentDatabasePaths(
+      params.cfg,
+      params.env,
+      resolveAllAgentSessionStoreCandidateTargetsSync(params.cfg, { env: params.env }),
+    );
     if (strictAgentId === undefined) {
       return { targets: candidates, knownTargets: candidates };
     }
@@ -253,6 +257,30 @@ export function resolveDoctorSessionSqliteTargets(params: {
     };
   }
   return { targets: resolveSessionStoreTargets(params.cfg, {}, { env: params.env }) };
+}
+
+function withNativeAgentDatabasePaths(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  targets: SessionStoreTarget[],
+): SessionStoreTarget[] {
+  const owned = new Set(listGatewayOwnedAgentIds(cfg));
+  return targets.map((target) => {
+    if (!owned.has(target.agentId)) {
+      return target;
+    }
+    const derived = resolveTargetSqlitePath(target, env);
+    const sqlitePath = path.join(
+      resolveAgentDir(cfg, target.agentId, env),
+      "openclaw-agent.sqlite",
+    );
+    const layoutDefault = path.join(
+      path.dirname(path.dirname(target.storePath)),
+      "agent",
+      "openclaw-agent.sqlite",
+    );
+    return derived === layoutDefault && derived !== sqlitePath ? { ...target, sqlitePath } : target;
+  });
 }
 
 export function filterLegacySessionStoreTargets(
