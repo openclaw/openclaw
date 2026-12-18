@@ -10,6 +10,7 @@ import {
   type SessionGitHubBaseRefreshResult,
   GitHubPublicationActionSchema,
   GitHubPublicationAddAssigneeSchema,
+  GitHubPublicationBodySchema,
   GitHubPublicationEditSchema,
   type GitHubPublicationEdit,
   GitHubPublicationEvidenceSchema,
@@ -448,6 +449,10 @@ export function createGitHubPublishTool(
         );
       }
       if (input.action === "create_issue") {
+        const limit = GitHubPublicationBodySchema.maxLength;
+        if (limit !== undefined && typeof input.body === "string" && [...input.body].length > limit) {
+          throw new Error(`Shorten the issue body to at most ${limit} characters.`);
+        }
         if (
           !input.title ||
           Object.keys(input).some((key) => !["action", "title", "body"].includes(key))
