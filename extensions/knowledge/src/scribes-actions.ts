@@ -206,13 +206,13 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         idempotencyKey: `knowledge:memory-switch:${intent.id}:${id}`,
       });
       const runId = setupIdempotencyKey("memory", session.key, intent.id);
-      const history = await host.request<{
+      const receiptHistory = await host.request<{
         inputReceipts: { runId: string; cancelled?: boolean }[];
       }>("chat.history", { sessionKey: session.key, agentId: id, limit: 1, inputRunIds: [runId] });
-      if (!Array.isArray(history.inputReceipts)) {
+      if (!Array.isArray(receiptHistory.inputReceipts)) {
         throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
       }
-      const accepted = history.inputReceipts.find((receipt) => receipt.runId === runId);
+      const accepted = receiptHistory.inputReceipts.find((receipt) => receipt.runId === runId);
       if (accepted?.cancelled) {
         throw incomplete();
       }

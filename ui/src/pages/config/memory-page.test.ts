@@ -278,10 +278,20 @@ it.each(["overview", "memories", "failed-import"] as const)(
         agents: [{ id: "ember" }],
         selectedAgentId: "ember",
         methods: ["memory.search"],
-        catalog: [
-          engine("memory-core", !switched),
-          { ...engine("knowledge", switched), origin: "bundled" },
-        ],
+        listCatalog: async () => ({
+          plugins: [
+            engine("memory-core", !switched),
+            { ...engine("knowledge", switched), origin: "bundled" },
+          ],
+        }),
+        setEnabled: async (pluginId, enabled) => {
+          switched = pluginId !== "memory-core" || !enabled;
+          if (!switched) {
+            page.context.runtimeConfig.state.configSnapshot = configSnapshot({}, "restored");
+            page.element.configObject = {};
+          }
+          return committed(pluginId, enabled);
+        },
         settingsRequest,
       });
       Object.assign(page.context.runtimeConfig, { canPatch: true });
@@ -354,12 +364,20 @@ it.each(["overview", "memories", "failed-import"] as const)(
       reopened.element.routeData = memoryTabRoute("settings");
       await waitForSolid(() => expect(activeEngine(reopened.element)).toBe("knowledge"));
       selectEngine(reopened.element, "memory-core");
-      await waitForSolid(() =>
-        expect(reopened.context.runtimeConfig.patchForm).toHaveBeenCalledWith(
-          ["plugins", "slots", "memory"],
+      await waitForSolid(() => {
+        expect(setPluginEnabled).toHaveBeenCalledWith(
+          reopened.context.gateway.snapshot.client,
           "memory-core",
-        ),
-      );
+          true,
+        );
+        expect(activeEngine(reopened.element)).toBe("memory-core");
+        expect(
+          reopened.element
+            .querySelector("select[aria-label='Memory engine']")
+            ?.getAttribute("aria-busy"),
+        ).toBe("false");
+      });
+      expect(reopened.element.textContent).not.toContain("This engine is disabled");
       return;
     }
     finished.resolve();

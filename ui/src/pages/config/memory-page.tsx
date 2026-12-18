@@ -642,7 +642,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     let failure: string | undefined;
     let blockedHash: string | undefined;
     const state = async (params: Record<string, unknown>) => {
-      if (!current() || !canDispatchPluginMutation(connection)) {
+      if (!current()) {
         throw new Error("The memory settings connection ended.");
       }
       const result = await client.request<{ intent: MemorySwitchIntent | null }>(
