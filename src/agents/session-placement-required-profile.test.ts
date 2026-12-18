@@ -9,10 +9,20 @@ import {
   type SessionPlacementAdmissionProvider,
 } from "./session-placement-admission.js";
 
-const state = vi.hoisted(() => ({ config: {} as OpenClawConfig }));
+const state = vi.hoisted(() => ({
+  config: {} as OpenClawConfig,
+  throwOnRead: false,
+}));
 vi.mock("../config/config.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/config.js")>()),
-  getRuntimeConfig: () => state.config,
+  getRuntimeConfig: () => {
+    if (state.throwOnRead) {
+      throw new Error(
+        "Runtime config is not prepared. Await captureRuntimeConfigAsyncReader()() first.",
+      );
+    }
+    return state.config;
+  },
 }));
 const identity = {
   sessionId: "required-session",
@@ -49,6 +59,7 @@ afterEach(() => {
   uninstall?.();
   uninstall = undefined;
   state.config = {};
+  state.throwOnRead = false;
 });
 
 describe("required worker run admission", () => {
@@ -191,5 +202,21 @@ describe("required worker run admission", () => {
     await expect(withSessionPlacementTurnAdmission(turn, turn, async () => result)).resolves.toBe(
       result,
     );
+  });
+
+  it("uses explicit config without throwing when runtime config snapshot is unprepared", async () => {
+    state.throwOnRead = true;
+    const explicitConfig: OpenClawConfig = {};
+    await expect(
+      withRequiredSessionPlacement({ sessionId: "helper" }, { config: explicitConfig }, noop),
+    ).resolves.toBeUndefined();
+    const result = { meta: { durationMs: 1 } };
+    await expect(
+      withSessionPlacementTurnAdmission(
+        turn,
+        { ...turn, config: explicitConfig },
+        async () => result,
+      ),
+    ).resolves.toBe(result);
   });
 });
