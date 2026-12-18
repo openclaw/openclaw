@@ -960,17 +960,23 @@ extension PostUpdateController {
         receipt: PostAppUpdateReceipt,
         repairingNodeMigration: Bool) async throws -> PostUpdateGatewayResolution
     {
+        let manager = GatewayProcessManager.shared
         let bundled = BundledRuntime.isBundledApp
         if bundled {
-            await GatewayProcessManager.shared.waitForStartupAttempt()
+            await manager.waitForStartupAttempt()
             if repairingNodeMigration || connectionMode == .local || AppStateStore.shared
                 .hostsLocalGatewayWithRemotePrimary
             {
-                try GatewayProcessManager.shared.loadRetainedServiceForResume()
+                try manager.loadRetainedServiceForResume()
             }
         }
-        let usesSeededGateway = GatewayProcessManager.shared.usesSeededGateway
-        let companionVerified = GatewayProcessManager.shared.nodeMigrationCompleted || Self
+        var usesSeededGateway = manager.usesSeededGateway
+        if usesSeededGateway, connectionMode == .remote, !repairingNodeMigration,
+           let local = GatewayLaunchAgentManager.installedServiceCLI() ?? manager.retainedServiceCLI
+        {
+            usesSeededGateway = CLIInstaller.managedSetupPolicyAllowsUpdate(cli: local)
+        }
+        let companionVerified = manager.nodeMigrationCompleted || Self
             .currentBundledRuntimeIsReady()
         let prepareCompanion = !repairingNodeMigration && connectionMode == .remote && bundled && usesSeededGateway &&
             !companionVerified
@@ -1076,7 +1082,7 @@ extension PostUpdateController {
         if remote, !context.hasService {
             action = .none
         } else if !remote, context.bundledApp, context.usesSeededGateway,
-                  !context.hasService || context.ownsManagedRuntime
+                  context.ownsManagedRuntime || (!context.hasService && context.installedCLI == nil)
         {
             if context.localCompanionVerified, reconciliationOnly {
                 action = .none

@@ -648,6 +648,55 @@ struct PostUpdateBundledRuntimeTests {
         }
     }
 
+    @Test func `paused launcher follows the published app owner and update policy`() async throws {
+        let state = try makeTempDirForTests().resolvingSymlinksInPath()
+        defer { try? FileManager.default.removeItem(at: state) }
+        let slot = state.appendingPathComponent("git-install/openclaw")
+        let package = state.appendingPathComponent("git-install/releases/previous/openclaw")
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: slot, withDestinationURL: package)
+        try Data().write(to: package.appendingPathComponent("openclaw.mjs"))
+        let source = [
+            state.appendingPathComponent("runtime/service/bun").path,
+            "--no-install",
+            slot.appendingPathComponent("openclaw.mjs").path,
+        ]
+        let cli = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: GatewayLaunchAgentManager.concreteServicePrefix(source),
+            sqliteLibrary: nil,
+            sourcePrefix: source,
+            selectsRelease: true)
+        let retained = try GatewayLaunchAgentManager.retainedServiceIntent(
+            from: GatewayLaunchAgentManager.resumeData(for: cli), stateDirectory: state)
+        func usesSeed() -> Bool {
+            GatewayHosting.usesSeededGateway(
+                hasService: false, installedCLI: nil, hasCurrentSeed: true, stateDirectory: state,
+                hasRetainedService: true, retainedCLI: retained)
+        }
+        let marker = package.appendingPathComponent("openclaw-install-owner.json")
+        try Data(#"{"schemaVersion":1,"owner":"macos-app"}"#.utf8).write(to: marker)
+        #expect(!usesSeed())
+        try Data("""
+        {"schemaVersion":1,"owner":"macos-app","displayName":"OpenClaw.app",
+         "updateHint":"Update OpenClaw.app to update this Gateway."}
+        """.utf8).write(to: marker)
+        for owned in [true, false] {
+            let resolution = await PostUpdateController.resolveGatewayAction(
+                context: PostUpdateRuntimeContext(
+                    bundledApp: true,
+                    usesSeededGateway: usesSeed(),
+                    hasService: false,
+                    installedCLI: retained,
+                    ownsManagedRuntime: owned),
+                receipt: PostAppUpdateReceipt(
+                    fromVersion: "2026.12.13", toVersion: "2026.12.14", recordedAt: .distantPast))
+            {
+                .incompatible(location: package.path, found: "2026.12.13", required: "2026.12.14")
+            }
+            #expect(resolution.action == (owned ? .prepareBundledRuntime : .none))
+        }
+    }
+
     @Test(arguments: [false, true])
     func `bundled service ownership survives missing current metadata`(seedExists: Bool) async {
         let state = URL(fileURLWithPath: "/fixture/state")
