@@ -209,6 +209,21 @@ class ChatMediaPlayerTest {
     val audioPath = "/api/chat/media/outgoing/main/buffered-audio/full?mediaTicket=playback-proof"
     val requests = CopyOnWriteArrayList<RecordedRequest>()
     val wav = syntheticPcmWav()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val connected = CompletableDeferred<Unit>()
+    val prefs = SecurePrefs(context, securePrefsOverride = context.getSharedPreferences("buffered-media-proof", Context.MODE_PRIVATE))
+    val session =
+      GatewaySession(
+        scope = scope,
+        identityStore = testDeviceIdentityStore(context),
+        deviceAuthStore = DeviceAuthStore(prefs),
+        onConnected = { connected.complete(Unit) },
+        onDisconnected = {},
+        onEvent = { _, _ -> },
+      )
+    val playedBytes = AtomicInteger()
+    val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, _ -> playedBytes.addAndGet(bytes.size) }
+    val visible = mutableStateOf(true)
     val gateway =
       GatewayWireTestServer(
         httpResponse = { request ->
@@ -229,23 +244,8 @@ class ChatMediaPlayerTest {
           }
         },
       )
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val connected = CompletableDeferred<Unit>()
-    val prefs = SecurePrefs(context, securePrefsOverride = context.getSharedPreferences("buffered-media-proof", Context.MODE_PRIVATE))
-    val session =
-      GatewaySession(
-        scope = scope,
-        identityStore = testDeviceIdentityStore(context),
-        deviceAuthStore = DeviceAuthStore(prefs),
-        onConnected = { connected.complete(Unit) },
-        onDisconnected = {},
-        onEvent = { _, _ -> },
-      )
-    val playedBytes = AtomicInteger()
-    val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, _ -> playedBytes.addAndGet(bytes.size) }
-    val visible = mutableStateOf(true)
-    ShadowAudioTrack.addAudioDataListener(listener)
     try {
+      ShadowAudioTrack.addAudioDataListener(listener)
       session.connect(
         endpoint = gateway.endpoint,
         token = "buffered-media-test-token",
