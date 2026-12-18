@@ -1,5 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
+import {
+  enqueueBatchedSessionEventForHost as enqueueSessionEvent,
+  takeSessionEventBatchRetry,
+} from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -20,9 +23,13 @@ import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { withSystemEventOwner } from "../infra/system-event-ownership.js";
+import {
+  resolveSystemEventQueueKey,
+  withSystemEventOwner,
+} from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
+  hasSystemEventWakeCapacity,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
 import { logInfo, logWarn } from "../logger.js";
@@ -429,8 +436,42 @@ export function wakeOwedExec(
       sourceTurnId: owed.id,
     });
   } catch (error) {
-    const failed = { status: "failed", executionStarted: false, delivered: false } as const;
-    return settleOwedExecWake(owed, { ...failed, error: formatErrorMessage(error) }, wakeAgain);
+    const failure: SessionEventOutcome = {
+      status: "failed",
+      executionStarted: false,
+      delivered: false,
+      error: formatErrorMessage(error),
+    };
+    if (wakeAgain && error instanceof SystemEventQueueFullError) {
+      const ready = takeSessionEventBatchRetry(owed.to.agentId, owed.to.sessionKey);
+      let stopped = false;
+      if (ready) {
+        onWake?.(() => {
+          if (stopped) {
+            return false;
+          }
+          stopped = true;
+          ready.release();
+          return true;
+        });
+      }
+      return Promise.resolve(ready?.promise)
+        .then(() =>
+          settleOwedExecWake(owed, failure, (pending) => {
+            if (stopped) {
+              return withhold(pending, "user-stop");
+            }
+            const queueKey = resolveSystemEventQueueKey(pending.to.sessionKey, pending.to.agentId);
+            const retry = hasSystemEventWakeCapacity(queueKey)
+              ? wakeAgain(pending)
+              : withhold(pending, "failed");
+            ready?.release();
+            return retry;
+          }),
+        )
+        .finally(() => ready?.release());
+    }
+    return settleOwedExecWake(owed, failure, wakeAgain);
   }
   onWake?.(receipt.cancel);
   return receipt.settled.then((outcome) => {
@@ -559,6 +600,11 @@ async function notifyOnExit(
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          if (session.resumesYieldedRun) {
+            logInfo(
+              `exec: delivering exit wake ${owed.id} for ${session.id} (${sessionKind(eventSessionKey)} session; yielded run ${session.yieldWaiterRunId ?? "none"}).`,
+            );
+          }
           beginNotifyOnExit(session);
           void wakeOwedExec(
             owed,

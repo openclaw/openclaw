@@ -463,6 +463,7 @@ final class ControlChannel {
 
         if let message = GatewayCompatibilityIssue(error: error)?.message
             ?? MacOpenClawIDConnectionIssue.current(error)?.message
+            ?? RemoteGatewayAuthIssue.remotePasswordSecretRefMessage(error, root: configRoot, env: env)
         {
             return message
         }

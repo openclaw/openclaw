@@ -58,6 +58,16 @@ export async function prepareScopedReadOnlyModelCatalog(
     pluginGeneration,
     catalogMode,
     catalogSource,
+    catalogMode === "static" && providerDiscoveryProviderIds.length > 0
+      ? {
+          providerIds: [
+            ...new Set([
+              ...agentFactsForInput.providerIds,
+              ...Object.keys(agentFactsForInput.credentials),
+            ]),
+          ],
+        }
+      : undefined,
   );
   return materializePreparedModelCatalog(
     modelCatalog,

@@ -243,3 +243,22 @@ it("does not let failed hidden runs hold their parent's unread count", () => {
   expect(unreadChildren("failed")).toBe(0);
   expect(unreadChildren("timeout")).toBe(0);
 });
+
+it.each([false, true])(
+  "renders a root once when its parent loads from another branch (parent moved: %s)",
+  (moved) => {
+    const a = makeRow("agent:main:dashboard:a"),
+      b = makeRow(
+        "agent:main:dashboard:b",
+        moved ? { sidebarParentKey: a.key } : { parentSessionKey: a.key },
+      ),
+      c = makeRow(
+        conversationKey,
+        moved ? { parentSessionKey: b.key } : { sidebarParentKey: b.key },
+      );
+    expect(project([a, c]).map((r) => r.key)).toEqual([a.key, c.key]);
+    const tree = project([a, c], [a, b, c]);
+    expect(tree[0]?.children[0]?.children.map((r) => r.key)).toEqual([c.key]);
+    expect(tree.map((r) => r.key)).toEqual([a.key]);
+  },
+);

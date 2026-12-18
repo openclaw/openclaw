@@ -81,7 +81,9 @@ const DEVICE_CREDENTIAL_INVALIDATING_METHODS = new Set([
 export function createGatewayAuthenticatedRequestDispatcher(params: {
   handler: GatewayWsMessageHandlerParams;
   isWebchatConnect: (params: ConnectParams | null | undefined) => boolean;
+  waitForConnectWork?: (signal?: AbortSignal) => Promise<void>;
 }) {
+  const waitForConnectWork = params.waitForConnectWork;
   const {
     connId,
     clients,
@@ -163,11 +165,19 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
     if (sendResponse === send && client.internal?.openclawIdPrincipal) {
       recordOpenClawIdTunnelActivity(client.internal.openclawIdPrincipal);
     }
-    const diagnostics = createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
-      clientKind: client.connect.client.id,
-      source: sendResponse === send ? "wire" : "internal",
-      params: req.params,
-    });
+    const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
+    const requestTrace = upstreamTrace
+      ? createChildDiagnosticTraceContext(upstreamTrace)
+      : undefined;
+    const createDiagnostics = () =>
+      createGatewayRpcDiagnostics(req.method, getMethodRegistry, extraHandlers, {
+        clientKind: client.connect.client.id,
+        source: sendResponse === send ? "wire" : "internal",
+        params: req.params,
+      });
+    const inRequestTrace = <T>(run: () => T): T =>
+      requestTrace ? runWithDiagnosticTraceContext(requestTrace, run) : run();
+    const diagnostics = inRequestTrace(createDiagnostics);
     logWs("in", "req", { connId, id: req.id, method: req.method });
     const generationState = SharedGatewaySessionGenerationState.fromReader(
       getRequiredSharedGatewaySessionGeneration,
@@ -360,10 +370,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
       return failure;
     };
     try {
+      const expectedProfileId = req.expectedProfileId;
       const expectedProfileBinding =
-        req.expectedProfileId === undefined
+        expectedProfileId === undefined
           ? undefined
-          : await createExpectedProfileBinding(req.expectedProfileId, client);
+          : await inRequestTrace(() => createExpectedProfileBinding(expectedProfileId, client));
       const publishResponse = (
         initialOk: boolean,
         initialPayload?: unknown,
@@ -476,6 +487,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         const settled = createDeferredCore();
         let entry: GatewayRequestEntry | undefined;
         const cancelOnDisconnect =
+          req.method === "gateway.suspend.prepare" ||
           req.method === "sessions.companion.ask" ||
           req.method === "sessions.usage" ||
           req.method === "sessions.usage.logs" ||
@@ -493,13 +505,18 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
             : remoteIngress.signal
           : operatorAccessSignal;
         const signal = requestController
-          ? accessSignal
-            ? AbortSignal.any([requestController.signal, accessSignal])
-            : requestController.signal
+          ? AbortSignal.any([
+              requestController.signal,
+              ...(accessSignal ? [accessSignal] : []),
+              ...(client.connectionSignal ? [client.connectionSignal] : []),
+            ])
           : accessSignal;
         const cancelRequest = () => requestController?.abort();
         if (requestController) {
           client.socket.once("close", cancelRequest);
+          if (isClosed()) {
+            cancelRequest();
+          }
         }
         let dispatchOutcome: "returned" | "threw" = "returned";
         try {
@@ -569,6 +586,17 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                 ...(admission ? { admission } : {}),
                 requestEntry: entry,
                 preparationSignal: req.method === "chat.send" ? client.connectionSignal : undefined,
+                prepareDispatchCurrent:
+                  req.method === "gateway.suspend.prepare" && waitForConnectWork
+                    ? () => {
+                        const lifetimeSignal = context.requestEntryLifetime?.signal;
+                        return waitForConnectWork(
+                          signal && lifetimeSignal
+                            ? AbortSignal.any([signal, lifetimeSignal])
+                            : (signal ?? lifetimeSignal),
+                        );
+                      }
+                    : undefined,
                 onHandlerStart: () => {
                   handlerStarted = true;
                 },
@@ -618,14 +646,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
           }
         }
       };
-      const upstreamTrace = parseDiagnosticTraceparent(req.traceparent);
-      const dispatchRequest = () =>
-        upstreamTrace
-          ? runWithDiagnosticTraceContext(
-              createChildDiagnosticTraceContext(upstreamTrace),
-              executeRequest,
-            )
-          : executeRequest();
+      const dispatchRequest = () => inRequestTrace(executeRequest);
       const requestDispatch =
         client.connect.role === "node"
           ? params.handler.nodeLifecycleDispatch.dispatch(req.method, dispatchRequest)

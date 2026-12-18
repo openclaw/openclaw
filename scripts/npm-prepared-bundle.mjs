@@ -18,7 +18,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { gunzipSync } from "node:zlib";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
@@ -835,7 +835,7 @@ function coreTarInventory(tar) {
 
 // pnpm packs files in name order with its default gzip. Placing identical files next to each
 // other lets gzip store the repeats almost for free. Entries move whole, so contents never change.
-function compressCoreTarball(path, tarballName) {
+function compressCoreTarball(path, tarballName, gzip) {
   const packed = readBoundedRegularFile(path, { label: tarballName, maxBytes: MAX_TARBALL_BYTES });
   const limits = { maxOutputLength: 512 * 1024 * 1024 };
   const tar = gunzipSync(packed, limits);
@@ -887,7 +887,7 @@ function compressCoreTarball(path, tarballName) {
     start = offset;
   }
   const ordered = Buffer.concat([...[...groups.values()].flat(), tar.subarray(start)]);
-  const optimized = gzipSync(ordered, { level: 9 });
+  const optimized = gzip(ordered);
   if (optimized.length >= packed.length) {
     return;
   }
@@ -982,6 +982,7 @@ export function prepareNpmPackageBundle({
       { cwd: sourceDir, stdio: "inherit" },
     );
   },
+  gzipCore = (tar) => createRequire(import.meta.url)("libdeflate").gzip(tar, 12),
   runPack = (directory, destination) => runPackagePack(directory, destination, releaseRef),
   runRootPack = (directory, destination) =>
     runPackagePack(directory, destination, releaseRef, () => {
@@ -1017,7 +1018,7 @@ export function prepareNpmPackageBundle({
     const tarballName = fileName(added[0]);
     const path = join(outputDir, tarballName);
     if (packageName === "openclaw") {
-      compressCoreTarball(path, tarballName);
+      compressCoreTarball(path, tarballName, gzipCore);
     }
     const manifest = JSON.parse(
       execFileSync("tar", ["-xOf", path, "package/package.json"], {

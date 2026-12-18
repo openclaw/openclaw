@@ -45,13 +45,13 @@ time. See the [release skill](../../release-openclaw-maintainer/SKILL.md#fast-tr
 
 - Publish with `release_profile=from-validation` (sealed profile). Ordinary publication requires successful FRV; stable needs stable/full evidence, soak and blocking performance. An exact approved fast-track packet may accept validation gaps, never missing or mismatched sealed artifacts, signing, source admission or publication authority.
 - Decide blocker/flake for every failed test. Same-Release-SHA flakes: at most two reruns plus main fix-in-parallel issue/PR, never flake-only re-cut.
-- A reviewed [release-tooling waiver](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers) removes the obligation to run the named job. A `step` selector only matches the first incomplete or failed step of that job. Omit `jobName` to waive the whole child role and its descendants: do not dispatch, look up, or reuse that child. Keep raw outcomes. Land/pin P, then run/revalidate FRV without changing C/Q. Publisher cannot grant ad hoc waivers. Without an exact approved fast-track packet, failed FRV, unwaived missing/skipped/cancelled/unknown required coverage and invalid required evidence block. Approval accepts the recorded validation gap; the original FRV stays failed or incomplete.
+- A reviewed [release-tooling waiver](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers) removes the obligation to run the named job. A `step` selector only matches the first incomplete or failed step of that job. Omit `jobName` to waive the whole child role and its descendants: do not dispatch, look up, or reuse that child. Keep raw outcomes. Land/pin P, then run/revalidate FRV without changing C/Q. Publisher cannot grant ad hoc waivers. Without an exact approved fast-track packet, failed FRV, unwaived missing/skipped/cancelled/unknown required coverage and invalid required evidence block. Approval accepts the recorded validation gap; the original FRV stays failed or incomplete.
 
 ### Publish children
 
 Use [publication recovery](../../release-openclaw-maintainer/references/publication-recovery.md) for ordering and prepared/direct recovery.
 
-- One `pnpm release:watch --run <parent>` per publish parent ([contract](../../../../docs/reference/RELEASING.md#watch-publication)); no custom monitor. Reports parent/child environment gates, failed runs, failed `continue-on-error` jobs; backs off on rate limits.
+- One `pnpm release:watch --run <parent>` per publish parent ([contract](../../../../contributing/reference/RELEASING.md#watch-publication)); no custom monitor. Reports parent/child environment gates, failed runs, failed `continue-on-error` jobs; backs off on rate limits.
 - `pnpm release:stable <version>` ([orchestrated stable release](../../release-openclaw-maintainer/references/regular-release.md#orchestrated-stable-release)) dispatches parent once, approves parent `npm-release`, prints child approvals only for older tooling without `npm-publish` and stale-child sweeps when needed; never mutates child runs. Every refusal prints exact recovery command under `Next:`.
 
 #### Approval receipts

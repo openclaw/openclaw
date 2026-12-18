@@ -39,6 +39,12 @@ const enMcpApp = {
     cancel: "Cancel",
     confirmFile: "Open this file?",
     openFile: "Open",
+    reviewContent: "Review full content",
+    oneAttachment: "1 attachment",
+    attachments: "{count} attachments",
+    previousPage: "Previous page",
+    nextPage: "Next page",
+    previewPage: "Page {current} of {total}",
     unavailable: "This app couldn’t load. Try again. {error}",
     errors: {
       sessionUnavailable: "OpenClaw couldn’t get a session ready for this app.",

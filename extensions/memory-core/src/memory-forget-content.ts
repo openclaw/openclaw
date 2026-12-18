@@ -1,5 +1,41 @@
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseUsageCountedSessionIdFromFileName } from "openclaw/plugin-sdk/session-key-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
+import {
+  assertSeparateSessionImports,
+  hasSelectedSessionImport,
+  removeSessionImports,
+  type SessionImportSources,
+} from "./session-import-item.js";
+
+const SESSION_ID_REFERENCE = /\bSession ID:\s*([^;\s]+)/giu;
+const SESSION_PATH_REFERENCE = /(?:\[([^/\s\]]+)\/)?\bsessions\/([^\s\]#)]+)/gu;
+
+export function citesUnselectedSession(
+  line: string,
+  agentId: string,
+  sessionIds: ReadonlySet<string>,
+  matchedSource?: string,
+) {
+  for (const [, sessionId] of line.matchAll(SESSION_ID_REFERENCE)) {
+    if (!sessionIds.has(sessionId!)) {
+      return true;
+    }
+  }
+  if (!line.includes("sessions/")) {
+    return false;
+  }
+  for (const [, owner, source] of line.matchAll(SESSION_PATH_REFERENCE)) {
+    if (
+      (owner !== undefined && owner !== agentId) ||
+      (source !== matchedSource &&
+        (!source!.startsWith(`${agentId}/`) || !sessionIds.has(source!.slice(agentId.length + 1))))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function referencesSession(
   value: string,
@@ -15,34 +51,73 @@ export function referencesSession(
     [...value.matchAll(references)].some(([, reference]) =>
       sessionIds.has(parseUsageCountedSessionIdFromFileName(reference!) ?? reference!),
     ) ||
-    [...value.matchAll(/\bSession ID:\s*([^;\s]+)/giu)].some(([, sessionId]) =>
-      sessionIds.has(sessionId!),
-    )
+    [...value.matchAll(SESSION_ID_REFERENCE)].some(([, sessionId]) => sessionIds.has(sessionId!))
   );
 }
 
 export const PROMOTION_MARKER = /^\s*<!--\s*openclaw-memory-promotion:([^\n]*?)\s*-->\s*$/u;
 const LINEAGE_MARKER = /^\s*<!--\s*openclaw-memory-lineage:[^\n]*?-->\s*$/u;
 
+export type Quotations = ReadonlyMap<number, ReadonlySet<string>>;
+function containsQuotation(line: string, quotations?: Quotations) {
+  if (!quotations?.size) {
+    return false;
+  }
+  for (const { index } of line.matchAll(/(?:User|Assistant): /gu)) {
+    for (const [length, hashes] of quotations) {
+      if (
+        index + length <= line.length &&
+        hashes.has(sha256Hex(line.slice(index, index + length)))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function scrubMemoryContent(params: {
   content: string;
+  source?: string;
   entryKeys: ReadonlySet<string>;
   sessionIds: ReadonlySet<string>;
   corpusSnippets: ReadonlySet<string>;
+  quotations?: Quotations;
+  importSources?: SessionImportSources;
   agentId: string;
 }): { content: string; removedEntries: number; removedLines: number } {
-  const lines = params.content.split("\n");
+  const sourceLines = params.content.split("\n");
+  const preserve = (line: string, matchedSource?: string) =>
+    citesUnselectedSession(line, params.agentId, params.sessionIds, matchedSource);
+  if (params.source) {
+    assertSeparateSessionImports(sourceLines, params.agentId, params.sessionIds, params.source);
+  }
+  const { lines, retained } = removeSessionImports(
+    params.content,
+    sourceLines,
+    (item) => item.agentId === params.agentId && params.sessionIds.has(item.sessionId),
+    params.importSources,
+    preserve,
+  );
+  const originalLength = lines.length;
+  const protectedLine = (index: number) =>
+    retained.has(index + originalLength - lines.length) ||
+    preserve(lines[index]!) ||
+    hasSelectedSessionImport(lines[index]!, params.agentId, params.sessionIds);
   const corpusSnippets = [...params.corpusSnippets];
   let removedEntries = 0;
-  let removedLines = 0;
+  let removedLines = sourceLines.length - lines.length;
   for (let index = 0; index < lines.length; index += 1) {
+    if (protectedLine(index)) {
+      continue;
+    }
     const markerKey = PROMOTION_MARKER.exec(lines[index] ?? "")?.[1]?.trim();
     if (markerKey && params.entryKeys.has(markerKey)) {
       const start = index > 0 && LINEAGE_MARKER.test(lines[index - 1] ?? "") ? index - 1 : index;
       let end = index + 1;
-      if (end < lines.length && !PROMOTION_MARKER.test(lines[end] ?? "")) {
+      if (end < lines.length && !PROMOTION_MARKER.test(lines[end]!) && !protectedLine(end)) {
         end += 1;
-        while (end < lines.length && /^\s+\S/u.test(lines[end] ?? "")) {
+        while (end < lines.length && /^\s+\S/u.test(lines[end]!) && !protectedLine(end)) {
           end += 1;
         }
       }
@@ -51,7 +126,10 @@ export function scrubMemoryContent(params: {
       index = start - 1;
       continue;
     }
-    if (corpusSnippets.some((snippet) => lines[index]?.includes(snippet))) {
+    if (
+      containsQuotation(lines[index]!, params.quotations) ||
+      corpusSnippets.some((snippet) => lines[index]?.includes(snippet))
+    ) {
       lines.splice(index, 1);
       removedLines += 1;
       index -= 1;
@@ -69,6 +147,7 @@ export function scrubMemoryContent(params: {
     while (end < lines.length) {
       const nextHeading = /^(#{1,6})\s/u.exec(lines[end] ?? "");
       if (
+        protectedLine(end) ||
         (rowIndent !== undefined && (lines[end] ?? "").search(/\S/u) <= rowIndent) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
         /\bSession ID:/iu.test(lines[end] ?? "")

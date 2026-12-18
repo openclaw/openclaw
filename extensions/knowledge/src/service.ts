@@ -38,6 +38,7 @@ import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
 import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
+import { createPersonGrantOperations } from "./person-grants.js";
 import { locatePluginFiles } from "./plugin-files.js";
 import {
   deriveMemoryFlushRequestId,
@@ -66,6 +67,8 @@ type StoreHandlers = Omit<
   Handlers,
   | "stores_snapshot"
   | "stores_change"
+  | "person_grants"
+  | "person_grant"
   | "stores_grant"
   | "stores_change_status"
   | "agent_query"
@@ -184,6 +187,7 @@ export function createKnowledgeService(
           agent ?? stores.defaultAgent(),
           stores.grantFor,
           options?.requiredVisibility,
+          stores.personGrantFor,
         ),
         { provision: context.source === "tool" },
         stores.incarnation,
@@ -502,11 +506,17 @@ export function createKnowledgeService(
                   const checked = dailyNoteClaims(path, learning);
                   let results;
                   if (checked.items.length) {
+                    const publication = {
+                      excerpt: checked.excerpt,
+                      items: checked.items.map(
+                        ({ sourceRelativeDates: _relative, ...item }) => item,
+                      ),
+                    };
                     const requestId = publicationRequestId(
-                      canonical(["memory-import", sourceKey, sha256, checked]),
+                      canonical(["memory-import", sourceKey, sha256, publication]),
                     );
                     const saved = await runtime.client.call("remember", access, {
-                      value: { ...checked, attribution: path, requestId },
+                      value: { ...publication, attribution: path, requestId },
                     });
                     if (
                       saved.items.length !== checked.items.length ||
@@ -562,8 +572,7 @@ export function createKnowledgeService(
                     completed: [],
                     ...counts,
                     unresolvedDate: true as const,
-                    nextAction:
-                      "Some items are still pending. Read the file again and resubmit the affected claims with corrected dates. Quote the relevant passage. Omit dates based only on the filename.",
+                    nextAction: `Some dates in ${path} are still pending. Read the file again and resubmit each affected claim with its supporting statement as result.excerpt. For a relative date, resolve it against this note’s filename date and supply sourceRelativeDates for that date field. Its quote must be the verbatim phrase about this event, without surrounding calendar dates or other events, and contain the relative expression. Keep supported dates; omit only dates not stated or implied by the source.`,
                   };
                 }
                 if (finishing.operation === "save") {
@@ -662,7 +671,7 @@ export function createKnowledgeService(
         await stores.ensure();
         if (
           context.tool.memoryAudience?.kind !== "owner-private" &&
-          !toolGrant(context, stores.grantFor)
+          !toolGrant(context, stores.grantFor, stores.personGrantFor)
         ) {
           throw new Error(
             "Automatic recall approval requires the owner's private memory audience or an owner grant to read and save private knowledge.",
@@ -693,6 +702,8 @@ export function createKnowledgeService(
             false,
             agent ?? stores.defaultAgent(),
             stores.grantFor,
+            undefined,
+            stores.personGrantFor,
           ),
           { provision: false },
           stores.incarnation,
@@ -714,7 +725,8 @@ export function createKnowledgeService(
         };
         const canWrite =
           policy.writesEnabled &&
-          ((context.source === "tool" && toolGrant(context, stores.grantFor) !== "read") ||
+          ((context.source === "tool" &&
+            toolGrant(context, stores.grantFor, stores.personGrantFor) !== "read") ||
             (context.source === "session-action" &&
               Boolean(
                 context.action.client?.scopes.some(
@@ -723,9 +735,11 @@ export function createKnowledgeService(
               )));
         const partition = opened.kind === "ready" ? opened.access.scope : opened.scope;
         const scope =
-          partition.visibility === "conversation"
-            ? `conversation:${partition.sessionId}`
-            : "private";
+          partition.visibility === "space"
+            ? scopeKey(partition)
+            : partition.visibility === "conversation"
+              ? `conversation:${partition.sessionId}`
+              : "private";
         const notReady = (
           agentId: string,
           store: Exclude<StoreState, "ready">,
@@ -882,6 +896,7 @@ export function createKnowledgeService(
   return {
     ...defaults,
     ...createStoreOperations(stores),
+    ...createPersonGrantOperations(stores),
     agent_query: proxy("query"),
     agent_action: proxy("action"),
     maintenance_status,

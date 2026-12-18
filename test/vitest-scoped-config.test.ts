@@ -61,12 +61,11 @@ function expectDefaultIsolatedRunner(config: {
   expect(testConfig.isolate).toBe(true);
   expect(testConfig.runner).toBeUndefined();
 }
-function expectForkedNonIsolatedRunner(
-  config: { test?: { pool?: unknown; isolate?: unknown; runner?: unknown } },
-  pool: "forks" | typeof diagnosticForksPool = "forks",
-) {
+function expectForkedNonIsolatedRunner(config: {
+  test?: { pool?: unknown; isolate?: unknown; runner?: unknown };
+}) {
   const testConfig = requireTestConfig(config);
-  expect(testConfig.pool).toBe(pool);
+  expect(testConfig.pool).toBe("forks");
   expect(testConfig.isolate).toBe(false);
   expect(normalizeConfigPath(testConfig.runner)).toBe("test/non-isolated-runner.ts");
 }

@@ -10,6 +10,7 @@ import {
   getRpcSourceForGateway,
   isRpcSourceQueued,
   listRpcSourceEntriesForTarget,
+  type RpcSourceRef,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { isSessionControllerInputBehindStuckRun } from "../../sessions/session-controller.state.js";
 import { readSessionControllerSteerNow } from "../../sessions/session-controller.steer.js";
@@ -30,6 +31,10 @@ import type { GatewayContextResolver } from "./types.js";
 const PENDING_INPUT_DISPLAY_MAX_BYTES = 128 * 1024;
 const PENDING_INPUT_CORRELATION_MAX_CHARS = 256;
 
+function isWaitingChatInput(source: RpcSourceRef): boolean {
+  return isRpcSourceQueued(source) && source.input.phase === "waiting" && !source.input.injection;
+}
+
 export function captureQueuedChatInputRunIds(
   scope: SessionRuntimeScope & { sessionKey: string; agentId?: string },
 ): ReadonlySet<string> {
@@ -39,9 +44,8 @@ export function captureQueuedChatInputRunIds(
       ([runId, source]) =>
         runId.length > PENDING_INPUT_CORRELATION_MAX_CHARS ||
         !matchesGateway(source.input) ||
-        !isRpcSourceQueued(source) ||
-        source.input.phase !== "waiting" ||
-        source.input.injection !== undefined
+        !isWaitingChatInput(source) ||
+        source.input.steer?.requestedAtSequence !== undefined
           ? []
           : [runId],
     ),
@@ -167,11 +171,11 @@ export async function readChatPendingInputs(
           getRpcSourceForGateway(item.runId, options.resolveGatewayContext, chat);
         if (source) {
           display.steerNow = readSessionControllerSteerNow(source.input);
-          if (display.queued && !source.input.injection) {
+          if (isWaitingChatInput(source)) {
             display.steerOutcome = source.input.steerOutcome;
-          }
-          if (display.queued && isSessionControllerInputBehindStuckRun(source.input)) {
-            display.stuck = true;
+            if (isSessionControllerInputBehindStuckRun(source.input)) {
+              display.stuck = true;
+            }
           }
         }
       }

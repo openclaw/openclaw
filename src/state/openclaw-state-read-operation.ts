@@ -8,11 +8,13 @@ import {
 } from "../infra/gateway-state-owner.js";
 import { statIfExists } from "../infra/path-existence.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
 import { hasVerifiedLiveSqliteOwner } from "../infra/sqlite-live-owner.js";
 import { retainSnapshotTempDirectory } from "../infra/sqlite-readonly-location-cleanup.js";
-import { prepareSqliteReadOnlyLocationFromOwnedDatabase } from "../infra/sqlite-readonly-location.js";
+import {
+  prepareSqliteReadOnlyLocationFromOwnedDatabase,
+  readSourceJournalMode,
+} from "../infra/sqlite-readonly-location.js";
 import type {
   AsyncPreparedSqliteReadOnlyLocation,
   RetainedSqliteSnapshotPreparation,
@@ -28,6 +30,7 @@ import {
   prepareSqliteReadOnlyLocationAwaited,
   startSqliteReadOnlyLocationAsync,
 } from "../infra/sqlite-snapshot-source.js";
+import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
 import type { DatabaseFileIdentity } from "../infra/sqlite-worker-identity.js";
 import { isUpdateRunAdmissionReadCommand } from "../infra/update-run-admission.types.js";
 import { prepareStateReadAdmission } from "./artifact-preserving-state-reads.js";
@@ -355,7 +358,7 @@ export function startOpenClawStateReadOperation(
               pathname,
               context.admission.identity.key,
             ))) &&
-        (hasVerifiedLiveSqliteOwner(pathname) || readSqliteDatabaseCleanClose(pathname));
+        hasVerifiedLiveSqliteOwner(pathname);
       if (preserveArtifacts && (!native || currentMetadata)) {
         await selectedTransport.startValidateFresh(context, authority);
       }
@@ -409,7 +412,15 @@ export function startOpenClawStateReadOperation(
         authority,
         signal,
       );
-    } else if (!snapshot && preserveArtifacts && !independentWarmSource) {
+    } else if (
+      !snapshot &&
+      !independentWarmSource &&
+      (preserveArtifacts ||
+        (!borrowed &&
+          !isStatePostgres() &&
+          resolvePathJournalPolicy(pathname) === "rollback" &&
+          readSourceJournalMode(pathname) === "wal"))
+    ) {
       const sourceIdentity = { key: context.admission.identity.key };
       if (selection.snapshotPreparation === "awaited" || isSqliteSnapshotReuseActive()) {
         prepared = await prepareSqliteReadOnlyLocationAwaited(pathname, {
