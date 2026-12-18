@@ -1967,7 +1967,9 @@ async function runGatewaySample(
   const auxiliaryClients: Array<Awaited<ReturnType<typeof connectGateway>>> = [];
   let probesStopped = false;
   const pendingWork: Promise<unknown>[] = [];
-  const concurrently = async <T extends readonly Promise<unknown>[] | []>(work: T) => {
+  const concurrently = async <T extends readonly Promise<unknown>[] | []>(
+    work: T,
+  ): Promise<{ -readonly [P in keyof T]: Awaited<T[P]> }> => {
     pendingWork.push(...work);
     const joined = Promise.all(work);
     const signal = options.signal;
@@ -1978,7 +1980,11 @@ async function runGatewaySample(
     const aborted = new Promise<never>((_, reject) => {
       onAbort = () => {
         probesStopped = true;
-        reject(signal.reason);
+        reject(
+          signal.reason instanceof Error
+            ? signal.reason
+            : new Error("benchmark attempt interrupted"),
+        );
       };
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) {

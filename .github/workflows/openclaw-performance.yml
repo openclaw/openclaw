@@ -105,6 +105,20 @@ jobs:
       secret_eligible: ${{ steps.candidate_trust.outputs.secret_eligible }}
       cache_write_allowed: ${{ steps.candidate_trust.outputs.cache_write_allowed }}
     steps:
+      - name: Prepare Git owner
+        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
+
+      - name: Checkout target metadata
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.target_ref || github.sha }}
+          path: .artifacts/performance-target
+          sparse-checkout: |
+            package.json
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Admit selected QA subset
         env:
           SELECTED_LANE: ${{ inputs.lane }}
@@ -130,20 +144,6 @@ jobs:
               fi
               ;;
           esac
-
-      - name: Prepare Git owner
-        uses: openclaw/openclaw/.github/actions/git-owner@88095dc00eef288c3829909d4dc64a9e249fa7ef
-
-      - name: Checkout target metadata
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.target_ref || github.sha }}
-          path: .artifacts/performance-target
-          sparse-checkout: |
-            package.json
-          sparse-checkout-cone-mode: false
-          fetch-depth: 1
-          persist-credentials: false
 
       - name: Setup supported Node runtime
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

@@ -394,15 +394,31 @@ it.each(["profile", "gate"])("rejects unsupported source-lane configuration --%s
   expect(existsSync(output)).toBe(false);
 });
 
-it("preserves three samples when the source CLI omits repeat", () => {
+it("forwards the three-repeat source default through the QA CLI", () => {
   const root = tempDirs.make("qa-source-repeat-");
+  const source = path.join(root, "extensions/qa-lab/src");
   const output = path.join(root, "output");
+  mkdirSync(source, { recursive: true });
+  writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+  for (const file of [
+    "performance-cli.mts",
+    "performance-lanes.mts",
+    "performance-benchmark.mts",
+  ]) {
+    cpSync(path.resolve("extensions/qa-lab/src", file), path.join(source, file));
+  }
+  // Exercise CLI admission/dispatch without starting unrelated source probes on an invalid target.
+  writeFileSync(
+    path.join(source, "performance-source.js"),
+    `export async function runQaSourcePerformance(options) {
+      process.stdout.write(JSON.stringify(options));
+      return { status: "fail" };
+    }`,
+  );
   const result = spawnSync(
     testNodeExecPath,
     [
-      "--import",
-      path.resolve("scripts/tsx.mjs"),
-      path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+      path.join(source, "performance-cli.mts"),
       "--lane",
       "source",
       "--target-root",
@@ -415,6 +431,10 @@ it("preserves three samples when the source CLI omits repeat", () => {
     { encoding: "utf8", timeout: 10_000 },
   );
   expect(result.status, result.stderr).toBe(1);
-  const report = JSON.parse(readFileSync(path.join(output, "qa-performance.json"), "utf8"));
-  expect(report).toMatchObject({ repeat: 3, status: "fail" });
+  expect(JSON.parse(result.stdout)).toEqual({
+    targetRoot: path.resolve(root),
+    outputDir: path.resolve(output),
+    repeat: 3,
+    model: "fixture-model",
+  });
 });
