@@ -140,8 +140,10 @@ function syncPrivateDeclarationAliases(
   );
   const currentPaths = config.compilerOptions.paths;
   const nextPaths = { ...currentPaths };
-  const privateEntries = new Set(privateLocalOnlyPluginSdkEntrypoints);
   const declarationRoot = `${prefix}packages/plugin-sdk/dist/src/plugin-sdk/`;
+  const wildcard = currentPaths["openclaw/plugin-sdk/*"];
+  const covered = wildcard?.length === 1 && wildcard[0] === `${declarationRoot}*.d.ts`;
+  const privateEntries = new Set(covered ? [] : privateLocalOnlyPluginSdkEntrypoints);
   for (const [key, targets] of Object.entries(currentPaths)) {
     const entry = /^openclaw\/plugin-sdk\/([^/*]+)$/u.exec(key)?.[1];
     if (

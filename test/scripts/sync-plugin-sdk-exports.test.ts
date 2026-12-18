@@ -246,6 +246,27 @@ describe("plugin SDK registration CLI", () => {
     expectStableSync(root);
   });
 
+  it("removes redundant private aliases when the wildcard provides workspace declarations", () => {
+    const root = createFixture();
+    for (const { file, prefix } of declarationConfigs) {
+      const paths = declarationPaths(prefix, ["private-entry"]);
+      paths["openclaw/plugin-sdk/*"] = [`${prefix}packages/plugin-sdk/dist/src/plugin-sdk/*.d.ts`];
+      writeJsonFile(path.join(root, file), { compilerOptions: { paths } });
+    }
+    const result = runSync(root);
+    expect(result.status, result.stderr).toBe(0);
+    for (const { file, prefix } of declarationConfigs) {
+      const config = JSON.parse(fs.readFileSync(path.join(root, file), "utf8")) as {
+        compilerOptions: { paths: Record<string, string[]> };
+      };
+      expect(config.compilerOptions.paths).toEqual({
+        ...declarationPaths(prefix),
+        "openclaw/plugin-sdk/*": [`${prefix}packages/plugin-sdk/dist/src/plugin-sdk/*.d.ts`],
+      });
+    }
+    expectStableSync(root);
+  });
+
   it("rejects stale facade files before any writes", () => {
     const root = createFixture({ entries: ["private-entry"], privateEntries: ["private-entry"] });
     fs.writeFileSync(path.join(root, "packages/plugin-sdk/src/stale.ts"), "");
