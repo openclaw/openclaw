@@ -67,6 +67,17 @@ export async function prepareChatSendAttachments(params: {
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
+    const recordings = normalizedAttachments.flatMap((item, index) =>
+      item.type === "native-audio" ? [index] : [],
+    );
+    if (
+      request.turnKind === "btw" &&
+      (recordings.length || mediaPathOffloads.some((fact) => fact.nativeAudio))
+    ) {
+      throw new Error(
+        "Side questions cannot send recordings. Send the recording in the main chat instead.",
+      );
+    }
     if (normalizedAttachments.length > 0) {
       const deviceFolder = Boolean(
         (admission.initialSessionEntry ?? admission.admittedSessionEntry ?? session.entry)
@@ -108,9 +119,6 @@ export async function prepareChatSendAttachments(params: {
           });
           const parsedSupportsImages = imageSupport.value !== false;
           offloadedRefs = parsed.offloadedRefs;
-          const recordings = normalizedAttachments.flatMap((item, index) =>
-            item.type === "native-audio" ? [index] : [],
-          );
           if (recordings.length) {
             const model =
               !explicitOriginTargets.acp &&
