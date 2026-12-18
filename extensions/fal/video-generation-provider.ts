@@ -438,18 +438,23 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "fal", ...ctx }),
     resolveModelCapabilities: ({ model }) => resolveFalVideoModelCapabilities(model, capabilities),
     catalogByModel: Object.fromEntries(
-      FAL_VIDEO_MODELS.map((model) => [
-        model,
-        {
-          capabilities: resolveFalVideoModelCapabilities(model, capabilities),
-          ...(textToVideoModels.has(model)
-            ? { modes: ["generate"] as const }
-            : imageToVideoModels.has(model)
-              ? { modes: ["imageToVideo"] as const }
-              : {}),
-          ...(model === HEYGEN_VIDEO_AGENT_MODEL ? { label: HEYGEN_VIDEO_AGENT_LABEL } : {}),
-        },
-      ]),
+      FAL_VIDEO_MODELS.map((model) => {
+        const modelCapabilities = resolveFalVideoModelCapabilities(model, capabilities);
+        return [
+          model,
+          {
+            capabilities: isFalPromptOnlyVideoModel(model)
+              ? { generate: modelCapabilities.generate }
+              : modelCapabilities,
+            ...(textToVideoModels.has(model)
+              ? { modes: ["generate"] as const }
+              : imageToVideoModels.has(model)
+                ? { modes: ["imageToVideo"] as const }
+                : {}),
+            ...(model === HEYGEN_VIDEO_AGENT_MODEL ? { label: HEYGEN_VIDEO_AGENT_LABEL } : {}),
+          },
+        ];
+      }),
     ),
     capabilities,
     async generateVideo(req) {

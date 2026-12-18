@@ -60,13 +60,15 @@ describe("fal video generation provider", () => {
     "lists prompt controls and honors reference-image support for %s",
     async (model) => {
       const provider = buildFalVideoGenerationProvider();
-      expect(provider.catalogByModel?.[model]?.capabilities?.generate).toEqual({
-        maxVideos: 1,
-        supportsResolution: false,
-        supportsAspectRatio: false,
-        supportsSize: false,
-        supportsDuration: false,
-        supportsAudio: false,
+      expect(provider.catalogByModel?.[model]?.capabilities).toEqual({
+        generate: {
+          maxVideos: 1,
+          supportsResolution: false,
+          supportsAspectRatio: false,
+          supportsSize: false,
+          supportsDuration: false,
+          supportsAudio: false,
+        },
       });
 
       mockCompletedFalVideoJob();

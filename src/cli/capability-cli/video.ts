@@ -209,6 +209,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
           model: result.model,
           attempts: result.attempts,
           outputs,
+          normalization: result.normalization,
           ignoredOverrides: result.ignoredOverrides,
         } satisfies CapabilityEnvelope;
       }),
