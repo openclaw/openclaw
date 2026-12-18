@@ -58,23 +58,30 @@ struct MacOpenClawIDOwnerTools {
     private struct Receipt: Decodable { let ok: Bool }
     private let device: MacOpenClawIDDevice
     private let store: MacOpenClawIDDeviceStore
-    private let lease: GatewayConnection.ServerLease
+    private let connection: MacOpenClawIDOwnerToolsConnection
     private let owner: OpenClawIDV2Credential
 
-    init(device: MacOpenClawIDDevice, store: MacOpenClawIDDeviceStore) async throws {
-        guard device.approvedWith == .recoveryV2, device.memberAccountID == nil, device.memberRole == nil else {
-            throw OpenClawIDNodeEnrollmentError.notAdmitted
-        }
-        let lease = try await GatewayConnection.shared.acquireServerLease()
-        guard lease.route.isOpenClawIDTunnel, lease.route.url.host == device.hostname, store.load() == device else {
-            throw OpenClawIDNodeEnrollmentError.wrongHost
-        }
+    static func withConnection<T>(
+        device: MacOpenClawIDDevice,
+        store: MacOpenClawIDDeviceStore,
+        perform: @MainActor (Self) async throws -> T) async throws -> T
+    {
+        guard device.approvedWith == .recoveryV2, device.memberAccountID == nil, device.memberRole == nil,
+              store.load() == device else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        let endpoint = try await GatewayEndpointStore.shared.requireEndpoint()
         let owner = try await Self.credential(device.deviceEnrollmentID, device: device, databaseURL: store.databaseURL)
         guard owner.matchesOperator(memberAccountID: nil) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
-        self.device = device
-        self.store = store
-        self.lease = lease
-        self.owner = owner
+        return try await MacOpenClawIDOwnerToolsConnection.withConnection(
+            endpoint: endpoint, device: device,
+            checkRoute: { generation, tunnel in
+                guard store.load() == device, GatewayEndpointStore.shared.routeRevision == endpoint.revision else {
+                    throw CancellationError()
+                }
+                try MacOpenClawIDOperatorRoute.shared.requireOwnerToolsRoute(
+                    enrollmentID: device.deviceEnrollmentID, generation: generation, tunnel: tunnel)
+            }) { connection in
+                try await perform(Self(device: device, store: store, connection: connection, owner: owner))
+            }
     }
 
     private static func credential(_ id: UUID, device: MacOpenClawIDDevice, databaseURL: URL) async throws
@@ -88,27 +95,17 @@ struct MacOpenClawIDOwnerTools {
         return saved
     }
 
-    private func request(_ method: String, params: [String: AnyCodable]) async throws -> Data {
-        try Task.checkCancellation()
-        guard self.store.load() == self.device else { throw CancellationError() }
-        let data = try await GatewayConnection.shared.request(
-            method: method, params: params, ifCurrentServerLease: self.lease)
-        try Task.checkCancellation()
-        guard self.store.load() == self.device else { throw CancellationError() }
-        return data
-    }
-
     private func mutate<T: Decodable>(
         _ change: OpenClawIDV2Channel.OwnerToolsChange,
         listing: Listing) async throws -> T
     {
         let data = try await self.owner.channel.mutateOwnerTools(
-            change, revision: listing.revision, digest: listing.digest, request: self.request(_:params:))
+            change, revision: listing.revision, digest: listing.digest, request: self.connection.request(_:params:))
         return try JSONDecoder().decode(T.self, from: data)
     }
 
     private func list() async throws -> Listing {
-        let data = try await self.request("openclawId.membership", params: ["action": AnyCodable("list")])
+        let data = try await self.connection.request("openclawId.membership", params: ["action": AnyCodable("list")])
         let listing = try JSONDecoder().decode(Listing.self, from: data)
         guard listing.role == "owner", listing.currentPeerKey == self.owner.identity.peerKey,
               listing.clawId == self.device.clawID, listing.hostname == self.device.hostname,

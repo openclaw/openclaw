@@ -369,7 +369,11 @@ final class MacOpenClawIDDeviceStore {
                     identity: enrolled.identity,
                     verifiedTarget: { (enrolled.serverKey, enrolled.relayURL) },
                     close: {},
-                    verifiedChannel: { try await route.resolve() })
+                    verifiedChannel: { try await route.resolve() },
+                    signMembership: { statement in
+                        try route.requireSelected()
+                        return try enrolled.channel.dashboardMembershipProof(statement)
+                    })
             }
             let peer = try await OpenClawIDNodeIdentity.loadOrCreate(store: OpenClawIDNodeIdentityKeychainStore(
                 enrollmentID: device.deviceEnrollmentID, purpose: .devicePeer))
@@ -563,19 +567,23 @@ final class MacOpenClawIDV2Route {
         self.route = OpenClawIDV2DialRoute(channel)
     }
 
+    func requireSelected() throws {
+        guard self.store.load()?.sameOperator(as: self.device) == true else { throw CancellationError() }
+    }
+
     func resolve() async throws -> OpenClawIDV2Channel {
         try await self.resolve { try await self.persist($0) }
     }
 
     func resolve(persist: @Sendable (OpenClawIDV2Claw) async throws -> Void) async throws -> OpenClawIDV2Channel {
-        guard self.store.load()?.sameOperator(as: self.device) == true else { throw CancellationError() }
+        try self.requireSelected()
         let session: OpenClawIDDiscoverySession?
         do {
             session = try await self.store.renewedSession(for: self.device)
         } catch OpenClawIDDeviceRouteError.renewalUnavailable {
             session = nil
         }
-        guard self.store.load()?.sameOperator(as: self.device) == true else { throw CancellationError() }
+        try self.requireSelected()
         let discovery = OpenClawIDDiscoveryAccount(origin: self.device.discoveryOrigin, http: self.store.http)
         let channel: OpenClawIDV2Channel
         do {
@@ -590,7 +598,7 @@ final class MacOpenClawIDV2Route {
             await self.store.remove(self.device, origin: .elsewhere)
             throw OpenClawIDNodeEnrollmentError.ownerReset
         }
-        guard self.store.load()?.sameOperator(as: self.device) == true else { throw CancellationError() }
+        try self.requireSelected()
         return channel
     }
 

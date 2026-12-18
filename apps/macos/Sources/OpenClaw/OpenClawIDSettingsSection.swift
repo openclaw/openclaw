@@ -172,8 +172,9 @@ final class OpenClawIDSettingsModel {
         guard var device = self.store.load(), device.memberRole == nil, device.memberAccountID == nil,
               let nodeID = device.nodeEnrollmentID else { return }
         if device.approvedWith == .recoveryV2 {
-            let tools = try await MacOpenClawIDOwnerTools(device: device, store: self.store)
-            try await tools.stop(id: nodeID)
+            try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.stop(id: nodeID)
+            }
             guard self.store.load() == device else { return }
             device.nodeEnrollmentID = nil
             self.store.save(device)
@@ -194,9 +195,10 @@ final class OpenClawIDSettingsModel {
         guard var device = self.store.load(), device.memberRole == nil, device.memberAccountID == nil,
               device.nodeEnrollmentID == nil else { return }
         if device.approvedWith == .recoveryV2 {
-            let tools = try await MacOpenClawIDOwnerTools(device: device, store: self.store)
             let description = try await MacNodeModeCoordinator.shared.openClawIDEnrollmentDescription()
-            self.pendingTools = try await tools.request(description: description)
+            self.pendingTools = try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.request(description: description)
+            }
             return
         }
         let nodeID = UUID()
@@ -225,8 +227,10 @@ final class OpenClawIDSettingsModel {
                 self.pendingTools = nil
                 return
             }
-            let tools = try await MacOpenClawIDOwnerTools(device: device, store: self.store)
-            guard try await tools.approve(pending) else {
+            let approved = try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.approve(pending)
+            }
+            guard approved else {
                 self.error = "The Gateway is still processing this request. Check again."
                 return
             }
@@ -249,8 +253,9 @@ final class OpenClawIDSettingsModel {
                 self.pendingTools = nil
                 return
             }
-            let tools = try await MacOpenClawIDOwnerTools(device: device, store: self.store)
-            try await tools.cancel(pending)
+            try await MacOpenClawIDOwnerTools.withConnection(device: device, store: self.store) {
+                try await $0.cancel(pending)
+            }
             self.store.clearPendingNode(pending.id, owner: device.deviceEnrollmentID)
             self.pendingTools = nil
         }

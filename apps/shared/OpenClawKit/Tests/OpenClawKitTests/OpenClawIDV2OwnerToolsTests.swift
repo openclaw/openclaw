@@ -49,7 +49,8 @@ struct OpenClawIDV2OwnerToolsTests {
     private func statement(_ fixture: Fixture, params: JSON, target: JSON) -> [String: JSON] {
         [
             "v": .integer(2), "kind": .string("membership-mutation"), "method": .string(Self.method),
-            "clawId": .string("test"), "generation": .string("g1"), "role": .string("owner"),
+            "clawId": .string("test"), "generation": .string("g1"),
+            "role": .string(fixture.channel.context.role.rawValue),
             "bindingDigest": .string(fixture.channel.route.bindingDigest), "accountId": .string("owner"),
             "grantId": .string("grant-a"), "peerKey": .string(fixture.channel.clientKey),
             "revision": .integer(3), "digest": .string(Self.digest), "operationId": .string(Self.operationID),
@@ -68,10 +69,11 @@ struct OpenClawIDV2OwnerToolsTests {
             #require(pair["ed25519"]).text(), count: 32))
         let pq = try MLDSA87.PublicKey(rawRepresentation: Identity.decodeBase64URL(
             #require(pair["mlDsa87"]).text(), count: 2592))
+        guard case let .object(body) = statement else { throw OpenClawIDNodeEnrollmentError.malformed }
         let payload = Data("openclaw/membership-mutation/v2\0".utf8) + statement.encoded
         let message = Data("openclaw/browser-device/v2\0".utf8) + JSON.object([
             "v": .integer(2), "profile": .string("Ed25519+ML-DSA-87"), "keys": keys,
-            "clawId": .string("test"), "generation": .string("g1"), "role": .string("owner"),
+            "clawId": .string("test"), "generation": .string("g1"), "role": try #require(body["role"]),
             "purpose": .string("statement"), "payload": .string(Identity.base64URL(payload)),
         ]).encoded
         let edSignature = try Identity.decodeBase64URL(#require(proof["ed25519"]).text(), count: 64)
@@ -185,6 +187,93 @@ struct OpenClawIDV2OwnerToolsTests {
                     Issue.record("Unexpected prepare")
                     return Data()
                 }
+            }
+        }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    private func verifyDashboard(_ fixture: Fixture, _ fields: [String: JSON]) throws {
+        let statement = JSON.object(fields)
+        let proof = try JSON.parse(fixture.channel.dashboardMembershipProof(statement.encoded))
+        try self.verify(
+            .object(["operationId": .string(Self.operationID), "device": proof]),
+            statement: statement, keys: fixture.channel.device.keys)
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `dashboard signs owner joins and member changes but not arbitrary statements`() throws {
+        let owner = try Fixture()
+        let approval = JSON.object([
+            "action": .string("approve"), "code": .string(owner.join.code), "inviteId": .string(owner.join.inviteID),
+            "revision": .integer(3), "digest": .string(Self.digest),
+        ])
+        let valid = self.statement(owner, params: approval, target: owner.target)
+        try self.verifyDashboard(owner, valid)
+        let changes: [(String, JSON)] = [
+            ("kind", .string("channel")), ("method", .string("other")), ("grantId", .string("grant-b")),
+            ("bindingDigest", .string("other")), ("peerKey", .string(owner.join.peerKey)), ("target", .null),
+            ("accountId", .string("other")), ("role", .string("member")), ("revision", .integer(4)),
+            ("generation", .string("g2")), ("clawId", .string("other")), ("expiresAtMs", .integer(1)),
+            ("expiresAtMs", .integer(9_007_199_254_740_991)), ("extra", .bool(true)),
+        ]
+        for (key, value) in changes {
+            var changed = valid
+            changed[key] = value
+            #expect(throws: OpenClawIDNodeEnrollmentError.self) {
+                try owner.channel.dashboardMembershipProof(JSON.object(changed).encoded)
+            }
+        }
+        let member = try Fixture(role: .member)
+        let node = try Fixture(role: .node)
+        for fixture in [member, node] {
+            let forbidden = self.statement(fixture, params: approval, target: owner.target)
+            #expect(throws: OpenClawIDNodeEnrollmentError.self) {
+                try fixture.channel.dashboardMembershipProof(JSON.object(forbidden).encoded)
+            }
+        }
+        for action in ["setRecoveryKey", "removeDevice", "prepare", "list", "other"] {
+            var params: [String: JSON] = [
+                "action": .string(action), "revision": .integer(3), "digest": .string(Self.digest),
+            ]
+            if action == "setRecoveryKey" { params["recoveryKey"] = .null }
+            if action == "removeDevice" { params["peerKey"] = .string(owner.join.peerKey) }
+            let fields = self.statement(member, params: .object(params), target: .null)
+            if action == "setRecoveryKey" || action == "removeDevice" {
+                try self.verifyDashboard(member, fields)
+            } else {
+                #expect(throws: OpenClawIDNodeEnrollmentError.self) {
+                    try member.channel.dashboardMembershipProof(JSON.object(fields).encoded)
+                }
+            }
+        }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `additional device approvals bind the pending operation and request comparison code`() throws {
+        for fixture in try [Fixture(), Fixture(role: .member)] {
+            let channel = fixture.channel
+            let pending = JSON.string("pending")
+            var request: [String: JSON] = [
+                "clawId": .string("test"), "generation": .string("g1"),
+                "bindingDigest": .string(channel.route.bindingDigest),
+                "role": .string("member"), "accountId": .string("owner"), "grantId": .string("grant-a"),
+                "rootPin": .string(channel.context.rootPin), "method": .string("approval"), "operationId": pending,
+                "expiresAtMs": .integer(Int64(Date().timeIntervalSince1970 * 1000) + 60_000),
+                "keys": channel.device.keys, "scopeDigest": .string(channel.scopeDigest), "recoveryKey": .string(""),
+                "challenge": .string(Self.digest), "predecessorRevision": .integer(3),
+                "predecessorDigest": .string(Self.digest), "peerKey": .string(fixture.join.peerKey),
+            ]
+            let digest = OpenClawIDV2Device.enrollmentDigest(request)
+            let code = try JSON.string(OpenClawIDV2Enrollment.comparisonCode(digest))
+            var fields = self.statement(
+                fixture, params: .object(["operationId": pending, "code": code]),
+                target: .object(["request": .object(request), "code": code]))
+            fields["method"] = .string("openclawId.enrollment.approve")
+            try self.verifyDashboard(fixture, fields)
+            request["peerKey"] = .string(channel.clientKey)
+            fields["target"] = .object(["request": .object(request), "code": code])
+            #expect(throws: OpenClawIDNodeEnrollmentError.self) {
+                try channel.dashboardMembershipProof(JSON.object(fields).encoded)
             }
         }
     }

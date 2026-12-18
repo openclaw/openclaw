@@ -115,6 +115,14 @@ struct OpenClawIDV2Device: Sendable {
         return Data(domain.utf8) + statement.encoded
     }
 
+    static func enrollmentFields(_ request: OpenClawIDCanonicalJSON) throws -> [String: OpenClawIDCanonicalJSON] {
+        try request.fields([
+            "clawId", "generation", "role", "rootPin", "accountId", "recoveryKey", "bindingDigest", "grantId",
+            "scopeDigest", "predecessorRevision", "predecessorDigest", "operationId", "keys", "challenge",
+            "expiresAtMs", "peerKey", "method",
+        ])
+    }
+
     func enrollment(
         context: OpenClawIDClientRecoveryContext,
         request: OpenClawIDCanonicalJSON,
@@ -123,11 +131,7 @@ struct OpenClawIDV2Device: Sendable {
         method: String,
         nowMs: Int64) throws -> Enrollment
     {
-        var fields = try request.fields([
-            "clawId", "generation", "role", "rootPin", "accountId", "recoveryKey", "bindingDigest", "grantId",
-            "scopeDigest", "predecessorRevision", "predecessorDigest", "operationId", "keys", "challenge",
-            "expiresAtMs", "peerKey", "method",
-        ])
+        let fields = try Self.enrollmentFields(request)
         let expires = try fields["expiresAtMs"]!.number(minimum: 1)
         _ = try fields["predecessorRevision"]!.number()
         _ = try OpenClawIDNodeIdentity.unhex(peerKey, prefix: "iroh:")
@@ -158,12 +162,7 @@ struct OpenClawIDV2Device: Sendable {
         guard supplied.encoded == OpenClawIDCanonicalJSON.object(expected).encoded else {
             throw OpenClawIDNodeEnrollmentError.malformed
         }
-        fields["v"] = .integer(2)
-        fields["kind"] = .string("client-recovery-request")
-        fields["profile"] = .string(Self.profile)
-        let body = OpenClawIDCanonicalJSON.object(fields).encoded
-        let statement = Data("openclaw/client-recovery/request/v2\0".utf8) + body
-        let digest = Data(SHA256.hash(data: statement))
+        let digest = Self.enrollmentDigest(fields)
         let payload = OpenClawIDCanonicalJSON.object([
             "kind": .string("client-recovery-enrollment"), "profile": .string("ML-DSA-87"),
             "accountId": .string(context.accountID), "rootPin": .string(context.rootPin),
@@ -172,5 +171,15 @@ struct OpenClawIDV2Device: Sendable {
         ]).encoded
         let message = try self.message(context: context, purpose: "enroll", payload: payload)
         return Enrollment(digest: digest, message: message)
+    }
+
+    static func enrollmentDigest(_ request: [String: OpenClawIDCanonicalJSON]) -> Data {
+        var fields = request
+        fields["v"] = .integer(2)
+        fields["kind"] = .string("client-recovery-request")
+        fields["profile"] = .string(Self.profile)
+        let body = OpenClawIDCanonicalJSON.object(fields).encoded
+        let statement = Data("openclaw/client-recovery/request/v2\0".utf8) + body
+        return Data(SHA256.hash(data: statement))
     }
 }

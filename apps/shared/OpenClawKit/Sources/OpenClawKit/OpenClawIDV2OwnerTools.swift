@@ -58,29 +58,13 @@ extension OpenClawIDV2Channel {
         ])
         try Task.checkCancellation()
         let response = try JSON.parse(prepared).fields(["statement"])
-        let now = Int64(Date().timeIntervalSince1970 * 1000)
-        guard case let .object(statement) = response["statement"],
-              case let .string(operationID) = statement["operationId"],
-              UUID(uuidString: operationID) != nil,
-              let expires = try statement["expiresAtMs"]?.number(), expires > now, expires - now <= 120_000 else {
-            throw OpenClawIDNodeEnrollmentError.notAdmitted
-        }
-        let expected = JSON.object([
-            "v": .integer(2), "kind": .string("membership-mutation"), "method": .string(method), "params": original,
-            "clawId": .string(self.context.clawID), "generation": .string(self.context.generation),
-            "bindingDigest": .string(self.route.bindingDigest), "role": .string(self.context.role.rawValue),
-            "accountId": .string(self.context.accountID), "grantId": .string(self.grantID),
-            "peerKey": .string(self.clientKey), "revision": .integer(Int64(revision)), "digest": .string(digest),
-            "operationId": .string(operationID), "expiresAtMs": .integer(expires), "target": target,
+        let authorization = try self.membershipAuthorization(
+            response["statement"], method: method, params: original, revision: Int64(revision), digest: digest,
+            target: target)
+        let proof = JSON.object([
+            "operationId": .string(authorization.operationID), "device": authorization.device,
         ])
-        guard expected.encoded == JSON.object(statement).encoded else {
-            throw OpenClawIDNodeEnrollmentError.notAdmitted
-        }
-        let authorization = try JSON.object([
-            "operationId": .string(operationID),
-            "device": self.device.membershipProof(context: self.context, statement: expected),
-        ])
-        wire["authorization"] = try JSONDecoder().decode(AnyCodable.self, from: authorization.encoded)
+        wire["authorization"] = try JSONDecoder().decode(AnyCodable.self, from: proof.encoded)
         try Task.checkCancellation()
         return try await request(method, wire)
     }
