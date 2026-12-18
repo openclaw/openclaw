@@ -37,6 +37,7 @@ describe("SQLite performance PRAGMA scaling", () => {
     expect(
       resolveSqlitePerformancePragmas({
         databasePath: dbPath,
+        journalPolicy: "wal",
         platform: "linux",
         totalMemoryBytes: 16 * GIB,
         constrainedMemoryBytes: 0,
@@ -49,6 +50,7 @@ describe("SQLite performance PRAGMA scaling", () => {
     expect(
       resolveSqlitePerformancePragmas({
         databasePath: dbPath,
+        journalPolicy: "wal",
         platform: "linux",
         totalMemoryBytes: 256 * GIB,
         constrainedMemoryBytes: 0,
@@ -61,6 +63,19 @@ describe("SQLite performance PRAGMA scaling", () => {
     expect(
       resolveSqlitePerformancePragmas({
         databasePath: dbPath,
+        journalPolicy: "rollback",
+        platform: "linux",
+        totalMemoryBytes: 256 * GIB,
+        constrainedMemoryBytes: 0,
+      }),
+    ).toEqual({
+      cacheSizeKiB: 65_536,
+    });
+
+    expect(
+      resolveSqlitePerformancePragmas({
+        databasePath: dbPath,
+        journalPolicy: "wal",
         platform: "win32",
         totalMemoryBytes: 128 * GIB,
         constrainedMemoryBytes: 0,
@@ -75,12 +90,16 @@ describe("SQLite performance PRAGMA scaling", () => {
     const dbPath = path.join(dir, "agent.sqlite");
     const db = new DatabaseSync(dbPath);
     try {
-      const expected = resolveSqlitePerformancePragmas({ databasePath: dbPath });
-      applySqlitePerformancePragmas(db, { databasePath: dbPath });
-      const row = db.prepare("PRAGMA cache_size").get() as { cache_size?: number } | undefined;
-      if (expected.cacheSizeKiB !== undefined) {
-        expect(row?.cache_size).toBe(-expected.cacheSizeKiB);
-      }
+      const before = db.prepare("PRAGMA cache_size").get() as { cache_size?: number } | undefined;
+      const expected = resolveSqlitePerformancePragmas({
+        databasePath: dbPath,
+        journalPolicy: "wal",
+      });
+      applySqlitePerformancePragmas(db, { databasePath: dbPath, journalPolicy: "wal" });
+      const after = db.prepare("PRAGMA cache_size").get() as { cache_size?: number } | undefined;
+      expect(after?.cache_size).toBe(
+        expected.cacheSizeKiB !== undefined ? -expected.cacheSizeKiB : before?.cache_size,
+      );
     } finally {
       db.close();
     }
