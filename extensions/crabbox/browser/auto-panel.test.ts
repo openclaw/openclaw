@@ -244,6 +244,37 @@ describe("automatic Crabbox panel", () => {
     receive(tool("crabbox_lease"));
     expect(open).toHaveBeenCalledTimes(1);
   });
+  it.each(["desktop", "portal"])(
+    "gives a newer %s presentation precedence over older pending runs",
+    async (presentation) => {
+      const { current, open, tool } = setup();
+      const notify = vi.fn();
+      const lookup = Promise.withResolvers<unknown>();
+      const receive = watchCrabboxCalls(
+        () => current,
+        open,
+        notify,
+        () => lookup.promise,
+      );
+      receive(tool("exec", "pending"));
+      receive(tool("crabbox", "presenting", { presentation }));
+      lookup.resolve({
+        session: {
+          key: current.sessionKey,
+          sessionId: "one",
+          lifecycleRevision: "first",
+          placement: { providerId: "crabbox", state: "active" },
+        },
+      });
+      await lookup.promise;
+      expect(open).not.toHaveBeenCalled();
+      expect(notify).not.toHaveBeenCalled();
+      receive(tool("crabbox_run", "pending"));
+      expect(open).not.toHaveBeenCalled();
+      receive(tool("crabbox_run", "new"));
+      expect(open).toHaveBeenCalledTimes(1);
+    },
+  );
   it("does not steal focus from desktop or portal presentation", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };

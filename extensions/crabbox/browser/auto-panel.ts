@@ -147,12 +147,17 @@ export function watchCrabboxCalls(
       args.presentation === "desktop" ||
       args.presentation === "portal"
     ) {
-      remember(run, generation);
       for (const candidate of candidates) {
-        if (candidate.run === run && sameGeneration(candidate, generation)) {
+        if (
+          candidate.sessionKey === sessionKey &&
+          candidate.agentId === agentId &&
+          sameGeneration(candidate, generation)
+        ) {
           candidates.delete(candidate);
+          remember(candidate.run, candidate);
         }
       }
+      remember(run, generation);
       return;
     }
     const item: Activity = {
