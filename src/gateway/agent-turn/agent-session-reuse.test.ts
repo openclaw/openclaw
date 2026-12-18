@@ -189,6 +189,7 @@ it.each<[Partial<PatchParams>, string, boolean, boolean?]>([
         expect(merged.lifecycleRevision).not.toBe("original-revision");
       } else {
         expect(merged.lifecycleRevision).toBe("original-revision");
+        expect(merged.status).toBeUndefined();
       }
     } finally {
       read.mockRestore();
