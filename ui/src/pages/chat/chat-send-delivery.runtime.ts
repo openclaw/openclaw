@@ -375,6 +375,7 @@ export async function sendPreparedChatQueueItem(
           retirement = await retireDeliveredQueuedUserTurn(host, runId, scope, {
             inputConsumed,
             routingSessionKey,
+            storageMode,
           });
           if (retirement === "stale" || !requestConnectionIsCurrent()) {
             return "pending";

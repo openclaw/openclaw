@@ -512,7 +512,7 @@ describe("terminal queued-turn ownership", () => {
 
 describe("terminal retirement commit", () => {
   useChatSendBrowserFixture();
-  it.each(["none", "read", "write"])(
+  it.each(["none", "command", "read", "read-once", "write"])(
     "renders the terminal reply but only wakes queues after retirement commits (failure: %s)",
     async (failure) => {
       pendingImport.release();
@@ -540,10 +540,16 @@ describe("terminal retirement commit", () => {
         currentSessionId: "selected-session",
         chatRunId: "terminal-run",
         chatQueue: [
-          queued("terminal-input", "Accepted input", 1, "sending", {
-            sendRunId: "terminal-run",
-            sendAttempts: 1,
-          }),
+          queued(
+            "terminal-input",
+            failure === "write" || failure === "command" ? "/status" : "Accepted input",
+            1,
+            "sending",
+            {
+              sendRunId: "terminal-run",
+              sendAttempts: 1,
+            },
+          ),
         ],
         requestHandlers: {},
       });
@@ -560,24 +566,42 @@ describe("terminal retirement commit", () => {
       const resume = vi.spyOn(actions, "resumeStoredChatOutboxes").mockResolvedValue(undefined);
       const key = storageTargetForComposer(host).key;
       const original = sessionStorage.setItem.bind(sessionStorage);
+      const originalRemove = sessionStorage.removeItem.bind(sessionStorage);
       let refused = false;
-      const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+      const refuseRemoval = (target: string) => {
         if (failure === "write" && !refused && target === key) {
           refused = true;
           throw new DOMException("Storage unavailable", "QuotaExceededError");
         }
+      };
+      const writer = vi.spyOn(sessionStorage, "setItem").mockImplementation((target, value) => {
+        refuseRemoval(target);
         original(target, value);
       });
+      const remover = vi.spyOn(sessionStorage, "removeItem").mockImplementation((target) => {
+        refuseRemoval(target);
+        originalRemove(target);
+      });
       const originalGet = sessionStorage.getItem.bind(sessionStorage);
+      let readFailed = false;
+      let terminalStarted = false;
       const reader = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
-        if (failure === "read" && target === key) throw new Error("Storage unavailable");
+        if (
+          target === key &&
+          (failure === "read" || (failure === "read-once" && (!terminalStarted || !readFailed)))
+        ) {
+          readFailed = true;
+          throw new Error("Storage unavailable");
+        }
         return originalGet(target);
       });
-      if (failure === "read") {
+      if (failure === "read" || failure === "read-once") {
         const event = new StorageEvent("storage", { key });
         Object.defineProperty(event, "storageArea", { value: sessionStorage });
         window.dispatchEvent(event);
+        readFailed = false;
       }
+      terminalStarted = true;
       try {
         handleChatLiveEvent(state, {
           type: "event",
@@ -591,11 +615,19 @@ describe("terminal retirement commit", () => {
         });
         await vi.dynamicImportSettled();
         expect(JSON.stringify(state.chatMessages)).toContain("Terminal reply");
-        expect(resume).toHaveBeenCalledTimes(failure === "none" ? 1 : 0);
-        if (failure !== "none") expect(state.chatError).toBe(chatOfflineQueueStorageError());
+        const succeeded = failure === "none" || failure === "command";
+        expect(resume).toHaveBeenCalledTimes(succeeded ? 1 : 0);
+        if (!succeeded) expect(state.chatError).toBe(chatOfflineQueueStorageError());
+        if (failure === "write") expect(refused).toBe(true);
+        if (failure === "read" || failure === "read-once") expect(readFailed).toBe(true);
+        reader.mockRestore();
+        expect(owner.durable(host, "terminal-input")?.queue[0]?.id).toBe(
+          failure === "command" ? undefined : "terminal-input",
+        );
       } finally {
         resume.mockRestore();
         writer.mockRestore();
+        remover.mockRestore();
         reader.mockRestore();
       }
     },

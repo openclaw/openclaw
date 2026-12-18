@@ -23,11 +23,10 @@ import {
   refreshPullRequestsForFinalReply,
   refreshPullRequestsForStreamedLinks,
 } from "./chat-pull-request-refresh.ts";
-import { clearPendingQueueItemsForRun, readDeliveredQueuedChatSendForRun } from "./chat-queue.ts";
+import { clearPendingQueueItemsForRun } from "./chat-queue.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import {
-  requiresChatInputConsumption,
   retireDeliveredQueuedUserTurn,
   reportChatQueueStorageFailure,
   chatOfflineQueueStorageError,
@@ -270,12 +269,9 @@ function applyPageGatewayEvent(
         : terminalPayload.agentId,
     );
     const connectionEpoch = state.connectionEpoch;
-    const queued = readDeliveredQueuedChatSendForRun(state, terminalPayload.runId, scope);
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
-      retainUntilConsumed: Boolean(
-        queued && queued !== "storage-failed" && requiresChatInputConsumption(queued),
-      ),
+      retainUntilConsumed: true,
       routingSessionKey: terminalPayload.sessionKey,
     });
     const finish = (outcome: Awaited<typeof retirement>) => {

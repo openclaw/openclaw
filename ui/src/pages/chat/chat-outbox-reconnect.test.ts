@@ -1851,3 +1851,46 @@ it.each(
     }
   },
 );
+
+it("settles a consumed memory-only retry while durable storage is unreadable", async () => {
+  const host = makeChatHost({
+    currentSessionId: "memory-physical",
+    requestHandlers: {
+      "chat.send": (params: unknown) => ({ ...ack("ok")(params), messageSeq: 1 }),
+    },
+  });
+  const owner = chatOutboxOwner(host);
+  keepVolatileQueuedMessage(
+    host,
+    host.sessionKey,
+    queued("memory-consumed", "Memory input", 1, "waiting-reconnect", {
+      sendRunId: "memory-consumed-run",
+      sendAttempts: 1,
+      sessionId: "memory-physical",
+    }),
+    undefined,
+    { retryable: true },
+  );
+  onTestFinished(owner.subscribe(host));
+  const key = storageTargetForComposer(host).key;
+  const originalGet = sessionStorage.getItem.bind(sessionStorage);
+  const get = vi.spyOn(sessionStorage, "getItem").mockImplementation((target) => {
+    if (target === key) throw new Error("Storage unavailable");
+    return originalGet(target);
+  });
+  const event = new StorageEvent("storage", { key });
+  Object.defineProperty(event, "storageArea", { value: sessionStorage });
+  window.dispatchEvent(event);
+  try {
+    expect(await sendQueuedChatMessage(host, "memory-consumed", { storageMode: "memory" })).toBe(
+      "sent",
+    );
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(owner.hasVolatile(host, "memory-consumed")).toBe(false);
+    expect(owner.locate(host, "memory-consumed")).toBeUndefined();
+    expect(host.chatError).toBeNull();
+    expect(host.lastError).toBeNull();
+  } finally {
+    get.mockRestore();
+  }
+});

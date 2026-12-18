@@ -201,13 +201,23 @@ export function retireDeliveredQueuedUserTurn(
   host: ChatHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-  options?: { retainUntilConsumed?: boolean; inputConsumed?: boolean; routingSessionKey?: string },
+  options?: {
+    retainUntilConsumed?: boolean;
+    inputConsumed?: boolean;
+    routingSessionKey?: string;
+    storageMode?: "durable" | "memory";
+  },
 ): DeliveredTurnRetirement | Promise<DeliveredTurnRetirement> {
   const client = host.client;
   const owner = client ?? host;
   const submissions = host.chatSubmissions;
   const deliveryKey = chatOutboxDeliveryKey(host, scope, runId);
-  const stored = readDeliveredQueuedChatSendForRun(host, runId, scope);
+  // A memory-only send has explicit custody; its consumed ACK must not depend on
+  // unrelated durable storage being readable.
+  const stored =
+    options?.storageMode === "memory"
+      ? null
+      : readDeliveredQueuedChatSendForRun(host, runId, scope);
   if (stored === "storage-failed") {
     return stored;
   }
@@ -285,7 +295,9 @@ export function retireDeliveredQueuedUserTurn(
     if (!isCurrent() || !beforeRemoval || !sameQueuedDeliveryVersion(beforeRemoval, stored)) {
       return "stale";
     }
-    if (options?.retainUntilConsumed) {
+    // Decide from the same verified row used for retirement, never a caller's
+    // separate read that may have failed or observed a different version.
+    if (options?.retainUntilConsumed && requiresChatInputConsumption(stored)) {
       return "retained";
     }
     return removeDeliveredQueuedChatSendForRun(host, runId, scope);
