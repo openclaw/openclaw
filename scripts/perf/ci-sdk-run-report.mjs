@@ -772,7 +772,7 @@ function validateConsumerReceipt(name, text, selection) {
   );
   if (name === "scripts") {
     const wrapperLines = [
-      "> node --import ./scripts/tsx.mjs scripts/run-lint.mts --only=scripts --threads=1",
+      "$ node --import ./scripts/tsx.mjs scripts/run-lint.mts --only=scripts --threads=1",
       "Control UI controller guard OK.",
       "Control UI setting IDs OK.",
       "Control UI test selectors: every absence assertion targets a rendered selector.",

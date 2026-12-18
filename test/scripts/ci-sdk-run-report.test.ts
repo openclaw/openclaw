@@ -402,7 +402,7 @@ function nativeLintLog(name: string, stripe: number) {
   return [
     ...(name === "scripts"
       ? [
-          "> node --import ./scripts/tsx.mjs scripts/run-lint.mts --only=scripts --threads=1",
+          "$ node --import ./scripts/tsx.mjs scripts/run-lint.mts --only=scripts --threads=1",
           "Control UI controller guard OK.",
           "Control UI setting IDs OK.",
           "Control UI test selectors: every absence assertion targets a rendered selector.",
@@ -525,6 +525,15 @@ test("consumer collection requires full compile and canary evidence despite succ
       "scripts",
       "log",
       scriptsLog.replace("Control UI controller guard OK.\n", ""),
+      true,
+    );
+    await assert.rejects(collectSdkConsumers(root, identity), /full scripts lint wrapper evidence/);
+    replaceRawFile(central, "scripts", "log", scriptsLog, true);
+    replaceRawFile(
+      central,
+      "scripts",
+      "log",
+      scriptsLog.replace("--only=scripts", "--only=core"),
       true,
     );
     await assert.rejects(collectSdkConsumers(root, identity), /full scripts lint wrapper evidence/);
