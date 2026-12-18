@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { page } from "vitest/browser";
-import { shellContentStyle } from "../app/app-shell-view-state.ts";
+import { shellContentStyle } from "../app/shell-content-style.ts";
 import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
 import { nativeDockPanelCss as dockStyles } from "./dock-panel-styles.ts";
 import assistantStyles from "../styles/assistant-panel.css?inline";

@@ -303,11 +303,17 @@ export function createChatComposerContext(
       void goalComposer.submit(submissionAction);
       return true;
     }
-    const completion = props.onSend(followUpModeOverride, submissionAction);
+    const audio = state.dictation?.takeClip(draft);
+    const completion = audio
+      ? props.onSend(followUpModeOverride, submissionAction, audio)
+      : props.onSend(followUpModeOverride, submissionAction);
     syncComposerDraftAfterSend(state.composerTextarea);
     if (completion) {
-      void completion.then(settleSubmittedCommandMenus, () => undefined);
+      void completion
+        .then(settleSubmittedCommandMenus, () => undefined)
+        .finally(() => audio?.discard());
     } else {
+      audio?.discard();
       settleSubmittedCommandMenus();
     }
     return true;
@@ -407,6 +413,7 @@ export function createChatComposerContext(
     if (target !== state.composerTextarea) {
       return;
     }
+    state.dictation?.discardClip();
     const hasInputIntent = consumeComposerInputIntent(state, draftKey);
     if (state.composerComposing || event.isComposing) {
       interaction.setComposition({ key: draftKey, value: target.value });
@@ -527,6 +534,11 @@ export function createChatComposerContext(
     state,
     devicePicker,
     interaction.setError,
+    !sendingForCurrentSession &&
+      !streaming &&
+      !showAbortableUi &&
+      !runWorking &&
+      !props.submitPending,
   );
   const dictation = props.gatewayClient || props.onToggleRealtimeTalk ? voice.dictation : undefined;
   const handleDictationStart = () => {

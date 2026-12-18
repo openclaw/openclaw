@@ -594,7 +594,7 @@ foreach ($case in $cases) {
 }
 [Console]::SetError($originalError)
 $Tag = 'beta'
-$script:fixtureVersion = ''; $script:fixtureEngine = '>=26.13.0'
+$script:fixtureVersion = ''; $script:fixtureEngine = '>=26.15.2'
 function Invoke-NpmCommand {
   param([string[]]$Arguments)
   if (-not $script:fixtureVersion) { throw 'npm is not provisioned yet' }
