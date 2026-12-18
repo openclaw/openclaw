@@ -2515,7 +2515,7 @@ const enSettings = {
         "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
       guide: "How Knowledge works",
       importDetails:
-        "Each agent uses its own model to import saved memories. Your original notes stay in place.",
+        "Switching gives you access to each agent’s existing memories in your chats. Each agent uses its own model to import them. Your original notes stay in place.",
       privateChats: "Past private chats aren’t searched automatically.",
       pending:
         "Keep this page open while each agent imports its memories. This can take a few minutes.",

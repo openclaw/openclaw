@@ -136,7 +136,11 @@ not receive a sender's person identity; a person grant cannot disclose personal
 knowledge into a shared conversation.
 
 For a person-bound audience, **no grant means denied**, not fallback to the
-agent-private or conversation partition. An administrator uses the operator-only
+agent-private or conversation partition. **Switch to Knowledge** explicitly grants
+the signed-in administrator access to each agent's existing private Knowledge,
+so imports and later owner chats can use the same records. It does not grant
+other people access or replace an existing project-space assignment.
+An administrator uses the operator-only
 **person_grants** query and **person_grant** action to select one space for the
 tuple (profileId, agent). Both operations require current **operator.admin**
 authority; the agent must also be within the administrator's role. Agent tools
@@ -147,8 +151,12 @@ to grant that person access to the agent’s Knowledge space using these
 operator-only actions. Agent tools cannot repair the missing grant themselves.
 
 The action takes **expectedRevision** from the query, the canonical **profileId**,
-**agent**, a lowercase **space** key, and **access** (read, read-write, or none to
-revoke). A grant records the agent's current effective store binding and applies only
+**agent**, **space**, and **access** (read, read-write, or none to revoke).
+A lowercase **space** key selects a person/project space. An explicit **space: null**
+selects the agent's existing private Knowledge for owner-direct audiences only.
+Omitting a grant never selects private Knowledge. Changing or removing the grant
+still stops access to its previous destination; private and project records are
+never combined or moved. A grant records the agent's current effective store binding and applies only
 while the agent uses that binding. Moving to another binding does not transfer
 the grant. Grants live in the existing registry database, survive restart,
 and do not add configuration options or copy existing records.

@@ -489,16 +489,62 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         },
       },
     };
+    let stockMemory;
     if (stockCron) {
+      const stockMemoryWorkspace = path.join(runtime, "workspaces", "main");
       await run("stock-setup", "openclaw", [
         "setup",
         "--baseline",
         "--workspace",
-        path.join(runtime, "workspaces", "main"),
+        stockMemoryWorkspace,
         "--json",
       ]);
+      await run("stock-memory-config", "openclaw", [
+        "config",
+        "set",
+        "plugins.slots.memory",
+        JSON.stringify("memory-core"),
+        "--strict-json",
+      ]);
       config = { ...readJson(env.OPENCLAW_CONFIG_PATH), gateway: config.gateway };
+      stockMemory = {
+        workspace: stockMemoryWorkspace,
+        files: {
+          "MEMORY.md": "# Memory\n\nThe cedar review happens on Thursday.\n",
+          "memory/2026-01-02.md":
+            "# 2026-01-02\n\nThe cedar launch checklist is in the project notebook.\n",
+        },
+      };
+      for (const [relative, content] of Object.entries(stockMemory.files)) {
+        const file = path.join(stockMemory.workspace, relative);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, content);
+      }
     }
+    const verifyStockMemory = (name) => {
+      if (!stockMemory) {
+        return;
+      }
+      const saved = readJson(env.OPENCLAW_CONFIG_PATH);
+      assert.equal(
+        saved.plugins?.slots?.memory,
+        "memory-core",
+        "Update changed the authored Memory Core slot",
+      );
+      assert.equal(
+        saved.agents?.entries?.main?.workspace ?? saved.agents?.defaults?.workspace,
+        stockMemory.workspace,
+        "Update changed the authored memory workspace",
+      );
+      const sources = Object.fromEntries(
+        Object.entries(stockMemory.files).map(([relative, content]) => {
+          const bytes = fs.readFileSync(path.join(stockMemory.workspace, relative));
+          assert.deepEqual(bytes, Buffer.from(content), `Memory Core source changed: ${relative}`);
+          return [relative, createHash("sha256").update(bytes).digest("hex")];
+        }),
+      );
+      writeJson(name, { workspace: stockMemory.workspace, memorySlot: "memory-core", sources });
+    };
     for (const agent of Object.values(config.agents.entries)) {
       fs.mkdirSync(agent.workspace, { recursive: true });
     }
@@ -698,6 +744,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     if (sqliteBefore) {
       writeJson("sqlite-before-update", sqliteBefore);
     }
+    verifyStockMemory("stock-memory-before");
     try {
       update = await updateTo("update", candidatePackage);
       if (update.exitCode !== 0) {
@@ -816,6 +863,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       assert.equal(typeof build.buildId, "string", "Candidate build identity is missing");
       assert.equal(target.server.buildId, build.buildId);
     }
+    verifyStockMemory("stock-memory-after");
     for (const session of sessions) {
       const history = await gateway(`${session.kind}-after`, "chat.history", {
         ...session.params,

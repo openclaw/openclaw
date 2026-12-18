@@ -552,7 +552,14 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     }
     const error = upgradeError();
     if (error) {
-      return error.message;
+      return (
+        <span>
+          {error.message}{" "}
+          <DocsLink url="https://docs.openclaw.ai/plugins/knowledge#turn-it-on-in-one-minute">
+            {t("common.learnMore")}
+          </DocsLink>
+        </span>
+      );
     }
     return (
       <>

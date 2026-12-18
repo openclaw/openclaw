@@ -180,13 +180,34 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
   if (!agents.length) {
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
   }
+  const { profile } = await host.request<{ profile: { id: string } }>("users.self", {});
+  let grants = await base.invoke("person_grants", {});
   const scribe = scribeById("memory")!;
   const setup = scribeSetup("memory", "once", defaultOptions("memory"));
   const text = setupPrompt(setup);
-  for (const { id } of agents) {
+  for (const { id, binding } of agents) {
     const incomplete = () =>
       new MemoryImportError(t("knowledge.scribes.importIncomplete", { agent: displayName(id) }));
+    const current = grants.entries.find(
+      (grant) => grant.profileId === profile.id && grant.agent === id,
+    );
+    if (current && current.space !== null) {
+      throw new MemoryImportError(t("knowledge.scribes.importProject", { agent: displayName(id) }));
+    }
     try {
+      if (!current || current.access !== "read-write" || current.binding !== binding) {
+        const granted = await base.invoke("person_grant", {
+          expectedRevision: grants.revision,
+          profileId: profile.id,
+          agent: id,
+          space: null,
+          access: "read-write",
+        });
+        if (granted.outcome !== "applied") {
+          throw incomplete();
+        }
+        grants = await base.invoke("person_grants", {});
+      }
       const run = await startScribe(
         host,
         base,

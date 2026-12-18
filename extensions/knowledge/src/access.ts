@@ -138,6 +138,14 @@ function audiencePrincipal(
     if (write && grant.access !== "read-write") {
       throw new Error("Knowledge is read-only: this person/agent grant does not allow saves.");
     }
+    if (grant.space === null) {
+      if (audience.kind !== "owner-private") {
+        throw new Error(
+          "This Knowledge grant requires an administrator in a private chat. Learn more: https://docs.openclaw.ai/plugins/knowledge/stores-and-access#verified-person-spaces.",
+        );
+      }
+      return { agentId: audience.agentId, scope: { visibility: "private" } };
+    }
     // Person and project names are not filesystem paths. The store-local
     // partition identity includes the canonical person, so equal project names
     // belonging to different people never share data.

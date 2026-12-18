@@ -694,14 +694,14 @@ export const contract = defineFeatureContract({
     person_grants: {
       kind: "query",
       description:
-        "Operator admin: inspect person/agent space grants. Never available to agent tools.",
+        "Operator admin: inspect person/agent destination grants. Never available to agent tools.",
       input: empty,
       output: PersonGrantsSnapshot,
     },
     person_grant: {
       kind: "action",
       description:
-        "Operator admin: select or revoke one store-local space for a verified person and agent, against the current person_grants revision.",
+        "Operator admin: select or revoke one destination for a verified person and agent, against the current person_grants revision. space is a lowercase person-space key, or explicit null for agent-private Knowledge usable only by owner-private audiences.",
       input: PersonGrantChangeInput,
       output: StoresChangeOutput,
     },
