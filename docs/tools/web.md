@@ -304,6 +304,13 @@ use managed search for OpenAI models, or `tools.web.search.enabled: false` to
 disable both. If plugin policy disables the OpenAI plugin, managed search stays
 available.
 
+Denying `web_search` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated)
+(for example `tools.deny: ["web_search"]`) also removes the hosted tool from
+every request for that agent, on local and Gateway runs and on retries. Hosted
+search runs on OpenAI's servers, so sandbox network settings such as
+`network: "none"` do not turn it off: they limit what commands in the sandbox
+can reach, not what the provider does.
+
 Managed provider failures name the provider and give an actionable diagnostic
 without upstream response bodies. Authentication failures show the HTTP status.
 A provider timeout is reported as a search timeout with its limit when known.
