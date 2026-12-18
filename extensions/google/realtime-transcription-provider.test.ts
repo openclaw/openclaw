@@ -57,7 +57,7 @@ function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fix
 
 const interim = (text: string) => ({ serverContent: { interimInputTranscription: { text } } });
 const final = (text: string) => ({ serverContent: { inputTranscription: { text } } });
-const activity = (voiceActivityType: string) => ({ voiceActivity: { voiceActivityType } });
+const activity = (type: string) => ({ voiceActivity: { type } });
 
 afterEach(() => {
   vi.useRealTimers();
@@ -92,6 +92,14 @@ it("sends relay mu-law as 8 kHz PCM16", () => {
   expect(audio.mimeType).toBe("audio/pcm;rate=8000");
   const pcm = Buffer.from(audio.data, "base64");
   expect([0, 2, 4, 6].map((offset) => pcm.readInt16LE(offset))).toEqual([0, 0, -32124, 32124]);
+});
+
+it("signals speech from the raw Gemini frame before the first partial", () => {
+  const { onSpeechStart, onPartial, onTranscript, receive } = createScenario();
+  receive({ serverContent: {}, voiceActivity: { type: "ACTIVITY_START" } });
+  expect(onSpeechStart).toHaveBeenCalledOnce();
+  expect(onPartial).not.toHaveBeenCalled();
+  expect(onTranscript).not.toHaveBeenCalled();
 });
 
 it("keeps interim speech partial across voice activity changes", () => {
