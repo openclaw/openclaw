@@ -212,6 +212,10 @@ describe("llama.cpp provider plugin", () => {
     selected.params.modelPath = pinnedDefault;
     expect(count()).toBe(7_518_069_290);
     expect(selected.params.modelPath).toBe(pinnedDefault);
+    selected.params.modelPath = pinnedDefault.replace("hf:", "hf://");
+    expect(count()).toBe(7_518_069_290);
+    selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI.replace("hf:", "hf://");
+    expect(count()).toBeUndefined();
     expect(modelCatalog.resolveLlamaCppCatalogArtifact(pinnedDefault)).toBeUndefined();
     selected.params.modelPath = `${DEFAULT_LLAMA_CPP_MODEL_URI}#main`;
     expect(count()).toBeUndefined();
@@ -221,8 +225,14 @@ describe("llama.cpp provider plugin", () => {
     expect(count()).toBeUndefined();
     selected.params.modelPath =
       "hf:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf#e87f176479d0855a907a41277aca2f8ee7a09523";
-    expect(count()).toBe(4_205_751_296);
-    selected.params.modelPath = selected.params.modelPath.replace(/#.*$/u, "");
+    const pinned = selected.params.modelPath;
+    for (const prefix of ["hf:", "hf://", "huggingface:", "huggingface://"]) {
+      const uri = pinned.replace("hf:", prefix);
+      selected.params.modelPath = uri;
+      expect(count()).toBe(4_205_751_296);
+      expect(selected.params.modelPath).toBe(uri);
+    }
+    selected.params.modelPath = pinned.replace(/#.*$/u, "");
     expect(count()).toBeUndefined();
 
     selected.params.modelPath = DEFAULT_LLAMA_CPP_MODEL_URI;

@@ -21,6 +21,7 @@ import * as stateLease from "../../state/openclaw-state-lease.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { WORKTREE_MUTATION_LEASE_SCOPE } from "./capacity-contract.js";
 import * as worktreeRunLease from "./run-lease.js";
 import { ManagedWorktreeService, WorktreeSnapshotError } from "./service.js";
@@ -325,8 +326,7 @@ describe("ManagedWorktreeService diagnostics", () => {
 
     it("attributes admission, body and finalization without completing early", async () => {
       const worktree = await materialize("private-removal");
-      const finalizeEntered = createDeferredCore();
-      const releaseFinalize = createDeferredCore();
+      const finalizeGate = createEnteredGate();
       let callbackResult: unknown;
       const acquire = stateLease.withOpenClawStateLeaseAsync;
       vi.spyOn(stateLease, "withOpenClawStateLeaseAsync").mockImplementation(async (...args) => {
@@ -336,8 +336,7 @@ describe("ManagedWorktreeService diagnostics", () => {
         clock += 1_100;
         const result = await acquire(...args);
         callbackResult = result;
-        finalizeEntered.resolve();
-        await releaseFinalize.promise;
+        await finalizeGate.hold();
         return result;
       });
       vi.spyOn(commandExec, "runCommandWithTimeout")
@@ -368,12 +367,12 @@ describe("ManagedWorktreeService diagnostics", () => {
         return result;
       });
       try {
-        await Promise.race([finalizeEntered.promise, pending]);
+        await Promise.race([finalizeGate.entered, pending]);
         await waitForDiagnosticEventsDrained();
         expect(completed).toBe(false);
         expect(records()).toEqual([]);
         clock += 300;
-        releaseFinalize.resolve();
+        finalizeGate.release();
         const result = await pending;
         expect(result).toBe(callbackResult);
         expect(result.removed).toBe(true);
@@ -394,7 +393,7 @@ describe("ManagedWorktreeService diagnostics", () => {
         expect(records()[0]?.trace).toEqual(trace);
         expect({ subsystem: "agents/worktrees", ...fields }).toEqual(records()[0]!.attributes);
       } finally {
-        releaseFinalize.resolve();
+        finalizeGate.release();
         await Promise.allSettled([pending]);
       }
     });

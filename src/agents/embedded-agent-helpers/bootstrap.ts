@@ -316,9 +316,14 @@ export function buildBootstrapContextFiles(
         ...(includePersonalUser && file.personalUser ? { personalUser: file.personalUser } : {}),
       });
     };
+    const fileBudget =
+      file.name?.toLowerCase() === USER_BOOTSTRAP_FILENAME.toLowerCase()
+        ? Math.min(maxChars, USER_BOOTSTRAP_MAX_CHARS)
+        : maxChars;
+    const fileMaxChars = Math.max(1, Math.min(fileBudget, remainingTotalChars));
     if (file.missing) {
       const missingText = `[MISSING] Expected at: ${pathValue}`;
-      const cappedMissingText = clampToBudget(missingText, remainingTotalChars);
+      const cappedMissingText = clampToBudget(missingText, fileMaxChars);
       if (!cappedMissingText) {
         break;
       }
@@ -331,11 +336,6 @@ export function buildBootstrapContextFiles(
       );
       break;
     }
-    const fileBudget =
-      file.name?.toLowerCase() === USER_BOOTSTRAP_FILENAME.toLowerCase()
-        ? Math.min(maxChars, USER_BOOTSTRAP_MAX_CHARS)
-        : maxChars;
-    const fileMaxChars = Math.max(1, Math.min(fileBudget, remainingTotalChars));
     if (file.personalUser && (file.content ?? "").trimEnd().length > fileMaxChars) {
       opts?.warn?.("Personal USER.md exceeds the bootstrap budget; using shared defaults.");
       continue;
