@@ -292,7 +292,9 @@ it("resumes accepted imports after reconnect without duplicating them and refuse
         throw new Error("Connection closed");
       }
       const state =
-        stopped || String(params.runId).includes("agent:ember:") ? "done" : "needs attention";
+        intent.id === "retry-attempt" || stopped || String(params.runId).includes("agent:ember:")
+          ? "done"
+          : "needs attention";
       return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
     }
     throw new Error(method);
@@ -323,6 +325,14 @@ it("resumes accepted imports after reconnect without duplicating them and refuse
   removed = true;
   await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
   expect(sends).toHaveLength(2);
+  stopped = false;
+  removed = false;
+  intent = { ...intent, id: "retry-attempt" };
+  await invoke();
+  expect(sends.map((send) => send.agentId)).toEqual(["ember", "birch", "birch"]);
+  expect(sends[2]?.idempotencyKey).not.toBe(sends[1]?.idempotencyKey);
+  expect(sessions.size).toBe(3);
+  expect(intent.completed).toEqual(["ember", "birch"]);
   expect(sends.every((send) => send.model === undefined)).toBe(true);
 });
 

@@ -159,24 +159,84 @@ it("retains a switch across handlers and reconciles a lost config receipt only f
   await invoke({ operation: "finish", id });
   expect((await invoke({ operation: "read" })).intent).toBeNull();
   snapshot = initialSnapshot;
-  const next = await invoke({
-    operation: "prepare",
-    baseHash: "revision:before",
-    agentId: "ember",
-  });
+  const retry = (
+    await invoke({
+      operation: "prepare",
+      baseHash: "revision:before",
+      agentId: "ember",
+    })
+  ).intent!;
+  expect(retry.id).not.toBe(id);
+  expect(retry.completed).toEqual(["ember"]);
+  expect(retry.failure).toBeUndefined();
+  expect(retry.hash).toBeUndefined();
   snapshot = {
     ...snapshot,
-    hash: "changed",
-    sourceConfig: {
-      ...config,
-      plugins: { slots: { memory: "knowledge" } },
-      gateway: { auth: { token: "synthetic-changed-secret" } },
+    hash: "switched",
+    sourceConfig: { ...config, plugins: { slots: { memory: "knowledge" } } },
+  };
+  await invoke({ operation: "apply", id: retry.id, hash: "revision:switched" });
+  const planned = await invoke({
+    operation: "plan",
+    id: retry.id,
+    text: "New generated defaults",
+    displayName: "Memory import",
+    sources: ["daily-notes"],
+  });
+  expect(planned.intent?.plan).toEqual({
+    text: "Import original notes",
+    displayName: "Memory import",
+    sources: ["memory-md"],
+  });
+  expect(planned.intent?.completed).toEqual(["ember"]);
+  await invoke({ operation: "failed", id: retry.id, reason: "Stopped" });
+  await invoke({ operation: "finish", id: retry.id });
+  for (const acknowledged of [false, true]) {
+    snapshot = initialSnapshot;
+    const next = await invoke({
+      operation: "prepare",
+      baseHash: "revision:before",
+      agentId: "ember",
+    });
+    snapshot = {
+      ...snapshot,
+      hash: "switched",
+      sourceConfig: { ...config, plugins: { slots: { memory: "knowledge" } } },
+    };
+    if (acknowledged) {
+      await invoke({ operation: "apply", id: next.intent!.id, hash: "revision:switched" });
+    }
+    snapshot = {
+      ...snapshot,
+      hash: "changed",
+      sourceConfig: {
+        ...snapshot.sourceConfig,
+        agents: {
+          entries: { ...config.agents.entries, ember: { workspace: "/workspace/changed" } },
+        },
+        gateway: { auth: { token: "synthetic-changed-secret" } },
+      },
+    };
+    const blocked = await invoke({
+      operation: "apply",
+      id: next.intent!.id,
+      ...(acknowledged ? { hash: "revision:changed" } : {}),
+    });
+    expect(blocked.intent?.failure).toContain("newer settings were left unchanged");
+    expect(blocked.intent?.hash).toBe(acknowledged ? "revision:switched" : undefined);
+    expect(dispatch).not.toHaveBeenCalled();
+    await invoke({ operation: "finish", id: next.intent!.id });
+    expect((await invoke({ operation: "read" })).intent).toBeNull();
+  }
+  snapshot = initialSnapshot;
+  const other = await invoke(
+    {
+      operation: "prepare",
+      baseHash: "revision:before",
+      agentId: "ember",
     },
-  } as typeof snapshot;
-  const blocked = await invoke({ operation: "apply", id: next.intent!.id });
-  expect(blocked.intent?.failure).toContain("newer settings were left unchanged");
-  expect(blocked.intent?.hash).toBeUndefined();
-  expect(dispatch).not.toHaveBeenCalled();
-  await invoke({ operation: "finish", id: next.intent!.id });
-  expect((await invoke({ operation: "read" })).intent).toBeNull();
+    "requester-b",
+  );
+  expect(other.intent?.completed).toEqual([]);
+  expect(other.intent?.plan).toBeUndefined();
 });

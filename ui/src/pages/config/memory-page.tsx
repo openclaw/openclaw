@@ -757,15 +757,25 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       if (!reason) {
         try {
           await application.plugins.refresh();
-          await runControlUiPluginAction({
-            runtime: application.plugins,
-            id: "knowledge/import-memory",
-            placement: "memory",
-            agentId: id,
-            sessionKey: application.gateway.snapshot.sessionKey,
-            signal: operation.signal,
-            isCurrent: current,
-          });
+          const available = application.plugins
+            .registrations("actions")
+            .some(
+              (entry) =>
+                entry.key === "knowledge/import-memory" && entry.value.placement === "memory",
+            );
+          if (!available) {
+            reason = t("memoryPage.upgrade.incomplete");
+          } else {
+            await runControlUiPluginAction({
+              runtime: application.plugins,
+              id: "knowledge/import-memory",
+              placement: "memory",
+              agentId: id,
+              sessionKey: application.gateway.snapshot.sessionKey,
+              signal: operation.signal,
+              isCurrent: current,
+            });
+          }
         } catch (error) {
           if (!current()) {
             return;

@@ -112,14 +112,26 @@ export function registerKnowledgeImportGateway(api: OpenClawPluginApi) {
             target.plugins ??= {};
             target.plugins.slots ??= {};
             target.plugins.slots.memory = "knowledge";
+            const targetHash = fingerprint(target);
+            const previous =
+              intent?.requester === requester &&
+              intent.failure &&
+              intent.plan &&
+              intent.target === targetHash &&
+              intent.completed.length < agents.length &&
+              intent.agents.length === agents.length &&
+              intent.agents.every((id, index) => id === agents[index])
+                ? intent
+                : undefined;
             intent = {
               id: randomUUID(),
               requester,
               agentId: params.agentId,
               agents,
-              completed: [],
+              completed: previous?.completed ?? [],
+              ...(previous?.plan ? { plan: previous.plan } : {}),
               baseHash: hash,
-              target: fingerprint(target),
+              target: targetHash,
               restore: memory ?? null,
             };
           }
@@ -141,13 +153,12 @@ export function registerKnowledgeImportGateway(api: OpenClawPluginApi) {
               snapshot.valid &&
               hash &&
               snapshot.sourceConfig.plugins?.slots?.memory === "knowledge" &&
-              (intent.hash ||
-                params.hash === hash ||
+              (intent.hash === hash ||
+                (!intent.hash && params.hash === hash) ||
                 fingerprint(snapshot.sourceConfig) === intent.target)
             ) {
               intent = { ...intent, hash: intent.hash ?? hash };
             } else if (!intent.hash && hash === intent.baseHash && !params.reason) {
-              authority.assertCurrent();
               respond(true, { intent: publicIntent(intent) });
               return;
             } else {

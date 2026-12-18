@@ -247,7 +247,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
   await waitText(element, "Switch to Knowledge", false);
 });
 
-it.each(["complete", "config-changed", "session-reset"] as const)(
+it.each(["complete", "config-changed", "session-reset", "action-missing"] as const)(
   "settles recovered switches on a new Memory page without overwriting newer settings (%s)",
   async (outcome) => {
     const pending = {
@@ -298,6 +298,9 @@ it.each(["complete", "config-changed", "session-reset"] as const)(
                   },
           };
         }
+        if (method === "config.patch" && outcome === "action-missing") {
+          return { hash: "restored" };
+        }
         if (method === "config.patch" && outcome === "session-reset") {
           throw new GatewayRequestError({
             code: "INVALID_REQUEST",
@@ -316,14 +319,17 @@ it.each(["complete", "config-changed", "session-reset"] as const)(
     const signal = new AbortController().signal;
     Object.assign(page.context.plugins, {
       refresh: async () => {},
-      registrations: () => [
-        {
-          key: "knowledge/import-memory",
-          signal,
-          host: createInertViewHost(signal),
-          value: { placement: "memory", run },
-        },
-      ],
+      registrations: () =>
+        outcome === "action-missing"
+          ? []
+          : [
+              {
+                key: "knowledge/import-memory",
+                signal,
+                host: createInertViewHost(signal),
+                value: { placement: "memory", run },
+              },
+            ],
     });
     onTestFinished(() => page.element.remove());
     mountMemoryPage(page.element);
@@ -337,11 +343,14 @@ it.each(["complete", "config-changed", "session-reset"] as const)(
     } else if (outcome === "config-changed") {
       await waitText(page.element, "newer settings were left unchanged");
       expect(run).not.toHaveBeenCalled();
+    } else if (outcome === "action-missing") {
+      await waitText(page.element, "Memory Core is back on");
+      expect(run).not.toHaveBeenCalled();
     }
     await waitForSolid(() => expect(operations).toContain("finish"));
     await waitText(page.element, "Switching to Knowledge", false);
     expect(calls.filter((method) => method === "config.patch")).toHaveLength(
-      outcome === "session-reset" ? 1 : 0,
+      outcome === "session-reset" || outcome === "action-missing" ? 1 : 0,
     );
     expect(page.context.navigate).not.toHaveBeenCalled();
   },
