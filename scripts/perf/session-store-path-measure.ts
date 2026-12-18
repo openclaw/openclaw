@@ -10,7 +10,7 @@ import {
   getSystemEventStorePath,
   publishSystemEventStoreResolver,
 } from "../../src/infra/system-event-ownership.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -61,11 +61,7 @@ try {
       const wallMs = performance.now() - start;
       const used = process.cpuUsage(cpu);
       globalThis.gc();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 4096);
       run(iterations);
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
       const allocatedBytes = sumSampledHeapBytes(profile.head);
