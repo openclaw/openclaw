@@ -3,11 +3,13 @@ import type { ContextEngine } from "../../../context-engine/types.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import type { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import type { AgentSession } from "../../sessions/index.js";
+import type { TranscriptPolicy } from "../../transcript-policy.types.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export type EmbeddedAttemptSessionPreparationInput = {
   attempt: EmbeddedRunAttemptParams;
+  transcriptPolicy: TranscriptPolicy;
   activeContextEngine?: ContextEngine;
   agentDir: string;
   assertCurrent: () => void;

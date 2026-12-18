@@ -114,6 +114,18 @@ require("node:fs").cpSync(${JSON.stringify(modules)}, "node_modules", {recursive
     expect(readFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), "utf8")).toBe(
       "lockfileVersion: '6.0'\n",
     );
+
+    // Another checkout flips the selection back; the same dependency set must reuse the
+    // published install instead of creating and installing another full copy.
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    writeFileSync(pnpm, `#!${process.execPath}\nprocess.exit(1);\n`);
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(git("config", "--get", "openclaw.pr.toolingRoot")).toBe(replacement);
+    expect(
+      git("worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.includes("shared-pr-tooling-")),
+    ).toEqual([`worktree ${replacement}`]);
   },
 );
 
