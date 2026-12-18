@@ -42,6 +42,7 @@ const museDefault = /** @type {const} */ ({
 // order, even when their generated imports sort differently.
 const profileSources = /** @type {const} */ ([
   ["GPT5", "src/agents/model-profiles/gpt-5.yml"],
+  ["SMALL", "src/agents/model-profiles/small.yml"],
   [
     "OPENAI_GPT5",
     "extensions/openai/model-profiles/gpt-5.yml",
@@ -702,7 +703,12 @@ const profileSources = /** @type {const} */ ([
   [
     "QWEN_TOKEN_PLAN_QWEN_4_MAX",
     "extensions/qwen/model-profiles/token-plan-qwen-4-max.yml",
-    { selector: { canonicalModelId: "qwen4-max" } },
+    {
+      provider: "qwen-token-plan",
+      canonicalModelId: "qwen4-max",
+      defaultThinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "QWEN_TOKEN_PLAN_THINKING_ONLY",
@@ -1210,6 +1216,22 @@ function checkHostChatSource(profile, exportStem) {
         },
       },
     };
+  } else if (exportStem === "SMALL") {
+    const embeddedDefaults = profile.spec["openclaw.ai"]?.embedded?.chat?.defaults;
+    if (
+      !isDeepStrictEqual(profile.appliesTo, { runtimes: ["embedded"], tasks: ["chat"] }) ||
+      !isDeepStrictEqual(embeddedDefaults?.tools, { catalog: "compact" }) ||
+      !embeddedDefaults?.workspaceContext
+    ) {
+      throw new Error("Invalid embedded context defaults for openclaw/small");
+    }
+    chat = {
+      prompt: {
+        sectionReplacements: {
+          execution_bias: { text: prompt?.sectionReplacements?.execution_bias?.text },
+        },
+      },
+    };
   } else if (exportStem === "OPENAI" || exportStem === "OPENAI_GPT5") {
     chat = {
       defaults: {
@@ -1419,9 +1441,9 @@ export async function generateModelProfileModules(sources = profileSources) {
         `export ${declaration}`,
       ].join("\n"),
     );
-    // The shared GPT-5 prompt class is bound by the host. Only the full inventory
-    // can replace the plugin table. Plugin-only defaults have already returned.
-    if (sources === profileSources && exportStem !== "GPT5") {
+    // Host resources have no plugin binding. Only the full inventory can replace
+    // the plugin table. Plugin-only defaults have already returned.
+    if (sources === profileSources && exportStem !== "GPT5" && exportStem !== "SMALL") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
       pluginProfiles.push({ target: hostTarget, declaration });
       for (const selector of pluginSelectors(binding, source)) {

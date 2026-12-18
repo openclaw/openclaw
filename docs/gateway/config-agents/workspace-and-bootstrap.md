@@ -23,9 +23,18 @@ An explicit `agents.defaults.workspace` value takes precedence over `OPENCLAW_WO
 
 ## `agents.defaults.workspaceFileMode`
 
-Plugins can still read this setting and the per-agent override
-`agents.entries.<agentId>.workspaceFileMode`. Bundled memory ignores both.
-New session imports are private (`0600`). Existing files keep their permissions.
+Optional octal string: `"0600"`, `"0620"`, `"0640"`, or `"0660"`. Per-agent override:
+`agents.entries.<agentId>.workspaceFileMode`.
+
+The bundled Dreaming writer is removed after stable `2026.12.15` and beta
+`2026.12.18-beta.1`. Those versions and earlier releases still include it. After
+the removal, this setting is retained for compatibility. See
+[Dreaming release applicability and guides](/concepts/memory#existing-dreaming-data).
+
+Plugins can still read this setting and the per-agent override. After the removal,
+bundled memory ignores both. New files under `memory/session-backfill/` are private (`0600`), even if
+this setting is `"0660"`. Doctor reports the change without removing the setting
+or changing permissions on existing files.
 
 ## `agents.defaults.cwd`
 

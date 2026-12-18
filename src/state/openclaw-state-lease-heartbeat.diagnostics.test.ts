@@ -37,7 +37,17 @@ vi.mock("../infra/sqlite-busy-timeout.js", async (importOriginal) => ({
 }));
 // mock-isolation: Request classification injects storage outcomes; native heartbeat tests own SQLite.
 vi.mock("../infra/sqlite-transaction.js", () => ({
-  runSqliteImmediateTransactionSync: (_db: unknown, run: () => unknown) => run(),
+  runSqliteImmediateTransactionSync: (
+    _db: unknown,
+    run: () => unknown,
+    options: { logger: { warn: (message: string, meta: Record<string, unknown>) => void } },
+  ) => {
+    try {
+      return run();
+    } finally {
+      options.logger.warn("slow SQLite transaction hold", { elapsedMs: 1_500 });
+    }
+  },
   runSqliteDeferredTransactionSync: (_db: unknown, run: () => unknown) => run(),
   runSqliteReadSnapshotSync: (_db: unknown, run: () => unknown) => run(),
   retainSqliteWriteAdmissionService: () => () => {},
@@ -117,6 +127,7 @@ it.each([
       state.expiresAt,
       BigInt(acquiredAt + 60_000),
     );
+    const slowHolds: Record<string, unknown>[] = [];
     const ready = createDeferredCore();
     const result = createDeferredCore<Extract<LeaseHeartbeatReply, { id: number }>>();
     const lossReceived = createDeferredCore<unknown>();
@@ -128,6 +139,8 @@ it.each([
           ready.resolve();
         } else if ("port" in message) {
           track(message.port);
+        } else if ("slowHold" in message) {
+          slowHolds.push(message.slowHold);
         } else if ("id" in message) {
           result.resolve(message);
         }
@@ -150,6 +163,10 @@ it.each([
     host.postMessage({ id: 1, operation }, []);
     const reply = await result.promise;
     assert(!reply.ok, "Expected a classified lease failure");
+    const phases = operation === "renew" ? ["activation", "explicit-renew"] : ["activation"];
+    expect(slowHolds).toEqual(
+      phases.map((leaseHeartbeatPhase) => ({ elapsedMs: 1_500, leaseHeartbeatPhase })),
+    );
     expect(reply.payload?.nodes[reply.payload.root]).toMatchObject({
       code: throws ? "OPENCLAW_STATE_LEASE_STORAGE_FAILED" : "OPENCLAW_STATE_LEASE_LOST",
     });

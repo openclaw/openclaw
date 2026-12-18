@@ -259,7 +259,9 @@ Ordinary session tools return completed actions and server refusals on `2026-07-
 For an `initialize` handshake, HTTP 429 responses are
 retried up to twice within the existing connection timeout. OpenClaw waits for
 `Retry-After` (seconds or an HTTP date), or one then two seconds if the header is
-missing or invalid. Tool calls are not replayed. If a rejected initialization
+missing or invalid. The bundled runtime honors a valid `Retry-After` even if the connection times out during the wait. It delays new handshakes for the same
+workspace, agent, requester and server configuration, even across runs.
+Tool calls are not replayed. If a rejected initialization
 already allocated a session, OpenClaw disposes that session through its normal
 failure handling.
 
