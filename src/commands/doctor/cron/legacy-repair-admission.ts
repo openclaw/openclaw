@@ -5,7 +5,6 @@ import type { EngineConnection } from "../../../infra/sql-connection.js";
 import { captureOpenClawStateReadContext } from "../../../state/openclaw-state-worker-context.js";
 import { inspectCronOwnerRowsForDoctor } from "./store-inventory.js";
 
-/** Backup and commit must validate the same inspected rows under the captured source owner. */
 export function captureLegacyCronRepairAdmission(state: {
   storePath: string;
   ownerRows: ReturnType<typeof inspectCronOwnerRowsForDoctor>;

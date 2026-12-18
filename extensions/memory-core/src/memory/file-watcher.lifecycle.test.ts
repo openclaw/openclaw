@@ -446,7 +446,6 @@ describe("Memory observation lifecycle", () => {
         expect(calls(healthy.onUnavailable, shared.close)).toEqual([0, 0]);
       }
 
-      // Cleanup may enter the owner again; that must not restart ordinary observation.
       const recovered = notification === "unavailable" ? createdWhen() : undefined;
       await vi.advanceTimersByTimeAsync(20_000);
       await recovered;
@@ -787,7 +786,6 @@ describe("Memory observation lifecycle", () => {
     expect(onDirty).toHaveBeenCalledTimes(MEMORY_WATCH_MAX_PATHS + 1);
     await vi.advanceTimersByTimeAsync(0);
     expect(onChange).toHaveBeenCalledOnce();
-    // The emptied queue still owns a follow-up invalidation, followed by the reentrant event.
     expect(onDirty).toHaveBeenCalledTimes(MEMORY_WATCH_MAX_PATHS + 3);
     release.resolve();
     await vi.advanceTimersByTimeAsync(1);
@@ -824,7 +822,6 @@ describe("Memory observation lifecycle", () => {
     vi.stubEnv("CHOKIDAR_USEPOLLING", "true");
     const planning = vi.spyOn(MemoryWatchPolicy.prototype, "observations");
     await start();
-    // Keep admission real, then reuse its unchanged plan to isolate retry timing.
     const groups = await planning.mock.results[0]!.value;
     planning.mockResolvedValue(groups);
     const fail = () =>

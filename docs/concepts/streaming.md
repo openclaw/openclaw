@@ -119,6 +119,11 @@ If a successfully settled tool batch intentionally ends the turn, any unphased
 narration remains the reply. OpenClaw does not replace that narration with a
 missing-answer error or require another model response.
 
+Pausing to wait for a child is different: earlier tool narration stays in the
+transcript. Channels that do not show commentary, including Signal, do not
+send those lines as final replies. An explicit waiting acknowledgment and the
+eventual answer can still be delivered.
+
 Explicit provider phases still apply: OpenAI Responses `phase` and Harmony
 commentary/final channels distinguish narration from final answers. Reasoning
 visibility settings and private-tag filtering also continue to apply; preserving

@@ -156,7 +156,6 @@ fs.promises.cp = async (...args) => {
             const recoveryRoot = addedCaptures[0]!;
             expect(recoveryRoot).toBe(copied.destination);
             expect(fs.existsSync(recoveryRoot)).toBe(true);
-            // Native async removal can finish before a queued microtask; observe blocking work instead.
             using synchronousRemovals = vi.spyOn(fs, "rmSync");
             await recovery.dispose();
             expect(

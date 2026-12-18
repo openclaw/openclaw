@@ -7,7 +7,6 @@ import type {
 } from "openclaw/plugin-sdk/file-access-runtime";
 import { vi } from "vitest";
 
-/** Controlled library boundary; no directory discovery or event transport emulation. */
 export function createMemoryObservationHarness() {
   const observations: Array<{
     root: ObservationRoot;

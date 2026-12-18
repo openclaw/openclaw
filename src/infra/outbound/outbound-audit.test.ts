@@ -211,7 +211,6 @@ describe("outbound audit projection", () => {
       "agent:main:whatsapp:default:direct:+15551234567",
       "direct",
     ],
-    // Inherited object keys must not be interpreted as target-kind rules.
     ["slack", "constructor:123", "agent:main:slack:default:direct:constructor:123", "direct"],
     [
       "matrix",

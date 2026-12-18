@@ -15,8 +15,7 @@ provenance, dashboards, and machine-readable digests.
 In native mode, generated link labels display page titles literally, including
 Markdown markers, HTML-like text, and entity names such as `&amp;`.
 
-It does not replace the active memory plugin. Recall, promotion, indexing, and
-dreaming stay owned by the configured memory plugin (`memory-core`, Honcho,
+It does not replace the active memory plugin. Recall and indexing stay owned by the configured memory plugin (`memory-core`, Honcho,
 and others). `memory-wiki` sits beside it and compiles
 knowledge into a maintained wiki layer.
 
@@ -31,7 +30,7 @@ it to use the runtime integration. See [Apply changes and inspect](/plugins/mana
 
 | Layer                | Owns                                                                              |
 | -------------------- | --------------------------------------------------------------------------------- |
-| Active memory plugin | Recall, semantic search, promotion, dreaming, memory runtime                      |
+| Active memory plugin | Recall, semantic search, memory runtime                                           |
 | `memory-wiki`        | Compiled wiki pages, provenance-rich syntheses, dashboards, wiki search/get/apply |
 
 Practical rule:
@@ -80,7 +79,7 @@ Bridge mode can index, per `bridge.*` config toggle:
 
 - exported memory artifacts (`indexMemoryRoot`)
 - daily notes (`indexDailyNotes`)
-- dream reports (`indexDreamReports`)
+- historical dream reports (`indexDreamReports`)
 - memory event logs (`followMemoryEvents`)
 
 When bridge mode is active and `bridge.readMemoryArtifacts` is enabled,
@@ -291,6 +290,22 @@ When `render.createDashboards` is enabled, compile maintains dashboards under
 | `reports/provenance-coverage.md`    | evidence class coverage                            |
 | `reports/privacy-review.md`         | non-public privacy tiers needing review before use |
 
+To rebuild a missing dashboard, run `openclaw wiki compile` with
+`render.createDashboards` enabled. This recreates generated content, not notes
+or metadata from the deleted file.
+
+On these reports, compile sets `pageType`, `id`, and `title`. It keeps a nonblank
+string `status` or uses `active`, and sets `updatedAt` when it rewrites the file.
+In ordinary YAML frontmatter with string keys at the top level, compile keeps
+the fields you add, their order, comments, and numeric spellings such as `007`
+and `1.10`. Compile can still normalize spacing and rewrite a report whose
+generated content hasn't changed.
+
+If a valid mapping contains an anchor, an alias, an explicit YAML tag, or a
+non-string top-level key, compile writes the block from its parsed values
+instead. Comments and numeric spellings can be lost, and large numeric IDs can
+be rounded. Quote IDs that must keep every digit.
+
 ## Search and retrieval
 
 Two search backends:
@@ -352,14 +367,14 @@ plugin supports corpus selection.
 
 ## Browsing the wiki in the Control UI
 
-With Knowledge selected as the memory engine, open **Memory → Dreams → Memory wiki**.
+With Knowledge selected as the memory engine, open **Agents → Memory → Memory wiki**.
 Select **Browse Knowledge** or enter a keyword in **Search Knowledge records**.
 Both actions open the [Knowledge reader](/plugins/knowledge/control-ui) for
 the selected agent under your existing access. You do not need to import the
 records, compile the wiki, or change `search.corpus`.
 
 The [Control UI](/web/control-ui) can browse the compiled wiki directly: open
-the Memory page, then **Dreams → Diary → Memory Wiki**. The tab clusters
+the agent’s **Memory** tab, then **Memory wiki**. The tab clusters
 synthesis, entity, and concept pages — plus source and report pages that
 carry claims, open questions, or contradictions — with per-page counts and a
 full-vault page breakdown, and opens full page content inline. Raw sources
@@ -646,7 +661,7 @@ or keep an Obsidian-operated wiki in global scope.
 
 <Steps>
 <Step title="Keep the active memory plugin for recall">
-Recall, promotion, and dreaming stay owned by the configured memory backend.
+Recall and search stay owned by the configured memory backend.
 </Step>
 <Step title="Enable memory-wiki">
 Start with `isolated` mode unless you explicitly want bridge mode.

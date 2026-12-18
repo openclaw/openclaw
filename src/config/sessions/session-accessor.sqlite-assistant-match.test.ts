@@ -17,7 +17,6 @@ describe("persisted assistant transcript matching", () => {
 
   beforeAll(() => {
     db = openNodeSqliteDatabase(":memory:");
-    // Identity ownership covers valid keyed events; malformed rows remain readable by scans.
     db.exec(`CREATE TABLE transcript_events (
       session_id TEXT NOT NULL, seq INTEGER NOT NULL, event_json TEXT, event_zstd BLOB,
       event_utf8_bytes INTEGER, navigation_json TEXT,

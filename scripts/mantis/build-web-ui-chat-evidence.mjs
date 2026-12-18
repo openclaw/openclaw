@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Builds a Mantis evidence manifest from Control UI web chat proof artifacts.
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -128,8 +127,6 @@ export function writeWebUiChatEvidence(rawArgs = process.argv.slice(2)) {
     throw new Error("Evidence already exists in --output-dir; use a fresh invocation directory.");
   }
   const status = normalizeStatus(args.status);
-  // The workflow owns this fresh invocation root. Keep every attempt, including
-  // incomplete retries; never pick a newest capture from a shared history root.
   const captures = readdirSync(outputDir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory() && entry.name.startsWith("mantis-chat-proof-"))
     .map((entry) => entry.name)

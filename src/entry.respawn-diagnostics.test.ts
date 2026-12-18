@@ -8,9 +8,18 @@ const boundary = vi.hoisted(() => ({
   spawnTitle: undefined as string | undefined,
   admissionContext: undefined as string | undefined,
   writer: undefined as ((message: string, error?: unknown) => void | Promise<void>) | undefined,
+  forwarded: false,
+  forwardRoot: undefined as string | undefined,
 }));
 
 vi.mock("./infra/is-main.js", () => ({ isMainModule: () => true }));
+// mock-isolation: The real forwarder reads this checkout's own launcher marker.
+vi.mock("../release-launcher-forward.mjs", () => ({
+  forwardToReleaseLauncher: async (root: URL) => {
+    boundary.forwardRoot = root.href;
+    return boundary.forwarded;
+  },
+}));
 vi.mock("./infra/openclaw-exec-env.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./infra/openclaw-exec-env.js")>()),
   ensureOpenClawExecMarkerOnProcess: vi.fn(),
@@ -77,6 +86,8 @@ beforeEach(() => {
   boundary.writer = undefined;
   boundary.spawnTitle = undefined;
   boundary.admissionContext = undefined;
+  boundary.forwarded = false;
+  boundary.forwardRoot = undefined;
   process.title = "doctor-launcher-fixture";
   process.argv = [process.execPath, "/fixture/openclaw/dist/entry.js", "doctor", "--fix"];
 });
@@ -124,6 +135,21 @@ it.each([
     expect(stderr).toHaveBeenCalledWith(expect.stringContaining("startup failed"));
   },
 );
+
+it("hands a converted checkout's entry to its release launcher before any startup work", async () => {
+  boundary.mode = "compile-cache";
+  boundary.trace = true;
+  boundary.runtimeSupported = false;
+  boundary.forwarded = true;
+  process.argv = [process.execPath, "/fixture/openclaw/dist/entry.js", "gateway", "run"];
+
+  await import("./entry.js");
+
+  expect(boundary.forwardRoot).toBe(new URL("../", import.meta.url).href);
+  expect(boundary.events).toEqual([]);
+  const compileCache = await import("./entry.compile-cache.js");
+  expect(compileCache.enableOpenClawCompileCache).not.toHaveBeenCalled();
+});
 
 it("names the final executing CLI after startup respawn decisions", async () => {
   boundary.mode = "none";

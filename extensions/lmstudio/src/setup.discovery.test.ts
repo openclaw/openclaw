@@ -18,7 +18,6 @@ it.each([
   ["non-object rows", JSON.stringify({ models: [null, 42] })],
   ["unusable model keys", JSON.stringify({ models: [{}, { type: "llm", key: 5 }] })],
 ])("setup identifies a server returning %s instead of an LM Studio list", async (_name, body) => {
-  // Discovery and setup are real; only the server's HTTP response is fixed.
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response(body)),
@@ -54,7 +53,10 @@ it.each([
   ["OpenAI list", JSON.stringify({ data: [] }), 200, false],
   ["non-object rows", JSON.stringify({ models: [null] }), 200, false],
   ["empty LM Studio list", JSON.stringify({ models: [] }), 200, true],
+  ["missing native model endpoint", "Not Found", 404, false],
   ["authentication required", "Unauthorized", 401, true],
+  ["access forbidden", "Forbidden", 403, true],
+  ["temporarily unavailable", "Service Unavailable", 503, true],
 ])("guided availability handles %s", async (_name, body, status, available) => {
   vi.stubGlobal(
     "fetch",

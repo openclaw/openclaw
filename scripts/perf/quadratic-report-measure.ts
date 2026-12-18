@@ -1,12 +1,3 @@
-/**
- * Whole-owner report benchmark; synthetic state, no provider calls or Gateway.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/quadratic-report-measure.ts \
- *   --case prompt --mode timing --iterations 2000
- * Use --case plugins for 40 decision providers; prompt uses 400 tools from 40 plugins.
- * Repeat alternating revisions, then use --mode allocation for a separate sampled pass.
- * --owner /absolute/path/to/owner.ts selects an alternate owner module (same export contract).
- * Allocation sampling includes collected objects. Sampled CPU/GC are context only.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -182,7 +173,6 @@ try {
       memoryAfter,
       hostLoadBefore,
       hostLoadAfter,
-      // Host generation IDs and the isolated workspace path vary between processes.
       outputDigest: createHash("sha256")
         .update(
           JSON.stringify(output, (key, value: unknown) =>

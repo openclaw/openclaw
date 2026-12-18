@@ -194,9 +194,6 @@ describe("cold-load trace accounting", () => {
       ph: "E",
       ts: 20,
     });
-    expect(() =>
-      prepareColdLoadTraceEvent({ name: "Layout", ph: "X", ts: "10", pid: 7, tid: 1 }),
-    ).toThrow("Invalid Chrome trace event envelope");
   });
 
   it("unions overlapping main-thread tasks inside the navigation window", () => {

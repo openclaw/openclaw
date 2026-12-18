@@ -99,8 +99,6 @@ function call(response: ServerResponse, args: Record<string, unknown>) {
   ]);
 }
 
-// The fixture replaces only model HTTP responses. Tool assembly, caller authority,
-// the delegated proposal, human decision, and persistent config writer are real.
 it(
   "enforces delegated administration grants through the Gateway and agent runner",
   {
@@ -260,7 +258,7 @@ it(
                       reasoning: false,
                       input: ["text"],
                       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-                      contextWindow: 32000,
+                      contextWindow: 128_000,
                       maxTokens: 1000,
                     },
                   ],
@@ -329,10 +327,26 @@ it(
             logging: "info",
           },
           {
-            name: "explicit off overrides full",
+            name: "explicit full supplies consent despite configured off",
             agent: "off",
             execAvailable: true,
             permissionMode: "full",
+            operation: { path: "logging.level", value: "warn" },
+            logging: "warn",
+          },
+          {
+            name: "exact command uses explicit full consent during helper outage",
+            agent: "off",
+            execAvailable: true,
+            permissionMode: "full",
+            exactConfig: true,
+            operation: { path: "logging.level", value: "info" },
+            logging: "info",
+          },
+          {
+            name: "configured off requires approval without explicit full consent",
+            agent: "off",
+            execAvailable: true,
             operation: { path: "logging.level", value: "warn" },
             approval: "deny",
             logging: "info",
@@ -349,7 +363,6 @@ it(
             name: "exact command preserves explicit off during helper outage",
             agent: "off",
             execAvailable: true,
-            permissionMode: "full",
             exactConfig: true,
             operation: { path: "logging.level", value: "warn" },
             approval: "deny",

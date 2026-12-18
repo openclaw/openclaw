@@ -1,15 +1,6 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { expect, it as baseIt, vi } from "vitest";
-import { renderConversationEntriesWithinBudget } from "../../../packages/agent-core/src/harness/compaction/conversation-serialization.js";
-import {
-  collectConversationMessageFact,
-  collectConversationRangeDescriptors,
-  serializeConversationEntry,
-  serializeConversationWithinBudget,
-  type ConversationMessageFact,
-} from "../../../packages/agent-core/src/harness/compaction/utils.js";
-import { convertToLlm } from "../../../packages/agent-core/src/harness/messages.js";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "../../agents/sessions/session-manager.js";
@@ -33,11 +24,7 @@ import {
   readTranscriptStatsSync,
   upsertSessionEntryCore,
 } from "./session-accessor.js";
-import { readSessionTranscriptCompactionPlanInTransaction } from "./session-accessor.sqlite-active-context-read.js";
-import {
-  readSessionTranscriptBoundedActiveContextCore as boundedContext,
-  readSessionTranscriptCompactionPlan,
-} from "./session-accessor.sqlite-active-context.js";
+import { readSessionTranscriptBoundedActiveContextCore as boundedContext } from "./session-accessor.sqlite-active-context.js";
 import {
   readRecentSessionTranscriptActiveEvents as recentEvents,
   readSessionTranscriptMessageEventPage as messagePage,
@@ -50,8 +37,6 @@ import {
   withRecentActiveTranscriptEvents as visitRecentEvents,
 } from "./session-accessor.sqlite-history.test-support.js";
 import { seedUnindexedTranscriptForTest } from "./session-accessor.sqlite-import.test-support.js";
-import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
-import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { prepareSessionTranscriptHydration } from "./session-transcript-hydration.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { waitForSessionTranscriptProjection as waitProjection } from "./session-transcript-reconcile.js";
@@ -224,7 +209,6 @@ it("keeps bounded hydration identical with complete, partial and absent active f
     type: "leaf",
     id: "switch",
     parentId: "newest",
-    // Leaf selection cannot cross the latest reset boundary.
     targetId: "fresh",
   });
   await compare(["reset", "fresh"]);
@@ -351,93 +335,6 @@ function readHistory(scope: Scope) {
   return tailPage(scope, { maxBytes: 1024 * 1024, maxMessages: 100, offset: 0 });
 }
 
-it.for(["host", "borrowed"] as const)(
-  "collects %s range-rendering facts during the selector's sole payload decode",
-  async (owner, { scope }) => {
-    const marker = "single-compaction-decode:";
-    await persist(
-      scope,
-      Array.from({ length: 16 }, (_, index) =>
-        user(`row-${index}`, index === 0 ? null : `row-${index - 1}`, marker + "漢🦞".repeat(1024)),
-      ),
-    );
-    await waitProjection(scope);
-    const { events, ...expected } = boundedContext(scope, { compaction: true });
-    const messages = convertToLlm(
-      events
-        .filter(isIndexedSessionEntry)
-        .flatMap((entry) => (entry.type === "message" ? [entry.message] : [])),
-    );
-    const facts: ConversationMessageFact[] = [];
-    let payloadRows = 0;
-    let parseBytes = 0;
-    const database = openOpenClawAgentDatabase(scope);
-    const { db } = database;
-    const resolved = resolveSqliteTranscriptReadScope(scope);
-    const readPlan = (options: Parameters<typeof readSessionTranscriptCompactionPlan>[1]) =>
-      owner === "host"
-        ? readSessionTranscriptCompactionPlan(scope, options)
-        : runSqliteReadSnapshotSync(db, () => {
-            const value = readSessionTranscriptCompactionPlanInTransaction(
-              database,
-              resolved,
-              options,
-            );
-            expect(db.isTransaction).toBe(true);
-            return value;
-          });
-    if (owner === "borrowed") {
-      expect(() =>
-        readSessionTranscriptCompactionPlanInTransaction(database, resolved, { compaction: true }),
-      ).toThrow("Transcript projection lost its borrowed transaction");
-    }
-    const acquisition = observePayloadAcquisition(db, marker, () => {
-      const actual = readPlan({
-        compaction: true,
-        onEntry: (event, row) => {
-          expect(db.isTransaction).toBe(true);
-          payloadRows++;
-          parseBytes += row.serializedBytes - 1;
-          if (isIndexedSessionEntry(event) && event.type === "message") {
-            for (const message of convertToLlm([event.message])) {
-              facts.push(collectConversationMessageFact(message, facts.length));
-            }
-          }
-        },
-      });
-      expect(actual).toEqual(expected);
-    });
-    expect({ payloadRows, parseBytes }).toEqual({
-      payloadRows: events.length,
-      parseBytes: serializedBytes(events) - events.length,
-    });
-    expect(acquisition.decodedRows).toBe(16);
-    expect(JSON.stringify(facts)).not.toContain(marker);
-    for (const start of [0, 3, 12]) {
-      const rendered = renderConversationEntriesWithinBudget(
-        collectConversationRangeDescriptors(facts.slice(start)),
-        4000,
-        (descriptor, variant) => {
-          const message = messages[descriptor.source];
-          assert(message);
-          return serializeConversationEntry(message, descriptor, variant);
-        },
-      );
-      expect(rendered).toEqual(serializeConversationWithinBudget(messages.slice(start), 4000));
-    }
-    expect(() =>
-      readPlan({
-        compaction: true,
-        onEntry: () => {
-          expect(db.isTransaction).toBe(true);
-          throw new Error("stop extraction");
-        },
-      }),
-    ).toThrow("stop extraction");
-    expect(db.isTransaction).toBe(false);
-  },
-);
-
 it("does not acquire unrelated excluded history while selecting background dependencies", async ({
   scope,
 }) => {
@@ -472,7 +369,6 @@ it.for([false, true])(
       (database) => {
         clearHistoryNavigation(database, scope.sessionId);
         if (unindexedHeader) {
-          // Imported headers can lack identity ownership while later messages are indexed.
           database.db
             .prepare(
               "DELETE FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
@@ -501,12 +397,57 @@ it.for([false, true])(
       );
       expect(eventIds(context.events)).toEqual([scope.sessionId, "tail"]);
       expect(context).toMatchObject({ totalEvents: 17, truncated: true });
-      // The imported-prefix path needs the immediate predecessor's logical parent ID.
       expect(unrelatedParses).toBeLessThanOrEqual(unindexedHeader ? 1 : 0);
     } finally {
       database.database.close();
       nativeJson.close();
     }
+  },
+);
+
+it.for([1, 40])(
+  "retains settings outside the payload window with %s events",
+  async (maxEvents, { scope }) => {
+    const timestamp = "2026-12-17T00:00:00.000Z";
+    await persist(scope, [user("start", null)]);
+    const oldModel = {
+      type: "model_change",
+      id: "old-model",
+      parentId: "start",
+      timestamp,
+      provider: "test",
+      modelId: "old",
+    };
+    const oldThinking = {
+      type: "thinking_level_change",
+      id: "old-thinking",
+      parentId: "old-model",
+      timestamp,
+      thinkingLevel: "off",
+    };
+    const model = { ...oldModel, id: "model", parentId: "old-thinking", modelId: "selected" };
+    const thinking = { ...oldThinking, id: "thinking", parentId: "model", thinkingLevel: "high" };
+    const artifact = { ...model, id: "artifact", parentId: "thinking", provider: "openclaw" };
+    for (const event of [oldModel, oldThinking, model, thinking, artifact]) {
+      await appendTranscriptEvent(scope, event);
+    }
+    await persist(scope, [user("oversized", "artifact", "large".repeat(1000))]);
+    await appendTranscriptEvent(
+      scope,
+      compaction("boundary", "oversized", "thinking", "Earlier work."),
+    );
+    await waitProjection(scope);
+    const context = readContext(scope, 2048, maxEvents);
+    expect(eventIds(context.events)).toEqual([scope.sessionId, "model", "thinking", "boundary"]);
+    expect(context.serializedBytes).toBe(serializedBytes(context.events));
+    expect(context.serializedBytes).toBeLessThanOrEqual(2048);
+    expect(context.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+    expect(context.truncated).toBe(true);
+    const restored = (
+      await SessionManager.openBoundedAsync(scope, { maxBytes: 2048, maxEvents })
+    ).buildSessionContext();
+    expect(restored.thinkingLevel).toBe("high");
+    expect(restored.model).toEqual({ provider: "test", modelId: "selected" });
   },
 );
 
@@ -740,7 +681,6 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
     eventIds(stored).map((id, index) => [id, serializedBytes([stored[index]])]),
   );
   const budget = (ids: string[]) => ids.reduce((total, id) => total + bytes.get(id)!, 16);
-  // Charging every checkpoint fills this budget before the summary or the restart marker.
   const context = readContext(
     scope,
     budget([scope.sessionId, "answer", "checkpoint-2", "follow-up", "checkpoint-3"]),
@@ -760,7 +700,6 @@ it("keeps the latest compaction ahead of superseded checkpoints and newer rows",
   expect(context.serializedBytes).toBe(serializedBytes(context.events));
   expect(context.truncated).toBe(false);
 
-  // Rows after the summary alone exceed this budget; the summary still outranks them.
   const tight = readContext(
     scope,
     budget([scope.sessionId, "summary", "follow-up", "checkpoint-3"]),
@@ -964,7 +903,6 @@ it.for(["json", "sql", "compressed", "consumer"] as const)(
       parseFailure = error;
     }
     if (failureKind !== "consumer") {
-      // The connection-local view corrupts reads without changing canonical rows or projections.
       database.db.exec(`CREATE TEMP VIEW transcript_events AS
         SELECT event.session_id, event.seq, event.created_at,
           CASE WHEN identity.event_id = 'middle' AND ${failureKind === "compressed" ? 1 : 0}

@@ -1,6 +1,3 @@
-// OpenClaw first-run Docker harness.
-// Imports packaged dist modules so the Docker lane verifies the npm tarball,
-// while this small test driver stays mounted from the checkout.
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -205,9 +202,6 @@ async function runPackagedOneShot(
   clearConfigCache();
   const { runtime, lines } = createRuntime();
   try {
-    // Entrypoint, fail-closed, and planner checks stay real CLI subprocesses.
-    // Supporting typed operations share the package process so their repeated
-    // full CLI bootstrap cannot dominate this focused operation lane.
     const inference = await verifySetupInference({ runtime, bindSession: true });
     assert(inference.ok, `packaged inference verification failed: ${JSON.stringify(inference)}`);
     await runSystemAgent({ message, yes: approve, verifiedInference: inference.binding }, runtime);
@@ -228,8 +222,6 @@ async function runReleasedPendingRecovery(inferenceConfig: OpenClawConfig) {
   clearConfigCache();
   const defaults = { ...inferenceConfig.agents?.defaults };
   delete defaults.models;
-  // v2026.9.4 (3a9d69db) wrote this runtime-bearing main entry after claiming
-  // the receipt, before workspace setup. Do not recreate the retired producer.
   const mainEntry = {
     default: true,
     models: { [EXPECTED_PERSISTED_MODEL]: { agentRuntime: { id: "claude-cli" } } },
@@ -265,7 +257,6 @@ async function runReleasedPendingRecovery(inferenceConfig: OpenClawConfig) {
   );
   console.log("OpenClaw released pending recovery preconditions passed");
 
-  // The current installed CLI owns workspace publication and receipt completion.
   const result = await runPackagedCli([
     "setup",
     "--message",
@@ -313,8 +304,6 @@ async function main() {
   tempState.registerExitCleanup();
   const stateDir = tempState.stateDir;
   const configPath = process.env.OPENCLAW_CONFIG_PATH ?? path.join(stateDir, "openclaw.json");
-  // Keep mutable logs/config outside the hashed package tree. Every file below
-  // this root is part of the durable CLI owner checked before persistent setup.
   const fakeBinDir = path.join(stateDir, "fake-claude-package", "bin");
   const promptLogPath = path.join(stateDir, "fake-claude-prompts.jsonl");
   setEnvValue("OPENCLAW_STATE_DIR", stateDir);
@@ -348,8 +337,6 @@ async function main() {
     choices: string[];
     runId?: string;
   } = { interruptions: 0, handoffs: 0, choices: [] };
-  // Let guided onboarding own consent and the SQLite receipt, then interrupt
-  // its existing apply boundary before workspace setup.
   await runGuidedOnboarding({ workspace: spec.dockerDefaultWorkspace }, activationRuntime.runtime, {
     createPrompter: () => ({
       intro: async () => {},
@@ -381,7 +368,6 @@ async function main() {
     activate: async (params) => {
       assert(!guided.activation, "guided onboarding repeated inference activation");
       assert(params.kind === "claude-cli", "guided onboarding selected a different runtime");
-      // Forward the producer's commit callback unchanged; it claims the receipt.
       guided.activation = await activateSetupInference(params);
       return guided.activation;
     },
@@ -448,7 +434,6 @@ async function main() {
       inferenceConfig.wizard?.accessMode === "full",
     "guided onboarding did not persist its ordinary pending owner and consent",
   );
-  // The CLI probe route persists as a canonical model with a separate runtime pin.
   const persistedModel = resolveDefaultModel(inferenceConfig);
   assert(
     persistedModel === EXPECTED_PERSISTED_MODEL,
@@ -488,7 +473,6 @@ async function main() {
     `modern entrypoint exposed model ${modernOverview.defaultModel}; expected ${EXPECTED_PERSISTED_MODEL}`,
   );
 
-  // An unrelated ambient channel credential must not alter the requested setup.
   setEnvValue(spec.telegramEnv, spec.telegramToken);
   setEnvValue(DISCORD_CREDENTIAL_ENV, DISCORD_CREDENTIAL_FIXTURE);
 

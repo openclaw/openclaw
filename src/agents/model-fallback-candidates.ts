@@ -1,6 +1,6 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-/** Resolves ordered model and image fallback candidate chains. */
 import {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
@@ -33,11 +33,7 @@ import type {
   ModelFallbackRouteResolution,
 } from "./model-fallback.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import {
-  type ModelManifestNormalizationContext,
-  modelKey,
-  normalizeProviderId,
-} from "./model-ref-shared.js";
+import { type ModelManifestNormalizationContext, normalizeProviderId } from "./model-ref-shared.js";
 import { normalizeModelRef } from "./model-selection-normalize.js";
 import {
   buildModelAliasIndex,
@@ -55,7 +51,6 @@ const fallbackContextIds = new WeakMap<object, number>();
 let nextFallbackContextId = 0;
 const log = createSubsystemLogger("model-selection");
 
-/** Prefer known headroom without dropping operator-selected models with incomplete metadata. */
 export function preferContextFitFallbackCandidates(params: {
   candidates: ModelFallbackCandidate[];
   failedIndex: number;
@@ -80,7 +75,6 @@ export function preferContextFitFallbackCandidates(params: {
       allowUnscopedModelLookup: false,
     });
   const failedTokens = contextTokens(failedCandidate);
-  // Without provider counts, a larger window is a preference, not a guarantee of fit.
   const requiredTokens =
     extractObservedOverflowTokenCount(params.error.rawError ?? params.error.message) ??
     (failedTokens === undefined ? undefined : failedTokens + 1);
@@ -98,13 +92,10 @@ export function preferContextFitFallbackCandidates(params: {
 type ModelCandidateChainParams = ModelManifestNormalizationContext & {
   cfg: OpenClawConfig | undefined;
   agentId?: string;
-  /** The requested route; omitted parts use the configured primary. */
   provider?: string;
   model?: string;
-  /** An explicit list, including empty, replaces the configured model fallbacks. */
   fallbacksOverride?: string[];
   requestedRouteResolution?: ModelFallbackRouteResolution;
-  /** Pure admission planning may use manifest policy without entering provider runtime hooks. */
   allowPluginNormalization?: boolean;
 };
 
@@ -121,7 +112,7 @@ function createModelCandidateCollector() {
     if (!candidate.provider || !candidate.model) {
       return;
     }
-    const key = JSON.stringify([candidate.provider, candidate.model]);
+    const key = JSON.stringify([candidate.provider, candidate.model, configuredFallbackProfileId]);
     if (seen.has(key)) {
       return;
     }
@@ -195,8 +186,6 @@ export function resolveImageFallbackCandidates(
 
   const imageFallbacks = resolveAgentModelFallbackValues(params.cfg?.agents?.defaults?.imageModel);
   for (const raw of imageFallbacks) {
-    // Explicitly configured image fallbacks should remain reachable even when a
-    // model allowlist is present.
     addRaw(raw, "configured-fallback");
   }
   return candidates;
@@ -247,7 +236,6 @@ function resolveFallbackCandidateContext(params: ModelCandidateChainParams) {
     requireDefaultDiscoveryContext: params.cfg === undefined,
   });
   const registryState = getPluginRegistryState();
-  // register() can add provider hooks between lookups in the same growing registry.
   if (registryState?.registrationContext) {
     return { cacheKey: null, manifestPlugins: providerLoadMetadata };
   }
@@ -274,8 +262,6 @@ function resolveFallbackCandidateContext(params: ModelCandidateChainParams) {
       workspaceDir,
     }),
     pluginMetadataFingerprint: pluginMetadata?.configFingerprint ?? null,
-    // Fingerprints omit executable hooks and narrowed metadata views. Weak ids
-    // isolate both without retaining retired registries or growing the cache bound.
     pluginMetadataIdentity: pluginMetadata ? getFallbackContextId(pluginMetadata) : null,
     normalizationMetadataIdentity: providerLoadMetadata
       ? getFallbackContextId(providerLoadMetadata)
@@ -314,7 +300,6 @@ function resolveFallbackCandidatesUncached(
     : undefined;
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
   const providerRaw = normalizeOptionalString(params.provider) || defaultProvider;
-  // No requested and no configured model leaves only the configured fallbacks.
   const modelRaw = normalizeOptionalString(params.model) || primary?.model;
   const allowPluginModelAliases =
     params.allowPluginNormalization !== false && params.cfg?.plugins?.enabled !== false;
@@ -348,9 +333,10 @@ function resolveFallbackCandidatesUncached(
         cfg: params.cfg,
         provider: normalizedPrimary.provider,
         model: normalizedPrimary.model,
-      }) || aliasIndex.byKey.has(modelKey(normalizedPrimary.provider, normalizedPrimary.model));
-    // Persisted legacy pairs may still contain aliases. Prepared routes already
-    // own their provider, so reparsing them can silently select another route.
+      }) ||
+      aliasIndex.byKey.has(
+        buildModelCatalogRef(normalizedPrimary.provider, normalizedPrimary.model),
+      );
     if (requestedRouteResolution === "raw" && !exactRequestedRouteConfigured) {
       requestedCandidate =
         resolveModelAliasFromPair({
@@ -396,8 +382,6 @@ function resolveFallbackCandidatesUncached(
     if (!resolved) {
       continue;
     }
-    // Fallbacks are explicit user intent; do not silently filter them by the
-    // model allowlist.
     addCandidate(
       resolved.ref,
       "configured-fallback",
@@ -407,7 +391,6 @@ function resolveFallbackCandidatesUncached(
   }
 
   if (params.fallbacksOverride === undefined && primary?.provider && primary.model) {
-    // Primary resolution owns static normalization; refine only through its runtime hook.
     let model = primary.model;
     if (
       allowPluginModelAliases &&

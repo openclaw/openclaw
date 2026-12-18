@@ -8,10 +8,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
-import {
-  getAgentToolResultMiddlewareMatcherScope,
-  listAgentToolResultMiddlewareRegistrations,
-} from "./agent-tool-result-middleware.js";
+import { listAgentToolResultMiddlewareRegistrations } from "./agent-tool-result-middleware.js";
 import { pluginFixtureConfig } from "./loader-fixture-builders.test-support.js";
 import { loadPluginRegistryHandle } from "./loader.js";
 import {
@@ -90,10 +87,8 @@ it.each([false, true])(
       await withPluginRuntimeRegistryScope(registry, async () => {
         expect((await run()).content).toEqual([{ type: "text", text: "scoped:1" }]);
         expect(listAgentToolResultMiddlewareRegistrations("openclaw")).toHaveLength(1);
-        expect(getAgentToolResultMiddlewareMatcherScope("openclaw")).toEqual({
-          matchAll: false,
-          toolNames: ["exec"],
-        });
+        expect(listAgentToolResultMiddlewareRegistrations("openclaw", "exec")).toHaveLength(1);
+        expect(listAgentToolResultMiddlewareRegistrations("openclaw", "read")).toEqual([]);
         expect(listAgentToolResultMiddlewareRegistrations("codex")).toEqual([]);
         expect(getActivePluginRegistry()).toBe(processRoot);
       });
@@ -116,7 +111,6 @@ it("prepares installed middleware for the run and keeps same-id callbacks scoped
       basePluginIds: [],
     });
     expect(registry.agentToolResultMiddlewares).toHaveLength(1);
-    // An admitted generation retains its prepared config even if the process has another one.
     setRuntimeConfigSnapshot({ plugins: { enabled: false } });
     await withPluginRuntimeRegistryScope(registry, async () => {
       expect((await run()).content).toEqual([{ type: "text", text: "scoped:1" }]);

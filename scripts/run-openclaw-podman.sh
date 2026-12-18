@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Rootless OpenClaw in Podman: run after one-time setup.
-#
-# One-time setup (from repo root): ./scripts/podman/setup.sh
-# Then:
-#   ./scripts/run-openclaw-podman.sh launch        # Start gateway
-#   ./scripts/run-openclaw-podman.sh launch setup  # Onboarding wizard
-#
-# Manage the running container from the host CLI:
-#   openclaw --container openclaw dashboard --no-open
-#   openclaw --container openclaw channels login
-#
-# Legacy: "setup-host" delegates to the Podman setup script
+
+
+
+
+
+
+
+
+
+
+
+
 
 set -euo pipefail
 
@@ -117,9 +117,9 @@ validate_absolute_path "effective home" "$EFFECTIVE_HOME"
 
 CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-$EFFECTIVE_HOME/.openclaw}"
 ENV_FILE="${OPENCLAW_PODMAN_ENV:-$CONFIG_DIR/.env}"
-# Bootstrap `.env` may set runtime/container options, but it must not
-# relocate the config/workspace/env paths mid-run. Those path overrides are
-# only honored from the parent process environment before bootstrap.
+
+
+
 if [[ -f "$ENV_FILE" ]]; then
   load_podman_env_file "$ENV_FILE"
 fi
@@ -164,9 +164,9 @@ resolve_config_gateway_bind() {
     openclaw config get gateway.bind 2>/dev/null || true
 }
 
-# For published container ports, the gateway must listen on the container
-# interface, so the Podman launcher defaults to lan. Respect an explicit
-# OPENCLAW_GATEWAY_BIND first, then gateway.bind in local config.
+
+
+
 CONFIG_GATEWAY_BIND="$(resolve_config_gateway_bind "$CONFIG_DIR")"
 GATEWAY_BIND="${OPENCLAW_GATEWAY_BIND:-${CONFIG_GATEWAY_BIND:-lan}}"
 
@@ -362,6 +362,7 @@ run_podman_detached --pull="$PODMAN_PULL" -d --replace \
   -e HOME=/home/node -e TERM=xterm-256color \
   -e NPM_CONFIG_CACHE=/home/node/.openclaw/.npm \
   -e OPENCLAW_NO_RESPAWN=1 \
+  -e OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT="${PUBLISH_HOST}:${HOST_GATEWAY_PORT}" \
   --env-file "$TOKEN_ENV_FILE" \
   -v "$CONFIG_DIR:/home/node/.openclaw:rw${SELINUX_MOUNT_OPTS}" \
   -v "$WORKSPACE_DIR:/home/node/.openclaw/workspace:rw${SELINUX_MOUNT_OPTS}" \

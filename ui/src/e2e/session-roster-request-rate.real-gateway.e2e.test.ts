@@ -125,17 +125,37 @@ suite.define(() => {
     const otherKey = "agent:research:rate-proof";
     const foreignKey = "agent:main:foreign-owner-rate-proof";
     try {
+      let inactiveId: string | undefined;
       for (const [agentId, sessionKey] of [
         ["main", key],
         ["research", otherKey],
       ] as const) {
-        // Missing parents prevent snapshot certification and force authoritative reads.
         await emitter.request("sessions.create", { agentId, key: `agent:${agentId}:main` });
-        await emitter.request("sessions.create", {
+        const { sessionId } = await emitter.request<{ sessionId: string }>("sessions.create", {
           agentId,
           key: sessionKey,
           label: "Initial rate proof",
         });
+        if (sessionKey === otherKey) {
+          inactiveId = sessionId;
+        }
+      }
+      const scopeParent = `agent:main:dashboard:${randomUUID()}`;
+      await emitter.request("sessions.create", { agentId: "main", key: scopeParent });
+      for (const child of ["active", "archived"]) {
+        const childKey = `agent:main:dashboard:${randomUUID()}`;
+        const { sessionId } = await emitter.request<{ sessionId: string }>("sessions.create", {
+          key: childKey,
+          agentId: "main",
+          parentSessionKey: scopeParent,
+        });
+        if (child === "archived") {
+          await emitter.request("sessions.patch", {
+            key: childKey,
+            expectedSessionId: sessionId,
+            archived: true,
+          });
+        }
       }
       for (const sessionKey of [foreignKey, foreignKey + "-second"]) {
         await emitter.request("sessions.create", {
@@ -173,7 +193,6 @@ suite.define(() => {
         const sidebar = page.locator("openclaw-app-sidebar");
         const selected = sidebar.locator(`[data-session-key="${key}"]`);
         await roster.getByText("Initial rate proof", { exact: true }).first().waitFor();
-        // Rows can render before the All owners startup read finishes.
         const readStatus = (request: (typeof lists)[number] | undefined) => ({
           present: request !== undefined,
           acknowledged: request !== undefined && responses.has(request.id),
@@ -193,8 +212,77 @@ suite.define(() => {
           .toEqual({
             allOwners: { present: true, acknowledged: true },
           });
+        const rosterReads = () =>
+          lists.filter(({ params }) => params.source === "agent-roster").length;
+        const query = {
+          source: "agent-roster",
+          unreadAgentsOnly: true,
+          rowMode: "sidebar",
+          backgroundOnly: true,
+          excludeDock: true,
+          force: true,
+        } as const;
+        await expect
+          .poll(async () => {
+            const settled = await evaluateControlUiContext(
+              page,
+              ({ sessions }, scope) => {
+                const { loading, readSucceeded } = sessions.listSnapshot(scope);
+                return !loading && readSucceeded === true;
+              },
+              query,
+            );
+            const observed = readStatus(
+              lists.find(
+                ({ params }) =>
+                  params.source === query.source &&
+                  params.unreadAgentsOnly === query.unreadAgentsOnly &&
+                  params.rowMode === query.rowMode &&
+                  params.excludeDock === query.excludeDock,
+              ),
+            );
+            return { settled, observed };
+          })
+          .toEqual({ settled: true, observed: { present: true, acknowledged: true } });
+        const start = rosterReads();
+        const activity = await evaluateControlUiContext(
+          page,
+          async ({ sessions }, { parent, query: refreshQuery }) => {
+            const current = () => sessions.state.result?.sessions.find((row) => row.key === parent);
+            await sessions.refreshList(refreshQuery);
+            const initial = current();
+            let published = 0;
+            const stop = sessions.subscribe(() => published++);
+            const samples = [];
+            for (let i = 0; i < 5; i++) {
+              await sessions.refreshList(refreshQuery);
+              const summary = sessions.listSnapshot(refreshQuery).result;
+              samples.push([
+                initial === current(),
+                current()?.childSessions?.length,
+                summary?.sessions.length,
+                summary?.unreadAgentIds,
+              ]);
+            }
+            stop();
+            return { published, samples };
+          },
+          { parent: scopeParent, query },
+        );
+        expect(activity).toEqual({
+          published: 0,
+          samples: Array.from({ length: 5 }, () => [true, 1, 0, []]),
+        });
+        await expect.poll(() => rosterReads() - start).toBe(6);
+        const badge = sidebar.locator(".sidebar-agent-card__menu-unread");
+        expect(await badge.count()).toBe(0);
+        await emitter.request("sessions.patch", {
+          key: otherKey,
+          expectedSessionId: inactiveId,
+          unread: true,
+        });
+        await badge.first().waitFor();
         await chooseSidebarOwner(page, "owner:" + viewerId);
-        // New chats have no Home parent, so the owner read is the only sidebar read.
         await expect
           .poll(() =>
             readStatus(
@@ -215,7 +303,6 @@ suite.define(() => {
           labels.add(label);
         });
         await evaluateControlUiContext(page, (context) => {
-          // Register after app consumers so receipt also proves their debounce was armed.
           context.gateway.subscribeEvents((event) => {
             const payload = event.payload as { session?: { label?: string } } | undefined;
             if (event.event === "sessions.changed" && typeof payload?.session?.label === "string") {
@@ -229,7 +316,6 @@ suite.define(() => {
           Math.random = () => 0;
         });
         const eventRenderMs = 20;
-        // Await real delivery, not patch's ACK; only the browser clock is virtual.
         const patch = async (sessionKey: string, label: string) => {
           await emitter.request("sessions.patch", { key: sessionKey, label });
           await expect.poll(() => labels.has(label)).toBe(true);
@@ -255,7 +341,6 @@ suite.define(() => {
         expect(lists).toEqual(before);
         await roster.getByText("Trailing rate update 2", { exact: true }).waitFor();
         await expect.poll(() => selected.textContent()).toContain("Trailing rate update 2");
-        // Counts belong to Online; opening it must still fetch them on demand.
         await page.clock.resume();
         await sidebar.locator('[data-navigation-view="online"]').click();
         await expect
@@ -266,7 +351,6 @@ suite.define(() => {
           )
           .toBe(true);
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
-        // People opens Activity; going back returns to this page beside the Sessions list.
         await page.goBack();
         await selected.waitFor();
         await expect.poll(() => lists.every((request) => responses.has(request.id))).toBe(true);
@@ -274,10 +358,8 @@ suite.define(() => {
         const beforeOther = lists.length;
         await patch(otherKey, "Unrelated rate update");
         await page.clock.runFor(15_000);
-        // A changed row in another agent cannot invalidate this page's window.
         const afterOther = lists.slice(beforeOther);
         expect(afterOther).toEqual([]);
-        // A relevant successor proves the quiet interval did not retire the subscription.
         await patch(key, "Relevant after unrelated");
         await page.clock.runFor(5_000);
         expect(lists.slice(beforeOther)).toEqual([]);

@@ -21,7 +21,6 @@ it("keeps the 10.1 updater's pending cleanup ahead of shared-state shutdown afte
     commit: "0".repeat(40),
   });
   write("observe.mjs", "export const entered = Promise.withResolvers();");
-  // Published 10.1 ABI: the queue is preloaded, but the facade first loads at exit.
   write(
     "runtime-cleanup-Dowg583v.mjs",
     `
@@ -103,7 +102,6 @@ it("keeps the 10.1 updater's pending cleanup ahead of shared-state shutdown afte
     pending.resolve();
     expect(await updating).toBe("updated");
     expect(events).toEqual(["disposed", "closed"]);
-    // Postinstall's output inventory must retain the resolver-visible owner too.
     expect(listUpdateCompatibilityChunkPaths(inventory)).toContain("runtime-cleanup-Dowg583v.mjs");
   } finally {
     pending.resolve();

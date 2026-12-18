@@ -14,7 +14,6 @@ import { resetProcessRegistryForTests } from "./bash-process-registry.test-suppo
 import { createExecTool } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
-// Execution spy arguments contain inherited environment; assert only scalar projections.
 const boundary = vi.hoisted(() => ({
   spawn: vi.fn<ProcessSupervisor["spawn"]>(),
   prepare: vi.fn<() => Promise<void>>(),
@@ -234,6 +233,63 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     }
   });
 
+  it("blocks commands hidden behind CR, VT, or FF before spawning while ordinary text still runs", async () => {
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: {},
+    });
+    const exec = tool(reviewer(), "allowlist");
+    const control = await exec.execute("ordinary-whitespace", { command: "true \t# note\npwd" });
+    expect(control.details).toMatchObject({
+      status: "completed",
+      exitCode: 0,
+      aggregated: `${root}\n`,
+    });
+    boundary.spawn.mockClear();
+    const marker = path.join(root, "control-byte-marker");
+    for (const separator of ["\r", "\v", "\f"]) {
+      await expect(
+        exec.execute("control-byte", { command: `true${separator}#;touch ${marker}` }),
+      ).rejects.toThrow(/unsupported control characters/);
+      expect(boundary.spawn).not.toHaveBeenCalled();
+      expect(fs.existsSync(marker)).toBe(false);
+    }
+  });
+
+  it("preserves quoted argument bytes through an allowlisted executable", async () => {
+    const touch = fs.realpathSync("/usr/bin/touch");
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: touch }] } },
+    });
+    const data = "é🦞a\rb\vc\fd";
+    const result = await tool(reviewer(), "allowlist").execute("literal-data", {
+      command: `${touch} 'single-${data}' "double-${data}"`,
+    });
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(fs.existsSync(path.join(root, `single-${data}`))).toBe(true);
+    expect(fs.existsSync(path.join(root, `double-${data}`))).toBe(true);
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
+
+  it("tells the model how to retry a command approval cannot bind", async () => {
+    const review = reviewer();
+    const denied = await tool(review, "ask").execute("unbindable-loop", {
+      command: 'for n in 1 2; do echo "$n"; done',
+    });
+    expect(denied.details.status).toBe("failed");
+    const text = denied.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+    expect(text).toContain("SYSTEM_RUN_DENIED: approval cannot safely bind this command");
+    expect(text).toContain(
+      "No approval request was created for this attempt; this is not a user denial. Approval can bind only simple commands. Retry as separate simple commands",
+    );
+    expect(boundary.spawn).not.toHaveBeenCalled();
+    expect(review).not.toHaveBeenCalled();
+    expect(callGatewayTool).not.toHaveBeenCalled();
+  });
+
   it("executes static assignments and blocks recursive assignments before process creation", async () => {
     const echoPath = fs.realpathSync("/bin/echo");
     saveExecApprovals({
@@ -371,7 +427,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
           }
         });
       }
-      // Gateway login-shell PATH is cached; select the fixture through its explicit exec setting.
       const result = await tool(review, mode, [earlierBin, path.dirname(interpreter)]).execute(
         "venv-review",
         { command },
@@ -480,7 +535,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       setPolicy("deny");
       return await liveSupervisor.spawn(input);
     });
-    // The commit checked policy once; the revoke applies to the next command.
     const result = await tool(reviewer()).execute("deferred-admission", {
       command: "/bin/ls approved.txt",
     });
@@ -516,9 +570,7 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect((loadExecApprovalsReadOnly().agents?.main?.allowlist ?? []).length).toBeGreaterThan(0);
   });
 
-  // A program file started from a shell chain: the command text does not show what runs.
   describe.skipIf(path.basename(nodeBinary) !== "node")("opaque interpreter programs", () => {
-    // The base refused each command as a "complex interpreter invocation".
     const command = "echo start && node main.js";
     const unbindableCommands = (dir: string) => [
       `cd ${JSON.stringify(dir)} && node main.js`,
@@ -557,7 +609,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
         autoReviewer,
         cwd: root,
         runId: "opaque-program-run",
-        // Full mode has no channel: such runs keep the model's per-call ask (subagent launches).
         messageProvider: mode === "full" ? undefined : "webchat",
         notifyOnExit: false,
       });
@@ -587,7 +638,6 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     it("requests approval instead of refusing under an asking policy", async () => {
       setApprovals("allowlist");
       const exec = programTool("ask");
-      // Control: the same allowlisted program runs without approval when the command shows it.
       expectProgramRan(await exec.execute("visible-program", { command: "node main.js" }));
       expect(callGatewayTool).not.toHaveBeenCalled();
       approve("allow-once");

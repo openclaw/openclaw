@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 import { resolveNodeGatewayOptions, resolveNodePairGatewayOptions } from "./gateway-options.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);
@@ -71,11 +71,16 @@ describe("node gateway options", () => {
     });
   });
 
-  it("keeps the saved pin for the same IPv6 address without brackets", () => {
-    expect(resolveNodeGatewayOptions({ host: "::1" }, PAIRED_NODE).tlsFingerprint).toBe(
-      TLS_FINGERPRINT,
-    );
+  it("keeps the saved TLS settings and path only for the same IPv6 endpoint", () => {
+    for (const host of ["::1", "0:0:0:0:0:0:0:1"]) {
+      expect(resolveNodeGatewayOptions({ host }, PAIRED_NODE)).toMatchObject({
+        tls: true,
+        tlsFingerprint: TLS_FINGERPRINT,
+        contextPath: "/old",
+      });
+    }
     expect(resolveNodeGatewayOptions({ host: "::2" }, PAIRED_NODE).tlsFingerprint).toBeUndefined();
+    expect(resolveNodeGatewayOptions({ port: 443 }, PAIRED_NODE).tlsFingerprint).toBeUndefined();
   });
 
   it("canonicalizes explicit TLS pins and rejects invalid values", () => {

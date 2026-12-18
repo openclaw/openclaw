@@ -177,6 +177,8 @@ See [Parallel on OpenRouter](https://parallel.ai/blog/decisions-openrouter),
 [OpenRouter Decisions adapters](https://openrouter.ai/docs/guides/community/multimodal-decisions#what-each-endpoint-accepts)
 for the upstream contracts.
 
+<a id="typed-decisions-with-jev" />
+
 ### Jev
 
 Select Jev as the [decision model](/concepts/decision-models), using your existing
@@ -564,7 +566,8 @@ does **not** inject those OpenRouter-specific headers or prompt-cache markers.
     On verified OpenRouter routes, Anthropic model refs keep OpenRouter's
     Anthropic `cache_control` markers for better prompt-cache reuse on
     system/developer prompt blocks. Opening turns also checkpoint session-shared
-    guidance before producer-delimited Runtime facts; later turns reserve the
+    guidance before producer-delimited Runtime facts; later turns keep the same
+    system blocks, so the opening turn's cache still matches, and reserve the
     fourth marker for conversation history.
   </Accordion>
 
@@ -597,14 +600,12 @@ does **not** inject those OpenRouter-specific headers or prompt-cache markers.
   </Accordion>
 
   <Accordion title="DeepSeek V4 reasoning replay">
-    On verified OpenRouter routes, `openrouter/deepseek/deepseek-v4-flash` and
-    `openrouter/deepseek/deepseek-v4-pro` fill missing `reasoning_content` on
-    replayed assistant turns, keeping thinking/tool conversations in DeepSeek
-    V4's required follow-up shape. OpenClaw sends OpenRouter-supported
-    `reasoning.effort` values for these routes: `xhigh`/`max` map to `xhigh`,
-    every other non-off level maps to `high`. `/think off` explicitly sends
-    `reasoning.effort: "none"` and removes reasoning replay fields instead of
-    falling back to the provider's reasoning default.
+    `openrouter/deepseek-v4-flash` and `openrouter/deepseek-v4-pro` select the
+    same reasoning profile as `openrouter/deepseek/deepseek-v4-flash` and
+    `openrouter/deepseek/deepseek-v4-pro`. Routing suffixes survive expansion.
+    On verified routes, OpenClaw fills missing `reasoning_content` when replaying
+    assistant messages. `xhigh` and `max` send `xhigh`. Other enabled levels send
+    `high`. `/think off` sends `reasoning.effort: "none"` and removes replay fields.
   </Accordion>
 
   <Accordion title="OpenAI-only request shaping">
@@ -709,3 +710,11 @@ does **not** inject those OpenRouter-specific headers or prompt-cache markers.
     Shared music tool parameters and provider selection.
   </Card>
 </CardGroup>
+
+## Routing variants
+
+Routing suffixes `:nitro`, `:floor`, `:exacto`, and `:online` (alone or combined)
+reuse the base model's catalog capabilities, such as image input, reasoning, and
+token limits. The request keeps the routing suffixes. Catalog variants such as
+`:free` and `:thinking` have their own catalog entries and keep them. See
+[OpenRouter model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview).

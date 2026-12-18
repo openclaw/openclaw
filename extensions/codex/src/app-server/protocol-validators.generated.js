@@ -343,6 +343,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -585,6 +586,10 @@ var isCodexDynamicToolCallParams = (() => {
           !("itemsBackwardsCursor" in value) ||
           typeof value.itemsBackwardsCursor == "string" ||
           value.itemsBackwardsCursor === null) &&
+        (value.itemsRevision === void 0 ||
+          !("itemsRevision" in value) ||
+          typeof value.itemsRevision == "string" ||
+          value.itemsRevision === null) &&
         typeof value.model == "string" &&
         typeof value.modelProvider == "string" &&
         (value.multiAgentMode === void 0 ||
@@ -695,6 +700,10 @@ var isCodexDynamicToolCallParams = (() => {
         "id" in value &&
         "items" in value &&
         "status" in value &&
+        (value.clientTurnId === void 0 ||
+          !("clientTurnId" in value) ||
+          typeof value.clientTurnId == "string" ||
+          value.clientTurnId === null) &&
         (value.completedAt === void 0 ||
           !("completedAt" in value) ||
           (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
@@ -988,6 +997,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -2150,7 +2160,7 @@ var isCodexDynamicToolCallParams = (() => {
         !Array.isArray(value) &&
         "path" in value &&
         "sha256" in value &&
-        check_8(value.path) &&
+        check_38(value.path) &&
         typeof value.sha256 == "string",
       check_60 = (value) =>
         [
@@ -2913,6 +2923,10 @@ var isCodexDynamicToolCallParams = (() => {
         "id" in value &&
         "items" in value &&
         "status" in value &&
+        (value.clientTurnId === void 0 ||
+          !("clientTurnId" in value) ||
+          typeof value.clientTurnId == "string" ||
+          value.clientTurnId === null) &&
         (value.completedAt === void 0 ||
           !("completedAt" in value) ||
           (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
@@ -3206,6 +3220,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -4367,7 +4382,7 @@ var isCodexDynamicToolCallParams = (() => {
         !Array.isArray(value) &&
         "path" in value &&
         "sha256" in value &&
-        check_4(value.path) &&
+        check_5(value.path) &&
         typeof value.sha256 == "string",
       check_73 = (value) =>
         [
@@ -4400,6 +4415,10 @@ var isCodexDynamicToolCallParams = (() => {
         "id" in value &&
         "items" in value &&
         "status" in value &&
+        (value.clientTurnId === void 0 ||
+          !("clientTurnId" in value) ||
+          typeof value.clientTurnId == "string" ||
+          value.clientTurnId === null) &&
         (value.completedAt === void 0 ||
           !("completedAt" in value) ||
           (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
@@ -4693,6 +4712,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -5858,7 +5878,7 @@ var isCodexDynamicToolCallParams = (() => {
         !Array.isArray(value) &&
         "path" in value &&
         "sha256" in value &&
-        check_52(value.path) &&
+        check_29(value.path) &&
         typeof value.sha256 == "string",
       check_52 = (value) => typeof value == "string",
       check_53 = (value) =>
@@ -5890,6 +5910,10 @@ var isCodexDynamicToolCallParams = (() => {
         "id" in value &&
         "items" in value &&
         "status" in value &&
+        (value.clientTurnId === void 0 ||
+          !("clientTurnId" in value) ||
+          typeof value.clientTurnId == "string" ||
+          value.clientTurnId === null) &&
         (value.completedAt === void 0 ||
           !("completedAt" in value) ||
           (Number.isInteger(value.completedAt) && (typeof value.completedAt != "string" || !0)) ||
@@ -6183,6 +6207,7 @@ var isCodexDynamicToolCallParams = (() => {
               value === "apiKeySpendLimitExceeded" ||
               value === "projectSpendLimitExceeded" ||
               value === "organizationSpendLimitExceeded" ||
+              value === "gatewaySpendLimitExceeded" ||
               value === "rateLimitExceeded" ||
               value === "flexUnavailable" ||
               value === "serverOverloaded" ||
@@ -7348,7 +7373,7 @@ var isCodexDynamicToolCallParams = (() => {
         !Array.isArray(value) &&
         "path" in value &&
         "sha256" in value &&
-        check_52(value.path) &&
+        check_29(value.path) &&
         typeof value.sha256 == "string",
       check_52 = (value) => typeof value == "string",
       check_53 = (value) =>

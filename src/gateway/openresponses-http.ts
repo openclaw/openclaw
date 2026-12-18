@@ -19,11 +19,11 @@ import {
 import { wrapExternalContent } from "../security/external-content.js";
 import type { ResolvedGatewayAuth } from "./auth.js";
 import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
+import { selectGatewayHttpAuthorization } from "./http-header-value.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import {
   type AuthorizedGatewayHttpRequest,
   authorizeOpenAiCompatibleHttpSession,
-  getBearerToken,
   getHeader,
   isGatewayAgentRequestError,
   isGatewayRequestContextError,
@@ -69,11 +69,11 @@ function resolveResponseSessionAuthSubject(params: {
   requestAuth: AuthorizedGatewayHttpRequest;
   resolveGatewayContext?: GatewayContextResolver;
 }): string {
-  // Proxy-verified identity owns continuation; forwarded bearers are unverified.
   if (params.requestAuth.authMethod === "trusted-proxy") {
     return `trusted-proxy:${params.requestAuth.user}`;
   }
-  const bearer = getBearerToken(params.req);
+  const selected = selectGatewayHttpAuthorization(params.req);
+  const bearer = selected.ok ? selected.token : undefined;
   if (bearer) {
     const projector = params.resolveGatewayContext?.()?.configRevisionProjector;
     if (!projector) {
@@ -162,7 +162,6 @@ export async function handleOpenResponsesHttpRequest(
 
   const prompt = buildAgentPrompt(payload.input);
 
-  // Count URL sources request-wide, but replay media only from the current user turn.
   let images: ImageContent[] = [];
   const fileContexts: string[] = [];
   let urlParts = 0;
@@ -219,7 +218,6 @@ export async function handleOpenResponsesHttpRequest(
             });
             const outcome = resolveFileExtractionOutcome(file);
             const rendered = renderFileAttachmentOutcome(outcome);
-            // Bytes the caller sends are the caller's own input; a downloaded URL is web content.
             const content =
               rendered !== null && source.type === "url" && outcome.kind === "extracted"
                 ? wrapExternalContent(rendered, { source: "web_fetch", includeWarning: false })
@@ -252,7 +250,6 @@ export async function handleOpenResponsesHttpRequest(
     return true;
   }
 
-  // Preparation can yield across a runtime policy publication, including the last file.
   if (rejectDisabledGatewayUpload(res, hasMedia)) {
     return true;
   }
@@ -298,8 +295,6 @@ export async function handleOpenResponsesHttpRequest(
     agentId: resolved.agentId,
     requestedSessionKey: getHeader(req, "x-openclaw-session-key")?.trim() || undefined,
   };
-  // Resolve session key: reuse previous_response_id only when it matches the
-  // same auth-subject/agent/requested-session scope as the current request.
   const previousSessionKey = payload.previous_response_id
     ? await lookupResponseSession({
         ...responseSessionScope,
@@ -370,7 +365,11 @@ export async function handleOpenResponsesHttpRequest(
       usage,
     });
   const rememberSession = () =>
-    rememberResponseSession({ ...responseSessionScope, responseId, sessionKey });
+    rememberResponseSession({
+      ...responseSessionScope,
+      responseId,
+      sessionKey: sessionAuth.sessionKey,
+    });
   const rememberSessionAfterFailure = async () => {
     try {
       await rememberSession();
@@ -395,7 +394,8 @@ export async function handleOpenResponsesHttpRequest(
         extraSystemPrompt,
         modelOverride,
         streamParams,
-        sessionKey,
+        agentId: resolved.agentId,
+        sessionKey: sessionAuth.sessionKey,
         runId: responseId,
         messageChannel,
         requestAuth: handled.requestAuth,
@@ -414,9 +414,6 @@ export async function handleOpenResponsesHttpRequest(
     if (abortController.signal.aborted) {
       return result;
     }
-    // Commit continuity before either JSON or SSE can publish a terminal response.
-    // A failed run keeps its own error response; only a successful run fails on persistence,
-    // so it reports HTTP 500 / response.failed instead of an uncontinuable success.
     if (readOpenAiHttpRunTerminal(result).runFailed) {
       await rememberSessionAfterFailure();
     } else {
@@ -510,7 +507,6 @@ export async function handleOpenResponsesHttpRequest(
   writeSseEvent(res, { type: "response.created", response: initialResponse });
   writeSseEvent(res, { type: "response.in_progress", response: initialResponse });
 
-  // Start empty because content_part.added owns appending content index 0.
   const outputItem = createAssistantOutputItem({
     id: outputItemId,
     text: "",

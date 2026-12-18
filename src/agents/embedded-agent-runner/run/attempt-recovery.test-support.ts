@@ -2,6 +2,7 @@ import { vi } from "vitest";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { AssistantMessage } from "../../../llm/types.js";
 import type { PreparedProviderFailoverOwner } from "../../failover/provider-patterns.js";
+import { resolveModelExtraParamSources } from "../../model-extra-params.js";
 import type { ReplyDeliveryObserver } from "../../reply-completion.js";
 import {
   buildEmbeddedRunnerAssistant,
@@ -87,6 +88,7 @@ export type TransportDropScenario = {
   lastToolError?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["lastToolError"];
   pluginHarnessOwnsTransport?: boolean;
   retryAvailable?: boolean;
+  retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
   fallbackConfigured?: boolean;
@@ -96,7 +98,113 @@ export type TransportDropScenario = {
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
   yieldDetected?: boolean;
+  preparedRuntimeSupersededRetries?: number;
+  priorEffects?: Partial<EmbeddedRunAttemptWithReceiptEvidence>;
 };
+
+function helper(runId: string, owes?: "collection" | "announcement") {
+  return {
+    runId,
+    childSessionKey: `agent:main:subagent:${runId}`,
+    expectsCompletionMessage: owes === "announcement",
+    ...(owes === "collection" ? { collector: true as const } : {}),
+  };
+}
+
+type PriorEffects = NonNullable<TransportDropScenario["priorEffects"]>;
+
+export const collectedHelpers: PriorEffects = {
+  acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id)),
+};
+
+export const settledEffectsOwingReply: [string, PriorEffects][] = [
+  [
+    "four running collectors",
+    { acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id, "collection")) },
+  ],
+  ["four helpers that owe nothing further", collectedHelpers],
+  [
+    "three collected helpers and one running collector",
+    {
+      acceptedSessionSpawns: [helper("a"), helper("b"), helper("c"), helper("d", "collection")],
+    },
+  ],
+  [
+    "a progress message to the user",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Still working on it."],
+      messagingToolSentTargets: [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ],
+      messagingToolSourceReplyPayloads: [{ text: "Still working on it.", sourceReplyFinal: false }],
+    },
+  ],
+  [
+    "a message to another conversation",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Sharing the draft."],
+      messagingToolSentTargets: [{ tool: "message", provider: "telegram", to: "other" }],
+    },
+  ],
+  ["a scheduled job", { successfulCronAdds: 1 }],
+];
+
+export const settledEffectsCoveringReply: [string, TransportDropScenario][] = [
+  [
+    "a helper that will announce its result",
+    { priorEffects: { acceptedSessionSpawns: [helper("a", "announcement")] } },
+  ],
+  [
+    "collected helpers and one that will announce its result",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b"), helper("c", "announcement")],
+      },
+    },
+  ],
+  [
+    "a pending client tool call",
+    { priorEffects: { clientToolCalls: [{ name: "pending", params: {} }] } },
+  ],
+  ["a yielded turn", { yieldDetected: true }],
+  ["a background task still running", { asyncStarted: true }],
+  ["a tool media reply", { toolMediaUrls: ["/tmp/reply.png"] }],
+  [
+    "a final answer sent with the message tool",
+    {
+      priorEffects: {
+        didSendViaMessagingTool: true,
+        didDeliverSourceReplyViaMessageTool: true,
+        messagingToolSentTexts: ["Here is the answer."],
+        messagingToolSentTargets: [
+          { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: true },
+        ],
+        messagingToolSourceReplyPayloads: [{ text: "Here is the answer.", sourceReplyFinal: true }],
+      },
+    },
+  ],
+  [
+    "collected helpers and a tool-authored reply awaiting delivery",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b")],
+        sourceReplyDeliveryState: "missing",
+        messagingToolSourceReplyPayloads: [
+          { text: "Here is the answer.", sourceReplyFinal: true, toolAuthored: true },
+        ],
+      },
+    },
+  ],
+  [
+    "collected helpers and an answer the channel reports as delivered",
+    {
+      priorEffects: { acceptedSessionSpawns: [helper("a"), helper("b")] },
+      resolveReplyDelivery: async () => "delivered",
+    },
+  ],
+];
 
 export const disabledCompactionRuntime = {
   prepareRecoveryOwner: () => {
@@ -104,8 +212,6 @@ export const disabledCompactionRuntime = {
   },
 };
 
-// Live shape: a code-mode exec batch settled, then the ChatGPT Responses stream
-// died while the model was still reasoning, so the errored turn is thinking-only.
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
   const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
@@ -167,6 +273,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     erroredAssistant,
   ] as never;
   const rawAttempt: EmbeddedRunAttemptWithReceiptEvidence = makeEmbeddedRunnerAttempt({
+    ...scenario.priorEffects,
     assistantTexts: scenario.assistantTexts ?? (scenario.preToolText ? [scenario.preToolText] : []),
     toolMediaUrls: scenario.toolMediaUrls,
     sourceReplyDelivered: scenario.sourceReplyDelivered,
@@ -243,12 +350,12 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           config: scenario.config ?? {},
           agentId: "main",
           trigger: scenario.trigger,
+          retryTransientErrors: scenario.retryTransientErrors,
           modelRun: scenario.modelRun,
           promptMode: scenario.promptMode,
           isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
-          // This fixture owns no durable session, including under a frozen retry clock.
           sessionPersistence: "detached",
           runId: "run:transport-drop",
           onAgentEvent,
@@ -263,6 +370,12 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         provider,
         modelId,
         model: { id: modelId },
+        continueAfterRepetition: resolveModelExtraParamSources({
+          config: scenario.config,
+          provider,
+          modelId,
+          agentId: "main",
+        }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
@@ -296,6 +409,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimePlan: { auth: {} },
       sessionPromptState: {
         sessionFile: "/tmp/session.jsonl",
+        activePrompt: { internal: false },
         withSessionWriterContext: (run: () => Promise<unknown>) => run(),
         recordOutputLimitNotice: vi.fn(async () => {}),
         settleOwnedTranscriptProjection: vi.fn(async () => {}),
@@ -315,6 +429,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runtimeAuthRetry: false,
       codexAppServerRecoveryRetryAvailable: false,
       codexAppServerRecoveryRetries: 0,
+      preparedRuntimeSupersededRetries: scenario.preparedRuntimeSupersededRetries ?? 0,
       lastRetryFailoverReason: null,
       traceAttempts: [],
       sessionAgentId: "main",
@@ -384,9 +499,7 @@ export function handleAssistantFailureAfterRecovery(
     previousRetryFailoverReason,
     traceAttempts: [],
     suspensionSessionId: "session:transport-drop",
-    transcriptContinuationFallback:
-      fixture.recovery.action === "proceed"
-        ? fixture.recovery.transcriptContinuationFallback
-        : undefined,
+    settledToolContinuation:
+      fixture.recovery.action === "proceed" ? fixture.recovery.settledToolContinuation : undefined,
   });
 }

@@ -115,7 +115,12 @@ it("submits the clicked option to the question Gateway and retires the prompt", 
   const response = await submit();
   expect(resolveOptionMock).toHaveBeenCalledTimes(1);
   expect([resolveOptionMock.mock.calls[0]?.[0], authorizeMock.mock.calls[0]?.[0]]).toMatchObject([
-    { questionId: QUESTION_ID, optionIndex: 1, senderId: "user-1" },
+    {
+      questionId: QUESTION_ID,
+      optionIndex: 1,
+      version: 2,
+      caller: { channelId: "mattermost", accountId: "main", senderId: "user-1" },
+    },
     { senderId: "user-1", channelId: "chan-1", hasControlCommand: false },
   ]);
   expect(response).toEqual({
@@ -137,7 +142,6 @@ it("refuses a click current policy denies, before any Gateway I/O", async () => 
   expectPrompt(response, "OpenClaw ignored this action for #town-square.");
 });
 
-// Updating a denied click would invalidate every rendered button for other users.
 it("leaves the post untouched when the transport refuses a click", async () => {
   authorizeMock.mockResolvedValue(denied);
   const result = await handlers.authorize({
@@ -193,7 +197,6 @@ it.each([true, false])("keeps button command access: %s", async (authorized) => 
     post: { id: "post-1" },
     actionId: "pickb",
   } as never);
-  // The post is already updated and acknowledged; a later policy read must not drop the turn.
   authorizeMock.mockResolvedValue(denied);
   await handlers.click({
     channelId: "chan-1",

@@ -9,6 +9,11 @@ sidebarTitle: "Configuration"
 
 ## Configuration
 
+For native Ollama chat, a `baseUrl` explicitly set on a model overrides the
+provider URL for that model. Without a model override, the configured provider
+URL takes precedence over model defaults, including localhost defaults in
+Docker setups.
+
 <Tabs>
   <Tab title="Basic (implicit discovery)">
     ```bash

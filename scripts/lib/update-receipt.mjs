@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
 
-// Published updaters return a command result; release-aware updaters return
-// the lifecycle record. A prepared release is not a successful activation.
 export function assertCompletedUpdate(receipt) {
   const rollback =
     receipt?.run?.verification?.rollbackOutcome ??

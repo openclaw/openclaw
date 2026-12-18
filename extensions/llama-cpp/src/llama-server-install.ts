@@ -76,8 +76,6 @@ async function extractVerifiedArchive(
     archivePath,
     destDir,
     kind: isTar ? "tar" : "zip",
-    // The installer owns destination cleanup, so keep extraction joined instead of racing
-    // fs-safe's internal transaction against a caller-side timeout.
     timeoutMs: 0,
     limits: {
       ...limits,
@@ -88,7 +86,6 @@ async function extractVerifiedArchive(
     onFiltered: "skip-entry",
   });
   const rootDir = path.join(destDir, asset.archiveRoot);
-  // Paths come from the private pinned asset manifest, not archive entries.
   for (const file of requiredFiles) {
     await assertRegularFile(path.join(rootDir, file), `file ${file}`);
   }
@@ -120,8 +117,6 @@ async function runExpand(command: string, args: string[], signal?: AbortSignal):
 
 const DOWNLOAD_IDLE_TIMEOUT_MS = 5 * 60_000;
 const PROBE_TIMEOUT_MS = 15_000;
-// Version checks initialize backends and can trigger macOS security assessment.
-// Publication or a previous successful launch does not guarantee a warm runtime.
 const VERSION_TIMEOUT_MS = 120_000;
 
 export type LlamaDownloadProgress = (status: {
@@ -144,7 +139,6 @@ function compareVersion(left: string, right: string): number {
   return 0;
 }
 
-/** The verified build cannot run on this host; rerunning setup cannot change that. */
 export class UnsupportedLlamaServerHostError extends Error {
   override name = "UnsupportedLlamaServerHostError";
 }
@@ -168,7 +162,6 @@ function assertSupportedLinuxRuntime(asset: LlamaServerAsset): void {
   }
 }
 
-// The verified macOS archives link Accelerate's ILP64 LAPACK interface, added in macOS 13.3.
 const MACOS_MINIMUM = "13.3";
 
 async function assertSupportedMacosRuntime(
@@ -182,7 +175,6 @@ async function assertSupportedMacosRuntime(
   const version = await runServerCommand("/usr/bin/sw_vers", ["-productVersion"], signal).catch(
     () => {
       signal?.throwIfAborted();
-      // An unreadable version leaves the post-extraction launch check as the guard.
       return "";
     },
   );
@@ -207,6 +199,33 @@ const VERIFIED_FILE_LIMIT = 16;
 
 function fileIdentity(stat: BigIntStats): string {
   return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+export async function watchVerifiedLlamaFile(filePath: string, digest: string) {
+  const changed = new AbortController();
+  const invalidate = () => changed.abort();
+  const identity = fileIdentity(await fsp.stat(filePath, { bigint: true }));
+  try {
+    fs.watch(filePath, { persistent: false, signal: changed.signal }, (event) => {
+      if (event === "rename") {
+        invalidate();
+      } else {
+        void fsp.stat(filePath, { bigint: true }).then((stat) => {
+          if (fileIdentity(stat) !== identity) {
+            invalidate();
+          }
+        }, invalidate);
+      }
+    }).once("error", invalidate);
+    if ((await sha256File(filePath)) !== digest) {
+      throw new Error(`File changed during integrity verification: ${filePath}. Retry setup.`);
+    }
+    changed.signal.throwIfAborted();
+    return changed;
+  } catch (error) {
+    invalidate();
+    throw error;
+  }
 }
 
 function rememberVerifiedFile(filePath: string, stat: BigIntStats, sha256: string): void {
@@ -273,8 +292,6 @@ export async function downloadVerifiedFile(params: {
     [path.basename(params.destination)],
     params.signal,
   );
-  // Setup/doctor closure must not cold-load the SSRF barrel (DNS, proxy state,
-  // logging); defer it to actual download time per the closure guard contract.
   const { fetchWithSsrFGuard, ssrfPolicyFromHttpBaseUrlAllowedOrigin } =
     await import("openclaw/plugin-sdk/ssrf-runtime");
   try {
@@ -307,7 +324,6 @@ export async function downloadVerifiedFile(params: {
       let previousAt = Date.now();
       let rollingBytesPerSecond = 0;
       try {
-        // Unlock on every exit; the guard owns aborting an unfinished download.
         for await (const value of response.body.values({ preventCancel: true })) {
           refreshTimeout?.();
           const chunk = Buffer.from(value);
@@ -341,8 +357,6 @@ export async function downloadVerifiedFile(params: {
         params.signal?.throwIfAborted();
         await fsp.rename(partialPath, params.destination);
         const published = await handle.stat({ bigint: true });
-        // Rename can change ctime. Retain the verified open file's publication identity so
-        // setup and cold chat preparation do not rescan a multi-GB download in this process.
         if (completed.size === published.size && completed.mtimeNs === published.mtimeNs) {
           rememberVerifiedFile(params.destination, published, actualSha256);
         }
@@ -417,8 +431,6 @@ async function validateCudaServer(
   signal?: AbortSignal,
 ): Promise<void> {
   if (asset.backend === "cuda") {
-    // --version succeeds even if a dynamically loaded CUDA backend fails. Device
-    // enumeration must prove CUDA is usable before this installation is published.
     const devices = await runServerCommand(command, ["--list-devices"], signal);
     if (!/^\s*CUDA\d+: .+\(\d+ MiB, \d+ MiB free\)$/mu.test(devices)) {
       throw new Error(
@@ -491,7 +503,6 @@ async function installLlamaServer(
       .then((stat) => stat.isFile())
       .catch(() => false)
   ) {
-    // A build that validates is reused on any macOS, including one built for an older release.
     try {
       await validateInstalledServer(command, asset, options.signal);
     } catch (error) {
@@ -684,8 +695,6 @@ export async function ensureLlamaServerInstalled(options: LlamaServerInstallOpti
   const asset = options.asset ?? selectLlamaServerAsset();
   const key = resolveManagedLlamaServerPaths(asset).command;
   const previous = installationPromises.get(key);
-  // Each caller owns its cancellation. Serialize attempts so a cancelled setup
-  // cannot poison another caller or race its archive cleanup/publication.
   const pending = Promise.resolve(previous)
     .catch(() => undefined)
     .then(() => installLlamaServer(asset, options))

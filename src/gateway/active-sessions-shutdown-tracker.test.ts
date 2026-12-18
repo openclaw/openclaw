@@ -1,6 +1,3 @@
-// Active-session shutdown tracker tests protect the in-memory drain list used
-// when gateway shutdown, restart, or lifecycle cleanup must emit one session_end.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -9,7 +6,6 @@ import {
   noteActiveSessionForShutdown,
 } from "./active-sessions-shutdown-tracker.js";
 
-// Keep deduplication and snapshot ownership pinned alongside the shutdown drain tests.
 const session = {
   sessionKey: "agent:main:main",
   sessionId: "session-A",
