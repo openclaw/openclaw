@@ -2,6 +2,21 @@ import { expect, it, vi } from "vitest";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createBrokerReceiver, createBrokerSender, MAX_PENDING_BYTES } from "./ipc.js";
 
+it.each([true, false])(
+  "acknowledges an initiated IPC send when the native sender returns %s",
+  async (accepted) => {
+    const send = vi.fn<Parameters<typeof createBrokerSender>[0]>((_frame, _handle, callback) => {
+      queueMicrotask(() => callback(null));
+      return accepted;
+    });
+    const sender = createBrokerSender(send);
+    await expect(
+      sender({ type: "start" }, undefined, (launch) => launch()),
+    ).resolves.toBeUndefined();
+    expect(send).toHaveBeenCalledOnce();
+  },
+);
+
 it.each([16, 2 * 1024 * 1024])(
   "rechecks launch authority after queued preparation before the final %i-byte command frame",
   async (size) => {
