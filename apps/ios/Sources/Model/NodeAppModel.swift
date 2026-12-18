@@ -181,16 +181,7 @@ struct GatewayConnection: Equatable {
 
 @MainActor
 final class OperatorDrafts {
-    private var sideChats: [OpenClawChatSessionTarget: ChatSideChatTranscript] = [:]
     var automations: [AutomationFormDraft.Key: (original: AutomationFormDraft, draft: AutomationFormDraft)] = [:]
-
-    func openSideChat(_ target: OpenClawChatSessionTarget) -> ChatSideChatTranscript {
-        self.sideChats = self.sideChats.filter { _, transcript in transcript.isUnfinished }
-        let transcript = self.sideChats[target] ?? ChatSideChatTranscript()
-        transcript.refreshHistory()
-        self.sideChats[target] = transcript
-        return transcript
-    }
 }
 
 @MainActor

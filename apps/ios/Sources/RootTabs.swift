@@ -72,13 +72,13 @@ struct RootTabs: View {
     /// What a search result opens once the cover is gone, so a Settings sheet never races its dismissal.
     @State private var pendingSearchTarget: RootSearchTarget?
     @State private var sidebarNavigationPath: [SettingsRoute] = []
-    private struct SubagentChatRoute: Hashable {
-        let parent: String
+    private struct ChildChatRoute: Hashable {
+        let parent: OpenClawChatSessionTarget
         let key: String
-        let name: String
+        let name: String?
     }
 
-    @State private var subagentChat: SubagentChatRoute?
+    @State private var childChat: ChildChatRoute?
     @State private var isSidebarDetailRootVisible: Bool = true
     @State private var sidebarPresentation: RootSidebarPresentation
     @State private var initialSidebarVisibilityOverride: Bool?
@@ -357,12 +357,21 @@ struct RootTabs: View {
         .background(OpenClawSidebarPalette.background)
     }
 
+    private func openChildChat(_ key: String, name: String?) {
+        guard let chat = self.appModel.chatPresentation.viewModel else { return }
+        let parent = chat.currentSessionTarget
+        chat.switchSession(to: key)
+        guard chat.sessionKey == key else { return }
+        self.childChat = ChildChatRoute(parent: parent, key: key, name: name)
+    }
+
     @ViewBuilder
     private var sidebarDetail: some View {
         switch self.selectedSidebarDestination.rootScreen {
         case .chat:
             // Agent identity pill owns the chat header (prototype parity).
             ChatProTab(
+                showSideChat: { self.openChildChat($0, name: nil) },
                 selectLinkedSession: self.selectSidebarSession,
                 openSessionDashboard: self.openSessionDashboard,
                 headerSidebarAction: self.sidebarHeaderAction,
@@ -381,13 +390,9 @@ struct RootTabs: View {
                             }
                         })
                     .environment(\.openClawOpenChildChat) { key, name in
-                        guard let chat = self.appModel.chatPresentation.viewModel else { return }
-                        let parent = chat.sessionKey
-                        chat.switchSession(to: key)
-                        guard chat.sessionKey == key else { return }
-                        self.subagentChat = SubagentChatRoute(parent: parent, key: key, name: name)
+                        self.openChildChat(key, name: name)
                     }
-                    .navigationDestination(item: self.$subagentChat) { child in
+                    .navigationDestination(item: self.$childChat) { child in
                         ChatProTab(
                             selectLinkedSession: self.selectSidebarSession,
                             openSessionDashboard: self.openSessionDashboard,
@@ -400,12 +405,12 @@ struct RootTabs: View {
                             .environment(\.openClawChatEndPull, nil)
                     }
                     .onChange(of: self.appModel.chatPresentation.viewModel?.sessionKey) { _, key in
-                        if let child = self.subagentChat, key != child.key { self.subagentChat = nil }
+                        if let child = self.childChat, key != child.key { self.childChat = nil }
                     }
-                    .onChange(of: self.subagentChat) { previous, current in
+                    .onChange(of: self.childChat) { previous, current in
                         guard current == nil, let previous, let chat = self.appModel.chatPresentation.viewModel,
                               chat.sessionKey == previous.key else { return }
-                        chat.switchSession(to: previous.parent)
+                        chat.switchSession(to: previous.parent.sessionKey, agentID: previous.parent.agentID)
                     }
                     // The strip above the composer offers the same recovery as the top banner.
                     .environment(\.gatewayProblemRecovery, GatewayProblemRecovery(

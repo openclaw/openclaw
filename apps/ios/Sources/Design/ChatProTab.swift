@@ -40,7 +40,8 @@ struct ChatProTab: View {
     @State private var infoVisit: ChatInfoVisit?
     @State private var showsPeople = false
     @State private var showsShare = false
-    @State private var sideChat: ChatSideChatVisit?
+    var showSideChat: ((String) -> Void)?
+    @State private var sideChatRequest: UUID?
     @State private var sideChatRoute: (generation: UInt64, route: GatewayNodeSessionRoute)?
 
     private var sideChatGeneration: UInt64? {
@@ -48,14 +49,35 @@ struct ChatProTab: View {
     }
 
     private var openSideChat: (() -> Void)? {
-        guard let supported = self.sideChatRoute, supported.generation == self.sideChatGeneration,
-              let drafts = self.appModel.operatorDrafts, let model = self.viewModel else { return nil }
+        guard let showSideChat, let supported = self.sideChatRoute,
+              supported.generation == self.sideChatGeneration, let model = self.viewModel else { return nil }
+        let target = model.currentSessionTarget
         return {
-            guard supported.generation == self.sideChatGeneration, self.viewModel === model,
-                  self.appModel.operatorDrafts === drafts else { return }
-            let client = ChatSideChatClient(
-                gateway: self.appModel.operatorSession, route: supported.route, target: model.currentSessionTarget)
-            self.sideChat = ChatSideChatVisit(client: client, transcript: drafts.openSideChat(client.target))
+            guard self.sideChatRequest == nil, supported.generation == self.sideChatGeneration,
+                  self.viewModel === model, model.currentSessionTarget == target,
+                  let row = model.activeSessionEntry() else { return }
+            let id = UUID()
+            self.sideChatRequest = id
+            let request = ChatSideChat.request(
+                target: target, running: row.hasActiveRun == true || model.isSending,
+                incognito: row.isIncognitoSession)
+            Task { @MainActor in
+                defer { if self.sideChatRequest == id { self.sideChatRequest = nil } }
+                do {
+                    let data = try await self.appModel.operatorSession.request(request, ifCurrentRoute: supported.route)
+                    let response = try JSONDecoder().decode(OpenClawChatCreateSessionResponse.self, from: data)
+                    guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
+                          self.viewModel === model, model.currentSessionTarget == target else { return }
+                    guard response.ok != false, !response.key.isEmpty, response.key != target.sessionKey else {
+                        throw CocoaError(.coderInvalidValue)
+                    }
+                    showSideChat(response.key)
+                } catch {
+                    guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
+                          model.currentSessionTarget == target else { return }
+                    self.appModel.toasts.post(.failure(String(localized: "Couldn’t open Side chat.")))
+                }
+            }
         }
     }
 
@@ -303,17 +325,13 @@ struct ChatProTab: View {
             .sheet(isPresented: self.$showsShare) {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
-            .sheet(item: self.$sideChat) { visit in
-                ChatSideChatSheet(client: visit.client, transcript: visit.transcript)
-            }
-            .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
-                self.sideChat = nil
-            }
+            .onDisappear { self.sideChatRequest = nil }
             .task(id: self.sideChatGeneration) {
+                self.sideChatRequest = nil
                 self.sideChatRoute = nil
-                guard let generation = self.sideChatGeneration,
+                guard self.showSideChat != nil, let generation = self.sideChatGeneration,
                       let gatewayID = self.appModel.chatTranscriptCacheGatewayID,
-                      let route = await ChatSideChatClient.supportedRoute(
+                      let route = await ChatSideChat.supportedRoute(
                           on: self.appModel.operatorSession, gatewayID: gatewayID),
                       !Task.isCancelled, generation == self.sideChatGeneration else { return }
                 self.sideChatRoute = (generation, route)
@@ -328,7 +346,7 @@ struct ChatProTab: View {
                 self.linkedSession = nil
                 self.showsPeople = false
                 self.showsShare = false
-                self.sideChat = nil
+                self.sideChatRequest = nil
             }
     }
 
@@ -657,6 +675,8 @@ struct ChatProTab: View {
     private var headerAgentIdentity: some View {
         if let childKey, let childName {
             self.sessionHeaderText(title: childName, subtitle: self.viewModel?.subagentChatStatus(for: childKey))
+        } else if self.childKey != nil {
+            self.sessionHeaderText(title: self.headerSessionTitle, subtitle: nil)
         } else if self.viewModel?.isNewChatDraft == true {
             Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
         } else {
@@ -752,7 +772,13 @@ struct ChatProTab: View {
     }
 
     private var headerSessionTitle: String? {
-        self.headerNonMainSession?.title
+        let title = self.headerNonMainSession?.title
+        let sideChat = (self.childKey != nil && self.childName == nil) ||
+            self.viewModel?.activeSessionEntry()?.createdSurface == "side-chat"
+        guard sideChat else { return title }
+        let prefix = String(localized: "Side chat")
+        guard let title, !title.isEmpty, title != prefix else { return prefix }
+        return "\(prefix) · \(title)"
     }
 
     private var headerProjectName: String? {
@@ -923,7 +949,7 @@ struct ChatProTab: View {
 
     /// The strip above the composer says why it can't send, so the field keeps its usual prompt.
     private var messagePlaceholder: String {
-        if self.childKey != nil { return String(localized: "Message subagent") }
+        if self.childName != nil { return String(localized: "Message subagent") }
         return String(format: String(localized: "Message %@"), self.agentDisplayName)
     }
 
