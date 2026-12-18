@@ -52,6 +52,7 @@ import { gatewayInputOriginScopeError } from "../operator-refusal.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import {
   hasIncompleteRecording,
+  INCOMPLETE_RECORDING_MESSAGE,
   normalizeRpcAttachmentsToChatAttachments,
 } from "./attachment-normalize.js";
 import { normalizeChatHumanMentions } from "./chat-human-mentions.js";
@@ -349,7 +350,7 @@ export function normalizeChatSendRequest(params: {
     !commandInterpretationSuppressed && isBtwRequestText(inboundMessage) ? "btw" : "main";
   const normalizedAttachments = normalizeRpcAttachmentsToChatAttachments(p.attachments);
   if (hasIncompleteRecording(normalizedAttachments)) {
-    return reject("Remove the incomplete recording and record it again before sending.");
+    return reject(INCOMPLETE_RECORDING_MESSAGE);
   }
   const rawMessage = hasGoalOperation || providerReview ? inboundMessage : inboundMessage.trim();
   if (!rawMessage && normalizedAttachments.length === 0) {

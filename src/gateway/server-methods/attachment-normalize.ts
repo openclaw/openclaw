@@ -4,12 +4,14 @@ import type { ChatAttachment } from "../chat-attachments.js";
 
 export type RpcAttachmentInput = Partial<Record<keyof ChatAttachment | "source", unknown>>;
 
+export const INCOMPLETE_RECORDING_MESSAGE =
+  "Remove the incomplete recording and record it again before sending.";
+
 export function recordingAdmissionError(
   cfg: OpenClawConfig,
-  attachments: readonly ChatAttachment[] | undefined,
+  hasRecording: boolean,
 ): string | undefined {
-  return cfg.gateway?.controlUi?.experimental?.audioRecordings !== true &&
-    attachments?.some((item) => item.type === "native-audio")
+  return hasRecording && cfg.gateway?.controlUi?.experimental?.audioRecordings !== true
     ? "Enable Audio recordings in Settings → Labs before sending a recording."
     : undefined;
 }

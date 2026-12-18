@@ -56,7 +56,7 @@ import {
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
-import { recordingAdmissionError } from "./attachment-normalize.js";
+import { INCOMPLETE_RECORDING_MESSAGE, recordingAdmissionError } from "./attachment-normalize.js";
 import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
@@ -271,16 +271,19 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const initialTurn = resolveSessionCreateInitialTurn(p);
+    const hasRecording = p.attachments?.some((item) => item.type === "native-audio") === true;
     if (!initialTurn) {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
-        "sessions.create attachments require usable content",
+        hasRecording
+          ? INCOMPLETE_RECORDING_MESSAGE
+          : "sessions.create attachments require usable content",
       );
       return;
     }
     const { attachments, hasInitialTurn, message } = initialTurn;
-    const recordingError = recordingAdmissionError(cfg, attachments);
+    const recordingError = recordingAdmissionError(cfg, hasRecording);
     if (recordingError) {
       respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
       return;

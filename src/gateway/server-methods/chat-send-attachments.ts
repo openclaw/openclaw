@@ -68,17 +68,16 @@ export async function prepareChatSendAttachments(params: {
       mediaPathOffloads = readPersistedMediaFacts(recoveredInput.target.message) ?? [];
     }
 
-    const recordingError = recordingAdmissionError(cfg, normalizedAttachments);
-    if (recordingError) {
-      throw new Error(recordingError);
-    }
     const recordings = normalizedAttachments.flatMap((item, index) =>
       item.type === "native-audio" ? [index] : [],
     );
-    if (
-      request.turnKind === "btw" &&
-      (recordings.length || mediaPathOffloads.some((fact) => fact.nativeAudio))
-    ) {
+    const hasRecording =
+      recordings.length > 0 || mediaPathOffloads.some((fact) => fact.nativeAudio);
+    const recordingError = recordingAdmissionError(cfg, hasRecording);
+    if (recordingError) {
+      throw new Error(recordingError);
+    }
+    if (request.turnKind === "btw" && hasRecording) {
       throw new Error(
         "Side questions cannot send recordings. Send the recording in the main chat instead.",
       );

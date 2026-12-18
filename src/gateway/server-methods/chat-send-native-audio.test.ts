@@ -9,6 +9,7 @@ import { selectAttachments } from "../../media-understanding/attachments.select.
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { persistInboundImagesForTranscript } from "../chat-attachments.js";
+import { queuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import {
   attachmentConfig,
   attachmentParams,
@@ -76,6 +77,61 @@ it("rejects a new recording before offload when Labs is off", async () => {
     );
   });
 });
+
+it.each([
+  { enabled: false, recorded: true },
+  { enabled: true, recorded: true },
+  { enabled: false, recorded: false },
+])(
+  "checks restored input before dispatch (enabled: $enabled, recorded: $recorded)",
+  async ({ enabled, recorded }) => {
+    await withOpenClawTestState({ label: "restore-recording" }, async (state) => {
+      const params = { ...attachmentParams("recovered-audio", "clip.wav", wav), attachments: [] };
+      const message = buildPersistedUserTurnMessage({
+        text: params.message,
+        media: [
+          {
+            url: "media://inbound/clip.wav",
+            contentType: "audio/wav",
+            ...(recorded ? { nativeAudio: true as const } : {}),
+          },
+        ],
+      });
+      const { result, respond } = await queuedChatInputAdmission.run(
+        {
+          requestFingerprint: "restore",
+          target: {
+            agentId: "main",
+            sessionId: "restored",
+            sessionKey: params.sessionKey,
+            storePath: state.stateDir,
+            inputId: "input",
+            runId: params.idempotencyKey,
+            requestHash: "restore",
+            message,
+          },
+        },
+        () =>
+          prepareAttachmentFixture({
+            params,
+            session: { cfg: enabled ? enabledConfig(state) : attachmentConfig(state) },
+            abortCleanup: () => {},
+          }),
+      );
+      if (recorded && !enabled) {
+        expect(result.ok).toBe(false);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("Settings → Labs") }),
+        );
+        return;
+      }
+      assert(result.ok);
+      expect(result.value.mediaPathOffloads).toMatchObject([{ url: "media://inbound/clip.wav" }]);
+    });
+  },
+);
 
 it.each(["native-audio", "audio", "file"])(
   "routes a %s WAV to native input or ordinary file understanding, never both",
