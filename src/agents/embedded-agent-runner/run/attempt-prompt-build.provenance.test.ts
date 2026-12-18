@@ -228,9 +228,15 @@ describe("prompt-build hook context input provenance", () => {
     sessionVersion: number | undefined,
     provenance: NonNullable<EmbeddedRunAttemptParams["inputProvenance"]>,
     prompt: string,
+    sessionForkRequest?: EmbeddedRunAttemptParams["sessionForkRequest"],
   ) {
     const { attempt, assembly, prompts } = await assembleWithCapturedHookCtx({
-      attempt: { prompt, transcriptPrompt: prompt, inputProvenance: provenance },
+      attempt: {
+        prompt,
+        transcriptPrompt: prompt,
+        inputProvenance: provenance,
+        sessionForkRequest,
+      },
     });
     const context = await prepareEmbeddedAttemptPromptContext({
       sessionVersion,
@@ -259,6 +265,25 @@ describe("prompt-build hook context input provenance", () => {
       worker: [context.llmBoundaryPromptForPrecheck, runtimeContext].join("\n"),
     };
   }
+
+  it("keeps the cached reply free of refreshed dates without muting the next turn", async () => {
+    const provenance = {
+      kind: "inter_session",
+      sourceSessionKey: "agent:main:a",
+      sourceTool: "sessions_send",
+    } as const;
+    const cached = await prepareRelay(4, provenance, "Checkpoint", {
+      ownOutputLimit: true,
+      cachedReply: true,
+    });
+    expect(
+      cached.context.runtimeContextFragments.map((fragment) => fragment.text).join("\n"),
+    ).not.toContain("Current date:");
+    const next = await prepareRelay(4, provenance, "Continue");
+    expect(
+      next.context.runtimeContextFragments.map((fragment) => fragment.text).join("\n"),
+    ).toContain("Current date:");
+  });
 
   function expectOneEnvelope(sent: string) {
     expect(sent.match(ENVELOPE_HEADER)).toHaveLength(1);
