@@ -16,6 +16,8 @@ import type {
   ChannelCapabilities,
   ChannelCapabilitiesDiagnostics,
   ChannelCapabilitiesDisplayLine,
+  ChannelMessageActionName,
+  ChannelThreadActions,
 } from "../../channels/plugins/types.public.js";
 import { resolveCommandConfigWithSecrets } from "../../cli/command-config-resolution.js";
 import { formatCliCommand } from "../../cli/command-format.js";
@@ -66,6 +68,24 @@ async function runChannelCapabilitiesCheck<T>(params: {
   } catch (error) {
     return params.failure(error, false);
   }
+}
+
+function resolveThreadActions(
+  actions: readonly ChannelMessageActionName[],
+  routes: ChannelThreadActions = {},
+): ChannelThreadActions {
+  const {
+    create = "thread-create",
+    list = "thread-list",
+    reply = "thread-reply",
+    edit = "topic-edit",
+  } = routes;
+  return {
+    ...(actions.includes(create) ? { create } : {}),
+    ...(actions.includes(list) ? { list } : {}),
+    ...(actions.includes(reply) ? { reply } : {}),
+    ...(actions.includes(edit) ? { edit } : {}),
+  };
 }
 
 function formatSupport(capabilities?: ChannelCapabilities) {
@@ -226,6 +246,7 @@ export async function channelsCapabilitiesCommand(
     enabled?: boolean;
     support?: ChannelCapabilities;
     actions: string[];
+    threadActions: ChannelThreadActions;
     probe?: unknown;
     diagnostics?: ChannelCapabilitiesDiagnostics;
   }[] = [];
@@ -321,6 +342,10 @@ export async function channelsCapabilitiesCommand(
         support: plugin.capabilities,
         probe,
         actions,
+        threadActions:
+          configured && enabled
+            ? resolveThreadActions(discoveredActions, plugin.actions?.threadActions)
+            : {},
         diagnostics,
       });
     }
@@ -344,6 +369,12 @@ export async function channelsCapabilitiesCommand(
     lines.push(theme.heading(label));
     lines.push(`Support: ${formatSupport(report.support)}`);
     lines.push(`Actions: ${report.actions.join(", ")}`);
+    const threads = Object.entries(report.threadActions);
+    if (threads.length) {
+      lines.push(
+        `Thread actions: ${threads.map(([operation, action]) => `${operation}=${action}`).join(", ")}`,
+      );
+    }
     if (report.configured === false || report.enabled === false) {
       const configuredLabel = report.configured === false ? "not configured" : "configured";
       const enabledLabel = report.enabled === false ? "disabled" : "enabled";

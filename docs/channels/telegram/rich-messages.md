@@ -158,11 +158,13 @@ Rich Telegram surfaces: formatted messages, inline keyboards, agent message acti
     - `emoji-list` (optional `chatId`, `limit`)
     - `deleteMessage` (`chatId`, `messageId`)
     - `editMessage` (`chatId`, `messageId`, plus `content`, `caption`, or a button `presentation`)
-    - `createForumTopic` (`chatId`, `name`, optional `iconColor`, `iconCustomEmojiId`)
+    - `emoji-list` with `topicIcons: true` returns available topic icons. Pass a returned `identifier` as `iconCustomEmojiId`.
+    - `topic-create` (`target` set to the parent chat ID, `name`, optional `iconColor`, `iconCustomEmojiId`)
+    - `topic-edit` (`target` set to the parent chat ID, `threadId`, and at least one of `name` or `iconCustomEmojiId`). Set `iconCustomEmojiId` to `""` to remove the custom emoji. Omit it to keep the current icon. For General in a forum group, use `threadId: 1` and a name only.
 
     `editMessage` has no copy of the previous keyboard. To keep a known keyboard when editing text, send the new `content` with the complete `presentation`, including every button and its action. To update only the keyboard, send `chatId`, `messageId`, and the button `presentation`.
 
-    Ergonomic aliases: `send`, `react`, `delete`, `edit`, `sticker`, `sticker-search`, `topic-create`.
+    Ergonomic aliases: `send`, `react`, `delete`, `edit`, `sticker`, `sticker-search`, `topic-create`, `topic-edit`.
 
     Gating: `channels.telegram.actions.sendMessage`, `poll`, `deleteMessage`, `reactions`, `editMessage`, `createForumTopic`, and `editForumTopic` are enabled by default; set one to `false` to disable it. Poll creation requires both `sendMessage` and `poll`. `sticker` is disabled by default and must be enabled explicitly. `reactions` controls both `react` and `emoji-list`.
     Runtime sends use the active config/secrets snapshot from startup/reload, so action paths do not re-resolve `SecretRef` values per send.

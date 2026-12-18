@@ -168,7 +168,6 @@ export const createTelegramMessageProcessor = (
       storeAllowFrom,
       options,
       cfg: turnCfg,
-      ownerAgentId: opts.ownerAgentId,
       ...turnSettings,
       runtime: contextRuntime,
       sessionRuntime,

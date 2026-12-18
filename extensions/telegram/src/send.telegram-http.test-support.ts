@@ -165,6 +165,7 @@ export function useTelegramHttpFixture() {
           method === "sendChatAction" ||
           method === "answerCallbackQuery" ||
           method === "editForumTopic" ||
+          method === "editGeneralForumTopic" ||
           method === "setMyCommands" ||
           method === "deleteMyCommands"
             ? true

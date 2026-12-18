@@ -37,7 +37,7 @@ import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { throwExpectedCliError } from "../expected-cli-error.js";
 import { formatHelpExamples } from "../help-format.js";
 import type { OwnerRequest } from "../local-state-owner.js";
-import { resolveMessageSecretScope } from "../message-secret-scope.js";
+import { resolveMessageSecretScope, resolveMessageTargetChannel } from "../message-secret-scope.js";
 import { requestExitAfterOneShotOutput } from "../one-shot-exit.js";
 import type { ProgramContext } from "./context.js";
 import { collectOption } from "./helpers.js";
@@ -133,21 +133,149 @@ function isGatewayOwnedMessageAction(
   return executionMode === "gateway";
 }
 
-function resolveThreadCreateRequest(opts: Record<string, unknown>) {
-  const { channel } = resolveMessageSecretScope(opts);
-  if (channel) {
-    const request = getChannelPlugin(channel)?.actions?.resolveCliActionRequest?.({
-      action: "thread-create",
-      args: opts,
-    });
-    if (request) {
-      return request;
-    }
-  }
+const readCommandConfig = async () =>
+  (
+    await (
+      await import("../command-config-snapshot.js")
+    ).readCommandConfigSnapshot({
+      observe: false,
+    })
+  ).snapshot.config;
+function messageRegistryOptions(
+  config: Awaited<ReturnType<typeof readCommandConfig>>,
+  scopedChannel?: string,
+) {
+  const discovery = { config, activationSourceConfig: config, env: process.env };
+  const pluginIds = scopedChannel
+    ? resolveDiscoverableScopedChannelPluginIds({
+        ...discovery,
+        channelIds: [scopedChannel],
+      })
+    : resolveConfiguredChannelPluginIds(discovery);
+  const activatedConfig = withActivatedPluginIds({ config, pluginIds }) ?? config;
   return {
-    action: "thread-create" as const,
-    args: opts,
+    config: activatedConfig,
+    activationSourceConfig: activatedConfig,
+    onlyPluginIds: pluginIds,
+    throwOnLoadError: true,
   };
+}
+
+async function explicitGatewayConfigured() {
+  return (
+    Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim()) ||
+    Boolean(process.env.OPENCLAW_GATEWAY_PORT?.trim()) ||
+    (await import("../../config/gateway-dispatch-config.js")).readGatewayDispatchConfig().gateway
+      ?.mode === "remote"
+  );
+}
+
+async function selectMessageChannel(
+  config: Awaited<ReturnType<typeof readCommandConfig>>,
+  channel?: string,
+) {
+  const named = normalizeMessageChannel(channel);
+  const disabled = named && channelDisabledReason(config, named);
+  if (named && disabled) {
+    return { disabled: [named], error: new Error(disabled) };
+  }
+  const { resolveMessageChannelSelection, NoConfiguredMessageChannelError } =
+    await import("../../infra/outbound/channel-selection.js");
+  try {
+    return await resolveMessageChannelSelection({
+      cfg: config,
+      channel,
+      accountResolution: "read_only",
+      allowBootstrap: false,
+    });
+  } catch (error) {
+    if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
+      throw error;
+    }
+    return { disabled: listExplicitlyDisabledChannelIdsForConfig(config), error };
+  }
+}
+
+type CliThreadAction = "thread-create" | "thread-reply" | "topic-edit";
+
+async function resolveCliThreadRequest(action: CliThreadAction, args: Record<string, unknown>) {
+  const adapt = (selectedChannel: string, plugin: ReturnType<typeof getChannelPlugin>) => {
+    const input = { action, args: { ...args, channel: selectedChannel } };
+    const request = plugin?.actions?.resolveCliActionRequest?.(input) ?? input;
+    return {
+      action: request.action,
+      args: {
+        ...request.args,
+        channel: selectedChannel,
+        ...(args.account ? { account: args.account } : {}),
+        ...(args.dryRun === true ? { dryRun: true } : {}),
+        ...(args.json === true ? { json: true } : {}),
+        ...(args.verbose === true ? { verbose: true } : {}),
+      },
+    };
+  };
+  const channel =
+    typeof args.channel === "string"
+      ? normalizeMessageChannel(args.channel)
+      : resolveMessageSecretScope(args).channel;
+  const plugin = channel && getChannelPlugin(channel);
+  if (channel && plugin) {
+    return adapt(plugin.id, plugin);
+  }
+
+  const config = await captureRuntimeConfigAsyncReader()();
+  const { acquirePluginRegistryForInspection } = await import("../../plugins/loader.js");
+  const inspection = await acquirePluginRegistryForInspection(
+    messageRegistryOptions(config, channel),
+  );
+  try {
+    return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
+      const requestedChannel =
+        channel ?? resolveMessageTargetChannel(args.target, inspection.registry);
+      const selected = await selectMessageChannel(config, requestedChannel);
+      if ("disabled" in selected) {
+        const [only] = selected.disabled;
+        if (
+          action !== "thread-reply" ||
+          args.dryRun === true ||
+          !only ||
+          selected.disabled.length !== 1 ||
+          !(await explicitGatewayConfigured())
+        ) {
+          throw selected.error;
+        }
+        const request = adapt(only, getChannelPlugin(only));
+        if (request.action !== "send") {
+          throw selected.error;
+        }
+        if (!requestedChannel) {
+          const { channel: _adapter, ...unscoped } = request.args;
+          return { action: request.action, args: unscoped };
+        }
+        return request;
+      }
+      return adapt(selected.channel, selected.plugin);
+    });
+  } finally {
+    await inspection.release();
+  }
+}
+
+async function resolveCliRequest(requestedAction: string, options: Record<string, unknown>) {
+  const { action, args }: { action: string; args: Record<string, unknown> } =
+    requestedAction === "thread-create" ||
+    requestedAction === "thread-reply" ||
+    requestedAction === "topic-edit"
+      ? await resolveCliThreadRequest(requestedAction, options)
+      : { action: requestedAction, args: options };
+  if (action === "send") {
+    const { media, ...rest } = args;
+    return {
+      action,
+      args: { ...rest, mediaUrls: typeof media === "string" ? [media] : (media ?? rest.mediaUrls) },
+    };
+  }
+  return { action, args };
 }
 
 export function registerMessageCommands(program: Command, ctx: ProgramContext) {
@@ -199,24 +327,20 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
         .option("--verbose", "Verbose logging", false);
     },
 
-    runMessageAction: async (action: string, opts: Record<string, unknown>) => {
-      setVerbose(Boolean(opts.verbose));
+    runMessageAction: async (requestedAction: string, options: Record<string, unknown>) => {
+      setVerbose(Boolean(options.verbose));
       let failed = false;
       let result: Awaited<ReturnType<typeof messageCommand>> | undefined;
       await runCommandWithRuntime(
         defaultRuntime,
         async () => {
+          const { action, args: opts } = await resolveCliRequest(requestedAction, options);
           validateMessageNumericOptions(opts);
           if (action === "poll" && opts.pollAnonymous === true && opts.pollPublic === true) {
             throwExpectedCliError("--poll-anonymous and --poll-public are mutually exclusive.");
           }
           const sending = action === "send" && opts.dryRun !== true;
-          const explicitGateway =
-            sending &&
-            (Boolean(process.env.OPENCLAW_GATEWAY_URL?.trim()) ||
-              Boolean(process.env.OPENCLAW_GATEWAY_PORT?.trim()) ||
-              (await import("../../config/gateway-dispatch-config.js")).readGatewayDispatchConfig()
-                .gateway?.mode === "remote");
+          const explicitGateway = sending && (await explicitGatewayConfigured());
           const { account, ...rest } = opts;
           const commandOptions = {
             ...rest,
@@ -236,89 +360,41 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               });
             });
           };
-          const readCommandConfig = async () =>
-            (
-              await (
-                await import("../command-config-snapshot.js")
-              ).readCommandConfigSnapshot({
-                observe: false,
-              })
-            ).snapshot.config;
-          const registryOptions = (config: Awaited<ReturnType<typeof readCommandConfig>>) => {
-            const discovery = { config, activationSourceConfig: config, env: process.env };
-            const pluginIds = scopedChannel
-              ? resolveDiscoverableScopedChannelPluginIds({
-                  ...discovery,
-                  channelIds: [scopedChannel],
-                })
-              : resolveConfiguredChannelPluginIds(discovery);
-            const activatedConfig = withActivatedPluginIds({ config, pluginIds }) ?? config;
-            return {
-              config: activatedConfig,
-              activationSourceConfig: activatedConfig,
-              onlyPluginIds: pluginIds,
-              throwOnLoadError: true,
-            };
-          };
           let explicitConfig: Awaited<ReturnType<typeof readCommandConfig>> | undefined;
           let sendRoute: SendRoute = "local";
           if (explicitGateway) {
             await ensureReady(true);
             explicitConfig = await readCommandConfig();
             const config = explicitConfig;
-            const [
-              { acquirePluginRegistryForInspection },
-              { resolveMessageChannelSelection, NoConfiguredMessageChannelError },
-            ] = await Promise.all([
-              import("../../plugins/loader.js"),
-              import("../../infra/outbound/channel-selection.js"),
-            ]);
-            const inspection = await acquirePluginRegistryForInspection(registryOptions(config));
+            const { acquirePluginRegistryForInspection } = await import("../../plugins/loader.js");
+            const inspection = await acquirePluginRegistryForInspection(
+              messageRegistryOptions(config, scopedChannel),
+            );
             try {
               sendRoute = await withPluginRuntimeRegistryScope(
                 inspection.registry,
                 async (): Promise<SendRoute> => {
                   const channel = typeof opts.channel === "string" ? opts.channel : scopedChannel;
-                  const named = normalizeMessageChannel(channel);
                   const delegates = (plugin: ReturnType<typeof getChannelPlugin>) =>
                     plugin?.actions?.resolveExecutionMode?.({
                       action: "send",
                       args: commandOptions,
                     }) === "gateway" || plugin?.outbound?.deliveryMode === "gateway";
-                  const disabled = named && channelDisabledReason(config, named);
-                  const hasSelectedGateway = async () => {
-                    const { hasExplicitMessageGateway } =
-                      await import("../../infra/outbound/message-gateway-options.js");
-                    return hasExplicitMessageGateway({ config });
-                  };
-                  if (named && disabled) {
-                    if (!delegates(getChannelPlugin(named)) || !(await hasSelectedGateway())) {
-                      throw new Error(disabled);
-                    }
-                    return { allowedChannels: [named] };
-                  }
-                  try {
-                    const selection = await resolveMessageChannelSelection({
-                      cfg: config,
-                      channel,
-                      accountResolution: "read_only",
-                      allowBootstrap: false,
-                    });
+                  const selection = await selectMessageChannel(config, channel);
+                  if (!("disabled" in selection)) {
                     return delegates(selection.plugin) ? "gateway-with-local-account" : "local";
-                  } catch (error) {
-                    if (channel || !(error instanceof NoConfiguredMessageChannelError)) {
-                      throw error;
-                    }
-                    const candidates = listExplicitlyDisabledChannelIdsForConfig(config);
-                    if (
-                      !candidates.length ||
-                      !candidates.every((id) => delegates(getChannelPlugin(id))) ||
-                      !(await hasSelectedGateway())
-                    ) {
-                      throw error;
-                    }
-                    return { allowedChannels: candidates };
                   }
+                  const candidates = selection.disabled;
+                  const { hasExplicitMessageGateway } =
+                    await import("../../infra/outbound/message-gateway-options.js");
+                  if (
+                    !candidates.length ||
+                    !candidates.every((id) => delegates(getChannelPlugin(id))) ||
+                    !(await hasExplicitMessageGateway({ config }))
+                  ) {
+                    throw selection.error;
+                  }
+                  return { allowedChannels: candidates };
                 },
               );
             } finally {
@@ -346,7 +422,9 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
               if (preloadPlugins) {
                 const config = explicitConfig ?? (await captureRuntimeConfigAsyncReader()());
                 const { loadPluginRegistryHandle } = await import("../../plugins/loader.js");
-                pluginRegistry = loadPluginRegistryHandle(registryOptions(config));
+                pluginRegistry = loadPluginRegistryHandle(
+                  messageRegistryOptions(config, scopedChannel),
+                );
               }
               const [{ messageCommand }, { createDefaultDeps }] = await Promise.all([
                 import("../../commands/message.js"),
@@ -425,9 +503,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
           false,
         ),
     )
-    .action(({ media, ...opts }) =>
-      helpers.runMessageAction("send", { ...opts, mediaUrls: media }),
-    );
+    .action((opts) => helpers.runMessageAction("send", opts));
   helpers
     .withMessageBase(
       message.command("broadcast").description("Broadcast a message to multiple targets"),
@@ -545,10 +621,13 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
     .option("--message-id <id>", "Message id (optional)")
     .option("-m, --message <text>", "Initial thread message text")
     .option("--auto-archive-min <n>", "Thread auto-archive minutes")
-    .action(async (opts) => {
-      const request = resolveThreadCreateRequest(opts);
-      await helpers.runMessageAction(request.action, request.args);
-    });
+    .option("--icon-color <number>", "Topic color (Telegram)")
+    .option("--icon-custom-emoji-id <id>", "Topic emoji ID (Telegram)")
+    .action((opts) => helpers.runMessageAction("thread-create", opts));
+
+  register(thread, "edit", "Edit a topic", "topic-edit", ["target"])
+    .option("--thread-name <name>", "New topic name")
+    .option("--icon-custom-emoji-id <id>", "Topic emoji ID, or an empty string to remove it");
 
   register(thread, "list", "List threads", "thread-list", ["guild"])
     .option("--channel-id <id>", "Parent channel id (required with --include-archived)")
@@ -571,6 +650,8 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   helpers
     .withMessageBase(emoji.command("list").description("List emojis"))
     .option("--guild-id <id>", "Guild id (Discord)")
+    .option("--channel-id <id>", "Chat ID (Telegram)")
+    .option("--topic-icons", "List available topic icons (Telegram)")
     .action((opts) => helpers.runMessageAction("emoji-list", opts));
 
   register(emoji, "upload", "Upload an emoji", "emoji-upload", ["guild"])

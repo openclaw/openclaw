@@ -31,6 +31,7 @@ import {
   getTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
+  telegramPrivateTopicRoute,
   type TelegramReplyTarget,
 } from "./bot/helpers.js";
 import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
@@ -46,6 +47,7 @@ import { isTelegramMediaKind } from "./message-cache-persistence.js";
 import { TELEGRAM_REPLY_CHAIN_MAX_DEPTH } from "./message-cache.js";
 import { resolveTelegramPromptMediaPath } from "./prompt-media-path.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+import { isAutomaticTelegramTopicName } from "./topic-name-cache.js";
 
 type TelegramInboundContextPayload = BuiltChannelInboundEventContext & {
   From: string;
@@ -177,6 +179,7 @@ export async function buildTelegramInboundContextPayload(
     dmAllowFrom,
     effectiveGroupAllow,
     topicName,
+    topicNameSource,
     sessionRuntime: sessionRuntimeOverride,
   } = params;
   const {
@@ -372,10 +375,28 @@ export async function buildTelegramInboundContextPayload(
     agentId: route.agentId,
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
-  const previousTimestamp = await sessionRuntime.readSessionUpdatedAtAsync({
-    storePath,
-    sessionKey: route.sessionKey,
-  });
+  const scope = { storePath, sessionKey: route.sessionKey };
+  const useSavedTitle = dmThreadHasOwnSession && !msg.forum_topic_edited?.name?.trim();
+  const prior = useSavedTitle
+    ? await sessionRuntime.getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+      })
+    : undefined;
+  // An accepted rename may have reached only the account's topic cache.
+  // Recover the name and its source together without displacing a saved manual title.
+  const recoverRename =
+    topicName &&
+    topicNameSource === "explicit" &&
+    isAutomaticTelegramTopicName(prior?.topicName, prior?.topicNameSource);
+  const privateLabel =
+    prior?.topicName && !recoverRename
+      ? { ThreadLabel: prior.topicName, ThreadLabelSource: prior.topicNameSource }
+      : { ThreadLabel: topicName, ThreadLabelSource: topicNameSource };
+  const previousTimestamp = useSavedTitle
+    ? prior?.updatedAt
+    : await sessionRuntime.readSessionUpdatedAtAsync(scope);
   const ambientTranscriptWatermarkKey =
     isGroup && historyKey
       ? sessionRuntime.resolveAmbientTranscriptWatermarkKey({
@@ -672,7 +693,7 @@ export async function buildTelegramInboundContextPayload(
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
-      ThreadLabel: !isGroup && threadSpec.scope === "dm" ? topicName : undefined,
+      ...(!isGroup && threadSpec.scope === "dm" ? privateLabel : {}),
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);
 

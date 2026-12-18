@@ -18,7 +18,6 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { enqueueKeyedTask } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { ChannelReplayClaimHandle } from "openclaw/plugin-sdk/persistent-dedupe";
 import { danger, logVerbose, warn } from "openclaw/plugin-sdk/runtime-env";
-import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramAccountConfig } from "./accounts.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
@@ -62,6 +61,7 @@ import { isTelegramForumServiceMessage } from "./forum-service-message.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { resolveTelegramGroupIngestEnabled } from "./group-config-helpers.js";
 import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
+import { resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 type MediaAuthorization = {
   authorizationCfg: OpenClawConfig;
@@ -118,7 +118,6 @@ export function createTelegramInboundMedia({
   params: Pick<
     RegisterTelegramHandlerParams,
     | "accountId"
-    | "ownerAgentId"
     | "bot"
     | "opts"
     | "runtime"
@@ -130,7 +129,6 @@ export function createTelegramInboundMedia({
 }) {
   const {
     accountId,
-    ownerAgentId,
     bot,
     opts,
     runtime,
@@ -204,8 +202,10 @@ export function createTelegramInboundMedia({
       threadSpec.id !== undefined &&
       requireMentionInBotThreads !== undefined
     ) {
-      const topicScope = resolveStorePath(authorization.authorizationCfg.session?.store, {
-        agentId: ownerAgentId,
+      const topicScope = resolveTelegramTopicNameCacheScope({
+        cfg: authorization.authorizationCfg,
+        accountId,
+        direct: false,
       });
       ({ creatorUserId } = await resolveTelegramForumTopicMetadata({
         msg,

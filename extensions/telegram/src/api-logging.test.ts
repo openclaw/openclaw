@@ -10,6 +10,7 @@ import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
 import { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
 import { asTelegramClientFetch } from "./client-fetch.js";
+import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js";
 import { sendTypingTelegram } from "./send-actions.js";
 import { createTelegramRequestWithDiag } from "./send-context.js";
 import { editForumTopicTelegram, renameForumTopicTelegram } from "./send-forum-topics.js";
@@ -112,6 +113,7 @@ const refusal = (error_code: number, description: string, retry_after?: number) 
 it.each(["edit", "rename", "icon"] as const)(
   "accepts an unchanged forum topic through %s without logging an error",
   async (entry) => {
+    onTestFinished(await setupTelegramTopicCacheForTest());
     const fetch = vi.fn(async () => refusal(400, "Bad Request: TOPIC_NOT_MODIFIED"));
     const token = "123:unchanged-topic";
     const opts = {

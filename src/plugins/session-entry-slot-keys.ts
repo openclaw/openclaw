@@ -198,6 +198,10 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "groupId",
   "subject",
   "topicName",
+  "topicNameSource",
+  "otherThreadTitles",
+  "topicNameRoute",
+  "topicNameSnapshot",
   "groupChannel",
   "space",
   "skillsSnapshot",
@@ -218,7 +222,13 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "priorWorkspace",
   "scheduledMemoryParent",
 ] as const satisfies ReadonlyArray<
-  keyof SessionEntry | "__proto__" | "constructor" | "prototype" | "sessionFile" | "transcriptPath"
+  | keyof SessionEntry
+  | "topicNameSnapshot"
+  | "__proto__"
+  | "constructor"
+  | "prototype"
+  | "sessionFile"
+  | "transcriptPath"
 >;
 
 type ReservedSessionEntrySlotKey = Extract<

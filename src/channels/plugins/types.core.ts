@@ -619,7 +619,15 @@ export type ChannelToolSend = {
   threadSuppressed?: boolean;
 };
 
+export type ChannelThreadActions = {
+  create?: "thread-create" | "topic-create";
+  list?: "thread-list";
+  reply?: "thread-reply" | "send";
+  edit?: "topic-edit";
+};
+
 export type ChannelMessageActionAdapter = {
+  threadActions?: ChannelThreadActions;
   describeMessageTool: (
     params: ChannelMessageActionDiscoveryContext,
   ) => ChannelMessageToolDiscovery | null | undefined;

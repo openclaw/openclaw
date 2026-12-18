@@ -65,6 +65,7 @@ import {
   editMessageReplyMarkupTelegram,
   editMessageTelegram,
   getTelegramAllowedReactions,
+  getTelegramForumTopicIcons,
   reactMessageTelegram,
   sendPollTelegram,
   sendStickerTelegram,
@@ -74,7 +75,6 @@ import { getCacheStats, searchStickers } from "./sticker-cache.js";
 import { normalizeTelegramOutboundTarget } from "./targets.js";
 import { resolveTelegramToken } from "./token.js";
 import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
-import { resolveTelegramTopicNameCacheScope, updateTopicName } from "./topic-name-cache.js";
 
 const TELEGRAM_EMOJI_LIST_LIMIT = 100;
 const TELEGRAM_REACTION_HINT_LIMIT = 20;
@@ -198,6 +198,13 @@ export async function handleTelegramAction(
       readTelegramPositiveIntegerParam(params, "limit") ?? TELEGRAM_EMOJI_LIST_LIMIT,
       TELEGRAM_EMOJI_LIST_LIMIT,
     );
+    if (readBooleanParam(params, "topicIcons")) {
+      if (!isActionEnabled("createForumTopic") && !isActionEnabled("editForumTopic")) {
+        throw new Error("Enable topic creation or editing to list Telegram topic icons.");
+      }
+      const icons = await getTelegramForumTopicIcons({ ...apiOptions, token });
+      return jsonResult({ ok: true, topicIcons: icons.slice(0, limit), total: icons.length });
+    }
     const allowed = await getTelegramAllowedReactions(chatId, {
       cfg,
       token,
@@ -730,7 +737,10 @@ export async function handleTelegramAction(
       throw new Error("messageThreadId or threadId is required.");
     }
     const name = readStringParam(params, "name") ?? readStringParam(params, "threadName");
-    const iconCustomEmojiId = readStringParam(params, "iconCustomEmojiId");
+    const iconCustomEmojiId = readStringParam(params, "iconCustomEmojiId", {
+      allowEmpty: true,
+      trim: false,
+    });
     const token = requireToken();
     const result = await editForumTopicTelegram(chatId ?? "", messageThreadId, {
       ...apiOptions,
@@ -738,24 +748,6 @@ export async function handleTelegramAction(
       name,
       iconCustomEmojiId,
     });
-    if (result.chatId) {
-      const patch = {
-        ...(name ? { name } : {}),
-        ...(iconCustomEmojiId ? { iconCustomEmojiId } : {}),
-      };
-      if (Object.keys(patch).length > 0) {
-        await updateTopicName(
-          result.chatId,
-          result.messageThreadId,
-          patch,
-          resolveTelegramTopicNameCacheScope({
-            cfg,
-            accountId,
-            direct: resolveTelegramTargetChatType(result.chatId) === "direct",
-          }),
-        ).catch(() => {});
-      }
-    }
     return jsonResult(result);
   }
 

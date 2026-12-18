@@ -1,21 +1,83 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
+import {
+  hasTelegramDmThreadSession,
+  inspectTelegramConversationRouteAsync,
+  resolveTelegramTargetSession,
+} from "./conversation-route.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { isTelegramTopicNotModifiedError } from "./network-errors.js";
+import { recordTelegramPrivateTopicTitle } from "./private-topic-title.js";
 import { withTelegramApiContext, type TelegramApiContext } from "./send-context.js";
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
+import { resolveTelegramTargetChatType } from "./targets.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
-import { recordTopicCreation } from "./topic-name-cache.js";
+import {
+  recordTopicCreation,
+  resolveTelegramTopicNameCacheScope,
+  updateTopicMetadata,
+} from "./topic-name-cache.js";
+
+export async function getTelegramForumTopicIcons(opts: TelegramApiCallOpts) {
+  return withTelegramApiContext(opts, async ({ api }) =>
+    (await api.getForumTopicIconStickers()).flatMap((sticker) =>
+      sticker.custom_emoji_id ? [{ identifier: sticker.custom_emoji_id, name: sticker.emoji }] : [],
+    ),
+  );
+}
 
 type TelegramCreateForumTopicParams = NonNullable<
   Parameters<TelegramApiContext["api"]["createForumTopic"]>[2]
 >;
 
+function topicScope(context: TelegramApiContext, chatId: string) {
+  return resolveTelegramTopicNameCacheScope({
+    cfg: context.cfg,
+    accountId: context.account.accountId,
+    ownerAgentId: context.ownerAgentId,
+    direct: resolveTelegramTargetChatType(chatId) === "direct",
+  });
+}
+
 type TelegramEditForumTopicOpts = TelegramMessageActionOpts & {
   name?: string;
   iconCustomEmojiId?: string;
 };
+
+async function recordPrivateTopicRename(
+  { cfg, account }: TelegramApiContext,
+  chatId: string,
+  id: number,
+  name: string,
+) {
+  const { topicConfig } = resolveTelegramScopedGroupConfig(account.config, chatId, id);
+  const peer = { cfg, chatId, isGroup: false, senderId: chatId };
+  const { route, bindingMode } = await inspectTelegramConversationRouteAsync({
+    ...peer,
+    accountId: account.accountId,
+    threadSpec: { scope: "dm", id },
+    topicAgentId: topicConfig?.agentId,
+  });
+  const target = { ...peer, route, bindingMode, dmThreadId: id, botHasTopicsEnabled: true };
+  if (!hasTelegramDmThreadSession(target)) {
+    return;
+  }
+  const sessionKey = resolveTelegramTargetSession(target);
+  await recordTelegramPrivateTopicTitle({
+    sessionKey,
+    storePath: resolveStorePath(cfg.session?.store, { agentId: route.agentId }),
+    accountId: account.accountId,
+    chatId,
+    threadId: id,
+    name,
+  });
+}
+
+const TOPIC_WRITE_WARNING =
+  "Change applied. Local state may be stale. Check the topic in Telegram before retrying.";
 
 export async function editForumTopicTelegram(
   chatIdInput: string | number,
@@ -27,6 +89,7 @@ export async function editForumTopicTelegram(
   messageThreadId: number;
   name?: string;
   iconCustomEmojiId?: string;
+  warning?: string;
 }> {
   const trimmedName = opts.name?.trim();
   if (opts.name !== undefined && !trimmedName) {
@@ -36,44 +99,78 @@ export async function editForumTopicTelegram(
     throw new Error("Telegram forum topic name must be 128 characters or fewer");
   }
   const trimmedIconCustomEmojiId = opts.iconCustomEmojiId?.trim();
-  if (opts.iconCustomEmojiId !== undefined && !trimmedIconCustomEmojiId) {
+  if (opts.iconCustomEmojiId && !trimmedIconCustomEmojiId) {
     throw new Error("Telegram forum topic icon custom emoji ID is required");
   }
-  if (!trimmedName && !trimmedIconCustomEmojiId) {
+  if (!trimmedName && trimmedIconCustomEmojiId === undefined) {
     throw new Error("Telegram forum topic update requires a name or iconCustomEmojiId");
   }
 
-  return withTelegramMessageAction(
-    chatIdInput,
-    messageThreadIdInput,
-    opts,
-    async ({ api, chatId, messageId: messageThreadId, request }) => {
-      const payload = {
-        ...(trimmedName ? { name: trimmedName } : {}),
-        ...(trimmedIconCustomEmojiId ? { icon_custom_emoji_id: trimmedIconCustomEmojiId } : {}),
-      };
-      try {
+  return withTelegramMessageAction(chatIdInput, messageThreadIdInput, opts, async (context) => {
+    const { api, chatId, messageId: messageThreadId, request } = context;
+    const general =
+      messageThreadId === TELEGRAM_GENERAL_TOPIC_ID &&
+      resolveTelegramTargetChatType(chatId) === "group";
+    const options = { shouldLog: (err: unknown) => !isTelegramTopicNotModifiedError(err) };
+    try {
+      if (general) {
+        if (!trimmedName || trimmedIconCustomEmojiId !== undefined) {
+          throw new Error(
+            "Telegram General only supports renaming. Provide a name without an icon.",
+          );
+        }
+        await request(
+          () => api.editGeneralForumTopic(chatId, trimmedName),
+          "editGeneralForumTopic",
+          options,
+        );
+      } else {
+        const payload = {
+          ...(trimmedName ? { name: trimmedName } : {}),
+          ...(trimmedIconCustomEmojiId !== undefined
+            ? { icon_custom_emoji_id: trimmedIconCustomEmojiId }
+            : {}),
+        };
         await request(
           () => api.editForumTopic(chatId, messageThreadId, payload),
           "editForumTopic",
-          {
-            shouldLog: (err) => !isTelegramTopicNotModifiedError(err),
-          },
+          options,
         );
-      } catch (err) {
-        if (!isTelegramTopicNotModifiedError(err)) {
-          throw err;
-        }
       }
-      return {
-        ok: true as const,
-        chatId,
-        messageThreadId,
-        ...(trimmedName ? { name: trimmedName } : {}),
-        ...(trimmedIconCustomEmojiId ? { iconCustomEmojiId: trimmedIconCustomEmojiId } : {}),
-      };
-    },
-  );
+    } catch (err) {
+      if (!isTelegramTopicNotModifiedError(err)) {
+        throw err;
+      }
+    }
+    const changes = {
+      ...(trimmedName ? { name: trimmedName } : {}),
+      ...(trimmedIconCustomEmojiId !== undefined
+        ? { iconCustomEmojiId: trimmedIconCustomEmojiId }
+        : {}),
+    };
+    let warning: string | undefined;
+    await updateTopicMetadata(chatId, messageThreadId, changes, topicScope(context, chatId)).catch(
+      (err: unknown) => {
+        warning = TOPIC_WRITE_WARNING;
+        logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
+      },
+    );
+    if (trimmedName && resolveTelegramTargetChatType(chatId) === "direct") {
+      await recordPrivateTopicRename(context, chatId, messageThreadId, trimmedName).catch(
+        (err: unknown) => {
+          warning = TOPIC_WRITE_WARNING;
+          logVerbose(`telegram: topic session title persistence failed after edit: ${String(err)}`);
+        },
+      );
+    }
+    return {
+      ok: true as const,
+      chatId,
+      messageThreadId,
+      ...changes,
+      ...(warning ? { warning } : {}),
+    };
+  });
 }
 
 export async function renameForumTopicTelegram(
@@ -81,7 +178,7 @@ export async function renameForumTopicTelegram(
   messageThreadIdInput: string | number,
   name: string,
   opts: TelegramMessageActionOpts,
-): Promise<{ ok: true; chatId: string; messageThreadId: number; name: string }> {
+): Promise<{ ok: true; chatId: string; messageThreadId: number; name: string; warning?: string }> {
   const result = await editForumTopicTelegram(chatIdInput, messageThreadIdInput, {
     ...opts,
     name,
@@ -91,6 +188,7 @@ export async function renameForumTopicTelegram(
     chatId: result.chatId,
     messageThreadId: result.messageThreadId,
     name: result.name ?? name.trim(),
+    ...(result.warning ? { warning: result.warning } : {}),
   };
 }
 
@@ -123,7 +221,7 @@ export async function createForumTopicTelegram(
   return withTelegramApiContext(
     { ...opts, assertPlatformSendAuthorized },
     async (context): Promise<TelegramCreateForumTopicResult> => {
-      const { cfg, account, api, ownerAgentId } = context;
+      const { account, api } = context;
       const { chatId: normalizedChatId, request: requestWithDiag } = await prepareTelegramOutbound({
         to: chatId,
         context,
@@ -156,7 +254,7 @@ export async function createForumTopicTelegram(
           iconColor: result.icon_color ?? opts.iconColor,
           iconCustomEmojiId: result.icon_custom_emoji_id ?? opts.iconCustomEmojiId,
         },
-        resolveStorePath(cfg.session?.store, { agentId: ownerAgentId }),
+        topicScope(context, normalizedChatId),
       ).catch((err: unknown) => {
         logVerbose(`telegram: topic metadata persistence failed after creation: ${String(err)}`);
       });

@@ -11,6 +11,7 @@ import {
 } from "../agents/subagents/registry/subagent-registry-read.js";
 import { RECENT_ENDED_SUBAGENT_CHILD_SESSION_MS } from "../agents/subagents/registry/subagent-run-liveness.js";
 import { isTerminalSessionStatus, type SessionEntry } from "../config/sessions.js";
+import { resolveSessionDeliveryDisplayName } from "../config/sessions/thread-title.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
 import { estimateAggregateUsageCost } from "../utils/usage-format.js";
@@ -101,7 +102,7 @@ export function deriveSessionTitle(
   return (
     normalizeOptionalString(entry.label) ??
     normalizeOptionalString(externalDisplayName) ??
-    normalizeOptionalString(entry.displayName) ??
+    normalizeOptionalString(resolveSessionDeliveryDisplayName(entry)) ??
     normalizeOptionalString(entry.subject) ??
     (deriveGoalSessionTitle(firstUserMessage) || undefined)
   );

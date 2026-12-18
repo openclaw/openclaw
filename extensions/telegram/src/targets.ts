@@ -101,8 +101,12 @@ function resolveTelegramChatType(chatId: string): "direct" | "group" | "unknown"
   return "unknown";
 }
 
+function normalizeTelegramTopicTarget(raw: string) {
+  return stripTelegramInternalPrefixes(normalizeTelegramOutboundTarget(raw));
+}
+
 export function parseTelegramTarget(to: string): TelegramTarget {
-  const normalized = stripTelegramInternalPrefixes(to);
+  const normalized = normalizeTelegramTopicTarget(to);
   const match = TELEGRAM_TOPIC_SUFFIX_REGEX.exec(normalized);
   const chatId = match?.[1];
   const topicIdText = match?.[3];
@@ -122,7 +126,7 @@ export function parseTelegramTarget(to: string): TelegramTarget {
 }
 
 export function hasRejectedTelegramTopic(raw: string): boolean {
-  const normalized = stripTelegramInternalPrefixes(raw);
+  const normalized = normalizeTelegramTopicTarget(raw);
   const base = TELEGRAM_TOPIC_SUFFIX_REGEX.exec(normalized)?.[1];
   return (
     base !== undefined &&

@@ -34,6 +34,7 @@ import {
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
+import { getTopicMetadata, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
@@ -826,6 +827,52 @@ describe("client-created DM topic adoption through the inbound handler", () => {
           return [text, message_thread_id];
         }),
     );
+
+  it("records topic creation under the active owner after a binding reload", async () => {
+    const config = (agentId: string): OpenClawConfig => ({
+      ...dmTopicsConfig(false),
+      agents: { entries: { "agent-a": {}, "agent-b": {} } },
+      bindings: [{ agentId, match: { channel: "telegram", accountId: "default" } }],
+    });
+    const before = config("agent-a");
+    const after = config("agent-b");
+    const bot = await createBot(false, true, before, true);
+    publishTelegramTestConfig(after);
+    await admitSpooledUpdate(bot, { update_id: 3200, message: topicCreated(900) });
+    const read = (cfg: OpenClawConfig) =>
+      getTopicMetadata(
+        chat.id,
+        900,
+        resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", direct: true }),
+      );
+    await expect(read(after)).resolves.toMatchObject({ name: "hello", nameSource: "automatic" });
+    await expect(read(before)).resolves.toBeUndefined();
+  });
+
+  it("names an adopted implicit topic from its first unthreaded message", async () => {
+    const cfg = dmTopicsConfig(false);
+    const label = vi.spyOn(replyRuntime, "generateConversationLabel").mockResolvedValue("Greeting");
+    try {
+      const bot = await createBot(
+        false,
+        true,
+        {
+          channels: { telegram: { ...cfg.channels?.telegram, autoTopicLabel: true } },
+        },
+        true,
+      );
+      await admitSpooledUpdates(bot, updates(700).slice(0, 2));
+      await vi.waitFor(() =>
+        expect(apiCalls.mock.calls).toContainEqual([
+          "editForumTopic",
+          expect.objectContaining({ message_thread_id: 700, name: "Greeting" }),
+        ]),
+      );
+      expect(label).toHaveBeenCalledTimes(1);
+    } finally {
+      label.mockRestore();
+    }
+  });
 
   it("routes the adopted root message into the created topic and a later one to root", async () => {
     harness.replySpy.mockImplementation(async (ctx) => ({ text: `re:${ctx.RawBody}` }));

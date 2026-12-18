@@ -71,11 +71,12 @@ vi.mock("../../../infra/outbound/channel-selection.js", () => ({
   NoConfiguredMessageChannelError,
   resolveMessageChannelSelection: resolveMessageChannelSelectionMock,
 }));
-// mock-isolation: Message helper fixtures use empty config without reading operator state.
+const readRuntimeConfig = vi.fn(async () => ({}));
+// mock-isolation: Message helper fixtures use synthetic config without reading operator state.
 vi.mock("../../../config/config.js", () => ({
   getRuntimeConfig: () => ({}),
   loadConfig: () => ({}),
-  captureRuntimeConfigAsyncReader: () => async () => ({}),
+  captureRuntimeConfigAsyncReader: () => readRuntimeConfig,
 }));
 vi.mock("../../../plugins/channel-plugin-ids.js", () => ({
   resolveConfiguredChannelPluginIds: () => ["configured-channel"],
@@ -264,6 +265,9 @@ describe("message actions through the CLI parser", () => {
       .mockReset()
       .mockImplementation(async (options) => options.runLocal(offlineOwner));
     readGatewayDispatchConfigMock.mockReset().mockReturnValue({});
+    readRuntimeConfig.mockReset();
+    resolveMessageChannelSelectionMock.mockReset();
+    readCommandConfigSnapshot.mockReset();
     messageCommandMock.mockResolvedValue(undefined);
     pluginRegistry.typedHooks.length = 0;
     resetGlobalHookRunner();
@@ -440,6 +444,54 @@ describe("message actions through the CLI parser", () => {
     },
   );
 
+  it.each(["single", "ambiguous", "local", "dry"] as const)(
+    "uses the explicit Gateway for a delegated thread reply with no enabled channel (%s)",
+    async (scenario) => {
+      const config = {
+        gateway: { mode: "remote" },
+        channels: {
+          telegram: { enabled: false },
+          ...(scenario === "ambiguous" ? { discord: { enabled: false } } : {}),
+        },
+      };
+      readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
+      readRuntimeConfig.mockResolvedValue(config);
+      readCommandConfigSnapshot.mockResolvedValue({ snapshot: { config } });
+      getChannelPluginMock.mockImplementation((id: string) => ({
+        id,
+        actions: {
+          resolveCliActionRequest: ({ args }: { args: Record<string, unknown> }) => ({
+            action: "send",
+            args,
+          }),
+          resolveExecutionMode: () => (scenario === "local" ? "local" : "gateway"),
+        },
+      }));
+      resolveMessageChannelSelectionMock.mockRejectedValue(
+        new NoConfiguredMessageChannelError("No local channel"),
+      );
+      const target = "-1001:topic:23";
+      await runAction("thread-reply", { target, message: "hello", dryRun: scenario === "dry" });
+      expect(stateOwnerMock).not.toHaveBeenCalled();
+      expect(loadPluginRegistryHandleMock).not.toHaveBeenCalled();
+      if (scenario === "single") {
+        expect(messageCommandMock.mock.calls[0]?.[0]).not.toHaveProperty("channel");
+        expect(messageCommandMock).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ action: "send", target }),
+          expect.anything(),
+          expect.anything(),
+          expect.objectContaining({
+            requestOwner: expect.any(Function),
+            allowedChannels: ["telegram"],
+          }),
+        );
+      } else {
+        expect(messageCommandMock).not.toHaveBeenCalled();
+        expect(errorMock).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
   it("uses the send arguments to classify explicit Gateway delegation", async () => {
     readGatewayDispatchConfigMock.mockReturnValue({ gateway: { mode: "remote" } });
     const resolveExecutionMode = vi.fn(({ args }: { args: Record<string, unknown> }) =>
@@ -583,6 +635,7 @@ describe("message actions through the CLI parser", () => {
 
   it("keeps unknown actions on the local preload path", async () => {
     getChannelPluginMock.mockReturnValue({
+      id: "discord",
       actions: {
         resolveExecutionMode: () => "gateway",
         resolveCliActionRequest: ({ args }: { args: Record<string, unknown> }) => ({

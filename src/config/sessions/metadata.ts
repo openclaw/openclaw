@@ -20,6 +20,7 @@ import {
   projectSessionMetaPatch,
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
+import { directThreadTitleRef, supportsPrivateThreadTitles } from "./thread-title.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 export function deriveSessionOrigin(
@@ -122,6 +123,7 @@ export function prepareSessionMetaPatch(params: {
   groupResolution?: GroupKeyResolution | null;
   skipSystemEventOrigin?: boolean;
   keepDeliveryRoute?: boolean;
+  matchExistingThread?: boolean;
 }): PreparedSessionMetaPatch {
   const sourceChannel = normalizeMessageChannel(
     params.ctx.Provider ?? params.ctx.Surface ?? params.ctx.OriginatingChannel,
@@ -130,6 +132,22 @@ export function prepareSessionMetaPatch(params: {
     params.ctx.OriginatingChannel ?? params.ctx.Surface ?? params.ctx.Provider,
   );
   const caps = params.ctx.GatewayClientCaps;
+  const privateTitle =
+    params.ctx.ChatType === "direct" &&
+    params.ctx.MessageThreadId != null &&
+    supportsPrivateThreadTitles(sourceChannel)
+      ? {
+          name: normalizeOptionalString(params.ctx.ThreadLabel),
+          source: params.ctx.ThreadLabelSource,
+          route: directThreadTitleRef({
+            channel: sourceChannel,
+            accountId: params.ctx.AccountId,
+            peerId: params.ctx.NativeDirectUserId ?? params.ctx.OriginatingTo ?? params.ctx.To,
+            threadId: params.ctx.MessageThreadId,
+          }),
+          matchExisting: params.matchExistingThread || params.keepDeliveryRoute,
+        }
+      : undefined;
   return {
     clientCapabilities:
       caps !== undefined &&
@@ -148,18 +166,14 @@ export function prepareSessionMetaPatch(params: {
           ].toSorted()
         : undefined,
     group: prepareGroupSessionPatch(params),
-    privateTelegramTopicName:
-      params.ctx.ChatType === "direct" &&
-      params.ctx.MessageThreadId != null &&
-      sourceChannel === "telegram"
-        ? normalizeOptionalString(params.ctx.ThreadLabel)
-        : undefined,
+    privateThreadTitle: privateTitle,
     clearAvatar: params.ctx.ConversationAvatar === "",
     origin: params.keepDeliveryRoute
       ? undefined
-      : deriveSessionOrigin(params.ctx, {
-          skipSystemEventOrigin: params.skipSystemEventOrigin,
-        }),
+      : deriveSessionOrigin(
+          privateTitle?.name ? { ...params.ctx, ThreadLabel: undefined } : params.ctx,
+          { skipSystemEventOrigin: params.skipSystemEventOrigin },
+        ),
     internalTurn:
       params.ctx.InternalTurnSource !== undefined ||
       sourceChannel === INTERNAL_MESSAGE_CHANNEL ||

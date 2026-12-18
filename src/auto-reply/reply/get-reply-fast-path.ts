@@ -137,6 +137,7 @@ export async function initFastReplySessionState(params: {
     : {};
   const subject = normalizeOptionalString(ctx.GroupSubject);
   const groupChannel = normalizeOptionalString(ctx.GroupChannel);
+  const topicName = normalizeOptionalString(ctx.TopicName);
   const sessionEntry: SessionEntry = {
     ...(!resetTriggered ? existingEntry : undefined),
     sessionId,
@@ -179,7 +180,9 @@ export async function initFastReplySessionState(params: {
     ...(normalizedChatType ? { chatType: normalizedChatType } : {}),
     ...(subject ? { subject } : {}),
     ...(groupChannel ? { groupChannel } : {}),
-    topicName: normalizeOptionalString(ctx.TopicName) ?? existingEntry?.topicName,
+    topicName: topicName ?? existingEntry?.topicName,
+    topicNameSource: topicName ? undefined : existingEntry?.topicNameSource,
+    topicNameRoute: topicName ? undefined : existingEntry?.topicNameRoute,
   };
   sessionStore[sessionKey] = sessionEntry;
   const sessionEntryHandle = createReplySessionEntryHandle({

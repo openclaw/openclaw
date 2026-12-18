@@ -10,6 +10,22 @@ sidebarTitle: "Threads and sessions"
 
 How forum topics map to sessions, agents, and ACP bindings.
 
+## Find configured topics
+
+List the topic IDs configured for one Telegram account. Replace `work` with the account ID.
+
+```bash
+openclaw directory groups list --channel telegram --account work --query=topics:-1001
+openclaw directory peers list --channel telegram --account work --query=topics:456
+```
+
+Replace `-1001` with a configured group ID and `456` with a private chat ID. OpenClaw calls
+`getChat` for that chat to distinguish forum topics (`:topic:`) from channel inboxes
+(`:direct-topic:`). The second command reads private bot topics from configuration.
+Use the returned address, such as `-1001:topic:23`, as the message target.
+These results cover explicit, enabled topic entries. Wildcard rules do not identify individual topics.
+Telegram's Bot API cannot list every topic in a chat.
+
 ## Forum topics and sessions
 
 <AccordionGroup>
@@ -58,6 +74,8 @@ How forum topics map to sessions, agents, and ACP bindings.
     BotFather threaded mode controls DM threading. `openclaw doctor --fix` removes the retired `dm.threadReplies` and `direct.*.threadReplies` keys.
 
     Observed private-topic creation and rename events update the existing session's name in the connected Control UI without starting an agent turn. A manually chosen session label keeps priority over the native topic name. Renaming an unmessaged topic does not create a session.
+
+    If two bot accounts share a session, the session shows the active bot's topic name. OpenClaw remembers each bot's title and whether you chose it, even after the topic cache evicts the entry. Renaming the other bot's topic leaves the active title and reply destination alone.
 
     Some Telegram clients create a DM topic in threaded mode but deliver the user's first message to the root chat: the bot sees a `forum_topic_created` service message with the new `message_thread_id`, then the message itself without one. When the same user's root message arrives within 3 seconds of a topic they created, OpenClaw treats it as the first message of that topic, so the session and the reply land in the topic instead of leaving it empty. Topics created by the bot and group chats are not affected.
 

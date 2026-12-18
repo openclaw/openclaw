@@ -78,6 +78,17 @@ Keep declared capabilities backed by
 `verifyChannelMessageLiveFinalizerProofs(...)` tests so native progress, edit,
 fallback/retention, cleanup, and receipt behavior cannot drift silently.
 
+### Thread action discovery
+
+`channels capabilities` recognizes the account's advertised `thread-create`,
+`thread-list`, `thread-reply` and `topic-edit` actions. If your adapter uses a
+different action for an operation, declare the mapping in `actions.threadActions`
+on the SDK's `ChannelMessageActionAdapter`.
+For example, use `{ reply: "send" }` only when a send can target a thread.
+Share that mapping with `resolveCliActionRequest` and validate the destination
+before mapping a thread reply to a send. Discovery filters these declarations
+through the account's available actions. They grant no permissions.
+
 ### Progress visibility acceptance
 
 Progress callbacks report what the operator can see, not merely what a plugin queued. Return

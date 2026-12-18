@@ -132,7 +132,7 @@ type SessionEntryPatchStep = (
       creation: ReturnType<typeof buildSessionCreationStamp>;
     }
   | { kind: "lifecycle"; lifecycle: SessionLifecyclePatchInput }
-  | { kind: "public-fields"; patch: Partial<SessionEntry> }
+  | { kind: "public-fields"; patch: Partial<SessionEntry>; editCopiedTitleSource?: boolean }
   | {
       kind: "observer-digest";
       digest: NonNullable<SessionEntry["observerDigest"]>;
@@ -441,7 +441,11 @@ export function reduceSessionEntryPatch(
     case "fields":
       return operation.patch;
     case "public-fields":
-      return preserveGenerationPrivateFields(entry, operation.patch);
+      return preserveGenerationPrivateFields(
+        entry,
+        operation.patch,
+        operation.editCopiedTitleSource,
+      );
     case "observer-digest": {
       const { digest, sessionId } = operation;
       const hasSessionIdentity = sessionId !== undefined || digest.sessionId !== undefined;

@@ -13,6 +13,7 @@ import {
 import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
+import { resolveSessionDeliveryDisplayName } from "../config/sessions/thread-title.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -45,18 +46,6 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     return groupTitle;
   }
   const origin = sessionDeliveryOrigin(entry);
-  const privateTelegramTopicTitle =
-    channel === "telegram" &&
-    !isGroupSession &&
-    origin?.provider === "telegram" &&
-    origin.chatType === "direct" &&
-    origin.threadId != null &&
-    normalizeOptionalString(entry?.topicName) !== undefined
-      ? buildGroupDisplayTitle({ topicName: entry?.topicName })
-      : undefined;
-  if (privateTelegramTopicTitle !== undefined) {
-    return privateTelegramTopicTitle;
-  }
   const id = parsed?.id;
   const compactGroupFallback =
     isGroupSession && channel
@@ -75,7 +64,9 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     isGroupSession &&
     entry?.displayName === compactGroupFallback
       ? undefined
-      : entry?.displayName;
+      : isGroupSession
+        ? entry?.displayName
+        : resolveSessionDeliveryDisplayName(entry);
   const displayName =
     storedDisplayName ??
     groupTitle ??
@@ -87,7 +78,9 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   if (parseAgentSessionKey(key)?.rest.startsWith("dashboard:")) {
     return undefined;
   }
-  const originLabel = origin?.label;
+  const originLabel = isGroupSession
+    ? origin?.label
+    : resolveSessionDeliveryDisplayName(entry, origin?.label);
   const originIsRouteIdentity = isRouteIdentityOriginLabel(originLabel, origin?.from);
   const originIsGenericGroupFallback =
     channel === "imessage" &&

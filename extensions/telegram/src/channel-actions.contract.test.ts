@@ -61,6 +61,46 @@ describe("telegram actions contract", () => {
     }
   });
 
+  it.each([
+    [true, true],
+    [false, true],
+    [true, false],
+    [false, false],
+  ])("scopes topic icon inputs to create=%s and edit=%s", (createForumTopic, editForumTopic) => {
+    const cfg = telegramConfig({
+      botToken: "tok-default",
+      actions: { createForumTopic, editForumTopic },
+    });
+    const schema = describeActions(cfg, "default")?.schema;
+    const entries = Array.isArray(schema) ? schema : schema ? [schema] : [];
+    const colors = entries.find((entry) => Object.hasOwn(entry.properties, "iconColor"));
+    const emoji = entries.find((entry) => Object.hasOwn(entry.properties, "iconCustomEmojiId"));
+    expect(colors?.actions).toEqual(createForumTopic ? ["topic-create"] : undefined);
+    expect(Boolean(emoji)).toBe(createForumTopic || editForumTopic);
+    const icons = entries.find((entry) => Object.hasOwn(entry.properties, "topicIcons"));
+    expect(icons?.actions).toEqual(createForumTopic || editForumTopic ? ["emoji-list"] : undefined);
+    if (emoji) {
+      expect(emoji.actions).toEqual(["topic-create", "topic-edit"]);
+    }
+  });
+
+  it("requires the same account to allow both emoji discovery and topic management", () => {
+    const cfg = telegramConfig({
+      accounts: {
+        reactionsOnly: {
+          botToken: "tok-a",
+          actions: { reactions: true, createForumTopic: false, editForumTopic: false },
+        },
+        topicsOnly: { botToken: "tok-b", actions: { reactions: false, createForumTopic: true } },
+      },
+    });
+    const discovery = describeActions(cfg, undefined);
+    expect(discovery?.actions).toEqual(expect.arrayContaining(["emoji-list", "topic-create"]));
+    const schema = discovery?.schema;
+    const entries = Array.isArray(schema) ? schema : schema ? [schema] : [];
+    expect(entries.some((entry) => Object.hasOwn(entry.properties, "topicIcons"))).toBe(false);
+  });
+
   it("keeps root and selected-account action gates distinct", () => {
     const cfg = telegramConfig({
       botToken: "tok-default",
@@ -155,6 +195,61 @@ describe("telegram actions contract", () => {
       const capabilities = agentPrompt?.messageToolCapabilities?.({ cfg, accountId });
       expect(capabilities).not.toContain("markdownDetails");
     }
+  });
+
+  it.each(["-1001:topic:23", "123:topic:77", "-1001:direct-topic:9"])(
+    "sends thread replies through the existing topic target %s",
+    (target) => {
+      const args = { target, message: "Hello", account: "work", replyTo: "100", dryRun: true };
+      expect(pluginActions?.resolveCliActionRequest?.({ action: "thread-reply", args })).toEqual({
+        action: "send",
+        args,
+      });
+    },
+  );
+
+  it.each(["thread-reply", "topic-edit"] as const)(
+    "rejects a legacy group parent for %s",
+    (action) => {
+      expect(() =>
+        pluginActions?.resolveCliActionRequest?.({
+          action,
+          args: { target: "group:123", threadName: "New title" },
+        }),
+      ).toThrow("topic target");
+    },
+  );
+
+  it.each(["-1001", "-1001:topic:0", "-1001:topic:invalid"])(
+    "rejects thread reply target %s before a parent send",
+    (target) => {
+      expect(() =>
+        pluginActions?.resolveCliActionRequest?.({ action: "thread-reply", args: { target } }),
+      ).toThrow("topic target");
+    },
+  );
+
+  it("declares the same thread operations that the CLI routes", () => {
+    expect(pluginActions?.threadActions).toEqual({
+      create: "topic-create",
+      edit: "topic-edit",
+      reply: "send",
+    });
+  });
+
+  it("requires a forum or bot DM address before a CLI edit", () => {
+    const edit = (target: string) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "topic-edit",
+        args: { target, iconCustomEmojiId: "" },
+      });
+    for (const target of ["-1001", "-1001:topic:0", "-1001:direct-topic:77"]) {
+      expect(() => edit(target)).toThrow("topic target");
+    }
+    expect(edit("-1001:topic:77")).toEqual({
+      action: "topic-edit",
+      args: { target: "-1001:topic:77", threadId: 77, iconCustomEmojiId: "" },
+    });
   });
 
   it("exposes Telegram thread create CLI remapping through the exported plugin", () => {

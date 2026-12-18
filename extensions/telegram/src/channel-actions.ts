@@ -25,9 +25,11 @@ import { TELEGRAM_MESSAGE_ACTION_MAP } from "./action-names.js";
 import {
   readTelegramMessageEffectId,
   resolveTelegramChatIdDeliveryTarget,
+  TELEGRAM_FORUM_TOPIC_ICON_COLORS,
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import { parseTelegramTarget } from "./targets.js";
 
 const loadTelegramActionRuntime = createLazyRuntimeModule(() => import("./action-runtime.js"));
 const TELEGRAM_TOPIC_TARGET_ALIASES = {
@@ -85,12 +87,17 @@ function resolveTelegramActionDiscovery({
   const pollEnabled = accounts.some(
     (account) => resolveTelegramPollActionGateState(actionGate(account)).enabled,
   );
+  const topicIconsEnabled = accounts.some((account) => {
+    const enabled = actionGate(account);
+    return enabled("reactions") && (enabled("createForumTopic") || enabled("editForumTopic"));
+  });
   const buttonsEnabled = accounts.some((account) =>
     isTelegramInlineButtonsEnabled({ cfg, accountId: account.accountId }),
   );
   return {
     isEnabled: unionGate,
     pollEnabled,
+    topicIconsEnabled,
     buttonsEnabled,
   };
 }
@@ -110,7 +117,14 @@ export function telegramMessageToolHints({
     : [];
 }
 
+const threadActions = {
+  create: "topic-create",
+  reply: "send",
+  edit: "topic-edit",
+} as const;
+
 export const telegramMessageActions: ChannelMessageActionAdapter = {
+  threadActions,
   describeMessageTool: ({ cfg, accountId }) => {
     const discovery = resolveTelegramActionDiscovery({ cfg, accountId });
     if (!discovery) {
@@ -134,6 +148,31 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       ...(discovery.isEnabled("editForumTopic") ? ["topic-edit" as const] : []),
     ];
     const schema: ChannelMessageToolSchemaContribution[] = [];
+    if (actions.includes("topic-create")) {
+      schema.push({
+        actions: ["topic-create"],
+        visibility: "all-configured",
+        properties: {
+          iconColor: Type.Optional(
+            Type.Union(TELEGRAM_FORUM_TOPIC_ICON_COLORS.map((color) => Type.Literal(color))),
+          ),
+        },
+      });
+    }
+    if (actions.includes("topic-create") || actions.includes("topic-edit")) {
+      schema.push({
+        actions: ["topic-create", "topic-edit"],
+        visibility: "all-configured",
+        properties: {
+          iconCustomEmojiId: Type.Optional(
+            Type.String({
+              description:
+                "Telegram topic emoji ID. Use an empty string to remove it when editing.",
+            }),
+          ),
+        },
+      });
+    }
     if (discovery.pollEnabled) {
       schema.push({
         properties: {
@@ -149,6 +188,17 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
       });
     }
     if (reactionsEnabled) {
+      if (discovery.topicIconsEnabled) {
+        schema.push({
+          actions: ["emoji-list"],
+          visibility: "all-configured",
+          properties: {
+            topicIcons: optionalBoolean(
+              "List Telegram topic icons. Use an identifier as iconCustomEmojiId.",
+            ),
+          },
+        });
+      }
       schema.push({
         properties: {
           emoji: Type.Optional(
@@ -247,12 +297,31 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     };
   },
   resolveCliActionRequest: ({ action, args }) => {
+    if (action === "thread-reply") {
+      const target = parseTelegramTarget(readStringParam(args, "target", { required: true }));
+      if (target.messageThreadId === undefined && target.directMessagesTopicId === undefined) {
+        throw new Error("Telegram thread replies need a topic target such as -1001:topic:23.");
+      }
+      return { action: threadActions.reply, args };
+    }
+    if (action === threadActions.edit) {
+      const target = parseTelegramTarget(readStringParam(args, "target", { required: true }));
+      if (target.messageThreadId === undefined) {
+        throw new Error(
+          "Telegram topic edits need a forum or private topic target such as -1001:topic:23.",
+        );
+      }
+      if (!readStringValue(args.threadName) && args.iconCustomEmojiId === undefined) {
+        throw new Error("Provide --thread-name or --icon-custom-emoji-id to edit a topic.");
+      }
+      return { action, args: { ...args, threadId: target.messageThreadId } };
+    }
     if (action !== "thread-create") {
       return { action, args };
     }
     const { threadName, ...rest } = args;
     return {
-      action: "topic-create",
+      action: threadActions.create,
       args: {
         ...rest,
         name: readStringValue(threadName),

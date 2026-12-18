@@ -895,6 +895,7 @@ describe("initSessionState RawBody", () => {
         autoLabel: "Device",
         displayName: "Dashboard Chat",
         topicName: "Invoices",
+        topicNameSource: "explicit",
         deviceFolder: { deviceId: "rollover-device", path: "/existing/project" },
       } as const;
       await seedSession(storePath, sessionKey, {
