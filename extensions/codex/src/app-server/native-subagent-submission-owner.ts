@@ -604,7 +604,7 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!start && !completion) {
       return true;
     }
-    const target = this.turnTarget(threadId, turnId);
+    const target = this.turnTarget(threadId, turnId, start);
     const deferred = typeof target === "boolean" ? undefined : target.custody.deferred;
     if (start && deferred?.start) {
       return false;
@@ -772,7 +772,7 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  private turnTarget(threadId: string | undefined, turnId: string | undefined) {
+  private turnTarget(threadId: string | undefined, turnId: string | undefined, start = false) {
     if (!threadId || !turnId) {
       return true;
     }
@@ -783,7 +783,12 @@ export class CodexNativeSubagentSubmissionOwner {
     const state = known.parent;
     let waiting = false;
     for (const custody of this.pending.get(state)?.values() ?? []) {
-      if (custody.phase !== "detached" || custody.receipt.childThreadId !== threadId) {
+      if (custody.receipt.childThreadId !== threadId) {
+        continue;
+      }
+      if (custody.phase === "detached") {
+        waiting = true;
+      } else if (!start || custody.phase !== "captured") {
         continue;
       }
       if (custody.receipt.submissionId === turnId) {
@@ -792,7 +797,6 @@ export class CodexNativeSubagentSubmissionOwner {
         }
         return { state, custody };
       }
-      waiting = true;
     }
     return (
       !waiting ||

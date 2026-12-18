@@ -1409,18 +1409,18 @@ class Monitor {
     if (parent) {
       observeNativeParentTurn(parent, notification);
     }
-    if (
-      !notificationState &&
-      (!threadId || (!this.parentStates.has(threadId) && !this.currentChild(threadId)))
-    ) {
-      if (threadId && notification.method === "turn/completed") {
-        await this.assignments.observeUnboundCompletion(threadId);
-      }
-      return;
-    }
     const notificationTurnId =
       readString(params, "turnId") ??
       (isJsonObject(params?.turn) ? readString(params.turn, "id") : undefined);
+    if (!notificationState && !parent && (!threadId || !this.currentChild(threadId))) {
+      if (!threadId || notification.method !== "turn/completed") {
+        return;
+      }
+      if (!notificationTurnId || !this.completionChild(threadId, notificationTurnId)) {
+        await this.assignments.observeUnboundCompletion(threadId);
+        return;
+      }
+    }
     const pendingTurns = threadId ? this.knownChildren.get(threadId)?.pendingTurns : undefined;
     const pendingNativeTurn = pendingTurns?.some(
       (pending) => !notificationTurnId || pending.turnId === notificationTurnId,

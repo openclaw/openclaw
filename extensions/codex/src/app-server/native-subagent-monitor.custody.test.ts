@@ -1089,6 +1089,7 @@ async function queueFollowups(custody: AgentHarnessCompletionCustody, ...laterTu
 async function submitFollowups(
   fixture: Awaited<ReturnType<typeof createSubmissionFixture>>,
   laterTurns: string[] = [],
+  state: "attached" | "detached" = "detached",
 ) {
   const { client, parent, submit } = fixture;
   await submit("turn-b", false);
@@ -1101,7 +1102,9 @@ async function submitFollowups(
       submissionId: `turn-${suffix}`,
     });
   }
-  await parent.unregister();
+  if (state === "detached") {
+    await parent.unregister();
+  }
   const capture = (turnId: string) =>
     codexNativeSubagentMonitorRuntime.captureModelSource({
       client: client.client,
@@ -1620,10 +1623,14 @@ it.each(["missed turn", "missed starts", "opaque steer"] as const)(
   },
 );
 
-async function startQueuedWorker() {
+async function startQueuedWorker(state: "attached" | "detached" = "detached") {
   vi.useFakeTimers();
   const custody = createCustody(() => true);
-  const fixture = await queueFollowups(custody.root);
+  const fixture = await submitFollowups(
+    await createSubmissionFixture(true, custody.root, true),
+    [],
+    state,
+  );
   const { client } = fixture;
   const history = threadRead({ turnId: "turn-a", result: "result A" });
   const read = vi.fn(() => history);
@@ -1780,8 +1787,9 @@ it("keeps a queued completion when an earlier read reports an interruption", asy
   expect(custody.live()).toEqual([]);
 });
 
-it("routes the sole B final after C starts during recovery of empty B history", async () => {
-  const { client, read, custody, runtime, expectBothDelivered } = await startQueuedWorker();
+async function recoverEmptyB(state: "attached" | "detached") {
+  const fixture = await startQueuedWorker(state);
+  const { client, read } = fixture;
   const history = completedFollowupHistory();
   history.thread.turns?.push(
     ...(threadRead({ turnId: "turn-b", status: "completed" }).thread.turns ?? []),
@@ -1790,6 +1798,96 @@ it("routes the sole B final after C starts during recovery of empty B history", 
   await vi.advanceTimersByTimeAsync(4_000);
   expect(read).toHaveBeenCalled();
   client.setThreadRead("child-thread", new Error("Worker unloaded"));
+  return fixture;
+}
+
+it.each(["capture", "started"] as const)(
+  "routes B's late final after the newer worker closes (%s)",
+  async (mode) => {
+    const { client, parent, custody, runtime, capture, submissionStore } =
+      await recoverEmptyB("attached");
+    if (mode === "capture") {
+      const source = await capture("turn-c");
+      expect(source).toBeDefined();
+      source?.release();
+    } else {
+      await startTurn(client, "turn-c");
+    }
+    client.setLoadedThreads([]);
+    for (const method of ["item/started", "item/completed"] as const) {
+      await client.notify(
+        closeAgentNotification({ method, turnId: "parent-turn-b", previousStatus: "running" }),
+      );
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await submissionStore.read()).map((row) => row.submissionId)).toEqual(["turn-b"]);
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    await parent.unregister();
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ childSessionKey: followupRunId, result: "result B" }),
+    );
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it.each(["approval", "agent_messages"] as const)(
+  "keeps the queued %s wait with an attached parent",
+  async (kind) => {
+    const { client, parent, runtime, custody, expectBothDelivered } =
+      await startQueuedWorker("attached");
+    const emit = vi.fn();
+    runtime.createAgentHarnessCompletionEventSink.mockReturnValue(emit);
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    await startTurn(client, "turn-c");
+    if (kind === "approval") {
+      await client.notify({
+        method: "thread/status/changed",
+        params: {
+          threadId: "child-thread",
+          status: { type: "active", activeFlags: ["waitingOnApproval"] },
+        },
+      });
+    } else {
+      await client.notify({
+        method: "item/started",
+        params: {
+          threadId: "child-thread",
+          turnId: "turn-c",
+          item: collabItem("wait", [], {
+            senderThreadId: "child-thread",
+            id: "wait-c",
+            status: "inProgress",
+          }),
+        },
+      });
+    }
+    await parent.unregister();
+    await completeTurn(client, "turn-b", "result B");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(emit.mock.calls.filter(([event]) => event.data.state === "waiting")).toEqual([
+      [
+        {
+          stream: "execution",
+          data: expect.objectContaining({
+            executionId: "turn-c",
+            state: "waiting",
+            wait: { kind },
+          }),
+        },
+      ],
+    ]);
+    await completeTurn(client, "turn-c", "result C");
+    await vi.advanceTimersByTimeAsync(0);
+    await expectBothDelivered();
+    expect(custody.live()).toEqual([]);
+  },
+);
+
+it("routes the sole B final after C starts during recovery of empty B history", async () => {
+  const { client, custody, runtime, expectBothDelivered } = await recoverEmptyB("detached");
   await startTurn(client, "turn-c");
   await completeTurn(client, "turn-c", "result C");
   await vi.advanceTimersByTimeAsync(0);
