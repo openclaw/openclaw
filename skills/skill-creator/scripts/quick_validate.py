@@ -192,7 +192,7 @@ def validate_skill(skill_path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        print("Usage: python quick_validate.py <skill_directory>")
+        print(f'Usage: python3 "{sys.argv[0]}" <skill-directory>')
         sys.exit(1)
 
     valid, message = validate_skill(sys.argv[1])
