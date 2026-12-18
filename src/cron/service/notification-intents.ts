@@ -139,6 +139,7 @@ type CronFailureAlertNotification = {
   kind: "failure-alert";
   skipRepairAfterPost?: true;
   plainOnly?: true;
+  hadPotentialSideEffects?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;

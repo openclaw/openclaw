@@ -310,6 +310,7 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
+    ...(kind === "failure-alert" && notification.plainOnly ? { plainOnly: true as const } : {}),
     ...(notification.skipRepairAfterPost ? { skipRepairAfterPost: true as const } : {}),
     ...(alertSession?.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
