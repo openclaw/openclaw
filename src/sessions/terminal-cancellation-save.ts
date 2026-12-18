@@ -25,14 +25,9 @@ type RpcCancellationPublication = {
 };
 const publishing = new AsyncLocalStorage<RpcCancellationPublication>();
 
-export function captureRpcCancellationPublication(
-  ref: RpcSourceRef,
-  runId: string,
-  revision: string | undefined,
-) {
+function getExecutingRpcCancellationSource(ref: RpcSourceRef, runId: string) {
   if (
     !getDatabaseEngineInput("agent") ||
-    !revision ||
     !isRpcSourceExecuting(ref) ||
     ref.input.protocolRunId !== runId
   ) {
@@ -61,6 +56,41 @@ export function captureRpcCancellationPublication(
   ) {
     return undefined;
   }
+  return {
+    claim,
+    operation,
+    context,
+    lifecycleGeneration,
+    gateway,
+    id: {
+      sessionId: id.sessionId,
+      sessionKey: id.sessionKey,
+      agentId: id.agentId,
+      storePath: id.storePath,
+    },
+  };
+}
+
+// A successful lookup cannot drop the durable target of an executing, projecting
+// RPC cancellation. This does not require a revision on a matching legacy row.
+export function requiresRpcCancellationInitialTarget(ref: RpcSourceRef, runId: string): boolean {
+  const source = getExecutingRpcCancellationSource(ref, runId);
+  return source !== undefined && source.context.projectSessionLifecycle !== false;
+}
+
+export function captureRpcCancellationPublication(
+  ref: RpcSourceRef,
+  runId: string,
+  revision: string | undefined,
+) {
+  if (!revision) {
+    return undefined;
+  }
+  const source = getExecutingRpcCancellationSource(ref, runId);
+  if (!source) {
+    return undefined;
+  }
+  const { claim, operation, context, lifecycleGeneration, id, gateway } = source;
   const owner: RpcCancellationOwner = {
     runId,
     sessionId: id.sessionId,

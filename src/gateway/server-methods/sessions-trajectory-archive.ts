@@ -91,22 +91,22 @@ function archiveRequest(acknowledge: boolean): GatewayRequestHandler {
           const path = resolveOpenClawAgentSqlitePath(database);
           const runs = await scanTrajectoryLogs(path);
           const candidate = runs.find((run) => run.cursor === cursor);
-          const ack = (logged: boolean) =>
-            execute((worker) =>
-              worker.execute({ type: "trajectory.archive.ack", input: { cursor, now, logged } }),
-            );
-          if (candidate) {
+          result = await execute((worker) => {
+            const ack = (logged: boolean) =>
+              worker.execute({ type: "trajectory.archive.ack", input: { cursor, now, logged } });
+            if (!candidate) {
+              return ack(false);
+            }
             const file = trajectoryLogPath(path, candidate.sessionId);
-            result = await trajectoryLogQueue.enqueue(file, async () => {
+            return trajectoryLogQueue.enqueue(file, async () => {
               const current = await scanTrajectoryLog(file);
               if (!current.some((run) => run.cursor === cursor)) {
                 throw new Error("Trajectory archive cursor is not current");
               }
+              assertCurrent();
               return ack(true);
             });
-          } else {
-            result = await ack(false);
-          }
+          });
           result.oldestUnacknowledgedAgeMs ??= oldestLoggedArchiveAge(
             runs,
             result.acknowledgedThrough,

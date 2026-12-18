@@ -6,16 +6,20 @@ import { afterAll, assert, expect, it, vi } from "vitest";
 import { exportTrajectoriesCommand } from "../commands/export-trajectories.js";
 import {
   deleteSessionEntryLifecycle,
+  patchSessionEntryCore,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { sessionSharingTestContext } from "../gateway/server-methods/sessions-sharing.test-support.js";
 import { trajectoryArchiveHandlers } from "../gateway/server-methods/sessions-trajectory-archive.js";
 import type { RespondFn } from "../gateway/server-methods/types.js";
 import * as durability from "../infra/directory-durability.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
+import { agentDatabaseWriteAdmissionState } from "../state/openclaw-agent-write-admission-state.js";
+import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { listTrajectoryArchiveRuns, readTrajectoryArchiveRun } from "./runtime-archive-read.js";
 import {
@@ -25,6 +29,7 @@ import {
 import { readTrajectoryLogSource, retireTrajectoryLogSource } from "./runtime-log-source.worker.js";
 import { appendTrajectoryLog, maintainTrajectoryLogs } from "./runtime-log-store.js";
 import * as logs from "./runtime-log.js";
+import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
 import { loadSqliteTrajectoryRuntimeEventRowsSync } from "./runtime-store.sqlite.js";
 import {
   appendSqliteTrajectoryRuntimeEvents,
@@ -256,6 +261,91 @@ function archiveGateway(storePath: string) {
   };
   return { config, call };
 }
+
+it.each(["same", "other"])(
+  "allows a held writer to append to the %s run while archive acknowledgment waits",
+  async (run) => {
+    const root = dirs.make();
+    const storePath = path.join(root, "agents", "main", "sessions", "sessions.json");
+    const options = {
+      agentId: "main",
+      path: path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
+    };
+    const entry = { sessionId: "a", updatedAt: 10 };
+    await patchSessionEntryCore({ sessionKey: "agent:main:a", storePath }, () => entry, {
+      fallbackEntry: entry,
+      replaceEntry: true,
+      skipMaintenance: true,
+    });
+    const { call } = archiveGateway(storePath);
+    using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const first = event("a", "same", "session.ended");
+    await appendTrajectoryLog(
+      options,
+      {
+        sessionId: "a",
+        maxRuntimeBytes: 65536,
+        events: [{ ...first, line: JSON.stringify(first) }],
+      },
+      () => ({ trajectoryArchiveGuard: true }),
+      () => {},
+    );
+    clock.mockReturnValue(now + delay);
+    expect((await call("status", { agentId: "main" }))?.[0]).toBe(true);
+    expect((await listTrajectoryArchiveRuns(options)).runs.map((row) => row.cursor)).toEqual([1]);
+    const sink = await createSqliteTrajectoryRuntimeSink({
+      env: process.env,
+      sessionId: "a",
+      sessionTarget: {
+        agentId: "main",
+        storePath: options.path,
+        sessionKey: "agent:main:a",
+        sessionId: "a",
+      },
+      maxRuntimeFileBytes: 65536,
+      readRetentionPolicy: () => ({ trajectoryArchiveGuard: true }),
+    });
+    assert(sink);
+    const entered = createDeferredCore();
+    const flushNow = createDeferredCore();
+    const release = createDeferredCore();
+    let flushed = false;
+    let nested: Promise<void> | undefined;
+    const held = runOpenClawAgentWriteAdmission(options, async () => {
+      entered.resolve();
+      await flushNow.promise;
+      const next = event("a", run, "tool.result", now + delay);
+      sink.write(next, JSON.stringify(next));
+      nested = sink.flush().then(() => {
+        flushed = true;
+      });
+      void nested.catch(() => {});
+      await release.promise;
+    });
+    await entered.promise;
+    const ack = call("ack", { agentId: "main", cursor: 1 });
+    try {
+      await expect
+        .poll(() => agentDatabaseWriteAdmissionState.queues.get(options.path)?.pending.length)
+        .toBe(1);
+      flushNow.resolve();
+      await expect.poll(() => flushed, { timeout: 3000 }).toBe(true);
+    } finally {
+      flushNow.resolve();
+      release.resolve();
+      await held;
+      await Promise.allSettled([ack, nested]);
+    }
+    await nested;
+    expect((await ack)?.[0]).toBe(run === "other");
+    expect((await listTrajectoryArchiveRuns(options)).acknowledgedThrough).toBe(
+      run === "other" ? 1 : 0,
+    );
+    expect(
+      loadSqliteTrajectoryRuntimeEventRowsSync({ storePath, sessionId: "a" }).at(-1)?.event.type,
+    ).toBe("tool.result");
+  },
+);
 
 it("keeps UTF-16 archive bytes and guarded run trimming across migration", async () => {
   const { options, storePath, db, write } = await setup("UTF-16le");

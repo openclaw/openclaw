@@ -188,7 +188,20 @@ type StopRow = {
   run: string | null;
   writer: string | null;
   lifecycleRunId: string | null;
+  lifecycleRevision: string | null;
 };
+// SQL projects absent JSON fields as null. A stopped run may still own its writer.
+function ownsTerminalStop(row: StopRow, target: { sessionId: string; runId: string }): boolean {
+  return (
+    row.sid === target.sessionId &&
+    row.status === "killed" &&
+    row.run === target.runId &&
+    Boolean(row.lifecycleRevision?.trim()) &&
+    row.lifecycleRunId === null &&
+    (row.writer === null || row.writer === target.runId)
+  );
+}
+
 type Drain = { status: string; writeCustody: { phase: string; count: number }[] };
 type StopSample = {
   phase: "warmup" | "sample";
@@ -708,7 +721,7 @@ export async function runGatewayStopBenchmark(
               const rows = (
                 await observer.query<StopRow>(
                   "target-row",
-                  `SELECT current_session_id AS sid,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'activeWriterRunId' AS writer,entry_json::jsonb->>'lifecycleRunId' AS "lifecycleRunId" FROM ${schema}.session_nodes WHERE session_key=$1`,
+                  `SELECT current_session_id AS sid,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'activeWriterRunId' AS writer,entry_json::jsonb->>'lifecycleRunId' AS "lifecycleRunId",entry_json::jsonb->>'lifecycleRevision' AS "lifecycleRevision" FROM ${schema}.session_nodes WHERE session_key=$1`,
                   [key],
                 )
               ).rows;
@@ -766,7 +779,8 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
                   [otherId],
                 )
               ).rows;
-            sample.appendBefore = await readAppendRows();
+            const appendBefore = await readAppendRows();
+            sample.appendBefore = appendBefore;
             const injection = observations.start(
               "inject",
               async () => {
@@ -791,7 +805,7 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
             );
             const append = observeIndependentStopAppend({
               sessionId: otherId,
-              before: sample.appendBefore,
+              before: appendBefore,
               read: readAppendRows,
               reply: injection,
               reads: sample.appendReads,
@@ -902,7 +916,9 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
             void observations.start(
               "waiter-history",
               async () => {
-                const signal = AbortSignal.any([observations.signal, waiterPolling.signal]);
+                // This independent witness follows the holder through rollback, even if
+                // the terminal or public observer fails. Invocation cancellation still wins.
+                const signal = AbortSignal.any([controller.signal, waiterPolling.signal]);
                 try {
                   while (!signal.aborted) {
                     await readStopEvidence(
@@ -934,7 +950,7 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
             void observations.start("durable-terminal", async () => {
               await pollStopEvidence({
                 read: row,
-                accepts: (value) => value.status === "killed" && value.run === sample.runId,
+                accepts: (value) => ownsTerminalStop(value, sample),
                 reads: sample.durableReads,
                 signal: observations.signal,
                 deadlineAt,
@@ -958,11 +974,18 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
                 async () => {
                   await readStopEvidence(
                     readAppendRows,
-                    (rows) =>
-                      rows.filter(
-                        (appendRow) =>
-                          appendRow.session_id === otherId && appendRow.event_id === messageId,
-                      ).length === 1,
+                    (rows) => {
+                      const ids = new Set(rows.map((entry) => entry.event_id));
+                      return (
+                        rows.every((entry) => entry.session_id === otherId) &&
+                        rows.length === appendBefore.length + 1 &&
+                        ids.size === rows.length &&
+                        ids.has(messageId) &&
+                        appendBefore.every(
+                          (entry) => entry.event_id !== messageId && ids.has(entry.event_id),
+                        )
+                      );
+                    },
                     sample.appendPostReleaseReads,
                   );
                   const fresh = sample.appendPostReleaseReads.at(-1)!;
@@ -1025,8 +1048,10 @@ WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`
               sample.cpuProfile = await controlProfile("stop", 2);
               profiling = false;
             }
-            assert.equal(sample.final.status, "killed");
-            assert.equal(sample.final.run, sample.runId);
+            assert(
+              ownsTerminalStop(sample.final, sample),
+              "Final Stop row lacks terminal ownership",
+            );
             assert.equal(sample.providerRequests, 1);
             stream.checkClosed();
             assert.equal(sample.providerCloses, 1);

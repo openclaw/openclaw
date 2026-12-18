@@ -19,12 +19,18 @@ import * as entryOwner from "../../config/sessions/session-accessor.sqlite-entry
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import * as cancellationHandoff from "../../config/sessions/terminal-cancellation-handoff.js";
 import * as agentEventOwner from "../../infra/agent-events.js";
+import {
+  getAgentRunContext,
+  getAgentRunContextOwnership,
+  registerAgentRunContext,
+} from "../../infra/agent-run-registry.js";
 import { resetDatabaseEngineSelectionForTest } from "../../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanup.test-support.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../../infra/sqlite-worker-store.js";
 import * as deletionAdmission from "../../sessions/session-agent-work-admission.js";
+import * as stopNotification from "../../sessions/session-run-stopped.js";
 import * as cancellationPublisher from "../../sessions/terminal-cancellation-save.js";
 import * as detachedOwner from "../../shared/detached-async-context.js";
 import * as queueOwner from "../../shared/store-writer-queue.js";
@@ -47,6 +53,7 @@ import * as restartMarkerOwner from "../session-restart-resume.js";
 import * as sessionReadOwner from "../session-utils-store-worker.js";
 import { startGatewayWithClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "../test-openai-responses-model.js";
+import * as stopSnapshot from "./chat-aborted-partial.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connectionString = typeof configured === "string" ? configured : undefined;
@@ -57,6 +64,10 @@ it
     "provider-and-append-attribution",
     "receipt-missing",
     "receipt-deferred",
+    "initial-read-missing",
+    "initial-read-other-incarnation",
+    "initial-read-legacy-revision",
+    "initial-read-projection-off",
     "selection-current",
     "selection-other-target",
     "selection-ambiguous",
@@ -870,7 +881,7 @@ it
     const name = schemas[0]!.table_schema;
     expect(name).toMatch(/^[a-z0-9_]+$/);
     const schema = '"' + name + '"';
-    const row = () =>
+    const readRow = (key: string) =>
       observe(
         async (c) =>
           (
@@ -883,10 +894,11 @@ it
               lifecycle: string | null;
             }>(
               `SELECT pg_backend_pid() AS pid,current_session_id AS id,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'lifecycleRunId' AS lifecycle,entry_json::jsonb->>'activeWriterRunId' AS writer FROM ${schema}.session_nodes WHERE session_key=$1`,
-              [target],
+              [key],
             )
           ).rows[0]!,
       );
+    const row = () => readRow(target);
     const readInjectedEvent = async (sessionId: string, receipt: unknown) => {
       if (!isRecord(receipt) || typeof receipt.messageId !== "string" || !receipt.messageId) {
         throw new Error("Injection reply omitted its message identity");
@@ -1313,6 +1325,149 @@ it
       await annotate(JSON.stringify({ mode, phase: "fallback-stop-requested" }));
     }
     const selectedStream = stream.issue();
+    if (
+      mode === "initial-read-missing" ||
+      mode === "initial-read-other-incarnation" ||
+      mode === "initial-read-legacy-revision" ||
+      mode === "initial-read-projection-off"
+    ) {
+      if (mode === "initial-read-projection-off") {
+        registerAgentRunContext(
+          runId,
+          { projectSessionLifecycle: false },
+          getAgentRunContextOwnership(runId)?.exclusiveClaimId,
+        );
+        expect(getAgentRunContext(runId)?.projectSessionLifecycle).toBe(false);
+      }
+      const beforeOther = await readRow(other);
+      const notify = vi.spyOn(stopNotification, "notifySessionRunStopped");
+      const original = stopSnapshot.prepareChatAbortSessionSnapshot;
+      const snapshotProbe = vi
+        .spyOn(stopSnapshot, "prepareChatAbortSessionSnapshot")
+        .mockImplementationOnce(async (params) => {
+          const result = await original(params);
+          if (!result.ok || result.value.entry?.sessionId !== a || params.key !== target) {
+            throw new Error("Initial Stop fixture did not read the active target");
+          }
+          expect(result.value.entry.activeWriterRunId).toBe(runId);
+          return {
+            ok: true,
+            value: {
+              ...result.value,
+              entry:
+                mode === "initial-read-legacy-revision"
+                  ? { ...result.value.entry, lifecycleRevision: undefined }
+                  : mode === "initial-read-other-incarnation"
+                    ? { ...result.value.entry, sessionId: b }
+                    : undefined,
+            },
+          };
+        });
+      let publicAborted = false;
+      let providerClosed = false;
+      let stopped = false;
+      void abort.promise.then(() => {
+        publicAborted = true;
+      });
+      void selectedStream.closed.then(
+        () => {
+          providerClosed = true;
+        },
+        () => {},
+      );
+      try {
+        const [attempt] = await Promise.allSettled([
+          rpc("chat.abort", { sessionKey: target, runId, userInitiated: true }),
+        ]);
+        stopped =
+          attempt.status === "fulfilled" &&
+          isRecord(attempt.value) &&
+          attempt.value.aborted === true;
+        if (
+          stopped &&
+          (mode === "initial-read-legacy-revision" || mode === "initial-read-projection-off")
+        ) {
+          await withinTest(Promise.all([selectedStream.closed, abort.promise]), signal);
+        }
+        const [after, afterOther] = await Promise.all([row(), readRow(other)]);
+        const notificationCount = notify.mock.calls.filter(([n]) =>
+          [...n.runIds].includes(runId),
+        ).length;
+        await annotate(
+          JSON.stringify({
+            mode,
+            runId,
+            prior,
+            beforeOther,
+            after,
+            afterOther,
+            initialReads: snapshotProbe.mock.calls.length,
+            result:
+              attempt.status === "fulfilled"
+                ? attempt.value
+                : {
+                    code: (attempt.reason as { code?: string }).code,
+                    message: String(attempt.reason),
+                  },
+            notificationCount,
+            publicAborted,
+            providerClosed,
+            committed: [...committed],
+          }),
+        );
+        expect(snapshotProbe).toHaveBeenCalledTimes(1);
+        expect(afterOther).toMatchObject({
+          id: b,
+          status: beforeOther.status,
+          run: beforeOther.run,
+          writer: beforeOther.writer,
+          lifecycle: beforeOther.lifecycle,
+        });
+        if (mode === "initial-read-legacy-revision" || mode === "initial-read-projection-off") {
+          expect(attempt).toMatchObject({
+            status: "fulfilled",
+            value: { ok: true, aborted: true, runIds: [runId] },
+          });
+          expect(notificationCount).toBe(1);
+          expect(publicAborted).toBe(true);
+          expect(providerClosed).toBe(true);
+          if (mode === "initial-read-legacy-revision") {
+            expect(after).toMatchObject({ id: a, status: "killed", run: runId });
+          } else {
+            expect(committed).toEqual([]);
+            expect(after).toMatchObject({ id: a, status: prior.status, run: prior.run });
+          }
+          return;
+        }
+        expect(attempt).toMatchObject({ status: "rejected", reason: { code: "INVALID_REQUEST" } });
+        expect(notificationCount).toBe(0);
+        expect(publicAborted).toBe(false);
+        expect(providerClosed).toBe(false);
+        expect(committed).toEqual([]);
+        expect(after).toMatchObject({
+          id: a,
+          status: prior.status,
+          run: prior.run,
+          writer: runId,
+          lifecycle: runId,
+        });
+      } finally {
+        snapshotProbe.mockRestore();
+        notify.mockRestore();
+        if (!stopped) {
+          // A refusal leaves the original run live. Close it normally after collecting the evidence.
+          const cleanupReply = await rpc("chat.abort", {
+            sessionKey: target,
+            runId,
+            userInitiated: true,
+          });
+          if (isRecord(cleanupReply) && cleanupReply.aborted === true) {
+            await withinTest(selectedStream.closed, signal);
+          }
+        }
+      }
+      return;
+    }
     const stop = watch(
       rpc("chat.abort", { sessionKey: target, runId, userInitiated: true })
         .then((result) => {

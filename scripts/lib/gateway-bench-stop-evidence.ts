@@ -60,7 +60,12 @@ export async function pollStopEvidence<T>(options: {
       options.reads,
     );
     options.signal.throwIfAborted();
-    if (options.reads.at(-1)?.matched) {
+    const observation = options.reads.at(-1)!;
+    if (observation.completedAt > options.deadlineAt) {
+      // Keep the raw result (including a match), but never qualify a late completion.
+      break;
+    }
+    if (observation.matched) {
       return value;
     }
     await delay(20, undefined, { signal: options.signal });

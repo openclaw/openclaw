@@ -241,6 +241,53 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
     }
   });
 
+  it("does not borrow a detached trajectory batch queued after maintenance", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    const entered = createDeferredCore();
+    const flushNow = createDeferredCore();
+    const release = createDeferredCore();
+    const work: Promise<unknown>[] = [];
+    let outcome: unknown;
+    const held = runOpenClawAgentWriteAdmission(a.options, async () => {
+      entered.resolve();
+      await flushNow.promise;
+      work.push(
+        a.sink.flush().then(
+          () => {
+            outcome = "committed";
+          },
+          (error: unknown) => {
+            outcome = error;
+          },
+        ),
+      );
+      await release.promise;
+    });
+    work.push(held);
+    try {
+      await entered.promise;
+      const maintenance = runOpenClawAgentWriteAdmission(a.options, () => a.rows(observer));
+      const detached = a.sink.flush();
+      work.push(maintenance, detached);
+      flushNow.resolve();
+      await expect.poll(() => outcome, { timeout: 5000 }).toBeDefined();
+      const duringHold = await a.rows(observer);
+      release.resolve();
+      const [seen] = await Promise.all([maintenance, detached, held]);
+      expect(seen).toEqual([]);
+      expect(duringHold).toEqual([]);
+      expect(outcome).toBeInstanceOf(Error);
+      expect(await a.rows(observer)).toEqual([{ event: a.event }]);
+    } finally {
+      flushNow.resolve();
+      release.resolve();
+      await held;
+      await Promise.allSettled(work);
+      await observer.end();
+    }
+  });
+
   it("settles a nested flush before releasing the writer blocking its queued background turn", async () => {
     const a = await fixture();
     const observer = await connect();

@@ -1598,3 +1598,171 @@ it("keeps the earlier retained start when the terminal reports a later start", a
     save.resolve();
   }
 });
+
+it.for(["before-selection", "during-completion", "client-alias"] as const)(
+  "fences a retained Stop assessment against the durable writer: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const final = createDeferred<ReturnType<typeof message>>();
+    const row: SessionEntry = {
+      sessionId: "session-id",
+      updatedAt: 0,
+      lifecycleRevision: "rev-a",
+      lifecycleRunId: terminal.runId,
+      activeWriterRunId: terminal.runId,
+    };
+    terminal.sessionId = row.sessionId;
+    const h = createHarness({
+      observedCancellationSave,
+      readSession: vi.fn(() => row),
+      completeModel: vi.fn(() => final.promise),
+      persistDigest: vi.fn(async () => row.activeWriterRunId === terminal.runId),
+    });
+    try {
+      await emitEvent(h, "tool", { phase: "start", name: "read" });
+      h.readSession.mockClear();
+      await h.observer.handleEventAsync(terminal);
+      expect(h.readSession).not.toHaveBeenCalled();
+      row.lifecycleRunId = undefined;
+      row.lastRunId = "client-alias";
+      row.status = "killed";
+      if (mode === "before-selection") {
+        row.activeWriterRunId = "next-run";
+      }
+      save.resolve();
+      await advance(0);
+      expect(h.completeModel).toHaveBeenCalledTimes(mode === "before-selection" ? 0 : 1);
+      if (mode === "during-completion") {
+        row.lifecycleRunId = "next-run";
+        row.activeWriterRunId = "next-run";
+        row.status = undefined;
+        row.lastRunId = undefined;
+      }
+      final.resolve(message("Original run"));
+      await advance(0);
+      if (mode === "client-alias") {
+        expectBroadcast(h, { headline: "Original run", health: "failed" });
+        expect(h.persistDigest).toHaveBeenCalledOnce();
+      } else {
+        expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+        expect(h.persistDigest).not.toHaveBeenCalled();
+      }
+    } finally {
+      save.resolve();
+      final.resolve(message("Cleanup"));
+    }
+  },
+);
+
+it.for(["same-digest", "other-digest", "next-writer"] as const)(
+  "terminalizes only the saved digest when a confirmed final loses its viewer: %s",
+  async (mode) => {
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    const final = createDeferred<ReturnType<typeof message>>();
+    const row: SessionEntry = {
+      sessionId: "session-id",
+      lifecycleRevision: "rev-a",
+      updatedAt: 0,
+      activeWriterRunId: terminal.runId,
+      lifecycleRunId: terminal.runId,
+    };
+    terminal.sessionId = row.sessionId;
+    const h = createHarness({
+      observedCancellationSave,
+      readSession: vi.fn(() => row),
+      completeModel: vi
+        .fn()
+        .mockResolvedValueOnce(message("Saved work"))
+        .mockReturnValue(final.promise),
+      persistDigest: vi.fn(async ({ digest }: PersistDigestParams) => {
+        row.observerDigest = digest;
+        return true;
+      }),
+    });
+    try {
+      await startAndAddToolNotes(h.observer);
+      await advance(12_000);
+      const saved = row.observerDigest;
+      expect(saved?.headline).toBe("Saved work");
+      await emitEvent(h, "tool", { phase: "start", name: "read" });
+      await h.observer.handleEventAsync(terminal);
+      row.lifecycleRunId = undefined;
+      row.status = "killed";
+      row.lastRunId = terminal.runId;
+      save.resolve();
+      await advance(0);
+      expect(h.completeModel).toHaveBeenCalledTimes(2);
+      if (mode === "other-digest") {
+        row.observerDigest = persistedLiveDigest({
+          sessionId: row.sessionId,
+          lifecycleRevision: row.lifecycleRevision,
+          runId: "other-run",
+        });
+      }
+      if (mode === "next-writer") {
+        row.activeWriterRunId = "next-run";
+      }
+      h.persistDigest.mockClear();
+      h.broadcastToConnIds.mockClear();
+      h.observer.setConnectionVisibility("conn-1", false);
+      final.resolve(message("Abandoned assessment"));
+      await advance(0);
+      expect(h.completeModel).toHaveBeenCalledTimes(2);
+      expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+      if (mode === "same-digest") {
+        expect(h.persistDigest).toHaveBeenCalledOnce();
+        expect(row.observerDigest).toMatchObject({
+          runId: terminal.runId,
+          headline: "Saved work",
+          health: "failed",
+          revision: saved!.revision + 1,
+        });
+      } else {
+        expect(h.persistDigest).not.toHaveBeenCalled();
+      }
+    } finally {
+      save.resolve();
+      final.resolve(message("Cleanup"));
+    }
+  },
+);
+
+it("rechecks the retained writer before broadcasting a reused Stop digest", async () => {
+  const { save, terminal, observedCancellationSave } = exactCancellation();
+  const row: SessionEntry = {
+    sessionId: "session-id",
+    lifecycleRevision: "rev-a",
+    updatedAt: 0,
+    lifecycleRunId: terminal.runId,
+    activeWriterRunId: terminal.runId,
+  };
+  terminal.sessionId = row.sessionId;
+  const h = createHarness({
+    observedCancellationSave,
+    readSession: vi.fn(() => row),
+    persistDigest: vi.fn(async ({ digest }: PersistDigestParams) => {
+      row.observerDigest = digest;
+      if (digest.health === "failed") {
+        row.activeWriterRunId = "next-run";
+      }
+      return true;
+    }),
+  });
+  try {
+    await startAndAddToolNotes(h.observer);
+    await advance(12_000);
+    expect(row.observerDigest?.health).toBe("on-track");
+    h.broadcastToConnIds.mockClear();
+    await h.observer.handleEventAsync(terminal);
+    row.lifecycleRunId = undefined;
+    row.lastRunId = terminal.runId;
+    row.status = "killed";
+    save.resolve();
+    await advance(0);
+    expect(row.observerDigest?.health).toBe("failed");
+    expect(h.completeModel).toHaveBeenCalledOnce();
+    expect(h.broadcastToConnIds).not.toHaveBeenCalled();
+  } finally {
+    save.resolve();
+  }
+});

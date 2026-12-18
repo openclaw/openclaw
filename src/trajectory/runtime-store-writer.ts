@@ -274,7 +274,13 @@ function buildSqliteTrajectoryRuntimeSink(
   };
   const runWrite = (run: TrajectoryWrite) =>
     postgres
-      ? runPostgresTrajectoryWrite(databaseOptions, marker, params.assertCommitAllowed, run)
+      ? runPostgresTrajectoryWrite(
+          databaseOptions,
+          marker,
+          params.assertCommitAllowed,
+          run,
+          reserved,
+        )
       : trajectoryLogQueue.enqueue(
           trajectoryLogPath(resolveOpenClawAgentSqlitePath(databaseOptions), marker.sessionId),
           () =>
@@ -395,6 +401,7 @@ function buildSqliteTrajectoryRuntimeSink(
     }
   };
   let fileFlush: Promise<void> | undefined;
+  let backgroundFlush: Promise<void> | undefined;
   const flush = () => {
     if (!unsettledAppend && pendingEvents.size && !canReserve()) {
       flushAfterCapacity = true;
@@ -402,7 +409,7 @@ function buildSqliteTrajectoryRuntimeSink(
         new Error("Trajectory flush backlog is full; retry after the pending append settles"),
       );
     }
-    if (!postgres && fileFlush && !pendingEvents.size) {
+    if (!postgres && fileFlush && fileFlush !== backgroundFlush && !pendingEvents.size) {
       return fileFlush;
     }
     const task = flushPending();
@@ -417,7 +424,6 @@ function buildSqliteTrajectoryRuntimeSink(
     }
     return task;
   };
-  let backgroundFlush = false;
   let backgroundFailed = false;
   const scheduleFlush = () => {
     if (
@@ -430,13 +436,13 @@ function buildSqliteTrajectoryRuntimeSink(
     ) {
       return;
     }
-    backgroundFlush = true;
-    void runOutsideStoreWriterContext(flush)
+    backgroundFlush = runOutsideStoreWriterContext(flush);
+    void backgroundFlush
       .catch(() => {
         backgroundFailed = true;
       })
       .finally(() => {
-        backgroundFlush = false;
+        backgroundFlush = undefined;
         scheduleFlush();
       });
   };
@@ -472,6 +478,7 @@ async function runPostgresTrajectoryWrite(
   target: { sessionId: string; sessionKey?: string },
   assertCommitAllowed: (() => void) | undefined,
   run: TrajectoryWrite,
+  batchOwner: object,
 ): Promise<void> {
   let execution: Awaited<ReturnType<typeof captureOpenClawAgentDatabaseExecutionAsync>> | undefined;
   const assertCurrent = () => {
@@ -599,6 +606,7 @@ async function runPostgresTrajectoryWrite(
       undefined,
       source.sessionWrite,
       identity,
+      batchOwner,
     );
   try {
     if (prepare) {

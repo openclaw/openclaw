@@ -347,6 +347,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
   preparedIdentity?: DatabasePathIdentity,
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
   targetReadKeys?: readonly string[],
+  batchOwner?: object,
 ): Promise<T> {
   const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
   const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
@@ -404,6 +405,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
           queues: admission.queues,
           storePath,
           label: "agent database write admission",
+          batchOwner,
           keys,
           sharedKeys: targetReadKeys ? targetReadBarriers : undefined,
           resource: lane
@@ -535,6 +537,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
   concurrentBoardReads?: "transcript-only",
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
   preparedIdentity?: DatabasePathIdentity,
+  batchOwner?: object,
 ): Promise<T> {
   const budget = priority === "background" ? { deferredMs: 0 } : priority;
   if (budget && budget.deferredMs < MAX_BACKGROUND_DEFERRAL_MS) {
@@ -573,6 +576,8 @@ export async function runOpenClawAgentWorkerWrite<T>(
         true,
         preparedIdentity,
         sessionWrite,
+        undefined,
+        batchOwner,
       ),
     caller,
     worker,

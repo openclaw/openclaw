@@ -1115,3 +1115,30 @@ it.each(["two ordinary prefixes", "one oversized prefix"])(
     });
   },
 );
+
+it("retries a refused background publication for an overlapping final flush", async () => {
+  await withTrajectoryState("final-background", async ({ target }) => {
+    const recorder = await createRecorder(target);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    vi.spyOn(logs, "publishTrajectoryLog").mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      throw new Error("synthetic refusal before log publication");
+    });
+    for (let index = 0; index < 31; index++) {
+      recorder.recordEvent("background");
+    }
+    recorder.recordEvent("session.ended");
+    await entered.promise;
+    const final = recorder.flush();
+    release.resolve();
+    await final;
+    await retention.accepted;
+    expect(await eventTypes(target)).toEqual([
+      ...Array<string>(31).fill("background"),
+      "session.ended",
+    ]);
+    expect(recorder.describeFlushState()).toBeUndefined();
+  });
+});

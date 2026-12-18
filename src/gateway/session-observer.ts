@@ -72,6 +72,36 @@ function ownsSavedStop(session: SessionEntry | undefined, runId: string): boolea
   );
 }
 
+function matchesRetainedStopWriter(session: SessionEntry, runId: string): boolean {
+  return (
+    session.lifecycleRunId === undefined &&
+    (session.status === undefined || session.status === "killed") &&
+    (session.activeWriterRunId === undefined || session.activeWriterRunId === runId) &&
+    (session.lastRunId === undefined ||
+      session.lastRunId === runId ||
+      session.activeWriterRunId === runId)
+  );
+}
+
+function bindSavedStopReader(
+  reader: SessionObserverRead,
+  owner: Pick<SessionObserverState, "sessionId" | "lifecycleRevision" | "runId">,
+  first: boolean,
+): SessionObserverRead {
+  const { runId } = owner;
+  return {
+    ...reader,
+    withRead: (consume) =>
+      reader.withRead((session) => {
+        const current =
+          session &&
+          isSameSessionObserverLifecycle(owner, session) &&
+          (first ? ownsSavedStop(session, runId) : matchesRetainedStopWriter(session, runId));
+        return consume(current ? session : undefined);
+      }),
+  };
+}
+
 export function createSessionObserver(deps: SessionObserverDeps): SessionObserverService {
   const resolveStorePath = (agentId: string) =>
     resolveSessionStorePathCore(deps.getConfig().session?.store, { agentId });
@@ -98,7 +128,10 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
     }
   >();
   const pendingFirstStops = new Map<string, SessionObserverEvent>();
-  const confirmedFinals = new WeakMap<SessionObserverState, "first" | "retained">();
+  const confirmedFinals = new WeakMap<
+    SessionObserverState,
+    { event: SessionObserverEvent; first: boolean }
+  >();
   const pendingTerminalErrors = new Map<string, ReturnType<typeof setTimeout>>();
   const visibleConnections = new Set<string>();
   const clearPendingTerminalError = (runId: string) => {
@@ -230,9 +263,12 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   });
 
   const retireTerminalState = (state: SessionObserverState) => {
-    if (!confirmedFinals.has(state)) {
-      work.background(() => synthesizeTerminalDigest({ state }));
-    }
+    const confirmed = confirmedFinals.get(state);
+    work.background(() =>
+      synthesizeTerminalDigest(
+        confirmed ? { event: confirmed.event, reader: state.reader } : { state },
+      ),
+    );
     dormantRuns.delete(state.runId);
     lifecycle.dropState(state);
   };
@@ -375,11 +411,10 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
   ) => {
     if (!parkCancellation(state.runId) && lifecycle.isTracked(state)) {
       return work.withCurrent(state.reader, state.sessionKey, state.agentId, (session) => {
+        const confirmed = confirmedFinals.get(state);
         if (
-          confirmedFinals.get(state) === "first" &&
-          (!isSameSessionObserverLifecycle(state, session) ||
-            !ownsSavedStop(session, state.runId) ||
-            session?.observerDigest?.runId === state.runId)
+          confirmed &&
+          (!session || (confirmed.first && session.observerDigest?.runId === state.runId))
         ) {
           lifecycle.dropState(state);
           throw new Error("Session observer terminal owner or digest changed");
@@ -705,6 +740,13 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
       };
       const notes = acceptedCancellations.get(event.runId)?.finalNotes;
       yield { cancellation: primary, stillCurrent, discard };
+      if (!reader) {
+        discard();
+        return;
+      }
+      if (retained) {
+        reader = bindSavedStopReader(retained.reader ?? reader, retained, false);
+      }
       if (
         (retained || firstStop) &&
         audience.classify(sessionKey, agentId) === "direct" &&
@@ -741,7 +783,10 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
             dormantRuns.set(event.runId, retained);
           }
           const state = lifecycle.admit(event, sessionKey, agentId, session);
-          Object.assign(state, route, { reader, startedAt });
+          Object.assign(state, route, {
+            reader: retained ? reader : bindSavedStopReader(reader, state, true),
+            startedAt,
+          });
           if (notes) {
             state.notes = notes;
             state.noteSequence = notes.at(-1)?.sequence ?? 0;
@@ -749,14 +794,19 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
           }
           noteSessionActivityEvent(state, event);
           state.terminalHealth = terminalHealthFor(event);
-          confirmedFinals.set(state, retained ? "retained" : "first");
+          confirmedFinals.set(state, { event, first: !retained });
           runDigest(state, true);
           return;
         }
       }
       work.background(async () => {
         try {
-          await synthesizeTerminalDigest({ event, reader, retained, stillCurrent });
+          await synthesizeTerminalDigest({
+            event,
+            reader,
+            retained: retained && { ...retained, reader },
+            stillCurrent,
+          });
         } finally {
           discard();
           disabledRuns.delete(event.runId);

@@ -11,6 +11,7 @@ const MAX_WRITERS_PER_TURN = 4;
 const WRITER_TURN_BUDGET_MS = 4;
 
 type StoreWriterTask = {
+  batchOwner?: object;
   sharedKeys?: ReadonlySet<string>;
   keys?: ReadonlySet<string>;
   alternatives?: readonly string[];
@@ -295,6 +296,7 @@ export async function runQueuedStoreWrite<T>(params: {
   label: string;
   fn: () => Promise<T>;
   reentrant?: boolean;
+  batchOwner?: object;
   timing?: StoreWriterTiming;
   keys?: readonly string[];
   sharedKeys?: readonly string[];
@@ -321,6 +323,18 @@ export async function runQueuedStoreWrite<T>(params: {
     params.reentrant === true &&
     isActiveStoreWriter(params.queues, params.storePath, keys, sharedKeys)
   ) {
+    if (params.batchOwner) {
+      let blocked = false;
+      for (const task of params.queues.get(params.storePath)?.pending ?? []) {
+        if (task.batchOwner !== params.batchOwner) {
+          blocked = true;
+        } else if (blocked) {
+          throw new Error(
+            "Cannot flush a queued batch across an earlier store operation; retry after release",
+          );
+        }
+      }
+    }
     if (params.timing) {
       params.timing.reentrant = true;
       params.timing.startedAt = performance.now();
@@ -352,6 +366,7 @@ export async function runQueuedStoreWrite<T>(params: {
       }
     };
     const task: StoreWriterTask = {
+      batchOwner: params.batchOwner,
       keys,
       sharedKeys,
       alternatives: params.resource?.alternatives.slice(),

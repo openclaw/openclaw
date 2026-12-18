@@ -5,13 +5,31 @@ import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayBenchResponseError } from "../../scripts/lib/gateway-bench-probes.ts";
+import { pollStopEvidence, type StopRead } from "../../scripts/lib/gateway-bench-stop-evidence.ts";
 import { runGatewayStopBenchmark } from "../../scripts/lib/gateway-bench-stop.ts";
 
 const io = vi.hoisted(() => ({
   query: vi.fn<(text: string) => Promise<{ rows: object[] }>>(),
   provider: undefined as undefined | ((req: object, res: object) => void),
   fixture: vi.fn(),
+  stepHeldRelease: false,
 }));
+
+vi.mock("node:timers/promises", async (original) => {
+  const timers = await original<typeof import("node:timers/promises")>();
+  return {
+    ...timers,
+    async setTimeout(ms: number, value?: unknown, options?: { signal?: AbortSignal }) {
+      if (!io.stepHeldRelease) {
+        return timers.setTimeout(ms, value, options);
+      }
+      if (ms === 40) {
+        await timers.setImmediate();
+      }
+      return timers.setImmediate(value, options);
+    },
+  };
+});
 
 vi.mock("pg", () => ({
   Client: class extends EventEmitter {
@@ -54,6 +72,7 @@ vi.mock("../helpers/openclaw-test-instance.js", () => ({
 }));
 
 afterEach(() => {
+  io.stepHeldRelease = false;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   io.query.mockReset();
@@ -72,6 +91,14 @@ type Fault =
   | "missing-active-writer"
   | "foreign-active-writer"
   | "foreign-lifecycle-run"
+  | "poll-active-lifecycle"
+  | "poll-foreign-writer"
+  | "poll-blank-revision"
+  | "final-active-lifecycle"
+  | "final-foreign-writer"
+  | "late-terminal"
+  | "target-read-failure"
+  | "extra-post-release"
   | "valid-held"
   | "late-release-issue"
   | "late-release-ack"
@@ -130,10 +157,15 @@ async function runFault(fault: Fault) {
   let appendFailed = false;
   let waiterFailed = false;
   let positives = 0;
+  let terminalReads = 0;
+  let targetFailed = false;
+  io.stepHeldRelease = fault === "target-read-failure";
   const timeoutMs = 2_000;
   let clockOffset = 0;
   const nativeNow = performance.now.bind(performance);
-  vi.spyOn(performance, "now").mockImplementation(() => nativeNow() + clockOffset);
+  vi.spyOn(performance, "now").mockImplementation(
+    () => (io.stepHeldRelease ? 1000 : nativeNow()) + clockOffset,
+  );
   io.query.mockImplementation(async (sql) => {
     const rows = (() => {
       if (sql.includes("session_proof_owner")) {
@@ -167,26 +199,50 @@ async function runFault(fault: Fault) {
         if (mismatchedStartup && !injected && ++startupQueries > 1) {
           throw new Error("end mismatched startup control");
         }
+        if (fault === "target-read-failure" && stopped && !released) {
+          targetFailed = true;
+          throw new Error("target observer unavailable");
+        }
+        const killed =
+          released &&
+          stopped &&
+          (fault !== "append-read-failure" || appendFailed) &&
+          (fault !== "waiter-read-failure" || waiterFailed);
+        const firstTerminal = killed && ++terminalReads === 1;
+        if (firstTerminal && fault === "late-terminal") {
+          clockOffset += timeoutMs;
+        }
         const activeWriter =
           fault === "missing-active-writer"
             ? null
-            : fault === "foreign-active-writer"
+            : fault === "foreign-active-writer" ||
+                (firstTerminal && fault === "poll-foreign-writer") ||
+                (drainReads > 0 && fault === "final-foreign-writer")
               ? "other"
-              : run;
-        const lifecycleRunId = fault === "foreign-lifecycle-run" ? "other" : run;
+              : killed && !drainReads
+                ? null
+                : run;
+        const lifecycleRunId =
+          fault === "foreign-lifecycle-run"
+            ? "other"
+            : !killed ||
+                (firstTerminal && fault === "poll-active-lifecycle") ||
+                (drainReads > 0 && fault === "final-active-lifecycle")
+              ? run
+              : null;
         return [
           {
             sid: "s1",
-            status:
-              released &&
-              stopped &&
-              (fault !== "append-read-failure" || appendFailed) &&
-              (fault !== "waiter-read-failure" || waiterFailed)
-                ? "killed"
-                : null,
+            status: killed ? "killed" : null,
             run: released && stopped ? run : null,
             writer: sql.includes("'activeWriterRunId' AS writer") ? activeWriter : lifecycleRunId,
             ...(sql.includes(`'lifecycleRunId' AS "lifecycleRunId"`) ? { lifecycleRunId } : {}),
+            ...(sql.includes(`'lifecycleRevision' AS "lifecycleRevision"`)
+              ? {
+                  lifecycleRevision:
+                    firstTerminal && fault === "poll-blank-revision" ? " " : "rev1",
+                }
+              : {}),
           },
         ];
       }
@@ -208,12 +264,18 @@ async function runFault(fault: Fault) {
             clockOffset = timeoutMs;
             return [];
           }
+          if (fault === "extra-post-release" && positives++ > 0) {
+            return ["m1", "m2", "extra"].map((event_id) => ({ session_id: "s2", event_id }));
+          }
+          if (fault === "extra-post-release") {
+            return ["m1", "m2"].map((event_id) => ({ session_id: "s2", event_id }));
+          }
           if (fault === "stale-post-release" && positives++ > 0) {
             return [];
           }
           return [{ session_id: "s2", event_id: fault === "wrong-event" ? "wrong" : "m2" }];
         }
-        return [];
+        return fault === "extra-post-release" ? [{ session_id: "s2", event_id: "m1" }] : [];
       }
       if (sql.includes("pg_blocking_pids")) {
         waiterReads++;
@@ -230,7 +292,15 @@ async function runFault(fault: Fault) {
         }
         return fault === "stale-waiter" && stopped
           ? []
-          : [{ pid: 12, blockers: [11], insert: true, wait_event: "test", waited_ms: 1 }];
+          : [
+              {
+                pid: 12,
+                blockers: [11],
+                insert: true,
+                wait_event: "test",
+                waited_ms: targetFailed ? 2 : 1,
+              },
+            ];
       }
       if (sql === "ROLLBACK") {
         calls.push("rollback");
@@ -256,6 +326,7 @@ async function runFault(fault: Fault) {
       gatewayCpus: undefined,
       holdMs: [
         "valid-held",
+        "target-read-failure",
         "append-read-failure",
         "waiter-read-failure",
         "early-inject-reply",
@@ -532,6 +603,11 @@ it.skipIf(process.platform !== "linux")(
     const { sample } = await runFault("valid-held");
     expect(sample.before).toMatchObject({ writer: sample.runId, lifecycleRunId: sample.runId });
     expect(sample.failures).toEqual([]);
+    expect(sample.durableReads.at(-1)).toMatchObject({
+      matched: true,
+      value: { sid: "s1", status: "killed", run: sample.runId, writer: null, lifecycleRunId: null },
+    });
+    expect(sample.final).toMatchObject({ writer: sample.runId, lifecycleRunId: null });
     expect(sample).toMatchObject({
       appendCorrelation: { messageId: "m2", matched: true },
       appendPostReleaseReads: [{ matched: true, value: [{ session_id: "s2", event_id: "m2" }] }],
@@ -620,5 +696,138 @@ it.skipIf(process.platform !== "linux")(
       operation: "append-correlation",
       error: "Error: Stop observation deadline exceeded",
     });
+  },
+);
+
+it
+  .skipIf(process.platform !== "linux")
+  .each(["poll-active-lifecycle", "poll-foreign-writer", "poll-blank-revision"] as const)(
+  "keeps observing after a contradictory killed row: %s",
+  async (fault) => {
+    const { sample } = await runFault(fault);
+    const terminal = sample.durableReads.filter((read) => read.value?.status === "killed");
+    expect(terminal).toMatchObject([
+      {
+        matched: false,
+        value: {
+          run: sample.runId,
+          ...(fault === "poll-active-lifecycle"
+            ? { lifecycleRunId: sample.runId }
+            : fault === "poll-blank-revision"
+              ? { lifecycleRevision: " " }
+              : { writer: "other" }),
+        },
+      },
+      { matched: true, value: { run: sample.runId, lifecycleRunId: null, writer: null } },
+    ]);
+    expect(sample.timestamps.durable).toBe(terminal[1]!.completedAt);
+    expect(sample.failures).toEqual([]);
+  },
+);
+
+it
+  .skipIf(process.platform !== "linux")
+  .each(["final-active-lifecycle", "final-foreign-writer"] as const)(
+  "rejects contradictory final ownership after an independently valid poll: %s",
+  async (fault) => {
+    const { sample } = await runFault(fault);
+    expect(sample.durableReads.at(-1)).toMatchObject({
+      matched: true,
+      value: { lifecycleRunId: null, writer: null },
+    });
+    expect(sample.final).toMatchObject({
+      status: "killed",
+      run: sample.runId,
+      ...(fault === "final-active-lifecycle"
+        ? { lifecycleRunId: sample.runId }
+        : { writer: "other" }),
+    });
+    expect(sample.failures).toContainEqual({
+      operation: "sample",
+      error: expect.stringContaining("terminal ownership"),
+    });
+    expect(sample.cleanupFailures).toEqual([]);
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "retains but does not qualify a late positive terminal completion",
+  async () => {
+    const { sample } = await runFault("late-terminal");
+    const positive = sample.durableReads.find((read) => read.matched)!;
+    expect(positive.value).toMatchObject({
+      run: sample.runId,
+      status: "killed",
+      lifecycleRunId: null,
+    });
+    expect(positive.completedAt - positive.issuedAt).toBeGreaterThanOrEqual(2000);
+    expect(sample.timestamps.durable).toBeUndefined();
+    expect(sample.failures).toContainEqual({
+      operation: "durable-terminal",
+      error: expect.stringMatching(/deadline/i),
+    });
+    expect(sample.queryRecords).toContainEqual(
+      expect.objectContaining({ operation: "release-holder", outcome: "ok" }),
+    );
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "retains independent waiter history through rollback after target observer failure",
+  async () => {
+    const { sample } = await runFault("target-read-failure");
+    expect(sample.failures).toContainEqual({
+      operation: "durable-terminal",
+      error: expect.stringContaining("target observer unavailable"),
+    });
+    expect(sample.releaseWitness).toMatchObject({
+      matched: true,
+      value: [{ pid: 12, blockers: [11], waited_ms: 2 }],
+    });
+    expect(sample.waiterReads).toContain(sample.releaseWitness);
+    expect(sample.queryRecords).toContainEqual(
+      expect.objectContaining({ operation: "release-holder", outcome: "ok" }),
+    );
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "rejects an extra post-release assistant row despite reply correlation",
+  async () => {
+    const { sample } = await runFault("extra-post-release");
+    expect(sample.appendCorrelation).toEqual({ messageId: "m2", matched: true });
+    expect(sample.appendPostReleaseReads).toMatchObject([
+      { matched: false, value: [{ event_id: "m1" }, { event_id: "m2" }, { event_id: "extra" }] },
+    ]);
+    expect(sample.failures).toContainEqual({
+      operation: "append-post-release",
+      error: expect.stringMatching(/post-release assistant/i),
+    });
+    expect(sample.cleanupFailures).toEqual([]);
+  },
+);
+
+it.each([100, 101])(
+  "checks the recorded completion against the inclusive deadline: %i",
+  async (completion) => {
+    let now = 99;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const reads: StopRead<boolean>[] = [];
+    const polled = pollStopEvidence({
+      read: async () => {
+        now = completion;
+        return true;
+      },
+      accepts: Boolean,
+      reads,
+      signal: new AbortController().signal,
+      deadlineAt: 100,
+    });
+    if (completion === 100) {
+      await expect(polled).resolves.toBe(true);
+    } else {
+      await expect(polled).rejects.toThrow(/deadline/i);
+    }
+    expect(reads).toEqual([{ issuedAt: 99, completedAt: completion, matched: true, value: true }]);
   },
 );

@@ -33,6 +33,7 @@ import {
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { resolveStateContentionPresentation } from "../../sessions/session-run-error-presentation.js";
+import { requiresRpcCancellationInitialTarget } from "../../sessions/terminal-cancellation-save.js";
 import {
   waitForChatAbortAcknowledgment,
   waitForChatAbortTerminalPersistence,
@@ -455,16 +456,12 @@ export async function handleChatAbortRequestWithLifecycle(
       ? respond(false, undefined, error)
       : await respondWithWorkerRuns(stopped ? [runId] : []);
   };
-  const runSessionEntry = async (input: SessionControllerInput) => {
+  const runSessionSnapshot = async (input: SessionControllerInput) => {
     if (chatOwners.has(input.mailbox.owner)) {
-      return abortSessionEntry;
+      return abortSession;
     }
     const identity = getSessionControllerSourceIdentity(input);
-    const session = await prepareAbortSession(
-      identity.sessionKey,
-      identity.agentId ?? abortAgentId,
-    );
-    return session.ok ? session.value.entry : undefined;
+    return prepareAbortSession(identity.sessionKey, identity.agentId ?? abortAgentId);
   };
   if (!active) {
     if (reserved && activeIdentity) {
@@ -476,7 +473,8 @@ export async function handleChatAbortRequestWithLifecycle(
       ) {
         return;
       }
-      const selectedEntry = await runSessionEntry(reserved);
+      const selectedSession = await runSessionSnapshot(reserved);
+      const selectedEntry = selectedSession.ok ? selectedSession.value.entry : undefined;
       let aborted = false;
       let descendants: Awaited<ReturnType<typeof abortControlledSubagents>> | undefined;
       const stopped = stopSession({
@@ -622,7 +620,17 @@ export async function handleChatAbortRequestWithLifecycle(
   }
   const { sessionKey, sessionId, agentId } = getRpcSourceIdentity(active);
   assertCurrent();
-  const selectedEntry = await runSessionEntry(active.input);
+  const selectedSession = await runSessionSnapshot(active.input);
+  const selectedEntry = selectedSession.ok ? selectedSession.value.entry : undefined;
+  if (
+    params.userInitiated &&
+    selectedSession.ok &&
+    selectedEntry?.sessionId !== sessionId &&
+    requiresRpcCancellationInitialTarget(active, runId)
+  ) {
+    respondError(respond, ErrorCodes.INVALID_REQUEST, "session incarnation changed");
+    return;
+  }
   const { aborted, descendants, failure } = await exactRun.stopExactClientRun({
     ops,
     cfg: abortCfg,
