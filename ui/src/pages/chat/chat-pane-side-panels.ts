@@ -592,7 +592,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
         ...(question ? { message: question } : {}),
       });
-      if (!current()) return;
+      if (!current()) {
+        return;
+      }
       if (!created) {
         throw new Error(state.sessionsError ?? t("newSession.createFailed"));
       }
@@ -600,11 +602,15 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       this.onPaneSessionChange(this.paneId, created.key, {
         splitRight: { draft: rejected ? question : draft },
       });
-      if (rejected) showToast({ severity: "error", message: rejected.error });
+      if (rejected) {
+        showToast({ severity: "error", message: rejected.error });
+      }
     } catch (error) {
       if (current()) {
         showToast({ severity: "error", message: formatUiError(error) });
-        if (question && !state.chatMessage) state.handleChatDraftChange(question);
+        if (question && !state.chatMessage) {
+          state.handleChatDraftChange(question);
+        }
       }
     } finally {
       this.sideForkPending = false;
@@ -823,7 +829,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!state || state.sessionKey !== sourceSessionKey || !attachment.selectionAnnotation) {
       return false;
     }
-    if (this.sideForkPending) return false;
+    if (this.sideForkPending) {
+      return false;
+    }
     void this.openSessionCompanion(
       state,
       "",

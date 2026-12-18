@@ -125,7 +125,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     changes: () => this.headerWorkspace?.onOpenDiff?.(),
     files: () => this.headerWorkspace?.onToggleCollapsed(),
     companion: () => {
-      if (this.state) void this.openSessionCompanion(this.state, "");
+      if (this.state) {
+        void this.openSessionCompanion(this.state, "");
+      }
     },
   };
   private readonly onHeaderBoardSelect = (value: string) => this.headerBoardMenu?.onSelect(value);
