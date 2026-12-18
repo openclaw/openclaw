@@ -27,6 +27,7 @@ import {
   storageTargetForComposer,
 } from "../../lib/chat/outbox-store.ts";
 import "../../lib/toast-host.tsx";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   createGatewayHarness,
   createTestSessionCapability,
@@ -90,6 +91,7 @@ import {
   steerQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
+import { beginChatSending, resetChatSending } from "./chat-send-state.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { switchChatSetting } from "./chat-session.ts";
 import { getPendingChatPickerPatch, patchChatSessionSettings } from "./chat-settings-patches.ts";
@@ -2028,17 +2030,30 @@ describe("handleSendChat", () => {
     host.client = clientWithRequest(replacementRequest);
     host.connectionEpoch = 2;
     markQueuedChatSendsWaitingForReconnect(host);
+    resetChatSending(host);
+    const replacementClient = host.client;
+    const replacementEpoch = host.connectionEpoch;
+    const replacementScope = { sessionKey: item.sessionKey };
+    const finishReplacement = beginChatSending(
+      host,
+      () =>
+        host.client === replacementClient &&
+        host.connectionEpoch === replacementEpoch &&
+        visibleSessionMatches(host, replacementScope.sessionKey),
+      replacementScope,
+    );
+    onTestFinished(finishReplacement);
     host.chatMessages = [{ role: "assistant", content: "Replacement Gateway transcript" }];
     const replacementState = {
       chatRunId: "replacement-run",
       chatStream: "Replacement Gateway stream",
-      chatSending: true,
-      chatSendingScopeKey: storedChatOutboxScopeKey({ sessionKey: item.sessionKey }),
       lastError: "Replacement Gateway error",
       chatError: "Replacement Gateway error",
     };
     Object.assign(host, replacementState);
     const replacementMessages = host.chatMessages;
+    expect(host.chatSending).toBe(true);
+    expect(host.chatSendingScopeKey).toBe(storedChatOutboxScopeKey(replacementScope));
 
     ack.resolve({ runId: "old-gateway-reset-run", status: "ok" });
     await draining;
@@ -2052,9 +2067,15 @@ describe("handleSendChat", () => {
     );
     expect(host.chatMessages).toBe(replacementMessages);
     expect(host).toMatchObject(replacementState);
+    expect(host.chatSending).toBe(true);
+    expect(host.chatSendingScopeKey).toBe(storedChatOutboxScopeKey(replacementScope));
+    expect(host.lastError).toBe("Replacement Gateway error");
+    expect(host.chatError).toBe("Replacement Gateway error");
     expect(host.refreshSessionsAfterChat).toEqual(new Map());
     expect(refreshSessions).not.toHaveBeenCalled();
     expect(replacementRequest).not.toHaveBeenCalled();
+    finishReplacement();
+    expect(host.chatSending).toBe(false);
   });
 
   it("reconciles a duplicate ACK into its already loaded collected transcript row", async () => {

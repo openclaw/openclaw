@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import * as blobDataUrl from "../../lib/blob-data-url.ts";
+import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
 import type { ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
@@ -502,11 +503,15 @@ it("restores updates replays and clears a Matrix draft without changing its stor
     attachments: [expect.objectContaining({ mimeType: "text/plain" })],
   });
   const updated = vi.mocked(write).mock.calls.at(-1)!;
-  expect(await updated[1].attachments[0]!.blob.text()).toBe("a");
+  const attachments = updated[1].attachments.map(({ blob, ...metadata }) => ({
+    ...metadata,
+    blob: attachmentBlob(blob, metadata.mimeType),
+  }));
+  expect(await attachments[0]!.blob.text()).toBe("a");
   expect(updated[2]).toMatchObject({ expectedRevision: 7 });
   persistence.stop();
   read.mockResolvedValue(
-    foundDraft("Updated Matrix draft", { ...updated[1], writeId: "replayed" }),
+    foundDraft("Updated Matrix draft", { ...updated[1], attachments, writeId: "replayed" }),
   );
   const reloaded = createState({ sessionKey });
   const replay = new ChatComposerPersistence(() => reloaded);

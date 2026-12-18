@@ -676,6 +676,7 @@
   "ui/src/lib/browser-platform.ts",
   "ui/src/lib/browser-redact.ts",
   "ui/src/lib/bytes-base64.ts",
+  "ui/src/lib/chat/attachment-storage.ts",
   "ui/src/lib/chat/canvas-widget-frame-generation.ts",
   "ui/src/lib/chat/channel-sender-avatar.ts",
   "ui/src/lib/chat/chat-metadata-cache.ts",
