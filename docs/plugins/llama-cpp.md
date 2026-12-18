@@ -590,9 +590,10 @@ marker with `enable_thinking` offers `off` (the default) and `low` (on).
 Configured model rows keep their existing controls and defaults.
 
 OpenClaw reads native capacity (`contextWindow`) from `context_length` or
-`meta.n_ctx_train` and the serving limit (`contextTokens`) from `/props` or
-`meta.n_ctx`. A 40,960-token model can run in a 4,096-token slot. Output
-budgets respect that slot and your overrides.
+`meta.n_ctx_train`. When both are missing, it accepts `context_window` or
+`context_size` from compatible servers. The serving limit (`contextTokens`)
+comes from `/props` or `meta.n_ctx`. A 40,960-token model can run in a
+4,096-token slot. Output budgets respect that slot and your overrides.
 
 Llama and llama.cpp report total parameters in `meta.n_params`. OpenClaw also
 accepts `parameterCount` from compatible servers. The count stays in the live

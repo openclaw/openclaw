@@ -7,7 +7,6 @@ import { WebSocket } from "ws";
 import { resetPreparedModelCatalogStateForTest } from "../agents/prepared-model-runtime.test-support.js";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   getRuntimeConfig,
 } from "../config/config.js";
@@ -54,12 +53,10 @@ const withModelsConfig = async <T>(config: unknown, run: () => Promise<T>): Prom
   try {
     await fs.writeFile(file, JSON.stringify(config, null, 2), "utf-8");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     return await run();
   } finally {
     await fs.writeFile(file, previousConfig, "utf-8");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   }
 };
 

@@ -30,7 +30,12 @@ type TransientCronRetryDecision = {
   consecutiveErrors: number;
   retryCategory?: CronRetryOn;
   backoffMs?: number;
-  reason: "transient retry" | "max retries exhausted" | "permanent error" | "aborted";
+  reason:
+    | "transient retry"
+    | "max retries exhausted"
+    | "permanent error"
+    | "aborted"
+    | "possible side effects";
 };
 
 export function applyTriggerEvaluationState(
@@ -125,6 +130,7 @@ export function resolveTransientCronRetryDecision(params: {
   errorClassification?: CronRunErrorClassification;
   lastErrorReason?: CronJob["state"]["lastErrorReason"];
   executionStarted?: boolean;
+  hadPotentialSideEffects?: boolean;
   consecutiveErrors: number | undefined;
 }): TransientCronRetryDecision {
   if (params.errorClassification?.kind === "aborted") {
@@ -139,6 +145,13 @@ export function resolveTransientCronRetryDecision(params: {
       retryable: false,
       consecutiveErrors: params.consecutiveErrors ?? 0,
       reason: "permanent error",
+    };
+  }
+  if (params.hadPotentialSideEffects) {
+    return {
+      retryable: false,
+      consecutiveErrors: params.consecutiveErrors ?? 0,
+      reason: "possible side effects",
     };
   }
   const retryHint =

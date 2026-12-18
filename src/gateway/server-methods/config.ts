@@ -22,6 +22,7 @@ import { isBuiltInModelProviderOverlayId } from "../../config/model-provider-ove
 import { ConfigMutationConflictError } from "../../config/mutation-conflict.js";
 import { normalizeConfigPatchReplacePaths } from "../../config/patch-replace-paths.js";
 import { redactConfigObject, restoreRedactedValues } from "../../config/redact-snapshot.js";
+import { copyConfigResolutionFactsThroughRewrite } from "../../config/resolution-facts.js";
 import {
   invalidateGatewayRuntimeConfigSchema,
   loadGatewayRuntimeConfigSchema,
@@ -37,6 +38,7 @@ import {
   isRetryableSecretDegradationReason,
   redactSecretDegradationReason,
 } from "../../secrets/runtime-degraded-state.js";
+import { hasSameCredentialInputs } from "../../secrets/runtime-source-contract.js";
 import {
   prepareSecretsRuntimeSnapshot,
   type PreparedSecretsRuntimeSnapshot,
@@ -708,6 +710,9 @@ export const configHandlers: GatewayRequestHandlers = {
     }
     const writeConfig = validatedSubmission.validationCandidate;
     const validatedConfig = validatedSubmission.config;
+    if (hasSameCredentialInputs(sourceConfig, writeConfig)) {
+      copyConfigResolutionFactsThroughRewrite(snapshot.config, validatedConfig);
+    }
     const preparedSecretsSnapshot = await ensureResolvableSecretRefsOrRespond({
       config: validatedConfig,
       respond,

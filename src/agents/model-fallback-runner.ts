@@ -8,6 +8,7 @@ import {
 } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
+import { isDictationRun } from "./dictation-audio.js";
 import {
   FailoverError,
   coerceToFailoverError,
@@ -127,12 +128,13 @@ async function runWithModelFallbackInternal<T>(
   if (operatorAuthority) {
     assertAdmittedRunOperatorAuthority(operatorAuthority);
   }
+  const dictation = isDictationRun(params);
   const plannedCandidates = resolveModelCandidateChain({
     cfg: params.cfg,
     agentId: params.agentId,
     provider: params.provider,
     model: params.model,
-    fallbacksOverride: params.fallbacksOverride,
+    fallbacksOverride: dictation ? [] : params.fallbacksOverride,
     requestedRouteResolution: params.requestedRouteResolution,
     manifestPlugins: params.manifestPlugins,
   });
@@ -143,7 +145,7 @@ async function runWithModelFallbackInternal<T>(
   if (operatorModelPolicy && candidates.length === 0) {
     assertOperatorModelAllowed(operatorAuthority, undefined);
   }
-  const stickyFallback = takeStickySessionFallback(params, candidates);
+  const stickyFallback = dictation ? undefined : takeStickySessionFallback(params, candidates);
   candidates = stickyFallback?.candidates ?? candidates;
   await params.prepareCandidateChain?.(candidates);
   const userLockedAuthProfileId = params.userLockedAuthProfileId?.trim() || undefined;
@@ -278,12 +280,26 @@ async function runWithModelFallbackInternal<T>(
       decision: ModelFallbackDecisionParams["decision"],
       extra: Partial<ModelFallbackDecisionParams> = {},
     ) => observeDecision({ decision, ...candObs, ...extra });
+    let candidateAuthProfileReason: FallbackAttempt["authProfileReason"];
     const pushSkippedAttempt = (
       reason: FailoverReason,
       details: Omit<FallbackAttempt, "provider" | "model" | "reason" | "code">,
-    ) => attempts.push({ ...candidateRef, ...details, reason, code: MODEL_FALLBACK_SKIPPED_CODE });
+    ) =>
+      attempts.push({
+        ...candidateRef,
+        ...details,
+        ...(candidateAuthProfileReason ? { authProfileReason: candidateAuthProfileReason } : {}),
+        reason,
+        code: MODEL_FALLBACK_SKIPPED_CODE,
+      });
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
-      await observeFailedCandidate({ attempts, ...candObs, error, nextCandidate: next });
+      await observeFailedCandidate({
+        attempts,
+        ...candObs,
+        error,
+        nextCandidate: next,
+        authProfileReason: candidateAuthProfileReason,
+      });
       await params.onError?.({ ...candidateRef, error, ...attemptContext });
     };
 
@@ -307,13 +323,21 @@ async function runWithModelFallbackInternal<T>(
         !candidate.configuredFallbackProfileId &&
         !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
         resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
-      let profileIds = usesExplicitApiKey
-        ? []
-        : authRuntime.resolveAuthProfileOrder({
+      const profileOrder = usesExplicitApiKey
+        ? undefined
+        : authRuntime.resolveAuthProfileOrderWithMetadata({
             ...authSelection,
             forModel: candidate.model,
             includePendingOAuthRefresh: true,
           });
+      let profileIds = profileOrder?.profileIds ?? [];
+      candidateAuthProfileReason =
+        profileOrder?.unavailableReason &&
+        !eligiblePin &&
+        !candidateHarnessAuth.skipsProviderAuthCooldown &&
+        !authRuntime.hasRuntimeAvailableProviderAuth(authSelection)
+          ? profileOrder.unavailableReason
+          : undefined;
       if (eligiblePin) {
         profileIds = [...new Set([eligiblePin, ...profileIds])];
       }

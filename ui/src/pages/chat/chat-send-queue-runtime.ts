@@ -15,7 +15,7 @@ import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
@@ -57,6 +57,10 @@ export function settleQueuedChatSendFailure(
   const storageMode = options?.storageMode ?? "durable";
   const setState = deliveryStateWriter(host, storageMode, id);
   const activeLeafChanged = isActiveLeafChangedError(err);
+  const recording = options?.dictationAudio?.sentAudio ? options.dictationAudio : undefined;
+  if (recording && !activeLeafChanged) {
+    return "failed";
+  }
   const error = activeLeafChanged
     ? t("chat.sendErrors.activeLeafChanged")
     : formatConnectError(err);
@@ -161,16 +165,20 @@ export function settleQueuedChatSendFailure(
     return "pending";
   }
   finishScopedChatSending(host, scope);
-  const restoreCommand =
-    options?.restoreOnTerminalFailure === true &&
-    restoreRejectedChatDelivery(host, prepared, options);
-  if (!restoreCommand) {
-    setState("failed", error);
+  if (recording) {
+    recording.reject(error);
+  } else {
+    const restoreCommand =
+      options?.restoreOnTerminalFailure === true &&
+      restoreRejectedChatDelivery(host, prepared, options);
+    if (!restoreCommand) {
+      setState("failed", error);
+    }
+    reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
   }
   if (visibleSessionMatches(host, sessionKey, prepared.agentId) && activeLeafChanged) {
-    void Promise.all([loadChatHistory(host), loadChatBranches(host)]);
+    void Promise.all([loadChatHistory(host), refreshChatBranches(host)]);
   }
-  reportFailure(error, { inline: storageMode === "durable" && !restoreCommand });
   return "failed";
 }
 

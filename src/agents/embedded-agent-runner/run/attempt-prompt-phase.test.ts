@@ -38,7 +38,10 @@ import {
   persistSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
-import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
+import type {
+  PromptPreflightCall,
+  PromptSubmissionCall,
+} from "./attempt-prompt-phase.test-support.js";
 import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 
 const { createFixture, mocks } = await vi.hoisted(
@@ -252,6 +255,35 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(mocks.submitPrompt).toHaveBeenCalledTimes(1);
     expect(write).not.toHaveBeenCalled();
     expect(manager.buildSessionContext().messages).toEqual([]);
+  });
+
+  it("releases the hook history after the final preflight and before submitting the prompt", async () => {
+    const fixture = createFixture();
+    const history = [{ role: "user", content: "previous turn", timestamp: 1 }];
+    const context = { ...mocks.preparePromptContext(), hookMessagesForCurrentPrompt: history };
+    const projectionCounts: number[] = [];
+    mocks.preparePromptContext.mockClear().mockReturnValue(context);
+    mocks.preparePromptPreflight.mockImplementationOnce(async (call: PromptPreflightCall) => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+      return call.state;
+    });
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(mocks.beforeAgentRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messages: history }),
+      expect.anything(),
+    );
+    expect(mocks.preparePromptPreflight).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hookMessagesForCurrentPrompt: history }),
+    );
+    expect(mocks.preparePromptContext).toHaveBeenCalledOnce();
+    expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+    expect(projectionCounts).toEqual([1, 0]);
+    expect(history).toHaveLength(1);
   });
 
   it("reuses the attempt during context assembly", async () => {
