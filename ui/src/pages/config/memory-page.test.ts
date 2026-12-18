@@ -530,7 +530,7 @@ it.each(["not-applied", "already-applied"] as const)(
     }
     const reopened = open();
     await waitForSolid(() => expect(intent).toBeNull());
-    expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+    expect(run.mock.calls.map(([input]) => input.agentId)).toEqual(["ember"]);
     await waitText(reopened.element, "Memory Core is back on. Birch can’t read its notes.");
     const patch = {
       baseHash: "switched",
@@ -634,7 +634,7 @@ it("preserves the winning tab’s switch intent after a stale forward save and c
   winningSave.resolve({ hash: "switched" });
   const reopened = open();
   await waitForSolid(() => expect(intent).toBeNull());
-  expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+  expect(run.mock.calls.map(([input]) => input.agentId)).toEqual(["ember"]);
   const patch = {
     baseHash: "before",
     raw: JSON.stringify({ plugins: { slots: { memory: "knowledge" } } }),
