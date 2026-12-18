@@ -130,7 +130,7 @@ process.exit(result.status ?? 1);
 
 const dexec = (args) => docker(["exec", "--workdir", "/app", gatewayContainer, ...args]);
 const cli = (args) => dexec(["node", "/app/openclaw.mjs", ...args]);
-const rpc = async (method, params = {}) =>
+const rpc = async (method, params = {}, admin = false) =>
   json(
     await dockerAsync([
       "exec",
@@ -142,6 +142,7 @@ const rpc = async (method, params = {}) =>
       "gateway",
       "call",
       method,
+      ...(admin ? ["--admin"] : []),
       "--timeout",
       "600000",
       "--params",
@@ -856,8 +857,13 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   assertPrivateRuntimes(privateRuntimes, "restart");
   let workspacePreparation;
   if (arm === "after" && values["assert-preparation-status"]) {
+    assert.equal(
+      (await rpc("status", { includeChannelSummary: false })).sandboxWorkspacePreparation,
+      undefined,
+      "Read-only status disclosed admin-only workspace preparation",
+    );
     await until(async () => {
-      workspacePreparation = (await rpc("status", { includeChannelSummary: false }))
+      workspacePreparation = (await rpc("status", { includeChannelSummary: false }, true))
         .sandboxWorkspacePreparation;
       return workspacePreparation?.state === "completed";
     }, "restored workspace preparation status");

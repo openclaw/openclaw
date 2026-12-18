@@ -85,7 +85,8 @@ retries it through the same owner.
 
 OpenClaw announces preparation before moving files or stopping an affected old
 container. You can follow completed and remaining workspaces in Settings → Updates
-or `openclaw status`. Managed updates also record this work in their update details.
+or `openclaw gateway call status --admin --json`. Managed updates also record this
+work in their update details.
 The Gateway can finish starting while preparation continues. `openclaw doctor`
 shows pending work and recovery instructions; `openclaw doctor --fix` retries it
 with exclusive maintenance ownership.
