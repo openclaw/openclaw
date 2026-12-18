@@ -368,10 +368,14 @@ it.each(missingServiceCases)(
   async (_name, platformAbsent, serviceMode, readyAtMs, timeoutMs) => {
     missingService(platformAbsent);
     readActiveGatewayLockIdentity.mockImplementation(
-      async (options?: { includeMaintenance?: boolean }) => ({
-        ...legacyOwner(8000),
-        role: options?.includeMaintenance ? "sqlite-maintenance" : "agent-embedded",
-      }),
+      async (options?: { includeEmbedded?: boolean; includeMaintenance?: boolean }) =>
+        options?.includeEmbedded
+          ? {
+              pid: 8000,
+              role: options.includeMaintenance ? "sqlite-maintenance" : "agent-embedded",
+              createdAt: "2026-12-18T00:00:00.000Z",
+            }
+          : undefined,
     );
     readGatewayOwnerLease.mockImplementation(() =>
       monotonicClock.nowMs < readyAtMs ? undefined : foregroundOwner("migrated-owner"),
