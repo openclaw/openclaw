@@ -97,6 +97,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     | "sessionAgentId"
   > & {
     prepStages?: Pick<EmbeddedAttemptSetup["prepStages"], "mark">;
+    recordPrepWait?: EmbeddedAttemptSetup["recordPrepWait"];
     getProviderRuntimeHandle: () => import("../../../plugins/provider-hook-runtime.js").ProviderRuntimePluginHandle;
   };
   referencePaths?: Awaited<ReturnType<typeof resolveOpenClawReferencePaths>>;
@@ -226,6 +227,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     ? (await policyPreparation.reader?.readEntry(assertPreparationCurrent, "list"))?.entry
     : undefined;
   phases.mark("attempt.system-prompt.runtime-and-references");
+  const runtimeStartedAt = Date.now();
   const [{ runtimeChannel, runtimeCapabilities, ...runtimePrompt }, openClawReferences] =
     await settleCurrentReadPreparations([
       resolveAgentRuntimePrompt({
@@ -267,6 +269,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           moduleUrl: import.meta.url,
         }),
     ] as const);
+  params.setup.recordPrepWait?.("system-prompt.runtime-and-references", runtimeStartedAt);
   const promptDeliveryFacts = {
     config: attempt.config,
     sessionKey: attempt.sessionKey,
@@ -366,6 +369,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     return { preparedMemoryPrompt, preparedWatchedSessions };
   };
   phases.mark("attempt.system-prompt.context");
+  const contextStartedAt = Date.now();
   const activeProjectKeys = attempt.preparedModelRuntime?.activeProjectKeys ?? [];
   const projectMemoryBudget = attempt.projectMemoryBudget ?? new ProjectMemoryBudget();
   const [
@@ -405,12 +409,16 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     attempt.preparedTtsPreferences ??
       (effectivePromptMode === "full" ? prepareTtsPreferences() : undefined),
   ] as const);
+  params.setup.recordPrepWait?.("system-prompt.context", contextStartedAt);
   let currentWatchedSessions = preparedWatchedSessions;
   phases.mark("attempt.system-prompt.transcript-inputs");
+  const transcriptStartedAt = Date.now();
   const supportsTurnInstructionReferences = await params.readTurnInstructionReferenceSupport?.();
+  params.setup.recordPrepWait?.("system-prompt.transcript-inputs", transcriptStartedAt);
   const toolSchemaDirectoryPrompt = resolveToolSchemaDirectoryPrompt();
   let runGrantedToolsListed = !params.codeModeActive && toolSchemaDirectoryPrompt !== undefined;
   phases.mark("attempt.system-prompt.render");
+  const renderStartedAt = Date.now();
   const extraPrompt = splitExtraSystemPrompt(attempt);
   const turnInstructions: RuntimeContextFragment[] =
     !params.isRawModelRun && extraPrompt.turn
@@ -490,6 +498,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     },
   };
   const attemptSystemPrompt = await buildAttemptSystemPrompt(promptInputs);
+  params.setup.recordPrepWait?.("system-prompt.render", renderStartedAt);
   let currentTurnEnvironment = attemptSystemPrompt.turnEnvironment;
   assertPreparationCurrent();
   phases.mark("attempt.system-prompt.report");

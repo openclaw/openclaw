@@ -301,6 +301,7 @@ const USAGE_FIELDS = [
   "completionTokens",
   "cacheRead",
   "cacheWrite",
+  "cacheUnmeasuredInput",
   "cache_read_input_tokens",
   "cache_creation_input_tokens",
   "input_tokens",

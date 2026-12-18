@@ -65,7 +65,7 @@ Put local additions in the configured Custodian agent's workspace, not in the re
 <custodian-workspace>/skills/<skill-name>/SKILL.md
 ```
 
-Workspace skills already have higher precedence than the bundled tier and are scoped to that agent's workspace. Follow the same Gather → Mutate → Repair → Prove → Report contract. Keep the description short. Start a new session after changing the skill. See [Creating skills](/tools/creating-skills) for the full format.
+Workspace skills already have higher precedence than the bundled tier and are scoped to that agent's workspace. Follow the same Gather → Mutate → Repair → Prove → Report contract. Keep the description short. Start a new session after changing the skill. See [SKILL.md format](/tools/skills#skillmd-format).
 
 ## Related
 

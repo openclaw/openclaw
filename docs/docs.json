@@ -3,6 +3,38 @@
   "description": "Self-hosted gateway that connects Discord, Google Chat, iMessage, Matrix, Microsoft Teams, Signal, Slack, Telegram, WhatsApp, Zalo, and more to AI coding agents. Run one Gateway process on your own machine and message your AI assistant from anywhere.",
   "redirects": [
     {
+      "source": "/channels/discord/threads-and-sessions",
+      "destination": "/channels/discord/messaging#forum-channels"
+    },
+    {
+      "source": "/channels/discord/rich-messages",
+      "destination": "/channels/discord/messaging#interactive-components"
+    },
+    {
+      "source": "/channels/discord/events",
+      "destination": "/channels/discord/sessions-and-events#events-and-operations"
+    },
+    {
+      "source": "/channels/telegram/threads-and-sessions",
+      "destination": "/channels/telegram/messaging#forum-topics-and-sessions"
+    },
+    {
+      "source": "/channels/telegram/rich-messages",
+      "destination": "/channels/telegram/rich-messages-and-media#rich-messages-and-approvals"
+    },
+    {
+      "source": "/channels/telegram/media",
+      "destination": "/channels/telegram/rich-messages-and-media#media-and-attachments"
+    },
+    {
+      "source": "/channels/telegram/events",
+      "destination": "/channels/telegram/messaging#events-and-operations"
+    },
+    {
+      "source": "/concepts/dreaming",
+      "destination": "/concepts/memory#existing-dreaming-data"
+    },
+    {
       "source": "/start/teams",
       "destination": "/start/multiplayer"
     },
@@ -36,7 +68,7 @@
     },
     {
       "source": "/plugins/reference/linux-canvas",
-      "destination": "/platforms/linux#retired-linux-canvas"
+      "destination": "/tools/show-widget"
     },
     {
       "source": "/plugins/reference/openclaw-id-access",
@@ -51,8 +83,140 @@
       "destination": "/web/dashboards#retired-workspaces"
     },
     {
+      "source": "/plugins/reference/admin-http-rpc",
+      "destination": "/plugins/admin-http-rpc"
+    },
+    {
+      "source": "/plugins/reference/agent-guidance",
+      "destination": "/plugins/agent-guidance"
+    },
+    {
+      "source": "/plugins/reference/agentsapi",
+      "destination": "/plugins/agentsapi"
+    },
+    {
+      "source": "/plugins/reference/apple-fm",
+      "destination": "/plugins/apple-fm"
+    },
+    {
+      "source": "/plugins/reference/beam",
+      "destination": "/plugins/beam"
+    },
+    {
+      "source": "/plugins/reference/cloudflare",
+      "destination": "/plugins/cloudflare"
+    },
+    {
+      "source": "/plugins/reference/copilot",
+      "destination": "/plugins/copilot"
+    },
+    {
+      "source": "/plugins/reference/facetime",
+      "destination": "/plugins/facetime"
+    },
+    {
+      "source": "/plugins/reference/geolocation",
+      "destination": "/plugins/geolocation"
+    },
+    {
+      "source": "/plugins/reference/github",
+      "destination": "/plugins/github"
+    },
+    {
+      "source": "/plugins/reference/google-meet",
+      "destination": "/plugins/google-meet"
+    },
+    {
+      "source": "/plugins/reference/knowledge",
+      "destination": "/plugins/knowledge"
+    },
+    {
+      "source": "/plugins/reference/llama-cpp",
+      "destination": "/plugins/llama-cpp"
+    },
+    {
+      "source": "/plugins/reference/logbook",
+      "destination": "/plugins/logbook"
+    },
+    {
+      "source": "/plugins/reference/mcp-relay",
+      "destination": "/plugins/mcp-relay"
+    },
+    {
+      "source": "/plugins/reference/memory-lancedb",
+      "destination": "/plugins/memory-lancedb"
+    },
+    {
+      "source": "/plugins/reference/memory-wiki",
+      "destination": "/plugins/memory-wiki"
+    },
+    {
+      "source": "/plugins/reference/muse",
+      "destination": "/plugins/muse"
+    },
+    {
+      "source": "/plugins/reference/oc-path",
+      "destination": "/plugins/oc-path"
+    },
+    {
+      "source": "/plugins/reference/onepassword",
+      "destination": "/plugins/onepassword"
+    },
+    {
+      "source": "/plugins/reference/onnx",
+      "destination": "/plugins/onnx"
+    },
+    {
+      "source": "/plugins/reference/parallel",
+      "destination": "/tools/parallel-search"
+    },
+    {
+      "source": "/plugins/reference/session-share",
+      "destination": "/plugins/session-share"
+    },
+    {
+      "source": "/plugins/reference/slack-huddles",
+      "destination": "/plugins/slack-huddles"
+    },
+    {
+      "source": "/plugins/reference/subq",
+      "destination": "/plugins/subq"
+    },
+    {
+      "source": "/plugins/reference/team-reports",
+      "destination": "/plugins/team-reports"
+    },
+    {
+      "source": "/plugins/reference/teams-meetings",
+      "destination": "/plugins/teams-meetings"
+    },
+    {
+      "source": "/plugins/reference/typesafe",
+      "destination": "/plugins/typesafe"
+    },
+    {
+      "source": "/plugins/reference/vault",
+      "destination": "/plugins/vault"
+    },
+    {
+      "source": "/plugins/reference/voice-call",
+      "destination": "/plugins/voice-call"
+    },
+    {
+      "source": "/plugins/reference/workboard",
+      "destination": "/plugins/workboard"
+    },
+    {
+      "source": "/plugins/reference/zalouser",
+      "destination": "/plugins/zalouser"
+    },
+    {
+      "source": "/plugins/reference/zoom-meetings",
+      "destination": "/plugins/zoom-meetings"
+    },
+    {
       "source": "/providers/qwen-oauth",
-      "destination": "/providers/qwen#retired-qwen-portal-authentication"
+      "destination": "/providers/qwen#getting-started"
     },
     {
       "source": "/refactor/canvas",
@@ -867,6 +1031,10 @@
       "destination": "/tools/skills"
     },
     {
+      "source": "/tools/creating-skills",
+      "destination": "/tools/skills#create-a-skill"
+    },
+    {
       "source": "/skill-workshop",
       "destination": "/tools/skill-workshop"
     },
@@ -995,6 +1163,14 @@
       "destination": "/install/updating"
     },
     {
+      "source": "/install/updating/rollback-and-recovery",
+      "destination": "/cli/update/repair-and-recovery"
+    },
+    {
+      "source": "/install/update-troubleshooting",
+      "destination": "/cli/update/repair-and-recovery"
+    },
+    {
       "source": "/voicewake",
       "destination": "/nodes/voicewake"
     },
@@ -1016,7 +1192,15 @@
     },
     {
       "source": "/wizard",
-      "destination": "/start/wizard"
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/wizard",
+      "destination": "/start/onboarding"
+    },
+    {
+      "source": "/start/onboarding-overview",
+      "destination": "/start/onboarding"
     },
     {
       "source": "/start/wizard-cli-flow",
@@ -1175,6 +1359,10 @@
       "destination": "/web/control-ui/chat#composer-capability-menu"
     },
     {
+      "source": "/web/control-ui/feature-reference",
+      "destination": "/web/control-ui/settings#feature-and-rpc-reference"
+    },
+    {
       "source": "/web/control-ui/hosted-embeds",
       "destination": "/web/control-ui/chat#hosted-embeds"
     },
@@ -1232,7 +1420,7 @@
     },
     {
       "source": "/ci/control-ui-size-budgets",
-      "destination": "/ci/pipeline#control-ui-size-budgets"
+      "destination": "/ci/pipeline#control-ui-assets"
     },
     {
       "source": "/ci/watching-pull-request-ci",
@@ -1493,6 +1681,30 @@
     {
       "source": "/help/testing/writing-tests",
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
+    },
+    {
+      "source": "/channels/discord/troubleshooting",
+      "destination": "/channels/troubleshooting#discord"
+    },
+    {
+      "source": "/channels/feishu/troubleshooting",
+      "destination": "/channels/troubleshooting#feishu"
+    },
+    {
+      "source": "/channels/imessage/troubleshooting",
+      "destination": "/channels/troubleshooting#imessage"
+    },
+    {
+      "source": "/channels/msteams/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#microsoft-teams"
+    },
+    {
+      "source": "/channels/slack/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#slack"
+    },
+    {
+      "source": "/channels/telegram/troubleshooting",
+      "destination": "/channels/troubleshooting-teams-slack-telegram#telegram"
     }
   ],
   "navigation": {
@@ -1524,8 +1736,6 @@
                 "group": "First steps",
                 "pages": [
                   "start/getting-started",
-                  "start/onboarding-overview",
-                  "start/wizard",
                   "start/onboarding"
                 ]
               },
@@ -1570,11 +1780,9 @@
                     "group": "Updating",
                     "pages": [
                       "install/updating/update-methods",
-                      "install/updating/automatic-updates",
-                      "install/updating/rollback-and-recovery"
+                      "install/updating/automatic-updates"
                     ]
                   },
-                  "install/update-troubleshooting",
                   {
                     "group": "Migrating",
                     "pages": [
@@ -1673,13 +1881,10 @@
                       "channels/discord/setup",
                       "channels/discord/access-control",
                       "channels/discord/messaging",
-                      "channels/discord/threads-and-sessions",
-                      "channels/discord/rich-messages",
-                      "channels/discord/events",
+                      "channels/discord/sessions-and-events",
                       "channels/discord/voice-channels",
                       "channels/discord/voice-transcripts",
                       "channels/discord/voice-follow",
-                      "channels/discord/troubleshooting",
                       "channels/discord-activities"
                     ]
                   },
@@ -1695,7 +1900,6 @@
                       "channels/imessage/media",
                       "channels/imessage/rich-messages",
                       "channels/imessage/messaging",
-                      "channels/imessage/troubleshooting",
                       "channels/imessage-from-bluebubbles",
                       "announcements/bluebubbles-imessage"
                     ]
@@ -1726,8 +1930,7 @@
                       "channels/msteams/manifest-and-permissions",
                       "channels/msteams/configuration",
                       "channels/msteams/messaging",
-                      "channels/msteams/cards-and-actions",
-                      "channels/msteams/troubleshooting"
+                      "channels/msteams/cards-and-actions"
                     ]
                   },
                   "channels/signal",
@@ -1744,8 +1947,7 @@
                       "channels/slack/messaging",
                       "channels/slack/media",
                       "channels/slack/rich-messages",
-                      "channels/slack/events",
-                      "channels/slack/troubleshooting"
+                      "channels/slack/events"
                     ]
                   },
                   "channels/sms",
@@ -1756,13 +1958,9 @@
                       "channels/telegram/setup",
                       "channels/telegram/access-control",
                       "channels/telegram/messaging",
-                      "channels/telegram/threads-and-sessions",
-                      "channels/telegram/rich-messages",
-                      "channels/telegram/media",
-                      "channels/telegram/events",
+                      "channels/telegram/rich-messages-and-media",
                       "channels/telegram/transports",
-                      "channels/telegram/mini-app",
-                      "channels/telegram/troubleshooting"
+                      "channels/telegram/mini-app"
                     ]
                   },
                   "channels/whatsapp",
@@ -1798,8 +1996,7 @@
                       "channels/feishu/advanced-configuration",
                       "channels/feishu/dynamic-agents",
                       "channels/feishu/messaging",
-                      "channels/feishu/configuration-reference",
-                      "channels/feishu/troubleshooting"
+                      "channels/feishu/configuration-reference"
                     ]
                   },
                   "channels/line",
@@ -1824,7 +2021,8 @@
                   "channels/broadcast-groups",
                   "channels/channel-routing",
                   "channels/location",
-                  "channels/troubleshooting"
+                  "channels/troubleshooting",
+                  "channels/troubleshooting-teams-slack-telegram"
                 ]
               }
             ]
@@ -1894,8 +2092,7 @@
                           "concepts/active-memory/recommended-setup",
                           "concepts/active-memory/troubleshooting"
                         ]
-                      },
-                      "concepts/dreaming"
+                      }
                     ]
                   },
                   "concepts/compaction"
@@ -2051,10 +2248,12 @@
                       "plugins/beam",
                       "plugins/cloudflare",
                       "plugins/geolocation",
+                      "plugins/github",
                       "plugins/logbook",
                       "plugins/mcp-relay",
                       "plugins/oc-path",
                       "plugins/session-share",
+                      "plugins/team-reports",
                       "plugins/workboard",
                       "plugins/zalouser"
                     ]
@@ -2116,7 +2315,6 @@
                   "tools/skill-workshop",
                   "tools/skill-workshop/personal-library",
                   "tools/self-learning",
-                  "tools/creating-skills",
                   "tools/skills-config",
                   "tools/slash-commands"
                 ]
@@ -2372,7 +2570,8 @@
                 "group": "Overview",
                 "pages": [
                   "providers/index",
-                  "providers/models"
+                  "providers/models",
+                  "providers/openai-compatible"
                 ]
               },
               {
@@ -2728,6 +2927,7 @@
                         ]
                       },
                       "gateway/prometheus",
+                      "gateway/prometheus-metrics",
                       "gateway/logging",
                       "gateway/diagnostics",
                       "gateway/troubleshooting",
@@ -2949,7 +3149,6 @@
                       "web/control-ui/chat",
                       "web/control-ui/panels",
                       "web/control-ui/settings",
-                      "web/control-ui/feature-reference",
                       "web/control-ui/offline-and-reconnect",
                       "web/control-ui/security-model",
                       "web/control-ui/development"
@@ -3426,6 +3625,7 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.14",
                   "releases/2026.12.13",
                   "releases/2026.12.12",
                   "releases/2026.12.11",

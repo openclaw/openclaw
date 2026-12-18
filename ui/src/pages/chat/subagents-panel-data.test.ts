@@ -131,7 +131,10 @@ function fixture(
       listener();
     }
   });
+  const subscribe = vi.spyOn(context.gateway, "subscribeEvents");
   const data = new SubagentsPanelData(context, changed);
+  const [deliverPanelEvent] = subscribe.mock.calls[0]!;
+  subscribe.mockRestore();
   onTestFinished(() => {
     data.dispose();
     sessions.dispose();
@@ -170,6 +173,7 @@ function fixture(
   };
   return {
     data,
+    deliverPanelEvent,
     context,
     when,
     open,
@@ -1523,18 +1527,26 @@ describe("subagent roster pages and selected membership", () => {
       revision: "unchanged",
       snapshotAt: 2,
     };
+    let primaryReads = 0;
     const deliver = (changed: boolean) =>
-      f.data.selection.handleEvent({
+      f.deliverPanelEvent({
         type: "event",
         event: "sessions.changed",
         payload: {
-          session: listed,
+          session: {
+            ...listed,
+            get updatedAt() {
+              primaryReads += 1;
+              return listed.updatedAt;
+            },
+          },
           ancestorSessions: changed ? [selected] : [],
           ancestorSessionRefs: changed ? [] : [reference],
         },
       });
     deliver(false);
     expect(reads).toBe(0);
+    expect(primaryReads).toBe(1);
     expect(readSelected).toHaveBeenCalledOnce();
     expect(f.data.selection.target?.key).toBe(selected.key);
 

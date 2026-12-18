@@ -220,6 +220,7 @@ exports[`config tier coverage > keeps the curated common leaf set reviewable 1`]
   "messages.groupChat.providerErrorDetails",
   "messages.groupChat.unmentionedInbound",
   "messages.groupChat.visibleReplies",
+  "messages.modelFallbackNotices",
   "messages.providerErrorDetails.cronWebhooks",
   "messages.providerErrorDetails.direct",
   "messages.providerErrorDetails.group",

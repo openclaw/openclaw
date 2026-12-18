@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveStateDir } from "../config/paths.js";
+import { isInternalSessionEffectsKey } from "../config/sessions/internal-session-key.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { createMemorySessionActorOwner } from "../config/sessions/session-actor-memory.js";
 import {
@@ -16,6 +17,25 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import type { GatewayPostReadySidecarHandle } from "./server-startup-sidecar-scheduler.js";
 
 const CLEANUP_RETRY_MS = 60_000;
+
+export async function deleteIncognitoSession(
+  context: GatewayRequestContext,
+  target: Pick<MemoryDeadline, "sessionKey" | "agentId" | "sessionId">,
+) {
+  const { deleteGatewaySession } = await import("./server-methods/sessions-delete.js");
+  const result = await deleteGatewaySession({
+    params: {
+      key: target.sessionKey,
+      ...(isInternalSessionEffectsKey(target.sessionKey) ? {} : { agentId: target.agentId }),
+      expectedSessionId: target.sessionId,
+    },
+    client: null,
+    context,
+  });
+  if (!result.ok) {
+    throw new Error(result.error.message);
+  }
+}
 
 type MemoryOwner = ReturnType<typeof createMemorySessionActorOwner>;
 type MemoryDeadline = {
@@ -174,21 +194,7 @@ export function startIncognitoSessionLifetime(params: {
         startIncognitoActorSessionLifetime({
           ...params,
           owner,
-          async deleteSession(deadline) {
-            const { deleteGatewaySession } = await import("./server-methods/sessions-delete.js");
-            const result = await deleteGatewaySession({
-              params: {
-                key: deadline.sessionKey,
-                agentId: deadline.agentId,
-                expectedSessionId: deadline.sessionId,
-              },
-              client: null,
-              context: params.context,
-            });
-            if (!result.ok) {
-              throw new Error(result.error.message);
-            }
-          },
+          deleteSession: (deadline) => deleteIncognitoSession(params.context, deadline),
         }),
       );
     }

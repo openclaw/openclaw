@@ -574,7 +574,7 @@ there.
 
 Offline Doctor cron inspection reuses its admitted maintenance reader after the
 backup boundary instead of creating another disposable SQLite snapshot. If optional
-memory dreaming cron ownership inspection is unavailable, Doctor retains existing
+retired memory job inspection is unavailable, Doctor retains existing
 rows and the pending plugin repair, records a warning, and continues core recovery.
 Run `openclaw doctor --fix` to retry that inspection. Cron rewrite and required
 state migration failures retain their existing safety checks.

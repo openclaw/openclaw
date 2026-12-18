@@ -514,6 +514,7 @@ async function runDoctorConfigPreflightOperation(
           cfg: automaticConfigRepair?.config ?? baseConfig,
           env: process.env,
           registeredDatabases: options.agentDatabaseMigrationDiscovery?.registeredAgentDatabases,
+          integrityCheck: options.integrityCheck,
         }),
       ),
     );

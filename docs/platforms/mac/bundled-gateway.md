@@ -119,7 +119,7 @@ for unbundled development setups.
 
 1. Find the app version in **About OpenClaw**, or run
    `openclaw-mac status --json` to see its version and build.
-2. Use Node 26.12.1+ (recommended) or Node 24.22.1+.
+2. Use Node 26.15.1+ (recommended) or Node 24.24.0+.
 3. Install the matching OpenClaw version:
 
    ```bash

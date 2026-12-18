@@ -7,11 +7,7 @@ import { handlePluginCommand } from "../../../auto-reply/reply/commands-plugin.j
 import { buildCommandTestParams } from "../../../auto-reply/reply/commands.test-harness.js";
 import { runWithCommandNativeSubagents } from "../../../auto-reply/reply/dispatch-native-subagent.js";
 import { buildTestCtx } from "../../../auto-reply/reply/test-ctx.js";
-import {
-  clearConfigCache,
-  getRuntimeConfig,
-  setRuntimeConfigSnapshot,
-} from "../../../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import {
   loadSessionEntry,
   upsertSessionEntryCore,
@@ -128,7 +124,6 @@ export function registerDiskProfileCase(options: NativePluginSpawnTestOptions) {
         expectDefined(process.env.OPENCLAW_CONFIG_PATH, "fixture config"),
         JSON.stringify(cfg),
       );
-      clearConfigCache();
       setRuntimeConfigSnapshot(cfg);
       registry = loadOpenClawPlugins({ config: cfg, activate: false, cache: false });
       setActivePluginRegistry(registry);

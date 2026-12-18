@@ -64,6 +64,7 @@ export type SessionTranscriptBoundedActiveContext = {
   totalEvents: number;
   transcriptMutationAt: number | null;
   truncated: boolean;
+  omittedAfterBoundary?: true;
   completeActivePath?: true;
 };
 

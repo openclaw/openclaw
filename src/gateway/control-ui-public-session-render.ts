@@ -16,6 +16,7 @@ import {
   collectPublicSessionAttachments,
   getPublicSessionEntryId,
 } from "./control-ui-public-session-attachments.js";
+import { publicSessionTitle } from "./control-ui-public-session-card-input.js";
 import { PUBLIC_SESSION_LOCALES } from "./control-ui-public-session-locales.js";
 import {
   projectPublicSessionItems,
@@ -375,13 +376,6 @@ const PUBLIC_SESSION_READER_STYLES = `.reader{--accent:#cd3535;--bubble:color-mi
 
 `;
 
-export function publicSessionTitle(title: string): string {
-  return (
-    truncateUtf16Safe(stripInternalMetadataForDisplay(title), 200).trim() ||
-    PUBLIC_SESSION_COPY.sharedConversation
-  );
-}
-
 export function renderPublicSessionDocument(params: {
   messages: unknown[];
   mediaBaseUrl?: string;
@@ -391,6 +385,15 @@ export function renderPublicSessionDocument(params: {
   latestUrl: string;
   canonicalUrl?: string;
   cardUrl: string;
+  player?: {
+    playerUrl: string;
+    videoUrl: string;
+    posterUrl: string;
+    width: number;
+    height: number;
+    site?: string;
+    title?: string;
+  };
   olderUrl?: string;
   isLatest?: boolean;
   entryUrl?: string;
@@ -403,7 +406,7 @@ export function renderPublicSessionDocument(params: {
   const entryLink = params.entryUrl
     ? `<a class="button login${params.unavailable ? " primary" : ""}" id="session-login"${params.clientAuthBasePath !== undefined ? ` data-gateway-path="${escapeHtml(params.clientAuthBasePath)}"` : ""} href="${escapeHtml(params.entryUrl)}">${copyMarkup("logIn")} <span aria-hidden="true">→</span></a>`
     : "";
-  const title = escapeHtml(publicSessionTitle(params.title));
+  const title = escapeHtml(publicSessionTitle(params.player?.title ?? params.title));
   const projected = projectPublicSessionItems(params.messages);
   let truncated = params.truncated || projected.length > MAX_ITEMS;
   let remaining = MAX_DOCUMENT_CHARS;
@@ -497,6 +500,17 @@ export function renderPublicSessionDocument(params: {
   const description = params.unavailable
     ? "Log in to open conversations you have access to."
     : "A public, read-only OpenClaw conversation. No login required.";
+  const player = params.player;
+  const cardUrl = escapeHtml(player?.posterUrl ?? params.cardUrl);
+  const videoMetadata = player
+    ? `<meta property="og:video" content="${escapeHtml(player.videoUrl)}">
+<meta property="og:video:secure_url" content="${escapeHtml(player.videoUrl)}"><meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="${player.width}"><meta property="og:video:height" content="${player.height}">
+<meta name="twitter:player" content="${escapeHtml(player.playerUrl)}">
+<meta name="twitter:player:width" content="${player.width}"><meta name="twitter:player:height" content="${player.height}">
+<meta name="twitter:player:stream" content="${escapeHtml(player.videoUrl)}"><meta name="twitter:player:stream:content_type" content="video/mp4">
+${player.site ? `<meta name="twitter:site" content="${escapeHtml(player.site)}">` : ""}`
+    : "";
   const canonicalMetadata = params.canonicalUrl
     ? `<link rel="canonical" href="${escapeHtml(params.canonicalUrl)}">
 <meta property="og:url" content="${escapeHtml(params.canonicalUrl)}">`
@@ -517,11 +531,12 @@ ${isLatest ? '<noscript><meta http-equiv="refresh" content="15"></noscript>' : "
 <title>${entryPending ? "OpenClaw" : `${title} · OpenClaw`}</title>${canonicalMetadata}
 <meta property="og:type" content="website"><meta property="og:site_name" content="OpenClaw">
 <meta property="og:title" content="${title}"><meta property="og:description" content="${description}">
-<meta property="og:image" content="${escapeHtml(params.cardUrl)}">
-<meta property="og:image:type" content="image/png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image" content="${cardUrl}">
+<meta property="og:image:type" content="image/png"><meta property="og:image:width" content="${player?.width ?? 1200}"><meta property="og:image:height" content="${player?.height ?? 630}">
 <meta property="og:image:alt" content="${title} · OpenClaw public session">
-<meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="${escapeHtml(params.cardUrl)}"><meta name="twitter:image:alt" content="${title} · OpenClaw public session">
+<meta name="twitter:card" content="${player ? "player" : "summary_large_image"}"><meta name="twitter:title" content="${title}">
+<meta name="twitter:description" content="${description}">${videoMetadata}
+<meta name="twitter:image" content="${cardUrl}"><meta name="twitter:image:alt" content="${title} · OpenClaw public session">
 <link rel="stylesheet" href="${escapeHtml(params.assetBasePath)}/fonts/instrument-sans.css">
 ${params.unavailable ? "" : `<link rel="stylesheet" href="${escapeHtml(params.assetBasePath)}/fonts/space-grotesk.css"><link rel="stylesheet" href="${escapeHtml(params.assetBasePath)}/fonts/jetbrains-mono.css">`}
 <style>

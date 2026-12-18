@@ -567,7 +567,12 @@ export async function handleSendChat(
           host.chatFollowUpMode ??
           normalizeChatFollowUpModeOverride(host.settings?.chatFollowUpMode));
     const allowActiveRunSend = !intent && applyRunPolicy && followUpMode !== "queue";
-    const activeRunQueueMode = allowActiveRunSend ? followUpMode : undefined;
+    const inheritedSteer =
+      followUpMode === "steer" &&
+      !opts.followUpMode &&
+      !host.settings?.chatFollowUpMode &&
+      !inlineEdit;
+    const activeRunQueueMode = allowActiveRunSend && !inheritedSteer ? followUpMode : undefined;
     const queuedText = trimHumanMentions(quotedMessage, effectiveMentions);
     if (!queuedText.text && !attachments) {
       return false;

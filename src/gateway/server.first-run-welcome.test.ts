@@ -25,11 +25,12 @@ import {
 import { sessionStoreEntry } from "./test/server-sessions.test-helpers.js";
 import * as welcomeCards from "./welcome-plugin-recommendations.js";
 
-const { createSessionStoreDir, openClient } = setupSessionCreateTestHarness();
+const { createSessionStoreDir, getHarness, openClient } = setupSessionCreateTestHarness();
 
 // This harness runs no config reloader, so acknowledge the identity write the way one would.
 let stopApplyingConfig: (() => void) | undefined;
-beforeEach(() => {
+beforeEach(async () => {
+  await getHarness().server.startupSettled;
   stopApplyingConfig = registerRuntimeConfigWriteListener((event) => {
     getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
   });
@@ -39,13 +40,15 @@ afterEach(() => {
   testState.agentsConfig = undefined;
 });
 
-test("fresh setup opens an empty saved welcome without dispatching or replaying", async () => {
+test("fresh setup opens an empty saved welcome without dispatching or replaying", async ({
+  signal,
+}) => {
   await createSessionStoreDir();
   const { ws } = await openClient();
   try {
     const list = () => rpcReq(ws, "sessions.list", { excludeSystem: true, excludeCron: true });
     expect(await list()).toMatchObject({ ok: true, payload: { sessions: [] } });
-    const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {});
+    const created = await rpcReq<{ sessionKey: string }>(ws, "openclaw.setup.welcome", {}, signal);
     expect(created).toMatchObject({
       ok: true,
       payload: { sessionKey: "agent:main:dashboard:welcome", agentId: "main" },

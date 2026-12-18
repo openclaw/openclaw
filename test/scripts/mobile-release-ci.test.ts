@@ -1170,7 +1170,6 @@ describe("mobile release CI tools", () => {
       const aptSourceParts = path.join(runnerTemp, "openclaw-android-apt-sourceparts-disabled");
       const aptLog = path.join(root, "apt.log");
       const installSentinel = path.join(root, "install-ran");
-      const adapterSentinel = path.join(root, "adapter-ran");
       const kvmSentinel = path.join(root, "kvm-ran");
       const adapterSource = shell(
         'output=""',
@@ -1179,7 +1178,6 @@ describe("mobile release CI tools", () => {
         "done",
         'test -n "$output"',
         'printf "jpeg\\n" >"$output"',
-        'printf "adapter\\n" >"$ADAPTER_SENTINEL"',
       );
       fs.mkdirSync(bin);
       fs.mkdirSync(runnerTemp);
@@ -1267,7 +1265,6 @@ describe("mobile release CI tools", () => {
       const result = bash(
         [body, 'printf "kvm\\n" >"$KVM_SENTINEL"'].join("\n"),
         {
-          ADAPTER_SENTINEL: adapterSentinel,
           ADAPTER_SOURCE: path.join(root, "adapter-source.sh"),
           APT_LOG: aptLog,
           APT_SOURCE: aptSource,

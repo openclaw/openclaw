@@ -25,6 +25,7 @@ const enChatMessageMetadata = {
         unavailable: "No excerpt available.",
         open: "Open source",
       },
+      copyMessageText: "Copy message text",
       copySelection: en.chat.messages.copySelection,
       viaSource: "via {source}",
       sourceKinds: { web: "Web", cli: "CLI", terminal: "TUI", app: "App", rpc: "RPC" },

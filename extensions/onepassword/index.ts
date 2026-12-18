@@ -79,7 +79,7 @@ export default definePluginEntry({
       ? new OnePasswordBroker({
           resolveConfig: resolveCurrentConfig,
           opClient: {
-            getItem: (params) => resolveCurrentOpClient().getItem(params),
+            getItem: (params, signal) => resolveCurrentOpClient().getItem(params, signal),
           },
           stores: { audit, grants, pending },
         })
