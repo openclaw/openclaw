@@ -57,7 +57,7 @@ async function prepareScripts() {
   writeAt(
     root,
     "scripts/check-control-ui-controllers.mts",
-    "export function main() { return Number(process.env.FIXTURE_CONTROLLER_GUARD_EXIT || 0); }\n",
+    "export function main(_root, args) { if (args.some(arg => arg !== '--staged')) throw new Error('Unexpected controller arguments'); return Number(process.env.FIXTURE_CONTROLLER_GUARD_EXIT || 0); }\n",
   );
   writeAt(
     root,
@@ -176,6 +176,7 @@ process.stderr.write = (chunk, ...args) => {
     ...process.env,
     CI: "false",
     OPENCLAW_LINT_TOOL: "oxlint",
+    CHECKOUT_BASE_SHA: "unavailable-base",
     FIXTURE_CONTROLLER_GUARD_EXIT: phase === "controllers" && mode === "nonzero" ? "7" : "0",
     OPENCLAW_OXLINT_SHARDS_SERIAL: "1",
   };

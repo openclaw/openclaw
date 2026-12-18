@@ -3,10 +3,8 @@ import * as childProcess from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { main } from "../../scripts/check-database-worker-ratchet.mts";
+import { main } from "../../scripts/check-database-workers.mts";
 import { inventory, loadInventorySources } from "../../scripts/database-worker-inventory.mjs";
-import * as inventoryProcess from "../../scripts/lib/database-worker-inventory-process.mts";
-import * as managedCommand from "../../scripts/lib/managed-child-process.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
@@ -16,7 +14,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return {
     ...actual,
-    execFileSync: vi.fn(actual.execFileSync),
     spawnSync: vi.fn(actual.spawnSync),
   };
 });
@@ -58,7 +55,7 @@ it.each([
         }`,
       ],
     ]);
-    const tiers = () => inventory(process.cwd(), "", false, sources).map(({ tier }) => tier);
+    const tiers = () => inventory(process.cwd(), sources).map(({ tier }) => tier);
     expect(tiers()).toEqual(["W"]);
     sources.set(
       "scripts/perf/session-cold-selection.ts",
@@ -99,7 +96,7 @@ it("preserves worker ownership through the synchronous agent read scope", () => 
        prepareSessionColdBatchInWorker();`,
     ],
   ]);
-  const tiers = () => inventory(process.cwd(), "", false, sources).map(({ tier }) => tier);
+  const tiers = () => inventory(process.cwd(), sources).map(({ tier }) => tier);
   expect(tiers()).toEqual(["W"]);
   sources.set(
     "src/plugin-sdk/runtime.ts",
@@ -117,8 +114,6 @@ it.each([
   const relative = `src/config/sessions/${file}`;
   const rows = inventory(
     process.cwd(),
-    "",
-    false,
     new Map([
       [
         relative,
@@ -134,28 +129,15 @@ it.each([
 });
 
 function sourceFixture(sources: Record<string, string>) {
-  const root = tempDirs.make("openclaw-sqlite-ratchet-");
+  const root = tempDirs.make("openclaw-sqlite-workers-");
   const { write } = fixtureFiles(root);
   Object.entries(sources).forEach(([file, source]) => write(file, source));
-  return { root, write };
-}
-
-function fixture(sources: Record<string, string>) {
-  const { root, write } = sourceFixture(sources);
-  const git = (...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
-      cwd: root,
-      stdio: "pipe",
-    });
-  git("init");
-  git("add", ".");
-  git("commit", "-m", "base");
   vi.spyOn(console, "log").mockImplementation(() => {});
   const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-  return { root, git, write, errors };
+  return { root, write, errors };
 }
 
-const expectError = (errors: ReturnType<typeof fixture>["errors"], text: string) =>
+const expectError = (errors: ReturnType<typeof sourceFixture>["errors"], text: string) =>
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(text));
 
 it("normalizes Windows discovery before SQLite exclusions and source loading", () => {
@@ -185,116 +167,6 @@ it("normalizes Windows discovery before SQLite exclusions and source loading", (
     Object.defineProperty(process, "platform", { value: platform });
     vi.mocked(childProcess.spawnSync).mockReset();
   }
-});
-
-it("reuses identical source snapshots while keeping head analysis fresh and invalidating changed bases", async () => {
-  const source = "executeSqliteQuerySync(query);\n";
-  const { root, git, write } = fixture({ "src/runtime.ts": source });
-  const inspect = vi.spyOn(inventoryProcess, "inventoryInSubprocess");
-
-  vi.mocked(childProcess.execFileSync).mockClear();
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  const reads = vi.mocked(childProcess.execFileSync).mock.calls;
-  expect(reads.filter(([, args]) => args?.includes("--batch"))).toHaveLength(0);
-  write("src/runtime.ts", source.repeat(2));
-  expect(await main(root, ["--base", "HEAD"])).toBe(1);
-
-  git("add", "src");
-  git("commit", "-m", "changed base");
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-
-  const analyzerFile = path.resolve("scripts/lib/database-worker-compat.mts");
-  const readFile = fs.readFileSync;
-  vi.spyOn(fs, "readFileSync").mockImplementation((filePath, options) => {
-    const bytes = readFile(filePath, options);
-    return filePath !== analyzerFile
-      ? bytes
-      : typeof bytes === "string"
-        ? `${bytes}\n`
-        : Buffer.concat([bytes, Buffer.from("\n")]);
-  });
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  expect(inspect).toHaveBeenCalledTimes(7);
-});
-
-it("isolates captured bytes and reports child resources before the snapshot child exits", async () => {
-  const { root, write } = sourceFixture({
-    "src/runtime.ts": "executeSqliteQuerySync(query);",
-  });
-  const sources = loadInventorySources(root);
-  write("src/runtime.ts", "executeSqliteQuerySync(query); executeSqliteQuerySync(query);");
-  let running = false;
-  let scannerPid: number | undefined;
-  const run = managedCommand.runManagedCommand;
-  vi.spyOn(managedCommand, "runManagedCommand").mockImplementation((options) =>
-    run({
-      ...options,
-      onReady(child) {
-        running = true;
-        scannerPid = child.pid;
-        child.once("exit", () => {
-          running = false;
-        });
-        options.onReady?.(child);
-      },
-    }),
-  );
-  const phases: string[] = [];
-  const livePhases: string[] = [];
-  const resourceSamples: Readonly<Record<string, string | number>>[] = [];
-  const rows = await inventoryProcess.inventoryInSubprocess(
-    root,
-    "",
-    false,
-    sources,
-    (phase, facts) => {
-      phases.push(phase);
-      if (phase === "semantic.graph-classification" && facts) {
-        resourceSamples.push(facts);
-      }
-      if (running) {
-        livePhases.push(phase);
-      }
-    },
-  );
-  expect(rows).toEqual(inventory(root, "", false, sources));
-  expect(rows.map(({ file, tier, calls }) => ({ file, tier, calls: calls.length }))).toEqual([
-    { file: "src/runtime.ts", tier: "T1", calls: 1 },
-  ]);
-  expect(phases).toContain("semantic.graph-classification");
-  expect(livePhases).toContain("semantic.inputs");
-  expect(livePhases).toContain("semantic.sources-prefetch");
-  expect(livePhases).toContain("semantic.graph-classification");
-  expect(scannerPid).toBeTypeOf("number");
-  expect(resourceSamples).toHaveLength(1);
-  const resources = resourceSamples[0]!;
-  expect(resources).toMatchObject({
-    scannerPid,
-    scannerRssBytes: expect.any(Number),
-    scannerHeapUsedBytes: expect.any(Number),
-    scannerHeapTotalBytes: expect.any(Number),
-    scannerHeapLimitBytes: expect.any(Number),
-    scannerExternalBytes: expect.any(Number),
-  });
-  expect(resources.scannerPid).not.toBe(process.pid);
-  for (const key of [
-    "scannerRssBytes",
-    "scannerHeapUsedBytes",
-    "scannerHeapTotalBytes",
-    "scannerHeapLimitBytes",
-  ]) {
-    expect(resources[key]).toBeGreaterThan(0);
-  }
-  expect(resources.scannerExternalBytes).toBeGreaterThanOrEqual(0);
-  expect(running).toBe(false);
-});
-
-it("preserves the managed snapshot termination status at the ratchet entry point", async () => {
-  const { root, errors } = fixture({ "src/runtime.ts": "export {};" });
-  vi.spyOn(managedCommand, "runManagedCommand").mockResolvedValue(143);
-  expect(await main(root, ["--base", "HEAD"])).toBe(143);
-  expectError(errors, "SQLite snapshot inventory failed (143)");
 });
 
 it("excludes the reviewed Vitest suite without exempting arbitrary suite-named runtime files", () => {
@@ -328,12 +200,8 @@ it("classifies only the synchronous Doctor enrollment branch as one-shot", () =>
   ]);
 });
 
-it("limits unadmitted mutation classification to its synchronous guarded branch", async () => {
+it("limits unadmitted mutation classification to its synchronous guarded branch", () => {
   const relative = "src/config/sessions/session-accessor.sqlite-transcript-state.ts";
-  const { root, write } = fixture({
-    [relative]:
-      "function advanceTranscriptMutationAtInTransaction(database) { executeSqliteQuerySync(query); }",
-  });
   const guarded = `
 function advanceTranscriptMutationAtInTransaction(database) {
   if (!findOpenClawAgentDatabaseIdentity(database)) {
@@ -343,12 +211,11 @@ function advanceTranscriptMutationAtInTransaction(database) {
   const context = executeSqliteQueryTakeFirstSync(query);
 }
 `;
-  write(relative, guarded);
+  const { root, write } = sourceFixture({ [relative]: guarded });
   expect(inventory(root).map(({ tier, calls }) => [tier, calls.length])).toEqual([
     ["T1", 1],
     ["T2", 1],
   ]);
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
   write(
     relative,
     guarded.replace(
@@ -360,38 +227,21 @@ function advanceTranscriptMutationAtInTransaction(database) {
     ["T1", 3],
     ["T2", 1],
   ]);
-  expect(await main(root, ["--base", "HEAD"])).toBe(1);
 });
 
-it("rejects total T1 growth with call sites and allows splits, shrinkage, and worker calls", async () => {
-  const source = "executeSqliteQuerySync(query);\n";
-  const { root, git, write, errors } = fixture({ "src/runtime.ts": source.repeat(2) });
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  expect(await main(root, ["--base", "HEAD", "--staged"])).toBe(0);
-  write("src/runtime.ts", source.repeat(3));
-  expect(await main(root, ["--base", "HEAD"])).toBe(1);
-  expectError(errors, "src/runtime.ts: 2 -> 3");
-  expectError(errors, "src/runtime.ts:3:1 executeSqliteQuerySync");
-  git("add", ".");
-  write("src/runtime.ts", source);
-  errors.mockClear();
-  expect(await main(root, ["--base", "HEAD", "--staged"])).toBe(1);
-  expectError(errors, "src/runtime.ts: 2 -> 3");
-  write("src/runtime.worker.ts", source.repeat(3));
-  errors.mockClear();
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  write("src/runtime.ts", "export {};\n");
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  expect(errors).not.toHaveBeenCalled();
-  write("src/runtime.ts", source);
-  write("src/split.ts", source);
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  write("src/split.ts", source.repeat(2));
-  expect(await main(root, ["--base", "HEAD"])).toBe(1);
-  expectError(errors, "src/split.ts:2:1 executeSqliteQuerySync");
+it("allows new main-thread calls without a Git base while rejecting malformed sources", () => {
+  const { root, write, errors } = sourceFixture({
+    "src/runtime.ts": "executeSqliteQuerySync(query);",
+  });
+  expect(main(root)).toBe(0);
+  write("src/runtime.ts", "executeSqliteQuerySync(query); executeSqliteQuerySync(query);");
+  expect(main(root)).toBe(0);
+  write("src/runtime.ts", "executeSqliteQuerySync(");
+  expect(main(root)).toBe(1);
+  expectError(errors, "Cannot inventory invalid syntax");
 });
 
-it("keeps operation exceptions scoped across line shifts without masking runtime growth", async () => {
+it("keeps operation exceptions scoped across line shifts", () => {
   const relative = "src/gateway/worker-environments/placement-turn-claims.ts";
   const source = `
 import { executeSqliteQuerySync as query } from "./queries.js";
@@ -420,7 +270,7 @@ function anotherRecorder() {
   const registeredWatcherKeys = query(sql);
 }
 `;
-  const { root, write, errors } = fixture({ [relative]: source, [eventRelative]: eventSource });
+  const { root, write } = sourceFixture({ [relative]: source, [eventRelative]: eventSource });
   const rows = inventory(root);
   expect(rows.map(({ tier, calls }) => [tier, calls.length])).toEqual([
     ["T1", 3],
@@ -430,14 +280,15 @@ function anotherRecorder() {
   ]);
   write(relative, "\n\n" + source);
   write(eventRelative, "\n\n" + eventSource);
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  write("src/another-runtime.ts", "executeSqliteQuerySync(sql);\n");
-  expect(await main(root, ["--base", "HEAD"])).toBe(1);
-  expectError(errors, "src/another-runtime.ts:1:1 executeSqliteQuerySync");
+  expect(inventory(root).map(({ tier, calls }) => [tier, calls.length])).toEqual(
+    rows.map(({ tier, calls }) => [tier, calls.length]),
+  );
 });
 
-it("separates deprecated-only calls and rejects bundled callers even without T1 growth", async () => {
-  const { root, write, errors } = fixture({ "src/runtime.ts": "executeSqliteQuerySync(query);\n" });
+it("separates deprecated-only calls and rejects bundled callers", () => {
+  const { root, write, errors } = sourceFixture({
+    "src/runtime.ts": "executeSqliteQuerySync(query);\n",
+  });
   const relative = "extensions/matrix/auth-presence.ts";
   const wrappers = `
 import * as queries from "../infra/kysely-sync.js";
@@ -451,7 +302,7 @@ export function hasAnyMatrixAuth(database, query) {
     tier: "T1-compat",
     calls: [expect.any(Object)],
   });
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
+  expect(main(root)).toBe(0);
   write(
     "src/plugin-sdk/sqlite-runtime.ts",
     'export { hasAnyMatrixAuth as legacyQuery } from "../../extensions/matrix/auth-presence.js";\n',
@@ -460,20 +311,22 @@ export function hasAnyMatrixAuth(database, query) {
     "src/runtime.ts",
     'import { legacyQuery as query } from "./plugin-sdk/sqlite-runtime.js"; query(db, sql);\n',
   );
-  expect(await main(root, ["--base", "HEAD"])).toBe(1);
+  expect(main(root)).toBe(1);
   expectError(errors, "src/runtime.ts");
 });
 
-it("validates credential writers in current and staged sources while comparing historical counts", async () => {
+it("validates credential writers in current and staged sources without a commit", () => {
   const unreviewed = "export function write() { scope.execute({ type: 'machineState.write' }); }";
-  const { root, write, errors } = fixture({ "src/writer.ts": unreviewed });
+  const { root, write, errors } = sourceFixture({ "src/writer.ts": unreviewed });
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
   write("src/writer.ts", "export function read() {} ");
-  expect(await main(root, ["--base", "HEAD"])).toBe(0);
-  expect(await main(root, ["--base", "HEAD", "--staged"])).toBe(1);
+  expect(main(root)).toBe(0);
+  expect(main(root, true)).toBe(1);
   const diagnostic = "machineState.write credential writes require the host publication adapter";
   expectError(errors, diagnostic);
   errors.mockClear();
   write("src/writer.ts", unreviewed);
-  expect(await main(root, ["--base", "HEAD"])).toBe(1);
+  expect(main(root)).toBe(1);
   expectError(errors, diagnostic);
 });

@@ -94,7 +94,7 @@ const defaults: Record<string, string> = {
   HOSTED_RUNNER_STRIPES: "false",
   RUNNER_PROFILE: "github",
   PROTOCOL_SINCE_BASE_SHA: base,
-  RATCHET_PR_HEAD_SHA: candidate,
+  CHECK_PR_HEAD_SHA: candidate,
 };
 
 function stepEnvironment(step: Step, supplied: Record<string, string>) {
