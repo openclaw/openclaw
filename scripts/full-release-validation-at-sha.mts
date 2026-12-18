@@ -1968,6 +1968,17 @@ export function releaseDecisionStopsForeground(state: unknown) {
   ].includes(stringValue(state));
 }
 
+function isTransientDecisionRead(error: unknown) {
+  const kind = classifyReleaseGhTransportError(error);
+  return (
+    kind === "transient" ||
+    (kind === "ambiguous" &&
+      /\bGet "https:\/\/api\.github\.com\/repos\/[^"\s]+\/actions\/runs\/\d+\/artifacts(?:\?[^"\s]*)?": EOF$/mu.test(
+        commandFailureMessage(error),
+      ))
+  );
+}
+
 function readReleaseDecisionArtifact(
   parentRunId: string,
   artifactName: string,
@@ -2014,7 +2025,7 @@ function readReleaseDecisionArtifact(
           stderr,
         },
       );
-      if (classifyReleaseGhTransportError(downloadError) === "transient") {
+      if (isTransientDecisionRead(downloadError)) {
         console.warn(
           `Release Decision artifact unavailable this poll; retrying: ${downloadError.message}`,
         );
@@ -2081,7 +2092,7 @@ function releaseDecisionAvailable(parentRunId: string, parentRunAttempt: number)
         isJsonRecord(artifact) && artifact.name === artifactName && artifact.expired === false,
     );
   } catch (error) {
-    if (classifyReleaseGhTransportError(error) !== "transient") {
+    if (!isTransientDecisionRead(error)) {
       throw error;
     }
     console.warn(`Release Decision metadata unavailable this poll; retrying: ${String(error)}`);
@@ -3117,7 +3128,9 @@ async function executeFrozenDispatch(options: {
     operationError = error instanceof Error ? error : new Error(String(error));
     if (record) {
       console.error(
-        `dispatch=${record.phase === "rejected" ? "rejected" : record.phase === "observed" ? "observed" : "unknown"} error=${record.error}`,
+        record.phase === "observed" && record.run
+          ? `dispatch=observed run=${record.run.id} attempt=${record.run.attempt}`
+          : `dispatch=${record.phase === "rejected" ? "rejected" : "unknown"} error=${record.error}`,
       );
       console.error(`Retained workflow ref: ${remoteBranchRef}`);
       console.error(
