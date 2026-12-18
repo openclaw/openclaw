@@ -659,6 +659,10 @@ describe("runIsolatedCompletion", () => {
 
   it("validates retained native-search profiles without selecting one for native login", async () => {
     cliReply("native result");
+    mocks.runCliAgent.mockResolvedValue({
+      payloads: [{ text: "native result" }],
+      meta: { durationMs: 1, finalAssistantVisibleText: "native result" },
+    });
     mocks.cliBackendAcceptsAuthProfileForwarding.mockReturnValue(true);
     mocks.resolveCliBackendConfig.mockImplementation(() => ({
       config: { command: "test-cli" },

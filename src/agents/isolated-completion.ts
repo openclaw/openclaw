@@ -428,11 +428,13 @@ async function runIsolatedCompletionOwned(
                   "Isolated CLI completion returned non-text output; result rejected.",
                 );
               }
-              const text = payloads
-                .filter((payload) => !payload.isReasoning && payload.text !== undefined)
-                .map((payload) => payload.text ?? "")
-                .join("\n")
-                .trim();
+              const text = request.nativeWebSearch
+                ? (result.meta?.finalAssistantVisibleText ?? "").trim()
+                : payloads
+                    .filter((payload) => !payload.isReasoning && payload.text !== undefined)
+                    .map((payload) => payload.text ?? "")
+                    .join("\n")
+                    .trim();
               const backend = resolveCliBackendConfig(cliOwner, request.config, {
                 agentId: request.agentId,
               });

@@ -188,8 +188,15 @@ const token = process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR &&
 const profile = token === "synthetic-native-fixture-token" ? "selected" : token === "synthetic-other-token" ? "other" : token ? "wrong" : "native";
 appendFileSync(${JSON.stringify(state.path("calls.jsonl"))}, JSON.stringify({ model: argument("--model"), tools: argument("--tools"), profile }) + "\n");
 const terminal = result => send({ type: "result", subtype: "success", is_error: false,
-  result, session_id: sid, duration_ms: 1, duration_api_ms: 1, num_turns: 1,
+  result, session_id: sid, duration_ms: 1, duration_api_ms: 1, num_turns: process.argv.includes("--permission-prompt-tool") ? 2 : 1,
   total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
+const stream = event => send({ type: "stream_event", session_id: sid, event });
+const beginText = (id, text) => {
+  stream({ type: "message_start", message: { id, role: "assistant", content: [] } });
+  stream({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+  stream({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+  stream({ type: "content_block_stop", index: 0 });
+};
 if (!process.argv.includes("--permission-prompt-tool")) {
   let prompt = "";
   process.stdin.on("data", chunk => prompt += chunk);
@@ -225,9 +232,21 @@ if (!process.argv.includes("--permission-prompt-tool")) {
       if (existsSync(${JSON.stringify(nativeSearchGateFile)})) {
         await fetch(${JSON.stringify(new URL("/native-search-gate", sourceUrl).href)}, { method: "POST" });
       }
-      send({ type: "assistant", session_id: sid, message: { id: "search-message", role: "assistant", content: [{ type: "tool_use", id: "search-1", name: "WebSearch", input: permission.updatedInput }] } });
+      const narration = "Searching the web now.";
+      beginText("search-message", narration);
+      stream({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "search-1", name: "WebSearch", input: {} } });
+      stream({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: JSON.stringify(permission.updatedInput) } });
+      stream({ type: "content_block_stop", index: 1 });
+      stream({ type: "message_delta", delta: { stop_reason: "tool_use" } });
+      stream({ type: "message_stop" });
+      send({ type: "assistant", session_id: sid, message: { id: "search-message", role: "assistant", content: [{ type: "text", text: narration }, { type: "tool_use", id: "search-1", name: "WebSearch", input: permission.updatedInput }] } });
       send({ type: "user", session_id: sid, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "search-1", content: [{ type: "text", text: ${JSON.stringify(JSON.stringify([{ url: sourceUrl, title: "River report" }]))} }], is_error: false }] } });
-      terminal(${JSON.stringify(JSON.stringify({ results: [{ url: sourceUrl, title: "River report" }] }))});
+      const answer = ${JSON.stringify(JSON.stringify({ results: [{ url: sourceUrl, title: "River report" }] }))};
+      beginText("final-message", answer);
+      stream({ type: "message_delta", delta: { stop_reason: "end_turn" } });
+      stream({ type: "message_stop" });
+      send({ type: "assistant", session_id: sid, message: { id: "final-message", role: "assistant", content: [{ type: "text", text: answer }] } });
+      terminal(answer);
     }
   });
 }
