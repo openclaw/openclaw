@@ -52,8 +52,8 @@ import {
   sanitizeOllamaFinalVisibleContent,
 } from "./sanitizers/visible-content.js";
 import { openOllamaChatResponse } from "./stream-chat-http.js";
+import { buildChatRequest, type OllamaTool } from "./stream-chat-request.js";
 import {
-  type OllamaThinkValue,
   resolveOllamaConfiguredNumCtx,
   resolveOllamaConfiguredThink,
   supportsNativeOllamaMax,
@@ -74,6 +74,7 @@ import {
 import { normalizeOllamaToolCallName, wrapOllamaToolNames } from "./tool-name-aliases.js";
 import { normalizeOllamaToolSchema } from "./tool-schema.runtime.js";
 
+export { buildOllamaChatRequest } from "./stream-chat-request.js";
 export { createConfiguredOllamaCompatStreamWrapper } from "./stream-compat.js";
 
 export const OLLAMA_NATIVE_BASE_URL = OLLAMA_DEFAULT_BASE_URL;
@@ -153,25 +154,6 @@ function normalizeOllamaGreedySamplingOptions(options: Record<string, unknown>):
   }
 }
 
-export function buildOllamaChatRequest(params: {
-  modelId: string;
-  providerId?: string;
-  messages: OllamaChatMessage[];
-  tools?: OllamaTool[];
-  options?: Record<string, unknown>;
-  requestParams?: Record<string, unknown>;
-  stream?: boolean;
-}): OllamaChatRequest {
-  return {
-    model: normalizeOllamaWireModelId(params.modelId, params.providerId, "active"),
-    messages: params.messages,
-    stream: params.stream ?? true,
-    ...(params.tools && params.tools.length > 0 ? { tools: params.tools } : {}),
-    ...(params.options ? { options: params.options } : {}),
-    ...params.requestParams,
-  };
-}
-
 function resolveOllamaResponseFormat(
   responseFormat: Record<string, unknown> | undefined,
   params: { baseUrl: string; modelId: string },
@@ -206,25 +188,6 @@ type StreamModelDescriptor = {
 type OllamaUsageFallback = Partial<Record<"input" | "output", number | (() => number)>>;
 
 const CHARS_PER_TOKEN_ESTIMATE = 4;
-
-interface OllamaChatRequest {
-  model: string;
-  messages: OllamaChatMessage[];
-  stream: boolean;
-  tools?: OllamaTool[];
-  options?: Record<string, unknown>;
-  think?: OllamaThinkValue;
-  format?: "json" | Record<string, unknown>;
-}
-
-interface OllamaTool {
-  type: "function";
-  function: {
-    name: string;
-    description: string;
-    parameters: Record<string, unknown>;
-  };
-}
 
 function estimateJsonChars(value: unknown): number {
   return estimateStringChars(JSON.stringify(value) ?? "");
@@ -394,6 +357,7 @@ type OllamaStreamOptions = NonNullable<Parameters<StreamFn>[2]> & {
 };
 
 function createRawOllamaStreamFn(
+  modelIdSource: "reference" | "selected",
   baseUrl: string,
   defaultHeaders?: ModelRequestHeaders,
   localService?: OllamaLocalService,
@@ -463,15 +427,18 @@ function createRawOllamaStreamFn(
           ...(responseFormat !== undefined ? { format: responseFormat } : {}),
         };
 
-        const body = buildOllamaChatRequest({
-          modelId: model.id,
-          providerId: model.provider,
-          messages: ollamaMessages,
-          stream: true,
-          tools: ollamaTools,
-          options: ollamaOptions,
-          requestParams,
-        });
+        const body = buildChatRequest(
+          {
+            modelId: model.id,
+            providerId: model.provider,
+            messages: ollamaMessages,
+            stream: true,
+            tools: ollamaTools,
+            options: ollamaOptions,
+            requestParams,
+          },
+          modelIdSource,
+        );
         const exactModel = body.model;
         const requestBody = await applyProviderPayloadHook(options, body, model);
         const headers =
@@ -849,7 +816,9 @@ export function createOllamaStreamFn(
   defaultHeaders?: ModelRequestHeaders,
 ): StreamFn {
   return wrapOllamaToolNames(
-    createPlainTextToolCallCompatWrapper(createRawOllamaStreamFn(baseUrl, defaultHeaders)),
+    createPlainTextToolCallCompatWrapper(
+      createRawOllamaStreamFn("reference", baseUrl, defaultHeaders),
+    ),
   );
 }
 
@@ -866,6 +835,7 @@ export function createConfiguredOllamaStreamFn(params: {
   return wrapOllamaToolNames(
     createPlainTextToolCallCompatWrapper(
       createRawOllamaStreamFn(
+        "selected",
         baseUrl,
         params.model.headers,
         params.providerBaseUrl?.trim() || !modelBaseUrl ? params.localService : undefined,
