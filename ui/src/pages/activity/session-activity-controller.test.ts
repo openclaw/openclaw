@@ -410,7 +410,6 @@ describe("Activity recap generation", () => {
     await waitForSummary(20, "updating");
 
     expect(readsAtDispatch).toBe(0);
-    // Only the latest-row index and the candidate lookup need to build this key.
     expect(targetKeys).toBe(2);
     expectEnsure(target);
     expect(controller.result!.sessions[21]).toEqual(other);
