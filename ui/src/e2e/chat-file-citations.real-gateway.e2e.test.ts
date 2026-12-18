@@ -55,9 +55,9 @@ const suite = createControlUiE2eSuite({
           defaults: { workspace: "${OPENCLAW_WORKSPACE_DIR}" },
         }),
       provider.cleanup,
-      async (instance) => {
-        const workspace = instance.state.path("citation-workspace");
-        instance.env.OPENCLAW_WORKSPACE_DIR = workspace;
+      async (gateway) => {
+        const workspace = gateway.state.path("citation-workspace");
+        gateway.env.OPENCLAW_WORKSPACE_DIR = workspace;
         await mkdir(workspace, { recursive: true });
         const file = (name: string) => `file://${path.join(workspace, name)}`;
         await writeFile(path.join(workspace, "stack.toml"), "[app]\nname = 'proof'\n");

@@ -373,8 +373,8 @@ const suite = createControlUiE2eSuite({
           },
         }),
       [() => provider.stop()],
-      (instance) => {
-        instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.path("public-workspace");
+      (gateway) => {
+        gateway.env.OPENCLAW_WORKSPACE_DIR = gateway.state.path("public-workspace");
       },
     );
     instance = server.instance;
