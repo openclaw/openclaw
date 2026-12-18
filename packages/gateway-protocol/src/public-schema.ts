@@ -487,6 +487,7 @@ export {
   ChatHistoryParamsSchema,
   ChatStartupParamsSchema,
   ChatMetadataParamsSchema,
+  ChatDictationSupportParamsSchema,
   ChatSendParamsSchema,
   ChatInjectParamsSchema,
   ChatToolTitlesParamsSchema,

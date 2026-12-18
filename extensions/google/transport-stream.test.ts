@@ -868,6 +868,7 @@ describe("google transport stream", () => {
     });
     expect(result).toMatchObject({
       stopReason: "error",
+      errorCode: "model_request_body_too_large",
       errorMessage: "Google request body must be smaller than 20000000 bytes",
     });
     expect(guardedFetchMock).not.toHaveBeenCalled();
@@ -974,7 +975,9 @@ describe("google transport stream", () => {
       },
     });
 
-    expect(buildGuardedModelFetchMock).toHaveBeenCalledWith(model);
+    expect(buildGuardedModelFetchMock).toHaveBeenCalledWith(model, undefined, {
+      assertRewrittenBodySize: expect.any(Function),
+    });
     const guardedCall = requireMockCall(guardedFetchMock, 0, "guarded fetch");
     expect(guardedCall[0]).toBe(
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse",

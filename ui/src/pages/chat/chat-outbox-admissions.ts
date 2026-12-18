@@ -3,8 +3,11 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
+import { listen } from "../../lib/reactive/listener.ts";
+import type { DictationSubmission } from "./chat-dictation.ts";
 
 export class ChatOutboxAdmissions {
+  private readonly recordings = new Map<string, DictationSubmission>();
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
@@ -51,6 +54,31 @@ export class ChatOutboxAdmissions {
     }
   }
 
+  holdRecording(
+    host: Composer,
+    scope: StoredChatOutboxScope,
+    id: string,
+    runId: string,
+    recording: DictationSubmission,
+  ) {
+    this.hold(scope, [id]);
+    this.recordings.set(id, recording);
+    const request = this.beginRequest(host, scope, runId);
+    const stop = listen(request.signal, "abort", recording.interrupt, { once: true });
+    return {
+      signal: request.signal,
+      release: () => {
+        stop();
+        request.release();
+        this.release(id);
+      },
+    };
+  }
+
+  recording(id: string) {
+    return this.recordings.get(id);
+  }
+
   hold(scope: StoredChatOutboxScope, ids: readonly string[], onSettled?: () => void): void {
     const key = storedChatOutboxScopeKey(scope);
     const pending = this.pending.get(key) ?? new Set<string>();
@@ -67,11 +95,14 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  has(scope: StoredChatOutboxScope): boolean {
-    return Boolean(this.pending.get(storedChatOutboxScopeKey(scope))?.size);
+  has(scope: StoredChatOutboxScope, exceptId?: string): boolean {
+    const pending = this.pending.get(storedChatOutboxScopeKey(scope));
+    return pending !== undefined && (pending.size > 1 || !exceptId || !pending.has(exceptId));
   }
 
   release(id: string): void {
+    this.recordings.get(id)?.dispose();
+    this.recordings.delete(id);
     for (const [key, pending] of this.pending) {
       pending.delete(id);
       if (!pending.size) {
