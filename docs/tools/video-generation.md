@@ -52,6 +52,7 @@ active mode before submission and reports supported modes in `action=list`.
     ```bash
     openclaw config set agents.defaults.mediaModels.video.primary "google/gemini-omni-1.2-flash"
     ```
+
   </Step>
   <Step title="Ask the agent">
     > Generate a 5-second cinematic video of a friendly lobster surfing at sunset.
