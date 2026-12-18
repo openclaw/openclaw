@@ -14,6 +14,122 @@ const workflow = readWorkflow(".github/workflows/ci-planner-benchmark.yml");
 const baseline = "fc78e3da5bce33ace117fbc8e2565df435241d26";
 const candidate = "45259e29c0065ab52d6200fa722842baa8aa1285";
 
+describe("SDK companion consumers", () => {
+  it("validates before one isolated producer and four fresh bounded consumers", () => {
+    const producer = workflow.jobs["sdk-producer"];
+    const consumer = workflow.jobs["sdk-consumer"];
+    expect(workflow.on.workflow_dispatch.inputs.benchmark.options).toContain("sdk-consumers");
+    expect(workflow.jobs.validate.if).toContain("inputs.benchmark == 'sdk-consumers'");
+    expect(workflow.jobs.measure.if).toContain("inputs.benchmark != 'sdk-consumers'");
+    expect(producer.needs).toBe("validate");
+    expect(consumer.needs).toBe("sdk-producer");
+    expect(consumer.strategy).toEqual({
+      "fail-fast": false,
+      "max-parallel": 4,
+      matrix: { consumer: ["central", "boundary"], cohort: ["absent", "exact"] },
+    });
+    for (const job of [producer, consumer]) {
+      expect(job.if).toContain("inputs.benchmark == 'sdk-consumers'");
+      expect(job.if).toContain("github.repository == 'openclaw/openclaw'");
+      expect(job["runs-on"]).toBe("ubuntu-24.04");
+      expect(job["timeout-minutes"]).toBe(40);
+      expect(job.env.FORMAT_CHECK).toBe("false");
+      expect(job.env.NARROW_CHECK_PATHS_JSON).toBe("");
+      expect(job.env.OPENCLAW_CI_SHARED_SDK).toBeUndefined();
+      expect(job.env.OPENCLAW_EXTENSION_BOUNDARY_CONCURRENCY).toBe("16");
+      const selection = requiredWorkflowStep(job.steps, "Validate SDK workload selection");
+      expect(selection.run).toContain(baseline);
+      expect(selection.run).toContain(candidate);
+      expect(selection.run).toContain('"$GITHUB_RUN_ATTEMPT" != 1');
+    }
+    expect(producer.env.SDK_SAMPLE).toBe("sdk-producer-1");
+    expect(consumer.env.SDK_SAMPLE).toBe(
+      "sdk-consumer-${{ matrix.consumer }}-${{ matrix.cohort }}",
+    );
+  });
+
+  it("restores only exact consumers and retains native full-scope commands", () => {
+    const steps = workflow.jobs["sdk-consumer"].steps;
+    const restore = requiredWorkflowStep(steps, "Restore exact consumer SDK archive");
+    const publish = requiredWorkflowStep(
+      workflow.jobs["sdk-producer"].steps,
+      "Publish exact consumer SDK archive",
+    );
+    expect(restore.if).toBe("env.SDK_COHORT == 'exact'");
+    expect(restore.with?.["restore-keys"]).toBeUndefined();
+    expect(restore.with?.path).toBe("workload/.artifacts/ci-sdk-declarations/sdk.json.gz");
+    expect(publish.if).toBe("env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success'");
+    expect(steps.some((step: WorkflowStep) => step.uses?.startsWith("actions/cache/save@"))).toBe(
+      false,
+    );
+    const admission = requiredWorkflowStep(steps, "Require and validate exact consumer archive");
+    expect(admission.run).toContain('test "$CACHE_HIT" = true');
+    expect(admission.run).toContain('--sdk-phase restore "$SDK_STRIPE" "$SDK_SAMPLE"');
+    const native = requiredWorkflowStep(steps, "Measure complete scheduled consumer");
+    for (const command of [
+      "extensions 6",
+      "scripts 6",
+      "boundary-compile 1",
+      "boundary-canary 1",
+    ]) {
+      expect(native.run).toContain(`--sdk-phase ${command}`);
+    }
+    for (const name of [
+      "Stop consumer resource window",
+      "Restore SDK runner memory settings",
+      "Record effective consumer result",
+    ]) {
+      expect(requiredWorkflowStep(steps, name).if).toContain("always()");
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "fails the effective result when a boundary phase is missing",
+    () => {
+      const step = requiredWorkflowStep(
+        workflow.jobs["sdk-consumer"].steps,
+        "Record effective consumer result",
+      );
+      const root = mkdtempSync(path.join(tmpdir(), "sdk-consumer-result-"));
+      try {
+        const sample = "sdk-consumer-boundary-exact";
+        const output = path.join(root, ".artifacts/ci-sdk-benchmark", sample);
+        mkdirSync(output, { recursive: true });
+        writeFileSync(path.join(output, "window-start.txt"), "2026-12-18T00:00:00.000Z\n");
+        for (const phase of ["key", "restore", "boundary-compile"]) {
+          writeFileSync(
+            path.join(output, `${phase}.json`),
+            JSON.stringify({ status: 0, captureComplete: true }),
+          );
+        }
+        const result = runWorkflowShellScript(step.run!, {
+          cwd: root,
+          env: {
+            SDK_SAMPLE: sample,
+            SDK_CONSUMER: "boundary",
+            SDK_COHORT: "exact",
+            SDK_STRIPE: "1",
+            SDK_VARIANT: "candidate",
+            FORMAT_CHECK: "false",
+            JOB_STATUS: "success",
+            WINDOW_OUTCOME: "success",
+            SDK_FRESH: "false",
+            SDK_OUTPUT_DIGEST: "a".repeat(64),
+            SDK_OUTPUT_FILES: "10",
+            GITHUB_OUTPUT: path.join(root, "outputs"),
+          },
+        });
+        expect(result.status).toBe(0);
+        expect(readWorkflowOutputs(path.join(root, "outputs")).status).toBe("failure");
+        const selection = JSON.parse(readFileSync(path.join(output, "selection.json"), "utf8"));
+        expect(selection.phaseOutcomes["boundary-canary"]).toBe("failure");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
 describe("SDK benchmark dispatch", () => {
   it.skipIf(process.platform === "win32")(
     "uses the recorded effective result at the final gate",

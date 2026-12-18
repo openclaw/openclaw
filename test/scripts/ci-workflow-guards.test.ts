@@ -3612,6 +3612,37 @@ require("node:fs").writeFileSync("scheduler-restart", process.env.OPENCLAW_UPGRA
         }
         if (step.with?.path === "workload/.artifacts/ci-sdk-declarations/sdk.json.gz") {
           expect(file).toBe(".github/workflows/ci-planner-benchmark.yml");
+          if (jobId === "sdk-producer") {
+            expectIncludes(jobCondition, [
+              "github.repository == 'openclaw/openclaw'",
+              "github.event_name == 'workflow_dispatch'",
+              "inputs.benchmark == 'sdk-consumers'",
+            ]);
+            const producer = readWorkflow(file).jobs["sdk-producer"];
+            expect(producer.env.SDK_CONSUMER).toBe("producer");
+            expect(producer.env.SDK_SAMPLE).toBe("sdk-producer-1");
+            expect(producer.env.SDK_STRIPE).toBe("1");
+            expect(step.name).toBe("Publish exact consumer SDK archive");
+            expect(step.if).toBe(
+              "env.SDK_CONSUMER == 'producer' && steps.pack.outcome == 'success'",
+            );
+            expect(step.with).toEqual({
+              path: "workload/.artifacts/ci-sdk-declarations/sdk.json.gz",
+              key: "${{ steps.sdk_cache.outputs.key }}",
+            });
+            const namespace = requiredWorkflowStep(
+              producer.steps,
+              "Bind consumer cache to this run and workload",
+            );
+            expect(namespace.env).toEqual({
+              NATIVE_KEY: "${{ steps.native_key.outputs.cache-key }}",
+              WORKLOAD_SHA: "${{ steps.selection.outputs.sha }}",
+            });
+            expect(namespace.run).toContain(
+              "key=ci-sdk-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$WORKLOAD_SHA-$RUNNER_OS-$RUNNER_ARCH-$NATIVE_KEY",
+            );
+            continue;
+          }
           expect(["sdk-cold", "sdk-warm"]).toContain(jobId);
           expectIncludes(jobCondition, [
             "github.repository == 'openclaw/openclaw'",
