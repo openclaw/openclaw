@@ -201,7 +201,9 @@ function prepareComposer(options: NewSessionComposerOptions, textarea: NewSessio
   const handleSelect = (event: Event) => {
     const target = event.currentTarget;
     if (target instanceof HTMLTextAreaElement) {
-      if (event.type === "keyup") {
+      const caretMoved =
+        event instanceof KeyboardEvent && (event.key === "ArrowLeft" || event.key === "ArrowRight");
+      if (event.type === "keyup" && !caretMoved) {
         mentionMenu.update(target);
         updateEmojiMenu(target);
       } else {

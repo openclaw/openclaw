@@ -128,7 +128,7 @@ export function createNewSessionComposerTextarea() {
     refreshSkillCommands(client: GatewayBrowserClient) {
       const current = owner;
       if (!current || current.client !== client) {
-        return;
+        return undefined;
       }
       const hello = client.hello;
       if (current.hello !== hello) {
@@ -152,7 +152,7 @@ export function createNewSessionComposerTextarea() {
         ((completion && menu.slashMenuCompletion?.start === completion.start) ||
           (!completion && /^\/\S+\s/u.test(value)))
       ) {
-        return;
+        return undefined;
       }
       commands = undefined;
       skillCommandHello = undefined;
@@ -161,7 +161,7 @@ export function createNewSessionComposerTextarea() {
           requireAdvertisement: false,
         })
       ) {
-        return;
+        return undefined;
       }
       const agentId = current.agentId.trim();
       const projectId = current.commandProjectId?.trim();

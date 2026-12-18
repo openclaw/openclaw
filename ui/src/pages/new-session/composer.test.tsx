@@ -488,7 +488,7 @@ describe("new-session composer keyboard submission", () => {
     await waitForSolid(() => expect(menu()).toContain("/harbor_other"));
     const insideToken = "/harbor_o".length;
     textarea.setSelectionRange(insideToken, insideToken);
-    textarea.dispatchEvent(new Event("select", { bubbles: true }));
+    textarea.dispatchEvent(new KeyboardEvent("keyup", { key: "ArrowLeft", bubbles: true }));
     flush();
     expect(menu()).toContain("/harbor_other");
     const caretRefresh = invalidate();
