@@ -337,12 +337,6 @@ registerHooks({ load(url, context, nextLoad) {
       );
     }
     await closeOpenClawStateDatabaseAsync();
-    const { readSqliteDatabaseCleanClose } =
-      await import("../../src/infra/sqlite-database-admission.js");
-    assert(
-      readSqliteDatabaseCleanClose(state.path),
-      "Seed must have genuine production clean-close proof",
-    );
     record({
       phase: "seed",
       bytes: statSync(state.path).size,
@@ -353,9 +347,8 @@ registerHooks({ load(url, context, nextLoad) {
       node: process.version,
     });
   } else if (values.mode === "reseal") {
-    const state = openOpenClawStateDatabase({ env });
+    openOpenClawStateDatabase({ env });
     await closeOpenClawStateDatabaseAsync();
-    assert(existsSync(`${state.path}.seal`), "Current runtime must publish a clean-close seal");
     record({ phase: "reseal" });
   } else {
     const { assertOpenClawDatabasesReady } =
