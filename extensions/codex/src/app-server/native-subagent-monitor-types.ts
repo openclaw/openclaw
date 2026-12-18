@@ -236,6 +236,7 @@ export type ChildState = NativeSubagentAssignment & {
   recoveryAttempt: number;
   recoveryTimer?: ReturnType<typeof setTimeout>;
   recoveryInFlight?: Promise<boolean>;
+  interruptedSuccessorId?: string;
   terminal: boolean;
   fallbackCompletion?: RecoveredCompletion;
   pendingCompletion?: RecoveredCompletion;
@@ -280,6 +281,7 @@ export type ThreadRecovery = {
   agentPath?: string;
   nativeTurnId?: string;
   nativeTurnState?: NativeTurnState;
+  interruptedSuccessorId?: string;
   observedPendingTurns: NativeTurnObservation[];
   completion?: RecoveredCompletion;
   fallbackCompletion?: RecoveredCompletion;

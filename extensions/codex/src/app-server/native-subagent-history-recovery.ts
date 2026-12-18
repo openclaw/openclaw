@@ -19,7 +19,7 @@ import type {
   RecoveredCompletion,
   ThreadRecovery,
 } from "./native-subagent-monitor-types.js";
-import type { CodexTurn, JsonObject } from "./protocol.js";
+import type { CodexServerNotification, CodexTurn, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
 
 const THREAD_READ_TIMEOUT_MS = 30_000;
@@ -119,6 +119,7 @@ export class CodexNativeSubagentHistoryRecovery {
       : undefined;
     let recovery = readTurnRecovery(undefined, childThreadId);
     let fallbackCompletion: RecoveredCompletion | undefined;
+    let interruptedSuccessorId: string | undefined;
     let threadState: ThreadRecovery["threadState"] =
       threadStatus === "active"
         ? "active"
@@ -144,6 +145,9 @@ export class CodexNativeSubagentHistoryRecovery {
       const turn = turns[index];
       const turnStatus = normalizeIdentifier(readString(turn, "status"));
       recovery = readTurnRecovery(turn, childThreadId);
+      if (recovery.resumable) {
+        interruptedSuccessorId = readString(turns[index + 1], "id");
+      }
       threadState = turnStatus === "inprogress" ? "active" : turnStatus ? "other" : "unavailable";
     } else if (threadStatus === "active") {
       const turn = rawTurns.at(-1);
@@ -217,6 +221,7 @@ export class CodexNativeSubagentHistoryRecovery {
       agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
       nativeTurnId: recovery.nativeTurnId,
       nativeTurnState: recovery.nativeTurnState,
+      interruptedSuccessorId,
       observedPendingTurns,
       completion: recovery.completion,
       fallbackCompletion,
@@ -264,6 +269,23 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
     statusLabel: "system_error",
     result: "Subagent runtime reported a system error.",
   };
+}
+
+// A summary can omit the final message. Upgrade that placeholder during a
+// suspension or handoff, but never let a duplicate overwrite a definitive result.
+export function retainTurnCompletion(
+  target: { completion?: CodexServerNotification },
+  notification: CodexServerNotification,
+): void {
+  const previous = target.completion?.params;
+  if (
+    isJsonObject(previous) &&
+    isJsonObject(previous.turn) &&
+    (readNativeTurnEnd(previous.turn) !== "completed" || readLastAgentMessage(previous.turn))
+  ) {
+    return;
+  }
+  target.completion = notification;
 }
 
 export function readTurnCompletion(

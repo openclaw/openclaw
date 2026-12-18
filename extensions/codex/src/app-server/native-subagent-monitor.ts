@@ -38,6 +38,7 @@ import {
   CodexNativeSubagentHistoryRecovery,
   readNativeTurnEnd,
   readTurnCompletion,
+  retainTurnCompletion,
   systemErrorFallbackCompletion,
 } from "./native-subagent-history-recovery.js";
 import {
@@ -105,7 +106,10 @@ import {
   CodexNativeSubagentRecoveryCoordinator,
   logRecoveryFailure,
 } from "./native-subagent-recovery-coordinator.js";
-import { CodexNativeSubagentSubmissionOwner } from "./native-subagent-submission-owner.js";
+import {
+  CodexNativeSubagentSubmissionOwner,
+  settleQueuedExecution,
+} from "./native-subagent-submission-owner.js";
 import { CodexNativeSubagentTurnObservation } from "./native-subagent-turn-observation.js";
 import type { CodexServerNotification, JsonObject } from "./protocol.js";
 import { isJsonObject } from "./protocol.js";
@@ -265,7 +269,8 @@ class Monitor {
       prepareReceiver: (state, threadId) => this.prepareReceiverChild(state, threadId),
       registerChild: (state, assignment, childOptions) =>
         this.registerChildThread(state, assignment, childOptions),
-      admitFollowup: (known) => this.admitFollowupChild(known),
+      admitFollowup: (known, verifiedTurnId) =>
+        this.admitFollowupChild(known, undefined, verifiedTurnId),
       resumeChild: (child) => this.resumeChild(child),
       completeChild: (notification, child) => this.handleChildTurnCompletion(notification, child),
       replay: (notification) => this.processNotification(notification, true),
@@ -1082,6 +1087,9 @@ class Monitor {
       const pending = known?.pendingTurns.find((candidate) => candidate.turnId === turnId);
       const end = readNativeTurnEnd(turn);
       if (pending?.completion) {
+        if (end === "completed" || end === "failed") {
+          retainTurnCompletion(pending, notification);
+        }
         return;
       }
       if (pending) {
@@ -1099,11 +1107,13 @@ class Monitor {
         this.submissions.hasSubmission(known.assignment.childThreadId, pending.turnId)
       ) {
         pending.completion = notification;
-        pending.admittedOwner = undefined;
-        releaseNativeModelExecution(pending);
+        settleQueuedExecution(pending);
         if (!pending.admittedSubmission) {
           this.submissions.observeTurn(known.assignment.childThreadId, turn);
-        } else if (known.assignment.terminal) {
+        } else if (
+          known.assignment.terminal ||
+          this.currentChild(known.assignment.childThreadId)?.nativeTurnState === "interrupted"
+        ) {
           this.admitFollowupChild(known);
         }
         return;
@@ -1438,6 +1448,7 @@ class Monitor {
     if (recovery.agentPath) {
       this.registerAgentPath(state, childState.childThreadId, recovery.agentPath);
     }
+    childState.interruptedSuccessorId = recovery.interruptedSuccessorId;
     this.recordRecoveredChildTurn(state, childState, recovery);
     if (recovery.threadState === "active") {
       this.observeActiveChild(childState);
@@ -1548,6 +1559,14 @@ class Monitor {
   ): Promise<void> {
     if (childState.terminal) {
       return;
+    }
+    if (!childState.completionCustody) {
+      const custody = this.submissions.promotedCompletionCustody(state, childState);
+      if (custody && !custody.isCurrent()) {
+        this.unregisterChild(childState);
+        return;
+      }
+      childState.completionCustody = custody?.retain();
     }
     const acceptedCompletion =
       childState.modelExecution?.executionOwner.modelExecutionCancelled ||
@@ -2040,7 +2059,18 @@ class Monitor {
       if (interrupted.recoveryInFlight) {
         await interrupted.recoveryInFlight;
       }
+      const hadCompletion = Boolean(pending.completion);
       await this.recovery.reconcileRegisteredChild(interrupted);
+      // A queued answer can arrive while this read is still looking at the old
+      // turn. Observe that edge here if the admission callback joined this read.
+      if (
+        !hadCompletion &&
+        pending.completion &&
+        interrupted.nativeTurnState === "interrupted" &&
+        interrupted.interruptedSuccessorId !== pending.turnId
+      ) {
+        await this.recovery.reconcileRegisteredChild(interrupted);
+      }
       if (
         this.currentChild(threadId) !== interrupted ||
         this.knownChildren.get(threadId) !== known ||
@@ -2048,7 +2078,9 @@ class Monitor {
         known.pendingTurns[0] !== pending ||
         interrupted.terminal ||
         interrupted.cancellationRequested ||
-        interrupted.nativeTurnState !== "interrupted"
+        interrupted.nativeTurnState !== "interrupted" ||
+        // A successful read can still end before the predecessor's resumed answer.
+        interrupted.interruptedSuccessorId !== pending.turnId
       ) {
         return;
       }
@@ -2072,7 +2104,11 @@ class Monitor {
     }
   }
 
-  private admitFollowupChild(known: KnownChild, owner?: ParentOwner): ChildState | undefined {
+  private admitFollowupChild(
+    known: KnownChild,
+    owner?: ParentOwner,
+    verifiedTurnId?: string,
+  ): ChildState | undefined {
     const threadId = known.assignment.childThreadId;
     if (
       this.parentStates.get(known.parent.parentThreadId) !== known.parent ||
@@ -2090,6 +2126,8 @@ class Monitor {
       const pending = known.pendingTurns[0]!;
       if (
         child?.cancellationRequested ||
+        (pending.turnId !== verifiedTurnId &&
+          this.submissions.hasEarlierReceipt(known, pending.turnId)) ||
         (pending.completion && this.cancellationReservations.get(known.parent)?.accepted)
       ) {
         return undefined;
@@ -2100,9 +2138,12 @@ class Monitor {
         this.submissions.hasSubmission(threadId, pending.turnId)
       ) {
         if (pending.admittedSubmission && !pending.reconcilingInterruption) {
-          void this.handoffInterruptedChild(known, child, pending).catch((error: unknown) =>
-            logRecoveryFailure(threadId, error),
-          );
+          const finish = this.submissions.beginHandoff(known.parent, pending.admittedSubmission);
+          if (finish) {
+            void this.handoffInterruptedChild(known, child, pending)
+              .finally(finish)
+              .catch((error: unknown) => logRecoveryFailure(threadId, error));
+          }
         }
         return undefined;
       }
