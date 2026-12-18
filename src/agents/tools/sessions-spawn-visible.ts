@@ -131,6 +131,11 @@ export async function maybeSpawnVisibleSession(
     remote && projectGitUrl
       ? { url: projectGitUrl, ...(worktreeBaseRef ? { ref: worktreeBaseRef } : {}) }
       : undefined;
+  if (inheritedPlacement && (projectGitUrl || projectId)) {
+    throw new ToolInputError(
+      "A placed session's child runs in a managed worktree on the parent's profile, so projectGitUrl and projectId are unavailable. Omit them, or pass an explicit placement to check out a project.",
+    );
+  }
   if (remoteRepository && worktreeName !== undefined) {
     throw new ToolInputError(
       "worktreeName is unavailable when placement checks out projectGitUrl on a remote worker. Omit worktreeName; use worktreeBaseRef to choose the branch, tag, or commit.",

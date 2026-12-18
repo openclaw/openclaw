@@ -347,9 +347,11 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
         timeoutMs: 5_000,
       }),
   });
-  const dispatchChild = vi.fn(async (_request: unknown, _expected: unknown, _assert: unknown) => {
-    throw new Error("synthetic dispatch stop");
-  });
+  const dispatchChild = vi.fn(
+    async (_request: unknown, _expected: unknown, _assert: unknown, _signal?: AbortSignal) => {
+      throw new Error("synthetic dispatch stop");
+    },
+  );
   const waitForInitialPlacement = vi.fn();
   const input = turn("child-spawn");
   const turnClaim = await claimLocalTurn(input.runId);
@@ -359,6 +361,7 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
     agentId: "main",
   };
   let placed: Promise<unknown> | undefined;
+  const stop = new AbortController();
   await withWorkerTurnTranscriptDatabase(
     input,
     {
@@ -379,7 +382,7 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
         runLocal: async () => {
           const inherited = getPluginRuntimeGatewayRequestScope()?.inheritedChildPlacement;
           expect(inherited?.parentSessionKey).toBe(placement.sessionKey);
-          placed = inherited!.place(child, () => {}).catch((error: unknown) => error);
+          placed = inherited!.place(child, () => {}, stop.signal).catch((error: unknown) => error);
           await placed;
           return { meta: { durationMs: 1 } };
         },
@@ -394,6 +397,8 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
     executionMode: "remote-exec",
     inheritedProfile: { providerId: parent.providerId, profileSnapshot: parent.profileSnapshot },
   });
+  // Stop during cold provisioning reaches the dispatch coordinator.
+  expect(dispatchChild.mock.calls[0]?.[3]).toBe(stop.signal);
   expect(waitForInitialPlacement).not.toHaveBeenCalled();
   expect(await placed).toBeInstanceOf(Error);
 });

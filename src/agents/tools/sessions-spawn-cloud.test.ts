@@ -659,6 +659,22 @@ describe("visible session placement and authority", () => {
     await expect(pending).rejects.toThrow(error);
   });
 
+  it.each([
+    { projectGitUrl: "https://github.com/openclaw/openclaw.git" },
+    { projectId: "office-project" },
+  ])(
+    "refuses repository selector %j for an inherited child before creating it",
+    async (selector) => {
+      const pending = spawnFromPlacedParent({
+        args: { task: "Run the tests next to the parent", ...selector },
+      });
+
+      await expect(pending).rejects.toThrow(
+        "A placed session's child runs in a managed worktree on the parent's profile",
+      );
+    },
+  );
+
   it("keeps sessions_create out of child placement inheritance", async () => {
     const { callGateway, place, result } = await spawnFromPlacedParent({ create: true, args: {} });
 
