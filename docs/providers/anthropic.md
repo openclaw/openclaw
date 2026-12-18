@@ -329,10 +329,12 @@ them as normal replies and sends the signed block back unchanged.
 These models bind retained thinking to the preceding system prompt, tools, and
 history. OpenClaw keeps that prefix stable: it pins the system prompt, and
 tool loops, retries, and later turns append to history. Workspace instructions,
-skills, and permission changes replace the system prompt on the next request:
-one cache miss per real change. Changing provider,
-model, transport, or selected personal profile, or compacting, starts a new
-prefix. The deprecated `appendOnlyRuntimeContext` and `inHistorySystemUpdates`
+skills, and permission changes arrive as appended prompt updates framed as
+runtime context: direct API-key routes that support mid-conversation system
+messages use that channel; other routes, including proxies, send separate user
+messages. Changing provider, model, transport, or selected personal profile, or
+compacting, starts a new prefix; after a Gateway restart the saved series
+continues. The deprecated `appendOnlyRuntimeContext` and `inHistorySystemUpdates`
 replay-policy fields are ignored. See
 [Session prefix stability](/reference/prompt-caching#session-prefix-stability).
 

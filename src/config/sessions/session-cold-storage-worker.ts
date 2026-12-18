@@ -240,7 +240,7 @@ export function sweepSessionColdInTransaction(
   database: OpenClawAgentDatabase,
   input: { sessionId: string; afterSeq?: number; maxRows: number },
   preparedNavigation?: PreparedColdNavigationSlice,
-): { rows: number; afterSeq?: number } {
+): { rows: number; afterSeq?: number; phaseComplete?: true } {
   if (readSessionColdTranscript(database.db, input.sessionId)?.storage !== "file") {
     return { rows: 0 };
   }
@@ -260,7 +260,7 @@ export function sweepSessionColdInTransaction(
       const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
         maxRows: input.maxRows,
       });
-      if (rows > 0) {
+      if (rows >= input.maxRows) {
         return { rows };
       }
       const db = getNodeSqliteKysely<DB>(database.db);
@@ -275,7 +275,10 @@ export function sweepSessionColdInTransaction(
           .limit(1),
       );
       if (!chunk) {
-        return { rows: 0 };
+        return rows === 0 ? { rows } : { rows, phaseComplete: true };
+      }
+      if (rows > 0) {
+        return { rows };
       }
       executeSqliteQuerySync(
         database.db,

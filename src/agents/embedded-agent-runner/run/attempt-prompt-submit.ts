@@ -8,6 +8,7 @@ import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
+import { withDictationRequest } from "../../dictation-audio.js";
 import { type ContextHandoffRecord, withContextHandoff } from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
@@ -85,7 +86,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
-  >;
+  > & { runId?: string };
   beforePrompt?: () => Promise<void>;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
@@ -113,6 +114,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     extendsRequest?: MeasuredRequestContext,
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
+  recordPrepWait?: (name: string, startedAt: number) => void;
   prependContext?: string;
   promptActiveSession: PromptActiveSession;
   runtimeContextMessage?: RuntimeContextCustomMessage;
@@ -184,9 +186,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal?.throwIfAborted();
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
+          const persistenceStartedAt =
+            !attemptDispatched && input.recordPrepWait ? Date.now() : undefined;
           await userTurnRecorder?.waitForRuntimePersistence();
           assertRequestCurrent();
           await input.persistToolResultProjections();
+          if (persistenceStartedAt !== undefined) {
+            input.recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+          }
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
           const fixedTokenPressure = foregroundRequest
@@ -234,11 +241,17 @@ export async function submitEmbeddedAttemptPrompt(input: {
             await (input.withTranscriptWrite ? input.withTranscriptWrite(freeze) : freeze());
             assertRequestCurrent();
           }
+          const firstRequest = foregroundRequest && !attemptDispatched;
           if (foregroundRequest) {
             attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
-          const stream = await baseStreamFn(model, context, options);
+          const send = () => baseStreamFn(model, context, options);
+          const currentUserRequest =
+            firstRequest && !internalPrompt && !input.runtimeOnly && !input.images.length;
+          const stream = await (currentUserRequest
+            ? withDictationRequest(attempt, model, transcriptPrompt, send)
+            : send());
           const handoff = foregroundRequest ? input.contextHandoff : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.

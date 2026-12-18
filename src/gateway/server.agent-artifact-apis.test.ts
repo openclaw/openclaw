@@ -4,7 +4,7 @@ import path from "node:path";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
@@ -151,7 +151,6 @@ describe("Gateway agent and artifact APIs", () => {
     }
     clearSessionStoreCacheForTest();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   it("composes agent, environment, and artifact RPCs over one real Gateway", async () => {
@@ -200,7 +199,6 @@ describe("Gateway agent and artifact APIs", () => {
     setTestEnvValue("OPENCLAW_SKIP_PROVIDERS", "1");
     setTestEnvValue("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
 
     const claim = await acquireGatewayE2ePortBlock();
@@ -245,7 +243,6 @@ describe("Gateway agent and artifact APIs", () => {
       await server?.close();
       server = undefined;
       clearRuntimeConfigSnapshot();
-      clearConfigCache();
       server = await startServer();
       client = await connectGatewayClient({
         url: `ws://127.0.0.1:${claim.port}`,

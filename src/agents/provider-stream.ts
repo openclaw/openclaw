@@ -1,4 +1,5 @@
 import type { ApiRegistry } from "@openclaw/ai";
+import { inheritAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 import {
   createTransportAwareStreamFnForModel,
   resolveWrappedOutputReservation,
@@ -126,6 +127,7 @@ export function registerProviderStreamForModel<TApi extends Api>(params: {
           );
         }
       : providerWrappedStreamFn;
+  inheritAudioInputStream(preparedStreamFn, providerStreamFn ?? transportFallback);
   if (apiRegistry) {
     ensureCustomApiRegistered(apiRegistry, runtimeModel.api, preparedStreamFn);
   }

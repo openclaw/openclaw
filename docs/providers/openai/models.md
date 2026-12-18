@@ -61,17 +61,9 @@ Utility completions on the Codex runtime use the same account as the model
 picker, so a model listed by your ChatGPT account needs no API key. An explicit
 auth profile or utility-model override still applies.
 
-### Retired subscription model references
+<a id="retired-subscription-model-references" />
 
-GPT-5.4 and GPT-5.4 Mini are retired from the ChatGPT-account Codex route. Run
-`openclaw doctor --fix` to replace persisted subscription references (defaults,
-per-agent selections, automation overrides, and unlocked session overrides) with
-`openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`. The Platform API-key route is
-unaffected. Doctor keeps a reference and warns when the successor is outside the
-agent's model policy, or is retired or definitively unsupported on the account
-route; unknown availability and temporary cooldowns do not block migration.
-Review the output, restart the Gateway, and re-enable any automation disabled
-after repeated failures.
+GPT-5.4 and GPT-5.4 Mini are retired on the ChatGPT-account Codex route (the API-key route is unaffected). Run [`openclaw doctor --fix`](/cli/doctor/running) to move saved subscription references to `openai/gpt-5.6-terra` and `openai/gpt-5.6-luna`. Review the repair output (Doctor keeps pinned or policy-blocked references and reports why), restart the Gateway, and re-enable any automation disabled after repeated failures.
 
 ## Models your API key lists
 
@@ -93,27 +85,21 @@ managed provider such as `brave`, or `tools.web.search.enabled: false` (see
 [Native OpenAI web search](/tools/web#native-openai-web-search)).
 
 <a id="daybreak-blue-and-red" />
+<a id="daybreak-alias-retirement" />
 
-## Daybreak alias retirement
+## Daybreak
 
-OpenAI [deprecated the Blue and Red aliases](https://developers.openai.com/api/reference/resources/responses/methods/retrieve).
-The December 14, 2026 retirement date applied to organizations with an approved
-exception. Check your project's current model access before replacing
-`openai/gpt-daybreak-blue-latest` or `openai/gpt-daybreak-red-latest`.
-OpenClaw preserves explicit references and never picks a successor from an alias.
-
-1. Check your Daybreak settings and the specific model IDs your approved access
-   covers. Listing a model is not proof of Daybreak entitlement.
-2. Run `openclaw doctor --lint --only openai/daybreak-alias-retirement` to find
-   configured aliases, session overrides, and scheduled jobs (read-only). To
-   migrate, supply an explicit model and Access choice with
-   [Doctor's model replacement option](/cli/doctor/running#daybreak-alias-migration);
-   plain `doctor --fix` does not guess a successor. Rerun the lint check after.
-3. For Responses API use, follow the
-   [Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
-4. Select an access program in the chat Access control, or use Codex's own
-   Daybreak controls with an approved model. Selecting a program does not grant
-   access.
+OpenAI [deprecated](https://developers.openai.com/api/reference/resources/responses/methods/retrieve)
+the `openai/gpt-daybreak-blue-latest` and `openai/gpt-daybreak-red-latest`
+aliases; the December 14, 2026 retirement date applied to organizations with an
+approved exception. Check your project's current model access before replacing
+them. OpenClaw preserves explicit alias references, never picks a successor
+from an alias, and does not choose Blue as an implicit cyber failover target.
+Move them to a specific approved model and Access program with
+[Daybreak alias migration](/cli/doctor/running#daybreak-alias-migration). For
+direct Responses API use, see the
+[Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
+Selecting a model or access program does not grant account access.
 
 With no saved session Access choice, a replay-safe cyber refusal retries once on
 the same model and account with authorized Blue Access. An explicit choice,

@@ -115,8 +115,8 @@ definitions. On `openrouter.ai` routes, tool definitions use
 `function.strict: false`; `compat.supportsStrictMode: false` omits the field.
 
 Routing suffixes `:nitro`, `:floor`, `:exacto`, and `:online` (alone or
-combined) reuse the base model's catalog capabilities; OpenClaw still sends the
-ID you chose. Variants such as `:free` and `:thinking` have their own catalog
+combined) reuse the base model's catalog capabilities; the request keeps the
+suffixes. Variants such as `:free` and `:thinking` have their own catalog
 entries. See [OpenRouter model variants](https://openrouter.ai/docs/guides/routing/model-variants/overview).
 
 ## Spending budget errors
@@ -524,11 +524,12 @@ does **not** inject those OpenRouter-specific headers or prompt-cache markers.
   </Accordion>
 
   <Accordion title="DeepSeek V4 reasoning replay">
-    For `openrouter/deepseek/deepseek-v4-flash` and
-    `openrouter/deepseek/deepseek-v4-pro`, OpenClaw fills missing
-    `reasoning_content` on replayed turns. `xhigh`/`max` map to
-    `reasoning.effort: "xhigh"`, other levels to `high`, and `/think off` sends
-    `reasoning.effort: "none"`.
+    `openrouter/deepseek-v4-flash` and `openrouter/deepseek-v4-pro` expand to
+    `openrouter/deepseek/deepseek-v4-flash` and
+    `openrouter/deepseek/deepseek-v4-pro`, keeping routing suffixes. On verified
+    routes, OpenClaw fills missing `reasoning_content` on replayed turns.
+    `xhigh`/`max` map to `reasoning.effort: "xhigh"`, other levels to `high`,
+    and `/think off` sends `reasoning.effort: "none"` and removes replay fields.
   </Accordion>
 
   <Accordion title="OpenAI-only request shaping">

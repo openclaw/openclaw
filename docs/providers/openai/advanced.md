@@ -120,7 +120,8 @@ OpenClaw fallback even with `agentRuntime.id: "codex"`. `fastMode` /
     (for example, GPT-6 Cyber shows Standard only); the hosted catalog can update
     `compat.supportedServiceTiers`. An unavailable preferred speed falls back
     Ultrafast → Fast → Standard, never upward, without changing the saved
-    preference. An unsupported explicit `service_tier` fails locally. Custom
+    preference. An unsupported explicit `service_tier` fails that model's request
+    locally; configured fallback models can run without that tier. Custom
     endpoints and ChatGPT account catalogs keep their own tier policy.
 
     If OpenAI rejects `service_tier` before any output, OpenClaw retries at the

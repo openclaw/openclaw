@@ -141,25 +141,25 @@ models, allowance, and troubleshooting.
 
 ### Gemini 4 Carbon
 
-API key setup selects `google/gemini-4-carbon`; the `gemini` alias and
-`google/gemini-4` shorthand also select it. On Vertex AI, use
-`google-vertex/gemini-4-carbon` or `google-vertex/gemini-4`.
+`google/gemini-4-carbon` is the default. API key setup, the `gemini` alias, and
+the `google/gemini-4` shorthand select it; on Vertex AI use
+`google-vertex/gemini-4-carbon` or `google-vertex/gemini-4`. It costs $4 input,
+$20 output, and $0.20 cached per million tokens.
 
 [Google deprecated Argon](https://ai.google.dev/gemini-api/docs/changelog#12-15-2026)
-on December 15, 2026. New projects cannot call it, and existing projects'
-Argon requests are served by Carbon at Carbon rates. If you pinned
-`google/gemini-4-argon`, select Carbon explicitly.
+on December 15, 2026. New projects cannot call it, and Google serves existing
+projects' Argon requests with Carbon at Carbon rates. If you pinned
+`google/gemini-4-argon`, switch to Carbon.
 
 ### Other models
 
-| Model                                              | Notes                                                                                                                                                   |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (xhigh sends high); $1.50 input, $7.50 output, $0.075 cached per million tokens |
-| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                   |
-| `google/gemini-4-carbon`                           | $4 input, $20 output, $0.20 cached per million tokens                                                                                                   |
-| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                     |
-| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                               |
-| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed             |
+| Model                                              | Notes                                                                                                                                                                          |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `google/gemini-4-hydrogen`                         | 1,048,576-token context, 65,536 output tokens; thinking low/medium/high (xhigh sends high); implicit caching only; $1.50 input, $7.50 output, $0.075 cached per million tokens |
+| `google/gemini-4-neon`                             | $3 input, $15 output, $0.15 cached per million tokens                                                                                                                          |
+| `google/gemini-3.8-flash`                          | 1,048,576-token context, 65,536 output tokens; alias `gemini-flash`                                                                                                            |
+| `google/gemini-3.5-flash-lite`                     | Alias `gemini-flash-lite`                                                                                                                                                      |
+| `google/gemini-2.5-pro`, `google/gemini-2.5-flash` | Deprecated. Google serves them with `gemini-3.8-flash` and `gemini-3.5-flash-lite`, billed at the new rate. Configured refs are not changed                                    |
 
 See [Gemini pricing](https://ai.google.dev/gemini-api/docs/pricing).
 

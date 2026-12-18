@@ -11,6 +11,7 @@ import {
   type ActiveRemoteModelCatalog,
   type RemoteCatalogPublicationResult,
 } from "../model-catalog/remote-overlay.js";
+import { hasConfiguredActivationPath } from "../plugins/gateway-startup-plugin-config.js";
 import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { customContextProviderIds } from "./prepared-model-runtime.configured.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
@@ -34,6 +35,7 @@ import {
   collectPreparedModelRuntimeInventories,
   isPreparedModelRuntimeOwnerInRefreshScope,
   listConfiguredRefreshInputs,
+  shouldDeferPreparedModelCatalogInventory,
   updateOwnersForScopedRefresh,
 } from "./prepared-model-runtime.refresh-scope.js";
 import type {
@@ -187,12 +189,31 @@ export async function refreshPreparedModelRuntimeSnapshotsNow(
     }
   }
   const candidates = entries.map(({ owner: existing, input }) => {
+    const previousEnvironment = existing?.environmentFingerprint;
     const owner = prepareModelRuntimeOwner(
       input,
       "configured",
       catalogMode,
       existing?.provenance === "configured" ? existing : undefined,
     );
+    if (options.preservePluginGenerations && owner.pluginGeneration) {
+      const metadata = owner.pluginGeneration.pluginMetadataSnapshot;
+      const previous = owner.snapshot?.config;
+      if (
+        !previous ||
+        previousEnvironment !== owner.environmentFingerprint ||
+        (options.pluginMetadataSnapshot && metadata !== options.pluginMetadataSnapshot) ||
+        metadata.plugins.some(
+          (manifest) =>
+            manifest.activation?.onConfigPaths?.length &&
+            hasConfiguredActivationPath({ manifest, config: previous }) !==
+              hasConfiguredActivationPath({ manifest, config }),
+        )
+      ) {
+        owner.pluginGeneration = undefined;
+        releasePreparedPluginPublication(owner);
+      }
+    }
     owner.onPluginGenerationRetired = context.onPluginGenerationRetired.bind(undefined, owner);
     owner.catalogInventory ??= inventories.get(
       ownerKey({ ...input, runtimePluginSelections: undefined }),
@@ -317,11 +338,7 @@ async function publishPreparedModelRuntimeCatalogReplacement(
     await racePromiseWithAbortSignal(
       Promise.allSettled(
         candidates.map(async (owner, index) => {
-          if (
-            !claims[index]!.owner.catalogInventory &&
-            !claims[index]!.owner.catalogAttempt &&
-            owner.input.config.gateway?.controlUi?.enabled === false
-          ) {
+          if (shouldDeferPreparedModelCatalogInventory(claims[index]!.owner)) {
             return;
           }
           await owner.snapshot?.loadFullModelCatalog?.({

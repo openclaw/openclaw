@@ -198,8 +198,6 @@ describe("a role's agent list on agent-target requests", () => {
     ["agents.workspace.list", {}],
     ["agents.workspace.get", { path: "MEMORY.md" }],
     ["doctor.memory.status", {}],
-    ["doctor.memory.dreamDiary", {}],
-    ["doctor.memory.resetDreamDiary", {}],
   ])("refuses %s %j for an agent outside the role", async (method, params) => {
     expectRpcError(await call(method, { ...params, agentId: "ops" }, member()), {
       code: "FORBIDDEN",

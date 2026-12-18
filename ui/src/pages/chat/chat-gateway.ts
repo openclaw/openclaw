@@ -14,6 +14,7 @@ import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.t
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
+import { dictationSizeGuidance, settleDictationTurn } from "./chat-dictation.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -99,8 +100,13 @@ export function handleChatGatewayEvent(
       : incoming.message;
   const displayEvent =
     displayMessage === incoming.message ? incoming : { ...incoming, message: displayMessage };
-  const payload =
-    displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"
+  const recordingError =
+    displayEvent.state === "error"
+      ? dictationSizeGuidance(displayEvent.errorDetail?.providerRuntimeFailureKind)
+      : undefined;
+  const payload = recordingError
+    ? { ...displayEvent, errorMessage: recordingError }
+    : displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"
       ? { ...displayEvent, errorMessage: t("chat.providerAccessRemoved") }
       : displayEvent;
   const chatgptUsageLimitCode =
@@ -175,6 +181,13 @@ export function handleChatGatewayEvent(
   const authoritativeTerminalMatches = Boolean(
     payload.runId && authoritativeHistoryAppliedForRun(state, payload.runId) && sessionMatches,
   );
+  if (
+    (recordingError || !sessionMatches || !activeRunMatches) &&
+    payload.state !== "delta" &&
+    payload.state !== "status"
+  ) {
+    settleDictationTurn(state, payload, recordingError);
+  }
   if (!sessionMatches) {
     if (payload.state === "final") {
       const finalMessage = normalizedFinalMessage;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { availableParallelism, hostname, loadavg } from "node:os";
 import { resolve } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -11,7 +11,7 @@ import { getHeapStatistics } from "node:v8";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
 import type { captureOpenClawStateReadSource } from "../../src/state/openclaw-state-read-worker.js";
 import type { OpenClawStateReadCommand } from "../../src/state/openclaw-state-read.types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -148,10 +148,6 @@ async function countFunctions(count: number) {
   };
 }
 
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
-
 const functionIdentities = await countFunctions(Math.min(100, iterations));
 await setup(warmup);
 global.gc();
@@ -175,7 +171,7 @@ try {
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
     : undefined;
   const allocatedBytes = profile
-    ? allocated(profile.head)
+    ? sumSampledHeapBytes(profile.head)
     : typeof allocatedBefore === "number" && typeof allocatedAfter === "number"
       ? allocatedAfter - allocatedBefore
       : undefined;

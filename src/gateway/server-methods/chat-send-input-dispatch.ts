@@ -102,7 +102,11 @@ export async function handleChatSendWithStorage(
   const setup = await prepareAndAdmitChatSend(
     handlerOptions,
     onAdmissionOwned,
-    { ...options, sessionCreate: req.method === "sessions.create" },
+    {
+      ...options,
+      isDirectExternalUser: Boolean(externalAuthorityAdmission) && req.method === "chat.send",
+      sessionCreate: req.method === "sessions.create",
+    },
     diagnostics,
     storage ? () => storage.release() : undefined,
   ).catch((error: unknown) => {
@@ -451,7 +455,8 @@ export async function handleChatSendWithStorage(
               activeWriterRunId: clientRunId,
               lifecycleRunId: clientRunId,
               lifecycleRestartScope: resolveRestartResumeScope(),
-              ...((!systemInputProvenance || systemInputProvenance.kind === "external_user") &&
+              ...(!request.hasDictationAudio &&
+                (!systemInputProvenance || systemInputProvenance.kind === "external_user") &&
                 captureChatRunRecoveryStart({
                   runId: clientRunId,
                   sessionKey,
