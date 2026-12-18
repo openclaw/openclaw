@@ -1651,6 +1651,7 @@
   "ui/src/pages/chat/chat-send-presentation.ts",
   "ui/src/pages/chat/chat-send-queue-state.ts",
   "ui/src/pages/chat/chat-send-request.ts",
+  "ui/src/pages/chat/chat-send-state.ts",
   "ui/src/pages/chat/chat-send-submit.ts",
   "ui/src/pages/chat/chat-send-support.ts",
   "ui/src/pages/chat/chat-session-action-access.ts",

@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { attachmentBlob, isStoredAttachmentData } from "./attachment-storage.ts";
 import type { DurableComposerDraftAttachment } from "./chat-types.ts";
 import {
   openControlUiDatabase,
@@ -46,17 +47,20 @@ export async function readOutboxPayload(
     for (const entry of value.attachments) {
       if (
         !isRecord(entry) ||
-        !(entry.blob instanceof Blob) ||
+        !isStoredAttachmentData(entry.blob) ||
         typeof entry.mimeType !== "string" ||
         (entry.origin !== undefined && entry.origin !== "paste" && entry.origin !== "file") ||
-        (entry.fileName !== undefined && typeof entry.fileName !== "string") ||
-        (entry.sizeBytes !== undefined && entry.sizeBytes !== entry.blob.size)
+        (entry.fileName !== undefined && typeof entry.fileName !== "string")
       ) {
+        return { status: "failed", reason: "missing" };
+      }
+      const blob = attachmentBlob(entry.blob, entry.mimeType);
+      if (entry.sizeBytes !== undefined && entry.sizeBytes !== blob.size) {
         return { status: "failed", reason: "missing" };
       }
       const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
       attachments.push({
-        blob: entry.blob,
+        blob,
         mimeType: entry.mimeType,
         ...(entry.origin ? { origin: entry.origin } : {}),
         ...(selectionAnnotation ? { selectionAnnotation } : {}),
