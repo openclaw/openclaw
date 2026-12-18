@@ -29,6 +29,9 @@ export function resolveLifecycleFailureSummary(
       return includeProviderDetails ? notice.text : stripProviderErrorDetails(notice.text);
     }
   }
+  if ((status === "failed" || status === "timeout") && event.data?.suppressErrorNotice === true) {
+    return undefined;
+  }
   return terminal && status
     ? resolveSessionRunError(
         {

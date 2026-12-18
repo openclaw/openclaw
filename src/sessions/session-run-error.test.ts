@@ -87,7 +87,7 @@ it.each([
     `⚠️ ${SKILL_READ_CHANGED_MESSAGE}`,
     "This skill's folder changed while it was in use.",
     "Wait for any update to finish, open Skills, choose Refresh, and try again.",
-    { recoveries: ["refresh"] },
+    { requiresUserAction: true },
   ],
   [
     `⚠️ ${SKILL_READ_UNAVAILABLE_MESSAGE}`,
@@ -146,7 +146,7 @@ it.each([
   ].map((notice) => [notice, notice, notice, false] as const),
   ...(
     [
-      [SKILL_READ_CHANGED_MESSAGE, false],
+      [SKILL_READ_CHANGED_MESSAGE, true],
       [SKILL_READ_UNAVAILABLE_MESSAGE, true],
     ] as const
   ).map(([notice, display]) => [`⚠️ ${notice}`, `⚠️ ${notice}`, `⚠️ ${notice}`, display] as const),

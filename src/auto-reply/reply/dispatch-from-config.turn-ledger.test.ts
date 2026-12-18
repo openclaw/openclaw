@@ -35,10 +35,18 @@ it("distinguishes visible progress from a settled terminal reply", async () => {
 });
 
 it.each([false, true])(
-  "does not count a delivered failure notice as an answer (status=%s)",
+  "does not count a pending or delivered failure notice as an answer (status=%s)",
   async (isStatusNotice) => {
     const { ledger } = trackedLedger();
-    ledger.sendQueued("final", { text: "The request failed.", isError: true, isStatusNotice });
+    const notice = { text: "The request failed.", isError: true, isStatusNotice };
+    ledger.recordRoutedDelivery("final", notice, {
+      ok: true,
+      delivered: false,
+      queueCustody: "held",
+    });
+    expect(ledger.resolveTerminalDelivery()).toBe("pending");
+    expect(ledger.resolveTerminalDelivery("answer")).toBe("missing");
+    ledger.sendQueued("final", notice);
     await ledger.settleQueued();
     expect(ledger.resolveTerminalDelivery()).toBe("delivered");
     expect(ledger.resolveTerminalDelivery("answer")).toBe("missing");

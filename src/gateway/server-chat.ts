@@ -534,12 +534,15 @@ export function createAgentEventHandler({
             const publicNotice = resolvePublicLifecycleErrorNotice(evt.data);
             const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
-              publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
+              publicNotice?.text ??
+              (!terminalSuppressErrorNotice && terminalError
+                ? formatForLog(terminalError)
+                : undefined);
             const showProviderDetails = isProviderErrorDetailsEnabled(
               getRuntimeConfigSnapshot() ?? undefined,
               "direct",
             );
-            if (!showProviderDetails && errorDetail) {
+            if ((!showProviderDetails || terminalSuppressErrorNotice) && errorDetail) {
               delete errorDetail.providerErrorMessagePreview;
             }
             const payload = {

@@ -544,9 +544,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const completion = replyCompletion();
   const ownedResult = state.replyOperationRunState.agentTurnOwner?.result;
   state.replyOperationRunState.replyCompletion =
-    completion.outcome === "delivered" &&
-    ownedResult?.kind === "failed" &&
-    ownedResult.code === "run_failed"
+    ownedResult?.kind === "failed" && ownedResult.code === "run_failed"
       ? replyCompletion("answer")
       : completion;
   state.completeDispatchReplyOperation();

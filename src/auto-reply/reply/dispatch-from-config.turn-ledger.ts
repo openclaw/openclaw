@@ -63,7 +63,8 @@ export async function requireQueuedReplyDelivery(params: {
 export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
   const outcomes = new Set<ReplyDispatchDeliveryOutcome>();
   let pendingDelivery = false;
-  let terminalDelivery: ReplyDeliveryState | "failure-notice" = "missing";
+  let terminalDelivery: ReplyDeliveryState = "missing";
+  let answerDelivery: ReplyDeliveryState = "missing";
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
     kind: ReplyDispatchKind,
@@ -83,14 +84,21 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     ) {
       return;
     }
-    if (outcome === "delivered" && !pending) {
-      if (terminalDelivery !== "delivered") {
-        terminalDelivery = terminalFailure ? "failure-notice" : "delivered";
-      }
-    } else if (pending || outcome === "failed-deliver" || outcome === "recovery-owned") {
+    const delivery =
+      outcome === "delivered" && !pending
+        ? "delivered"
+        : pending || outcome === "failed-deliver" || outcome === "recovery-owned"
+          ? "pending"
+          : undefined;
+    if (delivery === "pending") {
       pendingDelivery = true;
-      if (terminalDelivery !== "delivered" && terminalDelivery !== "failure-notice") {
-        terminalDelivery = "pending";
+    }
+    if (delivery) {
+      if (terminalDelivery !== "delivered") {
+        terminalDelivery = delivery;
+      }
+      if (!terminalFailure && answerDelivery !== "delivered") {
+        answerDelivery = delivery;
       }
     }
   };
@@ -172,12 +180,6 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
     resolveTerminalDelivery: (scope?: "answer"): ReplyDeliveryState =>
-      terminalDelivery !== "failure-notice"
-        ? terminalDelivery
-        : scope !== "answer"
-          ? "delivered"
-          : pendingDelivery
-            ? "pending"
-            : "missing",
+      scope === "answer" ? answerDelivery : terminalDelivery,
   };
 }

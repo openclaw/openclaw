@@ -294,9 +294,10 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     outcome: string;
     observed?: "answer" | "progress";
     prior?: "delivered" | "silent" | "blocked";
-    pending?: true;
+    pending?: "answer" | "notice";
   }>([
     { name: "failure notice only", outcome: "missing" },
+    { name: "failure notice transport pending", outcome: "missing", pending: "notice" },
     {
       name: "owner confirmed answer",
       outcome: "delivered",
@@ -304,7 +305,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       prior: "delivered",
     },
     { name: "observed progress only", outcome: "pending", observed: "progress" },
-    { name: "answer transport pending", outcome: "pending", pending: true },
+    { name: "answer transport pending", outcome: "pending", pending: "answer" },
     { name: "authored silence", outcome: "silent", prior: "silent" },
     { name: "blocked", outcome: "blocked", prior: "blocked" },
   ])(
@@ -318,7 +319,11 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       const observedPayload =
         observed === "answer" ? answer : observed === "progress" ? progress : undefined;
       const replies =
-        prior === "silent" || prior === "blocked" ? [] : pending ? [notice, answer] : [notice];
+        prior === "silent" || prior === "blocked"
+          ? []
+          : pending === "answer"
+            ? [notice, answer]
+            : [notice];
       const attempts: Array<string | undefined> = [];
       const dispatcher = createReplyDispatcher({
         deliver: async (payload) => {
@@ -327,7 +332,8 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       });
       mocks.routeReply.mockImplementation(async ({ payload }) => {
         attempts.push(payload.text);
-        return pending && payload.text === answer.text
+        return (pending === "answer" && payload.text === answer.text) ||
+          (pending === "notice" && payload.text === notice.text)
           ? { ok: true, delivered: false, queueCustody: "held" }
           : { ok: true, delivered: true };
       });

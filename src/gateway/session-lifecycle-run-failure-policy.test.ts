@@ -1,4 +1,4 @@
-import { afterEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, assert, expect, it, onTestFinished } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { formatUserFacingAssistantErrorText } from "../agents/embedded-agent-helpers/error-text.js";
 import { buildEmbeddedRunnerAssistant } from "../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
@@ -21,6 +21,71 @@ import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.j
 import { readSessionMessagesAsync } from "./session-transcript-readers.js";
 
 afterEach(() => clearRuntimeConfigSnapshot());
+
+it("keeps suppressed diagnostics private through live projection and persistence", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    await seed();
+    const raw = "PRIVATE_SUPPRESSED_DIAGNOSTIC";
+    const data = {
+      ...event.data,
+      error: raw,
+      executionSettled: true,
+      suppressErrorNotice: true,
+      errorObservation: {
+        provider: "fixture",
+        failoverReason: "server_error",
+        httpStatus: 500,
+        providerErrorMessagePreview: raw,
+      },
+    };
+    let persistence: Promise<void> | undefined;
+    const h = createAgentEventTestHarness({
+      lifecycleErrorRetryGraceMs: 0,
+      loadGatewaySessionLifecycleSnapshotForEvent: () => {
+        const stored = loadSessionEntry(target);
+        return stored
+          ? {
+              lifecycleRunId: stored.lifecycleRunId,
+              row: {
+                key: target.sessionKey,
+                kind: "direct",
+                sessionId: stored.sessionId,
+                updatedAt: stored.updatedAt,
+                startedAt: stored.startedAt,
+                status: stored.status,
+                lastRunError: stored.lastRunError,
+              },
+            }
+          : { row: null };
+      },
+      persistGatewaySessionLifecycleEventForEvent: (params) =>
+        persistGatewaySessionLifecycleEvent({ ...params, ...target }),
+      trackTrackedRunTerminalPersistence: (params) => {
+        persistence = params.persistence;
+      },
+    });
+    onTestFinished(() => h.handler.dispose());
+    h.register(runId, target.sessionKey, runId, { agentId: target.agentId });
+    h.sessionEventSubscribers.subscribe("session-observer");
+    await h.emit(runId, "lifecycle", data, { ...target, seq: 2, ts: event.ts });
+    assert.isDefined(persistence);
+    await persistence;
+    expect(loadSessionEntry(target)).toMatchObject({ status: "failed" });
+    expect.soft(loadSessionEntry(target)?.lastRunError).toBeUndefined();
+    expect(h.chat().at(-1)?.[1]).toMatchObject({ state: "error", suppressErrorNotice: true });
+    expect.soft(h.chat().at(-1)?.[1].errorMessage).toBeUndefined();
+    expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { suppressErrorNotice: true } });
+    expect.soft(h.agent().at(-1)?.[1].data.error).toBeUndefined();
+    expect
+      .soft(JSON.stringify([h.chat(), h.agent(), h.nodeChat(), h.nodeAgent(), h.changes()]))
+      .not.toContain(raw);
+    expect(await reports()).toEqual([
+      expect.objectContaining({ display: false, details: expect.objectContaining({ error: raw }) }),
+    ]);
+    expect(data.error).toBe(raw);
+  });
+});
 
 it.each([
   { source: "assistant error", persist: true },

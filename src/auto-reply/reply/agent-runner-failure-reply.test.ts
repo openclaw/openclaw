@@ -212,6 +212,40 @@ it.each([true, undefined] as const)(
   },
 );
 
+it("sanitizes structured preflight text before publishing its presentation", () => {
+  const withInternalContext = (text: string) =>
+    [
+      INTERNAL_RUNTIME_CONTEXT_BEGIN,
+      "PRIVATE_STRUCTURED_CONTEXT",
+      INTERNAL_RUNTIME_CONTEXT_END,
+      text,
+    ].join("\n");
+  const reply = externalReply(
+    new AgentHarnessPreflightError("PRIVATE_PREFLIGHT_DIAGNOSTIC", {
+      failurePresentation: {
+        title: withInternalContext("Choose another model."),
+        description: withInternalContext("Open Models to select an available model."),
+        details: withInternalContext("The current selection cannot continue."),
+        recoveries: ["open_models"],
+        requiresUserAction: true,
+      },
+    }),
+  );
+  expect(reply).toEqual({
+    text: "Choose another model. Open Models to select an available model.",
+    failurePresentation: {
+      title: "Choose another model.",
+      description: "Open Models to select an available model.",
+      details: "The current selection cannot continue.",
+      recoveries: ["open_models"],
+      requiresUserAction: true,
+    },
+    summaryAsTitle: true,
+    isGenericRunnerFailure: false,
+  });
+  expect(JSON.stringify(reply)).not.toContain("PRIVATE_");
+});
+
 it("keeps overloaded preflight diagnostics verbose-gated", () => {
   const message = `529 overloaded; reconnect before continuing. diagnostic-canary ${"x".repeat(1500)}`;
   const input = {

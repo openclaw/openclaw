@@ -87,6 +87,7 @@ import { formatInlineCodeSpan } from "../../shared/markdown-code.js";
 import { hasLongProviderRateLimitWait } from "../../shared/provider-failure-notice.js";
 import {
   formatRunFailurePresentationText,
+  readRunFailurePresentation,
   RUN_FAILURE_FALLBACK_SUMMARY,
   type RunFailurePresentation,
 } from "../../shared/run-failure-notice.js";
@@ -331,13 +332,28 @@ export function buildExternalRunFailureReply(
               candidate instanceof OperatorRefusalError
             ? candidate.failurePresentation
             : undefined;
-    if (failurePresentation) {
-      return {
-        text: formatRunFailurePresentationText(failurePresentation),
-        failurePresentation,
-        summaryAsTitle: true,
-        isGenericRunnerFailure: false,
-      };
+    const presentation = readRunFailurePresentation(failurePresentation);
+    if (presentation) {
+      const { title, description, details, ...actions } = presentation;
+      const publicTitle = renderUserFacingText(title, { errorContext: true }).trim();
+      const publicDescription =
+        description && renderUserFacingText(description, { errorContext: true }).trim();
+      const publicDetails = details && renderUserFacingText(details, { errorContext: true }).trim();
+      const heading = publicTitle || publicDescription;
+      if (heading) {
+        const publicPresentation = {
+          ...actions,
+          title: heading,
+          ...(publicTitle && publicDescription ? { description: publicDescription } : {}),
+          ...(publicDetails ? { details: publicDetails } : {}),
+        };
+        return {
+          text: formatRunFailurePresentationText(publicPresentation),
+          failurePresentation: publicPresentation,
+          summaryAsTitle: true,
+          isGenericRunnerFailure: false,
+        };
+      }
     }
     const userMessage = renderAgentHarnessPreflightUserMessage(candidate);
     if (userMessage?.trim() && isAgentHarnessPreflightError(candidate)) {
