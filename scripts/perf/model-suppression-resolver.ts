@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
@@ -7,7 +7,7 @@ import { materializePreparedRuntimeModel } from "../../src/agents/runtime-plan/m
 import type { AgentRuntimeAuthPlan } from "../../src/agents/runtime-plan/types.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -109,9 +109,6 @@ async function run(count: number) {
   }
   assert.equal(matches, count);
 }
-function allocated(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((total, child) => total + allocated(child), 0);
-}
 const inspector = new Session();
 try {
   await run(warmup);
@@ -138,7 +135,9 @@ try {
       suppressionCount: 20,
       elapsedMs,
       mainThreadCpuUsPerOperation: (cpu.user + cpu.system) / iterations,
-      allocatedBytesPerOperation: profile ? allocated(profile.head) / iterations : undefined,
+      allocatedBytesPerOperation: profile
+        ? sumSampledHeapBytes(profile.head) / iterations
+        : undefined,
       hostLoadStart,
       hostLoadEnd: loadavg(),
       ...process.memoryUsage(),

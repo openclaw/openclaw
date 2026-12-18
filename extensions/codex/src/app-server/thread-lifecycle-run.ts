@@ -170,13 +170,18 @@ export async function startOrResumeThread(
           : joinPresentSections(input.developerInstructions, turnContext);
       return context;
     };
-    const releaseRetainedThread = (
+    const releaseRetainedThread = async (
       threadId: string,
       ownerClientId = initialBoundClientId,
       assertCurrent?: () => void,
       phase: "release" | "resume" | "after-write" = "release",
-    ) =>
-      releaseCodexBoundLiveThread({
+    ) => {
+      const wait =
+        phase !== "after-write" && ownerClientId && ownerClientId !== clientId
+          ? params.onPrewriteHandoffWait
+          : undefined;
+      wait?.(true);
+      const released = await releaseCodexBoundLiveThread({
         client: params.client,
         clientId,
         ownerClientId,
@@ -189,6 +194,9 @@ export async function startOrResumeThread(
         onHandoffCancelled: phase === "after-write" ? undefined : params.onPrewriteHandoffCancelled,
         resumeStart: phase === "resume" ? params.appServer.start : undefined,
       });
+      wait?.(false);
+      return released;
+    };
     if (binding?.pendingSupervisionBranch) {
       if (params.params.providerReviewAcknowledgment) {
         assertReplacementAllowed("branching the reviewed native thread");

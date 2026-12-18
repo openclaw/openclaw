@@ -3,10 +3,8 @@ import type { JSX } from "@solidjs/web";
 import { Errored, Loading, Show } from "solid-js";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
-import type { DreamingProps } from "./view-types.ts";
 
-export function DreamingRead(props: {
-  read?: DreamingProps["readStatus"];
+export function MemoryWikiPanelRead(props: {
   on?: unknown;
   fallback?: JSX.Element;
   errorClass?: string;
@@ -22,7 +20,7 @@ export function DreamingRead(props: {
             fallback={<div class={props.errorClass}>{formatUiError(error())}</div>}
           >
             {(retry) => (
-              <div class="dreams-diary__error-state">
+              <div class="memory-wiki__error-state">
                 <div class={props.errorClass}>{formatUiError(error())}</div>
                 <button type="button" class="btn btn--sm" onClick={() => retry()()}>
                   {t("common.retry")}
@@ -34,7 +32,6 @@ export function DreamingRead(props: {
       }
     >
       <Loading on={props.on} fallback={props.fallback}>
-        {props.read?.() && undefined}
         {props.children}
       </Loading>
     </Errored>
@@ -62,14 +59,12 @@ export function formatCompactDateTime(
   });
 }
 
-export function DiaryEmpty(props: { message: string; hint?: string; children?: JSX.Element }) {
+export function WikiEmpty(props: { message: string; hint?: string; children?: JSX.Element }) {
   return (
-    <div class="dreams-diary__empty">
+    <div class="memory-wiki__empty">
       {props.children}
-      <div class="dreams-diary__empty-text">{props.message}</div>
-      <Show when={props.hint}>
-        {(hint) => <div class="dreams-diary__empty-hint">{hint()}</div>}
-      </Show>
+      <div class="memory-wiki__empty-text">{props.message}</div>
+      <Show when={props.hint}>{(hint) => <div class="memory-wiki__empty-hint">{hint()}</div>}</Show>
     </div>
   );
 }
