@@ -723,6 +723,11 @@ final class ControlChannel {
             self.reconcileCurrentConnection(generation: self.synchronizeRouteGeneration())
             self.refreshProfileAccent(delivery: delivery)
             self.refreshGatewayAccent(delivery: delivery)
+        case .seqGap:
+            // Lost events may include accent changes or a heartbeat; reread them.
+            self.refreshHeartbeat(delivery: delivery)
+            self.refreshProfileAccent(delivery: delivery)
+            self.refreshGatewayAccent(delivery: delivery)
         default:
             break
         }
