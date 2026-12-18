@@ -6,6 +6,7 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
+import type { TelegramTopicNameOperations } from "../topic-name-operation-api.js";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
@@ -17,6 +18,7 @@ import { resolveTelegramAccountBotId } from "./token.js";
 import {
   pendingTelegramTopicRetirements,
   type TelegramTopicCacheObservation,
+  type TopicRevisions,
 } from "./topic-discovery-state.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
@@ -54,7 +56,7 @@ type TopicDetails = Omit<
   TopicEntry,
   "updatedAt" | "contentRevision" | "topicEndpoint" | "botUserId" | "observedByBotId"
 >;
-type CachedTopic = TopicEntry & { retiredOn?: string[] };
+export type CachedTopic = TopicEntry & { retiredOn?: string[] };
 type TopicNameStore = Map<string, CachedTopic>;
 
 type AccountTopicScope = {
@@ -89,6 +91,24 @@ function cacheKey(chatId: number | string, threadId: number | string, inbox = fa
   // Inbox topics and forum topics have independent IDs. Preserve the original
   // forum and DM keys so an upgrade cannot copy their labels into an inbox.
   return inbox ? `${chatId}:direct-topic:${threadId}` : `${chatId}:${threadId}`;
+}
+
+// A cache namespace can outlive both a token and a Bot API root change.
+// Forum titles and creators are shared by bots on one root. Private topics are not.
+function ownedKey(
+  key: string,
+  scope?: string | Pick<AccountTopicScope, "topicEndpoint" | "botUserId">,
+) {
+  if (typeof scope !== "object") {
+    return key;
+  }
+  const bot = !key.startsWith("-") && scope.botUserId ? "." + scope.botUserId : "";
+  return scope.topicEndpoint + bot + "/" + key;
+}
+
+function knownKey(store: TopicNameStore, key: string, scope?: TelegramTopicCacheScope) {
+  const owned = ownedKey(key, scope);
+  return store.has(owned) ? owned : key;
 }
 
 const ACCOUNT_SCOPE_SEPARATOR = "\u0000telegram-account:";
@@ -265,7 +285,7 @@ function retiredHere(entry: CachedTopic, scope?: TelegramTopicCacheScope) {
   );
 }
 
-function retireForEndpoint(row: CachedTopic, endpoint: string): CachedTopic {
+function retireForEndpoint(row: CachedTopic, endpoint: string) {
   return { ...row, retiredOn: [...(row.retiredOn ?? []), endpoint] };
 }
 
@@ -289,8 +309,9 @@ async function pendingRetirements(
       return pending(state.store.get(key));
     }
     const prefix = cacheKey(chatId, "");
+    const owned = ownedKey(prefix, scope);
     for (const [id, entry] of state.store) {
-      if (id.startsWith(prefix) && pending(entry)) {
+      if ((id.startsWith(prefix) || id.startsWith(owned)) && pending(entry)) {
         return true;
       }
     }
@@ -308,13 +329,17 @@ async function pendingRetirements(
     state.cacheId,
     scope.apiRoot,
   )) {
-    const id = cacheKey(chatId, saved.threadId);
+    const address = cacheKey(chatId, saved.threadId);
+    const id = knownKey(state.store, address, scope);
     const entry = state.store.get(id);
     if (!pending(entry)) {
       continue;
     }
     const revision = contentRevision(entry);
-    if ("unverified" in saved || revision === saved.stored || revision === saved.memory) {
+    // A legacy name can now be visible only in its observing bot's row.
+    // Match the revision at that exact key, including before cleanup resumes.
+    const snapshot = "unverified" in saved ? undefined : id === address ? saved : saved.owned;
+    if ("unverified" in saved || revision === snapshot?.stored || revision === snapshot?.memory) {
       hidden.add(id);
     }
   }
@@ -352,11 +377,12 @@ export async function updateTopicMetadata(
 ): Promise<Readonly<TopicEntry> | undefined> {
   return writeTopicStore(scope, async (state) => {
     const key = cacheKey(chatId, threadId, observation === "direct-messages");
+    const priorKey = knownKey(state.store, key, scope);
     const direct = !String(chatId).startsWith("-");
     const botUserId = direct && typeof scope === "object" ? scope.botUserId : undefined;
-    const hidden = await pendingRetirements(state, scope, String(chatId), key);
-    const previous = state.store.get(key);
-    const existing = hidden?.has(key) ? undefined : topicForBot(previous, scope);
+    const hidden = await pendingRetirements(state, scope, String(chatId), priorKey);
+    const previous = state.store.get(priorKey);
+    const existing = hidden?.has(priorKey) ? undefined : topicForBot(previous, scope);
     const writesDetails = Object.keys(patch).length > 0;
     // A confirmed observation can start an unnamed record for the replacement.
     // Passive reads and late generated labels must leave the other bot's row alone.
@@ -367,7 +393,8 @@ export async function updateTopicMetadata(
     // Compare title facts here, before publishing, since reads also advance updatedAt.
     if (
       typeof source === "object" &&
-      (source.generatedFrom?.name !== existing?.name ||
+      ((!existing && [...state.store.keys()].some((id) => id.endsWith("/" + key))) ||
+        source.generatedFrom?.name !== existing?.name ||
         source.generatedFrom?.nameSource !== existing?.nameSource)
     ) {
       return undefined;
@@ -397,8 +424,9 @@ export async function updateTopicMetadata(
         : {}),
       updatedAt: nextUpdatedAt(state),
     };
-    // A cache touch cannot attribute an older label to the current endpoint.
-    if (typeof scope === "object" && (!existing || applyTitle)) {
+    // Passive touches preserve the legacy key. New activity and edits belong
+    // to the receiving endpoint, even if the earlier title stays visible.
+    if (typeof scope === "object" && (!existing || writesDetails || observation)) {
       merged.topicEndpoint = scope.topicEndpoint;
     }
     // Reads refresh the eviction timestamp. A pending private delete must survive
@@ -422,22 +450,54 @@ export async function updateTopicMetadata(
     if (!isTopicEntry(merged)) {
       return undefined;
     }
+    // Never relocate an older name on a passive read. A later explicit label
+    // wins for this owner while retaining the original for other roots.
+    const target = merged.topicEndpoint ? ownedKey(key, scope) : key;
     const publish = () => {
-      state.store.set(key, merged);
+      state.store.set(target, merged);
       return evictOldest(state.store);
     };
-    try {
-      await state.persistentStore.register(key, merged);
-    } catch (error) {
-      if (
-        applyTitle ||
-        patch.iconCustomEmojiId !== undefined ||
-        patch.closed !== undefined ||
-        patch.hidden !== undefined
-      ) {
-        publish();
+    if (direct && existing && priorKey === key && target !== key && merged.observedByBotId) {
+      const store = state.persistentStore;
+      if (!store.createOperation || !merged.topicEndpoint) {
+        throw new Error("Updating a legacy Telegram topic requires worker state operations.");
       }
-      throw error;
+      const retired = retireForEndpoint(existing, merged.topicEndpoint);
+      const operation = store.createOperation<TelegramTopicNameOperations>([store], {
+        moduleName: "topic-name-operation-api.js",
+        exportName: "executeTelegramTopicNameOperation",
+      });
+      const { value } = await operation.execute(
+        {
+          type: "observeLegacy",
+          input: {
+            key,
+            target,
+            previous: existing,
+            observed: merged,
+            retiredOn: retired.retiredOn,
+          },
+        },
+        { writeStores: [0] },
+      );
+      if (value === "changed") {
+        throw new Error("Telegram topic changed. Reload the account and check the current name.");
+      }
+      state.store.set(key, retired);
+    } else {
+      try {
+        await state.persistentStore.register(target, merged);
+      } catch (error) {
+        if (
+          applyTitle ||
+          patch.iconCustomEmojiId !== undefined ||
+          patch.closed !== undefined ||
+          patch.hidden !== undefined
+        ) {
+          publish();
+        }
+        throw error;
+      }
     }
     const evictedKey = publish();
     if (evictedKey) {
@@ -472,20 +532,29 @@ export async function readTelegramSessionTopic(
   if (kind === "dm" && !scope.botUserId) {
     return undefined;
   }
-  const key = cacheKey(chatId, threadId, kind === "direct-messages");
+  const address = cacheKey(chatId, threadId, kind === "direct-messages");
   let store: TopicNameStore;
+  let key: string;
   try {
     const state = getTopicStoreState(scope);
     if (state.hydratePromise) {
       await state.hydratePromise;
       store = state.store;
     } else {
-      const entry = await state.persistentStore.lookup(key);
-      if (!isTopicEntry(entry)) {
-        return undefined;
+      const keys = [ownedKey(address, scope), address];
+      store = new Map();
+      const rows = await state.persistentStore.lookupMany(keys);
+      for (const [index, row] of rows.entries()) {
+        if (!row.ok) {
+          throw row.error;
+        }
+        if (isTopicEntry(row.value)) {
+          store.set(keys[index]!, row.value);
+          break;
+        }
       }
-      store = new Map([[key, entry]]);
     }
+    key = knownKey(store, address, scope);
     const hidden = await pendingRetirements({ store, cacheId: scope.cacheId }, scope, chatId, key);
     if (hidden?.has(key)) {
       return undefined;
@@ -511,17 +580,24 @@ export async function readTelegramTopicSnapshot(
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const hidden = await pendingRetirements(state, scope, chatId);
-  const prefix = cacheKey(chatId, "", kind === "direct-messages");
+  const address = cacheKey(chatId, "", kind === "direct-messages");
+  const owned = ownedKey(address, scope);
   for (const [key, entry] of state.store) {
+    const prefix = key.startsWith(owned) ? owned : address;
     if (!key.startsWith(prefix) || hidden?.has(key)) {
       continue;
     }
+    // Prefer an attributed row regardless of iteration or hydration order.
+    if (prefix !== owned && state.store.has(ownedKey(key, scope))) {
+      continue;
+    }
     const topicId = Number(key.slice(prefix.length));
-    if (Number.isSafeInteger(topicId) && topicId > 0 && key === prefix + topicId) {
-      const topic = topicForListing(entry, scope, kind);
-      if (topic) {
-        entries.set(topicId, { ...topic });
-      }
+    if (!Number.isSafeInteger(topicId) || topicId <= 0 || key !== prefix + topicId) {
+      continue;
+    }
+    const topic = topicForListing(entry, scope, kind);
+    if (topic) {
+      entries.set(topicId, { ...topic });
     }
   }
   return entries;
@@ -584,7 +660,6 @@ export async function observeTelegramTopicForDeletion(
   }
   const observation = await writeTopicStore(scope, async (state) => {
     const key = cacheKey(chatId, threadId);
-    const saved = await state.persistentStore.observe(key);
     // A failed write can leave newer details in memory. Snapshot each copy
     // independently and never use the current token to claim an unowned row.
     const revision = (entry?: TopicEntry) => {
@@ -596,12 +671,69 @@ export async function observeTelegramTopicForDeletion(
         ? contentRevision(entry)
         : null;
     };
+    const capture = async (address: string) => ({
+      stored: revision((await state.persistentStore.observe(address)).value),
+      memory: revision(state.store.get(address)),
+    });
     return {
       cacheId: state.cacheId,
-      privateTopic: { stored: revision(saved.value), memory: revision(state.store.get(key)) },
+      privateTopic: { ...(await capture(key)), owned: await capture(ownedKey(key, scope)) },
     };
   });
   return [observation];
+}
+
+async function forgetTopicEntry(
+  state: TopicNameStoreState,
+  key: string,
+  endpoint: string,
+  snapshot?: TopicRevisions,
+) {
+  // Forum names and creators can share storage with another Bot API.
+  // A private cleanup must also match the exact pre-delete observation.
+  const matches = (row: CachedTopic, inMemory: boolean) => {
+    if (row.retiredOn?.includes(endpoint)) {
+      return false;
+    }
+    if (!snapshot) {
+      return row.topicEndpoint === endpoint;
+    }
+    if (
+      row.topicEndpoint !== endpoint &&
+      (row.topicEndpoint !== undefined || row.botUserId !== undefined)
+    ) {
+      return false;
+    }
+    const revision = contentRevision(row);
+    return revision === snapshot.stored || (inMemory && revision === snapshot.memory);
+  };
+  // Retire pre-upgrade private labels without erasing the original value
+  // or allowing a replacement bot to inherit it after a restart.
+  const retire = (row: CachedTopic) => snapshot && row.botUserId === undefined;
+  if (!snapshot || snapshot.stored !== null) {
+    const current = await state.persistentStore.observe(key);
+    const row = current.value;
+    if (row && matches(row, false)) {
+      const result = await state.persistentStore.compareAndApply(
+        key,
+        current.comparison,
+        retire(row)
+          ? { operation: "update", action: "set", value: retireForEndpoint(row, endpoint) }
+          : { operation: "delete", action: "delete" },
+      );
+      if (result.status === "conflict") {
+        throw new Error("Telegram topic metadata changed during cleanup.");
+      }
+    }
+  }
+  const cached = state.store.get(key);
+  if (cached && matches(cached, true)) {
+    if (retire(cached)) {
+      state.store.set(key, retireForEndpoint(cached, endpoint));
+    } else {
+      state.store.delete(key);
+    }
+  }
 }
 
 export async function forgetTelegramTopic(
@@ -609,58 +741,24 @@ export async function forgetTelegramTopic(
   threadId: number,
   observations: readonly TelegramTopicCacheObservation[],
   endpoint: string,
+  botUserId?: number,
 ) {
   const key = cacheKey(chatId, threadId);
+  const owned = ownedKey(key, { topicEndpoint: endpoint, botUserId });
   for (const saved of observations) {
     await writeTopicStore(saved, async (state) => {
       const snapshot = saved.privateTopic;
-      if (!snapshot && !chatId.startsWith("-")) {
-        throw new Error("Missing private Telegram topic ownership.");
+      if (!snapshot) {
+        if (!chatId.startsWith("-")) {
+          throw new Error("Missing private Telegram topic ownership.");
+        }
+        await forgetTopicEntry(state, owned, endpoint);
+        return;
       }
-      // Forum names and creators can share storage with another Bot API.
-      // A private cleanup must also match the exact pre-delete observation.
-      const matches = (row: CachedTopic, inMemory: boolean) => {
-        if (row.retiredOn?.includes(endpoint)) {
-          return false;
-        }
-        if (!snapshot) {
-          return row.topicEndpoint === endpoint;
-        }
-        if (
-          row.topicEndpoint !== endpoint &&
-          (row.topicEndpoint !== undefined || row.botUserId !== undefined)
-        ) {
-          return false;
-        }
-        const revision = contentRevision(row);
-        return revision === snapshot.stored || (inMemory && revision === snapshot.memory);
-      };
-      // Retire pre-upgrade private labels without erasing the original value
-      // or allowing a replacement bot to inherit it after a restart.
-      const retire = (row: CachedTopic) => snapshot && row.botUserId === undefined;
-      if (!snapshot || snapshot.stored !== null) {
-        const current = await state.persistentStore.observe(key);
-        const row = current.value;
-        if (row && matches(row, false)) {
-          const result = await state.persistentStore.compareAndApply(
-            key,
-            current.comparison,
-            retire(row)
-              ? { operation: "update", action: "set", value: retireForEndpoint(row, endpoint) }
-              : { operation: "delete", action: "delete" },
-          );
-          if (result.status === "conflict") {
-            throw new Error("Telegram topic metadata changed during cleanup.");
-          }
-        }
-      }
-      const cached = state.store.get(key);
-      if (cached && matches(cached, true)) {
-        if (retire(cached)) {
-          state.store.set(key, retireForEndpoint(cached, endpoint));
-        } else {
-          state.store.delete(key);
-        }
+      // Retire the older name first so deleting a newer override cannot expose it.
+      await forgetTopicEntry(state, key, endpoint, snapshot);
+      if (snapshot.owned) {
+        await forgetTopicEntry(state, owned, endpoint, snapshot.owned);
       }
     });
   }
@@ -689,7 +787,8 @@ export async function getTopicMetadata(
       logVerbose(`telegram: could not read topic observations: ${String(error)}`);
       return undefined;
     }
-    const cached = topicForBot(state.store.get(key), keyScope);
+    const readEntry = () => state.store.get(knownKey(state.store, key, keyScope));
+    const cached = topicForBot(readEntry(), keyScope);
     if (
       (kind === "creator" && cached?.creatorUserId === undefined) ||
       (kind === "known" && !cached)
@@ -701,7 +800,7 @@ export async function getTopicMetadata(
       return await updateTopicMetadata(chatId, threadId, {}, keyScope, "edit", observed);
     } catch (error) {
       logVerbose(`telegram: could not refresh topic metadata: ${String(error)}`);
-      const entry = state.store.get(key);
+      const entry = readEntry();
       if (typeof keyScope === "object" && !String(chatId).startsWith("-") && unattributed(entry)) {
         return undefined;
       }

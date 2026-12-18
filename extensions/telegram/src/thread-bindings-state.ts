@@ -6,8 +6,7 @@ import { mergeTelegramAccountConfig } from "./account-config.js";
 import { telegramApiEndpointId } from "./api-root.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { persistBindingMutation } from "./thread-bindings-persistence.js";
-import { resolveBindingKey } from "./thread-bindings-session.js";
-import { sanitizeStoredBinding } from "./thread-bindings-store.js";
+import { resolveStoredBindingKey, sanitizeStoredBinding } from "./thread-bindings-store.js";
 import type {
   TelegramThreadBindingManager,
   TelegramThreadBindingRecord,
@@ -15,7 +14,7 @@ import type {
 import { resolveTelegramAccountBotId } from "./token.js";
 import { readTelegramTopicDeletions } from "./topic-discovery-state.js";
 
-type ForumBinding = NonNullable<TelegramThreadBindingRecord["forum"]>;
+type TopicVisibility = NonNullable<TelegramThreadBindingRecord["topicVisibility"]>;
 type PendingBindingMutation = { preparedValueJson?: string | null };
 
 type TelegramThreadBindingsState = {
@@ -23,7 +22,7 @@ type TelegramThreadBindingsState = {
   queues: Map<string, StoreWriterQueue>;
   pendingMutations: WeakMap<TelegramThreadBindingManager, Map<string, PendingBindingMutation>>;
   bindingsByAccountConversation: Map<string, TelegramThreadBindingRecord>;
-  pendingForums: Set<ForumBinding>;
+  pendingTopics: Set<TopicVisibility>;
 };
 
 const TELEGRAM_THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.telegramThreadBindingsState");
@@ -43,7 +42,7 @@ export function getThreadBindingsState(): TelegramThreadBindingsState {
         Map<string, PendingBindingMutation>
       >(),
       bindingsByAccountConversation: new Map<string, TelegramThreadBindingRecord>(),
-      pendingForums: new Set<ForumBinding>(),
+      pendingTopics: new Set<TopicVisibility>(),
     }),
   );
   return threadBindingsState;
@@ -51,21 +50,21 @@ export function getThreadBindingsState(): TelegramThreadBindingsState {
 
 // Account queues are independent. Register before the worker read so a deletion
 // in another queue also retires restores and new bindings awaiting publication.
-export async function withForumBindingVisibility(
+export async function withTopicBindingVisibility(
   records: TelegramThreadBindingRecord[],
   publish: () => void | Promise<void>,
   unverified?: Set<string>,
 ) {
-  const forums = records.flatMap((record) => record.forum ?? []);
-  if (!forums.length) {
+  const topics = records.flatMap((record) => record.topicVisibility ?? []);
+  if (!topics.length) {
     return publish();
   }
-  const { pendingForums } = getThreadBindingsState();
-  for (const forum of forums) {
-    pendingForums.add(forum);
+  const { pendingTopics } = getThreadBindingsState();
+  for (const topic of topics) {
+    pendingTopics.add(topic);
   }
   try {
-    const keys = [...new Set(forums.map((forum) => forum.key))];
+    const keys = [...new Set(topics.map((topic) => topic.key))];
     // Only restoration can skip unreadable rows. New bindings must verify
     // their topic before writing, and publication errors always propagate.
     const deleted = await readTelegramTopicDeletions(keys, undefined, unverified).catch(
@@ -79,37 +78,41 @@ export async function withForumBindingVisibility(
         return new Set<string>();
       },
     );
-    for (const forum of forums) {
-      if (deleted.has(forum.key)) {
-        forum.deleted = true;
+    for (const topic of topics) {
+      if (deleted.has(topic.key)) {
+        topic.deleted = true;
       }
     }
     await publish();
   } finally {
-    for (const forum of forums) {
-      pendingForums.delete(forum);
+    for (const topic of topics) {
+      pendingTopics.delete(topic);
     }
   }
 }
 
-export function retireTelegramForumBindings(key: string) {
-  const { bindingsByAccountConversation, pendingForums } = getThreadBindingsState();
-  const retire = (forum?: ForumBinding) => {
-    if (forum?.key === key) {
-      forum.deleted = true;
+export function retireTelegramTopicBindings(key: string) {
+  const { bindingsByAccountConversation, pendingTopics } = getThreadBindingsState();
+  const retire = (topic?: TopicVisibility) => {
+    if (topic?.key === key) {
+      topic.deleted = true;
     }
   };
-  pendingForums.forEach(retire);
-  bindingsByAccountConversation.forEach((row) => retire(row.forum));
+  pendingTopics.forEach(retire);
+  bindingsByAccountConversation.forEach((row) => retire(row.topicVisibility));
 }
 
 export function finishBindingMutationScope(manager: TelegramThreadBindingManager) {
   getThreadBindingsState().pendingMutations.delete(manager);
 }
 
-export function pendingBindingValue(manager: TelegramThreadBindingManager, conversationId: string) {
-  return getThreadBindingsState().pendingMutations.get(manager)?.get(conversationId)
-    ?.preparedValueJson;
+export function pendingBindingValue(
+  manager: TelegramThreadBindingManager,
+  binding: TelegramThreadBindingRecord,
+) {
+  return getThreadBindingsState()
+    .pendingMutations.get(manager)
+    ?.get(resolveStoredBindingKey(binding))?.preparedValueJson;
 }
 
 export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId: string) {
@@ -136,7 +139,7 @@ export function selectActiveTelegramBinding(
   if (binding?.topicEndpoint !== undefined && binding.topicEndpoint !== endpoint) {
     return undefined;
   }
-  if (binding?.forum?.deleted) {
+  if (binding?.topicVisibility?.deleted) {
     return undefined;
   }
   if (binding?.botUserId === undefined) {
@@ -155,34 +158,43 @@ export function listBindingsForAccount(
 ): TelegramThreadBindingRecord[] {
   let owner = initialOwner;
   let endpoint: string | undefined;
-  return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter((entry) => {
-    if (entry.accountId !== accountId) {
-      return false;
-    }
-    if (!cfg) {
-      return true;
-    }
+  const rows = [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
+    (entry) => entry.accountId === accountId,
+  );
+  if (!cfg) {
+    return rows;
+  }
+  const active = new Map<string, TelegramThreadBindingRecord>();
+  for (const entry of rows) {
     if (entry.botUserId !== undefined) {
       owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
     }
     if (entry.topicEndpoint !== undefined) {
       endpoint ??= telegramApiEndpointId(mergeTelegramAccountConfig(cfg, accountId).apiRoot);
     }
-    return selectActiveTelegramBinding(cfg, entry, owner, endpoint) !== undefined;
-  });
+    // An exact route wins over an older unscoped record regardless of SQLite row order.
+    if (
+      (entry.topicEndpoint || !active.has(entry.conversationId)) &&
+      selectActiveTelegramBinding(cfg, entry, owner, endpoint)
+    ) {
+      active.set(entry.conversationId, entry);
+    }
+  }
+  return [...active.values()];
 }
 
 export function captureBindingMutation(
   manager: TelegramThreadBindingManager,
   runtime: TelegramRuntime,
-  conversationId: string,
+  identity: TelegramThreadBindingRecord,
 ) {
   const state = getThreadBindingsState();
-  const key = resolveBindingKey({ accountId: manager.accountId, conversationId });
+  const { conversationId } = identity;
+  const key = resolveStoredBindingKey(identity);
   const previous = state.bindingsByAccountConversation.get(key);
   const pending = state.pendingMutations.get(manager) ?? new Map<string, PendingBindingMutation>();
   const receipt: PendingBindingMutation = {};
-  pending.set(conversationId, receipt);
+  pending.set(key, receipt);
   state.pendingMutations.set(manager, pending);
   const isCurrent = () =>
     state.managersByAccountId.get(manager.accountId) === manager &&
@@ -216,7 +228,7 @@ export function captureBindingMutation(
           state.bindingsByAccountConversation.delete(key);
         }
       } finally {
-        pending.delete(conversationId);
+        pending.delete(key);
       }
     },
     async commit(

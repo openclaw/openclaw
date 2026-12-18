@@ -3,6 +3,7 @@ import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   listTelegramAccountIds,
   mergeTelegramAccountConfig,
@@ -138,6 +139,20 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       return {
         text: [fence, text, fence].join("\n"),
         channelData: { telegram: { linkPreview: false, ...owner } },
+      };
+    },
+    bindRecapDelivery: (payload) => {
+      const data = payload.channelData?.telegram;
+      const telegram = isRecord(data) ? data : {};
+      // These actions use independent dispatch paths and cannot carry a recap.
+      if (payload.location || telegram.reaction !== undefined) {
+        throw new Error(
+          "Keep the Telegram fork recap as a message. Check reply hooks for reactions or locations.",
+        );
+      }
+      return {
+        ...payload.channelData,
+        telegram: { ...telegram, linkPreview: false, expectedApiEndpointId, expectedBotUserId },
       };
     },
     create: async (targetSessionKey) => {

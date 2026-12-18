@@ -156,11 +156,14 @@ describeTelegramDispatch("DM topic label recovery", () => {
         },
       },
     };
-    const scope = resolveTelegramAccountTopicCacheScope(createContext().turn.storePath, "alerts");
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "alerts" });
     await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const bot = createBot();
     const edit = vi.spyOn(bot.api, "editForumTopic");
-    const context = () => topicContext("Review an invoice", "New Thread", "alerts");
+    const context = () => ({
+      ...topicContext("Review an invoice", "New Thread", "alerts"),
+      botUserId: 654321,
+    });
     replyWith("Invoice details");
     generateTopicLabel.mockResolvedValueOnce(null).mockResolvedValue("Invoice review");
     await dispatchAndSettle({ context: context(), cfg, bot, streamMode: "off" });
@@ -413,7 +416,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
         topicNameSource: "automatic",
       });
       const context = topicContext("Review an invoice", "New Thread");
-      const scope = resolveTelegramAccountTopicCacheScope(context.turn.storePath, "default");
+      const scope = resolveTelegramTopicNameCacheScope({
+        cfg: {},
+        accountId: "default",
+        botUserId: context.botUserId,
+      });
       const log = vi.spyOn(runtimeEnv, "logVerbose");
       const bot = createBot();
       vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
@@ -457,7 +464,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
         {},
       ),
     );
-    const scope = resolveTelegramAccountTopicCacheScope(createContext().turn.storePath, "default");
+    const scope = resolveTelegramTopicNameCacheScope({
+      cfg: {},
+      accountId: "default",
+      botUserId: undefined,
+    });
     await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
     const context = topicContext("Review an invoice", "New Thread");
     await dispatchAndSettle({ context, bot, streamMode: "off" });
@@ -480,10 +491,11 @@ describeTelegramDispatch("DM topic label recovery", () => {
       if (failure === "Telegram error") {
         edit.mockRejectedValueOnce(new Error("edit unavailable"));
       }
-      const scope = resolveTelegramAccountTopicCacheScope(
-        createContext().turn.storePath,
-        "default",
-      );
+      const scope = resolveTelegramTopicNameCacheScope({
+        cfg: {},
+        accountId: "default",
+        botUserId: undefined,
+      });
       await updateTopicMetadata(123, 777, { name: "New Thread", nameSource: "automatic" }, scope);
       const context = () => topicContext("Review an invoice", "New Thread");
       await dispatchAndSettle({ context: context(), bot, streamMode: "off" });

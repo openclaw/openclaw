@@ -59,6 +59,7 @@ it.each(["unchanged", "private", "admission", "native", "binding", "recap"] as c
           commands: { allowFrom: { telegram: ["99"] } },
         });
       const effects: string[] = [];
+      const recapInputs: string[] = [];
       const records: SessionBindingRecord[] = [];
       const plugin: ChannelPlugin = {
         ...createChannelTestPluginBase({
@@ -75,6 +76,12 @@ it.each(["unchanged", "private", "admission", "native", "binding", "recap"] as c
               }
               return { text };
             },
+            bindRecapDelivery: direct
+              ? (payload) => {
+                  recapInputs.push(payload.text ?? "");
+                  return {};
+                }
+              : undefined,
             create: async (targetSessionKey) => {
               await Promise.resolve();
               if (stage === "native") {
@@ -192,6 +199,9 @@ it.each(["unchanged", "private", "admission", "native", "binding", "recap"] as c
         revoke();
       }
       const result = await handleForkCommand(params, true);
+      if (direct) {
+        expect(recapInputs).toEqual([expect.stringContaining("Preserved fork source")]);
+      }
       expect(effects).toEqual(
         stage === "unchanged" || direct
           ? ["native", "binding", "recap"]

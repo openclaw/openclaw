@@ -25,7 +25,7 @@ import {
 import type { TelegramApiCallOpts, TelegramMessageActionOpts } from "./send-message-types.js";
 import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbound.js";
 import { resolveTelegramTargetChatType } from "./targets.js";
-import { retireTelegramForumBindings } from "./thread-bindings-state.js";
+import { retireTelegramTopicBindings } from "./thread-bindings-state.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import {
@@ -305,6 +305,7 @@ export async function deleteForumTopicTelegram(
   if (alreadyDeleted) {
     opts.signal?.throwIfAborted();
     opts.assertPlatformSendAuthorized?.();
+    retireTelegramTopicBindings(key);
     if (alreadyDeleted === true || "retainedBinding" in alreadyDeleted) {
       return {
         ok: true,
@@ -390,12 +391,11 @@ export async function deleteForumTopicTelegram(
         "Telegram deleted the topic, but OpenClaw could not record the deletion. Do not repeat the delete command. Verify the topic in Telegram, check local storage and remove its stale configured address.",
       );
     }
-  }
-  if (!direct) {
-    retireTelegramForumBindings(key);
+    // Hide live and pending routes before fallible cleanup, including the private bot’s own topic.
+    retireTelegramTopicBindings(key);
   }
   try {
-    await forgetTelegramTopic(chatId, threadId, cleanup.cache, endpoint);
+    await forgetTelegramTopic(chatId, threadId, cleanup.cache, endpoint, userId);
   } catch {
     warnings.push("The cached topic name could not be cleared. Check local storage.");
   }

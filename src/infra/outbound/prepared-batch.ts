@@ -27,6 +27,8 @@ export type PreparedOutboundBatch = {
   schemaVersion: typeof PREPARED_OUTBOUND_BATCH_SCHEMA_VERSION;
   sourcePayloadCount: number;
   channelNormalized?: true;
+  /** Fresh live preparation applied the original payload's binding after hooks. */
+  deliveryBindingsApplied?: true;
   runId?: string;
   executionIdentityToken?: ExecutionIdentityAdmissionToken;
   entries: PreparedOutboundBatchEntry[];

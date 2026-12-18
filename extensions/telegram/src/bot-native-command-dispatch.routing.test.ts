@@ -16,10 +16,12 @@ import {
   addChannelAllowFromStoreEntry,
   createPluginStateKeyedStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { prepareSkillCommandsForAgents } from "openclaw/plugin-sdk/skill-commands-runtime";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { writeSkill } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { telegramApiEndpointId } from "./api-root.js";
 import {
   apiCalls,
   apiResponses,
@@ -253,7 +255,12 @@ describe("registered native command routing through the message pipeline", () =>
           namespace: TELEGRAM_THREAD_BINDINGS_NAMESPACE,
           maxEntries: TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
         });
-        const key = resolveStoredBindingKey(conversation);
+        const apiRoot = getRuntimeConfigSnapshot()?.channels?.telegram?.apiRoot;
+        expect(apiRoot).toBeDefined();
+        const key = resolveStoredBindingKey({
+          ...conversation,
+          topicEndpoint: telegramApiEndpointId(apiRoot),
+        });
         const initial = await store.lookup(key);
         if (!initial) {
           throw new Error("Expected the real manager to persist the topic binding");

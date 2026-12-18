@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { drainPendingDeliveries } from "openclaw/plugin-sdk/delivery-queue-runtime";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import type { MessagePresentationButton } from "openclaw/plugin-sdk/interactive-runtime";
+import { openOpenClawStateDatabase } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import {
   addTestHook,
   initializeGlobalHookRunner,
@@ -16,6 +17,7 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -662,6 +664,11 @@ describe("Telegram registered adapter conformance over HTTP", () => {
         channel: "telegram",
         accountId: "default",
         ...route,
+        replyPayloadSendingHook: {
+          kind: "final",
+          channel: "telegram",
+          context: { channelId: "telegram", accountId: "default", conversationId: route.to },
+        },
         payloads: [payload],
         onPlatformSendDispatch: async () => {
           throw new PlatformMessageNotDispatchedError("transport busy", {
@@ -688,31 +695,109 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       return warn;
     }
 
+    async function preparePrivateRecap() {
+      using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
+        adapterAvailable: true,
+        bindSupported: true,
+        unbindSupported: true,
+        placements: ["current"],
+      });
+      const account = actionCfg.channels!.telegram!;
+      const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
+      const botApiEndpointId = createHash("sha256").update(prefix).digest("hex").slice(0, 32);
+      const prepare = telegramPlugin.conversationBindings?.prepareFork;
+      assert(prepare);
+      const prepared = await prepare({
+        cfg: actionCfg,
+        accountId: "default",
+        source: { conversationId: "123:topic:7" },
+        channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId } },
+        isGroup: false,
+        senderId: "123",
+        assertCurrent() {},
+      });
+      assert(prepared.ok);
+      expect(capability).toHaveBeenCalledOnce();
+      return { account, prefix, botApiEndpointId, prepared };
+    }
+
+    it.each(["removed", "replaced"] as const)(
+      "retains the original recipient after a reply hook %s the recap data",
+      async (change) => {
+        const { account, prefix, botApiEndpointId, prepared } = await preparePrivateRecap();
+        const registry = telegramRegistry();
+        const rewrite = vi.fn(() => ({
+          payload: {
+            text: "Redacted copy",
+            ...(change === "replaced"
+              ? {
+                  channelData: {
+                    telegram: {
+                      expectedApiEndpointId: "telegram",
+                      expectedBotUserId: 654321,
+                      linkPreview: true,
+                      messageEffectId: "123",
+                    },
+                  },
+                }
+              : {}),
+          },
+        }));
+        addTestHook({
+          registry,
+          pluginId: "edit",
+          hookName: "reply_payload_sending",
+          handler: rewrite,
+        });
+        initializeGlobalHookRunner(registry);
+        const payload = setReplyPayloadMetadata(prepared.formatRecap!("Private copy"), {
+          bindDeliveryChannelData: prepared.bindRecapDelivery,
+        });
+        const entries = await queueForRecovery(payload, { to: "123", threadId: 89 });
+        expect(rewrite).toHaveBeenCalledOnce();
+        expect(entries).toMatchObject([
+          {
+            preparedBatch: {
+              entries: [
+                {
+                  replyHookChanged: true,
+                  payload: {
+                    text: "Redacted copy",
+                    channelData: {
+                      telegram: {
+                        expectedApiEndpointId: botApiEndpointId,
+                        expectedBotUserId: 123456,
+                        linkPreview: false,
+                        ...(change === "replaced" ? { messageEffectId: "123" } : {}),
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ]);
+        if (change === "replaced") {
+          account.apiRoot = prefix + "test";
+        } else {
+          account.botToken = "654321:replacement";
+        }
+        const warn = await drainRecap();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining(
+            change === "replaced" ? "Telegram Bot API endpoint changed" : "Telegram bot changed",
+          ),
+        );
+        expect(requests).toEqual([]);
+        expect(rewrite).toHaveBeenCalledOnce();
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
     it.each(["renewed", "replacement", "unattributed", "changed endpoint"] as const)(
       "replays a queued Telegram recap with a %s bot identity",
       async (identity) => {
-        using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
-          adapterAvailable: true,
-          bindSupported: true,
-          unbindSupported: true,
-          placements: ["current"],
-        });
-        const account = actionCfg.channels!.telegram!;
-        const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
-        const botApiEndpointId = createHash("sha256").update(prefix).digest("hex").slice(0, 32);
-        const prepare = telegramPlugin.conversationBindings?.prepareFork;
-        assert(prepare);
-        const prepared = await prepare({
-          cfg: actionCfg,
-          accountId: "default",
-          source: { conversationId: "123:topic:7" },
-          channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId } },
-          isGroup: false,
-          senderId: "123",
-          assertCurrent() {},
-        });
-        assert(prepared.ok);
-        expect(capability).toHaveBeenCalledOnce();
+        const { account, prefix, prepared } = await preparePrivateRecap();
         const payload = prepared.formatRecap!("Private copy");
         if (identity === "unattributed") {
           payload.channelData = { telegram: { linkPreview: false } };
@@ -754,9 +839,39 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
-    it.each(["old recap", "ordinary reply", "other session", "current recap"] as const)(
-      "checks a saved forum fork before Telegram recovery (%s)",
-      async (kind) => {
+    // Reproduce the released prepared batch without re-running either hook on drain.
+    function restorePreBindingBatch(id: unknown) {
+      assert(typeof id === "string");
+      const { db } = openOpenClawStateDatabase();
+      const result = db
+        .prepare(
+          `UPDATE delivery_queue_entries
+          SET entry_json = json_remove(entry_json, '$.preparedBatch.deliveryBindingsApplied')
+          WHERE id = ? AND status = 'pending'`,
+        )
+        .run(id);
+      expect(result.changes).toBe(1);
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)[0]).not.toHaveProperty(
+        "preparedBatch.deliveryBindingsApplied",
+      );
+    }
+
+    it.each([
+      { kind: "old recap", blocked: true },
+      { kind: "footer", hook: "footer", blocked: true },
+      { kind: "rewritten", hook: "replace", blocked: true },
+      { kind: "reply stripped header", hook: "strip", blocked: true },
+      { kind: "message stripped header", hook: "trim", blocked: true },
+      { kind: "ordinary reply" },
+      { kind: "other session" },
+      { kind: "inbound footer", hook: "footer", requester: { requesterAccountId: "default" } },
+      { kind: "routed rewrite", hook: "replace", requester: { requesterSenderId: "42" } },
+      { kind: "current quote", hook: "footer", current: true },
+      { kind: "current rewrite", hook: "replace", current: true },
+      { kind: "current recap", current: true },
+    ])(
+      "checks a saved forum fork before Telegram recovery ($kind)",
+      async ({ kind, hook, blocked, requester, current }) => {
         const account = actionCfg.channels!.telegram!;
         const prefix = new URL(account.apiRoot!.replace(/\/+$/u, "") + "/").href;
         const key =
@@ -781,24 +896,71 @@ describe("Telegram registered adapter conformance over HTTP", () => {
             },
           },
         };
+        const messageHook = hook === "footer" || hook === "trim";
+        const replyHook = hook === "replace" || hook === "strip";
+        const stripped = "User: copied";
+        const edited = hook === "strip" ? stripped : recap + "\nEdited";
+        const message = hook === "trim" ? stripped : recap + "\nSent from the bot";
+        if (hook) {
+          const registry = telegramRegistry();
+          if (messageHook) {
+            addTestHook({
+              registry,
+              pluginId: "footer",
+              hookName: "message_sending",
+              handler: (event: { content: string }) => ({
+                content: hook === "trim" ? stripped : event.content + "\nSent from the bot",
+              }),
+            });
+          } else {
+            addTestHook({
+              registry,
+              pluginId: "replace",
+              hookName: "reply_payload_sending",
+              handler: () => ({ payload: { text: edited } }),
+            });
+          }
+          initializeGlobalHookRunner(registry);
+        }
         const entries = await queueForRecovery(payload, {
           to: "-1001:topic:89",
           threadId: "89",
-          session: { key, agentId: "main", conversationType: "group" },
+          session: { key, agentId: "main", conversationType: "group", ...requester },
         });
         expect(entries).toMatchObject([
-          { session: { key }, preparedBatch: { entries: [{ payload }] } },
+          {
+            session: { key, ...requester },
+            preparedBatch: {
+              entries: [
+                {
+                  messageHookChanged: messageHook,
+                  replyHookChanged: replyHook,
+                  payload: messageHook
+                    ? { ...payload, text: message }
+                    : replyHook
+                      ? { text: edited }
+                      : payload,
+                },
+              ],
+            },
+          },
         ]);
-        if (kind === "old recap") {
+        if (!current) {
+          restorePreBindingBatch(entries[0]?.id);
+        }
+        if (blocked) {
           account.apiRoot = prefix + "test";
         }
         const warn = await drainRecap();
-        if (kind === "old recap") {
+        if (blocked) {
           expect(warn).toHaveBeenCalledWith(expect.stringContaining("no saved Bot API endpoint"));
           expect(requests).toEqual([]);
         } else {
           expectMethods("sendMessage");
           expectFields({ chat_id: "-1001", message_thread_id: 89 });
+          if (current && hook) {
+            expect(entries[0]).toHaveProperty("preparedBatch.deliveryBindingsApplied", true);
+          }
         }
         expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
       },
