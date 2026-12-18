@@ -72,10 +72,6 @@ export function createLoadedWorkspaceBootstrapFile(
   return file;
 }
 
-export function getWorkspaceFileSourceRelativePath(file: object): string | undefined {
-  return workspaceFileSourceIdentities.get(file)?.[2];
-}
-
 export function workspaceFilesShareSourceIdentity(left: object, right: object): boolean {
   const leftIdentity = workspaceFileSourceIdentities.get(left);
   const rightIdentity = workspaceFileSourceIdentities.get(right);
@@ -128,7 +124,7 @@ export async function readWorkspaceFileWithGuards(
       return {
         ok: true,
         content: projectForPrompt(filePath, data.toString("utf-8")),
-        sourceIdentity: [canonicalPath, undefined, workspaceRelativePath],
+        sourceIdentity: [canonicalPath, undefined],
       };
     } catch (error) {
       assertCurrent();

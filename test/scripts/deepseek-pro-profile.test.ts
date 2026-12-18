@@ -87,6 +87,13 @@ it.each(catalogProfiles)(
       provider: "deepseek",
       profileFile,
       modelId,
+      installedProfiles: {
+        "deepseek-v4-flash": "openclaw/deepseek-v4-flash",
+        "deepseek-v4-pro": "openclaw/deepseek-v4-pro",
+        "deepseek-v4-flash-vision-exp": "openclaw/deepseek-v4-flash-vision-exp",
+        "deepseek-flash": "openclaw/deepseek-flash",
+      },
+      alternate: "low",
       expectedDefaults,
     });
   },
@@ -333,6 +340,7 @@ it("carries the admitted V4 Pro, Flash and legacy vision defaults through each c
           profileId: profile.profileId,
           pluginId: "deepseek",
           providerCatalogEntry: "./provider-discovery.ts",
+          packagedProviderCatalogEntry: "./dist/provider-discovery.js",
           provider: "deepseek",
           model: profile.modelId,
           scope: "catalog",

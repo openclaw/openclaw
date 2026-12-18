@@ -102,6 +102,7 @@ export type SessionTranscriptCurrentTurnEntryRequest = {
   entryId: string;
   version: SessionTranscriptContextVersion;
   includeEntry: boolean;
+  allowLaterAppends?: boolean;
 };
 
 export type SessionTranscriptHydrationWorkerInput = {

@@ -50,6 +50,7 @@ type MattermostSendOpts = Pick<
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
   workspaceDir?: string;
   requireMediaUpload?: boolean;
+  singlePost?: boolean;
   replyToId?: string;
   props?: Record<string, unknown>;
   buttons?: Array<unknown>;
@@ -259,7 +260,7 @@ export async function sendMessageMattermost(
   }
 
   const messageParts =
-    fileIds?.length && message
+    message && !opts.singlePost
       ? resolveTextChunksWithFallback(
           message,
           core.channel.text.chunkMarkdownTextWithMode(

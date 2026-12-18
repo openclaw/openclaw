@@ -106,6 +106,11 @@ export function finalizePluginMetadataSnapshot(
 ): PluginMetadataSnapshot {
   freezeTrustedJsonSnapshot(snapshot.index);
   freezeTrustedJsonSnapshot(snapshot.registryIndex);
+  for (const plugin of snapshot.plugins) {
+    if (plugin.recipes) {
+      freezeTrustedJsonSnapshot(plugin.recipes);
+    }
+  }
   bindPluginMetadataSnapshotCache(snapshot);
   const cache = getPluginMetadataSnapshotCache(snapshot);
   preparePluginNativeAdmissions(snapshot.index, cache);

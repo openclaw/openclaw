@@ -19,10 +19,7 @@ describe("fatal error hooks", () => {
     });
 
     const messages = runFatalErrorHooks({ reason: "uncaught_exception" });
-    const output = messages.join("\n");
 
     expect(messages).toEqual(["fatal-error hook failed: Error"]);
-    expect(output).not.toContain("raw secret");
-    expect(output).not.toContain("at ");
   });
 });

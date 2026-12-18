@@ -83,6 +83,10 @@ it.each([
     await vi.advanceTimersByTimeAsync(0);
     flush();
     const transcript = props.transcript;
+    await vi.waitFor(() => {
+      flush();
+      expect(transcript.scrollElement).toBeInstanceOf(HTMLElement);
+    });
     const container = expectDefined(transcript.scrollElement, "mounted transcript scrollport");
     Object.defineProperties(container, {
       clientHeight: { configurable: true, value: 600 },

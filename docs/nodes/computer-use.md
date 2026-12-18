@@ -72,7 +72,9 @@ Window input coordinates follow the observation's `details.coordinateSpace`. CUA
 
 On macOS, Peekaboo omits the OpenClaw process from `list_windows` and refuses accessibility-tree inspection of it. Use CUA to inspect or control OpenClaw's own windows.
 
-For a window image, call `get_window_state` with `windowRef` and `includeScreenshot: true`, then pass the returned `observationId` with window input. With CUA, `includeScreenshot: false` skips capture and refreshes accessibility elements and their references; Peekaboo rejects it. A desktop `frameId` cannot replace a window observation. Like `screenshot`, `wait` returns a desktop capture and rejects target and observation references.
+CUA's `get_window_state` returns an image by default. Use its `observationId` for window input. Pixel input requires that image, even if you have a desktop `frameId`. With labeled controls, `includeScreenshot: false` skips capture on updated CUA nodes. Peekaboo requires an image.
+
+For CUA `run_steps`, pass `windowRef`, the latest `observationId` and up to 64 steps like `[{"type":"notes","elementRef":"fieldRef"},{"click":"buttonRef"}]`. Every step needs a current element reference. A click can change focus, so the batch stops before any subsequent typing. Check the new view and target the field in a new call. Executed steps may have changed the window. Use `bring_to_front` before formatting inactive text.
 
 CUA also exposes the browser family: `get_browser_state`, `browser_prepare`, `browser_navigate`, `browser_click`, `browser_type`, `browser_dialog`, `browser_set_input_files`, `browser_download`, and `browser_pointer`. Use `list_windows` to find a browser's `windowRef`, then pass it to `get_browser_state` to get a `browserRef` and page references. Later page snapshots and browser actions require both `browserRef` and `pageRef`. `browser_prepare` also requires the `windowRef`. Navigation invalidates page-element observations.
 
@@ -82,7 +84,7 @@ CUA also exposes `get_recording_state`, `start_recording`, `stop_recording`, and
 
 On macOS Peekaboo, screen-coordinate scrolling uses foreground wheel input. Background scrolling requires a window and an element from its current observation.
 
-Modifier keys ride the `text` field on click and scroll actions (`shift`, `ctrl`, `alt`, `cmd`). After window input, providers advertising `get_window_state` return the action outcome plus a fresh window observation; use its `observationId` and element references for the next action. If that follow-up fails, observe again before another mutation instead of repeating the input. Browser actions still require a separate browser observation.
+For modifiers, pass `shift`, `ctrl`, `alt` or `cmd` in `text` on click and scroll actions. Window input returns the outcome and a new observation when supported. Use its references next. If the follow-up fails, observe again without repeating the input. Browser actions need a separate observation.
 
 Other input actions return a fresh desktop screenshot. When the screen is pixel-identical to the previous frame, the tool returns "screen unchanged since previous frame" and the previous `frameId` stays valid.
 
