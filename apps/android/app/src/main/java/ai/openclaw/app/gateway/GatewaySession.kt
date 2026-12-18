@@ -1306,7 +1306,6 @@ class GatewaySession(
       bytes: ByteArray,
       mimeType: String,
     ): GatewayLoadedMedia.Buffered {
-      // Preserve the connection's final authorization check even when no transport escapes.
       mediaTransportHeaders()
       return GatewayLoadedMedia.Buffered(
         bytes = bytes,

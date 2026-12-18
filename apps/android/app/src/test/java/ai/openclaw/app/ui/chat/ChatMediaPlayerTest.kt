@@ -289,12 +289,18 @@ class ChatMediaPlayerTest {
       composeRule.waitForIdle()
       assertEquals(1, requests.size)
     } finally {
-      composeRule.runOnIdle { visible.value = false }
-      composeRule.waitForIdle()
-      ShadowAudioTrack.removeAudioDataListener(listener)
-      runBlocking { session.disconnectAndJoin() }
-      scope.cancel()
-      runBlocking { gateway.close() }
+      try {
+        composeRule.runOnIdle { visible.value = false }
+        composeRule.waitForIdle()
+      } finally {
+        ShadowAudioTrack.removeAudioDataListener(listener)
+        try {
+          runBlocking { session.disconnectAndJoin() }
+        } finally {
+          scope.cancel()
+          runBlocking { gateway.close() }
+        }
+      }
     }
   }
 
