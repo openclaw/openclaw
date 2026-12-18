@@ -270,7 +270,11 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
           label: isDefault()
             ? t("devices.binding.anyNode")
             : t("devices.binding.useDefaultValue", {
-                node: props.defaultBinding ?? t("devices.binding.anyNode"),
+                node:
+                  props.defaultBinding?.startsWith("ssh:") &&
+                  !targets().some((node) => node.id === props.defaultBinding)
+                    ? t("devices.binding.unavailable")
+                    : (props.defaultBinding ?? t("devices.binding.anyNode")),
               }),
         },
         ...options().map((node) => ({
