@@ -6,7 +6,8 @@ import { QA_PERFORMANCE_LANES, QA_PERFORMANCE_BENCHMARK_LANES } from "./performa
 const argv = process.argv.slice(2);
 const separator = argv.indexOf("--");
 const nativeArgs = separator < 0 ? [] : argv.slice(separator + 1);
-const { values } = parseArgs({
+const { values, tokens } = parseArgs({
+  tokens: true,
   args: separator < 0 ? argv : argv.slice(0, separator),
   options: {
     "target-root": { type: "string" },
@@ -30,6 +31,12 @@ if (values.help) {
     `QA-owned performance lanes\n--lane ${[...QA_PERFORMANCE_LANES, "source", ...QA_PERFORMANCE_BENCHMARK_LANES].join("|")}\nBenchmark-specific arguments follow --.\n--target-root <built-source> --output-dir <dir> --profile smoke|diagnostic|soak|release --repeat <n> [--gate] [--model <provider/model>]\nGateway workloads use isolated QA-owned processes and state; no native service is installed.\n`,
   );
 } else if (benchmarkLane) {
+  const runtimeOption = tokens.find((token) => token.kind === "option" && token.name !== "lane");
+  if (runtimeOption?.kind === "option") {
+    throw new Error(
+      `--${runtimeOption.name} applies only to runtime/source lanes; pass native workload arguments after --`,
+    );
+  }
   await runQaPerformanceBenchmark(benchmarkLane, nativeArgs);
 } else {
   if (nativeArgs.length > 0) {

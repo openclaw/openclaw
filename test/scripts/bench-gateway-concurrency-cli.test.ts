@@ -265,30 +265,43 @@ it
   },
 );
 
-it("launches a native Gateway primitive from a clean harness without a local loader install", () => {
-  const root = tempDirs.make("qa-native-harness-");
-  const source = path.join(root, "extensions/qa-lab/src");
-  mkdirSync(source, { recursive: true });
-  for (const file of [
-    "performance-cli.mts",
-    "performance-lanes.mts",
-    "performance-benchmark.mts",
-  ]) {
-    cpSync(path.resolve("extensions/qa-lab/src", file), path.join(source, file));
-  }
-  mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
-  writeFileSync(
-    path.join(root, "scripts/lib/qa-performance-gateway.ts"),
-    'export async function runQaGatewayBenchmark() { console.log("QA_NATIVE_PRIMITIVE_OK"); }',
+for (const hangup of [false, true]) {
+  it.skipIf(hangup && process.platform === "win32")(
+    `launches a native Gateway primitive without a local loader install and settles hangup=${hangup}`,
+    () => {
+      const root = tempDirs.make("qa-native-harness-");
+      const source = path.join(root, "extensions/qa-lab/src");
+      mkdirSync(source, { recursive: true });
+      for (const file of [
+        "performance-cli.mts",
+        "performance-lanes.mts",
+        "performance-benchmark.mts",
+      ]) {
+        cpSync(path.resolve("extensions/qa-lab/src", file), path.join(source, file));
+      }
+      mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
+      writeFileSync(
+        path.join(root, "scripts/lib/qa-performance-gateway.ts"),
+        hangup
+          ? `export async function runQaGatewayBenchmark() {
+          await new Promise(resolve => {
+            const timer = setTimeout(() => { process.exitCode = 1; resolve(); }, 1000);
+            process.once("SIGHUP", () => { clearTimeout(timer); console.log("QA_NATIVE_PRIMITIVE_OK"); resolve(); });
+            process.kill(process.ppid, "SIGHUP");
+          });
+        }`
+          : 'export async function runQaGatewayBenchmark() { console.log("QA_NATIVE_PRIMITIVE_OK"); }',
+      );
+      const result = spawnSync(
+        testNodeExecPath,
+        [path.join(source, "performance-cli.mts"), "--lane", "gateway-concurrency"],
+        { cwd: root, encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("QA_NATIVE_PRIMITIVE_OK");
+    },
   );
-  const result = spawnSync(
-    testNodeExecPath,
-    [path.join(source, "performance-cli.mts"), "--lane", "gateway-concurrency"],
-    { cwd: root, encoding: "utf8", timeout: 10_000 },
-  );
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout.trim()).toBe("QA_NATIVE_PRIMITIVE_OK");
-});
+}
 
 it("refuses an uncapped memory-cap lane before starting the workload", () => {
   const root = tempDirs.make("qa-memory-cap-admission-");
@@ -311,3 +324,24 @@ it("refuses an uncapped memory-cap lane before starting the workload", () => {
     "gateway-memory-caps requires a Control UI workload with --gateway-memory-gib",
   );
 });
+
+it.each(["target-root", "output-dir"])(
+  "rejects runtime-only arguments before a native lane can ignore --%s",
+  (name) => {
+    const result = spawnSync(
+      testNodeExecPath,
+      [
+        path.resolve("extensions/qa-lab/src/performance-cli.mts"),
+        "--lane",
+        "gateway-concurrency",
+        `--${name}`,
+        "ignored-location",
+        "--",
+        "--help",
+      ],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`--${name} applies only to runtime/source lanes`);
+  },
+);

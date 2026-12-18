@@ -513,7 +513,7 @@ or prepare dependencies, run empty/seeded controls, or admit paired measurements
 
 #### Prepared workload cache controls
 
-Use `--mode node-cache-workload-qualification` with the same arguments to run
+Use `--lane node-cache-workload-qualification` before `--` with the same native arguments to run
 exactly one disabled, empty, then seeded control under one aggregate deadline.
 Each control must pass the same twenty-case oracle and full input inventory.
 The empty control must report a missing launcher cache and uninitialized V8 cache.

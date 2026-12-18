@@ -28,7 +28,7 @@ identities, host topology, kernel, and observed affinity with each campaign.
 
 ## Memory capacity
 
-Run **OpenClaw Performance** with mode `gateway-memory-caps` to exercise both
+Run **OpenClaw Performance** with `lane=gateway-memory-caps` to exercise both
 limits against the same build and Linux runner. The hosted lane uses four
 connected clients, two active clients, and a mock provider. The workflow
 artifact contains a JSON result and log for each cap, including failed runs.

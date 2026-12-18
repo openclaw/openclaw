@@ -31,13 +31,16 @@ export async function runQaPerformanceBenchmark(lane: QaPerformanceBenchmarkLane
   );
   const interrupt = () => child.kill("SIGINT");
   const terminate = () => child.kill("SIGTERM");
+  const hangup = () => child.kill("SIGHUP");
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", terminate);
+  process.on("SIGHUP", hangup);
   try {
     const [code] = await once(child, "exit");
     process.exitCode = typeof code === "number" ? code : 1;
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
+    process.off("SIGHUP", hangup);
   }
 }
