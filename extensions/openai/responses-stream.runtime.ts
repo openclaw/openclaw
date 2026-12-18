@@ -77,7 +77,7 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                     new Error(
                       `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
                     ),
-                    { type: "invalid_request_error" },
+                    { type: "invalid_request_error", code: "unsupported_service_tier" },
                   );
                 }
                 return transformed;
@@ -172,7 +172,7 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                     "Sign in with ChatGPT does not support this service tier. " +
                       `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
                   ),
-                  { type: "invalid_request_error" },
+                  { type: "invalid_request_error", code: "unsupported_service_tier" },
                 );
               }
               request.store = false;
