@@ -294,7 +294,7 @@ These repository plugins serve media understanding without manifest-declared med
 
 | Provider id  | Plugin                                      | Availability         |
 | ------------ | ------------------------------------------- | -------------------- |
-| `llama-cpp`  | [llama-cpp](/plugins/reference/llama-cpp)   | Included in OpenClaw |
+| `llama-cpp`  | [llama-cpp](/plugins/llama-cpp)             | Included in OpenClaw |
 | `senseaudio` | [senseaudio](/plugins/reference/senseaudio) | Included in OpenClaw |
 
 <!-- openclaw-plugin-inventory:unspecified-understanding-end -->

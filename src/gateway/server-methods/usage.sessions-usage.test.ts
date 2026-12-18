@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { DEFAULT_WORKER_PENDING_BYTES } from "@openclaw/worker-runtime";
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { readGatewayMaintenanceWork } from "../../infra/gateway-active-work.js";
@@ -149,21 +150,19 @@ beforeEach(() => {
 it.each(["sharing", "configuration"])(
   "keeps visible usage when unrelated %s changes during its worker read",
   async (change) => {
-    const started = createDeferred();
-    const released = createDeferred();
+    const gate = createEnteredGate();
     summaryLoader.mockImplementationOnce(async () => {
-      started.resolve();
-      await released.promise;
+      await gate.hold();
       return tokenBatch(1, 123);
     });
     const pending = runSessionsUsage(BASE_USAGE_RANGE);
-    await started.promise;
+    await gate.entered;
     if (change === "sharing") {
       bumpGatewayAccessRevision();
     } else {
       TEST_RUNTIME_CONFIG = { ...TEST_RUNTIME_CONFIG };
     }
-    released.resolve();
+    gate.release();
     const respond = await pending;
     expect(readResult(respond).totals.totalTokens).toBe(123);
   },
@@ -241,13 +240,11 @@ it.each(["client cancellation", "time budget"] as const)(
 );
 
 it("keeps the request admitted for restart readiness while a read past its time budget still runs", async () => {
-  const started = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const respond = vi.fn();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   summaryLoader.mockImplementationOnce(async () => {
-    started.resolve();
-    await release.promise;
+    await gate.hold();
     return tokenBatch(1);
   });
   try {
@@ -258,28 +255,26 @@ it("keeps the request admitted for restart readiness while a read past its time 
     const pending = lease.run(() =>
       runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, { respond }),
     );
-    await started.promise;
+    await gate.entered;
     await vi.advanceTimersByTimeAsync(15_000);
     await pending.finally(lease.release);
     expect(readResult(respond).partial?.reason).toBe("time-budget");
     expect(readGatewayMaintenanceWork().counts.rootRequests).toBe(1);
-    release.resolve();
+    gate.release();
     await waitForGatewayRootWorkIdle({});
     expect(readGatewayMaintenanceWork().counts.rootRequests).toBe(0);
   } finally {
-    release.resolve();
+    gate.release();
     vi.useRealTimers();
     resetGatewayWorkAdmission();
   }
 });
 
 it("does not hold restart readiness for background refresh work after a read that finished in budget", async () => {
-  const refreshStarted = createDeferred();
-  const refresh = createDeferred();
+  const refreshGate = createEnteredGate();
   summaryLoader.mockImplementationOnce(async () => {
     void trackAsyncWork(async () => {
-      refreshStarted.resolve();
-      await refresh.promise;
+      await refreshGate.hold();
     });
     return tokenBatch(1, 123);
   });
@@ -292,11 +287,11 @@ it("does not hold restart readiness for background refresh work after a read tha
     await lease
       .run(() => runSessionsUsageMethod("sessions.usage", BASE_USAGE_RANGE, { respond }))
       .finally(lease.release);
-    await refreshStarted.promise;
+    await refreshGate.entered;
     expect(readResult(respond).totals.totalTokens).toBe(123);
     expect(readGatewayMaintenanceWork().counts.rootRequests).toBe(0);
   } finally {
-    refresh.resolve();
+    refreshGate.release();
     resetGatewayWorkAdmission();
   }
 });
@@ -722,13 +717,11 @@ it.each(["available", "time budget"])(
         () => projection,
       );
       const reads = vi.spyOn(sessionSharingPreparation, "prepareSessionMutationFacts");
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       if (mode === "time budget") {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         reads.mockImplementationOnce(async () => {
-          started.resolve();
-          await release.promise;
+          await gate.hold();
           throw new sessionSharingPreparation.SessionMutationFactsUnavailableError();
         });
       }
@@ -744,7 +737,7 @@ it.each(["available", "time budget"])(
           { context },
         );
         if (mode === "time budget") {
-          await started.promise;
+          await gate.entered;
           await vi.advanceTimersByTimeAsync(15_000);
         }
         const result = readResult(await pending);
@@ -761,7 +754,7 @@ it.each(["available", "time budget"])(
         }
         expect(reads.mock.calls.map(([params]) => params.sessionKey)).toEqual([unavailableKey]);
       } finally {
-        release.resolve();
+        gate.release();
         vi.useRealTimers();
         reads.mockRestore();
         projection.dispose();
