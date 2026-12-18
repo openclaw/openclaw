@@ -371,7 +371,7 @@ export async function runCodexAppServerSideQuestion(
     let collector: CodexEphemeralTurn | undefined;
     const runAbortController = new AbortController();
     let nativeToolLifecycleProjector: CodexNativeToolLifecycleProjector | undefined;
-    const streamedOutputByItem = new Map<string, string>();
+    const streamedOutputItems = new Set<string>();
     let nativeToolRunWasAbortedBeforeCleanup: boolean | undefined;
     const nativePreToolUseFailures = createCodexNativePreToolUseFailureBuffer({
       agentId: sessionAgentId,
@@ -841,10 +841,7 @@ export async function runCodexAppServerSideQuestion(
                       ? readString(notificationParams, "delta")
                       : undefined;
                     if (itemId && delta) {
-                      streamedOutputByItem.set(
-                        itemId,
-                        `${streamedOutputByItem.get(itemId) ?? ""}${delta}`,
-                      );
+                      streamedOutputItems.add(itemId);
                     }
                   }
                   nativeToolLifecycleProjector?.handleNotification(notification);
@@ -972,7 +969,7 @@ export async function runCodexAppServerSideQuestion(
         turnId,
         {
           runAbortSignal: runAbortController.signal,
-          getStreamedOutput: (itemId) => streamedOutputByItem.get(itemId),
+          getStreamedOutput: (itemId) => (streamedOutputItems.has(itemId) ? "output" : undefined),
         },
       );
       for (const failure of nativePreToolUseFailures.pending) {
