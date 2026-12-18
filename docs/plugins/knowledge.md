@@ -54,7 +54,17 @@ structured vault that your agent reads, updates, and cites automatically:
 
 If you use Memory Core, open **Settings → Memory → Overview** and select
 **Switch to Knowledge**. This changes memory search for all agents and
-leaves your other memory settings alone. Knowledge doesn't support automatic
+leaves your other memory settings alone. Pressing **Switch** explicitly grants
+your signed-in administrator profile read-and-save access to each agent's existing
+private Knowledge. Imports and later chats use that same destination. This does
+not grant anyone else new access.
+
+If an agent already has project access, the guided switch stops without replacing
+that assignment. To keep the project setup, select Knowledge without importing,
+as shown below. To import existing memories instead, an administrator must
+explicitly select the agent-private destination for that person and agent first.
+See [Verified-person spaces](/plugins/knowledge/stores-and-access#verified-person-spaces).
+Knowledge doesn't support automatic
 recall from past private chats through **Remember across conversations**.
 
 The guided switch keeps Memory Core on if changes require a restart, or if
@@ -73,6 +83,7 @@ store, they can see memories copied into it.
 
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and any facts already imported stay in place.
+The access you granted by pressing **Switch** also stays in place.
 Retry the switch to pick up unfinished work. If the browser closes or loses
 its connection, check each agent under **Knowledge → Scribes**. Run **Learn
 from Memory** there to finish an import or include a historical `DREAMS.md` diary.

@@ -68,6 +68,7 @@ export default {
     open: "Open {scribe}",
     details: "Details",
     needsWrite: "Starting a scribe needs write access to this Gateway.",
+    importAdmin: "Importing existing memories needs admin access.",
     connectPluginFirst: "Connect the {plugin} plugin first.",
     runs: {
       failedOne: "Recent runs: {count} of {total} failed",
@@ -200,6 +201,8 @@ export default {
     sessionNotCreated: "Couldn’t confirm that the scribe’s session was created.",
     scheduleRequired: "An ongoing scribe needs a schedule.",
     importStore: "Check which Knowledge store {agent} uses, then try again.",
+    importProject:
+      "{agent} already has project access. Choose whether to keep that setup before importing existing memories.",
     importTools:
       "{agent} can’t read or save memories. Ask an admin to check this agent’s tools, then try again.",
     importIncomplete:

@@ -4,6 +4,7 @@ import type * as UI from "openclaw/plugin-sdk/control-ui";
 import { expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./control-ui.js";
 import type { MaintenanceStatus } from "./maintenance-contract.js";
+import type { PersonGrant } from "./person-grants-contract.js";
 import type { StoresSnapshot } from "./stores-contract.js";
 
 const answers: Record<string, unknown> = {
@@ -210,66 +211,138 @@ it.each([
   },
 );
 
-it("imports into every agent’s own session and refuses a partial upgrade", async () => {
-  const { host, registerAction } = mountView({});
-  const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
-  const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
-  const sends: unknown[] = [];
-  let queued = true;
-  const request = async (method: string, params: Record<string, unknown>) => {
-    if (method === "plugins.sessionAction") {
-      return {
-        ok: true,
-        result:
-          params.actionId === "stores_snapshot"
-            ? { agents: ["ember", "birch"].map((id) => ({ id, name: id, binding: `agent:${id}` })) }
-            : { missing: [] },
-      };
-    }
-    if (method === "sessions.list") {
-      return {
-        sessions: [
-          {
-            key: "agent:ember:dock:old",
-            displayName: "Scribe · Learn from Memory",
-            model: "old-model",
-          },
-        ],
-      };
-    }
-    if (method === "chat.send") {
-      sends.push(params);
-      return { runId: params.agentId };
-    }
-    if (method === "agent.wait") {
-      if (queued) {
-        queued = false;
-        return { status: "pending" };
+it.each(["missing", "private", "project", "stale-project", "conflict"])(
+  "imports with %s owner grants without replacing project access",
+  async (state) => {
+    const { host, registerAction } = mountView({});
+    const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
+    const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
+    const sends: unknown[] = [];
+    const changes: unknown[] = [];
+    const project = state === "project" || state === "stale-project";
+    const grants: PersonGrant[] =
+      state === "private" || project
+        ? ["ember", "birch"].map((agent) => ({
+            profileId: "person-p",
+            agent,
+            binding: state === "stale-project" ? "named:previous" : `agent:${agent}`,
+            space: state === "private" ? null : "orchid",
+            access: "read-write",
+          }))
+        : [];
+    let queued = true;
+    const request = async (method: string, params: Record<string, unknown>) => {
+      if (method === "users.self") {
+        return { profile: { id: "person-p" } };
       }
-      const state = params.runId === "ember" ? "done" : "needs attention";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+      if (method === "plugins.sessionAction") {
+        if (params.actionId === "person_grants") {
+          return {
+            ok: true,
+            result: { revision: String(grants.length).padStart(64, "0"), entries: [...grants] },
+          };
+        }
+        if (params.actionId === "person_grant") {
+          changes.push(params.payload);
+          if (state === "conflict") {
+            return { ok: true, result: { outcome: "conflict" } };
+          }
+          const payload = params.payload as {
+            profileId: string;
+            agent: string;
+            space: null;
+            access: "read-write";
+          };
+          const { profileId, agent, space, access } = payload;
+          grants.push({ profileId, agent, space, access, binding: `agent:${agent}` });
+          return { ok: true, result: { outcome: "applied" } };
+        }
+        return {
+          ok: true,
+          result:
+            params.actionId === "stores_snapshot"
+              ? {
+                  agents: ["ember", "birch"].map((id) => ({
+                    id,
+                    name: id,
+                    binding: `agent:${id}`,
+                  })),
+                }
+              : { missing: [] },
+        };
+      }
+      if (method === "sessions.list") {
+        return {
+          sessions: [
+            {
+              key: "agent:ember:dock:old",
+              displayName: "Scribe · Learn from Memory",
+              model: "old-model",
+            },
+          ],
+        };
+      }
+      if (method === "chat.send") {
+        sends.push(params);
+        return { runId: params.agentId };
+      }
+      if (method === "agent.wait") {
+        if (queued) {
+          queued = false;
+          return { status: "pending" };
+        }
+        const terminalState = params.runId === "ember" ? "done" : "needs attention";
+        return {
+          status: "ok",
+          terminalReply: { text: `Scribe status: ${terminalState} — Files checked.` },
+        };
+      }
+      throw new Error(method);
+    };
+    const target = Object.assign({}, host, {
+      request,
+      connection: { ...host.connection, canWrite: true, canAdmin: true },
+      agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
+      sessions: { ...host.sessions, create },
+    });
+    const run = action.run({
+      agentId: "ember",
+      sessionKey: "main",
+      host: target,
+      signal: host.signal,
+    });
+    if (project || state === "conflict") {
+      await expect(run).rejects.toThrow(
+        project ? /project access/ : /couldn’t finish copying memories/,
+      );
+      expect(sends).toEqual([]);
+      expect(create).not.toHaveBeenCalled();
+      expect(changes).toHaveLength(project ? 0 : 1);
+      return;
     }
-    throw new Error(method);
-  };
-  const target = Object.assign({}, host, {
-    request,
-    connection: { ...host.connection, canWrite: true },
-    agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
-    sessions: { ...host.sessions, create },
-  });
-  await expect(
-    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow("Birch Grove couldn’t finish copying memories");
-  expect(sends).toMatchObject(
-    ["ember", "birch"].map((agentId) => ({
-      agentId,
-      sessionKey: `agent:${agentId}:dock:new`,
-      toolBindings: {
-        knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
-      },
-    })),
-  );
-});
+    await expect(run).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+    expect(changes).toEqual(
+      state === "private"
+        ? []
+        : ["ember", "birch"].map((agent, i) => ({
+            expectedRevision: String(i).padStart(64, "0"),
+            profileId: "person-p",
+            agent,
+            space: null,
+            access: "read-write",
+          })),
+    );
+    expect(sends).toMatchObject(
+      ["ember", "birch"].map((agentId) => ({
+        agentId,
+        sessionKey: `agent:${agentId}:dock:new`,
+        toolBindings: {
+          knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
+        },
+      })),
+    );
+  },
+);
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {
   const finishedAt = "2026-12-04T03:30:00Z";

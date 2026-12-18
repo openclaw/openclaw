@@ -48,8 +48,8 @@ export default defineControlUiPlugin({
       placement: "memory",
       label: t("knowledge.scribes.catalog.memory.start"),
       async run({ host: actionHost }) {
-        if (!actionHost.connection.canWrite) {
-          throw new Error(t("knowledge.scribes.needsWrite"));
+        if (!actionHost.connection.canAdmin) {
+          throw new Error(t("knowledge.scribes.importAdmin"));
         }
         const actionBase = createFeatureClient<FullOutputContract>(browserContract, actionHost);
         await importAgentMemories(actionHost, actionBase);
