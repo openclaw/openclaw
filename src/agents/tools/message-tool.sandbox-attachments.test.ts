@@ -6,6 +6,7 @@ import type { ChannelOutboundContext } from "../../channels/plugins/outbound.typ
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveGatewayScopedTools } from "../../gateway/tool-resolution.js";
 import * as messageActionRunner from "../../infra/outbound/message-action-runner.js";
 import { STAGED_INPUT_GITIGNORE } from "../../media/staged-inputs.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
@@ -184,6 +185,22 @@ function registerAttachmentActions(delivered: Record<string, unknown>[]) {
 it.each([
   { name: "provider denies read", full: true, denied: true, registered: false, allowed: false },
   {
+    name: "Gateway provider denies read",
+    gateway: true,
+    full: true,
+    denied: true,
+    registered: false,
+    allowed: false,
+  },
+  {
+    name: "Gateway provider allows read",
+    gateway: true,
+    full: true,
+    denied: false,
+    registered: false,
+    allowed: true,
+  },
+  {
     name: "registered workspace, agent default",
     full: false,
     denied: false,
@@ -199,7 +216,7 @@ it.each([
   },
 ])(
   "checks assembled attachment authority: $name",
-  async ({ full, denied, registered, allowed }) => {
+  async ({ full, denied, registered, allowed, gateway }) => {
     await withTempDir("message-tool-assembled-", async (tempDir) => {
       const root = await fs.realpath(tempDir);
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
@@ -229,13 +246,25 @@ it.each([
         },
       };
       setRuntimeConfigSnapshot(config);
-      const tools = createOpenClawCodingTools({
-        config,
+      const options = {
         agentDir: path.join(root, "agent"),
         workspaceDir: workspace,
         modelProvider: "example",
-        sessionPermissionPolicy: full ? { mode: "full", root: workspace } : undefined,
-      });
+        sessionPermissionPolicy: full ? { mode: "full" as const, root: workspace } : undefined,
+      };
+      const tools = gateway
+        ? (
+            await resolveGatewayScopedTools({
+              ...options,
+              cfg: config,
+              surface: "loopback",
+              sessionKey: "agent:main:attachment",
+              senderIsOwner: true,
+              mediatedToolNames: ["read"],
+              disablePluginTools: true,
+            })
+          ).tools
+        : createOpenClawCodingTools({ ...options, config });
       expect(tools.some((candidate) => candidate.name === "read")).toBe(!denied);
       const message = tools.find((candidate) => candidate.name === "message");
       if (!message) {

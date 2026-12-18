@@ -144,9 +144,9 @@ export function messageActionRequesterMediaContext(input: MessageActionInput) {
   return {
     workspaceDir: sessionWorkspaceDir ?? input.workspaceDir,
     sessionWorkspaceDir,
-    workspaceOnly: input.fsPolicy?.workspaceOnly,
+    workspaceOnly: input.sandboxRoot ? input.fsPolicy?.workspaceOnly : undefined,
+    sessionFsPolicy: input.sandboxRoot ? undefined : input.fsPolicy,
     allowHostWorkspace: input.allowHostWorkspace,
-    readOnlyRoots: input.sandboxRoot ? undefined : input.fsPolicy?.readOnlyRoots,
     workspaceMediaAccess: input.workspaceMediaAccess,
     sessionKey: input.sessionKey,
     requesterSenderId: input.requesterSenderId,
