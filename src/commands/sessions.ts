@@ -475,7 +475,8 @@ export async function sessionsCommand(
     }
   });
   catalogs.clear();
-  const rows = new Array<ReturnType<typeof projectRow>>(sessionEntries.length);
+  const rows: ReturnType<typeof projectRow>[] = [];
+  rows.length = sessionEntries.length;
   await Promise.all(
     Array.from(groups, async ([request, batch]) => {
       const catalog = await request;
