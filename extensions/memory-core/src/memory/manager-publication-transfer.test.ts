@@ -575,12 +575,12 @@ describe("bounded memory publication transfer", () => {
     );
     await owner.replaceSource(
       input,
-      () => controller.signal.throwIfAborted(),
+      assertCurrent,
       async () => {
         input.verifiedFile = verifiedFile;
         return true;
       },
-      assertCurrent,
+      controller.signal,
     );
     expect(controller.signal.aborted).toBe(true);
     expectValues(

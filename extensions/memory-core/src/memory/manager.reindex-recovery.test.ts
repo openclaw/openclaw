@@ -72,6 +72,11 @@ type ReindexHarness = {
   indexFile: (entry: MemoryIndexWorkItem["entry"], source: "memory") => Promise<void>;
   sync: (params: { reason?: string; force?: boolean }) => Promise<void>;
   syncArchiveFiles: (params: SyncArchiveParams) => Promise<unknown>;
+  executeSourceSync: (params: {
+    shouldSyncMemory: boolean;
+    shouldSyncSessions: boolean;
+    needsFullReindex: boolean;
+  }) => Promise<void>;
   db: DatabaseSync;
   cache: { enabled: boolean; maxEntries?: number };
   database: MemoryIndexDatabase;
@@ -200,7 +205,9 @@ describe("memory manager reindex recovery", () => {
   it.each([
     "indexing",
     "publication admission",
+    "queued publication",
     "publication transaction",
+    "metadata admission",
     "shadow cleanup",
     "shadow open",
     "queued source read",
@@ -220,6 +227,9 @@ describe("memory manager reindex recovery", () => {
     const controller = new AbortController();
     const cancelled = new Error("Indexing cancelled");
     const admissions: string[] = [];
+    const queued = createDeferred<void>();
+    let reservation: Awaited<ReturnType<typeof reservePublishedWriter>> | undefined;
+    const metadata = vi.spyOn(MemoryIndexDatabase.prototype, "writeMetadata");
     const openShadow = MemoryIndexDatabase.openShadow.bind(MemoryIndexDatabase);
     const opens = vi.spyOn(MemoryIndexDatabase, "openShadow");
     const schemas = vi.spyOn(MemoryIndexDatabase.prototype, "admitSchema");
@@ -238,25 +248,44 @@ describe("memory manager reindex recovery", () => {
         return shadow;
       });
     }
-    if (phase === "publication admission" || phase === "publication transaction") {
+    if (phase === "metadata admission") {
+      const owner = memoryManager as unknown as ReindexHarness;
+      const syncSources = owner.executeSourceSync.bind(owner);
+      vi.spyOn(owner, "executeSourceSync").mockImplementationOnce(async (...args) => {
+        await syncSources(...args);
+        controller.abort(cancelled);
+      });
+    }
+    if (
+      phase === "publication admission" ||
+      phase === "queued publication" ||
+      phase === "publication transaction"
+    ) {
       let publishing = false;
       const database = (memoryManager as unknown as ReindexHarness).database;
       const publishShadow = database.publishShadow.bind(database);
-      vi.spyOn(database, "publishShadow").mockImplementationOnce((...args) => {
+      vi.spyOn(database, "publishShadow").mockImplementationOnce(async (...args) => {
+        if (phase === "queued publication") {
+          reservation = await reservePublishedWriter();
+        }
         publishing = true;
         if (phase === "publication admission") {
           controller.abort(cancelled);
         }
         return publishShadow(...args);
       });
-      if (phase === "publication transaction") {
+      if (phase === "publication transaction" || phase === "queued publication") {
         const open = sqliteRuntime.openOpenClawAgentSqliteWorkerStoreV2;
         vi.spyOn(sqliteRuntime, "openOpenClawAgentSqliteWorkerStoreV2").mockImplementation(
-          (options, authority, worker) =>
-            open(options, authority, {
+          async (options, authority, worker) => {
+            const store = await open(options, authority, {
               ...worker,
               assertAdmission(request) {
-                if (publishing && request.stage === "commit") {
+                if (
+                  phase === "publication transaction" &&
+                  publishing &&
+                  request.stage === "transaction"
+                ) {
                   controller.abort(cancelled);
                 }
                 return worker.assertAdmission?.(request) ?? request;
@@ -267,7 +296,19 @@ describe("memory manager reindex recovery", () => {
                   admissions.push(request.stage);
                 }
               },
-            }),
+            });
+            if (phase === "queued publication") {
+              const execute = store.execute.bind(store);
+              vi.spyOn(store, "execute").mockImplementation((...args) => {
+                const result = execute(...args);
+                if (publishing && args[0].type === "database.publish") {
+                  queued.resolve();
+                }
+                return result;
+              });
+            }
+            return store;
+          },
         );
       }
     }
@@ -329,6 +370,18 @@ describe("memory manager reindex recovery", () => {
         }
       },
     });
+    void sync.catch(() => undefined);
+    if (phase === "queued publication") {
+      try {
+        await Promise.race([queued.promise, sync]);
+        expect(reservation).toBeDefined();
+        expect(controller.signal.aborted).toBe(false);
+        controller.abort(cancelled);
+      } finally {
+        reservation?.release();
+        await reservation?.done;
+      }
+    }
     if (phase === "publication transaction") {
       await expect(sync).resolves.toBeUndefined();
       expect(controller.signal.aborted).toBe(true);
@@ -336,6 +389,12 @@ describe("memory manager reindex recovery", () => {
       expect(admissions).toContain("commit");
     } else {
       await expect(sync).rejects.toBe(cancelled);
+    }
+    if (phase === "queued publication") {
+      expect(admissions).not.toContain("transaction");
+    }
+    if (phase === "metadata admission") {
+      expect(metadata).not.toHaveBeenCalled();
     }
     if (phase === "shadow cleanup") {
       expect(opens).not.toHaveBeenCalled();

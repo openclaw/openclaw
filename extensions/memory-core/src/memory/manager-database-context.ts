@@ -155,12 +155,19 @@ export class MemoryIndexDatabase {
     }
   }
 
-  static async openShadow(filename: string, allowExtension: boolean): Promise<MemoryIndexDatabase> {
-    const store = await openSqliteWorkerStore<MemoryPublicationOperations>({
-      moduleUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.publication),
-      databasePath: filename,
-      input: { allowExtension },
-    });
+  static async openShadow(
+    filename: string,
+    allowExtension: boolean,
+    signal?: AbortSignal,
+  ): Promise<MemoryIndexDatabase> {
+    const store = await openSqliteWorkerStore<MemoryPublicationOperations>(
+      {
+        moduleUrl: resolveRuntimeWorkerUrl(memoryCpuProcessEntrypoints.publication),
+        databasePath: filename,
+        input: { allowExtension },
+      },
+      { signal },
+    );
     let db: DatabaseSync | undefined;
     try {
       const connection = await store.execute({ type: "connection.inspect", input: undefined });
@@ -598,17 +605,21 @@ export class MemoryIndexDatabase {
     mutation: MemoryEmbeddingCacheMutation,
     assertCurrent: () => void,
     prepare: () => boolean,
+    signal?: AbortSignal,
   ): Promise<boolean | undefined> {
     const publish = (scope: PublicationScope) =>
       publishMemoryEmbeddingCache({
         scope,
         mutation,
         prepare,
+        signal,
         publish: (run, preparePublication) => this.settlePublication(run, preparePublication),
       });
     return mutation.kind === "clear" ||
       memoryEmbeddingCacheFitsInline(mutation.header, mutation.entries)
-      ? publish({ execute: (command) => this.executePublication(command, assertCurrent) })
+      ? publish({
+          execute: (command, options) => this.executePublication(command, assertCurrent, options),
+        })
       : this.runPublication(publish, assertCurrent);
   }
 
@@ -616,17 +627,18 @@ export class MemoryIndexDatabase {
     replacement: MemorySourceIndexReplacement | MemorySourceIndexReplacement[],
     assertCurrent: () => void,
     prepare: () => Promise<boolean>,
-    assertPublished = assertCurrent,
+    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       publishMemorySource({
         replacement,
         state: () => this.publicationState(),
-        execute: (command) => this.executePublication(command, assertCurrent),
+        execute: (command, options) => this.executePublication(command, assertCurrent, options),
         run: (operation) => this.runPublication(operation, assertCurrent),
         publish: (run, preparePublication) => this.settlePublication(run, preparePublication),
         prepare,
-        assertPublished: this.isShadow ? assertPublished : undefined,
+        signal,
+        assertPublished: this.isShadow ? assertCurrent : undefined,
       }),
     );
   }
@@ -634,12 +646,14 @@ export class MemoryIndexDatabase {
   async deleteSource(
     input: Omit<MemoryPublicationOperations["source.delete"]["input"], "state">,
     assertCurrent: () => void,
+    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       this.settlePublication(() =>
         this.executePublication(
           { type: "source.delete", input: { ...input, state: this.publicationState() } },
           assertCurrent,
+          { signal },
         ),
       ),
     );
@@ -648,10 +662,13 @@ export class MemoryIndexDatabase {
   restoreFileProvenance(
     input: MemoryPublicationOperations["source.restoreFileProvenance"]["input"],
     assertCurrent: () => void,
+    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       this.settlePublication(() =>
-        this.executePublication({ type: "source.restoreFileProvenance", input }, assertCurrent),
+        this.executePublication({ type: "source.restoreFileProvenance", input }, assertCurrent, {
+          signal,
+        }),
       ),
     );
   }
@@ -659,10 +676,11 @@ export class MemoryIndexDatabase {
   refreshSourceState(
     input: MemoryPublicationOperations["source.refresh"]["input"],
     assertCurrent: () => void,
+    signal?: AbortSignal,
   ) {
     return this.withSourceMutation(() =>
       this.settlePublication(() =>
-        this.executePublication({ type: "source.refresh", input }, assertCurrent),
+        this.executePublication({ type: "source.refresh", input }, assertCurrent, { signal }),
       ),
     );
   }

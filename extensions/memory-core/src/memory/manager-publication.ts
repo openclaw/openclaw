@@ -136,45 +136,55 @@ async function publishMemorySourceOnce(params: {
   run: <T>(operation: (scope: PublicationScope) => Promise<T>) => Promise<T>;
   publish: PublicationRunner;
   prepare: () => Promise<boolean>;
+  signal?: AbortSignal;
   assertPublished: (() => void) | undefined;
 }) {
-  const { replacement, state, execute, run, publish, prepare, assertPublished } = params;
+  const { replacement, state, execute, run, publish, prepare, signal, assertPublished } = params;
   if (Array.isArray(replacement)) {
     return publish(() => {
       const sources = memoryPublicationGroup(replacement);
       if (!sources) {
         throw new Error("Memory publication group exceeds its bounded transfer");
       }
-      return execute({ type: "source.replace.group", input: { sources, state: state() } });
+      return execute(
+        { type: "source.replace.group", input: { sources, state: state() } },
+        { signal },
+      );
     }, prepare);
   }
   const inline = memoryPublicationInline(replacement);
   if (inline) {
     return publish(
       () =>
-        execute({
-          type: "source.replace.inline",
-          input: {
-            header: memoryPublicationHeader(replacement),
-            fragments: inline.fragments,
-            state: state(),
+        execute(
+          {
+            type: "source.replace.inline",
+            input: {
+              header: memoryPublicationHeader(replacement),
+              fragments: inline.fragments,
+              state: state(),
+            },
           },
-        }),
+          { signal },
+        ),
       prepare,
     );
   }
   return run(async (scope) => {
     const header = memoryPublicationHeader(replacement);
-    await scope.execute({ type: "stage.start", input: { header } });
+    await scope.execute({ type: "stage.start", input: { header } }, { signal });
     for (const fragments of memoryPublicationBatches(replacement)) {
-      await scope.execute({ type: "stage.append", input: { fragments } });
+      await scope.execute({ type: "stage.append", input: { fragments } }, { signal });
     }
     const result = await publish(
       () =>
-        scope.execute({
-          type: "source.replace",
-          input: { state: state(), verifiedFile: replacement.verifiedFile },
-        }),
+        scope.execute(
+          {
+            type: "source.replace",
+            input: { state: state(), verifiedFile: replacement.verifiedFile },
+          },
+          { signal },
+        ),
       prepare,
     );
     assertPublished?.();
@@ -189,39 +199,43 @@ export async function publishMemoryEmbeddingCache(params: {
   scope: PublicationScope;
   mutation: MemoryEmbeddingCacheMutation;
   prepare: () => boolean;
+  signal?: AbortSignal;
   publish: PublicationRunner;
 }): Promise<boolean | undefined> {
-  const { scope, mutation, prepare, publish } = params;
+  const { scope, mutation, prepare, signal, publish } = params;
   const preparePublication = async () => prepare();
   if (mutation.kind === "clear") {
     return await publish(
       () =>
-        scope.execute({
-          type: "cache.clear",
-          input: { identities: mutation.identities },
-        }),
+        scope.execute(
+          { type: "cache.clear", input: { identities: mutation.identities } },
+          { signal },
+        ),
       preparePublication,
     );
   }
   if (memoryEmbeddingCacheFitsInline(mutation.header, mutation.entries)) {
     return await publish(
       () =>
-        scope.execute({
-          type: "cache.write.inline",
-          input: { header: mutation.header, entries: mutation.entries },
-        }),
+        scope.execute(
+          {
+            type: "cache.write.inline",
+            input: { header: mutation.header, entries: mutation.entries },
+          },
+          { signal },
+        ),
       preparePublication,
     );
   }
-  await scope.execute({
-    type: "cache.stage.start",
-    input: { header: mutation.header },
-  });
+  await scope.execute(
+    { type: "cache.stage.start", input: { header: mutation.header } },
+    { signal },
+  );
   for (const fragments of memoryEmbeddingCacheBatches(mutation.entries)) {
-    await scope.execute({ type: "stage.append", input: { fragments } });
+    await scope.execute({ type: "stage.append", input: { fragments } }, { signal });
   }
   const current = await publish(
-    () => scope.execute({ type: "cache.write", input: undefined }),
+    () => scope.execute({ type: "cache.write", input: undefined }, { signal }),
     preparePublication,
   );
   if (current === undefined) {
