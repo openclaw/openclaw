@@ -1,4 +1,3 @@
-import type { SessionsCompanionStateResult } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { isNativeMobileHost } from "../../app/native-web-chrome.ts";
@@ -7,7 +6,6 @@ import { t } from "../../i18n/index.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { canCallGatewayMethod, canPresentGatewayMethod } from "../../lib/gateway-methods.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
@@ -477,7 +475,6 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     }
   }
 
-  protected sessionCompanionHydrationKey = "";
   protected sessionCompanionFocusGeneration = 0;
   private sessionCompanionPresented = false;
   readonly companionIntents: {
@@ -660,15 +657,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   protected presentSidebarLayout(savedLayout: SidebarLayout): SidebarLayout {
-    const layout =
-      !savedLayout.columns[0]?.panels.some((panel) => panel.slot === "companion") ||
-      canPresentGatewayMethod(
-        this.context.gateway.snapshot,
-        "sessions.companion.state",
-        "operator.read",
-      )
-        ? savedLayout
-        : closeSlot(savedLayout, "companion");
+    const layout = savedLayout.columns[0]?.panels.some((panel) => panel.slot === "companion")
+      ? closeSlot(savedLayout, "companion")
+      : savedLayout;
     const mobile = this.mobileHost(layout);
     if (mobile) {
       return presentMobileSidebarLayout(layout, mobile);
@@ -839,36 +830,4 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     );
     return true;
   };
-
-  protected hydrateSessionCompanion(sessionKey: string): void {
-    const state = this.state;
-    if (
-      !state?.connected ||
-      !state.client ||
-      !sessionKey ||
-      parseCatalogSessionKey(sessionKey) ||
-      !canCallGatewayMethod(
-        this.context.gateway.snapshot,
-        "sessions.companion.state",
-        "operator.read",
-      )
-    ) {
-      return;
-    }
-    const agentId = resolveChatAgentId(state);
-    const hydrationKey = `${this.connectionGeneration}\0${agentId}\0${sessionKey}`;
-    if (this.sessionCompanionHydrationKey === hydrationKey) {
-      return;
-    }
-    this.sessionCompanionHydrationKey = hydrationKey;
-    void this.sessionCompanionThreads.hydrate(
-      sessionKey,
-      (key) =>
-        state.client!.request<SessionsCompanionStateResult>("sessions.companion.state", {
-          sessionKey: key,
-          ...(agentId ? { agentId } : {}),
-        }),
-      agentId,
-    );
-  }
 }
