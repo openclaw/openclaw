@@ -5,6 +5,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { decodeTestObservations } from "../lib/ci-test-observations.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -14,18 +15,14 @@ const { values } = parseArgs({
     scenario: { type: "string" },
   },
 });
-assert.ok(!(values.input && values.scenario), "Choose input or scenario");
+assert.ok(values.input === undefined || values.input.length > 0, "Input path must not be empty");
+assert.ok(values.input === undefined || values.scenario === undefined, "Choose input or scenario");
 assert.ok(
   values.scenario === undefined ||
     ["shared", "prefix", "mixed", "mixed-long", "small"].includes(values.scenario),
   "Unknown encoding scenario",
 );
-const {
-  collectTestObservations,
-  compactTestObservations,
-  decodeTestObservations,
-  maxDependencyEdges,
-} = await import(
+const { collectTestObservations, compactTestObservations, maxDependencyEdges } = await import(
   values.collector
     ? pathToFileURL(path.resolve(values.collector)).href
     : new URL("../lib/ci-test-observations.mjs", import.meta.url).href
@@ -254,10 +251,10 @@ function measure(phase) {
   return {
     phase,
     iterations,
-    collectionMs: collected - started,
+    ...(collection ? { collectionMs: collected - started } : {}),
     encodingMs: (finished - collected) / iterations,
     encodingCpuMs: (cpu.user + cpu.system) / 1000 / iterations,
-    collectionAndEncodingMs: (finished - started) / iterations,
+    ...(collection ? { collectionAndEncodingMs: finished - started } : {}),
     edges,
     bytes: Buffer.byteLength(serialized),
     sha256: createHash("sha256").update(serialized).digest("hex"),
