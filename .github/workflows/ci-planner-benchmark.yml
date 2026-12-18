@@ -1116,6 +1116,10 @@ jobs:
           test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
           /usr/bin/time --version
 
+      - name: Disable disposable runner swap
+        timeout-minutes: 1
+        run: sudo swapoff --all
+
       - name: Install from frozen lockfile
         timeout-minutes: 15
         run: |
