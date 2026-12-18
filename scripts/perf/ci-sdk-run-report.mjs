@@ -130,6 +130,20 @@ function validateBudget(entry, id) {
   );
   const initial = original.before;
   const cap = String(SDK_MEMORY_BYTES);
+  for (const snapshot of [initial, applied, restored]) {
+    for (const [property, kernel] of [
+      ["MemoryMax", "memory.max"],
+      ["MemorySwapMax", "memory.swap.max"],
+    ]) {
+      const value = snapshot.properties[property];
+      requireFact(
+        typeof value === "string" &&
+          /^(?:infinity|\d+)$/u.test(value) &&
+          snapshot.kernel?.[kernel] === (value === "infinity" ? "max" : value),
+        `Missing or inconsistent SDK budget limits in ${id}`,
+      );
+    }
+  }
   for (const [property, kernel, value] of [
     ["MemoryMax", "memory.max", cap],
     ["MemorySwapMax", "memory.swap.max", "0"],
@@ -150,6 +164,10 @@ function validateBudget(entry, id) {
   requireFact(
     w.cgroups?.scope === "observed-hierarchy-not-summed",
     `Missing SDK cgroup hierarchy in ${id}`,
+  );
+  requireFact(
+    w.memorySwapMax?.before === "0" && w.memorySwapMax.after === "0",
+    `Swap was not disabled throughout the SDK window in ${id}`,
   );
   for (const snapshot of [w.cgroups.before, w.cgroups.after]) {
     requireFact(

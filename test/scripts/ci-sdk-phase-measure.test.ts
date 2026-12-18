@@ -29,6 +29,15 @@ it("keeps large stdout receipts intact when stderr arrives between pipe chunks",
   expect(JSON.parse(writes[1]!.toString()).stdout).toBe("λ".repeat(80_000));
 });
 
+it("separates unterminated records from the two pipes at EOF", () => {
+  const writes: Buffer[] = [];
+  const capture = createSdkLogCapture((chunk) => writes.push(chunk));
+  capture.push("stdout", Buffer.from("stdout tail"));
+  capture.push("stderr", Buffer.from("stderr tail"));
+  capture.finish();
+  expect(Buffer.concat(writes).toString()).toBe("stdout tail\nstderr tail");
+});
+
 it.skipIf(process.platform === "win32")(
   "retains partial timeout evidence and native restore exits",
   () => {

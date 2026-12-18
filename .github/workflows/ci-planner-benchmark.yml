@@ -556,6 +556,8 @@ jobs:
 
       - name: Restore SDK runner memory settings
         if: always() && steps.sdk_budget.outcome != 'skipped'
+        env:
+          SDK_BUDGET_PREPARED: ${{ steps.sdk_budget.outcome == 'success' }}
         run: |
           if [[ -f ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE/budget.txt" || '${{ steps.sdk_budget.outcome }}' == success ]]; then
             node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-budget release "$SDK_SAMPLE"

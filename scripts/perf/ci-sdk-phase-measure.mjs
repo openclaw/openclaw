@@ -104,9 +104,15 @@ export function createSdkLogCapture(write) {
       pending.set(stream, state);
     },
     finish() {
+      let wroteTail = false;
       for (const state of pending.values()) {
         if (state.bytes > 0) {
+          // EOF has no shared stream order; keep distinct partial lines distinct.
+          if (wroteTail) {
+            write(Buffer.from("\n"));
+          }
           write(Buffer.concat(state.parts, state.bytes));
+          wroteTail = true;
         }
       }
       pending.clear();

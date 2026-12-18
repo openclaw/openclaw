@@ -14,7 +14,7 @@ const SDK_RUNNER_UNIT = "hosted-compute-agent.service";
 export const SDK_RUNNER_GROUP = `/system.slice/${SDK_RUNNER_UNIT}`;
 /** @typedef {{pid:number,ppid:number,startTicks:string,comm:string,rssBytes:number,cacheOperation?:"restore"|"save",cgroup?:string}} ProcessRow */
 /** @typedef {{pid:number,startTicks:string,exe:string}} RunnerRoot */
-/** @typedef {{rows:ProcessRow[],rootExe:string,bootId:string,hostCpu:Record<string,number>,cgroups:unknown}} WindowObservation */
+/** @typedef {{rows:ProcessRow[],rootExe:string,bootId:string,hostCpu:Record<string,number>,cgroups:unknown,swapMax?:string}} WindowObservation */
 /** @typedef {{operation:"restore"|"save",pid:number,startTicks:string,firstSeenAt:string,lastSeenAt:string,cgroup?:string}} CacheObservation */
 const CPU_FIELDS = ["user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal"];
 
@@ -156,13 +156,13 @@ export function sdkBudgetRoot(rows, pid, readExe, readGroup) {
   return root;
 }
 
-/** @param {Record<string,string>} original @param {Record<string,string>} current */
-export function sdkBudgetRestoreProperties(original, current) {
+/** @param {Record<string,string>} original @param {Record<string,string>} current @param {boolean} [prepared] */
+export function sdkBudgetRestoreProperties(original, current, prepared = false) {
   const applied = { MemoryMax: String(SDK_MEMORY_BYTES), MemorySwapMax: "0" };
   for (const key of Object.keys(applied)) {
     if (
       !/^(?:infinity|\d+)$/u.test(original[key] ?? "") ||
-      (current[key] !== original[key] && current[key] !== applied[key])
+      (current[key] !== applied[key] && (prepared || current[key] !== original[key]))
     ) {
       throw new Error("SDK budget settings changed outside this task");
     }
@@ -270,7 +270,6 @@ export async function runSdkBudget(args) {
       job: process.env.GITHUB_JOB,
       before,
     };
-    fs.writeFileSync(receiptPath, JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
   } else {
     const stat = fs.lstatSync(receiptPath);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 16 * 1024) {
@@ -294,13 +293,37 @@ export async function runSdkBudget(args) {
   const values =
     command === "prepare"
       ? { MemoryMax: String(SDK_MEMORY_BYTES), MemorySwapMax: "0" }
-      : sdkBudgetRestoreProperties(receipt.before.properties, before.properties);
+      : sdkBudgetRestoreProperties(
+          receipt.before.properties,
+          before.properties,
+          process.env.SDK_BUDGET_PREPARED === "true",
+        );
   const admitted = context();
   if (!sameRoot(admitted) || admitted.kernel["cpu.max"] !== before.kernel["cpu.max"]) {
     throw new Error("SDK budget Worker changed before effect");
   }
   if (command === "release") {
-    sdkBudgetRestoreProperties(receipt.before.properties, admitted.properties);
+    if (
+      process.env.SDK_BUDGET_PREPARED === "true" &&
+      !fs.existsSync(path.join(directory, "budget-applied.txt"))
+    ) {
+      throw new Error("Successful SDK budget setup has no applied receipt");
+    }
+    sdkBudgetRestoreProperties(
+      receipt.before.properties,
+      admitted.properties,
+      process.env.SDK_BUDGET_PREPARED === "true",
+    );
+  } else if (
+    admitted.properties.MemoryMax !== before.properties.MemoryMax ||
+    admitted.properties.MemorySwapMax !== before.properties.MemorySwapMax ||
+    Number(admitted.kernel["memory.current"]) >= SDK_MEMORY_BYTES ||
+    admitted.kernel["memory.swap.current"] !== "0"
+  ) {
+    throw new Error("SDK budget memory settings or usage changed before effect");
+  }
+  if (command === "prepare") {
+    fs.writeFileSync(receiptPath, JSON.stringify(receipt) + "\n", { flag: "wx", mode: 0o600 });
   }
   execFileSync(
     "sudo",
@@ -599,6 +622,7 @@ export async function monitorSdkWindow(options) {
         before: first?.cgroups,
         after: latest?.cgroups,
       },
+      memorySwapMax: { before: first?.swapMax, after: latest?.swapMax },
       image,
       errors,
     };
@@ -795,6 +819,7 @@ export async function runSdkWindow(args) {
         {},
         { includeMemoryDetails: true, requireFullHierarchy: true },
       ),
+      swapMax: fs.readFileSync(`/sys/fs/cgroup${SDK_RUNNER_GROUP}/memory.swap.max`, "utf8").trim(),
     };
   };
   return monitorSdkWindow({

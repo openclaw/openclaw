@@ -61,6 +61,7 @@ function fixture() {
             steal: 0,
           },
           cgroups: null,
+          swapMax: "0",
           rows: [
             {
               pid: 100,
@@ -146,6 +147,8 @@ test("budget restoration preserves foreign changes and accepts partial applicati
     () => sdkBudgetRestoreProperties({ ...original, MemoryMax: "bad" }, applied),
     /outside this task/,
   );
+  assert.throws(() => sdkBudgetRestoreProperties(original, original, true), /outside this task/);
+  assert.deepEqual(sdkBudgetRestoreProperties(original, applied, true), original);
 });
 
 test("cache observation accepts only the pinned action entrypoints", () => {

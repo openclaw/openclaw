@@ -64,6 +64,7 @@ function fixture(variant = "baseline") {
         errors: [] as string[],
         timedOut: false,
         monitorCpuSeconds: 0.025,
+        memorySwapMax: { before: "0", after: "0" },
         image: { os: "ubuntu24", version: "20261215.1" },
         sample: `sdk-${cohort}-${stripe}`,
         sourceSha: identity.workloadSha,
@@ -603,13 +604,32 @@ test("requires enforced, restored budgets without OOMs or escaped cache clients"
   const { entries, identity } = fixture();
   const entry = requiredEntry(entries, 0);
   entry.budget.applied.properties.MemorySwapMax = "infinity";
-  assert.throws(() => summarizeSdkRun(entries, identity), /not enforced and restored/);
+  assert.throws(
+    () => summarizeSdkRun(entries, identity),
+    /Missing or inconsistent SDK budget limits/,
+  );
   entry.budget.applied.properties.MemorySwapMax = "0";
   entry.window.cgroups.after[0]!.counters["memory.events"] = "oom 1\noom_kill 0\n";
   assert.throws(() => summarizeSdkRun(entries, identity), /budget mismatch or OOM/);
   entry.window.cgroups.after[0]!.counters["memory.events"] = "oom 0\noom_kill 0\n";
   entry.window.cacheProcesses[0]!.cgroup = "0::/other";
   assert.throws(() => summarizeSdkRun(entries, identity), /escaped SDK budget/);
+});
+
+test("rejects missing original limits and swap enabled inside the window", () => {
+  const { entries, identity } = fixture();
+  const entry = requiredEntry(entries, 0);
+  entry.window.memorySwapMax.after = "max";
+  assert.throws(() => summarizeSdkRun(entries, identity), /Swap was not disabled/);
+  entry.window.memorySwapMax.after = "0";
+  Reflect.deleteProperty(entry.budget.original.before.properties, "MemoryMax");
+  Reflect.deleteProperty(entry.budget.original.before.kernel, "memory.max");
+  Reflect.deleteProperty(entry.budget.restored.properties, "MemoryMax");
+  Reflect.deleteProperty(entry.budget.restored.kernel, "memory.max");
+  assert.throws(
+    () => summarizeSdkRun(entries, identity),
+    /Missing or inconsistent SDK budget limits/,
+  );
 });
 
 test("retains decreasing iowait without rejecting valid active CPU accounting", () => {
