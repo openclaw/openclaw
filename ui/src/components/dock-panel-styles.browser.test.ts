@@ -1,7 +1,11 @@
-import { afterEach, expect, it } from "vitest";
+import { flush } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { loadDragPreview } from "../app/drag-preview.ts";
 import { shellContentStyle } from "../app/shell-content-style.ts";
 import { setShellSidebarWidth } from "../lib/right-dock-width.ts";
+import { createDockLayout } from "./dock-layout.ts";
+import { assistantPanelLayout, browserPanelLayout } from "./dock-panel-layout.ts";
 import { nativeDockPanelCss as dockStyles } from "./dock-panel-styles.ts";
 import assistantStyles from "../styles/assistant-panel.css?inline";
 import layoutStyles from "../styles/layout.css?inline";
@@ -9,6 +13,60 @@ import browserStyles from "./browser/browser-panel.css?inline";
 import desktopStyles from "./desktop/desktop-panel.css?inline";
 
 afterEach(() => document.body.replaceChildren());
+
+it("keeps Home and the browser side by side while dragging either divider", async () => {
+  await page.viewport(1600, 900);
+  await loadDragPreview();
+  const content = document.createElement("main");
+  content.className = "content";
+  const shell = document.createElement("div");
+  shell.className = "shell";
+  shell.innerHTML = `<style>
+    .shell {
+      --shell-dock-reserve-right: calc(
+        var(--oc-terminal-reserve-right, 0px) + var(--oc-browser-reserve-right, 0px) +
+          var(--oc-link-reader-reserve-right, 0px) + var(--oc-assistant-reserve-right, 0px)
+      );
+    }
+    .content { margin-right: var(--shell-dock-reserve-right); }
+  </style>`;
+  shell.append(content);
+  document.body.append(shell);
+  const sidebar = { width: 400, minWidth: 360, maxWidth: 480, persist: vi.fn() };
+  const common = { notify: () => {}, isAvailable: () => true };
+  const home = createDockLayout({
+    ...common,
+    layout: assistantPanelLayout,
+    reservationPrefix: "assistant",
+    rightSidebar: () => sidebar,
+  });
+  const browser = createDockLayout({
+    ...common,
+    layout: browserPanelLayout,
+    reservationPrefix: "browser",
+  });
+  try {
+    home.setDock("bottom", false);
+    home.setOpen(true, false);
+    browser.setOpen(true, false);
+    home.resize(new CustomEvent("resize", { detail: { splitRatio: 0 } }));
+    flush();
+    expect(getComputedStyle(content).marginRight).toBe("1040px");
+    home.finishResize();
+    flush();
+    expect(getComputedStyle(content).marginRight).toBe("1040px");
+    expect(sidebar.persist).toHaveBeenCalledOnce();
+    browser.resize(new CustomEvent("resize", { detail: { splitRatio: 1 } }));
+    flush();
+    expect(getComputedStyle(content).marginRight).toBe("860px");
+    browser.finishResize();
+    flush();
+    expect(getComputedStyle(content).marginRight).toBe("860px");
+  } finally {
+    browser.dispose();
+    home.dispose();
+  }
+});
 
 function applyContentStyle(
   content: HTMLElement,

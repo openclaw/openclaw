@@ -567,6 +567,99 @@ git update-index --add --cacheinfo 100644,${missing},cold.txt
     }),
 );
 
+it.skipIf(process.platform === "win32")(
+  "bounds zero-context show patches for one full object ID in shared blobless clones",
+  () =>
+    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+      const { base, linked, invoke } = await reader();
+      const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      const patch = ["show", "--format=", "-U0", tip];
+      const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
+        const trace = path.join(root, `show-${name}.trace`);
+        const result = await invoke(args, cwd, {
+          GIT_TRACE2_EVENT: trace,
+          GIT_NO_LAZY_FETCH: offline ? "1" : undefined,
+        });
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toBe(git(cwd, args));
+        const commands = (await fs.readFile(trace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+          .filter(({ event }) => event === "start")
+          .map(({ argv }) => argv ?? []);
+        const show = commands.find((argv) => argv.includes("show"));
+        expect(show).toBeDefined();
+        return {
+          settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
+          probes: commands.filter((argv) => argv.includes("--get-regexp")).length,
+        };
+      };
+      const bounded = {
+        settings: ["core.packedGitLimit=256m", "core.packedGitWindowSize=32m"],
+        probes: 1,
+      };
+      expect(await traceShow("missing", patch)).toEqual(bounded);
+      expect(await traceShow("present", ["show", "--unified=0", "--format=", tip])).toEqual(
+        bounded,
+      );
+      expect(await traceShow("offline", patch, linked, true)).toEqual(bounded);
+      const native = { settings: [], probes: 0 };
+      expect(await traceShow("content", ["show", "--no-color", `${tip}:${file}`])).toEqual(native);
+      expect(await traceShow("offline-path", ["show", `HEAD:${file}`], linked, true)).toEqual(
+        native,
+      );
+      expect(await traceShow("value", ["show", "--line-prefix", "-U0", tip])).toEqual(native);
+      expect(await traceShow("names", ["show", "-U0", "--name-only", tip])).toEqual(native);
+      git(base, ["config", "core.packedGitLimit", "96m"]);
+      expect((await traceShow("local", patch)).settings).toEqual(["core.packedGitWindowSize=32m"]);
+      expect((await traceShow("ordinary", patch, origin)).settings).toEqual([]);
+      expect(await traceShow("path", ["show", `${tip}:${file}`])).toEqual({
+        settings: [],
+        probes: 0,
+      });
+      expect(
+        await traceShow("metadata", ["show", "-p", "-s", "--date=short", "--format=%H", tip]),
+      ).toEqual({
+        settings: [],
+        probes: 0,
+      });
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "bounds pack mappings during missing revision negotiation and respects explicit settings",
+  () =>
+    withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+      const target = git(origin, ["rev-parse", "refs/heads/main"]).trim();
+      for (const configured of [false, true]) {
+        const { base, linked, invoke } = await reader();
+        if (configured) {
+          git(base, ["config", "core.packedGitLimit", "96m"]);
+        }
+        const trace = path.join(root, `negotiate-${configured}.trace`);
+        const result = await invoke(["show", `${target}:${file}`], linked, {
+          GIT_TRACE2_EVENT: trace,
+        });
+        expect(result.code, result.stderr).toBe(0);
+        expect(result.stdout).toBe("new tip\n");
+        const commands = (await fs.readFile(trace, "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
+          .filter(({ event }) => event === "start")
+          .map(({ argv }) => argv ?? []);
+        const show = commands.find((argv) => argv.includes("show"));
+        expect(show?.filter((arg) => arg.startsWith("core.packedGit"))).toEqual([]);
+        const fetch = commands.find((argv) =>
+          argv.includes("fetch.negotiationAlgorithm=consecutive"),
+        );
+        expect(fetch).toContain("core.packedGitWindowSize=32m");
+        expect(fetch?.includes("core.packedGitLimit=256m")).toBe(!configured);
+      }
+    }),
+);
+
 it.skipIf(process.platform === "win32").each([
   { verb: "switch", order: "legacy origin last" },
   { verb: "checkout", order: "legacy origin last" },

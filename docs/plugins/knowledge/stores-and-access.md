@@ -322,6 +322,39 @@ If Knowledge reports that the vault root identity changed, pause retries and
 ask the store owner to review recovery. An accepted write belongs to the
 original vault directory; repeating the request cannot move it to another one.
 
+### Recover an interrupted edit after a device number change
+
+If a remount changed the device number, the store owner can review **one accepted
+edit** that has not started installing files. First stop all writers, including
+the Gateway, and verify a backup of the store and its registry. Independently
+confirm the original filesystem, subvolume and directory. Matching inode numbers
+alone cannot establish continuity. Never use this procedure to move a write to a
+copy or restore.
+
+This command supports a registered store at `knowledge/stores/<vaultId>` and an
+edit that changes only one existing record and `vault.json`. All cited files
+must still match. For inline sources that add files, batches, stores in other
+locations or partially installed edits, preserve the write for separate review.
+
+From a matching source checkout, select the Gateway's state directory and run
+the command as the store owner. It takes the Gateway's offline lock and opens
+only the named vault under that state directory. Use the original request,
+scope and saved and current `device:inode` pairs. The first run only checks
+the journal, checkpoint and files and prints the plan's SHA-256 digest.
+
+```sh
+OPENCLAW_STATE_DIR="$state_dir" node --import tsx scripts/knowledge-recover-device.ts \
+  --vault "$vault_id" --scope "$scope" --request "$request_id" \
+  --from "$saved_identity" --to "$current_identity"
+```
+
+Compare the digest with the accepted plan in the backup. Repeat with
+`--apply "$verified_sha256"` only after they match. This updates the pending
+plan's root identity and leaves the edit unpublished. Restart the Gateway,
+resume the **same request** in the original scope with `knowledge_resume`,
+then verify its receipt and look up the record. If a check fails, preserve the
+store and investigate before proceeding.
+
 ## Limits
 
 | Limit                                       | Value                                      |
