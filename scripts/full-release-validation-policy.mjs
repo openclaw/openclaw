@@ -3217,7 +3217,7 @@ export function qualificationChildDispatchInputs(
     return releaseChildDispatchInputs(workflowSource, args);
   } else if (role === "productPerformance") {
     add("target_ref", target);
-    add("mode", "qa-lab");
+    add("lane", "runtime");
     add("profile", "release");
     add("repeat", 3);
     add("deep_profile", false);

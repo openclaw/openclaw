@@ -275,12 +275,8 @@ run_qa() {
   local lane="$1" target="$2" harness="$3" output="$4" profile="$5" repeat="$6" gate="$7" model="$8"
   local entry="$harness/extensions/qa-lab/src/performance-cli.mts"
   local args=(--target-root "$target" --output-dir "$output" --repeat "$repeat" --model "$model")
-  if [[ "$lane" == source ]]; then
-    entry="$harness/extensions/qa-lab/src/performance-source-cli.mts"
-  else
-    args+=(--profile "$profile" --lane "$lane")
-    [[ "$gate" != true ]] || args+=(--gate)
-  fi
+  args+=(--profile "$profile" --lane "$lane")
+  [[ "$gate" != true ]] || args+=(--gate)
   export OPENCLAW_PERFORMANCE_TRANSPORT_JSON
   OPENCLAW_PERFORMANCE_TRANSPORT_JSON="$(candidate_transport "/opt/node-v${NODE_VERSION}/bin/node")"
   mkdir -p "$output"

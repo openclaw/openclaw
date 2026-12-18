@@ -374,8 +374,8 @@ const repositoryScriptEntries = [
   "scripts/check-plugin-sdk-exports.mts!",
   // Declaration preparation and boundary checks launch this compiler worker by path.
   "scripts/compile-extension-boundary.mts!",
-  // openclaw-performance.yml invokes the paired benchmark CLI by path.
-  "scripts/vitest-pair-benchmark.mts!",
+  "scripts/lib/qa-performance-tooling.mts!",
+  "scripts/lib/qa-performance-gateway.ts!",
   // Cloudflare deployment template: wrangler bundles the Worker from this entry.
   "scripts/cloudflare/src/index.ts!",
   // Invoked by the documented Gateway and macOS Computer Use live-proof commands.
@@ -1837,7 +1837,6 @@ const config = {
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
       "src/performance-cli.mts!",
-      "src/performance-source-cli.mts!",
       "src/performance-observer.mjs!",
       "src/performance-profiler.mjs!",
       // The private QA Gateway package profile builds this entry by path.

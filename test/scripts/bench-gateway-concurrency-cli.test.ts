@@ -2,12 +2,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import type { testing } from "../../scripts/bench-gateway-concurrency.js";
 import {
   inspectManagedProcessGroup,
   terminateManagedChild,
   waitForManagedProcessGroupExit,
 } from "../../scripts/lib/managed-child-process.mts";
+import type { testing } from "../../scripts/lib/qa-performance-gateway.js";
 import { getFileLockProcessStartTime } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -56,7 +56,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { getFileLockProcessStartTime } from ${JSON.stringify(new URL("../../src/shared/pid-alive.ts", import.meta.url).href)};
 const spawn = childProcess.spawn;
 childProcess.spawn = (command, args, options) => {
-  const role = args[0] === "scripts/e2e/mock-openai-server.mjs" ? "mock" : args.includes(${JSON.stringify(entry)}) ? "gateway" : null;
+  const role = args[0] === "scripts/e2e/mock-openai-server.mjs" ? "mock" : args.includes(${JSON.stringify(entry)}) && !args.includes("--eval") ? "gateway" : null;
   if (role === "gateway" && ${scenario === "workload" && !profile}) {
     options.env.OPENCLAW_BENCH_TEST_COLLISION = "1";
   }
@@ -78,7 +78,10 @@ syncBuiltinESMExports();\n`,
       [
         "--import",
         preload,
-        "scripts/bench-gateway-concurrency.ts",
+        "extensions/qa-lab/src/performance-cli.mts",
+        "--lane",
+        "gateway-concurrency",
+        "--",
         "--entry",
         entry,
         ..."--concurrency 1 --warmup 0 --cadence-ms 10 --timeout-ms 5000 --json".split(" "),
@@ -104,7 +107,7 @@ syncBuiltinESMExports();\n`,
           .map((line) => JSON.parse(line) as OwnedChild)
       : [];
     expect([result.error, result.status], result.stderr).toEqual([undefined, 1]);
-    expect(result.stderr.trim().split("\n").at(-1)).toBe(
+    expect(result.stderr.trim().split("\n").at(-1), result.stderr).toBe(
       "[bench-gateway-concurrency] FAILED (exit 1)",
     );
     expect(result.stderr).toContain(failureMessages[scenario]);

@@ -300,13 +300,15 @@ gh run list --workflow full-release-validation.yml --event workflow_dispatch \
 `OpenClaw Performance` is the product/runtime performance workflow. It runs daily on `main` and can be dispatched manually:
 
 ```bash
-gh workflow run openclaw-performance.yml --ref main -f mode=qa-lab -f profile=diagnostic -f repeat=3
-gh workflow run openclaw-performance.yml --ref main -f mode=qa-lab -f profile=smoke -f repeat=1 -f deep_profile=true -f live_openai_candidate=true
+gh workflow run openclaw-performance.yml --ref main -f lane=runtime -f profile=diagnostic -f repeat=3
+gh workflow run openclaw-performance.yml --ref main -f lane=runtime -f profile=smoke -f repeat=1 -f deep_profile=true -f live_openai_candidate=true
 ```
 
-Manual dispatch normally benchmarks the workflow ref. Set `target_ref` to benchmark another candidate with the current workflow implementation. Candidates must support the current QA fixture contract; this does not provide a compatibility harness for historical release tags. QA Lab owns the performance workloads, resource collection, report construction, and acceptance policy inside this repository. The trusted harness revision and tested OpenClaw revision are recorded separately; there is no separately pinned performance evaluator.
+Manual dispatch benchmarks the workflow ref; `target_ref` selects another compatible candidate. QA Lab records harness and target revisions separately and owns workloads, collection, reports, and acceptance. Historical release tags need a compatible harness.
 
-The `qa-lab` mode runs three lanes:
+The workflow has one QA Lab owner and no backend `mode` selector. Its `lane` input defaults to `runtime`, which runs the product suite. Select `mock-provider`, `mock-deep-profile`, `live-openai-candidate`, or `source` to run only that subset. The concurrency, memory-cap, cold-turn, Vitest-pair, and Node-cache lanes also enter through QA Lab; they retain their specialized native reports and preparation requirements.
+
+The default `runtime` lane runs three runtime lanes:
 
 - `mock-provider`: repeatable startup, bundled-plugin, Gateway, and local agent cold/warm measurements with the in-repo mock provider.
 - `mock-deep-profile`: diagnostic CPU/heap/trace artifacts. Runs on schedule, or on dispatch with `deep_profile=true`. Instrumented measurements are not ordinary acceptance baselines.
@@ -349,7 +351,7 @@ its results as Actions artifacts:
 
 ```bash
 gh workflow run openclaw-performance.yml --ref main \
-  -f mode=gateway-concurrency -f live_openai_candidate=true
+  -f lane=gateway-concurrency -f live_openai_candidate=true
 ```
 
 One job builds the selected source once, runs the mock provider, then optionally
@@ -376,7 +378,7 @@ implementation from the candidate commit:
 ```bash
 gh workflow run openclaw-performance.yml \
   --ref <candidate-branch> \
-  -f mode=vitest-pair \
+  -f lane=vitest-pair \
   -f baseline_ref=<40-character-baseline-sha> \
   -f target_ref=<40-character-candidate-sha>
 ```
@@ -447,8 +449,7 @@ Before using native cache diagnostics to admit a benchmark, qualify their meanin
 on Linux with Node **24.22.1**:
 
 ```bash
-node scripts/vitest-pair-benchmark.mts \
-  --mode node-cache-diagnostics \
+node extensions/qa-lab/src/performance-cli.mts --lane node-cache-diagnostics -- \
   --output /tmp/node-cache-diagnostics \
   --run-attempt 1
 ```
@@ -458,7 +459,7 @@ to that branch's exact commit:
 
 ```bash
 gh workflow run openclaw-performance.yml --ref <branch> \
-  -f mode=node-cache-diagnostics \
+  -f lane=node-cache-diagnostics \
   -f target_ref=<exact-40-character-sha> \
   -f publish_reports=false
 ```
@@ -489,7 +490,7 @@ workload commit/tree, five source identities, twenty distinct expected cases,
 and the pinned Linux x64 Node runtime. The harness must be clean and committed.
 
 ```bash
-node scripts/vitest-pair-benchmark.mts --mode node-cache-disabled-control \
+node extensions/qa-lab/src/performance-cli.mts --lane node-cache-disabled-control -- \
   --definition /work/definition.json --workload /work/prepared \
   --harness-sha <exact-harness-commit> --pnpm-bin /tools/pnpm-native \
   --output /work/disabled-proof --scratch /work/control-scratch \
@@ -563,7 +564,7 @@ runtime and sealed seed. It writes a v2 `manifest.json`, bound provenance in
 outside both checkouts and the qualification directory.
 
 ```bash
-node scripts/vitest-pair-benchmark.mts --mode node-cache-qualification-admission \
+node extensions/qa-lab/src/performance-cli.mts --lane node-cache-qualification-admission -- \
   --definition /work/definition.json --workload /work/prepared \
   --qualification /work/control-proof --output /work/admission \
   --harness-sha <exact-harness-commit> --pnpm-bin /tools/pnpm-native \
@@ -587,7 +588,7 @@ commit, runtime, native pnpm and sealed seed unchanged after qualification.
 Receipts from a different harness commit or workload path do not qualify.
 
 ```bash
-node scripts/vitest-pair-benchmark.mts --mode node-cache-qualified-measurement \
+node extensions/qa-lab/src/performance-cli.mts --lane node-cache-qualified-measurement -- \
   --definition /work/definition.json --workload /work/prepared \
   --qualification /work/controls --harness-sha <exact-harness-commit> \
   --pnpm-bin /tools/pnpm-native --output /work/measurements \

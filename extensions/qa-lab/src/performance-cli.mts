@@ -1,8 +1,13 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { QA_PERFORMANCE_LANES, QA_PERFORMANCE_PROFILES } from "./performance-contract.js";
+import { runQaPerformanceBenchmark } from "./performance-benchmark.mts";
+import { QA_PERFORMANCE_LANES, QA_PERFORMANCE_BENCHMARK_LANES } from "./performance-lanes.mts";
 
+const argv = process.argv.slice(2);
+const separator = argv.indexOf("--");
+const nativeArgs = separator < 0 ? [] : argv.slice(separator + 1);
 const { values } = parseArgs({
+  args: separator < 0 ? argv : argv.slice(0, separator),
   options: {
     "target-root": { type: "string" },
     "output-dir": { type: "string" },
@@ -15,41 +20,62 @@ const { values } = parseArgs({
   },
   strict: true,
 });
+const benchmarkLane = QA_PERFORMANCE_BENCHMARK_LANES.find((lane) => lane === values.lane);
+const runtimeLane = QA_PERFORMANCE_LANES.find((lane) => lane === values.lane);
+if (!values.help && !benchmarkLane && !runtimeLane && values.lane !== "source") {
+  throw new Error("unknown performance lane");
+}
 if (values.help) {
   process.stdout.write(
-    "QA-owned performance pack\n--target-root <built-source> --output-dir <dir> --profile smoke|diagnostic|soak|release --repeat <n> --lane mock-provider|mock-deep-profile|live-openai-candidate|gateway-cold-turn-calibration [--gate] [--model <provider/model>]\nGateway workloads use isolated QA-owned processes and state; no native service is installed.\n",
+    `QA-owned performance lanes\n--lane ${[...QA_PERFORMANCE_LANES, "source", ...QA_PERFORMANCE_BENCHMARK_LANES].join("|")}\nBenchmark-specific arguments follow --.\n--target-root <built-source> --output-dir <dir> --profile smoke|diagnostic|soak|release --repeat <n> [--gate] [--model <provider/model>]\nGateway workloads use isolated QA-owned processes and state; no native service is installed.\n`,
   );
+} else if (benchmarkLane) {
+  await runQaPerformanceBenchmark(benchmarkLane, nativeArgs);
 } else {
+  if (nativeArgs.length > 0) {
+    throw new Error("arguments after -- require a benchmark lane");
+  }
   if (!values["target-root"] || !values["output-dir"]) {
     throw new Error("--target-root and --output-dir are required");
   }
+  const { QA_PERFORMANCE_PROFILES } = await import("./performance-contract.js");
   const profile = QA_PERFORMANCE_PROFILES.find((candidate) => candidate === values.profile);
   if (!profile) {
     throw new Error("unknown performance profile");
-  }
-  const lane = QA_PERFORMANCE_LANES.find((candidate) => candidate === values.lane);
-  if (!lane) {
-    throw new Error("unknown performance lane");
   }
   const repeat = Number(values.repeat);
   if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > 100) {
     throw new Error("--repeat must be an integer from 1 to 100");
   }
-  if (lane === "live-openai-candidate" && !values.model) {
+  if (runtimeLane === "live-openai-candidate" && !values.model) {
     throw new Error("live lane requires an explicit --model");
   }
-  const { runQaPerformance } = await import("./performance-runner.js");
-  const report = await runQaPerformance({
-    targetRoot: path.resolve(values["target-root"]),
-    outputDir: path.resolve(values["output-dir"]),
-    profile,
-    lane,
-    repeat,
-    gate: values.gate,
-    model: values.model,
-  });
-  process.stdout.write(
-    `QA performance ${report.status}: ${path.join(values["output-dir"], "qa-performance.json")}\n`,
-  );
-  process.exitCode = report.status === "pass" ? 0 : 1;
+  if (values.lane === "source") {
+    if (!values.model) {
+      throw new Error("source lane requires an explicit --model");
+    }
+    const { runQaSourcePerformance } = await import("./performance-source.js");
+    const report = await runQaSourcePerformance({
+      targetRoot: path.resolve(values["target-root"]),
+      outputDir: path.resolve(values["output-dir"]),
+      repeat,
+      model: values.model,
+    });
+    process.exitCode = report.status === "pass" ? 0 : 1;
+  } else if (runtimeLane) {
+    const { runQaPerformance } = await import("./performance-runner.js");
+    const report = await runQaPerformance({
+      targetRoot: path.resolve(values["target-root"]),
+      outputDir: path.resolve(values["output-dir"]),
+      profile,
+      lane: runtimeLane,
+      repeat,
+      gate: values.gate,
+      model: values.model,
+    });
+    process.stdout.write(
+      `QA performance ${report.status}: ${path.join(values["output-dir"], "qa-performance.json")}\n`,
+    );
+    process.exitCode = report.status === "pass" ? 0 : 1;
+  }
 }

@@ -725,7 +725,7 @@ else {
     const selection = await discoverReusableReleaseChild(data.request, data.deps);
     expect(selection).not.toBeNull();
     expect(selection!.inputs).toEqual(data.receipt.inputs);
-    expect(selection!.inputs.mode).toBe("qa-lab");
+    expect(selection!.inputs.lane).toBe("runtime");
     await expect(
       validateReusableReleaseChild({ ...selection, inputs }, data.request, data.deps),
     ).resolves.toMatchObject({ receipt: { inputs: data.receipt.inputs } });
@@ -740,7 +740,7 @@ else {
       readFileSync(".github/workflows/openclaw-performance.yml", "utf8"),
       [
         "target_ref=" + TARGET,
-        "mode=qa-lab",
+        "lane=runtime",
         "profile=release",
         "repeat=3",
         "publish_reports=false",
@@ -759,7 +759,7 @@ else {
   it.each(["2099.1.1-beta.1", "2099.1.1"])(
     "does not reuse a selected failed QA execution for %s",
     async (policyTargetVersion) => {
-      const data = await fixture("productPerformance", { mode: "qa-lab", target_ref: TARGET });
+      const data = await fixture("productPerformance", { lane: "runtime", target_ref: TARGET });
       const request = { ...data.request, policyTargetVersion };
       const selection = await discoverReusableReleaseChild(request, data.deps);
       expect(selection).not.toBeNull();

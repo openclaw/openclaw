@@ -23,46 +23,46 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as abortableDelay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../gateway-shutdown-budget.mjs";
-import type { ModelsListResult } from "../packages/gateway-protocol/src/schema/agents-models-skills.js";
-import { asFiniteNumber } from "../packages/normalization-core/src/number-coercion.ts";
-import { isRecord } from "../packages/normalization-core/src/record-coerce.ts";
-import { sliceUtf16Safe } from "../packages/normalization-core/src/utf16-slice.ts";
-import type { OpenClawConfig } from "../src/config/types.openclaw.js";
-import type { prepareExactAgentTurnWait } from "../src/gateway/agent-turn/agent-wait.js";
-import type { SessionsListResult } from "../src/gateway/session-utils.types.js";
-import { createDeferredCore } from "../src/shared/deferred.ts";
-import { applyMockOpenAiModelConfig } from "./e2e/lib/fixtures/mock-openai-config.mjs";
+import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../gateway-shutdown-budget.mjs";
+import type { ModelsListResult } from "../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { asFiniteNumber } from "../../packages/normalization-core/src/number-coercion.ts";
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
+import { sliceUtf16Safe } from "../../packages/normalization-core/src/utf16-slice.ts";
+import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
+import type { prepareExactAgentTurnWait } from "../../src/gateway/agent-turn/agent-wait.js";
+import type { SessionsListResult } from "../../src/gateway/session-utils.types.js";
+import { createDeferredCore } from "../../src/shared/deferred.ts";
+import { applyMockOpenAiModelConfig } from "../e2e/lib/fixtures/mock-openai-config.mjs";
 import {
   summarizeMockInferenceRequest,
   type MockInferenceFacts,
-} from "./e2e/lib/mock-inference-facts.ts";
-import { createActivitySummaryDiagnostics } from "./lib/gateway-bench-activity-summary.ts";
+} from "../e2e/lib/mock-inference-facts.ts";
+import { createActivitySummaryDiagnostics } from "./gateway-bench-activity-summary.ts";
 import {
   startGatewayBrowserProbe,
   type BrowserSessionClick,
   type BrowserSessionTarget,
-} from "./lib/gateway-bench-browser.ts";
-import { delay, stopChild, stopGatewayGracefully } from "./lib/gateway-bench-child.ts";
-import { runControlUiLoad, type ControlUiLoadOptions } from "./lib/gateway-bench-control-ui.ts";
+} from "./gateway-bench-browser.ts";
+import { delay, stopChild, stopGatewayGracefully } from "./gateway-bench-child.ts";
+import { runControlUiLoad, type ControlUiLoadOptions } from "./gateway-bench-control-ui.ts";
 import {
   configureLiveGatewayBenchmark,
   createLiveGatewayEvidence,
   LIVE_GATEWAY_MODEL_ID,
   redactLiveBenchmarkText,
   type LiveGatewayEvidence,
-} from "./lib/gateway-bench-live.ts";
+} from "./gateway-bench-live.ts";
 import {
   createGatewayLoadResources,
   gatewayAffinityMatches,
-} from "./lib/gateway-bench-load-resources.ts";
+} from "./gateway-bench-load-resources.ts";
 import {
   type GatewayMemorySample,
   type GatewayRpc,
   getFreePort,
   readGatewayMemory,
   readProcessRssMb,
-} from "./lib/gateway-bench-probes.ts";
+} from "./gateway-bench-probes.ts";
 import {
   controlGatewayProfile,
   measureGatewayCpuUsage,
@@ -73,7 +73,7 @@ import {
   type GatewayHeapProfile,
   type GatewayCpuProfile,
   type GatewayCpuUsage,
-} from "./lib/gateway-bench-profile.ts";
+} from "./gateway-bench-profile.ts";
 import {
   BASE_GATEWAY_BENCH_CONFIG,
   buildGatewayBenchChildArgs,
@@ -91,9 +91,9 @@ import {
   waitForInitialProbe,
   writeGatewayBenchConfig,
   writePluginFixtures,
-} from "./lib/gateway-bench-runtime.ts";
-import { createGatewayWsClient } from "./lib/gateway-ws-client.ts";
-import { inspectManagedProcessGroup } from "./lib/managed-child-process.mts";
+} from "./gateway-bench-runtime.ts";
+import { createGatewayWsClient } from "./gateway-ws-client.ts";
+import { inspectManagedProcessGroup } from "./managed-child-process.mts";
 
 type MetricSummary = {
   count: number;
@@ -618,7 +618,7 @@ function printUsage(): void {
 
 Usage:
   pnpm test:gateway:concurrency -- [options]
-  node scripts/bench-gateway-concurrency.ts [options]
+  pnpm perf:qa --lane gateway-concurrency -- [options]
 
 Options:
   --control-ui-clients <n> Fixed-duration Control UI protocol workload (Linux, 1–200 connections)
@@ -2158,15 +2158,15 @@ async function runGatewaySample(
         "--import",
         new URL(
           options.controlUiLoad
-            ? "./lib/gateway-bench-load-preload.mjs"
-            : "./lib/gateway-bench-profile-preload.ts",
+            ? "./gateway-bench-load-preload.mjs"
+            : "./gateway-bench-profile-preload.ts",
           import.meta.url,
         ).href,
       );
       if (options.durationMs && options.output) {
         mkdirSync(path.dirname(options.output), { recursive: true });
         const countsPreload = new URL(
-          "./perf/owned-directory-load-counts-preload.mjs",
+          "../perf/owned-directory-load-counts-preload.mjs",
           import.meta.url,
         );
         countsPreload.searchParams.set("output", `${options.output}.filesystem.json`);
@@ -2175,7 +2175,7 @@ async function runGatewaySample(
       if (options.controlUiLoad) {
         gatewayArgs[gatewayArgs.indexOf("--auth") + 1] = "token";
       }
-      const stopPreload = new URL("./lib/gateway-bench-stop-preload.mjs", import.meta.url);
+      const stopPreload = new URL("./gateway-bench-stop-preload.mjs", import.meta.url);
       stopPreload.searchParams.set("parentPid", String(process.pid));
       stopPreload.searchParams.set("entry", path.resolve(options.entry));
       gatewayArgs.unshift("--import", stopPreload.href);
@@ -3665,8 +3665,7 @@ async function runBenchmarkSamples(params: {
   return { runs, warmupRuns };
 }
 
-async function main(): Promise<void> {
-  const argv = process.argv.slice(2);
+async function runGatewayBenchmark(argv: string[]): Promise<void> {
   if (hasHelpFlag(argv)) {
     printUsage();
     return;
@@ -3828,12 +3827,12 @@ export const testing = {
   warmGatewayProbes,
 };
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  void main()
+export async function runQaGatewayBenchmark(argv: string[]): Promise<void> {
+  await runGatewayBenchmark(argv)
     .catch((error: unknown) => {
       console.error(
         redactLiveBenchmarkText(
-          process.argv.slice(2).includes("--activity-summary-diagnostics")
+          argv.includes("--activity-summary-diagnostics")
             ? "Activity-summary diagnostic benchmark failed; inspect retained observations"
             : error instanceof CliArgumentError
               ? error.message

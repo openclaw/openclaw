@@ -72,7 +72,7 @@ fail_on_regression=false
 gh workflow run openclaw-performance.yml \
   --repo openclaw/openclaw \
   --ref main \
-  -f mode=qa-lab \
+  -f lane=runtime \
   -f target_ref=<code-sha> \
   -f profile=release \
   -f repeat=3 \

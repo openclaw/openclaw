@@ -15,7 +15,14 @@ node --import <trusted>/scripts/tsx.mjs \
   --profile smoke --repeat 3 --lane mock-provider
 ```
 
-Profiles are `smoke`, `diagnostic`, `soak`, and `release`. Lanes are `mock-provider`, `mock-deep-profile`, `live-openai-candidate`, and `gateway-cold-turn-calibration`. The separate source job calls the existing source-probe owners. Use `--gate` to make measured threshold regressions blocking. Correctness, missing selected measurements, failed setup, and unconfirmed cleanup always fail.
+Profiles are `smoke`, `diagnostic`, `soak`, and `release`. Lanes are `mock-provider`, `mock-deep-profile`, `live-openai-candidate`, and `gateway-cold-turn-calibration`. The `source` lane calls the existing source-probe owners through the same CLI. Benchmark lanes select `gateway-concurrency`, `gateway-memory-caps`, `vitest-pair`, or a Node-cache workload; pass their native workload arguments after `--`. They retain native measurement reports, exit status, and cleanup/admission checks. Repository primitives under `scripts/lib/` are not independent command entry points.
+
+```sh
+pnpm perf:qa --lane gateway-concurrency -- --entry dist/entry.js --runs 1
+pnpm perf:qa --lane node-cache-diagnostics -- --output .artifacts/cache-diagnostics --run-attempt 1
+```
+
+The workflow uses `lane=runtime` for the default product pack, or an explicit QA lane for a subset. There is no backend selector. Use `--gate` to make measured threshold regressions blocking. Correctness, missing selected measurements, failed setup, and unconfirmed cleanup always fail.
 
 Gateway workloads use QA Lab's existing owned foreground lifecycle with isolated config, state, ports, process-tree cleanup, and real HTTP/WebSocket readiness. GitHub and Crabbox mock/source runs share the existing separate-user build and execution owner; only workflow-owned controller code runs with GitHub runner privileges. Cold startup measures Gateway launch-to-ready after fixture preparation; warm startup measures stop/relaunch-to-ready. These are not native service-manager timings. No OCM service is installed or changed.
 
