@@ -499,7 +499,12 @@ describe("Telegram durable ingress coalescing", () => {
           .mockResolvedValue(nativeSkillCommands);
         onTestFinished(() => prepareSkills.mockRestore());
       }
-      const { monitor } = await createMonitor({
+      const dispatchFailure = createDeferred<Error>();
+      const { monitor, bot } = await createMonitor({
+        onRuntimeError: (error) => {
+          runtimeErrors.push(error);
+          dispatchFailure.resolve(error instanceof Error ? error : new Error(String(error)));
+        },
         config: {
           ...(nativeSkill ? { commands: { native: true, nativeSkills: true } } : {}),
           ...(workspaceSkill
@@ -542,6 +547,15 @@ describe("Telegram durable ingress coalescing", () => {
       });
       if (testCase.kind === "older runtime") {
         delete getTelegramRuntime().channel.commands.hasExecutableCommand;
+      }
+      const requestedFiles: unknown[] = [];
+      if (replacement) {
+        bot.api.config.use(async (previous, method, payload, requestSignal) => {
+          if (method === "getFile") {
+            requestedFiles.push(payload);
+          }
+          return await previous(method, payload, requestSignal);
+        });
       }
       useIngressTimers();
       const originalText = fragment ? "x".repeat(4096) : "Friday";
@@ -611,7 +625,10 @@ describe("Telegram durable ingress coalescing", () => {
         expect(downstreamTurns).not.toHaveBeenCalled();
         const dispatched = captureNextDownstreamTurn();
         await vi.advanceTimersByTimeAsync(forward ? 1_000 : 300);
-        const turn = await withinTest(dispatched, signal);
+        const turn = await withinTest(Promise.race([dispatched, dispatchFailure.promise]), signal);
+        if (turn instanceof Error) {
+          throw turn;
+        }
         await monitor.waitForDeferredClaims();
         if (disabledSkill) {
           expect(turn.SessionKey).toBe(sessionKey);
@@ -640,7 +657,10 @@ describe("Telegram durable ingress coalescing", () => {
           );
         }
         if (replacement) {
-          expect(turn.media).toContainEqual(expect.objectContaining({ fileUniqueId: "unique-1" }));
+          expect(requestedFiles).toEqual([
+            expect.objectContaining({ file_id: "photo-1" }),
+            expect.objectContaining({ file_id: "photo-2" }),
+          ]);
         }
         if (testCase.keepOriginal) {
           expect(turn.CommandSource).toBeUndefined();
