@@ -215,7 +215,6 @@ it.skipIf(
         child.on("error", reject);
       });
       try {
-        // Git waits for the FIFO reader while we probe the common directory from another descriptor.
         await vi.waitFor(
           async () => {
             const events = await fs.readFile(trace, "utf8");
@@ -227,7 +226,6 @@ it.skipIf(
         expect(status).not.toBeNull();
         expect(status !== 0).toBe(locked);
         if (checkSibling) {
-          // A sibling processing this walk's output must make progress before the first log exits.
           const started = performance.now();
           let outcome: number | null | undefined;
           const sibling = invoke(["log", "--all", "--stat"], base).then(({ code }) => {

@@ -554,8 +554,6 @@ prepare_content_search() {
   fi
 }
 run_wide_log() {
-  # Each full walk can build a promisor inventory outside pack mapping limits.
-  # Bound the wait: a sibling may be consuming the lock holder's output.
   log_wait=30
   if command -p -v flock >/dev/null 2>&1; then
     command -p flock -x -w "$log_wait" 9 2>/dev/null || return 1
@@ -834,7 +832,6 @@ revision_roots() {
       log:--no-walk|log:--no-walk=*) log_tips=1; continue ;;
       log:--do-walk) log_tips=; continue ;;
       log:--all) log_all=1; continue ;;
-      # A reader in a pipeline must not wait on the writer's lock.
       log:--stdin|log:-[0-9]*|log:-n[0-9]*|log:--max-count=*) log_direct=1; continue ;;
       log:-n|log:--max-count) log_direct=1; [ "$#" -gt 0 ] && shift; continue ;;
       checkout:-b|checkout:-B|switch:-c|switch:-C|merge:-m|merge:-F|cherry-pick:-m|revert:-m|show:-n|rev-list:-n)
@@ -901,7 +898,6 @@ EOF
 prepare_commits() {
   revision_marker=
   unresolved_revision=
-  # Offline logs still need argument classification for pacing.
   [ "$log_repository" != shared ] || revision_roots "$@"
   [ "$no_lazy_fetch" != 1 ] || return 0
   case \${GIT_NO_LAZY_FETCH:-} in 1|true|yes|on) return 0 ;; esac
