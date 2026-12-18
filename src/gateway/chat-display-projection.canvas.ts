@@ -52,7 +52,8 @@ export function projectToolResultDetails(
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
   if (
-    name === "exec" &&
+    typeof name === "string" &&
+    isExecLikeToolName(name) &&
     (record.host === "gateway" || isDisplayRouteIdentifier(record.nodeId, 256)) &&
     (record.status === "running" || record.status === "completed" || record.status === "failed")
   ) {

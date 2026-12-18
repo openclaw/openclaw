@@ -17,6 +17,7 @@ export type ToolCallKind = "command" | "read" | "edit" | "write" | "search" | "f
 export const COMMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "bash",
   "exec",
+  "node_exec",
   "shell",
   "run_command",
   "run_terminal_cmd",
@@ -83,6 +84,7 @@ export function resolveToolCallInput(name: string, args: Record<string, unknown>
     ? readNonBlankString(args?.command)?.trim().toLowerCase()
     : undefined;
   return {
+    exec: key === "exec" || key === "node_exec",
     editorCommand,
     kind: resolveToolCallKind(key, args, editorCommand),
     pattern:

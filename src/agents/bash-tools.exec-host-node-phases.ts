@@ -193,11 +193,7 @@ export async function resolveNodeExecutionTarget(
     if (!name || !settings) {
       throw new Error("SSH node unavailable.");
     }
-    if (
-      params.pty ||
-      Object.keys(params.requestedEnv ?? {}).length ||
-      params.foregroundWarnings?.length
-    ) {
+    if (params.pty || Object.keys(params.requestedEnv ?? {}).length) {
       throw new Error("SSH nodes support foreground commands without env or pty.");
     }
     return {

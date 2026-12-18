@@ -155,6 +155,7 @@ it("paints the first live command and its outcome without waiting for detail imp
 });
 
 it.each([
+  ["node_exec", { node: "ssh:Lab", command: "hostname" }, "start", "SSH · Lab · Running hostname"],
   ["exec", { title: "Inspect", code: "return null" }, "start", "Inspect"],
   ["web_search", { query: "new plugin APIs" }, "start", "Searching the web for “new plugin APIs”"],
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],

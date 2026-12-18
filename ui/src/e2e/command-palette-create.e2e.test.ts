@@ -42,6 +42,47 @@ async function changePicker(
 }
 
 suite.define(() => {
+  it("offers one command destination for SSH without a workspace or projects", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(
+        page,
+        scenario({
+          "environments.list": {
+            environments: [
+              {
+                id: "node:ssh:Cedar",
+                type: "node",
+                label: "Cedar",
+                status: "available",
+                capabilities: ["ssh", "system.run"],
+                sessionHost: false,
+              },
+            ],
+            profiles: [],
+          },
+          "projects.list": {
+            projects: [
+              { id: "alpha", displayName: "Alpha", repoRoot: "/alpha", source: "registered" },
+            ],
+          },
+        }),
+      );
+      const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
+      await input.press("Tab");
+      await palette.getByRole("button", { name: "New session settings", exact: true }).click();
+      const workspace = palette.locator(".palette-session-settings__workspace");
+      const panel = palette.locator(".palette-session-project");
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      const choice = panel.locator('[data-machine="device:ssh:Cedar"]');
+      await choice.first().waitFor();
+      expect(await choice.allTextContents()).toEqual([expect.stringContaining("Commands only")]);
+      await changePicker(panel, "overlay-after-hide", () => choice.click());
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      await expect.poll(() => choice.getAttribute("aria-pressed")).toBe("true");
+      expect(await panel.locator('[data-machine="local"][aria-pressed="true"]').count()).toBe(0);
+    });
+  });
+
   it.each([
     { width: 1280, colorScheme: "dark", reducedMotion: "no-preference" },
     { width: 390, colorScheme: "light", reducedMotion: "reduce" },

@@ -100,11 +100,10 @@ export function toolOperationLabel(
     );
   }
   const call = unwrapToolCallForDisplay(card);
-  const name = call.name.trim().toLowerCase();
   const args = asNullableRecord(call.args);
   const input = resolveToolCallInput(call.name, args);
   if (input.kind === "command") {
-    const exec = name === "exec";
+    const exec = input.exec;
     if (typeof args?.command === "string" && args.command.trim()) {
       const target = exec && execTargetLabel(args, card.details);
       const key =

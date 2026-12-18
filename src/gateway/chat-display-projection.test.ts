@@ -590,7 +590,16 @@ it("keeps the local exec destination through history projection but not for pend
     content: [text("output")],
     details: { status, host: "gateway" },
   });
-  const [failed, pending] = projectStable([row("failed"), row("approval-pending")]);
+  const [failed, pending, bound] = projectStable([
+    row("failed"),
+    row("approval-pending"),
+    {
+      ...row("completed"),
+      toolName: "node_exec",
+      details: { status: "completed", nodeId: "ssh:Lab" },
+    },
+  ]);
+  expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
   expect(failed?.details).toMatchObject({ host: "gateway" });
   expect(pending?.details).toBeUndefined();
 });

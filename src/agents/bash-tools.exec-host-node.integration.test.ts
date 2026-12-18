@@ -391,9 +391,9 @@ it("resolves SSH through the node catalog, scopes it to the agent and asks befor
     tool.execute("excluded", { node: "office", command: request.command }),
   ).rejects.toThrow("unknown node");
   resolveDecision({ decision: "deny" });
-  await expect(tool.execute("remote", { node: "lab", command: request.command })).rejects.toThrow(
-    "exec denied: user-denied",
-  );
+  await expect(
+    tool.execute("remote", { node: "lab", command: request.command, yieldMs: 1000 }),
+  ).rejects.toThrow("exec denied: user-denied");
   expect(rpc.mock.calls.map(([method]) => method)).toEqual([
     "node.list",
     "node.list",

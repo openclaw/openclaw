@@ -10,6 +10,7 @@ registerNewSessionSetupEnglish();
 export type DevicePlacementOption = Readonly<
   {
     deviceId: string;
+    commandTarget?: string;
     label: string;
     subtitle?: string;
     hideDetails?: boolean;
@@ -98,7 +99,10 @@ export function projectDevicePlacements(
         return [];
       }
       const disabledReason = placementDisabledReason ?? unavailableReason(environment, requirement);
-      const facts = deviceId.startsWith("ssh:")
+      const commandTarget = deviceId.startsWith("ssh:")
+        ? (environment.label ?? deviceId)
+        : undefined;
+      const facts = commandTarget
         ? [t("newSession.sshCommands")]
         : environmentMenuFacts(environment, {
             connected: environment.status === "available",
@@ -115,8 +119,9 @@ export function projectDevicePlacements(
       return [
         {
           deviceId,
-          label: deviceId.startsWith("ssh:")
-            ? `${environment.label ?? deviceId} · ${t("newSession.sshCommands")}`
+          commandTarget,
+          label: commandTarget
+            ? `${commandTarget} · ${t("newSession.sshCommands")}`
             : (environment.label ?? deviceId),
           platform: environment.platform,
           hideDetails:
@@ -124,7 +129,7 @@ export function projectDevicePlacements(
             environment.status === "unavailable" &&
             !environment.issues?.length,
           remediation:
-            placementDisabledReason || deviceId.startsWith("ssh:")
+            placementDisabledReason || commandTarget
               ? undefined
               : environment.issues?.some((issue) => issue.code === "update-required")
                 ? "update-device"

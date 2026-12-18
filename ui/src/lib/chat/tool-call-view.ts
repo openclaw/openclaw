@@ -491,7 +491,7 @@ function buildToolCallView(
       kind,
       title: COMMAND_TOOL_NAMES.has(key) ? resolveExecTitle(args) : undefined,
       command: shellWrapper?.[2] ?? command,
-      target: key === "exec" ? execTargetLabel(args, source.details) : undefined,
+      target: input.exec ? execTargetLabel(args, source.details) : undefined,
       code: resolveExecCode(args),
     };
   }
