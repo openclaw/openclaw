@@ -79,8 +79,12 @@ export function systemKindLabel(row: SystemsInventoryRow): string {
     : t("systems." + kind);
 }
 
+export function isSshMachine(row: SystemsInventoryRow): boolean {
+  return row.environment.id.startsWith("node:ssh:");
+}
+
 export function systemStatus(row: SystemsInventoryRow): string {
-  if (row.environment.id.startsWith("node:ssh:")) {
+  if (isSshMachine(row)) {
     return t("systems.onDemand");
   }
   return t(
@@ -93,7 +97,7 @@ export function systemStatus(row: SystemsInventoryRow): string {
 }
 
 export function systemPlatform(row: SystemsInventoryRow): string | undefined {
-  if (row.environment.id.startsWith("node:ssh:")) {
+  if (isSshMachine(row)) {
     return t("systems.onDemand");
   }
   const platform = row.gatewaySystemInfo?.osLabel ?? row.environment.platform ?? row.node?.platform;
@@ -129,7 +133,7 @@ function SystemsInventory(props: { controller: Systems }) {
       .state.rows.filter((row) => {
         const matchesStatus =
           controller().state.statusFilter === "all" ||
-          (!row.environment.id.startsWith("node:ssh:") &&
+          (!isSshMachine(row) &&
             row.environment.status ===
               (controller().state.statusFilter === "online" ? "available" : "unavailable"));
         return (
@@ -229,14 +233,14 @@ function SystemsInventory(props: { controller: Systems }) {
         type="button"
         data-status={row().environment.status}
         aria-pressed={row().environment.id === controller().state.selectedId ? "true" : "false"}
-        aria-description={platform() ? `${status()} · ${platform()}` : status()}
+        aria-description={
+          platform() && platform() !== status() ? `${status()} · ${platform()}` : status()
+        }
         onClick={() => controller().select(row().environment.id)}
       >
         <i
           class="systems-dot"
-          data-status={
-            row().environment.id.startsWith("node:ssh:") ? "on-demand" : row().environment.status
-          }
+          data-status={isSshMachine(row()) ? "on-demand" : row().environment.status}
           aria-hidden="true"
         />
         <span class="systems-machine__text sidebar-recent-session__text">
@@ -296,10 +300,7 @@ function SystemsInventory(props: { controller: Systems }) {
   );
   const fleetSummary = createMemo(() => {
     const online = controller().state.rows.filter(
-      (row) =>
-        isMachine(row) &&
-        row.environment.status === "available" &&
-        !row.environment.id.startsWith("node:ssh:"),
+      (row) => isMachine(row) && row.environment.status === "available" && !isSshMachine(row),
     );
     const cores = online.reduce(
       (total, row) => total + (systemMeasurements(row)?.cpuCount ?? 0),

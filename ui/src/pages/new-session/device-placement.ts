@@ -45,11 +45,7 @@ function unavailableReason(
   if (environment.status !== "available") {
     return t("newSession.deviceUnavailable");
   }
-  if (
-    environment.id.startsWith("node:ssh:") &&
-    environment.capabilities?.includes("system.run") &&
-    requirement.requiredNodeCommands.length === 0
-  ) {
+  if (environment.id.startsWith("node:ssh:") && environment.capabilities?.includes("system.run")) {
     return undefined;
   }
   if (environment.sessionHost !== true) {

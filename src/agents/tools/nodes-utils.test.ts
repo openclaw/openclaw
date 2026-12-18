@@ -139,6 +139,15 @@ describe("listNodes", () => {
     expect(availability.isAvailable(undefined, research)).toBe(false);
   });
 
+  it("requires an ID when a connected device and SSH machine share a name", () => {
+    const paired = node({ nodeId: "paired", displayName: "Lab", connected: true });
+    const ssh = node({ nodeId: "ssh:Lab", displayName: "Lab", connected: false });
+    const nodes = [paired, ssh];
+    expect(() => resolveNodeIdFromList(nodes, "Lab")).toThrow(/ambiguous node.*paired.*ssh:Lab/);
+    expect(resolveNodeIdFromList(nodes, "ssh:Lab")).toBe("ssh:Lab");
+    expect(resolveNodeIdFromList([paired, { ...ssh, nodeId: "retired" }], "Lab")).toBe("paired");
+  });
+
   it("strips node context support when the active Gateway does not advertise it", async () => {
     gatewayMocks.callGatewayTool.mockImplementation(
       async (_method, _opts, _params, extra: Pick<CallGatewayOptions, "onHelloOk">) => {

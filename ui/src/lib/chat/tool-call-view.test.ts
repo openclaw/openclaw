@@ -46,6 +46,9 @@ it("uses the reported exec host ahead of the requested SSH name", () => {
   expect(resolve("node_exec", { command: "hostname" }, { nodeId: "ssh:Lab" }).target).toBe(
     "SSH · Lab",
   );
+  expect(resolve("gateway_exec", { command: "hostname" }, { host: "gateway" }).target).toBe(
+    "Local",
+  );
   expect(resolve("exec", args, { host: "gateway" }).target).toBe("Local");
 });
 

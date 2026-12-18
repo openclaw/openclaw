@@ -14,10 +14,10 @@ export function execTargetLabel(args: unknown, details: unknown) {
 
 export type ToolCallKind = "command" | "read" | "edit" | "write" | "search" | "fetch" | "generic";
 
+const EXEC_TOOL_NAMES = new Set(["exec", "node_exec", "gateway_exec"]);
 export const COMMAND_TOOL_NAMES: ReadonlySet<string> = new Set([
   "bash",
-  "exec",
-  "node_exec",
+  ...EXEC_TOOL_NAMES,
   "shell",
   "run_command",
   "run_terminal_cmd",
@@ -84,7 +84,7 @@ export function resolveToolCallInput(name: string, args: Record<string, unknown>
     ? readNonBlankString(args?.command)?.trim().toLowerCase()
     : undefined;
   return {
-    exec: key === "exec" || key === "node_exec",
+    exec: EXEC_TOOL_NAMES.has(key),
     editorCommand,
     kind: resolveToolCallKind(key, args, editorCommand),
     pattern:

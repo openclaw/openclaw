@@ -85,7 +85,11 @@ export function resolveNodeIdFromCandidates(
   }
 
   const connectedMatches = strongestMatches.filter((match) => match.connected === true);
-  const matches = connectedMatches.length > 0 ? connectedMatches : strongestMatches;
+  const matches =
+    connectedMatches.length > 0 &&
+    !strongestMatches.some((match) => match.nodeId.startsWith("ssh:"))
+      ? connectedMatches
+      : strongestMatches;
   if (matches.length === 1) {
     return matches[0]?.nodeId ?? "";
   }

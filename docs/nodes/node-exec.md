@@ -64,7 +64,7 @@ It does not copy your workspace or keep a shell open between calls.
 3. As an admin, open **Settings → Devices → Connect a device → Use SSH**. Enter a name such as `Lab`, the address, port, and SSH username. Select **Verify and save**. OpenClaw checks the connection before saving the entry in `gateway.nodes.ssh`.
 4. Open **Systems → Command center** to see the machine alongside paired devices. SSH connects on demand. It does not report live measurements or host a full OpenClaw worker.
 
-In **New session**, open the device menu below the message box and choose the SSH node. The chat stays on the Gateway and sends commands to that node. Use the same node target as a paired device. For example, ask the agent to list nodes and check disk space on Lab. The agent uses `nodes` with `action: "status"`, then `exec` with `{ "node": "ssh:Lab", "command": "df -h" }`. To target the current chat, send `/exec host=node node=ssh:Lab`. Use the node ID if two names match.
+Admins can choose an SSH machine in the device menu below the message box in **New session**. The chat stays on the Gateway and sends commands to that node. Use the same node target as a paired device. For example, ask the agent to list nodes and check disk space on Lab. The agent uses `nodes` with `action: "status"`, then `exec` with `{ "node": "ssh:Lab", "command": "df -h" }`. To target the current chat, send `/exec host=node node=ssh:Lab`. Use the node ID if two names match.
 
 SSH supports foreground commands without environment overrides or a terminal. Unknown or unavailable targets never fall back to local execution.
 

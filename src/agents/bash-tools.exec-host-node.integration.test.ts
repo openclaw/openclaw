@@ -385,7 +385,7 @@ it("resolves SSH through the node catalog, scopes it to the agent and asks befor
     "unknown node",
   );
   await expect(tool.execute("unbound", { host: "node", command: request.command })).rejects.toThrow(
-    "none available",
+    /explicit node.*ssh:lab\.$/,
   );
   await expect(
     tool.execute("excluded", { node: "office", command: request.command }),

@@ -80,7 +80,7 @@ const enSystems = {
     ssh: "SSH",
     sshCommands: "Connects when a command runs. Live measurements are unavailable.",
     overviewMeta: "{online} online · {cores} cores",
-    liveHint: "Live · every machine reports about once a minute",
+    liveHint: "Live · connected machines report about once a minute",
     machines: "Machines",
     workspaces: "Workspaces",
     workspacesHint: "Agent workspaces",

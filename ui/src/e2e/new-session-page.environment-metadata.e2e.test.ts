@@ -61,6 +61,7 @@ suite.define(() => {
   it("offers paired devices to every model whose runtime explicitly supports them", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
         agentModel: "anthropic/claude-sonnet-4-6",
         models: [
           runtimeModel("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "openclaw", {
@@ -80,14 +81,24 @@ suite.define(() => {
                 ["build-mac", "Build Mac", 0, true],
                 ["restricted-mac", "Restricted Mac", 1, false],
               ] as const
-            ).map(([id, label, available, authorized]) =>
-              deviceEnvironment(`node:${id}`, label, {
-                workerSlots: { total: 2, available },
-                capabilities: [command],
-                invocableCommands: authorized ? [command] : [],
-                requiredNodeCommand: { command, state: authorized ? "invocable" : "unauthorized" },
-              }),
-            ),
+            )
+              .map(([id, label, available, authorized]) =>
+                deviceEnvironment(`node:${id}`, label, {
+                  workerSlots: { total: 2, available },
+                  capabilities: [command],
+                  invocableCommands: authorized ? [command] : [],
+                  requiredNodeCommand: {
+                    command,
+                    state: authorized ? "invocable" : "unauthorized",
+                  },
+                }),
+              )
+              .concat(
+                deviceEnvironment("node:ssh:Cedar", "Cedar", {
+                  sessionHost: false,
+                  capabilities: ["ssh", "system.run"],
+                }),
+              ),
             profiles: [],
           },
         },
@@ -120,6 +131,8 @@ suite.define(() => {
       await selectModel("openai/gpt-5.6-sol", "5.6 Sol");
       await pollEnabled(device).toBe(true);
       await pollDisabled(restrictedDevice).toBe(true);
+      const ssh = where.locator('[data-value="device:ssh:Cedar"]');
+      expect(await ssh.isEnabled()).toBe(true);
       await expect
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),

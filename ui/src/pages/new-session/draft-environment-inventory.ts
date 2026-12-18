@@ -18,6 +18,7 @@ export class DraftEnvironmentInventory {
       client: Pick<GatewayBrowserClient, "request"> | null;
       runtimeId: string | undefined;
       agentId?: string;
+      isAdmin: boolean;
       skip: boolean;
     },
     private readonly changed: () => void,
@@ -31,7 +32,7 @@ export class DraftEnvironmentInventory {
   }
 
   start(): Promise<void> {
-    const { client, runtimeId, skip, agentId } = this.input();
+    const { client, runtimeId, skip, agentId, isAdmin } = this.input();
     if (!client) {
       this.retire();
       this.changed();
@@ -54,7 +55,9 @@ export class DraftEnvironmentInventory {
         if (this.#request !== request) {
           return;
         }
-        this.environments = environments;
+        this.environments = isAdmin
+          ? environments
+          : environments.filter((env) => !env.id.startsWith("node:ssh:"));
         this.ready = true;
         this.#status = "complete";
         this.#retryAttempt = 0;

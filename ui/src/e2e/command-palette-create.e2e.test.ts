@@ -42,13 +42,20 @@ async function changePicker(
 }
 
 suite.define(() => {
-  it("offers one command destination for SSH without a workspace or projects", async () => {
+  it.each(["admin", "writer"])("shows only usable command destinations for a %s", async (role) => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
-      await installMockGateway(
-        page,
-        scenario({
+      await installMockGateway(page, {
+        ...scenario({
           "environments.list": {
             environments: [
+              {
+                id: "node:paired",
+                type: "node",
+                label: "Paired",
+                status: "available",
+                sessionHost: true,
+                workerSlots: { total: 2, available: 1 },
+              },
               {
                 id: "node:ssh:Cedar",
                 type: "node",
@@ -60,13 +67,12 @@ suite.define(() => {
             ],
             profiles: [],
           },
-          "projects.list": {
-            projects: [
-              { id: "alpha", displayName: "Alpha", repoRoot: "/alpha", source: "registered" },
-            ],
-          },
         }),
-      );
+        operatorScopes:
+          role === "admin"
+            ? ["operator.admin", "operator.read", "operator.write"]
+            : ["operator.read", "operator.write"],
+      });
       const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
       await input.press("Tab");
       await palette.getByRole("button", { name: "New session settings", exact: true }).click();
@@ -74,7 +80,11 @@ suite.define(() => {
       const panel = palette.locator(".palette-session-project");
       await changePicker(panel, "overlay-after-show", () => workspace.click());
       const choice = panel.locator('[data-machine="device:ssh:Cedar"]');
-      await choice.first().waitFor();
+      await panel.locator('[data-machine="device:paired"][data-project=""]').waitFor();
+      if (role === "writer") {
+        expect(await choice.count()).toBe(0);
+        return;
+      }
       expect(await choice.allTextContents()).toEqual([expect.stringContaining("Commands only")]);
       await changePicker(panel, "overlay-after-hide", () => choice.click());
       await changePicker(panel, "overlay-after-show", () => workspace.click());

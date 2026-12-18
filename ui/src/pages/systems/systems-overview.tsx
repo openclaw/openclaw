@@ -15,7 +15,7 @@ import { countLabel, formatBytes, formatLoad, rangeMs, sortMachines } from "./sy
 import { ExpandableList } from "./systems-machine-rail.tsx";
 import { HistoryError } from "./systems-machine.tsx";
 import { SessionLink } from "./systems-session-link.tsx";
-import { systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
+import { isSshMachine, systemName, systemPlatform, systemStatus } from "./systems-sidebar.tsx";
 import type { Systems } from "./systems-state.ts";
 import {
   fleetSeries,
@@ -127,7 +127,7 @@ export function FleetOverview(props: { controller: Systems; now: number }) {
           <div>
             <dt>{t("systems.onlineCount")}</dt>
             <dd class="systems-num">
-              {online().filter((row) => !row.environment.id.startsWith("node:ssh:")).length}
+              {online().filter((row) => !isSshMachine(row)).length}
               <small>{t("systems.ofTotal", { total: String(machines().length) })}</small>
             </dd>
           </div>
@@ -291,7 +291,7 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
     >
       <header class="systems-card__head">
         <Show
-          when={!props.row.environment.id.startsWith("node:ssh:")}
+          when={!isSshMachine(props.row)}
           fallback={<span class="systems-tag">{t("systems.ssh")}</span>}
         >
           <i class="systems-dot" data-status={props.row.environment.status} aria-hidden="true" />
@@ -302,7 +302,7 @@ function MachineCard(props: { controller: Systems; row: SystemsInventoryRow; now
         </Show>
       </header>
       <Show
-        when={!props.row.environment.id.startsWith("node:ssh:")}
+        when={!isSshMachine(props.row)}
         fallback={<p class="systems-card__facts">{t("systems.sshCommands")}</p>}
       >
         <p class="systems-card__chip text-ellipsis">

@@ -46,12 +46,13 @@ export class DraftGatewayState {
   #gatewayAuthorityValue = "";
   readonly inventory = new DraftEnvironmentInventory(
     () => {
-      const [client, _epoch, canWrite, _isAdmin, _scope, runtimeId, policy] =
+      const [client, _epoch, canWrite, isAdmin, _scope, runtimeId, policy] =
         this.#cloudProfileInput();
       return {
         client: client && policy ? client : null,
         runtimeId,
         agentId: this.read().agentId,
+        isAdmin,
         skip: Boolean(policy?.requiredProfile) || !canWrite,
       };
     },
