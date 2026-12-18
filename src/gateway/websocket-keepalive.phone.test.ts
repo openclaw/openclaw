@@ -127,3 +127,77 @@ it("lets a queued browser ping flush after 30 seconds of progressing writes", ()
     vi.useRealTimers();
   }
 });
+
+it("waits for an in-flight inbound frame instead of failing the heartbeat", () => {
+  vi.useFakeTimers();
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    bufferedAmount: 0,
+    ping: vi.fn((_data?: Buffer, _mask?: undefined, callback?: (error?: Error) => void) => {
+      callback?.();
+    }),
+    terminate: vi.fn(),
+  });
+  const transport = Object.assign(new EventEmitter(), {
+    timeout: 0,
+    bytesRead: 0,
+    setTimeout(): void {},
+  });
+  const missed = vi.fn();
+  const stop = startWebSocketKeepalive(
+    socket,
+    missed,
+    transport as unknown as Parameters<typeof startWebSocketKeepalive>[2],
+  );
+  try {
+    // The peer is still streaming one large frame: every tick makes progress.
+    vi.advanceTimersByTime(25_000);
+    expect(socket.ping).toHaveBeenCalledTimes(1);
+    for (let elapsed = 0; elapsed < 75_000; elapsed += 25_000) {
+      transport.bytesRead += 64 * 1024;
+      vi.advanceTimersByTime(25_000);
+    }
+    expect(missed).not.toHaveBeenCalled();
+
+    // The frame stalls: no further bytes, so the bounded grace expires.
+    vi.advanceTimersByTime(25_000);
+    expect(missed).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+it("still fails a peer that stalls mid-frame before the bounded grace ends", () => {
+  vi.useFakeTimers();
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: 1,
+    bufferedAmount: 0,
+    ping: (_data?: Buffer, _mask?: undefined, callback?: (error?: Error) => void) => {
+      callback?.();
+    },
+    terminate: vi.fn(),
+  });
+  const transport = Object.assign(new EventEmitter(), {
+    timeout: 0,
+    bytesRead: 0,
+    setTimeout(): void {},
+  });
+  const missed = vi.fn();
+  const stop = startWebSocketKeepalive(
+    socket,
+    missed,
+    transport as unknown as Parameters<typeof startWebSocketKeepalive>[2],
+  );
+  try {
+    vi.advanceTimersByTime(25_000);
+    transport.bytesRead += 4096;
+    vi.advanceTimersByTime(25_000);
+    expect(missed).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(25_000);
+    expect(missed).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});

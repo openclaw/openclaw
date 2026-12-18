@@ -20,6 +20,12 @@ const KEEPALIVE_INTERVAL_MS = 25_000;
 const DEFAULT_PONG_GRACE_MS = 25_000;
 const CONTROL_UI_PONG_GRACE_MS = 90_000;
 const PING_WRITE_TIMEOUT_MS = 25_000;
+// A pong queues behind an inbound frame in the TCP stream, so a peer that is
+// still streaming a large frame cannot answer the ping in time. Extend the
+// deadline while the transport keeps receiving bytes, bounded so a half-open
+// peer that stalls mid-frame still trips the heartbeat.
+const FRAME_PROGRESS_GRACE_MS = 25_000;
+const MAX_FRAME_PROGRESS_GRACE_MS = 120_000;
 
 type PingWrite = { pingWriteState: "pending" | "completed" | "failed" };
 type PingAttempt = PingWrite & { payload?: Buffer };
@@ -30,7 +36,9 @@ export type WebSocketHeartbeatDiagnostics = PingWrite & {
 };
 
 type MissedPongHandler = (diagnostics: WebSocketHeartbeatDiagnostics) => void;
-type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout">;
+type KeepaliveTransport = Pick<Socket, "setTimeout" | "on" | "off" | "timeout"> & {
+  readonly bytesRead?: number;
+};
 
 export function startWebSocketKeepalive(
   socket: ControlUiKeepaliveSocket,
@@ -61,6 +69,8 @@ export function startWebSocketKeepalive(
   let lastInboundAt: number | undefined;
   let lastPongAt: number | undefined;
   let pongDeadline: number | undefined;
+  let frameProgressDeadline: number | undefined;
+  let inboundBytesAtPingFlush: number | undefined;
   let controlUiPongTimer: ReturnType<typeof setTimeout> | undefined;
   const clearControlUiPongTimer = () => {
     clearTimeout(controlUiPongTimer);
@@ -90,6 +100,8 @@ export function startWebSocketKeepalive(
   const clearHeartbeat = () => {
     awaitingPong = undefined;
     pongDeadline = undefined;
+    frameProgressDeadline = undefined;
+    inboundBytesAtPingFlush = undefined;
     clearControlUiPongTimer();
     clearWriteTimeout();
   };
@@ -124,6 +136,21 @@ export function startWebSocketKeepalive(
   controlUiSocket?.on("message", onInbound);
   controlUiSocket?.on("ping", onInbound);
   socket.once("close", stop);
+  const extendDeadlineForFrameProgress = () => {
+    if (pongDeadline === undefined || frameProgressDeadline === undefined) {
+      return false;
+    }
+    const received = transport?.bytesRead;
+    if (received === undefined || inboundBytesAtPingFlush === undefined) {
+      return false;
+    }
+    if (received <= inboundBytesAtPingFlush) {
+      return false;
+    }
+    inboundBytesAtPingFlush = received;
+    pongDeadline = Math.min(performance.now() + FRAME_PROGRESS_GRACE_MS, frameProgressDeadline);
+    return performance.now() < pongDeadline;
+  };
   const timer = setInterval(() => {
     if (socket.readyState !== 1) {
       stop();
@@ -135,6 +162,9 @@ export function startWebSocketKeepalive(
         (controlUiSocket && awaitingPong.pingWriteState === "completed") ||
         (pongDeadline !== undefined && performance.now() < pongDeadline)
       ) {
+        return;
+      }
+      if (extendDeadlineForFrameProgress()) {
         return;
       }
       reportMissedPong();
@@ -173,6 +203,8 @@ export function startWebSocketKeepalive(
                   }, CONTROL_UI_PONG_GRACE_MS);
                 } else {
                   pongDeadline = performance.now() + DEFAULT_PONG_GRACE_MS;
+                  frameProgressDeadline = performance.now() + MAX_FRAME_PROGRESS_GRACE_MS;
+                  inboundBytesAtPingFlush = transport?.bytesRead;
                 }
               }
             }
