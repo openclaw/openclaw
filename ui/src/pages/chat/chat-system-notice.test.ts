@@ -93,10 +93,8 @@ afterEach(() => resetChatThreadState());
 
 describe("system notices through pending-to-history promotion", () => {
   it.each([
-    [
-      "Browser sign-in completed. The user handed back tab",
-      "Sign-in finished. Your agent can continue.",
-    ],
+    ["Browser sign-in returned tab", "Your agent can check the page now."],
+    ["Browser sign-in completed. The user handed back tab", "Your agent can check the page now."],
     ["Browser sign-in cancelled for", "Sign-in cancelled."],
   ])("shows a plain browser notice for %s", (prefix, text) => {
     const content = prefix + ' {"target":"host","profile":"work","targetId":"private-tab"}.';

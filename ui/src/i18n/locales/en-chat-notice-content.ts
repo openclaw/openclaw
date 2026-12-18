@@ -4,7 +4,7 @@ import { en } from "./en.ts";
 const catalog = {
   chat: {
     systemNotice: {
-      browserHandback: "Sign-in finished. Your agent can continue.",
+      browserHandback: "Your agent can check the page now.",
       browserSignInCancelled: "Sign-in cancelled.",
       modelSignIn: "OpenClaw couldn’t sign in. Check your account in Models.",
       managedRules:

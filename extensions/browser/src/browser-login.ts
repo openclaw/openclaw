@@ -122,7 +122,7 @@ function presentLogin(login: BrowserLoginRequest, fields: unknown) {
     targetId: login.tab.targetId,
     profile: login.tab.profile,
     message:
-      "The user has the sign-in request. Do not look at or use this tab until the browser tells you sign-in is complete. Work elsewhere or end your turn. The browser will notify you of the next step or completion. Never ask for sign-in details or confirmation in chat.",
+      "The user has the sign-in request. Do not look at or use this tab until the browser returns it to you. Work elsewhere or end your turn. The browser will notify you of the next step or return the tab. Never ask for sign-in details or confirmation in chat.",
   };
 }
 
@@ -324,7 +324,7 @@ export async function finishBrowserLogin(
     const receipt = runtime.system.enqueueSessionEvent(
       cancelled
         ? `Browser sign-in cancelled for ${tab}. Continue only with work that doesn't need this sign-in.`
-        : `Browser sign-in completed. The user handed back tab ${tab}. Resume the original task on that tab.`,
+        : `Browser sign-in returned tab ${tab}. Check whether sign-in succeeded before continuing the original task on that tab.`,
       {
         agentId: login.agentId,
         sessionKey,

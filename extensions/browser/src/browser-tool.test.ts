@@ -2341,7 +2341,7 @@ it("keeps the sign-in tab accessible and wakes only the requesting conversation"
   accepted.resolve({ ok: true });
   await finishing;
   expect(enqueue).toHaveBeenCalledExactlyOnceWith(
-    expect.stringContaining("raw"),
+    expect.stringMatching(/Browser sign-in returned tab .*raw.*Check whether sign-in succeeded/),
     expect.objectContaining({
       sessionKey,
       idempotencyKey: login.id,
