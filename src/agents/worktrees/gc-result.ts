@@ -34,6 +34,9 @@ export function formatWorktreeGcResult(
       result.eligibleCount !== undefined && `eligible ${result.eligibleCount}`,
       result.deferredCount !== undefined && `deferred ${result.deferredCount}`,
       result.failedCount !== undefined && `failed ${result.failedCount}`,
+      ...Object.entries(result.failuresByStage ?? {}).map(
+        ([stage, count]) => `${stage} (${count} failed)`,
+      ),
       `protected ${result.protectedCount}`,
       ...Object.entries(result.protectionReasons).map(([reason, count]) => `${reason}: ${count}`),
       result.idleSkips &&

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import {
   footprintLayout,
@@ -8,13 +8,9 @@ import {
   scheduledCallbacks,
 } from "./chat-transcript-layout.test-support.ts";
 import { projectTranscriptIndex, projectTranscriptRows } from "./chat-transcript-message-index.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("invalidates a warmed tool row height while retaining its identity", () => {
   const activity = { kind: "activity-run" as const, key: "tool", groups: [] };

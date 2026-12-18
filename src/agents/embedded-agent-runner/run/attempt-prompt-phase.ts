@@ -559,6 +559,7 @@ export async function runEmbeddedAttemptPromptPhase(
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
         recordPrepWait: input.setup.recordPrepWait,
+        startProviderRequestPreparation: preparedStreamRuntime.startProviderRequestPreparation,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
         modelPrompt: promptContext.promptForModel,

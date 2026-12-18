@@ -118,6 +118,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
   ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
   persistToolResultProjections: () => Promise<void>;
   recordPrepWait?: (name: string, startedAt: number) => void;
+  startProviderRequestPreparation?: () => void;
   prependContext?: string;
   promptActiveSession: PromptActiveSession;
   runtimeContextMessage?: RuntimeContextCustomMessage;
@@ -171,10 +172,18 @@ export async function submitEmbeddedAttemptPrompt(input: {
       ? [buildRepetitionRecoveryReminder()]
       : []),
   ];
+  const { recordPrepWait } = input;
+  let promptSubmissionStartedAt: number | undefined;
+  let agentLoopStartedAt: number | undefined;
+  let agentLoopContextStartedAt: number | undefined;
+  let promptProjectionWaitMs = 0;
+  let firstStreamRequest = true;
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
     const persistThenStream: StreamFn = async (model, context, options) => {
+      const measure = firstStreamRequest && recordPrepWait;
+      firstStreamRequest = false;
       const assembledView =
         captureCurrentPromptForModel &&
         input.compactBeforeRequest &&
@@ -190,25 +199,37 @@ export async function submitEmbeddedAttemptPrompt(input: {
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
           const persistenceStartedAt =
-            !attemptDispatched && input.recordPrepWait ? Date.now() : undefined;
+            !attemptDispatched && recordPrepWait ? Date.now() : undefined;
           await userTurnRecorder?.waitForRuntimePersistence();
           assertRequestCurrent();
           await input.persistToolResultProjections();
           if (persistenceStartedAt !== undefined) {
-            input.recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+            recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
           }
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          const tokenPressureStartedAt = measure && foregroundRequest ? Date.now() : undefined;
           const fixedTokenPressure = foregroundRequest
             ? input.prepareRequestTokenPressure?.(context, model)
             : undefined;
+          if (tokenPressureStartedAt !== undefined) {
+            recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
+          }
           const requestAnchor = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
             : undefined;
           assertRequestCurrent();
           if (foregroundRequest && input.compactBeforeRequest) {
+            let compactionStartedAt = measure ? Date.now() : undefined;
+            const finishCompactionCheck = () => {
+              if (compactionStartedAt !== undefined) {
+                recordPrepWait?.("model-dispatch.compaction-check", compactionStartedAt);
+                compactionStartedAt = undefined;
+              }
+            };
             await input.compactBeforeRequest(
               async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
+                finishCompactionCheck();
                 await input.onModelRequest?.(
                   compactionModel,
                   compactionContext,
@@ -217,6 +238,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
                   extendsRequest,
                 );
                 assertRequestCurrent();
+                input.startProviderRequestPreparation?.();
                 return baseStreamFn(compactionModel, compactionContext, compactionOptions);
               },
               model,
@@ -226,6 +248,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               fixedTokenPressure,
               assembledView,
             );
+            finishCompactionCheck();
             assertRequestCurrent();
           }
           assertRequestCurrent();
@@ -236,12 +259,16 @@ export async function submitEmbeddedAttemptPrompt(input: {
               : undefined;
           const capture = projectionRecorder?.captureModelPromptProjection;
           if (sent && capture && readModelPromptProjection(sent) === undefined) {
+            const projectionStartedAt = measure ? Date.now() : undefined;
             const text =
               typeof sent.content === "string"
                 ? sent.content
                 : (sent.content.find(isTextContentBlock)?.text ?? "");
             const freeze = () => capture(text, assertRequestCurrent);
             await (input.withTranscriptWrite ? input.withTranscriptWrite(freeze) : freeze());
+            if (projectionStartedAt !== undefined) {
+              recordPrepWait?.("model-dispatch.prompt-projection-fallback", projectionStartedAt);
+            }
             assertRequestCurrent();
           }
           if (foregroundRequest) {
@@ -256,6 +283,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
             attemptDispatched = true;
             projectionRecorder?.markSentToProvider?.();
           }
+          input.startProviderRequestPreparation?.();
           const stream = await baseStreamFn(model, context, options);
           const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
@@ -271,6 +299,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
     const providerPromptStreamFn = wrapStreamFnWithMessageTransform(
       persistThenStream,
       (messages, model) => {
+        if (agentLoopContextStartedAt !== undefined && firstStreamRequest) {
+          recordPrepWait?.(
+            "model-dispatch.agent-loop-context",
+            agentLoopContextStartedAt + promptProjectionWaitMs,
+          );
+        }
+        const historyTransformStartedAt =
+          firstStreamRequest && recordPrepWait ? Date.now() : undefined;
         const providerPromptHistoryTruncation = truncateOversizedToolResultsInMessages(
           messages,
           input.contextTokenBudget,
@@ -285,7 +321,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
         if (providerPromptHistoryTruncation.aggregateTruncatedCount > 0) {
           recordAggregateTruncation(attempt);
         }
-        return input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        const normalizedMessages =
+          input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        if (historyTransformStartedAt !== undefined) {
+          recordPrepWait?.("model-dispatch.stream-history-transform", historyTransformStartedAt);
+        }
+        return normalizedMessages;
       },
     );
     activeSession.agent.streamFn = providerPromptStreamFn;
@@ -315,11 +356,34 @@ export async function submitEmbeddedAttemptPrompt(input: {
         appendContext: input.appendContext,
         shouldCapturePrompt: () => captureCurrentPromptForModel,
         recorder: projectionRecorder,
+        recordPromptProjectionWait: recordPrepWait
+          ? (startedAt) => {
+              if (agentLoopContextStartedAt !== undefined && firstStreamRequest) {
+                const now = Date.now();
+                promptProjectionWaitMs += Math.max(0, now - startedAt);
+                recordPrepWait("model-dispatch.prompt-projection", now - promptProjectionWaitMs);
+              }
+            }
+          : undefined,
         withTranscriptWrite: input.withTranscriptWrite,
         getUserTranscriptContexts: input.getUserTranscriptContexts,
         assertCurrent: input.assertHostActive,
       });
+  const transformContext = activeSession.agent.transformContext;
+  if (recordPrepWait && transformContext) {
+    activeSession.agent.transformContext = (messages, signal) => {
+      if (agentLoopStartedAt !== undefined && agentLoopContextStartedAt === undefined) {
+        recordPrepWait("model-dispatch.prompt-submission", agentLoopStartedAt);
+        agentLoopContextStartedAt = Date.now();
+      }
+      return transformContext.call(activeSession.agent, messages, signal);
+    };
+  }
   const armModelPromptTransform = (submitted: boolean) => {
+    if (submitted && promptSubmissionStartedAt !== undefined && agentLoopStartedAt === undefined) {
+      recordPrepWait?.("model-dispatch.prompt-preflight", promptSubmissionStartedAt);
+      agentLoopStartedAt = Date.now();
+    }
     captureCurrentPromptForModel ||= submitted;
   };
   const promptOptions = {
@@ -337,7 +401,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
       activeSession[agentSessionQueuePromptContext](message),
     );
     try {
+      const beforePromptStartedAt = recordPrepWait && input.beforePrompt ? Date.now() : undefined;
       await input.beforePrompt?.();
+      if (beforePromptStartedAt !== undefined) {
+        recordPrepWait?.("model-dispatch.before-prompt", beforePromptStartedAt);
+      }
       attempt.abortSignal?.throwIfAborted();
       input.assertHostActive?.();
       input.onFinalPromptText(transcriptPrompt);
@@ -348,6 +416,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
         imagesCount: input.images.length,
       });
       recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
+      promptSubmissionStartedAt = recordPrepWait ? Date.now() : undefined;
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
       for (const cleanup of cleanupPromptContext) {
@@ -359,6 +428,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
       input.setNextUserMessagePersistence?.("normal");
     }
     cleanupProviderPromptHistoryTransform();
+    if (recordPrepWait && transformContext) {
+      activeSession.agent.transformContext = transformContext;
+    }
     cleanupModelPromptTransform();
   }
 }
