@@ -40,10 +40,16 @@ import type {
   CronFailureNotificationDelivery,
   CronFailureNotificationDetail,
   CronJob,
+  CronJobPatch,
   CronMessageChannel,
   CronRunErrorClassification,
   CronStoredJob,
 } from "../types.js";
+import {
+  mergeCronDelivery,
+  mergeCronFailureAlert,
+  sameFailureAlertRecipient,
+} from "./delivery-merge.js";
 import { buildCronFailureRepairBrief } from "./failure-repair-brief.js";
 import { isJobEnabled } from "./jobs-scheduling.js";
 import {
@@ -278,6 +284,54 @@ export function resolveFailureAlert(
     includeSkipped: jobConfig?.includeSkipped ?? globalConfig?.includeSkipped ?? false,
     alternateRoute: alternateRoute !== null && !primaryRouteMatches,
   };
+}
+
+export function retargetFailureThread(
+  state: Parameters<typeof resolveFailureAlert>[0],
+  previous: CronStoredJob,
+  next: CronStoredJob,
+  patch: CronJobPatch,
+): CronJobPatch {
+  if (
+    !patch.delivery ||
+    !next.failureAlert ||
+    next.failureAlert.threadId === undefined ||
+    (patch.failureAlert && "threadId" in patch.failureAlert) ||
+    (previous.delivery?.to === next.delivery?.to &&
+      previous.delivery?.channel === next.delivery?.channel)
+  ) {
+    return patch;
+  }
+  const before = resolveFailureAlert(state, previous);
+  const after = resolveFailureAlert(state, next);
+  if (
+    !before?.to ||
+    !after?.to ||
+    after.mode !== "announce" ||
+    sameFailureAlertRecipient(before, after)
+  ) {
+    return patch;
+  }
+  const defaults = resolveCronDeliveryDefaultsScope(
+    state.deps.cronConfig,
+    next,
+    state.deps.resolveDefaultAgentId?.() ?? state.deps.defaultAgentId,
+  );
+  const primary = resolveCronDeliveryPlan(next, defaults);
+  if (primary.mode !== "announce" || !sameFailureAlertRecipient(primary, after)) {
+    return patch;
+  }
+  const threadId = next.delivery?.threadId ?? null;
+  const failureAlert = { ...patch.failureAlert, threadId };
+  next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
+  if (threadId !== null) {
+    return { ...patch, failureAlert };
+  }
+  // An explicit destination clear survives SQLite without pinning the current
+  // channel or a configured default topic to this job.
+  const failureDestination = { ...patch.delivery.failureDestination, threadId: null };
+  next.delivery = mergeCronDelivery(next.delivery, { failureDestination }, "announce");
+  return { ...patch, failureAlert, delivery: { ...patch.delivery, failureDestination } };
 }
 
 type FailureAlertIncident = NonNullable<CronJob["state"]["failureAlertIncident"]>;
@@ -711,6 +765,8 @@ function maybeEmitFailureAlert(
       (route.channel !== undefined ||
         route.to !== undefined ||
         route.threadId !== undefined ||
+        // The delivery codec keeps an explicit topic clear as a present undefined field.
+        (route === params.job.delivery?.failureDestination && Object.hasOwn(route, "threadId")) ||
         route.accountId !== undefined),
   );
   let plainOnly =

@@ -40,7 +40,7 @@ import {
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
 import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import { resolveFailureAlert, retargetFailureThread } from "../../cron/service/failure-alerts.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -191,6 +191,8 @@ export async function assertValidCronUpdatePatch(params: {
     ) {
       failureDestination.accountId = undefined;
     }
+    // The Gateway must authorize the same alert destination the store will persist.
+    retargetFailureThread(alertDeps, params.currentJob, nextJob, params.patch);
   }
   if (
     "agentId" in params.patch ||
