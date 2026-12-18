@@ -41,6 +41,7 @@ import {
   runSessionReadWithCapacityWait,
   SESSION_READ_CAPACITY_WAIT_MS,
   settleSessionHistoryWorkerEviction,
+  transcriptSearchLane,
   type HistoryDatabaseResource,
   type SessionHistoryDatabaseTarget,
   type SessionHistoryWorkerLane,
@@ -222,7 +223,8 @@ export function retainSessionHistoryWorkerDatabase(
           !(options.readIdentity
             ? hasSqliteDatabaseSchemaAdmissionForIdentity(options.readIdentity)
             : hasSqliteDatabaseSchemaAdmissionForPath(readOptions.path));
-        const requestLane = cold ? sessionStoreLane : requestedLane;
+        const requestLane =
+          cold && requestedLane !== transcriptSearchLane ? sessionStoreLane : requestedLane;
         if (requestLane !== requestedLane) {
           clearDatabaseWorkerIdleRetirement(requestLane);
           requestLane.pending++;
