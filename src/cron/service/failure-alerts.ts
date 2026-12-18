@@ -843,8 +843,10 @@ export function finalizeCronFailureNotifications(
   }
   const incident = recordUnresolvedFailure(params.job, params.result.failureNotificationDetail);
   const streakCount =
-    params.result.status === "error" && !aborted && !params.result.interruptedByRestart
-      ? recordErrorStreak(incident, params.job, params.result)
+    params.result.status === "error"
+      ? aborted || params.result.interruptedByRestart
+        ? 1
+        : recordErrorStreak(incident, params.job, params.result)
       : undefined;
   if (params.replay) {
     return;

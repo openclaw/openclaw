@@ -123,9 +123,14 @@ describe("CronService failure repair", () => {
     }),
   );
 
-  it.each([false, true])(
-    "alerts for an aborted run only when it reports possible changes (effects: %s)",
-    async (effects) => {
+  it.each([
+    { effects: false, previousErrors: 0 },
+    { effects: true, previousErrors: 0 },
+    { effects: false, previousErrors: 2 },
+    { effects: true, previousErrors: 2 },
+  ])(
+    "alerts for an aborted run only when it reports possible changes (effects: $effects, prior errors: $previousErrors)",
+    async ({ effects, previousErrors }) => {
       await withFailureAlertCron(
         {
           runResult: {
@@ -136,14 +141,21 @@ describe("CronService failure repair", () => {
           },
         },
         async (f) => {
-          const job = await f.addJob("interrupted write", owned);
+          const job = await f.addJob("interrupted write", {
+            ...owned,
+            state: { consecutiveErrors: previousErrors },
+          });
           await f.cron.run(job.id, "force");
           expect(f.runIsolatedAgentJob).toHaveBeenCalledOnce();
           expect(f.sendCronFailureAlert).toHaveBeenCalledTimes(effects ? 1 : 0);
           expect(f.runCronFailureRepair).not.toHaveBeenCalled();
-          expect(f.cron.getJob(job.id)?.state.consecutiveErrors ?? 0).toBe(0);
+          expect(f.cron.getJob(job.id)?.state.consecutiveErrors).toBe(previousErrors);
           if (effects) {
             expectAlertTextContaining(f.sendCronFailureAlert, "This run may have made changes");
+            expectAlertTextContaining(
+              f.sendCronFailureAlert,
+              'Automation "interrupted write" failed\n',
+            );
           }
         },
       );
