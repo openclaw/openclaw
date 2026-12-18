@@ -2,6 +2,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
+import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
 import {
   buildTtsSystemPromptHint,
   createMockSpeechProvider,
@@ -150,6 +152,50 @@ describe("TTS runtime native voice-note routing", () => {
       expect(persist).not.toHaveBeenCalled();
     },
   );
+
+  it("retains conversion cleanup after Stop without publishing audio", async () => {
+    const started = createDeferred();
+    const cleanup = createDeferred();
+    const controller = new AbortController();
+    const reason = new Error("turn stopped during conversion");
+    const persist = vi.fn(async () => "cancelled.caf");
+    let settled = false;
+    transcodeAudioBufferMock.mockImplementationOnce(async () => {
+      retainCommandProcessCleanup(cleanup.promise);
+      started.resolve();
+      return { ok: false, reason: "transcoder-failed" };
+    });
+    const pending = textToSpeechCore(
+      {
+        text: "Read this aloud.",
+        cfg: createTtsConfig("openclaw-speech-conversion-cleanup"),
+        channel: "voice-memo-chat",
+        signal: controller.signal,
+      },
+      persist,
+    ).then(
+      (value) => {
+        settled = true;
+        return value;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
+    try {
+      await started.promise;
+      controller.abort(reason);
+      await nextEventLoopTurn();
+      expect(settled).toBe(false);
+      expect(persist).not.toHaveBeenCalled();
+      cleanup.resolve();
+      expect(await pending).toBe(reason);
+    } finally {
+      cleanup.resolve();
+      await pending;
+    }
+  });
 
   it("tries eligible normalized voice models in configured order when a fallback returns to the primary provider", async () => {
     installSpeechProviders([
