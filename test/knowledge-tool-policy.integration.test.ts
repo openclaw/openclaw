@@ -312,7 +312,17 @@ async function openDailyImport(excerpt: string) {
     );
   };
   const submit = async (
-    batch: { kind: string; text: string; occurred_at: string; subject?: string }[],
+    batch: {
+      kind: string;
+      text: string;
+      occurred_at?: string;
+      due_at?: string;
+      subject?: string;
+      sourceRelativeDates?: {
+        occurred_at?: { quote: string; expression: string };
+        due_at?: { quote: string; expression: string };
+      };
+    }[],
     passage = excerpt,
   ) => {
     const read = start();
@@ -336,6 +346,186 @@ async function openDailyImport(excerpt: string) {
 const datedDelivery = "The courier arrived on 2026-11-08.";
 const statedVisit = "On 2026-11-09, the courier arrived.";
 const labelledVisit = "Nov 9, 2026: The courier arrived on Nov 8, 2026.";
+
+it("imports source-relative dates without dating an undated fact", async () => {
+  const today = "May shipped parcel #204812 and box #2048 today.";
+  const month = "Le mois dernier, le studio a ouvert.";
+  const deadline = "The report is due later this afternoon.";
+  const timed = "The release happened yesterday at noon UTC.";
+  const offset = "The release shipped today at 09:00:00-05:00.";
+  const repair = "Today we fixed the outage reported on 2026-11-08.";
+  const undated = "The team prefers short handoffs.";
+  const { f, submit, note } = await openDailyImport(
+    [today, month, deadline, timed, offset, repair, undated].join("\n"),
+  );
+  const items = [
+    {
+      kind: "event",
+      text: "May shipped parcel #204812 and box #2048.",
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: { occurred_at: { quote: today, expression: "today" } },
+    },
+    {
+      kind: "event",
+      text: "Le studio a ouvert.",
+      occurred_at: "2026-10",
+      sourceRelativeDates: { occurred_at: { quote: month, expression: "Le mois dernier" } },
+    },
+    {
+      kind: "commitment",
+      text: "Deliver the report.",
+      due_at: "2026-11-09",
+      sourceRelativeDates: { due_at: { quote: deadline, expression: "later this afternoon" } },
+    },
+    {
+      kind: "event",
+      text: "The release happened.",
+      occurred_at: "2026-11-08T12:00:00Z",
+      sourceRelativeDates: { occurred_at: { quote: timed, expression: "yesterday at noon UTC" } },
+    },
+    {
+      kind: "event",
+      text: "The release shipped.",
+      occurred_at: "2026-11-09T09:00:00-05:00",
+      sourceRelativeDates: {
+        occurred_at: { quote: offset, expression: "today at 09:00:00-05:00" },
+      },
+    },
+    {
+      kind: "event",
+      text: "The outage was fixed.",
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: {
+        occurred_at: { quote: "Today we fixed the outage", expression: "Today" },
+      },
+    },
+    { kind: "preference", text: undated, occurred_at: "2026-11-09" },
+  ];
+  expect(await submit(items)).toMatchObject({ completed: [], unresolvedDate: true, saved: 6 });
+  expect(await submit([{ kind: "preference", text: undated }], undated)).toMatchObject({
+    completed: [note],
+    saved: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  const claims = await Promise.all(records.map(({ id }: { id: string }) => f.detail(id)));
+  expect(claims).toHaveLength(7);
+  expect(
+    claims
+      .map((claim) => claim.occurredAt)
+      .filter(Boolean)
+      .toSorted((left, right) => String(left).localeCompare(String(right))),
+  ).toEqual([
+    "2026-10",
+    "2026-11-08T12:00:00Z",
+    "2026-11-09",
+    "2026-11-09",
+    "2026-11-09T09:00:00-05:00",
+  ]);
+  expect(
+    claims.filter((claim) => claim.metadata.due_at).map((claim) => claim.metadata.due_at),
+  ).toEqual(["2026-11-09"]);
+});
+
+it("resolves an unsupported filename date using an already-known claim", async () => {
+  const quote = "Yesterday, the courier arrived.";
+  const { f, submit, note } = await openDailyImport(`${quote} The office is open today.`);
+  const item = { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-08" };
+  const { ontologyFingerprint } = await f.tool("knowledge_status");
+  const evidence = await f.attach("The courier arrived on 2026-11-08.", "Earlier memory");
+  const known = await f.write("knowledge_create_claim", {
+    expectedOntologyFingerprint: ontologyFingerprint,
+    title: "Courier arrival",
+    body: item.text,
+    claim_kind: item.kind,
+    assertion_origin: "source",
+    occurred_at: item.occurred_at,
+    attribution: "Earlier memory",
+    evidence: [evidence],
+  });
+  expect(await submit([{ ...item, occurred_at: "2026-11-09" }])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+  });
+  expect(await submit([item])).toMatchObject({
+    completed: [],
+    unresolvedDate: true,
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  expect(await submit([item], quote)).toMatchObject({
+    completed: [note],
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(1);
+  expect(records[0].id).toBe(known.id);
+  expect((await f.detail(known.id)).occurredAt).toBe(item.occurred_at);
+});
+
+it("rejects invalid relative evidence without poisoning an earlier save", async () => {
+  const quote = "Yesterday, the courier arrived.";
+  const office = "The office switched to paper handoffs yesterday.";
+  const excerpt = `${quote} ${office}`;
+  const { f, start, check, submit, note } = await openDailyImport(excerpt);
+  const item = {
+    kind: "event",
+    text: "The courier arrived.",
+    occurred_at: "2026-11-08",
+    sourceRelativeDates: { occurred_at: { quote, expression: "Yesterday" } },
+  };
+  const read = start();
+  const file = (await f.tool(progress, check)).files[0];
+  await read.execute("read-before-save", { path: note });
+  expect(
+    await f.tool(progress, { operation: "save", file, result: { excerpt, items: [item] } }),
+  ).toMatchObject({ completed: [], saved: 1 });
+  const before = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(before).toHaveLength(1);
+  const sibling = {
+    kind: "event",
+    text: office,
+    occurred_at: "2026-11-08",
+    sourceRelativeDates: { occurred_at: { quote: office, expression: "yesterday" } },
+  };
+  await expect(
+    submit([
+      sibling,
+      { ...item, sourceRelativeDates: { occurred_at: { quote, expression: "yesterday" } } },
+    ]),
+  ).rejects.toThrow("Invalid relative-date evidence");
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual(before);
+  expect((await f.tool(progress, check)).completed).toEqual([]);
+  expect(await submit([sibling, item])).toMatchObject({
+    completed: [note],
+    saved: 1,
+    alreadyKnown: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(2);
+  expect(records.find((record: { id: string }) => record.id === before[0].id)).toEqual(before[0]);
+  expect((await f.detail(before[0].id)).occurredAt).toBe(item.occurred_at);
+});
+
+it.each([
+  "I remembered today that the courier arrived on 2026-11-08.",
+  "2026-11-09: I remembered today that the courier arrived on 2026-11-08.",
+  "On 2026-11-09, I remembered today that the courier arrived on 2026-11-08.",
+])("keeps the explicit event date in relative evidence: %s", async (quote) => {
+  const { f, submit, note } = await openDailyImport(quote);
+  const item = { kind: "event", text: "The courier arrived.", occurred_at: "2026-11-09" };
+  await expect(
+    submit([{ ...item, sourceRelativeDates: { occurred_at: { quote, expression: "today" } } }]),
+  ).rejects.toThrow("Invalid relative-date evidence");
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(0);
+  expect(await submit([{ ...item, occurred_at: "2026-11-08" }])).toMatchObject({
+    completed: [note],
+    saved: 1,
+  });
+  const { records } = await f.tool("knowledge_records", { kind: "claim" });
+  expect(records).toHaveLength(1);
+  expect((await f.detail(records[0].id)).occurredAt).toBe("2026-11-08");
+});
 
 it.each([
   [`2026-11-09: ${datedDelivery}`, datedDelivery, datedDelivery, "2026-11-08"],
