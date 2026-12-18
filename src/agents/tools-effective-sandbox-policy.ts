@@ -16,6 +16,8 @@ export async function resolveSessionToolPreviewSandboxPolicy(params: {
     | Pick<SessionEntry, "sessionId" | "sandbox" | "sandboxMode" | "createdActor">
     | undefined;
   context?: SessionWorkerPlacementContext;
+  /** Effective agent runtime; OpenClaw (or unset) runs the native runner. */
+  agentRuntime?: string;
 }): Promise<SandboxToolPolicy | undefined> {
   const sandbox = resolvePreparedSandboxRuntimeStatus({
     cfg: params.cfg,
@@ -32,5 +34,10 @@ export async function resolveSessionToolPreviewSandboxPolicy(params: {
         sessionId: params.sessionEntry?.sessionId,
       })
     : undefined;
-  return isActiveSandboxPlacementForSession(placement, params) ? sandbox.toolPolicy : undefined;
+  if (!isActiveSandboxPlacementForSession(placement, params)) {
+    return undefined;
+  }
+  // Matches createPlacementSandbox({ nativeTools }): the Gateway owns a native
+  // placement turn and offers the Gateway-local tool surface.
+  return !params.agentRuntime || params.agentRuntime === "openclaw" ? {} : sandbox.toolPolicy;
 }
