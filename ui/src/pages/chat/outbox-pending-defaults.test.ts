@@ -230,7 +230,7 @@ it.each([
       agentId: "main",
     });
     expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-unavailable");
     expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
     await retryQueuedChatMessage(host, "rejected", { source: "user" });
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
@@ -416,7 +416,7 @@ it.each([
       agentId: "main",
     });
     expect(destination).not.toBeNull();
-    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-mismatch");
     expect(sessionStorage.getItem(target.key)).toBe(before);
     expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
     expect(listStoredChatOutboxes(host)).toEqual([]);
@@ -428,7 +428,7 @@ it.each([
 );
 
 it.each([
-  { localCommandName: "compact", localCommandArgs: "" },
+  { localCommandName: "compact", localCommandArgs: "Preserve this focus" },
   { intent: { kind: "session-goal-start", version: 1, issuedAtMs: 1 } },
   { queueMode: "steer" },
 ] satisfies Partial<ChatQueueItem>[])(
@@ -643,7 +643,7 @@ it.each([
     known: true,
     same: false,
     ordinary: false,
-    result: "conflict",
+    result: "destination-mismatch",
   },
   {
     label: "known route in its own conversation",
@@ -657,7 +657,7 @@ it.each([
     known: false,
     same: false,
     ordinary: false,
-    result: "conflict",
+    result: "destination-unavailable",
   },
   {
     label: "unknown ordinary route",
@@ -729,7 +729,7 @@ it("keeps a fieldless command owned by the default agent out of another global a
     agentId: "other",
   });
   expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
+  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("destination-mismatch");
   expect(sessionStorage.getItem(target.key)).toBe(before);
   expect(readChatOutboxRecovery(host).entries).toEqual([entry]);
 });
@@ -822,18 +822,21 @@ it("retains conflicting legacy command agent facts", () => {
   expect(listStoredChatOutboxes(host)).toEqual([]);
 });
 
-it("freshly admits an ordinary contradictory legacy input to its confirmed destination", () => {
-  const { host, entry } = seedContradictoryLegacyRecovery({});
-  const destination = captureChatOutboxRecoveryDestination(host, {
-    sessionKey: "agent:main:confirmed",
-    agentId: "main",
-  });
-  expect(destination).not.toBeNull();
-  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
-  expect(readChatOutboxRecovery(host).entries).toEqual([]);
-  const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
-  expect(saved.routingSessionKey).toBe("agent:main:confirmed");
-  expect(saved.sessionId).toBeUndefined();
-  expect(saved.sendRunId).toBeUndefined();
-  expect(saved.sendAttempts).toBe(0);
-});
+it.each(["alpha", "confirmed"])(
+  "freshly admits an ordinary contradictory legacy input to %s",
+  (target) => {
+    const { host, entry } = seedContradictoryLegacyRecovery({});
+    const destination = captureChatOutboxRecoveryDestination(host, {
+      sessionKey: `agent:main:${target}`,
+      agentId: "main",
+    });
+    expect(destination).not.toBeNull();
+    expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("restored");
+    expect(readChatOutboxRecovery(host).entries).toEqual([]);
+    const saved = listStoredChatOutboxes(host)[0]!.queue[0]!;
+    expect(saved.routingSessionKey).toBe(`agent:main:${target}`);
+    expect(saved.sessionId).toBeUndefined();
+    expect(saved.sendRunId).toBeUndefined();
+    expect(saved.sendAttempts).toBe(0);
+  },
+);

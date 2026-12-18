@@ -144,7 +144,15 @@ function* executeRecoveryMutation(context: RecoveryMutationContext): ReturnType<
     return "restored" as const;
   }
   setError(
-    t(result === "conflict" ? "chat.outboxRecoveryConflict" : "chat.outboxRecoveryStorageFailed"),
+    t(
+      result === "destination-mismatch"
+        ? "chat.outboxRecoveryDestinationMismatch"
+        : result === "destination-unavailable"
+          ? "chat.outboxRecoveryDestinationUnavailable"
+          : result === "conflict"
+            ? "chat.outboxRecoveryConflict"
+            : "chat.outboxRecoveryStorageFailed",
+    ),
   );
   return undefined;
 }

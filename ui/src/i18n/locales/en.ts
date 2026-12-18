@@ -1636,6 +1636,8 @@ const startupEnglish = {
     outboxRecoveryConfirm: {},
     outboxRecoveryRestore: {},
     outboxRecoveryConflict: {},
+    outboxRecoveryDestinationMismatch: {},
+    outboxRecoveryDestinationUnavailable: {},
     outboxRecoveryStorageFailed: {},
     outboxRecoveryFull: {},
     outboxRecoveryDraft: {},

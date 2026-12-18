@@ -38,7 +38,12 @@ export type ChatOutboxRecoveryEntry = StoredComposerRecovery & {
   id: string;
   owner: { gatewayOwner: string; recoveryScope?: string };
 };
-type ChatOutboxRecoveryResult = "restored" | "conflict" | "storage-failed";
+type RecoveryMutationResult = "completed" | "conflict" | "storage-failed";
+type RecoveryDestinationIssue = "destination-mismatch" | "destination-unavailable";
+type ChatOutboxRecoveryResult =
+  | "restored"
+  | Exclude<RecoveryMutationResult, "completed">
+  | RecoveryDestinationIssue;
 
 type RecoveryHost = ChatComposerScope & {
   sessionKey?: string;
@@ -123,7 +128,11 @@ function transferClaims(
   );
 }
 
-class RecoveryConflict extends Error {}
+class RecoveryConflict extends Error {
+  constructor(readonly outcome: "conflict" | RecoveryDestinationIssue = "conflict") {
+    super(outcome);
+  }
+}
 
 export function readChatOutboxRecovery(state: ChatComposerScope): {
   entries: ChatOutboxRecoveryEntry[];
@@ -314,11 +323,25 @@ export function retireDeliveredChatOutboxRecovery(
 function consumeChatOutboxRecovery(
   state: RecoveryHost,
   entry: ChatOutboxRecoveryEntry,
+  destination: NonNullable<ReturnType<typeof captureChatOutboxRecoveryDestination>>,
+  minimumRevision?: number,
+): RecoveryMutationResult | RecoveryDestinationIssue;
+function consumeChatOutboxRecovery(
+  state: RecoveryHost,
+  entry: ChatOutboxRecoveryEntry,
+  destination: null,
+  minimumRevision?: number,
+  isCurrentRequest?: () => boolean,
+  delivered?: (item: ChatQueueItem) => boolean,
+): RecoveryMutationResult;
+function consumeChatOutboxRecovery(
+  state: RecoveryHost,
+  entry: ChatOutboxRecoveryEntry,
   destination: ReturnType<typeof captureChatOutboxRecoveryDestination>,
   minimumRevision = 0,
   isCurrentRequest: () => boolean = () => true,
   delivered?: (item: ChatQueueItem) => boolean,
-): "completed" | "conflict" | "storage-failed" {
+): RecoveryMutationResult | RecoveryDestinationIssue {
   const storage = getSafeSessionStorage();
   if (!storage) {
     return "storage-failed";
@@ -478,9 +501,19 @@ function consumeChatOutboxRecovery(
           // also change while sharing a bucket. Commands and active intents keep identity.
           const originalRoute = item.routingSessionKey ?? source?.sessionKey ?? item.sessionKey;
           const originalAgent = item.agentId ?? source?.agentId;
-          const sourceValid = !source || hasValidQueuedRoutingSessionKey(item, source);
+          const originScope = source ?? {
+            sessionKey: item.sessionKey ?? item.routingSessionKey ?? "",
+            agentId: item.agentId,
+          };
+          // Quarantine preserves conflicting item facts; choosing a bucket must not erase them.
+          const sourceConsistent = hasValidQueuedRoutingSessionKey(
+            { ...item, routingSessionKey: item.sessionKey ?? originScope.sessionKey },
+            originScope,
+          );
+          const sourceValid = hasValidQueuedRoutingSessionKey(item, originScope);
           const freshAdmission =
             (changesStoredConversation ||
+              !sourceConsistent ||
               !sourceValid ||
               !originalRoute ||
               !uiConversationMatches(
@@ -518,20 +551,30 @@ function consumeChatOutboxRecovery(
               (freshAdmission ? undefined : item.sendError) ??
               "Recovered message. Review this destination and retry when ready.",
           });
-          // Restricted inputs cannot become eligible merely by moving their storage bucket.
-          if (
-            !freshAdmission &&
-            ((!sourceValid && hasValidQueuedRoutingSessionKey(restored, scope)) ||
+          // Restricted inputs cannot gain authority by discarding contradictory provenance.
+          if (!freshAdmission) {
+            if (
               !originalRoute ||
+              ((!sourceConsistent || !sourceValid) &&
+                hasValidQueuedRoutingSessionKey(restored, scope))
+            ) {
+              throw new RecoveryConflict("destination-unavailable");
+            }
+            if (
               !uiConversationMatches(
                 state,
                 restored.routingSessionKey ?? scope.sessionKey,
                 originalRoute,
                 originalAgent,
                 restored.agentId,
-              ))
-          ) {
-            throw new RecoveryConflict();
+              )
+            ) {
+              throw new RecoveryConflict(
+                sourceConsistent && sourceValid
+                  ? "destination-mismatch"
+                  : "destination-unavailable",
+              );
+            }
           }
           return restored;
         }),
@@ -560,6 +603,6 @@ function consumeChatOutboxRecovery(
     notifyStoredChatOutboxChanges();
     return "completed";
   } catch (error) {
-    return error instanceof RecoveryConflict ? "conflict" : "storage-failed";
+    return error instanceof RecoveryConflict ? error.outcome : "storage-failed";
   }
 }

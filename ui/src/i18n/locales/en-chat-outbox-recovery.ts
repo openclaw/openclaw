@@ -9,6 +9,10 @@ const catalog = {
     outboxRecoveryRestore: "Restore",
     outboxRecoveryConflict:
       "Keep or clear the draft and pending messages in this session first, or open another non-Incognito session. Your saved copy is unchanged.",
+    outboxRecoveryDestinationMismatch:
+      "This saved action belongs to another session or agent. Open its original destination to restore it. Your saved copy is unchanged.",
+    outboxRecoveryDestinationUnavailable:
+      "This saved action’s original destination cannot be verified. Review its contents and recreate it in the intended session. Your saved copy is unchanged.",
     outboxRecoveryDraft: "Draft",
     outboxRecoveryQueued: "Unsent",
     outboxRecoverySource: "from {chat}",
