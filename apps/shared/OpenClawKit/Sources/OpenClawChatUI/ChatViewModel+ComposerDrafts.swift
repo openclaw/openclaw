@@ -111,8 +111,8 @@ extension OpenClawChatViewModel {
         return self.visibleComposerKey
     }
 
-    func rekeyRejectedVideoTiles(from previousKey: String?) {
-        let key = self.visibleComposerKey
+    func rekeyRejectedVideoTiles(from previousKey: String?, to destination: String? = nil) {
+        let key = destination ?? self.visibleComposerKey
         guard let previousKey, key != previousKey,
               let tiles = self.rejectedVideoTilesByDraft.removeValue(forKey: previousKey)
         else { return }
