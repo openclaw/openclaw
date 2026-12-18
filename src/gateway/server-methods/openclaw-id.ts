@@ -513,11 +513,26 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
           actor.kind === "owner"
             ? (await service.linkStatus({ includeSandboxReadiness: true })).roles
             : undefined;
-        const inventory = await live.membership.list(actor, assertCurrent);
+        const inventory = await live.membership.list(
+          actor,
+          assertCurrent,
+          service.describeMemberActivity,
+        );
         assertCurrent();
         opts.respond(true, { ...inventory, roles });
       } else {
-        opts.respond(true, await live.membership.mutate(actor, params, assertCurrent));
+        const result = await live.membership.mutate(actor, params, assertCurrent);
+        opts.respond(
+          true,
+          params.action === "inviteNode"
+            ? {
+                ...result,
+                version: VERSION,
+                discoveryUrl:
+                  opts.context.getRuntimeConfig().gateway?.openclawId?.discoveryUrl ?? null,
+              }
+            : result,
+        );
       }
     } catch (error) {
       refuse(opts, {
@@ -545,7 +560,7 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
     ok:
       deny === true
         ? await live.enrollment.deny(operationId, code, assertCurrent, member?.accountId)
-        : await live.enrollment.approve(operationId, code, assertCurrent, opts.signal, member),
+        : await live.enrollment.approve(operationId, code, assertCurrent, opts.signal, actor),
   });
 }
 

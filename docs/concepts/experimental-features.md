@@ -641,10 +641,19 @@ reviews the account and role in **People → Remote access** before approving.
 An invitation or a successful sign-in alone does not give you access.
 
 Under **Your devices**, save an optional recovery kit or remove another browser.
-To add a browser, approve its matching code from an enrolled device, ask the
-owner to approve it, or use your kit. The kit only restores your current access.
-It stops working if you replace or clear it, the owner removes you, or the claw's
-remote access is reset. Removing a device also removes the devices it approved.
+To add a browser, choose **Use another of my devices** or **Ask the claw owner**.
+Only the person you choose can approve the matching code. You can cancel a
+pending request. If cancellation isn't confirmed, check **Your devices** before
+starting again. You can also use your kit to restore your current access. It
+stops working if you replace or clear it, the owner removes you, or the claw's
+remote access is reset.
+
+If the owner invites you again while you're still a member, approval adds the
+new device to your existing membership and applies the invitation's role.
+Removing a device also removes the devices it approved. Removing an owner
+device disconnects its linked tool node, not separately invited nodes. Use a
+different owner device to remove it. Signing out closes the remote dashboard
+without removing the device's approval.
 
 After a role change, sign in again to reconnect with the new permissions. After
 removal or a [full reset](/cli/id#reset-all-remote-access), ask for a new invitation.

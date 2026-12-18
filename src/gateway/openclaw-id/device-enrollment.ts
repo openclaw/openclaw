@@ -8,7 +8,9 @@ import {
 import type { OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
 import type { ClientTrust } from "./client-trust.js";
+import { isEnrollmentApprover } from "./client-recovery.js";
 import type { V2GatewaySigner } from "./live-authority-key.js";
+import type { MembershipActor } from "./live-membership.js";
 
 type RelayedEnrollment = Awaited<ReturnType<EnrollRelay["listEnrollments"]>>[number];
 
@@ -62,7 +64,7 @@ export function createDeviceEnrollment(inputs: {
   function pending(accountId?: string, operation?: string) {
     const entry = [...open.values()].find(
       (e) =>
-        (accountId === undefined || e.request.accountId === accountId) &&
+        isEnrollmentApprover(e.request, accountId) &&
         (!operation || e.request.operationId === operation) &&
         e.code &&
         !e.completing &&
@@ -114,8 +116,9 @@ export function createDeviceEnrollment(inputs: {
       code: string,
       assertCurrent: () => void,
       signal?: AbortSignal,
-      member?: { accountId: string; peerKey: string },
+      actor: MembershipActor = { kind: "owner" },
     ) {
+      const member = actor.kind === "member" ? actor : undefined;
       const candidate = pending(member?.accountId, operationId);
       const entry = candidate && open.get(candidate.accountId);
       const holder = inputs.holder();
@@ -132,11 +135,13 @@ export function createDeviceEnrollment(inputs: {
       }
       entry.completing = true;
       try {
+        assertCurrent();
         const proof = await inputs.relay.readProof(
           entry.request.clawId,
           holder,
           entry.id,
           signal ?? AbortSignal.timeout(10000),
+          operationId,
         );
         if (proof === null || !current(entry)) {
           return false;
@@ -145,7 +150,7 @@ export function createDeviceEnrollment(inputs: {
           request: entry.request,
           ...(entry.request.role === "member"
             ? { memberAccountId: entry.request.accountId, approvedBy: member?.peerKey ?? "owner" }
-            : {}),
+            : { approvedBy: actor.peerKey ?? "owner" }),
           assertCurrent() {
             assertCurrent();
             if (!current(entry)) {
@@ -168,12 +173,31 @@ export function createDeviceEnrollment(inputs: {
       }
       const { clawId } = trust.binding;
       const items = await relay.listEnrollments(clawId, holder, signal);
+      const assertHolder = () => {
+        signal.throwIfAborted();
+        if (
+          inputs.holder() !== holder ||
+          inputs.trust()?.binding.bindingDigest !== trust.binding.bindingDigest
+        ) {
+          throw new Error("Enrollment registration changed");
+        }
+      };
+      assertHolder();
       for (const [account, entry] of open) {
         if (
           !items.some((i) => i.accountId === account && i.requestId === entry.id) ||
           !current(entry)
         ) {
           open.delete(account);
+        }
+      }
+      for (const { pending: request } of trust.subjects) {
+        if (
+          request?.method === "approval" &&
+          request.expiresAtMs > Date.now() &&
+          !items.some((item) => item.accountId === request.accountId)
+        ) {
+          await recovery.deny(request, assertHolder);
         }
       }
       for (const item of items) {
@@ -207,12 +231,27 @@ export function createDeviceEnrollment(inputs: {
         if (!entry || entry.id !== id) {
           const connection = {};
           inputs.account(connection, item.accountId);
-          const request = await recovery.prepare(connection, item.keys, item);
-          if (!request) {
+          const request = item.operationId
+            ? inputs.trust()?.subjects.find((s) => s.registration.accountId === item.accountId)
+                ?.pending
+            : await recovery.prepare(connection, item.keys, item);
+          if (
+            !request ||
+            request.accountId !== item.accountId ||
+            request.method !== item.method ||
+            request.peerKey !== item.peerKey ||
+            request.keys.ed25519 !== item.keys.ed25519 ||
+            request.keys.mlDsa87 !== item.keys.mlDsa87 ||
+            (item.operationId && request.operationId !== item.operationId)
+          ) {
             return;
           }
-          const signature = bytesToBase64url(await signer.sign(enrollmentChallengeBytes(request)));
-          await relay.postChallenge(clawId, holder, id, request, signature, signal);
+          if (!item.operationId) {
+            const signature = bytesToBase64url(
+              await signer.sign(enrollmentChallengeBytes(request)),
+            );
+            await relay.postChallenge(clawId, holder, id, request, signature, signal);
+          }
           const code =
             request.method === "approval" ? await deviceEnrollmentCode(request) : undefined;
           entry = { id, connection, request, code };

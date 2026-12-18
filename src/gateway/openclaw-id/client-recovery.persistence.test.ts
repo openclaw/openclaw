@@ -3078,8 +3078,15 @@ it("keeps member and node grants distinct through join, publication, restart and
         requestId: crypto.randomUUID(),
         email: null,
         join: await proveJoin(request, secret, signer.sign),
+        expiresAtMs: Date.now() + 300_000,
       };
+      expect(await api.membership.receive({ ...mail, expiresAtMs: Date.now() }, guard)).toEqual({
+        ok: false,
+      });
       expect(await api.membership.receive(mail, guard)).toBeNull();
+      expect(
+        (await list()).invites.find((item) => item.inviteId === created.inviteId)?.expiresAtMs,
+      ).toBe(mail.expiresAtMs);
       expect(api.browserMembership()?.admitted).not.toContain(peer(n));
       const approval = {
         action: "approve",
@@ -3112,7 +3119,16 @@ it("keeps member and node grants distinct through join, publication, restart and
     );
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20), peer(21)]);
     const alice = { kind: "member" as const, accountId: "alice", peerKey: peer(20) };
-    const self = await api.membership.list(alice, guard);
+    const runs = [{ runId: "member-run", sessionKey: "agent:main:member-chat" }];
+    const describe = vi.fn(() => ({ [peer(20)]: { connections: 1, lastSeenAt: null, runs } }));
+    const inventory = await api.membership.list(owner, guard, describe);
+    expect(describe).toHaveBeenCalledExactlyOnceWith([peer(19), peer(20)]);
+    expect(inventory.members).toMatchObject([
+      { devices: [{ connections: 1, runs, approval: "owner", lastSeenAt: expect.any(Number) }] },
+    ]);
+    const self = await api.membership.list(alice, guard, describe);
+    expect(describe).toHaveBeenCalledTimes(1);
+    expect(self.members[0]?.devices[0]).not.toHaveProperty("runs");
     expect(self).toMatchObject({
       members: [{ accountId: "alice", hasKit: false }],
       nodes: [],

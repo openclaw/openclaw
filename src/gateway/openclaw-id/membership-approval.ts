@@ -8,6 +8,7 @@ import {
   type JsonValue,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { ClientTrust } from "./client-recovery-operations.js";
+import { isEnrollmentApprover } from "./client-recovery.js";
 import type { MembershipActor } from "./live-membership.js";
 
 const prepare = z.strictObject({
@@ -43,9 +44,8 @@ function plan(trust: ClientTrust, actor: MembershipActor, input: unknown) {
     )?.pending;
     requireApproval(
       request &&
-        request.method === "approval" &&
+        isEnrollmentApprover(request, actor.kind === "member" ? accountId : undefined) &&
         request.expiresAtMs > Date.now() &&
-        (actor.kind === "owner" || request.accountId === accountId) &&
         typeof params.code === "string",
     );
     target = { request, code: params.code };

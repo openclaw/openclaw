@@ -1,4 +1,5 @@
 import type { StoredClaw } from "./claw-store.js";
+import { isEnrollmentApprover } from "./client-recovery.js";
 import { isPendingExpired } from "./invite-expiry.js";
 import type { PublishOutcome } from "./publisher.js";
 import type { OpenClawIdStatus } from "./service-status.js";
@@ -46,7 +47,12 @@ export function listOwnerAttention(record: StoredClaw | undefined, now: number):
       );
     }
     for (const s of record.client_trust.subjects) {
-      if (s.member && s.pending?.method === "approval" && s.pending.expiresAtMs > now * 1000) {
+      if (
+        s.member &&
+        s.pending &&
+        isEnrollmentApprover(s.pending) &&
+        s.pending.expiresAtMs > now * 1000
+      ) {
         items.push({
           kind: "browser-request",
           id: `browser:${s.registration.accountId}:${s.pending.operationId}`,

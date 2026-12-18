@@ -20,12 +20,15 @@ import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { StoredClaw } from "./claw-store.js";
 import {
   advance,
+  deviceLimitReached,
   type ClientTrust,
+  type Subject,
   type V2Invite,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { ownerScopeDigest, validateLiveTrust } from "./live-authority-inventory.js";
+import type { OpenClawIdMemberActivityReader } from "./member-activity.js";
 import type { OpenClawIdMemberProfiles } from "./member-profiles.js";
 import {
   createRoleSandboxReadinessCheck,
@@ -68,7 +71,12 @@ const change = z.discriminatedUnion("action", [
 export type MembershipActor =
   | { kind: "owner"; peerKey?: string }
   | { kind: "member"; peerKey: string; accountId: string };
-export type JoinMail = { requestId: string; join: JoinProof; email: string | null };
+export type JoinMail = {
+  requestId: string;
+  join: JoinProof;
+  email: string | null;
+  expiresAtMs: number;
+};
 export type JoinResult = { ok: false } | { ok: true; grantId: string; scopeDigest: string };
 function check(
   value: unknown,
@@ -78,8 +86,30 @@ function check(
     throw new Error(detail);
   }
 }
+function deviceRemoval(subject: Subject, peerKey: string, actor: MembershipActor) {
+  const removed = new Set([peerKey]);
+  for (const parent of removed) {
+    for (const device of subject.devices) {
+      if (device.approvedBy === parent) {
+        removed.add(device.peerKey);
+      }
+    }
+  }
+  const refusal =
+    actor.peerKey && removed.has(actor.peerKey)
+      ? "Use a different device to revoke this approval chain."
+      : subject.registration.role === "owner" && removed.size === subject.devices.length
+        ? "You cannot remove the last owner device. Approve another device first."
+        : undefined;
+  return { removed, refusal };
+}
 function validInvites(trust: ClientTrust) {
   return (trust.invites ?? []).filter((i) => i.expiresAtMs > Date.now());
+}
+function scopedDevices(subject: Subject, scopeDigest: string) {
+  return subject.devices.map((device) =>
+    device.scopeDigest === scopeDigest ? device : { ...device, scopeDigest },
+  );
 }
 async function requireRole(name: string) {
   const cfg = getRuntimeConfigSnapshot() ?? undefined;
@@ -125,14 +155,40 @@ export function createLiveMembership(owner: {
     return { record, trust, binding, assertCurrent };
   }
   return {
-    async list(actor: MembershipActor, guard: () => void) {
+    async list(
+      actor: MembershipActor,
+      guard: () => void,
+      describeActivity?: OpenClawIdMemberActivityReader["describe"],
+    ) {
       const { trust, binding, record, assertCurrent } = await state(guard);
       const subjects = trust.subjects.filter(
         (s) => s.member && (actor.kind === "owner" || s.registration.accountId === actor.accountId),
       );
       const profiles = await owner.profiles.read(subjects.map((s) => s.registration.accountId));
       const existingProfiles = actor.kind === "owner" ? await owner.profiles.inviteProfiles() : [];
+      const activity =
+        actor.kind === "owner"
+          ? describeActivity?.(trust.subjects.flatMap((s) => s.devices.map((d) => d.peerKey)))
+          : undefined;
       assertCurrent();
+      const devicesOf = (s: Subject) =>
+        s.devices.map((d) => ({
+          peerKey: d.peerKey,
+          label: d.label ?? (s.member ? "Device" : `Device · ${d.peerKey.slice(-8)}`),
+          enrolledAtMs: d.enrolledAtMs,
+          ...activity?.[d.peerKey],
+          lastSeenAt: Math.max(
+            activity?.[d.peerKey]?.lastSeenAt ?? 0,
+            (trust.activity?.[d.peerKey] ?? Math.floor(d.enrolledAtMs / 1000)) * 1000,
+          ),
+          ...(d.approvedBy === "kit" || d.approvedBy === "owner" ? { approval: d.approvedBy } : {}),
+          ...(isIrohEndpointKey(d.approvedBy) ? { approvedByPeerKey: d.approvedBy } : {}),
+          removable: !deviceRemoval(s, d.peerKey, actor).refusal,
+        }));
+      const ownerSubject =
+        actor.kind === "owner"
+          ? trust.subjects.find((s) => s.registration.role === "owner")
+          : undefined;
       return {
         ...trust.binding,
         hostname: binding.hostname,
@@ -142,6 +198,7 @@ export function createLiveMembership(owner: {
         accountId: actor.kind === "owner" ? binding.accountId : actor.accountId,
         currentPeerKey: actor.peerKey,
         existingProfiles,
+        ...(ownerSubject ? { ownerDevices: devicesOf(ownerSubject) } : {}),
         members: subjects.map((s) => {
           const { accountId, grantId, recoveryKey } = s.registration;
           const profile = profiles[accountId];
@@ -152,14 +209,8 @@ export function createLiveMembership(owner: {
             email: profile?.email ?? null,
             displayName: profile?.displayName ?? null,
             hasKit: Boolean(recoveryKey),
-            devices: s.devices.map((d) => ({
-              peerKey: d.peerKey,
-              label: d.label ?? "Device",
-              enrolledAtMs: d.enrolledAtMs,
-              lastSeenAt: (trust.activity?.[d.peerKey] ?? Math.floor(d.enrolledAtMs / 1000)) * 1000,
-              ...(isIrohEndpointKey(d.approvedBy) ? { approvedByPeerKey: d.approvedBy } : {}),
-              removable: d.peerKey !== actor.peerKey,
-            })),
+            approvedAt: record.member_approved_at?.[accountId] ?? null,
+            devices: devicesOf(s),
           };
         }),
         nodes:
@@ -179,6 +230,7 @@ export function createLiveMembership(owner: {
                 label: i.label,
                 expiresAtMs: i.expiresAtMs,
                 role: i.kind === "member" ? i.role : undefined,
+                profileId: i.kind === "member" ? i.profileId : undefined,
                 parentPeerKey: i.kind === "node" ? i.parentPeerKey : undefined,
                 pending: i.pending
                   ? {
@@ -254,6 +306,13 @@ export function createLiveMembership(owner: {
         }
         const code = await joinCode(request);
         const requestedAtMs = Date.now();
+        const expiresAtMs = Math.min(
+          mail.expiresAtMs,
+          requestedAtMs + PENDING_REDEMPTION_TTL_SECONDS * 1000,
+        );
+        if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= requestedAtMs) {
+          return { ok: false };
+        }
         const pending = { requestId, code, request, email, requestedAtMs };
         await owner.commit(
           {
@@ -263,13 +322,13 @@ export function createLiveMembership(owner: {
               invites: invites.with(invites.indexOf(invite), {
                 ...invite,
                 pending,
-                expiresAtMs: requestedAtMs + PENDING_REDEMPTION_TTL_SECONDS * 1000,
+                expiresAtMs,
               }),
             },
           },
           () => {
             assertCurrent();
-            check(Date.now() < invite.expiresAtMs);
+            check(Date.now() < Math.min(invite.expiresAtMs, expiresAtMs));
           },
         );
         return null;
@@ -397,44 +456,48 @@ export function createLiveMembership(owner: {
             "Confirm the matching code on both devices.",
           );
           const { target, keys, peerKey } = pending.request;
-          const grantId = crypto.randomUUID();
           const operationId = pending.requestId;
           const enrolledAtMs = Date.now();
           if (target.role === "member" && invite.kind === "member") {
             const { accountId, label } = target;
             const { role } = invite;
             await requireRole(role);
+            const existing = subjects.find((s) => s.registration.accountId === accountId);
+            check(!existing || existing.member);
             check(
-              !subjects.some((s) => s.registration.accountId === accountId),
-              "This account already belongs to the claw. Approve another device instead.",
+              !existing || !deviceLimitReached(existing),
+              "Remove a member device before adding another.",
             );
             const scopeDigest = await memberScopeDigest(role);
-            const registration = {
-              ...trust.binding,
-              role: "member" as const,
-              accountId,
-              grantId,
-              recoveryKey: "",
-            };
-            subjects = [
-              ...subjects,
-              {
-                registration,
-                member: { role, scopeDigest },
-                devices: [
-                  {
-                    keys,
-                    peerKey,
-                    scopeDigest,
-                    operationId,
-                    enrolledAtMs,
-                    label,
-                    approvedBy: "owner",
-                  },
-                ],
-                pending: null,
+            const member: Subject = {
+              registration: existing?.registration ?? {
+                ...trust.binding,
+                role: "member",
+                accountId,
+                grantId: crypto.randomUUID(),
+                recoveryKey: "",
               },
-            ];
+              member: { role, scopeDigest },
+              devices: [
+                ...(existing ? scopedDevices(existing, scopeDigest) : []),
+                {
+                  keys,
+                  peerKey,
+                  scopeDigest,
+                  operationId,
+                  enrolledAtMs,
+                  label,
+                  approvedBy: "owner",
+                },
+              ],
+              pending: null,
+            };
+            if (existing) {
+              changedRoles.set(accountId, role);
+              subjects = subjects.with(subjects.indexOf(existing), member);
+            } else {
+              subjects = [...subjects, member];
+            }
             const profile = invite.profileId
               ? (await owner.profiles.inviteProfiles()).find((p) => p.id === invite.profileId)
               : undefined;
@@ -466,7 +529,7 @@ export function createLiveMembership(owner: {
               ...nodes,
               {
                 nodeId: crypto.randomUUID(),
-                grantId,
+                grantId: crypto.randomUUID(),
                 keys,
                 peerKey,
                 description,
@@ -487,19 +550,17 @@ export function createLiveMembership(owner: {
           const subject = subjects.find((s) => s.devices.some((d) => d.peerKey === op.peerKey));
           check(
             subject &&
-              subject.member &&
-              (actor.kind === "owner" || actor.accountId === subject.registration.accountId),
+              (actor.kind === "owner" ||
+                (subject.member && actor.accountId === subject.registration.accountId)),
           );
-          const removed = new Set<string>([op.peerKey]);
-          for (const d of subject.devices) {
-            if (d.approvedBy && removed.has(d.approvedBy)) {
-              removed.add(d.peerKey);
-            }
+          const { removed, refusal } = deviceRemoval(subject, op.peerKey, actor);
+          check(!refusal, refusal);
+          if (subject.registration.role === "owner") {
+            nodes = nodes.filter((n) => !n.parentPeerKey || !removed.has(n.parentPeerKey));
+            invites = invites.filter(
+              (i) => i.kind !== "node" || !i.parentPeerKey || !removed.has(i.parentPeerKey),
+            );
           }
-          check(
-            !actor.peerKey || !removed.has(actor.peerKey),
-            "Use a different device to revoke this approval chain.",
-          );
           subjects = subjects.map((s) =>
             s === subject ? { ...s, devices: s.devices.filter((d) => !removed.has(d.peerKey)) } : s,
           );
@@ -524,6 +585,10 @@ export function createLiveMembership(owner: {
           if (op.action === "removeMember") {
             removedProfile = (await owner.profiles.read([op.accountId]))[op.accountId]?.id;
             subjects = subjects.filter((s) => s !== subject);
+            invites = invites.filter((invite) => {
+              const target = invite.pending?.request.target;
+              return target?.role !== "member" || target.accountId !== op.accountId;
+            });
           } else {
             await requireRole(op.role);
             const scopeDigest = await memberScopeDigest(op.role);
@@ -533,7 +598,7 @@ export function createLiveMembership(owner: {
                 ? {
                     ...s,
                     member: { role: op.role, scopeDigest },
-                    devices: s.devices.map((d) => ({ ...d, scopeDigest })),
+                    devices: scopedDevices(s, scopeDigest),
                   }
                 : s,
             );
