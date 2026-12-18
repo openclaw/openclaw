@@ -35,6 +35,86 @@
       "destination": "/concepts/memory#existing-dreaming-data"
     },
     {
+      "source": "/plugins/codex-harness-reference",
+      "destination": "/plugins/codex-harness"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime",
+      "destination": "/plugins/codex-harness"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/supervision",
+      "destination": "/plugins/codex-harness/supervision"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/app-server-transport",
+      "destination": "/plugins/codex-harness/app-server-transport"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/approval-and-sandbox",
+      "destination": "/plugins/codex-harness/approval-and-sandbox"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/auth",
+      "destination": "/plugins/codex-harness/auth"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/dynamic-tools",
+      "destination": "/plugins/codex-harness/dynamic-tools"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/timeouts",
+      "destination": "/plugins/codex-harness/timeouts"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/model-discovery",
+      "destination": "/plugins/codex-harness/model-discovery"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/restricted-turns",
+      "destination": "/plugins/codex-harness/restricted-turns"
+    },
+    {
+      "source": "/plugins/codex-harness-reference/workspace-bootstrap-files",
+      "destination": "/plugins/codex-harness/workspace-bootstrap-files"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/recovery",
+      "destination": "/plugins/codex-harness/recovery"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/threads",
+      "destination": "/plugins/codex-harness/threads"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/replies",
+      "destination": "/plugins/codex-harness/replies"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/hooks",
+      "destination": "/plugins/codex-harness/hooks"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/sandbox-streaming",
+      "destination": "/plugins/codex-harness/sandbox-streaming"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/v1-support-contract",
+      "destination": "/plugins/codex-harness/v1-support-contract"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/permissions",
+      "destination": "/plugins/codex-harness/permissions"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/queue-and-feedback",
+      "destination": "/plugins/codex-harness/queue-and-feedback"
+    },
+    {
+      "source": "/plugins/codex-harness-runtime/compaction",
+      "destination": "/plugins/codex-harness/compaction"
+    },
+    {
       "source": "/start/teams",
       "destination": "/start/multiplayer"
     },
@@ -403,6 +483,10 @@
       "destination": "/tools/code-mode"
     },
     {
+      "source": "/tools/code-mode/maintainers",
+      "destination": "/tools/code-mode"
+    },
+    {
       "source": "/brave-search",
       "destination": "/tools/brave-search"
     },
@@ -664,7 +748,27 @@
     },
     {
       "source": "/browser-linux-troubleshooting",
-      "destination": "/tools/browser-linux-troubleshooting"
+      "destination": "/tools/browser/troubleshooting#linux"
+    },
+    {
+      "source": "/tools/browser-linux-troubleshooting",
+      "destination": "/tools/browser/troubleshooting#linux"
+    },
+    {
+      "source": "/tools/browser-wsl2-windows-remote-cdp-troubleshooting",
+      "destination": "/tools/browser/troubleshooting#wsl2-gateway-with-windows-chrome"
+    },
+    {
+      "source": "/tools/browser-login",
+      "destination": "/tools/browser/profiles#sign-in-to-sites"
+    },
+    {
+      "source": "/tools/browser/security",
+      "destination": "/gateway/security/browser-control"
+    },
+    {
+      "source": "/tools/browser/isolation",
+      "destination": "/tools/browser/profiles#isolation-guarantees"
     },
     {
       "source": "/bun",
@@ -1683,6 +1787,10 @@
       "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/writing-tests.md"
     },
     {
+      "source": "/tools/exec-approvals-advanced",
+      "destination": "/tools/exec-approvals"
+    },
+    {
       "source": "/channels/discord/troubleshooting",
       "destination": "/channels/troubleshooting#discord"
     },
@@ -2388,8 +2496,37 @@
                           "plugins/codex-harness/config-fields",
                           "plugins/codex-harness/commands",
                           "plugins/codex-harness/runtime-behavior",
+                          "plugins/codex-harness/instructions-and-media",
                           "plugins/codex-harness/native-features",
-                          "plugins/codex-harness/troubleshooting"
+                          "plugins/codex-harness/troubleshooting",
+                          {
+                            "group": "Harness reference",
+                            "pages": [
+                              "plugins/codex-harness/app-server-transport",
+                              "plugins/codex-harness/approval-and-sandbox",
+                              "plugins/codex-harness/auth",
+                              "plugins/codex-harness/dynamic-tools",
+                              "plugins/codex-harness/model-discovery",
+                              "plugins/codex-harness/restricted-turns",
+                              "plugins/codex-harness/supervision",
+                              "plugins/codex-harness/timeouts",
+                              "plugins/codex-harness/workspace-bootstrap-files"
+                            ]
+                          },
+                          {
+                            "group": "Harness runtime",
+                            "pages": [
+                              "plugins/codex-harness/compaction",
+                              "plugins/codex-harness/hooks",
+                              "plugins/codex-harness/permissions",
+                              "plugins/codex-harness/queue-and-feedback",
+                              "plugins/codex-harness/recovery",
+                              "plugins/codex-harness/replies",
+                              "plugins/codex-harness/sandbox-streaming",
+                              "plugins/codex-harness/threads",
+                              "plugins/codex-harness/v1-support-contract"
+                            ]
+                          }
                         ]
                       },
                       "plugins/codex-native-plugins",
@@ -2593,7 +2730,6 @@
                       "tools/elevated",
                       "tools/exec",
                       "tools/exec-approvals",
-                      "tools/exec-approvals-advanced",
                       "tools/permission-modes",
                       "tools/secrets"
                     ]
@@ -2635,8 +2771,7 @@
                           "tools/code-mode/guest-api",
                           "tools/code-mode/output",
                           "tools/code-mode/internals",
-                          "tools/code-mode/troubleshooting",
-                          "tools/code-mode/maintainers"
+                          "tools/code-mode/troubleshooting"
                         ]
                       },
                       "tools/autoreview",
@@ -2679,18 +2814,14 @@
                           "tools/browser/profiles",
                           "tools/browser/existing-session",
                           "tools/browser/configuration",
+                          "tools/browser/chromium-browsers",
                           "tools/browser/remote",
                           "tools/browser/lightweight",
-                          "tools/browser/security",
-                          "tools/browser/isolation",
                           "tools/browser/agent-tools",
                           "tools/browser/troubleshooting"
                         ]
                       },
                       "tools/browser-control",
-                      "tools/browser-linux-troubleshooting",
-                      "tools/browser-login",
-                      "tools/browser-wsl2-windows-remote-cdp-troubleshooting",
                       "tools/chrome-extension",
                       "tools/firecrawl",
                       "tools/web-fetch"
@@ -3503,6 +3634,7 @@
                     "pages": [
                       "cli/approvals",
                       "cli/browser",
+                      "cli/browser-files-state-debugging",
                       "cli/cron",
                       "cli/connect",
                       "cli/devices",
@@ -3592,41 +3724,6 @@
                 "group": "RPC and API",
                 "pages": [
                   "reference/rpc"
-                ]
-              },
-              {
-                "group": "Codex runtime reference",
-                "pages": [
-                  "plugins/codex-harness-reference",
-                  {
-                    "group": "Codex harness reference",
-                    "pages": [
-                      "plugins/codex-harness-reference/supervision",
-                      "plugins/codex-harness-reference/app-server-transport",
-                      "plugins/codex-harness-reference/approval-and-sandbox",
-                      "plugins/codex-harness-reference/auth",
-                      "plugins/codex-harness-reference/dynamic-tools",
-                      "plugins/codex-harness-reference/timeouts",
-                      "plugins/codex-harness-reference/model-discovery",
-                      "plugins/codex-harness-reference/restricted-turns",
-                      "plugins/codex-harness-reference/workspace-bootstrap-files"
-                    ]
-                  },
-                  "plugins/codex-harness-runtime",
-                  {
-                    "group": "Codex harness runtime",
-                    "pages": [
-                      "plugins/codex-harness-runtime/recovery",
-                      "plugins/codex-harness-runtime/threads",
-                      "plugins/codex-harness-runtime/replies",
-                      "plugins/codex-harness-runtime/hooks",
-                      "plugins/codex-harness-runtime/sandbox-streaming",
-                      "plugins/codex-harness-runtime/v1-support-contract",
-                      "plugins/codex-harness-runtime/permissions",
-                      "plugins/codex-harness-runtime/queue-and-feedback",
-                      "plugins/codex-harness-runtime/compaction"
-                    ]
-                  }
                 ]
               },
               {

@@ -597,7 +597,9 @@ describe("ManagedWorktreeService garbage collection", () => {
           presentFirst,
           admitRemoval: (alreadyRemoved) => (alreadyRemoved ? remaining-- > 0 : physical),
         },
-        (_error, id) => failures.push(id),
+        (_error, id) => {
+          failures.push(id);
+        },
       ).then(() => failures);
     };
 
@@ -664,6 +666,67 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(idle.eligibleCount).toBe(1);
     expect(idle.removed).toEqual([parent.id]);
   });
+
+  it.each([
+    ["ordinary", "continue"],
+    ["ordinary", "reject"],
+    ["retired", "continue"],
+    ["retired", "reject"],
+  ] as const)(
+    "reports a failed %s template removal before proceeding when checkpoints %s",
+    async (kind, action) => {
+      const blocked = path.join(root, "blocked-templates");
+      await fs.writeFile(blocked, "marker");
+      for (const id of ["first", "second"]) {
+        await reserveTemplateAsync(
+          env,
+          {
+            id,
+            cacheKey: kind === "retired" ? `retired:${id}` : id,
+            repoRoot: path.join(blocked, "repo"),
+            commonDir: path.join(blocked, "repo", ".git"),
+            worktreeRoot: blocked,
+            path: path.join(blocked, ".templates", id),
+            backend: "native",
+            sourceCommit: "d".repeat(40),
+            contentKey: id,
+            status: "preparing",
+            createdAt: 1,
+            lastUsedAt: 1,
+          },
+          () => {},
+        );
+      }
+      const stopped = new Error("checkpoint unavailable");
+      const observed: number[] = [];
+      let published = 0;
+      const observe = async () => {
+        observed.push(published);
+      };
+      const run = service.gc({
+        beforeTemplateRemoval: observe,
+        beforeOrphanRemoval: observe,
+        checkpoint: async (result) => {
+          const failures = result.failuresByStage?.templates ?? 0;
+          if (failures === 1 && action === "reject") {
+            throw stopped;
+          }
+          published = failures;
+        },
+      });
+      if (action === "reject") {
+        await expect(run).rejects.toBe(stopped);
+        expect(observed).toEqual([0]);
+      } else {
+        await expect(run).resolves.toMatchObject({
+          failedCount: 2,
+          failuresByStage: { templates: 2 },
+        });
+        expect(observed).toEqual([0, 1]);
+      }
+      expect(await fs.readFile(blocked, "utf8")).toBe("marker");
+    },
+  );
 
   it("reclaims preparing templates abandoned by an earlier process and keeps live builds", async () => {
     const started = Math.floor(Date.now() - process.uptime() * 1000);

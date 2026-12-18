@@ -647,7 +647,6 @@
                 "zh-TW/tools/elevated",
                 "zh-TW/tools/exec",
                 "zh-TW/tools/exec-approvals",
-                "zh-TW/tools/exec-approvals-advanced",
                 "zh-TW/tools/permission-modes",
                 "zh-TW/tools/secrets"
               ]
@@ -689,8 +688,7 @@
                     "zh-TW/tools/code-mode/guest-api",
                     "zh-TW/tools/code-mode/output",
                     "zh-TW/tools/code-mode/internals",
-                    "zh-TW/tools/code-mode/troubleshooting",
-                    "zh-TW/tools/code-mode/maintainers"
+                    "zh-TW/tools/code-mode/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/autoreview",
@@ -734,16 +732,11 @@
                     "zh-TW/tools/browser/configuration",
                     "zh-TW/tools/browser/remote",
                     "zh-TW/tools/browser/lightweight",
-                    "zh-TW/tools/browser/security",
-                    "zh-TW/tools/browser/isolation",
                     "zh-TW/tools/browser/agent-tools",
                     "zh-TW/tools/browser/troubleshooting"
                   ]
                 },
                 "zh-TW/tools/browser-control",
-                "zh-TW/tools/browser-linux-troubleshooting",
-                "zh-TW/tools/browser-login",
-                "zh-TW/tools/browser-wsl2-windows-remote-cdp-troubleshooting",
                 "zh-TW/tools/chrome-extension",
                 "zh-TW/tools/firecrawl",
                 "zh-TW/tools/web-fetch"
@@ -1605,41 +1598,6 @@
           "group": "RPC 與 API",
           "pages": [
             "zh-TW/reference/rpc"
-          ]
-        },
-        {
-          "group": "Codex 執行環境參考",
-          "pages": [
-            "zh-TW/plugins/codex-harness-reference",
-            {
-              "group": "Codex 控制框架參考",
-              "pages": [
-                "zh-TW/plugins/codex-harness-reference/supervision",
-                "zh-TW/plugins/codex-harness-reference/app-server-transport",
-                "zh-TW/plugins/codex-harness-reference/approval-and-sandbox",
-                "zh-TW/plugins/codex-harness-reference/auth",
-                "zh-TW/plugins/codex-harness-reference/dynamic-tools",
-                "zh-TW/plugins/codex-harness-reference/timeouts",
-                "zh-TW/plugins/codex-harness-reference/model-discovery",
-                "zh-TW/plugins/codex-harness-reference/restricted-turns",
-                "zh-TW/plugins/codex-harness-reference/workspace-bootstrap-files"
-              ]
-            },
-            "zh-TW/plugins/codex-harness-runtime",
-            {
-              "group": "Codex 控制框架執行環境",
-              "pages": [
-                "zh-TW/plugins/codex-harness-runtime/recovery",
-                "zh-TW/plugins/codex-harness-runtime/threads",
-                "zh-TW/plugins/codex-harness-runtime/replies",
-                "zh-TW/plugins/codex-harness-runtime/hooks",
-                "zh-TW/plugins/codex-harness-runtime/sandbox-streaming",
-                "zh-TW/plugins/codex-harness-runtime/v1-support-contract",
-                "zh-TW/plugins/codex-harness-runtime/permissions",
-                "zh-TW/plugins/codex-harness-runtime/queue-and-feedback",
-                "zh-TW/plugins/codex-harness-runtime/compaction"
-              ]
-            }
           ]
         },
         {
