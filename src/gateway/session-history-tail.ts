@@ -435,7 +435,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     readPage.messages,
     overreadContextMessage,
   );
-  let recoveryContext: ChatHistoryRecoveryContext | undefined;
   const newestPageSeq = readSequence(rawMessages.at(-1));
   const filterWindowMessages = (messages: unknown[], contextMessage: unknown) =>
     sessionStartedAt === undefined
@@ -451,8 +450,9 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     messages = rawMessages,
     contextMessage = overreadContextMessage,
     resolveProfileDisplay = true,
-    newerContext = recoveryContext?.newer ?? [],
+    recoveryContext?: ChatHistoryRecoveryContext,
   ) => {
+    const newerContext = recoveryContext?.newer ?? [];
     const filteredRawMessages = filterWindowMessages(messages, contextMessage);
     const projection = projectChatDisplayMessagesWithState(
       newerContext.length > 0 ? [...filteredRawMessages, ...newerContext] : filteredRawMessages,
@@ -488,7 +488,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   const projectWindow = async () => {
     const result = project();
     if (
-      recoveryContext !== undefined ||
       newestPageSeq === undefined ||
       (offset === 0 &&
         !result.projected.some((row) => asOptionalRecord(row["__openclaw"])?.silentTurnActivity))
@@ -518,8 +517,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (!context.newer.length && !context.earlier) {
       return result;
     }
-    recoveryContext = context;
-    return project();
+    return project(rawMessages, overreadContextMessage, true, context);
   };
   let result = await projectWindow();
   let estimatedProjection: Pick<typeof result.projection, "messages" | "activity"> =
@@ -576,7 +574,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     rawPageMessages += chunkRawMessages.length;
     rawMessages = chunkRawMessages.concat(rawMessages);
     overreadContextMessage = contextMessage;
-    const chunkProjection = project(chunkRawMessages, contextMessage, false, []).projection;
+    const chunkProjection = project(chunkRawMessages, contextMessage, false).projection;
     estimatedProjection = {
       messages: chunkProjection.messages.concat(estimatedProjection.messages),
       activity: chunkProjection.activity.concat(estimatedProjection.activity),
