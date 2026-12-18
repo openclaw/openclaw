@@ -15,14 +15,14 @@ export function mountReferenceComposerEditor(
   application?: ApplicationContext,
   nativeHistory?: ComposerMentionSnapshot,
   avatarUrls?: ReadonlyMap<string, string>,
-  forTransfer = false,
+  reason?: "transfer" | "completion",
   editingValue?: string,
   previousInput?: ComposerMentionSnapshot,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editingValue === input.value ? input.selectionStart : undefined;
   if (
-    !forTransfer &&
+    !reason &&
     !people.length &&
     !readComposerSkillReferences(input.value, editingAt).length &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
@@ -33,7 +33,7 @@ export function mountReferenceComposerEditor(
     input,
     mentions,
     application,
-    forTransfer
+    reason === "transfer"
       ? undefined
       : nativeHistory?.value === input.value && !people.length
         ? previousInput

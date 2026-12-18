@@ -95,7 +95,9 @@ export function createChatComposerContext(
     ? { phase: "in-progress" as const }
     : props.runStatus;
   const draftKey = composerDraftKey(props);
-  if (state.composerDraftScope !== null && state.composerDraftScope.key !== draftKey) {
+  const draftScopeChanged =
+    state.composerDraftScope !== null && state.composerDraftScope.key !== draftKey;
+  if (draftScopeChanged) {
     state.restoreComposerFocus ||= composerInput.composerInputHasFocus(state.composerTextarea);
     state.textareaRef?.();
     state.composerComposing = false;
@@ -247,6 +249,7 @@ export function createChatComposerContext(
     !(getMentions().length > 0 && (mentionsUnsupported || draft.trimStart().startsWith("/"))) &&
     !goalComposer.pending &&
     state.dictation?.locksComposer !== true &&
+    !state.slashMenu.state.pendingSkillPick &&
     !(state.skillMenu.state.skillMenuOpen && state.skillMenu.state.skillCommandRefreshPending) &&
     (props.getPendingAttachmentReads?.() ?? props.pendingAttachmentReads ?? 0) === 0 &&
     (props.connected ||
@@ -584,7 +587,9 @@ export function createChatComposerContext(
     onDirectDictationStart: handleDictationStart,
   };
   const clearSlashMenu =
-    props.modelSwitching && state.slashMenu.state.slashMenuCommand?.key === "think";
+    ((draftScopeChanged || !props.connected || !canCompose) &&
+      state.slashMenu.state.pendingSkillPick !== null) ||
+    (props.modelSwitching && state.slashMenu.state.slashMenuCommand?.key === "think");
   const emojiEnabled =
     canCompose &&
     !state.composerComposing &&

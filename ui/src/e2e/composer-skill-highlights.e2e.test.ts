@@ -1,40 +1,34 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { iconData } from "../components/icon-data.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway, startControlUiE2eServer } from "../test-helpers/control-ui-e2e.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  holdModuleResponse,
+} from "./control-ui-e2e-suite.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Composer skill highlights",
   startServer: () => startControlUiE2eServer(undefined, { source: true }),
 });
 
+const skill = {
+  name: "s_agent_tra_0123456789abcdefabcd",
+  description: "Review a conversation transcript",
+  scope: "both",
+  source: "skill",
+  skillDisplayName: "Agent Transcript",
+  skillReferenceable: true,
+  skillModelVisible: true,
+};
+
 suite.define(() => {
-  it.each(["Use $", "/"])("keeps %s skill picks readable", async (prefix) => {
+  it("keeps skill highlights in the sent chat bubble without changing the message", async () => {
     await suite.withPage(
       { viewport: { width: 1200, height: 720 }, colorScheme: "light" },
       async ({ page }) => {
-        const editorLoaded = createDeferred();
-        const editorReady = createDeferred();
-        if (prefix === "/") {
-          await page.route("**/composer-editor-references.ts*", async (route) => {
-            editorLoaded.resolve();
-            await editorReady.promise;
-            await route.continue();
-          });
-        }
-        const skill = {
-          name: "s_agent_tra_0123456789abcdefabcd",
-          description: "Review a conversation transcript",
-          scope: "both",
-          source: "skill",
-          skillDisplayName: "Agent Transcript",
-          skillReferenceable: true,
-          skillModelVisible: true,
-        };
         const gateway = await installMockGateway(page, {
           methodResponses: {
             "chat.metadata": { commands: [skill], models: [] },
@@ -43,22 +37,8 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "chat");
         const composer = page.locator(".agent-chat__composer-combobox");
-        await composer.locator("textarea").fill(`${prefix}transcript`);
-        await page.getByRole("option", { name: /Agent Transcript/u }).waitFor();
-        if (prefix === "/") {
-          const announcement = page.locator("[id$=slash-active-announcement]");
-          await expect.poll(() => announcement.textContent()).toContain("Agent Transcript");
-          expect(await announcement.textContent()).not.toContain(skill.name);
-        }
-        await composer.locator("textarea").press("Enter");
-        if (prefix === "/") {
-          await editorLoaded.promise;
-          try {
-            expect(await composer.locator("textarea").inputValue()).toBe("/transcript");
-          } finally {
-            editorReady.resolve();
-          }
-        }
+        await composer.locator("textarea").fill("Use $transcript");
+        await page.getByRole("option", { name: /Agent Transcript/u }).click();
         const rich = composer.locator("[data-composer-editor]");
         await rich.locator(".chat-composer-skill").waitFor();
         expect(await rich.textContent()).toContain("Agent Transcript");
@@ -70,7 +50,7 @@ suite.define(() => {
         await expect.poll(() => rich.evaluate((el) => el === document.activeElement)).toBe(true);
         const rest = `to explain this PR. Leave \`$${skill.name}\`, \\$${skill.name} and $HOME literal.`;
         await page.keyboard.insertText(rest);
-        const message = `${prefix === "/" ? "$" : prefix}${skill.name} ${rest}`;
+        const message = `Use $${skill.name} ${rest}`;
         await page.getByRole("button", { name: "Send message" }).click();
         expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({ message });
 
@@ -108,6 +88,82 @@ suite.define(() => {
         await expect.poll(() => references.allTextContents()).toEqual(["Agent Transcript"]);
       },
     );
+  });
+
+  it("cancels a cold slash skill pick before takeover and preserves standalone arguments", async () => {
+    await suite.withPage({ viewport: { width: 1200, height: 720 } }, async ({ page }) => {
+      const editor = await holdModuleResponse(page, /\/composer-editor-references\.ts(?:\?|$)/u);
+      const other = {
+        ...skill,
+        name: "other_skill",
+        description: "Review a draft",
+        skillDisplayName: "Other Transcript",
+      };
+      const commands = [skill, other];
+      const gateway = await installMockGateway(page, {
+        methodResponses: {
+          "chat.metadata": { commands, models: [] },
+          "commands.list": { commands },
+        },
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      const composer = page.locator(".agent-chat__composer-combobox");
+      const native = composer.locator("textarea");
+      const rich = composer.locator("[data-composer-editor]");
+      const option = page.getByRole("option", { name: /Agent Transcript/u });
+      const send = page.getByRole("button", { name: "Send message" });
+      await native.fill("/transcript");
+      await option.waitFor();
+      const announcement = page.locator("[id$=slash-active-announcement]");
+      await expect.poll(() => announcement.textContent()).toContain("Agent Transcript");
+      expect(await announcement.textContent()).not.toContain(skill.name);
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      await native.press("Enter");
+      const editorUrl = await editor.request;
+      expect(await native.inputValue()).toBe("/transcript");
+      await expect.poll(() => send.isDisabled()).toBe(true);
+      await page.getByRole("option", { name: /Other Transcript/u }).hover();
+      await expect.poll(() => send.isDisabled()).toBe(true);
+
+      await native.press("Escape");
+      await option.waitFor({ state: "hidden" });
+      await native.press("Backspace");
+      await native.press("t");
+      await option.waitFor();
+      expect(await native.inputValue()).toBe("/transcript");
+      await expect.poll(() => send.isEnabled()).toBe(true);
+      editor.release();
+      await page.evaluate(async (url) => {
+        await import(url);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }, editorUrl);
+      expect(await native.isVisible()).toBe(true);
+      expect(await rich.count()).toBe(0);
+      expect(await native.inputValue()).toBe("/transcript");
+
+      await option.hover();
+      await native.press("Enter");
+      const chips = rich.locator(".chat-composer-skill");
+      await expect.poll(() => chips.allTextContents()).toEqual(["Agent Transcript"]);
+      expect(await rich.textContent()).not.toContain(skill.name);
+      expect(await native.inputValue()).toBe(`/${skill.name} `);
+      await page.keyboard.type("'");
+      const args = `compare $${other.name} with \`$${other.name}\``;
+      await page.keyboard.insertText(args + "'");
+      expect(await rich.textContent()).toContain(args);
+      expect(await chips.allTextContents()).toEqual(["Agent Transcript"]);
+      await send.click();
+      expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
+        message: `/${skill.name} '${args}'`,
+      });
+
+      await rich.fill("Use /transcript");
+      await option.waitFor();
+      for (const draft of ["```\nUse /transcript", "/status and /transcript"]) {
+        await rich.fill(draft);
+        await option.waitFor({ state: "hidden" });
+      }
+    });
   });
 
   it("picks a skill and sends its canonical name from mobile New Session", async () => {

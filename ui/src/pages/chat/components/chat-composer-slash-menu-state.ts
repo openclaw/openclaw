@@ -1,4 +1,5 @@
 import { createStore } from "solid-js";
+import { findMarkdownCodeRegions } from "../../../../../packages/markdown-core/src/markdown-code-regions.js";
 import type { ChatSendShortcut } from "../../../app/settings.ts";
 import { handleComposerMenuKeydown } from "../../../components/composer-menu.ts";
 import {
@@ -11,7 +12,8 @@ import {
   type InlineSlashCompletion,
   type SlashCommandDef,
 } from "../../../lib/chat/commands.ts";
-import { prepareComposerInput } from "../../../lib/composer-input.ts";
+import { prepareComposerInput, readComposerEditor } from "../../../lib/composer-input.ts";
+import { listen } from "../../../lib/reactive/listener.ts";
 import { paneDomId } from "./chat-composer-dom.ts";
 import {
   beginInlineFreeformSlashArguments,
@@ -50,6 +52,7 @@ export type SlashMenuState = {
   slashMenuArgItems: string[];
   slashMenuArgDraft: string | null;
   slashMenuCompletion: InlineSlashCompletion | null;
+  pendingSkillPick: AbortController | null;
 };
 
 export type SlashMenuHost = SkillMenuHost & {
@@ -115,9 +118,16 @@ export function createSlashMenu() {
     slashMenuArgItems: [],
     slashMenuArgDraft: null,
     slashMenuCompletion: null,
+    pendingSkillPick: null,
   });
 
+  function cancelSkillPick(state: SlashMenuState): void {
+    state.pendingSkillPick?.abort();
+    state.pendingSkillPick = null;
+  }
+
   function resetSlashMenuState(state: SlashMenuState): void {
+    cancelSkillPick(state);
     state.slashMenuOpen = false;
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
@@ -145,6 +155,7 @@ export function createSlashMenu() {
     args: string[],
     draft: string,
   ) {
+    cancelSkillPick(state);
     const selectedArg =
       state.slashMenuMode === "args" && state.slashMenuArgDraft === draft
         ? state.slashMenuArgItems[state.slashMenuIndex]
@@ -246,13 +257,22 @@ export function createSlashMenu() {
     if (!opts.skipSlashIntent) {
       requestSlashCommandRefresh(host);
     }
+    const inlineSkillsAllowed =
+      !completion.inline ||
+      (!value.slice(0, completion.start).trimStart().startsWith("/") &&
+        !findMarkdownCodeRegions(value).some(
+          ({ start, end }) => start <= completion.start && completion.start < end,
+        ));
     const items = getSlashCommandCompletions(completion.query, {
       inlineOnly: completion.inline,
       allowImmediateInlineCommands: !completion.skillOnly,
     }).filter(
       (command) =>
         (host.commandFilter?.(command) ?? true) &&
-        (!completion.inline || command.source === "skill" || host.canRun(true, command)),
+        (!completion.inline ||
+          (command.source === "skill"
+            ? inlineSkillsAllowed && /[a-z]/u.test(command.name)
+            : host.canRun(true, command))),
     );
     const previousCompletion = state.slashMenuCompletion;
     const selectedCommand =
@@ -277,14 +297,88 @@ export function createSlashMenu() {
       ).flat();
     }
     state.slashMenuOpen = items.length > 0;
-    state.slashMenuIndex = Math.max(
-      0,
-      state.slashMenuItems.findIndex((item) => item.name === selectedCommand),
-    );
+    const selectedIndex = state.slashMenuItems.findIndex((item) => item.name === selectedCommand);
+    if (selectedIndex < 0) {
+      cancelSkillPick(state);
+    }
+    state.slashMenuIndex = Math.max(0, selectedIndex);
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
     state.slashMenuArgItems = [];
     state.slashMenuArgDraft = null;
+  }
+
+  function pickSkill(
+    name: string,
+    completion: InlineSlashCompletion,
+    state: SlashMenuState,
+    host: SlashMenuHost,
+  ): void {
+    const input = host.getTextarea();
+    const index = state.slashMenuItems.findIndex((item) => item.name === name);
+    if (!input || input.disabled || input.readOnly || index < 0) {
+      return;
+    }
+    const replacement = (completion.inline ? "$" : "/") + name;
+    const selected = { ...completion };
+    if (readComposerEditor(input)) {
+      resetSlashMenuState(state);
+      replaceSlashToken(replacement, selected, host);
+      return;
+    }
+    const prepared = prepareComposerInput(input);
+    if (!prepared) {
+      return;
+    }
+    const value = input.value;
+    const start = input.selectionStart;
+    const end = input.selectionEnd;
+    const pick = new AbortController();
+    state.slashMenuIndex = index;
+    state.pendingSkillPick = pick;
+    const cancel = () => setState(cancelSkillPick);
+    listen(input, "input", cancel, { signal: pick.signal });
+    listen(input, "compositionstart", cancel, { signal: pick.signal });
+    listen(
+      input,
+      "selectionchange",
+      () => {
+        if (input.selectionStart !== start || input.selectionEnd !== end) {
+          cancel();
+        }
+      },
+      { signal: pick.signal },
+    );
+    void prepared
+      .then((mount) => {
+        if (pick.signal.aborted) {
+          return;
+        }
+        if (
+          host.getTextarea() !== input ||
+          !input.isConnected ||
+          input.disabled ||
+          input.readOnly ||
+          input.value !== value ||
+          input.selectionStart !== start ||
+          input.selectionEnd !== end ||
+          presentation.slashMenuItems[presentation.slashMenuIndex]?.name !== name
+        ) {
+          cancel();
+          return;
+        }
+        cancel();
+        if (!mount()) {
+          return;
+        }
+        setState(resetSlashMenuState);
+        replaceSlashToken(replacement, selected, host);
+      })
+      .catch(() => {
+        if (!pick.signal.aborted) {
+          cancel();
+        }
+      });
   }
 
   function selectSlashCommand(
@@ -294,6 +388,10 @@ export function createSlashMenu() {
     completeOnly = false,
   ): void {
     const completion = state.slashMenuCompletion;
+    if (state.pendingSkillPick && state.slashMenuItems[state.slashMenuIndex]?.name === cmd.name) {
+      return;
+    }
+    cancelSkillPick(state);
     const leadingArgs =
       completion && !completion.inline ? host.getDraft().slice(completion.end).trim() : "";
     if (host.activateComposerMode?.(cmd, completion?.inline === true, leadingArgs || undefined)) {
@@ -307,43 +405,8 @@ export function createSlashMenu() {
     ) {
       return;
     }
-    const inlineReplacement = cmd.source === "skill" ? `$${cmd.name}` : `/${cmd.name}`;
-    if (
-      completion &&
-      cmd.source === "skill" &&
-      cmd.skillReferenceable === true &&
-      /^s_[a-z0-9_]{1,9}_[a-f0-9]{20}$/u.test(cmd.name)
-    ) {
-      const input = host.getTextarea();
-      if (!input) {
-        return;
-      }
-      const value = input.value;
-      const selected = { ...completion };
-      const name = cmd.name;
-      state.slashMenuIndex = state.slashMenuItems.findIndex((item) => item.name === name);
-      void prepareComposerInput(input).then((ready) => {
-        if (
-          !ready ||
-          host.getTextarea() !== input ||
-          input.value !== value ||
-          input.disabled ||
-          input.readOnly
-        ) {
-          return;
-        }
-        setState((current) => {
-          if (
-            current.slashMenuItems[current.slashMenuIndex]?.name !== name ||
-            current.slashMenuCompletion?.start !== selected.start ||
-            current.slashMenuCompletion?.end !== selected.end
-          ) {
-            return;
-          }
-          resetSlashMenuState(current);
-          replaceSlashToken(inlineReplacement, selected, host);
-        });
-      });
+    if (completion && cmd.source === "skill" && cmd.skillReferenceable === true) {
+      pickSkill(cmd.name, completion, state, host);
       return;
     }
     if (
@@ -384,7 +447,7 @@ export function createSlashMenu() {
     }
     if (completion && (completion.inline || leadingArgs)) {
       resetSlashMenuState(state);
-      replaceSlashToken(completion.inline ? inlineReplacement : `/${cmd.name}`, completion, host);
+      replaceSlashToken(`/${cmd.name}`, completion, host);
       return;
     }
 
@@ -515,6 +578,7 @@ export function createSlashMenu() {
     dispose: () => {
       refreshGeneration += 1;
       refreshPending = false;
+      presentation.pendingSkillPick?.abort();
     },
     handleKeydown(event: KeyboardEvent, host: SlashMenuHost, sendShortcut?: ChatSendShortcut) {
       let handled = false;
@@ -535,6 +599,9 @@ export function createSlashMenu() {
             resetSlashMenuState(draft);
           },
           move: (index) => {
+            if (index !== draft.slashMenuIndex) {
+              cancelSkillPick(draft);
+            }
             draft.slashMenuIndex = index;
             return getActiveSlashMenuOptionId(draft, host.paneId);
           },
@@ -561,7 +628,9 @@ export function createSlashMenu() {
       setState((draft) => selectSlashArg(arg, draft, host, true)),
     hover: (index: number) =>
       setState((draft) => {
-        draft.slashMenuIndex = index;
+        if (!draft.pendingSkillPick) {
+          draft.slashMenuIndex = index;
+        }
       }),
   };
 }
