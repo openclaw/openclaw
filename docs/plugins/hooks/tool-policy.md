@@ -269,7 +269,7 @@ Codex native `PreToolUse` calls. Codex runs no `PreToolUse` for input typed into
 a command that is already running (`write_stdin`), so on a Codex agent a
 maintainer can type into a terminal an earlier turn left open; add
 `tools.deny: ["process"]` to that agent to close it
-([Codex hook boundaries](/plugins/codex-harness-runtime#hook-boundaries)). It can veto a tool the model sees, but cannot
+([Codex hook boundaries](/plugins/codex-harness/hooks)). It can veto a tool the model sees, but cannot
 add a tool omitted by the host. Existing sandbox, exec approval, owner-only
 core-tool, and channel policies still apply; the hook cannot grant past them.
 
