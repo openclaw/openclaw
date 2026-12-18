@@ -272,7 +272,7 @@ export class CodexNativeSubagentHistoryRecovery {
         (needsInitial &&
           options.savedTurnIds?.includes(initialTurnId) &&
           recovery.nativeTurnId === initialTurnId &&
-          (recovery.nativeTurnState === "completed" || recovery.nativeTurnState === "failed")))
+          recovery.nativeTurnState))
     ) {
       const page = await this.client
         .request(

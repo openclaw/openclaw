@@ -827,15 +827,19 @@ export class CodexNativeSubagentAssignmentInventory {
             batch.refresh = true;
             break;
           }
-          const retirement = savedSuccessor(saved, recovery, pending, batch.acknowledged, worker);
+          // Collapse two names for the interrupted turn before retiring it.
+          // A third, independently saved successor cannot retire both aliases.
           const first = recovery?.confirmedInitialTurnId;
-          const successor =
-            retirement?.supersededBy ??
-            (first && !saved.nativeTurnId && recovery?.parentThreadId === saved.nativeParentThreadId
+          const alias =
+            first && !saved.nativeTurnId && recovery?.parentThreadId === saved.nativeParentThreadId
               ? pending.find(
                   (row) => sameWorker(row, saved) && row.nativeTurnId === first && !row.submission,
                 )
-              : undefined);
+              : undefined;
+          const retirement = alias
+            ? undefined
+            : savedSuccessor(saved, recovery, pending, batch.acknowledged, worker);
+          const successor = alias ?? retirement?.supersededBy;
           if (successor) {
             if (
               successor.submission &&

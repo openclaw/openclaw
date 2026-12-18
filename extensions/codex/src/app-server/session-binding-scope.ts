@@ -1,4 +1,5 @@
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
+import type { CodexNativeSubagentPendingAssignment } from "./native-subagent-pending-assignments.js";
 import type { CodexAppServerBindingIdentity } from "./session-binding-record.js";
 import type { CodexAppServerBindingStore } from "./session-binding.js";
 
@@ -28,6 +29,13 @@ export function scopeCodexRunBindingStore(params: {
       ? { ...owner, sessionId: mapped.sessionId }
       : owner;
   };
+  const mapAssignment = (
+    identity: CodexAppServerBindingIdentity,
+    row: CodexNativeSubagentPendingAssignment,
+  ) => ({
+    ...row,
+    owner: mapHistoryOwner(identity, row.owner),
+  });
   return {
     ...params.bindingStore,
     read: (identity) => params.bindingStore.read(mapIdentity(identity)),
@@ -69,10 +77,15 @@ export function scopeCodexRunBindingStore(params: {
           ? {
               ...mutation,
               owner: mapHistoryOwner(identity, mutation.owner),
-              assignment: {
-                ...mutation.assignment,
-                owner: mapHistoryOwner(identity, mutation.assignment.owner),
-              },
+              assignment: mapAssignment(identity, mutation.assignment),
+              // Conditional writes compare both saved owners in the physical store.
+              // A logical peer would make a matching transaction look stale.
+              ...(mutation.kind === "record-native-subagent-assignment" && mutation.firstTurn
+                ? { firstTurn: mapAssignment(identity, mutation.firstTurn) }
+                : {}),
+              ...(mutation.kind === "consume-native-subagent-assignment" && mutation.supersededBy
+                ? { supersededBy: mapAssignment(identity, mutation.supersededBy) }
+                : {}),
             }
           : mutation.kind === "record-native-subagent-submission" ||
               mutation.kind === "consume-native-subagent-submission"

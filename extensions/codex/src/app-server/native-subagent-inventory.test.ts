@@ -28,6 +28,7 @@ import {
 import { readCodexNativeSubagentSubmissions } from "./native-subagent-submission.js";
 import { setupRunAttemptTestHooks } from "./run-attempt-test-harness.js";
 import { bindingStoreKey } from "./session-binding-record.js";
+import { scopeCodexRunBindingStore } from "./session-binding-scope.js";
 
 setupRunAttemptTestHooks();
 
@@ -127,7 +128,7 @@ function interceptMutation(
 function setOldestTurn(
   client: Client,
   id: string,
-  status: "completed" | "interrupted" = "completed",
+  status: "completed" | "interrupted" | "inProgress" = "completed",
 ) {
   client.setThreadTurns("child-thread", {
     data: [{ id, status, items: [], itemsView: "notLoaded" }],
@@ -4594,6 +4595,134 @@ describe("native pending assignment inventory through registered monitor admissi
       } finally {
         await closeAssignment(parent, client);
       }
+    },
+  );
+
+  it.each([
+    "active",
+    "active reversed",
+    "interrupted",
+    "interrupted reversed",
+    "with successor",
+    "other oldest",
+    "state changed",
+  ] as const)("restores two rows for a still open first turn (%s)", async (mode) => {
+    const f = await fixture({ sqlite: true });
+    const { first, second } = initialAndRecorded(f);
+    const named = { ...first, runId: first.runId + ":turn:first-turn", nativeTurnId: "first-turn" };
+    const active = mode.startsWith("active") || mode === "state changed" || mode === "other oldest";
+    const withSuccessor = mode === "with successor";
+    const status = active ? "inProgress" : "interrupted";
+    const pair = mode.endsWith("reversed") ? [named, first] : [first, named];
+    for (const row of withSuccessor ? [...pair, second] : pair) {
+      expect(await f.record(row)).toBe(true);
+    }
+    const client = createClient();
+    const parentHistory = threadRead({
+      turnId: named.nativeTurnId,
+      status,
+      threadStatus: active ? "active" : "idle",
+    });
+    const full = withSuccessor
+      ? prependHistory(finalHistory(second.nativeTurnId, "Next"), parentHistory)
+      : parentHistory;
+    client.setThreadRead(first.childThreadId, full);
+    setOldestTurn(
+      client,
+      mode === "other oldest" ? "hidden" : named.nativeTurnId,
+      mode === "state changed" ? "interrupted" : status,
+    );
+    const saved = withSuccessor ? second : named;
+    const turnId = withSuccessor || active ? saved.nativeTurnId : "followup-turn";
+    // Unregister starts detached delivery. Earlier writes can merge two names
+    // or retire a predecessor before the final acknowledgement reaches SQLite.
+    const committed = createDeferred<boolean>();
+    interceptMutation(f, async (mutation, commit) => {
+      const applied = await commit();
+      if (
+        mutation.kind === "consume-native-subagent-assignment" &&
+        !mutation.supersededBy &&
+        !mutation.undelivered &&
+        mutation.assignment.runId === saved.runId &&
+        mutation.assignment.nativeTurnId === turnId
+      ) {
+        committed.resolve(applied);
+      }
+      return applied;
+    });
+    const parent = await f.register(client);
+    onTestFinished(() => closeAssignment(parent, client));
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    if (mode === "other oldest" || mode === "state changed") {
+      expect(await f.assignments()).toEqual(pair);
+      expect(workerRoster(f, client)).toEqual([]);
+      expect(f.deliver).not.toHaveBeenCalled();
+      return;
+    }
+    expect.soft(await f.assignments()).toEqual([saved]);
+    if (!withSuccessor) {
+      expect(workerRoster(f, client)).toEqual([
+        [first.childThreadId, active ? "running" : "interrupted"],
+      ]);
+      expect(parent.listPendingChildren()).toHaveLength(active ? 1 : 0);
+      expect(f.deliver).not.toHaveBeenCalled();
+      if (!active) {
+        // An interruption releases delivery custody. A bare turn notification
+        // cannot renew it. Submit the continuation through this parent.
+        await submitFollowup(client);
+        await client.startTurn(turnId);
+      }
+      await completeChild(client, "Next", turnId);
+    }
+    await parent.unregister();
+    expect(await committed.promise).toBe(true);
+    expect(f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result])).toEqual([
+      [saved.runId, "Next"],
+    ]);
+    expect(await f.assignments()).toEqual([]);
+    expect(await f.submissions()).toEqual([]);
+  });
+
+  it.each(["bind", "retire"] as const)(
+    "maps the paired assignment owner in a scoped %s",
+    async (mode) => {
+      const f = await fixture({ sqlite: true });
+      const { first, second } = initialAndRecorded(f);
+      const initial = mode === "bind" ? first : { ...first, nativeTurnId: "first-turn" };
+      expect(await f.record(initial)).toBe(true);
+      expect(await f.record(second)).toBe(true);
+      const logicalIdentity = { ...f.identity, sessionId: "logical-parent" };
+      const owner = { ...first.owner, sessionId: logicalIdentity.sessionId };
+      const scoped = scopeCodexRunBindingStore({
+        bindingStore: f.newBindingStore(),
+        logicalIdentity,
+        physicalIdentity: f.identity,
+      });
+      const [assignment, peer] = await scoped.readNativeSubagentAssignments!(
+        logicalIdentity,
+        owner,
+      );
+      assert(assignment && peer);
+      expect([assignment.owner, peer.owner]).toEqual([owner, owner]);
+      const mutate = (row: NonNullable<typeof peer>) =>
+        scoped.mutate(
+          logicalIdentity,
+          mode === "bind"
+            ? { kind: "record-native-subagent-assignment", owner, assignment, firstTurn: row }
+            : {
+                kind: "consume-native-subagent-assignment",
+                owner,
+                assignment,
+                supersededBy: row,
+                interruptedTurnId: "first-turn",
+              },
+          () => {},
+        );
+      expect(await mutate({ ...peer, owner: { ...owner, sessionId: "wrong-parent" } })).toBe(false);
+      expect(await f.assignments()).toEqual([initial, second]);
+      expect(await mutate(peer)).toBe(true);
+      expect(await f.assignments()).toEqual([second]);
     },
   );
 
