@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import type { ApprovalHandler, Session, Turn } from "@muse-code/sdk";
 import {
@@ -191,6 +192,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
           ? "allowAll"
           : "promptUnmatched";
       params.hostCapabilities.prepareContinuationRetryCount?.({ cwd: workspace });
+      const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
       // One host per OpenClaw session: a stuck turn's force-close must not end its siblings.
       const lease = await pool.acquire(workspace, apiKey, readOnly, undefined, params.sessionId);
       const { runtime } = lease;
@@ -200,6 +202,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         runtime.credentialIdentity,
         readOnly,
         approvalMode,
+        ...(guidance ? [createHash("sha256").update(guidance).digest("hex")] : []),
       ]);
       let session: Session | undefined;
       let turn: Turn | undefined;
@@ -344,7 +347,7 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               bootstrap.bootstrapFiles.filter((file) => !file.missing).map((file) => file.path),
             );
             const files = bootstrap.contextFiles.filter((file) => presentPaths.has(file.path));
-            const sections: string[] = [];
+            const sections: string[] = guidance ? [guidance] : [];
             if (files.length > 0) {
               sections.push(
                 "# OpenClaw workspace context\n\n" +
