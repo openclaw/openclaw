@@ -10,6 +10,7 @@ struct PipeReadStreamTests {
         let entered = DispatchSemaphore(value: 0)
         let release = DispatchSemaphore(value: 0)
         let started = DispatchSemaphore(value: 0)
+        let cancelledWaiterMayEnter = DispatchSemaphore(value: 0)
         let joined = DispatchSemaphore(value: 0)
         let reader = try PipeReadStream(
             handle: pipe.fileHandleForReading,
@@ -27,14 +28,19 @@ struct PipeReadStreamTests {
         try pipe.fileHandleForReading.close()
         try pipe.fileHandleForWriting.write(contentsOf: Data("first".utf8))
         try #require(await Self.waitForSignal(entered))
-        let waiters = (0..<2).map { _ in
+        let waiters = (0..<2).map { index in
             Task {
+                if index == 0 {
+                    try #require(await Self.waitForSignal(cancelledWaiterMayEnter))
+                }
+                #expect(Task.isCancelled == (index == 0))
                 started.signal()
                 await reader.finish()
                 joined.signal()
             }
         }
         waiters[0].cancel()
+        cancelledWaiterMayEnter.signal()
         for _ in waiters {
             try #require(await Self.waitForSignal(started))
         }
@@ -44,7 +50,7 @@ struct PipeReadStreamTests {
             try #require(await Self.waitForSignal(joined, timeout: 30))
         }
         for waiter in waiters {
-            await waiter.value
+            try await waiter.value
         }
         #expect(probe.finishCount == 1)
     }
