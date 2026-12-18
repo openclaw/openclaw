@@ -35,8 +35,8 @@ Optional diagnosis, **not** a prerequisite, checklist, or release gate:
 ## Release tooling fast lane
 
 - Add `release-fast-lane` before the triggering push: CI reads event labels; label events do not start CI. Already pushed: `gh pr ready --undo` then `gh pr ready` retriggers with current labels.
-- Eligible: canonical PR, all paths in `.github/workflows/**`, `scripts/**`, `test/scripts/**`, `.agents/skills/release-*/**`, `docs/reference/RELEASING.md`, or independently checked docs.
+- Eligible: canonical PR, all paths in `.github/workflows/**`, `scripts/**`, `test/scripts/**`, `.agents/skills/release-*/**`, `contributing/reference/RELEASING.md`, or independently checked docs.
 - Keeps `security-fast`, `check-shard` (lint, prod/test types, guards, dependencies, npm lock), changed-docs `check-docs`, and changed Node rows. Planner compact-packing full-plan proof narrows to those rows.
-- Skips contracts, baseline ratchets, bundled protocol, Bun launcher, additional checks, build artifacts (unless changed rows need `dist`), Control UI, Windows/macOS/iOS/Android, i18n, and skills. Preflight summary lists skips under "Release fast lane".
+- Skips contracts, repository checks, bundled protocol, Bun launcher, additional checks, build artifacts (unless changed rows need `dist`), Control UI, Windows/macOS/iOS/Android, i18n, and skills. Preflight summary lists skips under "Release fast lane".
 - Declined for out-of-scope/global-Node inputs, forks, push/dispatch, or docs-only: warn and retain ordinary selection. Every selected lane must pass; hourly full main CI covers merged results.
 - Label changes only CI selection. [Native maintainer workflow](../../openclaw-pr-maintainer/references/landing.md) still owns review/landing; fork heads are declined.

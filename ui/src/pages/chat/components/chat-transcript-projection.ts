@@ -132,6 +132,7 @@ export function projectChatTranscript(
     toolMessages: props.toolMessages,
     projectAutomations,
     guardianNotices: props.guardianNotices,
+    liveContextHandoff: props.contextHandoff,
     streamSegments: props.streamSegments,
     get stream() {
       return props.stream ?? null;
@@ -671,6 +672,7 @@ export function projectChatTranscript(
         presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
+        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;

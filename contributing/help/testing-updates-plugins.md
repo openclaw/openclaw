@@ -71,7 +71,7 @@ pnpm release:check
 ```
 
 `release:check` runs generated config/docs and plugin checks (config schema,
-config docs baseline, plugin SDK exports and surface budget, plugin
+config docs hash, Plugin SDK exports and shipped API compatibility, plugin
 versions/inventory), writes the package dist inventory, runs
 `npm pack --dry-run`, rejects forbidden packed files, installs the tarball into
 a temp prefix, runs postinstall, and smokes bundled channel entrypoints.
@@ -739,4 +739,4 @@ rerunning the whole release umbrella.
 
 - [Tests](../reference/test.md) - index of the testing reference, one page per reader job
 - [Testing](testing.md) - the full testing kit: suites, live lanes, and Docker runners
-- [Release policy](https://docs.openclaw.ai/reference/RELEASING) - the release process this checklist gates
+- [Release policy](../reference/RELEASING.md) - the release process this checklist gates

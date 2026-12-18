@@ -85,7 +85,7 @@ suite.define(() => {
       { colorScheme: "dark", serviceWorkers: "block" },
     ));
 
-  it("keeps a background parent collapsed when its child list changes", () =>
+  it("keeps a changed branch collapsed and recovers a failed paging import on expansion", () =>
     ui.withSessionPage(
       suite,
       async (page) => {
@@ -95,25 +95,57 @@ suite.define(() => {
           methodResponses: {
             "sessions.list": {
               cases: [
+                { match: { spawnedBy: peerKey }, response: support.sessionsListResponse([]) },
                 { match: childScope, response: support.sessionsListResponse([child]) },
                 { response: support.sessionsListResponse([parent, peer]) },
               ],
             },
           },
         });
+        const childModule = controlUiE2eBuiltModuleRequest(
+          "ui/src/lib/sessions/child-session-data.ts",
+        );
+        let loaded = false;
+        page.on("request", (request) => {
+          loaded ||= childModule.test(request.url());
+        });
         await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, peerKey));
         const toggle = page.locator(`[data-child-session-toggle="${parentKey}"]`);
         const rows = ui.sessionRows(page);
+        await toggle.waitFor();
+        await gateway.waitForRequest("sessions.list", { match: { spawnedBy: peerKey } });
+        expect(loaded).toBe(false);
         await toggle.click();
         await rows(firstKey).waitFor({ state: "visible" });
+        expect(loaded).toBe(true);
         await toggle.click();
         await rows(firstKey).waitFor({ state: "hidden" });
 
+        let failed = false;
+        await page.route(
+          controlUiE2eBuiltModuleRequest("ui/src/lib/sessions/paged-session-rows.ts"),
+          async (route) => {
+            failed = true;
+            await route.abort("connectionrefused");
+          },
+          { times: 1 },
+        );
         await page.clock.install();
         await pauseVirtualClock(page);
         await gateway.setMethodResponse("sessions.list", {
           cases: [
-            { match: childScope, response: support.sessionsListResponse([child, nextChild]) },
+            {
+              match: { ...childScope, offset: 1 },
+              response: support.sessionsListResponse([nextChild], { offset: 1, totalCount: 2 }),
+            },
+            {
+              match: childScope,
+              response: support.sessionsListResponse([child], {
+                hasMore: true,
+                nextOffset: 1,
+                totalCount: 2,
+              }),
+            },
             {
               response: support.sessionsListResponse([
                 { ...parent, childSessions: [firstKey, nextKey] },
@@ -133,9 +165,14 @@ suite.define(() => {
         await support.captureUiProof(suite, page, "child-disclosure-after-event.png");
         expect(await toggle.getAttribute("aria-expanded")).toBe("false");
         expect(await rows(firstKey).count()).toBe(0);
+        expect(failed).toBe(false);
         await toggle.click();
+        await rows(firstKey).waitFor({ state: "visible" });
         await rows(nextKey).waitFor({ state: "visible" });
+        expect(failed).toBe(true);
+        const pages = await gateway.getRequests("sessions.list", { ...childScope, offset: 1 });
+        expect(pages).toHaveLength(1);
       },
-      { colorScheme: "dark" },
+      { colorScheme: "dark", serviceWorkers: "block" },
     ));
 });

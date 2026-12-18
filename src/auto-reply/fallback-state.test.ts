@@ -117,6 +117,22 @@ it("refreshes a changed reason without reactivating the fallback", () => {
   });
 });
 
+it.each([
+  ["primary", undefined, "sign-in failed"],
+  ["primary", "expired", "primary sign-in expired"],
+  ["p".repeat(100), "expired", `${"p".repeat(79)}…`],
+] as const)("formats sign-in failures for %s (%s)", (provider, authProfileReason, expected) => {
+  const attempts = [{ ...attempt, provider, reason: "auth" as const, authProfileReason }];
+  expect(transition({ attempts }).reasonSummary).toBe(expected);
+  expect(
+    buildFallbackNotice({
+      ...pair("primary", "a", "fallback", "b"),
+      attempts,
+      includeErrorDetails: false,
+    }),
+  ).toContain(`; ${expected})`);
+});
+
 it.each([false, true])("recognizes CLI aliases with setup discovery=%s", (setup) => {
   const backend = {
     id: "claude-cli",

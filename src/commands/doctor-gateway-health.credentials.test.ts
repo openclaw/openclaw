@@ -71,7 +71,6 @@ it.each(
           await refreshGatewayAuthStateAfterAuthProfileRepair();
         }
         const after = readIdentities();
-        expect(after.map((row) => row.identity_key)).toEqual(before.map((row) => row.identity_key));
         expect(after).toEqual(before);
         expect(fs.existsSync(credentials)).toBe(withNodeIdentity);
       });

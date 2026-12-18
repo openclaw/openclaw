@@ -667,6 +667,7 @@ struct ChatProTab: View {
                     self.mainChatIdentity
                 } else {
                     self.headerAgentIdentityLabel
+                        .contentShape(Rectangle())
                 }
             }
             .buttonStyle(.plain)

@@ -11,6 +11,7 @@ import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { bindPluginInlineViewInvocation } from "./inline-view.js";
 import { prepareMemoryAudienceRead } from "./memory-audience.js";
 import { resolveMemoryCapabilityRegistration } from "./memory-state.js";
+import { markPluginToolRefusedBeforeEntry } from "./plugin-instance-error.js";
 import { capturePluginLifecycleAuthority } from "./registry-lifecycle.js";
 import type { PluginRegistry, PluginToolRegistration } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
@@ -54,9 +55,15 @@ export function bindPluginToolCallbacks(
 ): AnyAgentTool {
   const record = registry.plugins.find((candidate) => candidate.id === entry.pluginId);
   const authority = capturePluginLifecycleAuthority(registry, record, { scopedRuntime: true });
+  // Read while the plugin is admitted; a refused instance cannot serve a getter-backed name.
+  const toolName = tool.name;
   const invoke = <T>(run: () => T): T => {
     if (!authority?.()) {
-      throw new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`);
+      // The lifecycle check covers a replaced, quiesced or retired instance before any tool code runs.
+      throw markPluginToolRefusedBeforeEntry(
+        new Error(`Plugin "${entry.pluginId}" tool runtime is no longer active.`),
+        toolName,
+      );
     }
     assertInvocationCurrent?.();
     const result = run();

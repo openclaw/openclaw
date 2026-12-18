@@ -39,6 +39,12 @@ import {
 } from "../../sessions/input-provenance.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import {
+  classifyTranscriptForModel,
+  isSchedulerNoticeContextMessage,
+  projectTranscriptForModel,
+  type TranscriptModelRow,
+} from "../../shared/transcript-model-context.js";
+import {
   isExcludedFromModelReplay,
   STOPPED_PARTIAL_MODEL_TAG,
 } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -67,6 +73,7 @@ import {
   classifyCliReplies,
   type CliReply,
   limitCliForkReplayTurns,
+  limitCliResumeTurns,
   resolveResetWindowStart,
   selectCliResumeEntries,
 } from "./session-history-resume.js";
@@ -102,6 +109,7 @@ type CliSessionReseedMessage =
       images?: ReturnType<typeof savedCliForkImages>;
       toolName?: string;
       isError?: boolean;
+      synthetic?: true;
     };
 type RawTranscriptReseedReason =
   | Extract<CliReusableSession, { mode: "invalidate" }>["invalidatedReason"]
@@ -179,11 +187,16 @@ export async function prepareCliSessionHistoryInput(
   const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
 
   let tailRaw = "";
+  const noticeSpans: Array<[start: number, end: number]> = [];
   for (const entry of tailMessages) {
     const media = entry.role === "user" ? entry.images : undefined;
     const line = renderHistoryMessage(entry, media?.length ? IMAGE_ATTACHMENT_MARKER : "");
     if (line) {
-      tailRaw += (tailRaw ? "\n\n" : "") + line;
+      tailRaw += tailRaw ? "\n\n" : "";
+      if (isSchedulerNoticeContextMessage(entry)) {
+        noticeSpans.push([tailRaw.length, tailRaw.length + line.length]);
+      }
+      tailRaw += line;
       for (const { url } of media ?? []) {
         images.push({ kind: "image", url, start: tailRaw.length + 1 });
         tailRaw += `\n[Screenshot ${images.length}]`;
@@ -192,7 +205,10 @@ export async function prepareCliSessionHistoryInput(
   }
   let kept = tailRaw;
   const keepTail = (budget: number) => {
-    kept = budget > 0 ? sliceUtf16Safe(tailRaw, -budget).trimStart() : "";
+    const cut = tailRaw.length - budget;
+    const split = noticeSpans.find(([start, end]) => cut > start && cut < end);
+    const keep = split ? tailRaw.length - split[1] : budget;
+    kept = keep > 0 ? sliceUtf16Safe(tailRaw, -keep).trimStart() : "";
     return kept;
   };
   const truncationMarker = "[OpenClaw reseed history truncated; older turns dropped]";
@@ -562,11 +578,21 @@ function renderCliPreservedTurns(
   replies: CliReply[],
   params: Parameters<typeof loadCliSessionPromptContext>[0],
   copiedOpening: boolean,
+  currentTurn: unknown,
 ) {
   const binding = params.nativeSessionId ? params.cliSessionBinding : undefined;
   const cursor = binding?.transcriptCursor;
   const currentUserEntryId = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId;
-  const eligible = new Set(Array.from(iterateSessionContextEntries(entries), ({ entry }) => entry));
+  const contextPath = Array.from(iterateSessionContextEntries(entries), ({ entry }) => entry);
+  const eligible = new Set(contextPath);
+  const modelRows = classifyTranscriptForModel(
+    contextPath.map((entry) => (entry.type === "message" ? entry.message : undefined)),
+    currentTurn,
+  );
+  const modelRowByEntry = new Map<SessionEntry, TranscriptModelRow>(
+    contextPath.map((entry, index) => [entry, modelRows[index]!]),
+  );
+  const modelRow = (entry: SessionEntry) => modelRowByEntry.get(entry);
   const background = new Set(
     replies.filter((reply) => reply.kind === "background").map((reply) => entries[reply.index]),
   );
@@ -583,14 +609,15 @@ function renderCliPreservedTurns(
     ) {
       return undefined;
     }
-    const { message } = entry;
+    const row = modelRow(entry);
     if (
-      (message.role !== "user" && message.role !== "assistant") ||
-      isExcludedFromModelReplay(message) ||
-      (cursor && matchCliTranscriptRun(message, cursor.runId) !== undefined)
+      (entry.message.role !== "user" && entry.message.role !== "assistant") ||
+      row === "omit" ||
+      (cursor && matchCliTranscriptRun(entry.message, cursor.runId) !== undefined)
     ) {
       return undefined;
     }
+    const message = typeof row === "object" ? row : entry.message;
     const provenance = normalizeInputProvenance(
       "provenance" in message ? message.provenance : undefined,
     );
@@ -638,6 +665,7 @@ function renderCliPreservedTurns(
         replies.findLast((reply) => reply.kind === "ordinary")?.index,
         eligible,
         isRequesterInput,
+        modelRow,
       );
   const turns = candidates.flatMap((entry) => {
     const turn = renderTurn(entry, isRequesterInput);
@@ -649,7 +677,7 @@ function renderCliPreservedTurns(
   const truncatedFork = binding?.forkNextResume && turns.length > MAX_CLI_SESSION_UNSEEN_TURNS;
   const included = truncatedFork
     ? limitCliForkReplayTurns(turns, params.forkRequesterUserEntryId, MAX_CLI_SESSION_UNSEEN_TURNS)
-    : turns.slice(-MAX_CLI_SESSION_UNSEEN_TURNS);
+    : limitCliResumeTurns(turns, MAX_CLI_SESSION_UNSEEN_TURNS);
   let imageNumber = 0;
   const handoffEntries = new Map<SessionMessageEntry, string | undefined>();
   const messages = included.map(({ entry, message, images }, index) => {
@@ -754,6 +782,8 @@ export async function loadCliSessionPromptContext(
   }
   assertActive?.();
   const { entries, manager } = await loadCliSessionBranch(params);
+  // The reply being prepared may not be in the transcript until the run is admitted.
+  const currentTurn = await params.userTurnTranscriptRecorder?.resolveMessage();
   assertActive?.();
   const replies = classifyCliReplies(entries, params.provider);
   const transcriptCursor =
@@ -807,7 +837,7 @@ export async function loadCliSessionPromptContext(
   const forkOpening = copiedOpening || anchoredOpening;
   const handoff =
     nativeHandoff || forkOpening
-      ? renderCliPreservedTurns(entries, replies, params, forkOpening)
+      ? renderCliPreservedTurns(entries, replies, params, forkOpening, currentTurn)
       : undefined;
   const media = handoff?.images ?? [];
   const loaded =
@@ -943,10 +973,11 @@ export async function loadCliSessionPromptContext(
       ...resume,
     };
   }
-  const history = projectPersistedSenderContext(historyMessages).filter(
+  const transcriptHistory = projectPersistedSenderContext(historyMessages).filter(
     (message) =>
       message.role === "user" || message.role === "assistant" || message.role === "toolResult",
   );
+  const history = [...projectTranscriptForModel(transcriptHistory, currentTurn)];
   const admittedKey = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey;
   const switched =
     params.switchRoute && params.sessionKey
@@ -988,6 +1019,7 @@ export async function loadCliSessionPromptContext(
           timestamp,
           toolName: message.role === "toolResult" ? message.toolName : undefined,
           isError: message.role === "toolResult" ? message.isError : undefined,
+          synthetic: isSchedulerNoticeContextMessage(message) ? true : undefined,
         };
   });
   return {
