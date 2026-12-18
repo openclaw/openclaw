@@ -20,6 +20,7 @@ import {
   activityRowIdentity,
   reconcileSessionActivityRead,
   withActiveSessions,
+  withMissingActiveSessions,
   sessionActivityLocation,
   timeFilterDays,
   type SessionActivityFilters,
@@ -615,7 +616,7 @@ export function createSessionActivity(notify: () => void) {
         }
         runningExtras = new Set(carried.map(activityRowIdentity));
         currentResult = reconcileSessionActivityRead(
-          withActiveSessions(result, { ...result, sessions: carried }),
+          withMissingActiveSessions(result, carried),
           currentResult,
           historyRows,
           readRevision,
