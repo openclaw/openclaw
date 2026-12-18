@@ -6,19 +6,6 @@ export type GoogleLiveSerializedFunctionResponse = {
   serialized: string;
 };
 
-/**
- * Builds the JSON-normalized function response Google receives.
- *
- * `consult` is set for consult calls on models that support continuation; only their
- * results are scheduled. WHEN_IDLE makes the model respond to a result once it is idle.
- * For an interim (`willContinue`) result that response is the "checking" filler, for the
- * final result it is the spoken answer. A model that spoke in the turn that issued the
- * call has said its filler already. Asked for it again, it starts another turn that is
- * empty ("<no speech>"), repeats the filler, or guesses the answer (observed live on
- * gemini-3.8-live), so that interim is delivered SILENT.
- *
- * Throws when the result cannot be represented as a JSON object.
- */
 export function buildGoogleLiveFunctionResponse(params: {
   callId: string;
   name: string;

@@ -28,10 +28,6 @@ export class GoogleLiveOutputAudio {
     private readonly callbacks: Pick<RealtimeVoiceBridgeCreateRequest, "onAudio" | "onMark">,
   ) {}
 
-  /**
-   * Returns whether the caller got audible audio from this chunk. A resampler may hold a short
-   * chunk back, and digital silence is not speech.
-   */
   play(pcm: Buffer, mimeType: string | undefined): boolean {
     const sampleRate = parsePcmSampleRate(mimeType);
     if (this.stream && this.stream.sampleRate !== sampleRate) {

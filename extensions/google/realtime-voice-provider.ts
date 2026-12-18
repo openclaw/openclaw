@@ -423,8 +423,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
   private consecutiveSilenceBytes = 0;
   private audioStreamEnded = false;
   private responseInterrupted = false;
-  // The model turn in progress. A tool call keeps the turn that issued it, so `spoke`
-  // also reflects audio that follows the call in the same turn.
   private modelTurn = { spoke: false };
   private pendingFunctionCalls = new Map<string, { name: string; turn: { spoke: boolean } }>();
   private seenFunctionCallIds = new Set<string>();
@@ -490,7 +488,6 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
     this.sessionConfigured = false;
     this.consecutiveSilenceBytes = 0;
     this.audioStreamEnded = false;
-    // A turn does not continue on a new transport. Pending calls keep the turn they came from.
     this.modelTurn = { spoke: false };
     const resumesExistingSession =
       this.config.sessionResumption !== false && Boolean(this.resumptionHandle);

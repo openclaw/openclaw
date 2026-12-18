@@ -66,7 +66,6 @@ async function connectBridge(
     final: (callId: string) => void bridge.submitToolResult(callId, { text: "It starts at 3." }),
   };
 }
-/** Call id, scheduling and `willContinue` of every function response sent, in order. */
 function sentScheduling(): unknown[] {
   return sendToolResponse.mock.calls.map(([params]) => {
     const { id, scheduling, willContinue } = params.functionResponses[0];
@@ -94,7 +93,6 @@ describe("Google Live consult result scheduling", () => {
     callConsult("consult-call");
     results.working("consult-call");
     results.final("consult-call");
-    // The final result always asks for the spoken answer.
     expect(sentScheduling()).toEqual([
       ["consult-call", scheduling, true],
       ["consult-call", "WHEN_IDLE", undefined],
