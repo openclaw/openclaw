@@ -41,6 +41,12 @@ public final class OpenClawChatViewModel {
     public let statusStrip = OpenClawChatStatusStrip()
     var worktreeRestorePhase = ChatWorktreeRestorePhase.idle
 
+    var isDictationStartRequested = false
+
+    public func requestDictation() {
+        self.isDictationStartRequested = true
+    }
+
     public var input: String = "" {
         didSet {
             guard !self.input.utf8.elementsEqual(oldValue.utf8) else { return }
