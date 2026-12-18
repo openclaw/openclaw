@@ -1,8 +1,8 @@
 import { asOptionalObjectRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isSessionPermissionMode } from "../protocol-validators.generated/session-input.js";
+import { isStoredAttachmentData, type StoredAttachment } from "./attachment-storage.ts";
 import type {
   DurableComposerDraft,
-  DurableComposerDraftAttachment,
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "./chat-types.ts";
@@ -11,9 +11,10 @@ import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> &
+export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode" | "attachments"> &
   StoredGoalDraft &
   DurableComposerDraftScope & {
+    attachments: StoredAttachment[];
     key: string;
     ownerKey: string;
     updatedAt: number;
@@ -21,11 +22,11 @@ export type StoredDurableComposerDraft = Omit<DurableComposerDraft, "goalMode"> 
     pendingDictationIds?: readonly string[];
   };
 
-function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
+function isStoredAttachment(value: unknown): value is StoredAttachment {
   const attachment = asOptionalObjectRecord(value);
   return (
     attachment !== undefined &&
-    attachment.blob instanceof Blob &&
+    isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
     (attachment.recordedAudio === undefined || attachment.recordedAudio === true) &&
     (attachment.origin === undefined ||
