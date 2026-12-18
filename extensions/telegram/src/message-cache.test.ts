@@ -98,6 +98,43 @@ describe("telegram message cache", () => {
     cache = createTelegramMessageCache();
   });
 
+  it.each([false, true])("keeps private topic history separate across reopen (topic=%s)", async (isDmTopic) => {
+    const thread = { scope: "dm", id: 77 } as const;
+    const row = (id: number, topic: boolean) =>
+      message(id, "Ada", {
+        text: String(id),
+        message_thread_id: thread.id,
+        ...(topic ? { is_topic_message: true } : {}),
+      });
+    for (const id of [78, 79, 80, 81, 82, 83]) {
+      const local = id % 2 === 0;
+      const topic = local ? isDmTopic : !isDmTopic;
+      await record(
+        id === 80
+          ? botMessage(id, "Sent", { message_thread_id: thread.id, reply_to_message: row(79, !topic) })
+          : row(id, topic),
+        { providerObservedThread: thread, ...(id === 80 ? { confirmedDmTopic: topic } : {}) },
+      );
+    }
+    const scope = { accountId, chatId, threadId: thread.id, isDmTopic };
+    const ids = (nodes: Awaited<ReturnType<Cache["around"]>>) => nodes.map((node) => node.messageId);
+    for (const restarted of [false, true]) {
+      if (restarted) {
+        reopen(true);
+      }
+      expect(ids(await cache.recentBefore({ ...scope, messageId: "84", limit: 1 }))).toEqual(["82"]);
+      expect(ids(await cache.around({ ...scope, messageId: "80", before: 1, after: 1 }))).toEqual(["78", "80", "82"]);
+      expect(await cache.around({ ...scope, messageId: "81", before: 1, after: 1 })).toEqual([]);
+      const linked = (target: number) =>
+        reply(84, "Ada", row(target, target === 80 ? isDmTopic : !isDmTopic), {
+          message_thread_id: thread.id,
+          ...(isDmTopic ? { is_topic_message: true } : {}),
+        });
+      expect(ids(await replyChain(linked(80)))).toEqual(["80"]);
+      expect(await replyChain(linked(81))).toEqual([]);
+    }
+  });
+
   it("keeps a same-second caption edit across restart and replay of the original", async () => {
     const original = message(8, "Ada", { caption: "Old", photo: photo("photo-1") });
     const edited = (caption: string) =>
