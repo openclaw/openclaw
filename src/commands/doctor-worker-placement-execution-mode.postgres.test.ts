@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   installDatabaseProcessRole,
   withEngineStoreAdmission,
@@ -115,6 +115,12 @@ describe.skipIf(!mixedAgentConnection)(
   () => {
     installDatabaseProcessRole("cli-oneshot");
     useMixedAgentPair("postgres", "sqlite");
+    // The pair is shared by the file; each case starts from empty worker tables.
+    beforeEach(() => {
+      const { db, query } = kysely();
+      executeSqliteQuerySync(db, query.deleteFrom("worker_session_placements"));
+      executeSqliteQuerySync(db, query.deleteFrom("worker_environments"));
+    });
 
     it("rewrites unclaimed rows and environment snapshots once, leaving claimed ones", async () => {
       seedEnvironment("env-free", "worker-turn");
